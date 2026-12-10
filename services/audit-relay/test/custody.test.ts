@@ -7,9 +7,18 @@ import { getVerifierDOStub } from '../src/dos/VerifierDO';
 import type { Env } from '../src/env';
 import { deliverBatch, writeDirectBatch } from '../src/relay/direct-archive';
 import type { HoleScanState } from '../src/relay/holes';
-import { auditBatch, axiomOk, captureLogs, env, recordingFetch, uniqueStream } from './helpers';
+import {
+  auditBatch,
+  axiomOk,
+  captureLogs,
+  env,
+  freezeClock,
+  recordingFetch,
+  uniqueStream,
+} from './helpers';
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -27,6 +36,102 @@ it('counts parked and Axiom-owed custody rows per stream object', async () => {
   });
   await expect(stub.custodyCounts()).resolves.toEqual({ hotCopyParked: 1, axiomOwed: 4 });
 });
+
+it('sweeps a stream that holds only DO custody rows and no archive object', async () => {
+  const stream = uniqueStream('custody-do-only');
+  const registry = getRegistryDOStub(env);
+  const stub = getStreamDOStub(env, stream);
+  await runInDurableObject(stub, async (_instance, state) => {
+    await state.storage.put({ 'hot_copy_parked:000000000002': { stream } });
+  });
+  const before = await registry.stsBundleCustody();
+  expect(before.streamsChecked).toBeGreaterThanOrEqual(0);
+  // First sight of the stream (its resume wake) registers it in the registry inventory:
+  // with no R2 prefix and no legacy head, the sweep used to miss it entirely.
+  await stub.resumeLegacyDrain(stream);
+  const after = await registry.stsBundleCustody();
+  expect(after.streamsChecked).toBe(before.streamsChecked + 1);
+  expect(after.hotCopyParked).toBe(before.hotCopyParked + 1);
+});
+
+it.each(['hot copy', 'dead letter'])('discovers parked-only %s custody on alarm', async lane => {
+  const stream = uniqueStream('custody-parked-alarm');
+  const registry = getRegistryDOStub(env);
+  const before = await registry.stsBundleCustody();
+  const stub = getStreamDOStub(env, stream);
+  await runInDurableObject(stub, async (instance, state) => {
+    if (lane === 'hot copy') {
+      await state.storage.put('hot_copy_parked:000000000002', { stream });
+    } else {
+      await state.storage.put({
+        'dead_letter_backup_conflict:fixture': { owner: stream },
+        dead_letter_backup_counters: { rows: 1, bytes: 10, conflicts: 1, unpaged: 0 },
+      });
+    }
+    await instance.alarm();
+  });
+  const after = await registry.stsBundleCustody();
+  expect(after.streamsChecked).toBe(before.streamsChecked + 1);
+  expect(after.hotCopyParked).toBe(before.hotCopyParked + (lane === 'hot copy' ? 1 : 0));
+  expect(after.deadLetterAxiomOwed).toBe(
+    before.deadLetterAxiomOwed + (lane === 'dead letter' ? 1 : 0)
+  );
+});
+
+it.each(['hot copy', 'dead letter'])(
+  'retries failed registration of parked-only %s custody',
+  async lane => {
+    const stream = uniqueStream('custody-parked-retry');
+    const registry = getRegistryDOStub(env);
+    const before = await registry.stsBundleCustody();
+    const stub = getStreamDOStub(env, stream);
+    const logs = captureLogs();
+    await runInDurableObject(stub, async (instance, state) => {
+      if (lane === 'hot copy') {
+        await state.storage.put('hot_copy_parked:000000000002', { stream });
+      } else {
+        await state.storage.put({
+          'dead_letter_backup_conflict:fixture': { owner: stream },
+          dead_letter_backup_counters: { rows: 1, bytes: 10, conflicts: 1, unpaged: 0 },
+        });
+      }
+      const registryBinding = new Proxy(env.AUDIT_REGISTRY, {
+        get(target, key, receiver) {
+          return key === 'getByName'
+            ? () => ({
+                noteCustodyStream: async () => {
+                  throw new Error('registry unavailable');
+                },
+              })
+            : Reflect.get(target, key, receiver);
+        },
+      });
+      Object.defineProperty(instance, 'env', {
+        configurable: true,
+        value: { ...env, AUDIT_REGISTRY: registryBinding },
+      });
+      try {
+        await instance.alarm();
+        expect(await state.storage.getAlarm()).not.toBeNull();
+        await expect(instance.resumeLegacyDrain(stream)).rejects.toThrow(
+          'custody_registration_failed'
+        );
+        expect(await state.storage.get('legacy_drained')).toBeUndefined();
+        expect(logs.events()).not.toContain('audit_relay.legacy_drained');
+      } finally {
+        Object.defineProperty(instance, 'env', { value: env });
+      }
+      await instance.alarm();
+      expect(await state.storage.get('legacy_drained')).toMatchObject({ stream });
+    });
+    const after = await registry.stsBundleCustody();
+    expect(after.streamsChecked).toBe(before.streamsChecked + 1);
+    expect(after.hotCopyParked).toBe(before.hotCopyParked + (lane === 'hot copy' ? 1 : 0));
+    expect(after.deadLetterAxiomOwed).toBe(
+      before.deadLetterAxiomOwed + (lane === 'dead letter' ? 1 : 0)
+    );
+  }
+);
 
 it('reports hole custody only when the archive scan is complete', async () => {
   const stream = uniqueStream('custody-holes');
@@ -179,7 +284,8 @@ it('a trapped pre-fix ack row folds up to the override floor on the first sweep'
   expect(ack).toMatchObject({ through: 50920, ahead: [] });
 });
 
-it('a pre-existing stream stays pending through its 720h rollout warm-up, then self-heals', async () => {
+it('a pre-existing stream stays pending until its 744h rollout warm-up expires', async () => {
+  freezeClock();
   const stream = uniqueStream('custody-baseline');
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
   const verifier = getVerifierDOStub(env, stream);
@@ -195,17 +301,18 @@ it('a pre-existing stream stays pending through its 720h rollout warm-up, then s
   await registry.noteAxiomAcked(stream, 51, 55);
   const warming = await registry.stsBundleCustody();
   expect(warming.directAxiomPending).toBe(before.directAxiomPending);
-  // Age the baseline past the 720h window: every in-window batch now has an ack receipt
-  // (through 55 >= head 50, nothing ahead), so the stream clears.
-  await runInDurableObject(registry, async (_instance, state) => {
-    const key = `axiom_acked:${stream}`;
-    const ack = await state.storage.get<{ baselineAt: number }>(key);
-    if (ack === undefined) throw new Error('baseline missing');
-    await state.storage.put(key, {
-      ...ack,
-      baselineAt: ack.baselineAt - (720 * 60 * 60 * 1000 + 1),
+  const warmupMs = 744 * 60 * 60 * 1000;
+  const setBaselineAge = (ageMs: number) =>
+    runInDurableObject(registry, async (_instance, state) => {
+      const key = `axiom_acked:${stream}`;
+      const ack = await state.storage.get<{ baselineAt: number }>(key);
+      if (ack === undefined) throw new Error('baseline missing');
+      await state.storage.put(key, { ...ack, baselineAt: Date.now() - ageMs });
     });
-  });
+  await setBaselineAge(warmupMs - 1);
+  expect((await registry.stsBundleCustody()).directAxiomPending).toBe(before.directAxiomPending);
+  // Every in-window batch now has an ack receipt (through 55 >= head 50, nothing ahead).
+  await setBaselineAge(warmupMs);
   const healed = await registry.stsBundleCustody();
   expect(healed.directAxiomPending).toBe(before.directAxiomPending - 1);
 });
@@ -225,7 +332,7 @@ it('a brand-new stream swept mid-flight clears the instant its receipt lands', a
   // head, real watermark still at the floor, custody pending.
   const midFlight = await registry.stsBundleCustody();
   expect(midFlight.directAxiomPending).toBe(before.directAxiomPending + 1);
-  // The receipt lands and reaches the baseline: warm-up clears immediately, no 720h wait.
+  // The receipt lands and reaches the baseline: warm-up clears immediately, no 744h wait.
   await registry.noteAxiomAcked(stream, 1, 5);
   const after = await registry.stsBundleCustody();
   expect(after.directAxiomPending).toBe(before.directAxiomPending);

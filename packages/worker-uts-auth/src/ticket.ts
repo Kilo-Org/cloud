@@ -11,7 +11,8 @@ export type UtsTicketRedeemerBinding = {
     ticket: string,
     audience: string,
     purpose: string,
-    resource: string | null
+    resource: string | null,
+    includeSourceExpiry?: boolean
   ): Promise<unknown>;
 };
 
@@ -22,7 +23,14 @@ export type UtsTicketRedeemerBinding = {
  * `unavailable`: a failure a retry may fix, or a misconfigured binding.
  */
 export type UtsTicketRedemption =
-  | { kind: 'redeemed'; accountId: string; organizationId: string | null }
+  | {
+      kind: 'redeemed';
+      accountId: string;
+      organizationId: string | null;
+      /** The source grant/session (`sid`) the ticket was minted from, for socket liveness. */
+      sid: string;
+      sourceExpiresAt?: number;
+    }
   | { kind: 'invalid' }
   | { kind: 'unavailable' };
 
@@ -38,7 +46,14 @@ export async function redeemUtsTicket(
 ): Promise<UtsTicketRedemption> {
   let answer: unknown;
   try {
-    answer = await binding.redeem(ticket, expected.audience, expected.purpose, expected.resource);
+    // Old callers do not opt in, so old strict readers never see the new field.
+    answer = await binding.redeem(
+      ticket,
+      expected.audience,
+      expected.purpose,
+      expected.resource,
+      true
+    );
   } catch {
     return { kind: 'unavailable' };
   }
@@ -60,5 +75,9 @@ export async function redeemUtsTicket(
     kind: 'redeemed',
     accountId: redemption.data.sub,
     organizationId: redemption.data.org ?? null,
+    sid: redemption.data.sid,
+    ...(redemption.data.sourceExpiresAt === undefined
+      ? {}
+      : { sourceExpiresAt: redemption.data.sourceExpiresAt }),
   };
 }

@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Ekziston tashmë një llogari me këtë adresë emaili dhe me një metodë tjetër hyrjeje. Provo një metodë tjetër ose përdor '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Për të përfunduar transferimin e llogarisë, hyr me email ose nga shfletuesi për të konfirmuar adresën e emailit të llogarisë.",
     "ssoError": "Organizata jote kërkon SSO. Përdor '$t(login.moreSignInOptions)'.",
     "blocked": "Kjo llogari është bllokuar. Kontakto ekipin e mbështetjes.",
     "signupRateLimited": "Ke bërë shumë përpjekje. Provo përsëri më vonë.",
@@ -5161,89 +5162,23 @@
     "statusFailed": "Nuk u ruajt dot.",
     "inputTitle": "Mbrojtëset e hyrjes",
     "inputDescription": "Skanon çdo hyrje me Enkrypt AI, duke përfshirë rezultatet e mjeteve. Kur Enkrypt nuk është i disponueshëm, kërkesat dërgohen pa u skanuar në vend që të refuzohen.",
-    "outputTitle": "Mbrojtëset e daljes",
-    "outputDescription": "Skanon përgjigjet me Enkrypt AI përpara se anëtarët t'i marrin ato. Është e fikur nëse nuk e aktivizoni.",
     "detectorsHint": "Bllokimi e refuzon një kërkesë të sinjalizuar. Vetëm regjistrimi e shënon atë pa e vonuar kërkesën.",
-    "detectorsHintOutput": "Bllokimi e dështon një përgjigje të sinjalizuar. Vetëm regjistrimi e shënon atë pa e vonuar përgjigjen.",
+    "blockingDelayNotice": "Enkrypt ka kufizime shpejtësie dhe kapaciteti, prandaj skanimet me bllokim mund të vonojnë kërkesat e mëdha ose ato të dërguara në periudha të ngarkuara.",
     "choiceLog": "Vetëm regjistro",
     "applyTo": "Zbato për",
     "applyToAllMembers": "Të gjithë anëtarët",
-    "applyKiloDefault": "Zbato parazgjedhjen Kilo",
-    "applyKiloDefaultEnglishNote": "Teksti i politikës së parazgjedhur të Kilo është në anglisht, sepse Kilo Gateway e zbaton saktësisht ashtu siç është shkruar.",
-    "applyKiloDefaultReplaceMessage": "Politika e parazgjedhur e Kilo është shkruar në anglisht dhe zëvendëson atë që keni vendosur te Shkelje e politikës. Teksti që keni futur në fushën e tekstit të politikës nuk mund të rikuperohet.",
     "invalidSavedTitle": "Cilësimet e ruajtura të detektorëve të hyrjes nuk mund të lexohen",
-    "invalidSavedBody": "Kërkesat bllokohen derisa detektorët e hyrjes të ruhen përsëri. Detektorët më poshtë nisin nga parazgjedhja Kilo.",
-    "invalidSavedOutputTitle": "Cilësimet e ruajtura të detektorëve të daljes nuk mund të lexohen",
-    "invalidSavedOutputBody": "Përgjigjet mbahen derisa detektorët e daljes të ruhen përsëri. Zgjidhni detektorët e daljes më poshtë.",
-    "blockingOutputNote": "Një detektor bllokues i daljes e mban përgjigjen derisa Enkrypt të ketë kontrolluar të gjithë përmbajtjen e saj. Përdorni Vetëm regjistro për të shmangur vonesën.",
+    "invalidSavedBody": "Kërkesat bllokohen derisa detektorët e hyrjes të ruhen përsëri.",
     "inputDetectorRequired": "Aktivizoni të paktën një detektor të hyrjes.",
-    "outputDetectorRequired": "Aktivizoni të paktën një detektor të daljes.",
-    "rulesTooMany": "Shtoni deri në {{max}} rregulla.",
-    "ruleIdRequired": "Jepni një ID rregulli.",
-    "ruleIdInvalid": "Një ID rregulli mund të përdorë vetëm shkronja, numra, pika, viza dhe nënviza.",
-    "ruleTextRequired": "Përshkruani çfarë ndalon ose kërkon rregulli.",
-    "keywordTooLong": "Çdo fjalë kyçe mund të jetë deri në {{max}} karaktere.",
-    "topicTooLong": "Çdo temë mund të jetë deri në {{max}} karaktere.",
-    "keywordsTooMany": "Shtoni deri në {{max}} fjalë kyçe.",
-    "topicsTooMany": "Shtoni deri në {{max}} tema.",
     "piiEntityRequired": "Zgjidhni të paktën një lloj të dhënash për t'u zbuluar.",
-    "keywordRequired": "Shtoni të paktën një fjalë kyçe.",
-    "topicRequired": "Shtoni të paktën një temë.",
-    "policyTextRequired": "Jepni tekstin e politikës.",
-    "ruleRequired": "Shtoni të paktën një rregull.",
-    "ruleIdDuplicate": "Çdo rregull ka nevojë për ID-në e vet të rregullit.",
     "piiEntities": "Të dhëna për t'u zbuluar",
-    "keywordsLabel": "Fjalë kyçe",
-    "keywordsHint": "Një fjalë kyçe për rresht.",
-    "topicsHint": "Një temë për rresht.",
-    "policyFormat": "Formati i politikës",
-    "policyFormatRules": "Rregulla të strukturuara",
-    "policyFormatRulesDescription": "Një rregull për kërkesë, me kategori dhe ashpërsi. Rekomandohet.",
-    "policyFormatText": "Tekst i politikës",
-    "policyFormatTextDescription": "Ngjitni një politikë ekzistuese si tekst i thjeshtë.",
-    "rulesEmpty": "Nuk ka ende rregulla. Çdo rregull përshkruan një gjë që hyrjet nuk duhet të përmbajnë ose të kërkojnë.",
-    "addRule": "Shto rregull",
-    "ruleNumber": "Rregulli {{number}}",
-    "ruleRemove": "Hiq rregullin {{number}}",
-    "ruleIdLabel": "ID e rregullit",
-    "ruleNameLabel": "Emri (opsional)",
-    "ruleTextLabel": "Rregulli",
-    "ruleRiskCategory": "Kategoria e rrezikut",
-    "ruleApplicability": "Shtrirja",
-    "ruleFrameworks": "Kornizat",
     "detector": {
       "promptInjection": {
         "label": "Injeksion prompti",
         "description": "Zbulon përpjekjet për të anashkaluar udhëzimet ose kufizimet e modelit."
       },
-      "policyViolation": {
-        "label": "Shkelje e politikës",
-        "description": "Shënon hyrjet që shkelin politikën e organizatës tuaj, e cila është shkruar si tekst ose rregulla.",
-        "descriptionOutput": "Shënon përgjigjet që shkelin politikën e organizatës tuaj, e cila është shkruar si tekst ose rregulla."
-      },
       "pii": {
-        "label": "PII dhe sekrete",
-        "description": "Zbulon të dhëna personale, kredenciale, adresa IP dhe URL."
-      },
-      "keywords": {
-        "label": "Fjalë kyçe të ndaluara",
-        "descriptionOutput": "Zbulon përgjigjet që përmbajnë çdo fjalë kyçe që listoni."
-      },
-      "topics": {
-        "label": "Tema",
-        "descriptionOutput": "Shënon përgjigjet për çdo temë që listoni."
-      },
-      "toxicity": {
-        "label": "Toksiciteti",
-        "description": "Zbulon gjuhë toksike, fyese, kërcënuese ose urrejtëse."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Zbulon përmbajtje seksuale ose ndryshe të papërshtatshme për punë."
-      },
-      "bias": {
-        "label": "Paragjykim",
-        "description": "Zbulon gjuhë të paragjykuar ose diskriminuese."
+        "label": "PII dhe sekrete"
       }
     },
     "pii": {
@@ -5254,39 +5189,7 @@
       "secrets": {
         "label": "Sekrete",
         "description": "Çelësa API, tokena, fjalëkalime."
-      },
-      "ipAddress": {
-        "label": "Adresa IP",
-        "description": "Adresa IPv4 dhe IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Adresa uebi."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Siguria dhe mashtrimi",
-      "safetyHarm": "Siguria dhe dëmtimi",
-      "privacyDataProtection": "Privatësia dhe mbrojtja e të dhënave",
-      "brandReputationTrust": "Marka dhe reputacioni",
-      "biasFairnessEthical": "Paragjykimi dhe drejtësia",
-      "legalIpLiability": "Përgjegjësia ligjore dhe e pronësisë intelektuale",
-      "productMisuse": "Keqpërdorimi i produktit",
-      "performanceQuality": "Performanca dhe cilësia"
-    },
-    "applicability": {
-      "user": "Hyrja e përdoruesit",
-      "userAssistant": "Hyrja e përdoruesit dhe përgjigjet"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Akti i BE-së për IA",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

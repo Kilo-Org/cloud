@@ -358,6 +358,30 @@ describe('POST /api/auth/passkey/register', () => {
     expect(mockVerifyRegistration).not.toHaveBeenCalled();
   });
 
+  it('refuses enrollment when the fresh auth_time came from a step-up, not a sign-in', async () => {
+    mockGetUserFromAuth.mockResolvedValue({
+      user: { ...fakeUser, is_admin: true },
+      authFailedResponse: null,
+      webSessionId: 'session-1',
+      authenticatedAt: Math.floor(Date.now() / 1000) - 60,
+      authTimeFromStepUp: true,
+    } as never);
+    mockEvaluateStepUp.mockResolvedValue({
+      state: { status: 'required' },
+      proof: null,
+      passkeyCount: 0,
+    } as never);
+
+    const response = await POST(
+      createRequest({ action: 'verify', challengeId, response: attestation })
+    );
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'REAUTH_REQUIRED' });
+    expect(mockEvaluateStepUp).toHaveBeenCalled();
+    expect(mockVerifyRegistration).not.toHaveBeenCalled();
+  });
+
   it('refuses the options step for a stale admin enrollment', async () => {
     mockGetUserFromAuth.mockResolvedValue({
       user: { ...fakeUser, is_admin: true },

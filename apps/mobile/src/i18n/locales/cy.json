@@ -4155,6 +4155,7 @@
   },
   "authErrors": {
     "differentOauth": "Mae cyfrif eisoes yn defnyddio'r cyfeiriad e-bost hwn gyda dull mewngofnodi gwahanol. Rhowch gynnig ar ddull arall neu dewiswch '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "I orffen trosglwyddo eich cyfrif, mewngofnodwch drwy e-bost neu yn eich porwr i gadarnhau cyfeiriad e-bost eich cyfrif.",
     "ssoError": "Mae'ch sefydliad yn mynnu SSO. Defnyddiwch '$t(login.moreSignInOptions)'.",
     "blocked": "Mae'r cyfrif hwn wedi'i flocio. Cysylltwch â'r tîm cymorth.",
     "signupRateLimited": "Rydych wedi rhoi cynnig gormod o weithiau. Rhowch gynnig eto yn nes ymlaen.",
@@ -5537,89 +5538,23 @@
     "statusFailed": "Methu cadw.",
     "inputTitle": "Mesurau diogelu mewnbwn",
     "inputDescription": "Mae'n sganio pob mewnbwn gydag Enkrypt AI, gan gynnwys canlyniadau offer. Pan nad yw Enkrypt ar gael, anfonir ceisiadau heb eu sganio yn hytrach na'u gwrthod.",
-    "outputTitle": "Mesurau diogelu allbwn",
-    "outputDescription": "Mae'n sganio ymatebion gydag Enkrypt AI cyn i aelodau eu derbyn. Wedi diffodd oni bai eich bod yn ei droi ymlaen.",
     "detectorsHint": "Mae Blocio yn gwrthod cais sydd wedi'i nodi. Mae Cofnodi yn unig yn ei gofnodi heb oedi'r cais.",
-    "detectorsHintOutput": "Mae Blocio yn gwneud i ymateb sydd wedi'i nodi fethu. Mae Cofnodi yn unig yn ei gofnodi heb oedi'r ymateb.",
+    "blockingDelayNotice": "Mae gan Enkrypt derfynau cyflymder a chapasiti, felly gall sganiau sy'n blocio oedi ceisiadau mawr neu geisiadau a anfonir ar adegau prysur.",
     "choiceLog": "Cofnodi yn unig",
     "applyTo": "Cymhwyso i",
     "applyToAllMembers": "Pob aelod",
-    "applyKiloDefault": "Cymhwyso Rhagosodiad Kilo",
-    "applyKiloDefaultEnglishNote": "Mae testun polisi rhagosodedig Kilo yn Saesneg, oherwydd bod Kilo Gateway yn ei gymhwyso'n union fel y'i hysgrifennwyd.",
-    "applyKiloDefaultReplaceMessage": "Mae polisi rhagosodedig Kilo wedi'i ysgrifennu yn Saesneg ac yn disodli'r hyn a osodwyd gennych yn Torri polisi. Ni ellir adfer y testun a gofnodwyd gennych yn y maes testun polisi.",
     "invalidSavedTitle": "Methu darllen y gosodiadau synwyryddion mewnbwn sydd wedi'u cadw",
-    "invalidSavedBody": "Mae ceisiadau'n cael eu blocio nes bod y synwyryddion mewnbwn yn cael eu cadw eto. Mae'r synwyryddion isod yn dechrau o Ragosodiad Kilo.",
-    "invalidSavedOutputTitle": "Methu darllen y gosodiadau synwyryddion allbwn sydd wedi'u cadw",
-    "invalidSavedOutputBody": "Mae ymatebion yn cael eu dal yn ôl nes bod y synwyryddion allbwn yn cael eu cadw eto. Dewiswch synwyryddion allbwn isod.",
-    "blockingOutputNote": "Mae synhwyrydd allbwn sy'n blocio yn dal ymateb nes bod Enkrypt wedi gwirio'r cyfan. Defnyddiwch Cofnodi yn unig i osgoi'r oedi.",
+    "invalidSavedBody": "Mae ceisiadau'n cael eu blocio nes bod y synwyryddion mewnbwn yn cael eu cadw eto.",
     "inputDetectorRequired": "Trowch o leiaf un synhwyrydd mewnbwn ymlaen.",
-    "outputDetectorRequired": "Trowch o leiaf un synhwyrydd allbwn ymlaen.",
-    "rulesTooMany": "Ychwanegwch hyd at {{max}} o reolau.",
-    "ruleIdRequired": "Rhowch ID rheol.",
-    "ruleIdInvalid": "Dim ond llythrennau, rhifau, dotiau, cysylltnodau a thanlinellau y gall ID rheol eu cynnwys.",
-    "ruleTextRequired": "Disgrifiwch beth mae'r rheol yn ei wahardd neu'n ei fynnu.",
-    "keywordTooLong": "Gall pob allweddair fod hyd at {{max}} nod.",
-    "topicTooLong": "Gall pob pwnc fod hyd at {{max}} nod.",
-    "keywordsTooMany": "Ychwanegwch hyd at {{max}} o allweddeiriau.",
-    "topicsTooMany": "Ychwanegwch hyd at {{max}} o bynciau.",
     "piiEntityRequired": "Dewiswch o leiaf un math o ddata i'w ganfod.",
-    "keywordRequired": "Ychwanegwch o leiaf un allweddair.",
-    "topicRequired": "Ychwanegwch o leiaf un pwnc.",
-    "policyTextRequired": "Nodwch y testun polisi.",
-    "ruleRequired": "Ychwanegwch o leiaf un rheol.",
-    "ruleIdDuplicate": "Rhaid i bob rheol gael ei ID rheol ei hun.",
     "piiEntities": "Data i'w ganfod",
-    "keywordsLabel": "Allweddeiriau",
-    "keywordsHint": "Un allweddair i bob llinell.",
-    "topicsHint": "Un pwnc i bob llinell.",
-    "policyFormat": "Fformat y polisi",
-    "policyFormatRules": "Rheolau strwythuredig",
-    "policyFormatRulesDescription": "Un rheol i bob gofyniad, gyda chategori a difrifoldeb. Argymhellir.",
-    "policyFormatText": "Testun polisi",
-    "policyFormatTextDescription": "Gludwch bolisi sy'n bodoli eisoes fel testun plaen.",
-    "rulesEmpty": "Dim rheolau eto. Mae pob rheol yn disgrifio un peth na ddylai mewnbynnau ei gynnwys na gofyn amdano.",
-    "addRule": "Ychwanegu rheol",
-    "ruleNumber": "Rheol {{number}}",
-    "ruleRemove": "Tynnu rheol {{number}}",
-    "ruleIdLabel": "ID y rheol",
-    "ruleNameLabel": "Enw (dewisol)",
-    "ruleTextLabel": "Rheol",
-    "ruleRiskCategory": "Categori risg",
-    "ruleApplicability": "Cwmpas",
-    "ruleFrameworks": "Fframweithiau",
     "detector": {
       "promptInjection": {
         "label": "Chwistrellu anogwyr",
         "description": "Mae'n canfod ymdrechion i ddiystyru cyfarwyddiadau neu i jailbreakio'r model."
       },
-      "policyViolation": {
-        "label": "Torri polisi",
-        "description": "Mae'n nodi mewnbynnau sy'n torri polisi eich sefydliad, wedi'i ysgrifennu fel testun neu reolau.",
-        "descriptionOutput": "Mae'n nodi ymatebion sy'n torri polisi eich sefydliad, wedi'i ysgrifennu fel testun neu reolau."
-      },
       "pii": {
-        "label": "PII a chyfrinachau",
-        "description": "Mae'n canfod data personol, manylion mewngofnodi, cyfeiriadau IP ac URLau."
-      },
-      "keywords": {
-        "label": "Allweddeiriau gwaharddedig",
-        "descriptionOutput": "Mae'n canfod ymatebion sy'n cynnwys unrhyw allweddair rydych chi'n ei restru."
-      },
-      "topics": {
-        "label": "Pynciau",
-        "descriptionOutput": "Mae'n nodi ymatebion am unrhyw bwnc rydych chi'n ei restru."
-      },
-      "toxicity": {
-        "label": "Gwenwyndra",
-        "description": "Mae'n canfod iaith wenwynig, sarhaus, fygythiol neu atgas."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Mae'n canfod cynnwys rhywiol neu gynnwys arall sy'n anaddas i'r gweithle."
-      },
-      "bias": {
-        "label": "Rhagfarn",
-        "description": "Mae'n canfod iaith ragfarnllyd neu wahaniaethol."
+        "label": "PII a chyfrinachau"
       }
     },
     "pii": {
@@ -5630,39 +5565,7 @@
       "secrets": {
         "label": "Cyfrinachau",
         "description": "Allweddi API, tocynnau, cyfrineiriau."
-      },
-      "ipAddress": {
-        "label": "Cyfeiriadau IP",
-        "description": "Cyfeiriadau IPv4 ac IPv6."
-      },
-      "url": {
-        "label": "URLau",
-        "description": "Cyfeiriadau gwe."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Diogeledd a thwyll",
-      "safetyHarm": "Diogelwch a niwed",
-      "privacyDataProtection": "Preifatrwydd a diogelu data",
-      "brandReputationTrust": "Brand ac enw da",
-      "biasFairnessEthical": "Rhagfarn a thegwch",
-      "legalIpLiability": "Atebolrwydd cyfreithiol ac eiddo deallusol",
-      "productMisuse": "Camddefnyddio cynnyrch",
-      "performanceQuality": "Perfformiad ac ansawdd"
-    },
-    "applicability": {
-      "user": "Mewnbwn defnyddiwr",
-      "userAssistant": "Mewnbwn defnyddiwr ac ymatebion"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Deddf AI yr UE",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

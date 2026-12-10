@@ -47,6 +47,8 @@ export type PasskeyManagementApprovalSession = {
   email: string;
   /** Unix seconds when this browser session signed in. */
   authenticatedAt?: number;
+  /** True when `authenticatedAt` reflects a passkey step-up rather than the SSO sign-in. */
+  authTimeFromStepUp?: boolean;
   /** WorkOS organization this session authenticated through, when it used SSO. */
   ssoSourceOrganizationId?: string;
 };
@@ -105,6 +107,7 @@ export async function evaluatePasskeyManagementApproval(params: {
 
   const signedInAt = params.session.authenticatedAt;
   if (
+    params.session.authTimeFromStepUp === true ||
     typeof signedInAt !== 'number' ||
     Date.now() - signedInAt * 1000 > STEP_UP_ENROLLMENT_FRESH_SIGNIN_MS
   ) {

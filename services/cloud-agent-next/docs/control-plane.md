@@ -755,8 +755,14 @@ These keep their current owners and evidence; the rewrite ports them, it does no
   stop returns the logical deletion as successful with `cleanup: 'pending'`, retains the deletion
   journal and runtime locations and writes no completion tombstone. A retry of the same worktree
   resumes that journal; only confirmed cleanup of every location writes the tombstone and returns
-  `cleanup: 'complete'`. Pending cleanup is explicit and requires a retry; no background reconciler
-  is implied.
+  `cleanup: 'complete'`. The 5-minute scheduled sweep also resumes a pending deletion from that
+  journal, so a provider that confirms asynchronously finishes without another user request. The
+  sweep takes only a deletion that started at least two minutes ago and whose content removal
+  already committed (no session row remains) and that still has a runtime location, so a rejected
+  request is never deleted later; it retries for at most six hours after the deletion started, and
+  a deletion older than that needs an explicit retry. Every step of a resumed deletion is
+  idempotent, and hard authorization or identity failures stay hard failures instead of becoming
+  cleanup retries.
 
 ### Environment snapshots
 
@@ -1210,6 +1216,49 @@ Delivery is best effort; clients also refetch on view open, focus and reconnect.
 - After `welcome`, the wrapper writes `events_dropped` and then the buffer in order, removing each
   frame only after its write succeeds. It reports itself connected (and starts heartbeats) only after
   the whole flush succeeds; a failed flush is a failed connect attempt and keeps the unsent suffix.
+
+### Workspace-first runtime (`sandbox_v1`)
+
+A workspace can be prepared, inspected and used before any chat exists. Its state lives in the
+Sandbox DO's `workspace_spec` row, not in a route: contract (`sandbox_v1` or
+`legacy_chat_workspace`), pinned harness (`kilo2`), origin, mode, placement, payer, directory,
+idle timeout, and the preparation journal (`spec_revision`, `allocation_generation`,
+`prepare_attempt`, `prepare_deadline_at`, `ready_generation`, `setup_executed_generation`,
+`last_error`). The idle check reads that row first, so a workspace timeout wins over every
+origin-derived default; snapshots use its owner, so capture and restore do not wait for a route.
+
+- Capability: a wrapper that runs the workspace-first runtime advertises `sandboxV1: true` in
+  `hello`; the DO echoes it in `welcome`. A `sandbox_v1` workspace refuses a wrapper without it,
+  answers `shutdown { reason: 'sandbox_runtime_outdated' }`, and closes 1008, so an old wrapper
+  never runs a partially supported workspace. The hello fallback ladder drops `sandboxV1` before
+  the older capability sets, so an old Worker still accepts a new wrapper.
+- `sandbox.prepare` carries the workspace id, the reserved `workspace_<uuid>` first-chat identity,
+  the directory, `/workspace` alias, mode, spec revision, repositories or snapshot, env, and
+  setup/start commands. It carries git credentials only: no Kilo token, because no chat holds
+  inference authority yet. The wrapper restores, clones, or creates the workspace, runs setup and
+  starts, and stamps it. A later `session.prepare` of the first chat sees the same stamp and skips
+  duplicate setup. A blank workspace stamps beside its directory.
+- Processes: `sandbox.process.start|signal|credit|output|exit|output.read` are durable handles. The
+  wrapper appends each process's output to a bounded private ring file (`4 MiB` per process,
+  `16 MiB` aggregate) and streams only under the DO's byte credit, so heavy stdout never grows
+  wrapper memory and never delays control frames. The DO persists the process row in
+  `sandbox_processes` and reconciles it from the inventory in `hello` and every heartbeat, so an
+  eviction cannot invent or forget a live process. The idle and snapshot fences read SQLite.
+  Terminal process records and their idempotency keys expire after 24 hours. A
+  `sandbox.process.output` or `sandbox.file.data` frame bypasses the serial lifecycle queue.
+- Files: `sandbox.file.op|write.begin|write.chunk|write.end` and `sandbox.file.data`. The wrapper
+  resolves every path segment by segment from a pinned workspace `dirfd` with
+  `openat(O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)`, and runs the leaf read/write/mkdir/rename/unlink
+  relative to the pinned parent with `O_NOFOLLOW|O_NONBLOCK` plus a regular-file `fstat`. Writes
+  publish through a temp file and `renameat` in the same parent. Symlinks, special files and root
+  deletion are refused; listing is paginated and recursive delete is bounded. Decoded content is
+  capped at `10 MiB` per file and `16 MiB` in flight per DO.
+- Workload environment: processes inherit a minimal base plus the caller's non-reserved names.
+  Platform control variables, inherited Git credentials and Git configuration overrides never
+  reach a workload. Processes run as `kilo-workload` (UID/GID 10001 in managed images). The wrapper
+  refuses to start them when a separate workload identity is unavailable.
+- `sandbox.changes` serves `git diff` for a workspace with no chat; a blank workspace answers
+  `sandbox_has_no_repository`.
 
 ### Preparation (`session.prepare`, idempotent per session)
 
@@ -1954,7 +2003,9 @@ remain decisive. No inspected validator enforces task-branch names or parses rec
 The EC2 host redirects workload HTTP and TLS traffic to its proxy. The proxy requests policy with
 proof tied to the current AWS instance and allocation. The Worker rechecks the owner connection
 and durable allocation before returning policy or allowing managed SCM. The Worker route owns
-credential redemption and request forwarding. See [AWS network access](aws-network-access.md).
+credential redemption and request forwarding. A GitHub GraphQL `POST` sends its JSON body, up to
+6 MiB, with the SCM decision because the `kgh2` policy inspects that body; every other SCM body
+stays on the proxy's upstream path. See [AWS network access](aws-network-access.md).
 
 **Intentionally denied**
 

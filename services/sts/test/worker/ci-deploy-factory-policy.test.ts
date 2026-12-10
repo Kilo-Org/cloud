@@ -1,12 +1,10 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CLOUDFLARE_DEPLOY_PINS } from '../../src/constants';
-import { deployTokenPolicies } from '../../src/dos/DeployTokenDO';
 import { handleRequest } from '../../src/http';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
-import { bundleFolder, cloudflareDeployGrant, policyFileProblems } from '../../src/policy/schema';
+import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
 import { env } from './test-env';
 
@@ -71,55 +69,15 @@ describe('shipped ci-deploy-factory policy', () => {
         events: ['push', 'workflow_dispatch'],
         directWorkflow: true,
       },
-      dynamic: [
-        {
-          grant: 'cloudflare-deploy',
-          permissionSet: 'factory-workers-deploy',
-          permissionGroups: [
-            {
-              id: 'e086da7e2179491d91ee5f35b3ca210a',
-              name: 'Workers Scripts Write',
-              scope: 'account',
-            },
-          ],
-          zones: [],
-          intendedScripts: ['factory', 'factory-vault'],
-          intendedRoutes: [],
-          ttlSeconds: 900,
-          maxActive: 2,
-          maxPerHour: 12,
-        },
-      ],
+      dynamic: [],
     });
     if (policy === null) throw new Error(`${DEPLOY_WORKLOAD} is not served in production`);
-    expect(policy.dynamic[0]).toHaveProperty('scriptTags', {});
     expect(policyFileProblems(policy)).toEqual([]);
     expect(bundleFolder(policy)).toEqual({ root: '/ci', path: `/ci/${DEPLOY_WORKLOAD}` });
     expect(policyIndex.get('staging', DEPLOY_WORKLOAD)).toBeNull();
   });
 
-  it('uses only the named Worker resource when constructing a scoped token', () => {
-    const policy = policyIndex.get('production', DEPLOY_WORKLOAD);
-    const grant = policy === null ? undefined : cloudflareDeployGrant(policy);
-    if (grant === undefined) throw new Error('Factory deploy grant not loaded');
-    const account = '1'.repeat(32);
-    const scriptTag = '2'.repeat(32);
-    expect(
-      deployTokenPolicies(account, grant, { scriptTag, pins: CLOUDFLARE_DEPLOY_PINS })
-    ).toEqual([
-      {
-        effect: 'allow',
-        permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id }],
-        resources: {
-          [`com.cloudflare.api.account.${account}`]: {
-            [`com.cloudflare.edge.worker.script.${scriptTag}`]: '*',
-          },
-        },
-      },
-    ]);
-  });
-
-  it.each(['push', 'workflow_dispatch'])('issues it to the deploy job on %s', async event => {
+  it.each(['push', 'workflow_dispatch'])('verifies the deploy job identity on %s', async event => {
     const { verify } = await fixture('production');
     expect(await verify(claims({ event }))).toMatchObject({
       status: 'verified',
@@ -170,7 +128,7 @@ describe('shipped ci-deploy-factory policy', () => {
     for (const [body, status, result] of [
       [{ permissionSet: 'factory-workers-deploy' }, 400, { status: 'invalid_request' }],
       ...[{}, { script: 'factory' }, { script: 'factory-vault' }, { script: 'unlisted' }].map(
-        body => [body, 403, { status: 'denied', reason: 'script_not_allowed' }] as const
+        body => [body, 403, { status: 'denied', reason: 'grant_not_allowed' }] as const
       ),
     ] as const) {
       const response = await handleRequest(

@@ -69,16 +69,32 @@ export async function requireBriefingContext(
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Briefing context is no longer accessible' });
   return context;
 }
+/**
+ * The tenant a preferences read may expose: a delegated personal grant sees
+ * only the personal context, an organization-bound credential only its own
+ * organization. Absent for an ordinary first-party session (all contexts).
+ */
+export type BriefingTenantScope =
+  | { kind: 'personal' }
+  | { kind: 'organization'; organizationId: string };
+
 export async function getBriefingPreferences(
   userId: string,
   timezone = 'UTC',
-  language = 'en'
+  language = 'en',
+  tenant?: BriefingTenantScope
 ): Promise<BriefingPreferences> {
   const [row] = await db
     .select()
     .from(agent_briefing_preferences)
     .where(eq(agent_briefing_preferences.kilo_user_id, userId));
-  const contexts = await briefingContexts(userId);
+  const contexts = (await briefingContexts(userId)).filter(
+    context =>
+      tenant === undefined ||
+      (tenant.kind === 'personal'
+        ? context.organizationId === null
+        : context.organizationId === tenant.organizationId)
+  );
   const settings = await db
     .select()
     .from(agent_briefing_context_preferences)
@@ -116,7 +132,8 @@ export async function saveBriefingPreferences(
       | 'language'
       | 'notificationsEnabled'
     >
-  >
+  >,
+  tenant?: BriefingTenantScope
 ) {
   await db.transaction(async tx => {
     await tx
@@ -175,7 +192,7 @@ export async function saveBriefingPreferences(
       })
       .where(eq(agent_briefing_preferences.kilo_user_id, userId));
   });
-  return getBriefingPreferences(userId);
+  return getBriefingPreferences(userId, 'UTC', 'en', tenant);
 }
 export async function briefingContextSettings(userId: string, organizationId?: string | null) {
   const preferences = await getBriefingPreferences(userId);

@@ -7,6 +7,7 @@ import {
   completeEmailLink,
   finishEmailSignIn,
   readEmailLink,
+  settleEmailStart,
   startEmail,
   verifyEmailCode,
 } from '../email/store';
@@ -21,6 +22,7 @@ import {
   ssoAuthorityForConnection,
   ssoAuthorityForDomain,
 } from '../../sso-authority/ports';
+import { liveBrowserSession } from '../passkey/store';
 import { sessionAccountIdByToken } from '../../sso-authority/prefetch';
 import {
   type MembershipCheck,
@@ -126,6 +128,12 @@ export type CompleteFlowInput = {
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
   expectedAccount?: string;
+  /**
+   * The hash of the issuer session cookie the callback presented, for an automatic device
+   * renewal: its stored return path names that session, and the settlement refuses unless the
+   * request's session is still the live one of the same account.
+   */
+  currentSessionTokenHash?: Uint8Array;
   cliOrgSso?: CliOrgSsoBinding & { sessionTokenHash: Uint8Array | null };
   /**
    * The live authority of the connection the identity named, resolved by the caller before the
@@ -189,6 +197,8 @@ export type StartEmailInput = {
   returnTo: string;
   /** The connecting address; its network may start at most 30 emails an hour. */
   clientIp: string | null;
+  /** Whether this start itself passed Turnstile (browser starts), as opposed to device attestation. */
+  turnstilePassed: boolean;
 };
 
 /**
@@ -199,7 +209,7 @@ export type StartEmailInput = {
  * spent (migration 0020); nothing was stored, so nothing may be mailed.
  */
 export type StartEmailResult =
-  | { outcome: 'stored'; withCode: boolean; expiresAt: Date }
+  | { outcome: 'stored'; id: string; withCode: boolean; expiresAt: Date }
   | { outcome: 'rate_limited'; retryAfterSeconds: number }
   | { outcome: 'sso_required' | 'send_limited' };
 
@@ -207,6 +217,8 @@ export type RedeemedEmail = {
   outcome: 'redeemed_email';
   returnTo: string;
   email: string;
+  /** Whether the redeemed challenge's own start passed Turnstile. */
+  turnstilePassed: boolean;
 };
 
 export type ResolvedEmailSignIn = Pick<
@@ -326,9 +338,10 @@ export type CompleteSignUpResult =
  * What an address's domain says about SSO on the sign-in page's one address form: `none` has no
  * single active connection or no policy that starts SSO (the email sign-in runs), `optional` has
  * one whose org enforces SSO only optionally (the form offers the choice, src/signin/pages.ts),
- * and `sso` has one whose org requires SSO (the form starts SSO at once).
+ * `sso` has one whose org requires SSO (the form starts SSO at once), and `unavailable` means the
+ * live authority read failed, so the page retries instead of presenting an email sign-in.
  */
-export type SsoDispatch = 'none' | 'optional' | 'sso';
+export type SsoDispatch = 'none' | 'optional' | 'sso' | 'unavailable';
 
 export type ProviderSignInStore = {
   startFlow(input: StartFlowInput): Promise<StartFlowResult>;
@@ -353,8 +366,25 @@ export type ProviderSignInStore = {
     organization: string | null;
     appOrganizationId: string | null;
   } | null>;
+  /**
+   * The live issuer session a token hash names, when one may still act: the callback compares it
+   * with a renewal's bound session before it offers a form bound to that session. Reads only.
+   */
+  readRenewalSession?(
+    tokenHash: Uint8Array
+  ): Promise<{ sessionId: string; accountId: string } | null>;
   completeFlow(input: CompleteFlowInput): Promise<CompleteFlowResult>;
   localSignInOwner(provider: FlowProvider | 'email', subject: string): Promise<string | undefined>;
+  /**
+   * Settles one stored start once its mailer answered: a delivered start supersedes the
+   * address's earlier pending codes, an undelivered one exhausts only itself so the code
+   * already in the user's inbox stays valid. Optional for stores without the email side.
+   */
+  settleEmailStart?(input: {
+    emailHash: Uint8Array;
+    id: string;
+    delivered: boolean;
+  }): Promise<void>;
   startEmail(input: StartEmailInput): Promise<StartEmailResult>;
   verifyEmailCode(input: VerifyCodeInput): Promise<VerifyCodeResult>;
   completeEmailLink(input: EmailLinkInput): Promise<EmailLinkResult>;
@@ -483,6 +513,11 @@ export function identityStoreProviderSignIn(
       freshSso === null ? null : await ssoAuthorityForConnection(freshSso, connectionId),
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
+    readRenewalSession: async tokenHash =>
+      await store.transaction(async tx => {
+        const live = await liveBrowserSession(tx, tokenHash);
+        return live === undefined ? null : { sessionId: live.id, accountId: live.accountId };
+      }),
     completeFlow: async input => {
       const authority =
         input.provider === 'workos' &&
@@ -523,6 +558,7 @@ export function identityStoreProviderSignIn(
       if (await ssoRequiredForDomain(freshSso, input.email)) return { outcome: 'sso_required' };
       return await store.transaction(tx => startEmail(tx, input));
     },
+    settleEmailStart: input => store.transaction(tx => settleEmailStart(tx, input)),
     verifyEmailCode: async input => {
       const decision = await store.drizzle(db =>
         ssoRequiredForSignIn(db, freshSso, { kind: 'email_code', emailHash: input.emailHash })

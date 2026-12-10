@@ -1,4 +1,4 @@
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -163,6 +163,7 @@ import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
+  hasWebSessionSignOutAttempt,
   readWebSessionPepper,
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
@@ -1007,6 +1008,23 @@ async function runWithPasskeyManagement(
 // ids.
 const DeviceSessionIdSchema = z.guid();
 
+/**
+ * A delegated MCP caller must never read or replace the account's push
+ * registrations: registering its own token would take over the account's
+ * notifications (and overwrite the row's `uts_sid`), and reading them hands
+ * out live device tokens. First-party delivery grants keep their path.
+ */
+function refuseDelegatedPushAccess(ctx: {
+  utsVerifiedScope?: string;
+  utsPersonalScopeOnly?: true;
+}): void {
+  if (ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE || ctx.utsPersonalScopeOnly === true) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Push registrations are not available to a delegated caller',
+    });
+  }
+}
 export const userRouter = createTRPCRouter({
   getPaidCreditPolicy: baseProcedure.query(() =>
     getPaidCreditPolicyPresentation(PAID_CREDIT_EXPIRATION_EFFECTIVE_AT)
@@ -1519,20 +1537,28 @@ export const userRouter = createTRPCRouter({
         ctx,
         { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
         async () => {
+          // UTS ends the account's sessions before the pepper rotates: an unconfirmed end leaves
+          // the pepper untouched, so the app's retry repeats the same sign-out. The app sends
+          // one `attemptId` per confirmation, so its retry names the exact batch the first
+          // attempt committed while a second, independent confirmation names a new one and ends
+          // the sessions that appeared in between. That key also makes the local rotation
+          // idempotent: the retry must not rotate the pepper again and end a session created
+          // after the first response was lost. Without it (an older app), the primary pepper keys
+          // the operation, never the request's replica snapshot: after a rotation that replica may
+          // lag, and a later sign-out must end its own batch instead of replaying one an earlier
+          // sign-out already ended. The `mobile:` prefix keeps this batch distinct from a staff or
+          // web sign-out that named the same pepper.
+          const attemptKey =
+            input?.attemptId === undefined ? undefined : `mobile:attempt:${input.attemptId}`;
+          if (
+            attemptKey !== undefined &&
+            (await hasWebSessionSignOutAttempt(ctx.user.id, attemptKey))
+          ) {
+            return null;
+          }
           if (requiresUtsSignOutConfirmation()) {
-            // UTS ends the account's sessions before the pepper rotates: an unconfirmed end leaves
-            // the pepper untouched, so the app's retry repeats the same sign-out. The app sends
-            // one `attemptId` per confirmation, so its retry names the exact batch the first
-            // attempt committed while a second, independent confirmation names a new one and ends
-            // the sessions that appeared in between. Without it (an older app), the primary
-            // pepper keys the operation, never the request's replica snapshot: after a rotation
-            // that replica may lag, and a later sign-out must end its own batch instead of
-            // replaying one an earlier sign-out already ended. The `mobile:` prefix keeps this
-            // batch distinct from a staff or web sign-out that named the same pepper.
             const endedSession =
-              input?.attemptId === undefined
-                ? `mobile:pepper:${(await readWebSessionPepper(ctx.user.id)) ?? 'none'}`
-                : `mobile:attempt:${input.attemptId}`;
+              attemptKey ?? `mobile:pepper:${(await readWebSessionPepper(ctx.user.id)) ?? 'none'}`;
             const environment = utsSignOutEnvironment();
             if (
               environment === null ||
@@ -1545,7 +1571,11 @@ export const userRouter = createTRPCRouter({
               });
             }
           }
-          return revokeWebSessions(ctx.user.id);
+          return revokeWebSessions(
+            ctx.user.id,
+            undefined,
+            attemptKey === undefined ? undefined : { attemptKey }
+          );
         }
       );
       if (revocation) {
@@ -1896,21 +1926,26 @@ export const userRouter = createTRPCRouter({
     .input(AutocompleteMetricsInputSchema)
     .output(AutocompleteMetricsOutputSchema)
     .query(async ({ ctx, input }) => {
-      const { viewType, period } = input;
+      const { period } = input;
       const userId = ctx.user.id;
-
-      if (viewType !== 'personal' && viewType !== 'all') {
+      let viewType = input.viewType;
+      if (viewType === 'personal') {
+        assertSignedOrganizationScope(ctx, undefined);
+      } else if (viewType === 'all') {
+        if (ctx.utsPersonalScopeOnly === true) {
+          viewType = 'personal';
+        } else if (ctx.signedOrganizationId !== undefined) {
+          viewType = ctx.signedOrganizationId;
+          await ensureOrganizationAccess(ctx, viewType);
+        }
+      } else {
         await ensureOrganizationAccess(ctx, viewType);
       }
-
       const dateThreshold = getDateThreshold(period);
-
-      // Build where conditions based on view type, filtering for autocomplete model
       const conditions = [
         eq(microdollar_usage.kilo_user_id, userId),
         eq(microdollar_usage.model, AUTOCOMPLETE_MODEL),
       ];
-
       if (viewType === 'personal') {
         conditions.push(isNull(microdollar_usage.organization_id));
       } else if (viewType !== 'all') {
@@ -2383,6 +2418,7 @@ export const userRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      refuseDelegatedPushAccess(ctx);
       // A token belongs to the account that registered it. A device that
       // switches accounts releases the token with unregisterPushToken first. A
       // UTS delivery grant may also take over a token whose other row was
@@ -2472,6 +2508,7 @@ export const userRouter = createTRPCRouter({
       ])
     )
     .mutation(async ({ ctx, input }) => {
+      refuseDelegatedPushAccess(ctx);
       if (!('registration' in input) && ctx.userBearerFamily === 'uts') {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -2545,6 +2582,7 @@ export const userRouter = createTRPCRouter({
         })
     )
     .mutation(async ({ ctx, input }) => {
+      refuseDelegatedPushAccess(ctx);
       const sessionId = isSessionTokenKind(input.kind) ? (input.sessionId ?? null) : null;
       if (sessionId !== null) {
         const platform = input.kind === 'ios_session_activity' ? 'ios' : 'android';
@@ -2743,6 +2781,7 @@ export const userRouter = createTRPCRouter({
       ])
     )
     .mutation(async ({ ctx, input }) => {
+      refuseDelegatedPushAccess(ctx);
       const guarded = 'registrations' in input;
       if (!guarded && ctx.userBearerFamily === 'uts') {
         throw new TRPCError({
@@ -2810,6 +2849,7 @@ export const userRouter = createTRPCRouter({
   getMyPushTokens: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .query(async ({ ctx }) => {
+      refuseDelegatedPushAccess(ctx);
       return db
         .select({
           token: user_push_tokens.token,

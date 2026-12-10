@@ -376,6 +376,56 @@ it('orders block/unblock and does not restore an erased subject', async () => {
   expect((await owner.query('select id from uts.accounts where id=$1', [id])).rowCount).toBe(0);
 });
 
+it('unblocks and removes the last passkey in one snapshot, landing in credential recovery without a same-millisecond retry loop', async () => {
+  const passkeys: Snapshot['passkeys'] = [
+    {
+      credential_id: randomBytes(32).toString('base64url'),
+      public_key: 'AQID',
+      sign_count: 7,
+      transports: ['internal'],
+      backup_eligible: false,
+      backed_up: false,
+      aaguid: null,
+      name: 'Test passkey',
+      user_handle: Buffer.alloc(32, 1).toString('base64url'),
+      created_at: linkedAt,
+    },
+  ];
+  const first = { ...account(), passkeys };
+  const id = first.app_user_id;
+  expect(await write(first)).toMatchObject({ outcome: 'imported' });
+  expect(await write({ ...first, status: 'blocked', source_version: 101 })).toMatchObject({
+    outcome: 'imported',
+  });
+  await owner.query(`update uts.accounts set blocked_at=now()-interval '61 seconds' where id=$1`, [
+    id,
+  ]);
+  // One snapshot both unblocks (status back to active) and omits the only passkey: the
+  // unblock and the recovery containment land in one transaction, which must settle as
+  // blocked-for-recovery in a single attempt, publishing no unblocked_account entry.
+  const result = await write({ ...first, source_version: 102, passkeys: [] });
+  expect(result).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+  if (!('feedEntries' in result)) throw new Error('expected feed entries on the refusal');
+  expect(result.feedEntries?.map(entry => entry.kind)).toContain('blocked_account');
+  expect(result.feedEntries?.map(entry => entry.kind)).not.toContain('unblocked_account');
+  expect(
+    (
+      await owner.query(
+        `select status, credential_recovery_required from uts.accounts where id=$1`,
+        [id]
+      )
+    ).rows
+  ).toEqual([{ status: 'blocked', credential_recovery_required: true }]);
+  expect(
+    (
+      await owner.query(
+        `select kind from uts.revocations where subject_id=$1 and kind='unblocked_account'`,
+        [id]
+      )
+    ).rowCount
+  ).toBe(0);
+});
+
 it('applies a blocked status and a changed mailbox from the same snapshot', async () => {
   const first = account();
   const subject = first.app_user_id;

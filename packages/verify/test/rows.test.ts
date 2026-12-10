@@ -481,6 +481,18 @@ describe('row 7: sub, jti and client_id present', () => {
       route: uts,
       expected: OK,
     },
+    {
+      name: 'an sso_org claim of an SSO sign-in is accepted on a UTS token',
+      token: h => sign(h.uts, utsClaims({ sso_org: 'org_01JA3F8W2X9YV6T5S4R3Q2P1N0' })),
+      route: uts,
+      expected: OK,
+    },
+    {
+      name: 'an empty sso_org claim is refused',
+      token: h => sign(h.uts, utsClaims({ sso_org: '' })),
+      route: uts,
+      expected: invalid('claims'),
+    },
   ]);
 });
 
@@ -869,6 +881,7 @@ describe('error responses', () => {
     expect(result).toMatchObject({
       ok: true,
       issuerKind: 'uts',
+      kid: h.uts.kid,
       caller: {
         kind: 'user',
         subject: 'user-1',

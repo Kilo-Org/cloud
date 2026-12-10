@@ -293,6 +293,9 @@ export type EnkryptOutputScanReport = z.infer<typeof EnkryptOutputScanReportSche
 /**
  * What the output guardrail did for one response. Holds settings, sizes, timings, and outcomes
  * only, never response text or Enkrypt's messages. Output scans never use the verdict cache.
+ *
+ * Output guardrail support was removed, so gateways no longer write this report; it stays so
+ * request logs archived before then still parse, and support may be re-added in the future.
  */
 export const EnkryptOutputGuardrailReportSchema = z.object({
   settings: GuardrailSettingsSchema,

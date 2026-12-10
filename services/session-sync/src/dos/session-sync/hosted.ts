@@ -59,7 +59,7 @@ export function precreate(
     cloud_agent_session_id: request.cloudAgentSessionId ?? null,
     created_on_platform: request.createdOnPlatform ?? null,
     title_override: request.title === undefined ? null : boundedTitle(request.title),
-    last_activity_at: now,
+    last_activity_at: request.lastActivityAt ?? now,
     position: 0,
     revision: 0,
     batches: 0,
@@ -79,16 +79,30 @@ export function precreate(
   return created;
 }
 
-/** Whether an existing row is the identical precreate binding, rather than a conflict. */
+/**
+ * Whether an existing row is the identical precreate binding, rather than a conflict.
+ *
+ * A precreate without an allocation is a pure identity replay: the row already names the same
+ * creator, tenant and Cloud Agent session, so it answers as already hosted and changes nothing.
+ * The producer lease is not part of that comparison, because `advance-lease` owns every allocation
+ * binding (epoch 0 -> 1 -> 2 ...) and a replayed create or a reconciliation must not reset it. A
+ * precreate that names an allocation stays strict: the stored allocation must still be that one.
+ * Any other creator, tenant or Cloud Agent session fails closed.
+ */
 export function samePrecreate(meta: Meta, principal: Principal, request: HostedPrecreateRequest) {
-  return (
-    meta.creator_id === principal.userID &&
-    meta.retention_policy === HOSTED_RETENTION &&
-    meta.tenant_type === principal.tenant.type &&
-    meta.tenant_id === principal.tenant.id &&
-    meta.cloud_agent_session_id === (request.cloudAgentSessionId ?? null) &&
-    meta.hosted_allocation_id === (request.allocationID ?? null)
-  );
+  if (
+    meta.creator_id !== principal.userID ||
+    meta.retention_policy !== HOSTED_RETENTION ||
+    meta.tenant_type !== principal.tenant.type ||
+    meta.tenant_id !== principal.tenant.id ||
+    meta.cloud_agent_session_id !== (request.cloudAgentSessionId ?? null)
+  ) {
+    return false;
+  }
+  if (request.allocationID === undefined && request.cloudAgentSessionId !== undefined) {
+    return meta.cloud_agent_session_id !== null;
+  }
+  return meta.hosted_allocation_id === (request.allocationID ?? null);
 }
 
 /**
@@ -226,6 +240,22 @@ export function requireJournalBinding(meta: Meta, cloudAgentSessionId: string): 
 }
 
 /**
+ * Binds the exact Cloud Agent id an authorized PostgreSQL deletion names to an unbound native
+ * `idle_90d` row. It runs in the same transaction as the tombstone, so a later `adoptExisting`
+ * precreate sees the tombstone and fails with `session_deleted` instead of adopting a deleted
+ * chat. A row already bound to another id is a mismatch, never a silent rebind.
+ */
+export function bindNativeJournal(db: Db, meta: Meta, cloudAgentSessionId: string): void {
+  if (meta.cloud_agent_session_id !== null) {
+    if (meta.cloud_agent_session_id !== cloudAgentSessionId) {
+      raise('source_conflict', 'The authorized deletion does not match this session');
+    }
+    return;
+  }
+  update(db, { cloud_agent_session_id: cloudAgentSessionId });
+}
+
+/**
  * Hosted metadata authority: a rename, a status transition and an activity mark. `title` takes
  * precedence over the CLI's auto-generated entity title and `null`/empty clears it again. Only a
  * status transition or a rename emits a notification; an activity-only mark is silent.
@@ -280,4 +310,54 @@ export function updateMetadata(
     activityChanged,
     notification: type === undefined ? undefined : snapshot(db, type, now, next),
   };
+}
+
+/**
+ * The exact-binding tombstone row for an authorized journal deletion that arrives before the
+ * control plane's delayed precreate. The row keeps no user-visible content, holds no tenant
+ * admission (`tenant_lease = -1`), and is never added to the creator index. A later precreate
+ * with the same identity fails closed on `deleted_at`, so the delayed create cannot resurrect a
+ * deleted session as an immortal hosted object.
+ */
+export function fenceMissingHostedSession(
+  db: Db,
+  principal: Principal,
+  sessionID: string,
+  cloudAgentSessionId: string,
+  now: number
+): Meta {
+  db.insert(sessionTable)
+    .values({
+      key: KEY,
+      session_id: sessionID,
+      tenant_type: principal.tenant.type,
+      tenant_id: principal.tenant.id,
+      creator_id: principal.userID,
+      source_id: null,
+      producer_epoch: 0,
+      hosted_allocation_id: null,
+      last_transition_id: null,
+      run_batches: 0,
+      retention_policy: HOSTED_RETENTION,
+      cloud_agent_session_id: cloudAgentSessionId,
+      created_on_platform: null,
+      title_override: null,
+      last_activity_at: now,
+      position: 0,
+      revision: 0,
+      batches: 0,
+      entity_count: 0,
+      inline_bytes: 0,
+      blob_bytes: 0,
+      tenant_lease: -1,
+      created_at: now,
+      updated_at: now,
+      last_write_at: now,
+      deleted_at: now,
+    })
+    .run();
+  db.insert(sessionRoles).values({ principal_id: principal.userID, role: 'owner' }).run();
+  const created = load(db);
+  if (!created) throw new Error('The fenced session row is missing');
+  return created;
 }

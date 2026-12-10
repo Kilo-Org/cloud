@@ -68,6 +68,13 @@ import { PrepareSessionInput, StartSessionInput } from '../router/schemas.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import type * as LoggerModule from '../logger.js';
 import type * as BotWorkGrantModule from '../bot-work-grant.js';
+import type * as HostedLifecycleModule from '../session-sync-hosted-lifecycle.js';
+
+const precreateHostedSessionMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
+vi.mock('../session-sync-hosted-lifecycle.js', async importOriginal => ({
+  ...(await importOriginal<typeof HostedLifecycleModule>()),
+  precreateHostedSession: precreateHostedSessionMock,
+}));
 
 const {
   admitOperationMock,
@@ -1586,6 +1593,84 @@ describe('explicit sandbox session creation', () => {
       expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('replays the allocation-free precreate on a settled create replay', async () => {
+    const doStub = makeDoStub();
+    const ctx = selectedContext(doStub);
+    const request = requestForPreset('cloudflare-containers-standard-3');
+    const created = await runCreate(ctx, request);
+    const progress = Object.assign(
+      {},
+      ...recordOperationProgressMock.mock.calls.map(call => call[2])
+    );
+    precreateHostedSessionMock.mockClear();
+    getPgDbMock.mockReturnValue(
+      makeDb([
+        [{ id: 'member' }],
+        [
+          {
+            sessionId: created.kiloSessionId,
+            cloudAgentSessionId: created.cloudAgentSessionId,
+            cloudAgentSessionScopeId: created.cloudAgentSessionId,
+            organizationId: orgId,
+            worktreeId: null,
+            parentSessionId: null,
+            title: 'Replayed chat',
+            createdOnPlatform: 'cloud-agent-web',
+          },
+        ],
+      ])
+    );
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_settled',
+      row: makeLedgerRow({
+        organization_id: orgId,
+        status: 'completed',
+        canonical_result: progress,
+      }),
+    });
+
+    await expect(runCreate(ctx, request)).resolves.toEqual({ ...created, replayed: true });
+
+    // The first attempt in the Session DO is a background call; a settled replay runs it again
+    // with the same allocation-free identity, so a failed first attempt is not stranded.
+    expect(precreateHostedSessionMock).toHaveBeenCalledWith(
+      ctx.env,
+      ctx.executionCtx,
+      expect.objectContaining({
+        kiloSessionId: created.kiloSessionId,
+        cloudAgentSessionId: created.cloudAgentSessionId,
+        userId: USER_ID,
+        organizationId: orgId,
+        title: 'Replayed chat',
+        createdOnPlatform: 'cloud-agent-web',
+      })
+    );
+  });
+
+  it('does not replay a precreate when the settled create has no ownership row', async () => {
+    const doStub = makeDoStub();
+    const ctx = selectedContext(doStub);
+    const request = requestForPreset('cloudflare-containers-standard-3');
+    const created = await runCreate(ctx, request);
+    const progress = Object.assign(
+      {},
+      ...recordOperationProgressMock.mock.calls.map(call => call[2])
+    );
+    precreateHostedSessionMock.mockClear();
+    getPgDbMock.mockReturnValue(makeDb([[{ id: 'member' }], []]));
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_settled',
+      row: makeLedgerRow({
+        organization_id: orgId,
+        status: 'completed',
+        canonical_result: progress,
+      }),
+    });
+
+    await expect(runCreate(ctx, request)).resolves.toEqual({ ...created, replayed: true });
+    expect(precreateHostedSessionMock).not.toHaveBeenCalled();
+  });
 
   it.each([
     { dropped: 'policy', egressMode: 'allowlist' as const },

@@ -248,6 +248,34 @@ describe('active-sessions-router', () => {
       });
     });
 
+    it('signs a bearer grant key outside the strict relay claim for older workers', async () => {
+      const { activeSessionsRouter } = await import('./active-sessions-router');
+      const now = Math.floor(Date.now() / 1000);
+      const grant = { sid: randomUUID(), issuedAt: now - 1, expiresAt: now + 120 };
+      const kid = 'uts-token-00-fixture';
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        Response.json({
+          ticket: 'opaque-ticket',
+          expiresAt: now + 30,
+          scope: 'account',
+          sid: grant.sid,
+        })
+      );
+      const caller = activeSessionsRouter.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        utsGrant: { ...grant, authenticatedAt: now - 2, kid },
+      });
+
+      await expect(caller.createWebTicket()).resolves.toMatchObject({ token: 'opaque-ticket' });
+      const claims = jwt.verify(authorizationToken(fetchSpy), getEnvVariable('NEXTAUTH_SECRET'), {
+        algorithms: ['HS256'],
+      });
+      expect(claims).toMatchObject({ relayGrantKid: kid });
+      if (typeof claims === 'string') throw new Error('Expected JWT claims');
+      expect(claims.relayGrant).toEqual(grant);
+    });
+
     it('throws SERVICE_UNAVAILABLE when fetch itself fails (network error)', async () => {
       jest.spyOn(global, 'fetch').mockRejectedValue(new Error('socket hang up'));
 

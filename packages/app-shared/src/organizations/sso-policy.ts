@@ -20,6 +20,13 @@ export type EffectiveOrganizationSsoPolicy =
       source: 'self' | 'direct_parent';
       sourceOrganizationId: string;
       domains: string[];
+      /**
+       * The WorkOS organization the effective source organization binds (`external_org_id`). A
+       * credential that names the WorkOS organization it signed through proves this policy only
+       * when the two agree. Absent when the source binds none, or on a caller that built the
+       * policy without reading the source row.
+       */
+      workosOrganizationId?: string;
     }
   | {
       status: 'misconfigured';
@@ -105,6 +112,10 @@ export type OrganizationSsoRow = {
   parentDeletedAt: string | null;
   parentDomains: string[];
   parentParentOrganizationId: string | null;
+  /** The WorkOS organization this row's organization binds, when the loader read it. */
+  workosOrganizationId?: string | null;
+  /** The WorkOS organization the row's parent binds, when the loader read it. */
+  parentWorkosOrganizationId?: string | null;
 };
 
 /**
@@ -128,7 +139,8 @@ export function resolveSourcePolicy(
   organizationId: string,
   source: 'self' | 'direct_parent',
   sourceOrganizationId: string,
-  rawDomains: readonly string[]
+  rawDomains: readonly string[],
+  workosOrganizationId?: string | null
 ): EffectiveOrganizationSsoPolicy {
   const domains: string[] = [];
 
@@ -163,6 +175,9 @@ export function resolveSourcePolicy(
     source,
     sourceOrganizationId,
     domains,
+    // Only a binding a credential can agree with travels: an organization that binds no WorkOS
+    // organization cannot admit a credential that names one.
+    ...(workosOrganizationId ? { workosOrganizationId } : {}),
   };
 }
 
@@ -198,7 +213,8 @@ export function decideOrganizationSsoPolicy(
       organizationId,
       'self',
       organization.id,
-      organization.domains
+      organization.domains,
+      organization.workosOrganizationId
     );
   }
 
@@ -231,6 +247,7 @@ export function decideOrganizationSsoPolicy(
     organizationId,
     'direct_parent',
     organization.parentId,
-    organization.parentDomains
+    organization.parentDomains,
+    organization.parentWorkosOrganizationId
   );
 }

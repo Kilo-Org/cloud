@@ -23,6 +23,7 @@ import {
   STS_SESSION_INGEST_ACCOUNT_ERASURE,
 } from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import {
   cloudAgentSessionIdSchema,
   DEFAULT_KILO_SDK_MESSAGE_PAGE_SIZE,
@@ -87,6 +88,10 @@ import {
   sessionEraseFailureReason,
 } from '../services/session-erasure';
 import { isWorktreeSessionDeleting } from '../services/worktree-deletion';
+import {
+  tombstoneSessionSyncSession,
+  updateSessionSyncMetadata,
+} from '../services/session-sync-hosted-lifecycle';
 import { clearSessionLocalState } from '../services/session-local-state';
 import { observeSessionDelete, type RecordSessionDeleteStage } from './session-delete-observation';
 import {
@@ -95,7 +100,19 @@ import {
 } from '../services/session-delete-serialization';
 import { lockSessionRetirement } from '../services/session-row';
 import {
+  lockWorktreeManifests,
+  removeDeletedSessionsFromManifests,
+} from '../services/worktree-session-manifest';
+import {
+  logHostedDeleteFailed,
+  logHostedDeletePending,
+  recordHostedDeleteBindings,
+  tombstoneHostedDeleteRecord,
+} from '../services/hosted-delete-ledger';
+import {
   commitPersonalSessionErase,
+  settleManagedPersonalSessionErase,
+  type HostedDeleteBinding,
   type PersonalSessionEraseOutcome,
 } from '../services/personal-session-tree';
 import {
@@ -306,6 +323,14 @@ async function finishPersonalSessionErase(
   return c.json({ success: true, cleanup: 'pending' }, 202);
 }
 
+/**
+ * True only for a real request cancellation. A database failure on a canceled request must take
+ * the sanitized retryable path, so the signal state alone is not enough.
+ */
+function isRequestAbort(signal: AbortSignal, error: unknown): boolean {
+  return error === signal.reason || (error instanceof DOMException && error.name === 'AbortError');
+}
+
 async function deletePersonalSessionTree(
   c: Context<ApiContext>,
   kiloUserId: string,
@@ -322,7 +347,11 @@ async function deletePersonalSessionTree(
     if (error instanceof SessionDeleteRaceError) {
       return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
     }
-    throw error;
+    // A canceled request must observe its own abort, not a synthesized answer.
+    if (isRequestAbort(c.req.raw.signal, error)) throw error;
+    // The transaction rolled back, so the rows and the ledger write are unchanged.
+    logHostedDeleteFailed('http_delete_personal', error);
+    return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
   }
 
   if (deleted.kind === 'workspace_conflict') {
@@ -335,7 +364,62 @@ async function deletePersonalSessionTree(
     );
   }
   notifyDeletedSessionRows(c, kiloUserId, deleted.ids, deleted.rows, true);
+  if (expectedCloudSessionId !== undefined) {
+    // The managed-personal request carries the exact hosted binding, so the tombstone runs on
+    // the response path. The ledger stays open until it succeeds, and the notification above is
+    // already sent, so a Session Sync dependency failure delays only the hosted delete.
+    let hostedSettled = false;
+    try {
+      hostedSettled = await tombstoneManagedPersonalErase(c, kiloUserId, deleted.bindings);
+    } catch (error) {
+      // The committed delete recorded its bindings, so the ledger keeps the tombstone work.
+      logHostedDeleteFailed('http_delete_personal', error);
+      return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
+    }
+    if (!hostedSettled) {
+      // The ledger keeps the committed phase and its bindings, so a retry repeats only the
+      // hosted tombstone even while the local cleanup worklist is still pending.
+      return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
+    }
+    try {
+      await settleManagedPersonalSessionErase(getWorkerDb(c.env.HYPERDRIVE.connectionString), {
+        kiloUserId,
+        sessionId,
+        cloudAgentSessionId: expectedCloudSessionId,
+      });
+    } catch (error) {
+      if (error instanceof SessionDeleteRaceError) {
+        return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
+      }
+      logHostedDeleteFailed('http_delete_personal', error);
+      return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
+    }
+  }
   return finishPersonalSessionErase(c, kiloUserId, sessionId, enterStage);
+}
+
+/**
+ * Tombstones the managed personal root and every deleted descendant in Session Sync. A refusal is
+ * reported so the caller keeps the delete unsettled and retries; an unconfigured deployment keeps
+ * its PostgreSQL-only behavior.
+ */
+async function tombstoneManagedPersonalErase(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  bindings: readonly HostedDeleteBinding[]
+): Promise<boolean> {
+  for (const binding of bindings) {
+    const outcome = await tombstoneSessionSyncSession({
+      env: c.env,
+      ctx: getOptionalExecutionContext(c),
+      kiloUserId,
+      organizationId: binding.organizationId,
+      kiloSessionId: binding.kiloSessionId,
+      cloudAgentSessionId: binding.cloudAgentSessionId,
+    });
+    if (outcome === 'failed') return false;
+  }
+  return true;
 }
 
 function notifyDeletedSessionRows(
@@ -697,10 +781,15 @@ async function deleteOwnedLeafSession(
         .limit(1);
       if (child) return { kind: 'not_leaf' } as const;
 
+      await lockWorktreeManifests(
+        tx,
+        leaf.cloud_agent_worktree_id == null ? [] : [leaf.cloud_agent_worktree_id]
+      );
       await tx.delete(cli_sessions_v2).where(ownedSession);
       if (leaf.cloud_agent_worktree_id != null) {
         await removeWorkspaceSessionTabs(tx, kiloUserId, leaf);
       }
+      await removeDeletedSessionsFromManifests(tx, [leaf]);
       return { kind: 'deleted', kiloUserId, leaf } as const;
     });
 
@@ -1119,6 +1208,7 @@ api.delete('/session/:sessionId', async c => {
         row => row.session_id === parsed.data
       )?.cloud_agent_session_scope_id;
       const deletionTarget = deletedRows.find(row => row.session_id === parsed.data);
+      if (deletionTarget === undefined) throw new SessionDeleteRaceError();
 
       const workspaceSessions = deletedRows.filter(row => row.cloud_agent_worktree_id != null);
       if (workspaceSessions.length > 0) {
@@ -1154,6 +1244,12 @@ api.delete('/session/:sessionId', async c => {
           .limit(1)
           .for('update');
       }
+      await lockWorktreeManifests(
+        tx,
+        deletedRows.flatMap(row =>
+          row.cloud_agent_worktree_id == null ? [] : [row.cloud_agent_worktree_id]
+        )
+      );
       for (const sessionId of orderedSessionIds) {
         await tx
           .delete(cli_sessions_v2)
@@ -1164,7 +1260,27 @@ api.delete('/session/:sessionId', async c => {
             )
           );
       }
-      return { orderedSessionIds, deletedRows };
+      await removeDeletedSessionsFromManifests(tx, deletedRows);
+      // Only a tree root can carry its own hosted binding; a child's scope id names the root and
+      // is never a binding of its own.
+      const hostedBindings = deletedRows.flatMap(row =>
+        row.parent_session_id === null && row.cloud_agent_session_id != null
+          ? [
+              {
+                kiloSessionId: row.session_id,
+                organizationId: row.organization_id,
+                cloudAgentSessionId: row.cloud_agent_session_id,
+              },
+            ]
+          : []
+      );
+      await recordHostedDeleteBindings(tx, {
+        kiloUserId,
+        sessionId: parsed.data,
+        organizationId: deletionTarget.organization_id,
+        bindings: hostedBindings,
+      });
+      return { orderedSessionIds, deletedRows, hosted: hostedBindings.length > 0 };
     });
   } catch (error) {
     if (error instanceof HostedWorkspaceSessionDeleteError) {
@@ -1173,9 +1289,15 @@ api.delete('/session/:sessionId', async c => {
     if (error instanceof SessionDeleteRaceError) {
       return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
     }
-    throw error;
+    // A canceled request must observe its own abort, not a synthesized answer.
+    if (isRequestAbort(c.req.raw.signal, error)) throw error;
+    // The transaction rolled back: the rows, their manifest entries and the ledger are unchanged.
+    logHostedDeleteFailed('http_delete', error);
+    return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
   }
   if (!deleted) {
+    // The scheduled hosted-delete sweep is the only retry owner for a committed generic delete;
+    // the HTTP retry keeps its base not-found / retirement-resume behavior.
     return (
       (await resumePersonalSessionEraseIfRetired(c, kiloUserId, parsed.data, enterStage)) ??
       c.json({ success: false, error: 'session_not_found' }, 404)
@@ -1190,9 +1312,28 @@ api.delete('/session/:sessionId', async c => {
     deleted.deletedRows,
     confirmation.evictionIncomplete
   );
-  return confirmation.confirmed
-    ? c.json({ success: true }, 200)
-    : c.json({ success: true, cleanupPending: true }, 200);
+  // Local cleanup and notifications describe the committed PostgreSQL delete and run first. The
+  // hosted tombstone follows; an exception is pending work for the scheduled sweep, not a failure
+  // that hides the completed cleanup.
+  let hostedCleanupPending = false;
+  if (deleted.hosted) {
+    enterStage('session_sync_tombstone');
+    try {
+      hostedCleanupPending =
+        (await tombstoneHostedDeleteRecord(
+          getWorkerDb(c.env.HYPERDRIVE.connectionString),
+          c.env,
+          getOptionalExecutionContext(c),
+          { kiloUserId, sessionId: parsed.data }
+        )) === 'pending';
+    } catch (error) {
+      logHostedDeletePending('http_delete', error);
+      hostedCleanupPending = true;
+    }
+  }
+  return !confirmation.confirmed || hostedCleanupPending
+    ? c.json({ success: true, cleanupPending: true }, 200)
+    : c.json({ success: true }, 200);
 });
 
 api.post('/session/:sessionId/ingest', async c => {
@@ -1920,6 +2061,22 @@ api.post(
     }
 
     const kiloUserId = c.get('user_id');
+    // The committed PostgreSQL title is authoritative here. Session Sync keeps its own copy of the
+    // user's title override for its summary index; the mirror never delays or fails the rename
+    // notification the user already committed.
+    const executionCtx = honoExecutionCtx(c);
+    const mirrorRename = (organizationId: string | null): void => {
+      const work = updateSessionSyncMetadata({
+        env: c.env,
+        ctx: executionCtx,
+        kiloUserId,
+        organizationId,
+        kiloSessionId: parsed.data,
+        title: bodyParse.data.title,
+      }).then(() => undefined);
+      if (executionCtx === undefined) void work;
+      else executionCtx.waitUntil(work);
+    };
     if (c.get('userBearer') === 'uts') {
       // A scoped bearer names one personal session, so an explicit organization tenant can only
       // describe a session that moved after commit: refuse it without touching the committed title.
@@ -1934,9 +2091,9 @@ api.post(
         parsed.data,
         bodyParse.data.title
       );
-      return result === null
-        ? c.json({ success: false, error: 'session_not_found' }, 404)
-        : c.json(result, 200);
+      if (result === null) return c.json({ success: false, error: 'session_not_found' }, 404);
+      mirrorRename(null);
+      return c.json(result, 200);
     }
 
     const stub = getUserConnectionDO(c.env, { kiloUserId });
@@ -1989,9 +2146,9 @@ api.post(
           parsed.data,
           bodyParse.data.title
         );
-        return result === null
-          ? c.json({ success: false, error: 'session_not_found' }, 404)
-          : c.json(result, 200);
+        if (result === null) return c.json({ success: false, error: 'session_not_found' }, 404);
+        mirrorRename(null);
+        return c.json(result, 200);
       }
       const result = await stub.notifyOrganizationSessionRenamed(
         kiloUserId,
@@ -1999,9 +2156,9 @@ api.post(
         parsed.data,
         bodyParse.data.title
       );
-      return result === null
-        ? c.json({ success: false, error: 'session_not_found' }, 404)
-        : c.json(result, 200);
+      if (result === null) return c.json({ success: false, error: 'session_not_found' }, 404);
+      mirrorRename(tenant.organizationId);
+      return c.json(result, 200);
     }
 
     const accessibleSession = await resolveAccessibleKiloSession(c.env, {
@@ -2023,9 +2180,9 @@ api.post(
             parsed.data,
             bodyParse.data.title
           );
-    return result === null
-      ? c.json({ success: false, error: 'session_not_found' }, 404)
-      : c.json(result, 200);
+    if (result === null) return c.json({ success: false, error: 'session_not_found' }, 404);
+    mirrorRename(accessibleSession.organizationId);
+    return c.json(result, 200);
   }
 );
 
@@ -2275,6 +2432,7 @@ api.get('/user/web', async c => {
     wsUrl.searchParams.set('sessionIssuedAt', String(ticketSession.issuedAt));
     wsUrl.searchParams.set('sessionExpiresAt', String(ticketSession.expiresAt));
     wsUrl.searchParams.set('sessionConfirmedAt', String(ticketSession.confirmedAt));
+    if (ticketSession.kid !== undefined) wsUrl.searchParams.set('sessionKid', ticketSession.kid);
   }
 
   return stub.fetch(new Request(wsUrl.toString(), c.req.raw));
@@ -2341,9 +2499,7 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
               ? {
                   session: {
                     sub: kiloUserId,
-                    sid: utsSession.sid,
-                    issuedAt: utsSession.issuedAt,
-                    expiresAt: utsSession.expiresAt,
+                    ...utsSession,
                   },
                 }
               : {}),

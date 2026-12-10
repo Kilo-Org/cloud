@@ -1,4 +1,4 @@
-import { and, eq, gt, gte, inArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, gte, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { IdentityStore, UtsDb } from '../db/client';
 import { revocations } from '../db/schema';
 import { FEED_MAX_ENTRIES, type FeedEntry, StoredFeedEntrySchema } from './entries';
@@ -60,6 +60,33 @@ export function liveFeedEntries(
         : inArray(revocations.subjectId, idOrIds),
       gt(revocations.feedExpiresAt, sql`now()`)
     )
+  );
+}
+
+/**
+ * The live rows behind stored receipt entries, for a replay that republishes to the feed.
+ * Receipt JSON names candidates only: a `kid` entry never republishes this way (only the
+ * operator routine writes one), and every time comes from the current `uts.revocations` row,
+ * never from the receipt, so forged or stale receipt JSON cannot publish an arbitrary entry.
+ */
+export function verifiedFeedEntries(
+  tx: UtsDb,
+  candidates: readonly FeedEntry[]
+): Promise<FeedEntry[]> {
+  const idsByKind = new Map<FeedEntry['kind'], string[]>();
+  for (const candidate of candidates) {
+    if (candidate.kind === 'kid') continue;
+    const ids = idsByKind.get(candidate.kind) ?? [];
+    if (!ids.includes(candidate.id)) ids.push(candidate.id);
+    idsByKind.set(candidate.kind, ids);
+  }
+  if (idsByKind.size === 0) return Promise.resolve([]);
+  const named = [...idsByKind].map(([kind, ids]) =>
+    and(eq(revocations.kind, kind), inArray(revocations.subjectId, ids))
+  );
+  return orderedEntries(
+    tx,
+    and(gt(revocations.feedExpiresAt, sql`now()`), named.length === 1 ? named[0] : or(...named))
   );
 }
 

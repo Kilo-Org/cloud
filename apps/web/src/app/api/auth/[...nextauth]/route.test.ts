@@ -73,6 +73,37 @@ describe('GET /api/auth/[...nextauth]', () => {
     }
   });
 
+  test('callback wrapper adds X-Frame-Options DENY and Referrer-Policy no-referrer while keeping Set-Cookie on NextAuth responses', async () => {
+    const replaced = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: undefined,
+    });
+    mockNextAuthHttpHandler.mockResolvedValueOnce(
+      new Response(null, {
+        status: 302,
+        headers: {
+          location: 'https://app.kilo.ai/profile',
+          'set-cookie': 'next-auth.session-token=fixture; Path=/; HttpOnly',
+        },
+      })
+    );
+    try {
+      const response = await GET(
+        new NextRequest('https://app.kilo.ai/api/auth/callback/google?code=x&state=y'),
+        context(['callback', 'google'])
+      );
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe('https://app.kilo.ai/profile');
+      expect(response.headers.get('x-frame-options')).toBe('DENY');
+      expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(response.headers.getSetCookie()).toContain(
+        'next-auth.session-token=fixture; Path=/; HttpOnly'
+      );
+    } finally {
+      replaced.restore();
+    }
+  });
+
   test.each([
     ['callback/email', ['callback', 'email']],
     ['callback/passkey', ['callback', 'passkey']],
@@ -179,7 +210,24 @@ describe('GET /api/auth/[...nextauth]', () => {
       context(['callback', 'google'])
     );
     expect(response.status).toBe(400);
+    expect(await response.text()).toContain('The sign-in moved. Start the sign-in again.');
+    expect(response.headers.get('content-type')).toContain('text/html');
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+
+  test('an unscoped callback with a trailing slash keeps the strict HTML headers', async () => {
+    const response = await GET(
+      new NextRequest('https://app.kilo.ai/api/auth/callback/google/?code=x&state=y'),
+      context(['callback', 'google'])
+    );
+    expect(response.status).toBe(400);
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(await response.text()).toContain('The sign-in moved. Start the sign-in again.');
   });
 
   test.each(['google', 'email'])(

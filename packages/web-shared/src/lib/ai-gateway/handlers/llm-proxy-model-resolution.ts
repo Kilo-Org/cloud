@@ -71,6 +71,7 @@ import {
   paidModelAuthRequiredResponse,
   temporarilyUnavailableResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import {
   autoRoutingUnavailableResponse,
   customRouterErrorResponse,
@@ -587,14 +588,22 @@ async function catalogModeModelForRoutedModel(
 export async function resolveModel(ctx: ModelResolutionContext): Promise<ModelResolution> {
   const requestedModelLowerCased = ctx.request.body.model.toLowerCase();
   let resolution: ModelResolution = { kind: 'direct' };
-  if (ctx.autoDecisionToken !== null) {
-    resolution = await resolveSignedDecision(ctx, ctx.autoDecisionToken);
-  } else if (isKiloAutoModel(requestedModelLowerCased)) {
-    resolution = await resolveAutoModelId(ctx, requestedModelLowerCased);
+  try {
+    if (ctx.autoDecisionToken !== null) {
+      resolution = await resolveSignedDecision(ctx, ctx.autoDecisionToken);
+    } else if (isKiloAutoModel(requestedModelLowerCased)) {
+      resolution = await resolveAutoModelId(ctx, requestedModelLowerCased);
+    }
+  } catch (error) {
+    if (error instanceof OrganizationFeaturesUnavailableError) {
+      return rejected(
+        { kind: 'caller_rejected', response: temporarilyUnavailableResponse() },
+        isKiloAutoModel(requestedModelLowerCased) ? requestedModelLowerCased : null
+      );
+    }
+    throw error;
   }
   if (resolution.kind === 'routed') {
-    // A router entry stored with a bespoke id keeps working when its key switches to catalog mode;
-    // the catalog id then goes through the organization policy check.
     const catalogModelId = await catalogModeModelForRoutedModel(ctx.request.body.model, ctx);
     if (catalogModelId) ctx.request.body.model = catalogModelId;
   }

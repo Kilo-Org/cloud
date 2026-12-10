@@ -59,7 +59,7 @@ const routes: { id: string; pattern: string; script?: string }[] = [
 ];
 /** Cloudflare's names of the policies' permission groups (test/fixtures/e2e/sts.ts). */
 const GROUP_NAMES: Record<string, string> = {
-  e2e0000000000000000000000000a001: 'Workers Scripts Write',
+  e2e0000000000000000000000000a001: 'D1 Write',
   e2e0000000000000000000000000a002: 'Containers Write',
   e2e0000000000000000000000000a003: 'Workers Routes Write',
 };

@@ -34,7 +34,7 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { getPgDb } from '../../db/pg.js';
-import { assertHostedTenant } from '../../hosted-tenant.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { assertKiloModelAvailable } from '../../model-validation.js';
 import { SessionProfileBundleSchema } from '../../persistence/schemas.js';
 import type { SessionProfileBundle } from '../../session-profile.js';
@@ -82,6 +82,10 @@ export type ProfileResolutionPolicy = {
 export function profileResolutionPolicyForSessionCreateOrigin(
   createdOnPlatform: string | undefined
 ): ProfileResolutionPolicy {
+  // A sandbox-v1 workspace names its profile explicitly; it never inherits the
+  // Web default layers.
+  if (createdOnPlatform === 'sandbox-v1')
+    return { defaultProfileResolution: 'explicit-profile-only' };
   return {
     defaultProfileResolution:
       createdOnPlatform !== undefined && IMPLICIT_PROFILE_RESOLUTION_ORIGINS.has(createdOnPlatform)
@@ -740,7 +744,7 @@ export async function preflightSessionCreation(
     }
   }
   const organizationId = request.options?.kilocodeOrganizationId;
-  assertHostedTenant(ctx.hostedTenant, organizationId);
+  assertHostedTenant(effectiveHostedTenant(ctx), organizationId);
   let db: WorkerDb | undefined;
   if (organizationId) {
     db = getPgDb(ctx.env);

@@ -32,7 +32,12 @@ import {
   isGatewayAccountRateLimited,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
-import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import {
+  OrganizationFeaturesUnavailableError,
+  getRuntimeOrganizationFeatures,
+  organizationFeaturesRefreshFailed,
+  organizationFeaturesServedColdDefault,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import {
   NO_ORGANIZATION_GATEWAY_SETTINGS,
@@ -70,6 +75,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
     '@kilocode/web-shared/lib/ai-gateway/organization-features'
   ),
   getRuntimeOrganizationFeatures: jest.fn(),
+  organizationFeaturesServedColdDefault: jest.fn(),
+  organizationFeaturesRefreshFailed: jest.fn(),
 }));
 
 const user = { id: 'user-1', google_user_email: 'user@example.com', microdollars_used: 5 } as User;
@@ -782,6 +789,8 @@ describe('resolveOrganizationGatewaySettings', () => {
       .mocked(getRuntimeOrganizationFeatures)
       .mockReset()
       .mockResolvedValue({ ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: ['org-1'] });
+    jest.mocked(organizationFeaturesServedColdDefault).mockReset().mockReturnValue(false);
+    jest.mocked(organizationFeaturesRefreshFailed).mockReset().mockReturnValue(false);
   });
 
   it('returns the settings of an enterprise organization with the organization feature', async () => {
@@ -792,6 +801,53 @@ describe('resolveOrganizationGatewaySettings', () => {
         settings,
       })
     ).resolves.toEqual({ openRouterDisabled: true, dataRegion: 'eu' });
+  });
+
+  it('fails closed when a cold feature read served the default for a restricted enterprise organization', async () => {
+    jest.mocked(organizationFeaturesServedColdDefault).mockReturnValue(true);
+    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
+    await expect(
+      resolveOrganizationGatewaySettings({
+        organizationId: 'org-1',
+        plan: 'enterprise',
+        settings,
+      })
+    ).rejects.toBeInstanceOf(OrganizationFeaturesUnavailableError);
+  });
+
+  it('fails closed when the latest refresh failed and the stale features say disabled', async () => {
+    jest.mocked(organizationFeaturesRefreshFailed).mockReturnValue(true);
+    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
+    await expect(
+      resolveOrganizationGatewaySettings({
+        organizationId: 'org-1',
+        plan: 'enterprise',
+        settings,
+      })
+    ).rejects.toBeInstanceOf(OrganizationFeaturesUnavailableError);
+  });
+
+  it('applies stored restrictions when a failed refresh still served them enabled', async () => {
+    jest.mocked(organizationFeaturesRefreshFailed).mockReturnValue(true);
+    await expect(
+      resolveOrganizationGatewaySettings({
+        organizationId: 'org-1',
+        plan: 'enterprise',
+        settings,
+      })
+    ).resolves.toEqual({ openRouterDisabled: true, dataRegion: 'eu' });
+  });
+
+  it('serves an unrestricted enterprise organization through a cold feature failure', async () => {
+    jest.mocked(organizationFeaturesServedColdDefault).mockReturnValue(true);
+    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
+    await expect(
+      resolveOrganizationGatewaySettings({
+        organizationId: 'org-1',
+        plan: 'enterprise',
+        settings: {},
+      })
+    ).resolves.toEqual(NO_ORGANIZATION_GATEWAY_SETTINGS);
   });
 
   it.each([

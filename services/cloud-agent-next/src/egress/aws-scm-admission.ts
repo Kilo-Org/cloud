@@ -1,4 +1,5 @@
 import type { ScopedScmGrant } from '../scm-broker/scoped-admission.js';
+import type { AuthorizationClass } from '../scm-broker/authorization.js';
 import {
   controlPlaneScmForwardAdmissionSchema,
   type ControlPlaneScmForwardAdmission,
@@ -25,6 +26,42 @@ import {
 
 export type AwsScmAdmission = Omit<ControlPlaneScmForwardAdmission, 'oidcToken'>;
 const scmAdmissionSchema = controlPlaneScmForwardAdmissionSchema.omit({ oidcToken: true });
+
+/** Query parameters that carry a caller-owned credential for a standard SCM host. */
+const CREDENTIAL_QUERY_PARAMS = new Set([
+  'private_token',
+  'access_token',
+  'job_token',
+  'feed_token',
+  'rss_token',
+  'token',
+]);
+
+function hasCredentialQueryParam(url: URL): boolean {
+  for (const name of url.searchParams.keys())
+    if (CREDENTIAL_QUERY_PARAMS.has(name.toLowerCase())) return true;
+  return false;
+}
+
+/**
+ * Public release downloads (gh, glab, bun) carry no Authorization, Private-Token, or
+ * credential query parameter and use read-only methods, so they need no repository grant.
+ * Requests with such a credential, or a write method, still require a grant whose host
+ * matches the target. Exception admission clears Cookie and provider credential headers
+ * before the proxy forwards the request.
+ */
+export function allowPublicScmDownload(request: {
+  url: URL;
+  method: string;
+  authorizationClass: AuthorizationClass;
+}): boolean {
+  return (
+    request.authorizationClass === 'none' &&
+    (request.method === 'GET' || request.method === 'HEAD') &&
+    STANDARD_SCM_HOSTS.includes(request.url.hostname) &&
+    !hasCredentialQueryParam(request.url)
+  );
+}
 
 export async function admitAwsScm<G extends ScopedScmGrant, C extends AwsScopedEgressContext<G>>(
   deps: Pick<ScopedScmAdmissionDependencies<G, C>, 'resolve' | 'persist' | 'memberIds'> & {
@@ -57,6 +94,7 @@ export async function admitAwsScm<G extends ScopedScmGrant, C extends AwsScopedE
       resolve: deps.resolve,
       persist: deps.persist,
       memberIds: deps.memberIds,
+      allowUnmanagedTarget: allowPublicScmDownload,
       now: deps.identity.now,
       async authenticate(context) {
         const identity = await deps.identity.authenticate(context, proof);

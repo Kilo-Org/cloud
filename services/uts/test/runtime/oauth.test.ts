@@ -370,6 +370,8 @@ describe('token endpoint: authorization_code', () => {
       oauthDeps(grants.access, { sign: async () => ({ status: 'unavailable' }) })
     );
     expect(failed.status).toBe(503);
+    // A first-party exchange replays safely, so its 503 keeps the retry invitation.
+    expect(failed.headers.get('Retry-After')).toBe('2');
     const retried = await call(await exchange(), oauthDeps(grants.access));
     expect(retried.status).toBe(200);
     const body = TokenResponseSchema.parse(await retried.json());
@@ -715,10 +717,13 @@ describe('token endpoint: refresh_token', () => {
       thirdParty(),
       oauthDeps(issued.access, { sign: async () => ({ status: 'unavailable' }) })
     );
-    expect(unsigned.status).toBe(503);
+    // The refresh token was already rotated by the statement: this credential is spent, so the
+    // answer is terminal and the client reauthorizes instead of replaying into revocation.
+    expect(unsigned.status).toBe(400);
+    expect(await errorOf(unsigned)).toBe('invalid_grant');
   });
 
-  it('answers 500 for a permanent store failure and a misconfigured signer', async () => {
+  it('answers 500 for a permanent store failure and terminal invalid_grant for a signer failure after rotation', async () => {
     const thirdParty = () =>
       formRequest('/token', {
         grant_type: 'refresh_token',
@@ -739,12 +744,13 @@ describe('token endpoint: refresh_token', () => {
         ...minted(),
       }),
     });
+    // The rotation already committed: whatever the signer failure, this credential is spent.
     const refused = await call(
       thirdParty(),
       oauthDeps(issued.access, { sign: async () => ({ status: 'misconfigured' }) })
     );
-    expect(refused.status).toBe(500);
-    expect(await errorOf(refused)).toBe('server_error');
+    expect(refused.status).toBe(400);
+    expect(await errorOf(refused)).toBe('invalid_grant');
   });
 });
 

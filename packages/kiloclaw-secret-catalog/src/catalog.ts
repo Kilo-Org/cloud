@@ -390,6 +390,9 @@ const DENIED_ENV_VAR_NAMES: ReadonlySet<string> = new Set([
   'KILO_EXA_SEARCH_MODE',
   'TELEGRAM_DM_POLICY',
   'DISCORD_DM_POLICY',
+  // Platform API endpoint and credential (KILOCODE_* is prefix-denied above)
+  'KILO_API_URL',
+  'KILO_API_KEY',
 ]);
 
 /**

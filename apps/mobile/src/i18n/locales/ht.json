@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Gen yon kont ki deja itilize adrès imèl sa a avèk yon lòt metòd koneksyon. Eseye yon lòt metòd oswa itilize '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Pou fini transfere kont ou, konekte pa imèl oswa nan navigatè w pou konfime adrès imèl ki sou kont ou a.",
     "ssoError": "Òganizasyon ou mande SSO. Itilize '$t(login.moreSignInOptions)'.",
     "blocked": "Kont sa a bloke. Tanpri kontakte sèvis asistans lan.",
     "signupRateLimited": "Twòp tantativ. Tanpri eseye ankò pita.",
@@ -5161,89 +5162,23 @@
     "statusFailed": "Pa t kapab anrejistre.",
     "inputTitle": "Gadriy antre",
     "inputDescription": "Li eskane chak antre ak Enkrypt AI, ansanm ak rezilta zouti yo. Lè Enkrypt pa disponib, yo voye demann yo san eskane yo olye yo rejte yo.",
-    "outputTitle": "Gadriy sòti",
-    "outputDescription": "Li eskane repons yo ak Enkrypt AI anvan manm yo resevwa yo. Dezaktive sof si ou aktive l.",
     "detectorsHint": "Blokaj rejte yon demann ki make. Anrejistre sèlman anrejistre l san retade demann lan.",
-    "detectorsHintOutput": "Blokaj fè yon repons ki make echwe. Anrejistre sèlman anrejistre l san retade repons lan.",
+    "blockingDelayNotice": "Enkrypt gen limit vitès ak kapasite, kidonk eskanaj ak Blokaj ka retade gwo demann oswa demann yo voye lè gen anpil aktivite.",
     "choiceLog": "Anrejistre sèlman",
     "applyTo": "Aplike pou",
     "applyToAllMembers": "Tout manm",
-    "applyKiloDefault": "Aplike Defo Kilo",
-    "applyKiloDefaultEnglishNote": "Tèks politik defo Kilo a an anglè, paske Kilo Gateway aplike l egzakteman jan li ekri a.",
-    "applyKiloDefaultReplaceMessage": "Politik defo Kilo a ekri an anglè epi li ranplase sa ou te mete nan Vyolasyon politik. Tèks ou te antre nan chan tèks politik la pa ka rekipere.",
     "invalidSavedTitle": "Paramèt detektè antre ki anrejistre yo pa ka li",
-    "invalidSavedBody": "Demann yo bloke jiskaske detektè antre yo anrejistre ankò. Detektè ki anba yo kòmanse ak Defo Kilo.",
-    "invalidSavedOutputTitle": "Paramèt detektè sòti ki anrejistre yo pa ka li",
-    "invalidSavedOutputBody": "Repons yo kenbe jiskaske detektè sòti yo anrejistre ankò. Chwazi detektè sòti ki anba yo.",
-    "blockingOutputNote": "Yon detektè sòti blokaj kenbe yon repons jiskaske Enkrypt fin tcheke l nèt. Sèvi ak Anrejistre sèlman pou evite reta a.",
+    "invalidSavedBody": "Demann yo bloke jiskaske detektè antre yo anrejistre ankò.",
     "inputDetectorRequired": "Aktive omwen yon detektè antre.",
-    "outputDetectorRequired": "Aktive omwen yon detektè sòti.",
-    "rulesTooMany": "Ajoute jiska {{max}} règ.",
-    "ruleIdRequired": "Antre yon idantifyan règ.",
-    "ruleIdInvalid": "Yon idantifyan règ ka sèvi sèlman ak lèt, chif, pwen, tirè, ak ba.",
-    "ruleTextRequired": "Dekri sa règ la entèdi oswa egzije.",
-    "keywordTooLong": "Chak mo kle ka gen jiska {{max}} karaktè.",
-    "topicTooLong": "Chak sijè ka gen jiska {{max}} karaktè.",
-    "keywordsTooMany": "Ajoute jiska {{max}} mo kle.",
-    "topicsTooMany": "Ajoute jiska {{max}} sijè.",
     "piiEntityRequired": "Chwazi omwen yon kalite done pou detekte.",
-    "keywordRequired": "Ajoute omwen yon mo kle.",
-    "topicRequired": "Ajoute omwen yon sijè.",
-    "policyTextRequired": "Antre tèks politik la.",
-    "ruleRequired": "Ajoute omwen yon règ.",
-    "ruleIdDuplicate": "Chak règ bezwen pwòp ID règ li.",
     "piiEntities": "Done pou detekte",
-    "keywordsLabel": "Mo kle",
-    "keywordsHint": "Yon mo kle pou chak liy.",
-    "topicsHint": "Yon sijè pou chak liy.",
-    "policyFormat": "Fòma politik",
-    "policyFormatRules": "Règ estriktire",
-    "policyFormatRulesDescription": "Yon règ pou chak egzijans, ak yon kategori ak yon gravite. Rekòmande.",
-    "policyFormatText": "Tèks politik",
-    "policyFormatTextDescription": "Kole yon politik ki egziste deja kòm tèks senp.",
-    "rulesEmpty": "Poko gen règ. Chak règ dekri yon bagay antre yo pa dwe genyen oswa mande.",
-    "addRule": "Ajoute règ",
-    "ruleNumber": "Règ {{number}}",
-    "ruleRemove": "Retire règ {{number}}",
-    "ruleIdLabel": "Idantifyan règ",
-    "ruleNameLabel": "Non (opsyonèl)",
-    "ruleTextLabel": "Règ",
-    "ruleRiskCategory": "Kategori risk",
-    "ruleApplicability": "Domèn",
-    "ruleFrameworks": "Kad",
     "detector": {
       "promptInjection": {
         "label": "Enjeksyon pwompt",
         "description": "Detekte tantativ pou chanje enstriksyon yo oswa pou fè modèl la soti nan kad li."
       },
-      "policyViolation": {
-        "label": "Vyolasyon politik",
-        "description": "Make antre ki vyole politik òganizasyon w, ekri kòm tèks oswa règ.",
-        "descriptionOutput": "Make repons ki vyole politik òganizasyon w, ekri kòm tèks oswa règ."
-      },
       "pii": {
-        "label": "PII ak sekrè",
-        "description": "Detekte done pèsonèl, idantifyan koneksyon, adrès IP, ak URL."
-      },
-      "keywords": {
-        "label": "Mo kle entèdi",
-        "descriptionOutput": "Detekte repons ki gen nenpòt mo kle ou lis."
-      },
-      "topics": {
-        "label": "Sijè",
-        "descriptionOutput": "Make repons sou nenpòt sijè ou lis."
-      },
-      "toxicity": {
-        "label": "Toksisite",
-        "description": "Detekte langaj toksik, ensilte, menasan, oswa rayisab."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Detekte kontni seksyèl oswa ki pa an sekirite pou travay."
-      },
-      "bias": {
-        "label": "Patipri",
-        "description": "Detekte langaj ki gen patipri oswa diskriminasyon."
+        "label": "PII ak sekrè"
       }
     },
     "pii": {
@@ -5254,39 +5189,7 @@
       "secrets": {
         "label": "Sekrè",
         "description": "Kle API, jeton, modpas."
-      },
-      "ipAddress": {
-        "label": "Adrès IP",
-        "description": "Adrès IPv4 ak IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Adrès wèb."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Sekirite ak fwod",
-      "safetyHarm": "Sekirite ak domaj",
-      "privacyDataProtection": "Vi prive ak pwoteksyon done",
-      "brandReputationTrust": "Mak ak repitasyon",
-      "biasFairnessEthical": "Patipri ak jistis",
-      "legalIpLiability": "Responsablite jiridik ak IP",
-      "productMisuse": "Move itilizasyon pwodwi",
-      "performanceQuality": "Pèfòmans ak kalite"
-    },
-    "applicability": {
-      "user": "Antre itilizatè",
-      "userAssistant": "Antre itilizatè ak repons"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 pi gwo (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Lwa sou IA nan Inyon Ewopeyen",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

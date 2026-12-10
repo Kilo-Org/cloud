@@ -228,6 +228,12 @@ export async function authenticateCaller(
         admitted = await admitsInteractiveOrganizationCredential(db, {
           organizationId,
           amr: credential.claims.amr,
+          ...(credential.claims.org !== undefined && {
+            tokenOrganizationId: credential.claims.org,
+          }),
+          ...(credential.claims.sso_org !== undefined && {
+            ssoOrganizationId: credential.claims.sso_org,
+          }),
         });
       } catch (error) {
         console.warn(

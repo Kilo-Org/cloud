@@ -892,14 +892,13 @@ export async function handleRequest(
     );
   }
   if (request.method === 'POST' && isSecretCrudPath(pathname)) {
-    const read = await readCappedText(request, SECRET_CRUD_MAX_BODY_BYTES);
     return await handleSecretCrudRequest({
       request,
       env,
       config,
       policies: authority.policies,
-      tokenJwks: await tokenKeySetKeys(env, config),
-      bodyText: read.status === 'ok' ? read.text : null,
+      loadTokenJwks: () => tokenKeySetKeys(env, config),
+      readBody: () => readCappedText(request, SECRET_CRUD_MAX_BODY_BYTES),
       waitUntil: promise => ctx.waitUntil(promise),
     });
   }

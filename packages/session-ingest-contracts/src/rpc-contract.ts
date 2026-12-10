@@ -126,6 +126,63 @@ export const cloudAgentWorktreeLocationSchema = z
   .strict();
 export type CloudAgentWorktreeLocation = z.infer<typeof cloudAgentWorktreeLocationSchema>;
 
+/**
+ * Registers a workspace before its first chat. The row and its initial runtime
+ * location are written together so deletion can find the sandbox. A retry must
+ * match the stored owner, tenant, workspace version, initial location and checkout.
+ */
+export const registerCloudAgentWorkspaceSchema = z
+  .object({
+    worktreeId: cloudAgentWorktreeIdSchema,
+    kiloUserId: z.string().min(1),
+    organizationId: z.uuid().optional(),
+    sandboxId: cloudAgentWorktreeLocationSchema.shape.sandboxId,
+    sandboxProvider: cloudAgentWorktreeLocationSchema.shape.provider,
+    name: z.string().min(1).max(200).optional(),
+    gitUrl: z.string().min(1).max(2048).optional(),
+    gitBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
+    baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
+    baseSha: z
+      .string()
+      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
+      .optional(),
+    parentWorktreeId: cloudAgentWorktreeIdSchema.optional(),
+  })
+  .strict();
+export type RegisterCloudAgentWorkspaceParams = z.input<typeof registerCloudAgentWorkspaceSchema>;
+
+export const registerCloudAgentWorkspaceRejectionSchema = z.enum([
+  'organization_access_denied',
+  'workspace_identity_conflict',
+  'workspace_deleting',
+]);
+export type RegisterCloudAgentWorkspaceRejection = z.infer<
+  typeof registerCloudAgentWorkspaceRejectionSchema
+>;
+
+export type RegisterCloudAgentWorkspaceResult =
+  | { status: 'ready'; created: boolean }
+  | { status: 'rejected'; code: RegisterCloudAgentWorkspaceRejection };
+
+// Persist the caller's original ID, including IDs that predate the workspace_<uuid> shape.
+const persistedCloudAgentSessionIdSchema = z.string().min(1);
+
+/**
+ * One member chat of a workspace, as persisted in
+ * `cloud_agent_worktrees.session_manifest`. An entry is immutable once written: a chat is
+ * appended when it is created and the entry is removed only when that chat or the workspace is
+ * deleted. The order is creation order, so the manifest is the complete membership list and does
+ * not depend on `tab_order`, which omits newly created chats.
+ */
+export const worktreeSessionManifestEntrySchema = z
+  .object({
+    sessionId: sessionIdSchema,
+    cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
+    createdAt: z.iso.datetime(),
+  })
+  .strict();
+export type WorktreeSessionManifestEntry = z.infer<typeof worktreeSessionManifestEntrySchema>;
+
 /** Keep the Session Ingest provider value stable across independent Worker deployments. */
 export function cloudAgentWorktreeProvider(
   provider: CloudAgentWorktreeLocation['provider'] | 'aws-ec2'
@@ -144,7 +201,7 @@ export const cloudAgentWorktreeDeletionManifestSchema = z
       z
         .object({
           sessionId: sessionIdSchema,
-          cloudAgentSessionId: cloudAgentSessionIdSchema.nullable(),
+          cloudAgentSessionId: persistedCloudAgentSessionIdSchema.nullable(),
         })
         .strict()
     ),
@@ -172,6 +229,16 @@ export const beginCloudAgentWorktreeDeletionSchema = cloudAgentWorktreeDeletionS
     // Set only by the server-derived scoped delete. A completed tombstone must
     // prove it belongs to this sole root before replaying success.
     requireSoleRootProof: z.boolean().optional(),
+    // Controller-supplied locations must still match a current member under the journal lock.
+    inspectedRuntimeLocations: z
+      .array(
+        z.object({
+          sessionId: sessionIdSchema,
+          cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
+          location: cloudAgentWorktreeLocationSchema,
+        })
+      )
+      .optional(),
   })
   .strict();
 export type BeginCloudAgentWorktreeDeletionParams = z.infer<
@@ -194,7 +261,7 @@ export type CloudAgentWorktreeDeletionResult = {
 
 export const retireCloudAgentWorktreeIfSoleMemberSchema = cloudAgentWorktreeDeletionSchema
   .extend({
-    cloudAgentSessionId: cloudAgentSessionIdSchema,
+    cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
   })
   .strict();
 export type RetireCloudAgentWorktreeIfSoleMemberParams = z.infer<
@@ -219,7 +286,7 @@ export const recordCloudAgentWorktreeCleanupSchema = cloudAgentWorktreeDeletionS
     childSessions: z
       .array(
         cloudAgentChildSessionLineageSchema.extend({
-          cloudAgentSessionId: cloudAgentSessionIdSchema,
+          cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
         })
       )
       .optional(),
@@ -300,10 +367,7 @@ const sdkMetadataSchema = z.record(z.string(), z.unknown());
 export const createSessionForCloudAgentSchema = z.object({
   sessionId: sessionIdSchema,
   kiloUserId: z.string().min(1),
-  // Any non-empty id: this live create input records the caller's session
-  // identity, and requiring the `workspace_` shape here would reject callers
-  // that predate it.
-  cloudAgentSessionId: z.string().min(1),
+  cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
   cloudAgentWorktreeId: cloudAgentWorktreeIdSchema.optional(),
   cloudAgentWorktreeLocation: cloudAgentWorktreeLocationSchema.optional(),
   /**
@@ -418,6 +482,11 @@ export const deleteHostedWorkspaceSessionSchema = z
     sessionId: sessionIdSchema,
     cloudAgentSessionId: cloudAgentSessionIdSchema,
     requirePersonalSubtree: z.literal(true).optional(),
+    /**
+     * The workspace tenant, so the caller can still tombstone the session in Session Sync after
+     * the PostgreSQL row is gone. The workspace row survives a single chat delete.
+     */
+    organizationId: z.uuid().optional(),
   })
   .strict();
 export type DeleteHostedWorkspaceSessionParams = z.input<typeof deleteHostedWorkspaceSessionSchema>;
@@ -426,6 +495,11 @@ export type DeleteHostedWorkspaceSessionResult = {
   success: true;
   sessionId: string;
   deletedSessionIds: string[];
+  /**
+   * True when the committed hosted tombstone is still pending. The scheduled Session Ingest sweep
+   * retries it; the caller must continue with runtime teardown and report pending cleanup.
+   */
+  hostedCleanupPending: boolean;
 };
 
 export const assertHostedWorkspaceSessionDeletableSchema = z
@@ -831,6 +905,12 @@ export type CloudAgentWorkspaceStatus = {
   userId: string;
   organizationId: string | null;
   deletionState: 'active' | 'deleting' | 'deleted';
+  /**
+   * The sandbox whose Durable Object owns this workspace's compute, or null
+   * before the workspace is placed. Set for a workspace with no chat, whose
+   * status cannot be read through a Session DO.
+   */
+  sandboxId: string | null;
   /** Hosted root or descendant sessions whose stored turn status is not idle. */
   activeSessionCount: number;
   deletion: {
@@ -1608,6 +1688,9 @@ export type SessionIngestRpcMethods = {
   beginCloudAgentWorktreeDeletion: (
     params: BeginCloudAgentWorktreeDeletionParams
   ) => Promise<CloudAgentWorktreeDeletionState>;
+  inspectCloudAgentWorktreeDeletion: (
+    params: BeginCloudAgentWorktreeDeletionParams
+  ) => Promise<CloudAgentWorktreeDeletionState>;
   retireCloudAgentWorktreeIfSoleMember: (
     params: RetireCloudAgentWorktreeIfSoleMemberParams
   ) => Promise<RetireCloudAgentWorktreeIfSoleMemberResult>;
@@ -1626,6 +1709,9 @@ export type SessionIngestRpcMethods = {
   createSessionForCloudAgent: (
     params: CreateSessionForCloudAgentParams
   ) => Promise<CreateSessionForCloudAgentResult>;
+  registerCloudAgentWorkspace: (
+    params: RegisterCloudAgentWorkspaceParams
+  ) => Promise<RegisterCloudAgentWorkspaceResult>;
   setGeneratedTitleForCloudAgent: (
     params: SetGeneratedTitleForCloudAgentParams
   ) => Promise<{ applied: boolean }>;

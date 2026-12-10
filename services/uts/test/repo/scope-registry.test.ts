@@ -610,6 +610,10 @@ describe('the UTS scope registry', () => {
       clientId: 'https://client.example.com/oauth/client.json',
     } as const;
     expect(clientScopeRefusal([KILO_MCP_CATALOG_INVOKE_SCOPE], app, utsScopeEntry)).toBeNull();
+    expect(utsScopeEntry(KILO_MCP_CATALOG_INVOKE_SCOPE)?.consentText).toBe(
+      'Let this app use the full Kilo API through Kilo MCP to read data and take actions. ' +
+        'Admin and debug actions are excluded.'
+    );
     expect(clientScopeRefusal([KILO_API_MCP_CALL_SCOPE], app, utsScopeEntry)).toBe(
       KILO_API_MCP_CALL_SCOPE
     );

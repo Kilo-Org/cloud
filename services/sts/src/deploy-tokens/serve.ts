@@ -79,12 +79,16 @@ export async function serveDeployToken(
   const { script } = parsed.data;
   if (
     grant.scriptTags !== undefined &&
-    (script === undefined || !Object.hasOwn(grant.scriptTags, script))
+    (script === undefined
+      ? grant.allowAllScripts !== true
+      : !Object.hasOwn(grant.scriptTags, script))
   ) {
     recordDeployTokenDenial(env, config, caller, waitUntil, 'script_not_allowed', 'create');
     return { status: 'denied', reason: 'script_not_allowed' };
   }
 
+  // An older deploy-token object must reject the new opt-in field rather than mint from its
+  // stale account-wide Bouncer policy. Grants that do not opt in have no such field.
   const requestedAt = Date.now();
   const result = await callCiObject({
     label: 'deploy-token',

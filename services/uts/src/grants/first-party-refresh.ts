@@ -205,6 +205,7 @@ export async function refreshFirstParty(
     outcome: 'issued',
     subjectId: grant.accountId,
     orgId: grant.orgId,
+    ssoOrganizationId: grant.ssoOrganizationId,
     orgRole: stored.role,
     authTime: new Date(grant.authTime),
     amr: grant.amr,

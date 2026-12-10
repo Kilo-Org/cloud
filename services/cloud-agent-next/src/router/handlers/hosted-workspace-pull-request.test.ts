@@ -670,6 +670,27 @@ describe('hosted workspace pull request egress route', () => {
     expect(refusals()).toEqual([]);
   });
 
+  it.each([null, undefined, '22222222-2222-4222-8222-222222222222'])(
+    'does not use a direct installation owned by %s for an organization workspace',
+    async owner => {
+      const directFetch = fetchMock(
+        jsonResponse(livePullRequest()),
+        jsonResponse(filesPayload),
+        jsonResponse(livePullRequest())
+      );
+      const test = fixture({
+        rows: [cachedRow],
+        workspace: enrolledWorkspace,
+        auth: installationAuth(owner),
+      });
+
+      await expect(
+        test.caller.getHostedWorkspacePullRequest({ workspaceId })
+      ).resolves.toMatchObject({ status: 'unavailable', reason: 'installation_unavailable' });
+      expect(directFetch).not.toHaveBeenCalled();
+    }
+  );
+
   it('refuses a personal installation for an enrolled organization', async () => {
     const egressFetch = vi.fn();
     egressMocks.create.mockReturnValue(egressFetch);

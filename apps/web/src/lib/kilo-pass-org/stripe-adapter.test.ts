@@ -119,6 +119,11 @@ jest.mock('./service', () => ({
   endAgreementAfterPassItemRemoved,
   suspendAgreementForPaymentReview: jest.fn(),
 }));
+jest.mock('@/lib/organizations/organization-billing', () => ({
+  getOrganizationPaymentTrustMetadata: async (organizationId: string) => ({
+    rootOrganizationId: organizationId,
+  }),
+}));
 jest.mock('@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server', () => ({
   getKnownStripePriceIdsForKiloPass: () => ['price_pass'],
   getStripePriceIdForKiloPass: () => 'price_pass',
@@ -2087,6 +2092,7 @@ describe('organization Kilo Pass Stripe adapter', () => {
         }),
       })
     );
+    expect(update.mock.calls[0]?.[1].metadata).toMatchObject({ rootOrganizationId: 'org_1' });
     expect(update.mock.calls[0]?.[1].metadata).not.toHaveProperty('serviceFeeAssessmentKey');
     expect(update.mock.calls[0]?.[1].metadata).not.toHaveProperty('serviceFeeFlow');
   });

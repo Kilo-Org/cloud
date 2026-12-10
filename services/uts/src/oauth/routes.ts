@@ -42,7 +42,8 @@ import type { ScopeRegistry } from '../scopes/policy';
 import type { SignInDeps } from '../signin/deps';
 import { type DeviceDeps, handleDeviceAuthorization } from '../signin/device/authorization';
 import { deviceCodeGrant } from '../signin/device/grant';
-import { userCodeSecret } from '../signin/device/user-code';
+import { isDeviceFlow, newContinuation } from '../signin/device/continuation';
+import { normalizeUserCode, userCodeSecret } from '../signin/device/user-code';
 import {
   handleDeviceDecision,
   handleDevicePage,
@@ -56,7 +57,13 @@ import { signInResolver, signUpCreator } from '../signin/lazy-import';
 import { requestSession, signInHandoff } from '../signin/handoff';
 import { anonymousWriteRetryAfter } from '../signin/limits';
 import { handleNativeSignInRequest } from '../signin/native/routes';
-import { messagePage, passkeysPage, signInPage, unavailablePage } from '../signin/pages';
+import {
+  appProfileHref,
+  messagePage,
+  passkeysPage,
+  signInPage,
+  unavailablePage,
+} from '../signin/pages';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../signin/passkey/ceremonies';
 import { handlePasskeyStepUpPage } from '../signin/passkey-step-up';
 import {
@@ -381,7 +388,7 @@ async function handlePasskeysPage(request: Request, deps: SignInDeps): Promise<R
   try {
     return (await requestSession(request, deps)) === null
       ? signInPage(signInChoices(deps.methods, request, UTS_PASSKEYS_PAGE_PATH))
-      : passkeysPage(deps.config.relyingParty.rpId);
+      : passkeysPage(deps.config.relyingParty.rpId, appProfileHref(deps.config.environment));
   } catch (error) {
     return unavailablePage(
       classifyFailure(error, 'passkeys_page') === 'retryable',
@@ -513,12 +520,46 @@ export async function handleOAuthRequest(
     }
     case UTS_DEVICE_VERIFICATION_PATH: {
       const device = servedDevice(secret.device);
-      if (device === 'unavailable') return unavailablePage(true);
+      if (device === 'unavailable') {
+        if (request.method === 'GET') {
+          const url = new URL(request.url);
+          const rawCode = url.searchParams.get('user_code');
+          const withReferrer = (response: Response): Response => {
+            if (rawCode !== null) response.headers.set('Referrer-Policy', 'no-referrer');
+            return response;
+          };
+          // A legacy admitted `user_code` wins over a flow code, as on the healthy path: mint
+          // its continuation (no secret needed) so the raw code never appears in the page, its
+          // retry URL, or asset Referer headers.
+          const site = request.headers.get('Sec-Fetch-Site');
+          const normalized = rawCode === null ? null : normalizeUserCode(rawCode);
+          if (normalized !== null && (site === 'none' || site === 'same-origin')) {
+            const next = newContinuation(normalized);
+            return new Response(null, {
+              status: 303,
+              headers: {
+                Location: next.location,
+                'Set-Cookie': next.cookie,
+                'Cache-Control': 'no-store',
+                'Referrer-Policy': 'no-referrer',
+              },
+            });
+          }
+          const flow = url.searchParams.get('flow');
+          if (flow !== null && isDeviceFlow(flow)) {
+            return withReferrer(
+              unavailablePage(true, `${UTS_DEVICE_VERIFICATION_PATH}?flow=${flow}`)
+            );
+          }
+          return withReferrer(unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH));
+        }
+        return unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
+      }
       return device === null ? null : await handleDevicePage(request, device.pages);
     }
     case UTS_DEVICE_DECISION_PATH: {
       const device = servedDevice(secret.device);
-      if (device === 'unavailable') return unavailablePage(true);
+      if (device === 'unavailable') return temporarilyUnavailable();
       return device === null ? null : await handleDeviceDecision(request, device.pages);
     }
     case UTS_DEVICE_SIGN_OUT_PATH:

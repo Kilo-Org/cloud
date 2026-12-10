@@ -23,7 +23,7 @@ import {
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { GET } from './route';
+import { GET, POST } from './route';
 
 const state = jest.mocked(getBrowserSessionState);
 const store = jest.mocked(storeBrowserContinuation);
@@ -105,12 +105,47 @@ describe('start liveness', () => {
     expect(store).not.toHaveBeenCalled();
   });
 
-  test('an unavailable read answers the retry page without writes', async () => {
-    state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: null });
+  test('an unavailable read answers the styled retry page with Retry-After and no writes', async () => {
+    state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 9 });
     const response = await GET(start(undefined, 'kilo-web-session=handle'));
     expect(response.status).toBe(503);
-    expect(await response.text()).toContain('Could not check your sign-in');
+    expect(response.headers.get('retry-after')).toBe('9');
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    const html = await response.text();
+    expect(html).toContain('Could not check your sign-in');
+    expect(html).toContain('Wait 9 seconds, then try again.');
+    expect(html).toContain('href="/api/auth/uts/start?callbackPath=%2Fprofile"');
+    expect(html).toContain('href="/"');
     expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('a POST liveness failure retries by POST, not by GET link', async () => {
+    state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 9 });
+    const response = await POST(
+      new NextRequest(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, {
+        method: 'POST',
+        headers: {
+          host: 'localhost:3000',
+          origin: APP,
+          'sec-fetch-site': 'same-origin',
+          cookie: 'kilo-web-session=handle',
+        },
+      })
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('9');
+    expect(response.headers.get('referrer-policy')).toBe('same-origin');
+    expect(response.headers.get('content-security-policy')).toContain(`form-action 'self' ${APP};`);
+    const html = await response.text();
+    expect(html).toContain('Could not check your sign-in');
+    expect(html).toContain(
+      `<form method="post" action="${APP}/api/auth/uts/start?callbackPath=%2Fprofile">`
+    );
+    expect(html).toContain('>Try again</button>');
   });
 
   test('a signed-out browser starts a flow', async () => {

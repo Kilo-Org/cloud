@@ -14,6 +14,7 @@ import {
   logSessionErasePending,
   sessionEraseFailureReason,
 } from './services/session-erasure';
+import { replayHostedDeletes } from './services/hosted-delete-ledger';
 
 export default {
   fetch: app.fetch,
@@ -26,5 +27,6 @@ export default {
       // retries the worklist.
       logSessionErasePending('scheduled_sweep', sessionEraseFailureReason(error));
     }
+    await replayHostedDeletes(env, Date.now() + 20_000);
   },
 };

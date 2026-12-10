@@ -64,6 +64,17 @@ export class StsStaffStepUpRequiredError extends Error {
   }
 }
 
+/**
+ * The approve-scope mint refused a live session: UTS answers `step_up_required` when the
+ * single-use confirmation code is expired or already redeemed. Re-authenticating the
+ * browser session cannot fix that; the operator restarts the approval ceremony instead.
+ */
+export class StsConfirmationExpiredError extends Error {
+  constructor() {
+    super('approval_confirmation_expired');
+  }
+}
+
 async function utsStaffToken(approval: boolean, confirmationCode?: string): Promise<string> {
   const auth = await getUserFromAuth({ adminOnly: true });
   const handle = auth.utsBrowserSession?.handle;
@@ -78,6 +89,7 @@ async function utsStaffToken(approval: boolean, confirmationCode?: string): Prom
   });
   if (minted.kind === 'invalid_session') throw new StsStaffStepUpRequiredError();
   if (minted.kind === 'failed' && minted.error === 'insufficient_user_authentication') {
+    if (approval) throw new StsConfirmationExpiredError();
     throw new StsStaffStepUpRequiredError();
   }
   if (minted.kind !== 'ok') {
@@ -110,7 +122,11 @@ export async function callStsSecretCrud(
         : await stsServiceTokenFrom(localIssuer, STS_SECRET_CRUD);
     staffToken = await utsStaffToken(options.approval === true, options.confirmationCode);
   } catch (error) {
-    if (error instanceof StsSecretCrudError || error instanceof StsStaffStepUpRequiredError) {
+    if (
+      error instanceof StsSecretCrudError ||
+      error instanceof StsStaffStepUpRequiredError ||
+      error instanceof StsConfirmationExpiredError
+    ) {
       throw error;
     }
     throw new StsSecretCrudError({ status: 'unavailable', retryAfterSeconds: 30 });

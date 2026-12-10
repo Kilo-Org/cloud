@@ -33,6 +33,8 @@ import {
   OrganizationMemberSearchQuerySchema,
 } from '@/lib/organizations/organization-member-search';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationTarget,
   observeMembershipRole,
   OrganizationIdInputSchema,
   organizationAdminMutationProcedure,
@@ -416,6 +418,8 @@ export const organizationsMembersRouter = createTRPCRouter({
   search: baseProcedure
     .input(OrganizationIdInputSchema.extend({ query: OrganizationMemberSearchQuerySchema }))
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationTarget(ctx, input.organizationId);
+      await assertOrganizationSso(ctx, input.organizationId);
       const members = await findOrganizationMembers(ctx.user.id, input.organizationId, {
         query: input.query,
       });

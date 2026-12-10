@@ -16,12 +16,13 @@ import {
   type DispatchPushInput,
   type DispatchPushOutcome,
 } from '@kilocode/notifications';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 import { skipProviderPush } from '../lib/push-gate';
 import { isPushSinkEnabled } from '../lib/push-sink';
 import type { ExpoPushMessage, SendResult, TicketTokenPair } from '../lib/expo-push';
 import { sendPushNotifications } from '../lib/expo-push';
+import { deleteStalePushRegistrations, type StalePushRegistration } from '../lib/stale-push-tokens';
 import { glanceableDeliveryDeps } from '../lib/glanceable-delivery-deps';
 import { deliverableRows, utsGrantLiveness } from '../lib/delivery-grants';
 import {
@@ -59,6 +60,8 @@ type AcceptedDeliveryIdemRecord = {
   ts: number;
   ticketTokenPairs: TicketTokenPair[];
   staleTokens: string[];
+  /** Versioned stale registrations; absent on records written before versioning. */
+  staleRegistrations?: StalePushRegistration[];
   finalStage: 'delivered' | 'failed';
 };
 
@@ -462,10 +465,12 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     const tokenRows = await withDiagnosticStage('push_token_lookup', () =>
       db
         .select({
+          id: user_push_tokens.id,
           token: user_push_tokens.token,
           app_version: user_push_tokens.app_version,
           locale: user_push_tokens.locale,
           utsSid: user_push_tokens.uts_sid,
+          updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
         })
         .from(user_push_tokens)
         .where(eq(user_push_tokens.user_id, input.userId))
@@ -727,8 +732,19 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
       const acceptedDelivery = {
         stage: 'accepted',
         ts: Date.now(),
-        ticketTokenPairs: result.ticketTokenPairs,
+        ticketTokenPairs: result.ticketTokenPairs.map(pair => {
+          const row = grantOf.get(pair.token);
+          return row === undefined
+            ? pair
+            : { ...pair, registrationId: row.id, registrationUpdatedAt: row.updatedAt };
+        }),
         staleTokens: result.staleTokens,
+        staleRegistrations: result.staleTokens.flatMap(token => {
+          const row = grantOf.get(token);
+          return row === undefined
+            ? []
+            : [{ token, registrationId: row.id, registrationUpdatedAt: row.updatedAt }];
+        }),
         finalStage: result.ticketErrors.length > 0 ? 'failed' : 'delivered',
       } satisfies AcceptedDeliveryIdemRecord;
 
@@ -758,7 +774,15 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
 
     if (result.staleTokens.length > 0) {
       await withDiagnosticStage('stale_push_token_cleanup', () =>
-        db.delete(user_push_tokens).where(inArray(user_push_tokens.token, result.staleTokens))
+        deleteStalePushRegistrations(
+          db,
+          result.staleTokens.flatMap(token => {
+            const row = grantOf.get(token);
+            return row === undefined
+              ? [{ token }]
+              : [{ token, registrationId: row.id, registrationUpdatedAt: row.updatedAt }];
+          })
+        )
       );
     }
 
@@ -823,9 +847,10 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
       if (workerDb !== null) {
         if (record.staleTokens.length > 0) {
           await withDiagnosticStage('stale_push_token_cleanup', () =>
-            workerDb
-              .delete(user_push_tokens)
-              .where(inArray(user_push_tokens.token, record.staleTokens))
+            deleteStalePushRegistrations(
+              workerDb,
+              record.staleRegistrations ?? record.staleTokens.map(token => ({ token }))
+            )
           );
         }
 

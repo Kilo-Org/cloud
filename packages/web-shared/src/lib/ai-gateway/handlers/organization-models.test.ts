@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
-import { handleTRPCRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
+import { handleOrganizationCatalogRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
 import { KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE } from '@kilocode/uts-contracts';
+import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { handleOrganizationModelsRequest } from './organization-models';
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-settings-route-handler', () => ({
-  handleTRPCRequest: jest.fn(),
+  handleOrganizationCatalogRequest: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => ({
   getCachedRoutingTable: jest.fn(),
@@ -31,7 +32,7 @@ jest.mock(
   })
 );
 
-const mockedHandleTRPCRequest = jest.mocked(handleTRPCRequest);
+const mockedHandleTRPCRequest = jest.mocked(handleOrganizationCatalogRequest);
 const { getCachedRoutingTable } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache'
 );
@@ -286,6 +287,18 @@ describe('GET /api/organizations/[id]/models', () => {
       })
     );
     expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
+  });
+
+  test('returns a retryable catalog error when the CI bot payer policy is unavailable', async () => {
+    admitCiBotAs('member');
+    loadAvailableModelsForOrganization.mockRejectedValueOnce(
+      new OrganizationFeaturesUnavailableError()
+    );
+    const response = await handleOrganizationModelsRequest(ciBotRequest(), {
+      params: Promise.resolve({ id: KILO_ORG }),
+    });
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({ error_type: 'temporarily_unavailable' });
   });
 
   test.each(['owner', 'admin', null])(

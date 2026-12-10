@@ -9,6 +9,7 @@ import type {
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { liveWebSession } from '../../src/bff/session-queries';
+import { liveBrowserSessionFeedEntriesQuery } from '../../src/bff/session-end';
 import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { signInWithMethod } from '../../src/signin/identity-settlement';
@@ -875,6 +876,97 @@ describe('credential removal authority', () => {
     await expect(
       removeWith(unavailable.store, alone.subject, alone.google, 10)
     ).rejects.toMatchObject({ sqlState: '40001' });
+
+    // Removing one WorkOS method while the other's live read fails: the remaining SSO strength
+    // is unknown, not lost. A local method keeps the account usable, so the removal must retry
+    // (40001) and leave the account active, never quarantine it into credential recovery.
+    const twin = await unmirroredAccount(served);
+    const otherConnection = `conn_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3)`,
+      [twin.subject, randomUUID(), otherConnection]
+    );
+    const removed = await owner.query<{ provider_subject: string }>(
+      `SELECT provider_subject FROM uts.sign_in_methods
+        WHERE account_id = $1 AND provider = 'workos' AND workos_connection_id = $2`,
+      [twin.subject, served]
+    );
+    const flaky = authorityStore(input =>
+      input.kind === 'domain'
+        ? { outcome: 'not_found' }
+        : input.kind === 'connection' && input.workosConnectionId === otherConnection
+          ? { outcome: 'retry' }
+          : serving(served, ['example.com'])
+    );
+    await expect(
+      removeWith(
+        flaky.store,
+        twin.subject,
+        identity('workos', removed.rows[0]?.provider_subject),
+        10
+      )
+    ).rejects.toMatchObject({ sqlState: '40001' });
+    expect(await accountRow(twin.subject)).toMatchObject({ status: 'active', blocked_at: null });
+
+    const active = await unmirroredAccount(served, true);
+    const policyUnavailable = authorityStore(input =>
+      input.kind === 'domain' ? { outcome: 'retry' } : serving(served, ['example.com'])
+    );
+    await expect(
+      removeWith(policyUnavailable.store, active.subject, active.google, 10)
+    ).rejects.toMatchObject({ sqlState: '40001' });
+    expect(await accountRow(active.subject)).toMatchObject({ status: 'active', blocked_at: null });
+    const keptCredential = await owner.query(
+      `SELECT 1 FROM uts.sign_in_methods
+       WHERE account_id = $1 AND provider = 'google' AND provider_subject = $2`,
+      [active.subject, active.google.provider_subject]
+    );
+    expect(keptCredential.rowCount).toBe(1);
+
+    // The same outage on an account already in credential recovery decides nothing: the
+    // terminal refused outcome stands without a useless retry.
+    const recovering = await unmirroredAccount(served);
+    const recoveringOther = `conn_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3)`,
+      [recovering.subject, randomUUID(), recoveringOther]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now(),
+         credential_recovery_required = true WHERE id = $1`,
+      [recovering.subject]
+    );
+    const removedRecovering = await owner.query<{ provider_subject: string }>(
+      `SELECT provider_subject FROM uts.sign_in_methods
+        WHERE account_id = $1 AND provider = 'workos' AND workos_connection_id = $2`,
+      [recovering.subject, served]
+    );
+    const flakyRecovering = authorityStore(input =>
+      input.kind === 'domain'
+        ? { outcome: 'retry' }
+        : input.kind === 'connection' && input.workosConnectionId === recoveringOther
+          ? { outcome: 'retry' }
+          : serving(served, ['example.com'])
+    );
+    expect(
+      await removeWith(
+        flakyRecovering.store,
+        recovering.subject,
+        identity('workos', removedRecovering.rows[0]?.provider_subject),
+        10
+      )
+    ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+    expect(
+      (
+        await owner.query(
+          `SELECT 1 FROM uts.sign_in_methods
+         WHERE account_id = $1 AND provider = 'workos' AND workos_connection_id = $2`,
+          [recovering.subject, served]
+        )
+      ).rowCount
+    ).toBe(0);
   });
 
   it('keeps an unmirrored WorkOS method for the domain it was linked for', async () => {
@@ -1985,6 +2077,7 @@ async function approvedDeviceCode(
       userCodeHash,
       clientId: 'kilo-cli',
       scopes: ['gateway:models.read'],
+      orgId: null,
       network: {
         userAgent: 'test browser',
         clientIp: `10.${randomBytes(3).join('.')}`,
@@ -2167,6 +2260,49 @@ describe('round-2 review fixes', () => {
       });
     }
   );
+
+  it('revokes an account holding an approved SSO-organization device code', async () => {
+    const accountId = await insertAccount(owner);
+    const deviceCodeHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.device_codes
+         (device_code_hash, user_code_hash, client_id, scopes, expires_at, status, account_id,
+          gate_pass_id, approved_at, auth_time, amr, org_id, selected_sso_connection,
+          selected_sso_organization, selected_sso_activation)
+       VALUES ($1, $2, 'kilo-cli', '{kilo-api:permission-policy.read}',
+               now() + interval '10 minutes', 'approved', $3, $4, now(), now(),
+               '{sso,device_grant}', $5, 'conn_1', 'org_1', $6)`,
+      [
+        deviceCodeHash,
+        randomBytes(32),
+        accountId,
+        await insertGatePass(owner, accountId, 'device_approve'),
+        randomUUID(),
+        randomUUID(),
+      ]
+    );
+    expect(await operation('revoke', accountId, 'access_block', 1)).toMatchObject({
+      outcome: 'applied',
+    });
+    const stored = await owner.query<{
+      status: string;
+      selected_sso_connection: string | null;
+      selected_sso_organization: string | null;
+      selected_sso_activation: string | null;
+    }>(
+      `SELECT status, selected_sso_connection, selected_sso_organization, selected_sso_activation
+       FROM uts.device_codes WHERE device_code_hash = $1`,
+      [deviceCodeHash]
+    );
+    expect(stored.rows).toEqual([
+      {
+        status: 'denied',
+        selected_sso_connection: null,
+        selected_sso_organization: null,
+        selected_sso_activation: null,
+      },
+    ]);
+  });
 
   it('refuses a code approved before a subject reset and lets a fresh sign-in through', async () => {
     const accountId = await insertAccount(owner);
@@ -2721,5 +2857,47 @@ describe('round-3 review fixes', () => {
     expect(
       afterExpiry.feedEntries.some(entry => entry.kind === 'session' && entry.id === secondSession)
     ).toBe(true);
+  });
+});
+
+type PlanNode = {
+  'Node Type': string;
+  'Relation Name'?: string;
+  'Index Name'?: string;
+  Plans?: PlanNode[];
+};
+
+function planNodes(node: PlanNode): PlanNode[] {
+  return [node, ...(node.Plans ?? []).flatMap(planNodes)];
+}
+
+describe('browser-session feed entry plan', () => {
+  it('probes browser_sessions_pkey and refresh_grants_pkey through the guarded UUID cast', async () => {
+    const { sql: text, params } = liveBrowserSessionFeedEntriesQuery(
+      createUtsDb(app),
+      randomUUID()
+    ).toSQL();
+    await app.query('BEGIN');
+    try {
+      // With sequential scans off the planner must reach both rows through their primary keys;
+      // the earlier `id::text = subject_id` predicate had no index to use and still planned a
+      // sequential scan.
+      await app.query('SET LOCAL enable_seqscan = off');
+      const plan = await app.query<{ 'QUERY PLAN': [{ Plan: PlanNode }] }>(
+        `EXPLAIN (FORMAT JSON) ${text}`,
+        params
+      );
+      const nodes = planNodes(plan.rows[0]['QUERY PLAN'][0].Plan);
+      const browser = nodes.filter(node => node['Relation Name'] === 'browser_sessions');
+      const grants = nodes.filter(node => node['Relation Name'] === 'refresh_grants');
+      expect(browser.map(node => [node['Node Type'], node['Index Name']])).toEqual([
+        ['Index Scan', 'browser_sessions_pkey'],
+      ]);
+      expect(grants.map(node => [node['Node Type'], node['Index Name']])).toEqual([
+        ['Index Scan', 'refresh_grants_pkey'],
+      ]);
+    } finally {
+      await app.query('ROLLBACK');
+    }
   });
 });

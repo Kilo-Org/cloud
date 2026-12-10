@@ -32,6 +32,7 @@ import jwt from 'jsonwebtoken';
 import {
   cli_session_retirements,
   cli_sessions_v2,
+  shared_cloud_agent_sessions,
   user_deletion_requests,
   user_deletion_steps,
   type UserDeletionRequest,
@@ -524,6 +525,75 @@ describe('handleCliV2Sessions', () => {
       progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
     });
     expect(publicIdAtDelete).toBeNull();
+  });
+
+  it('deletes the shared share row in the transaction that clears public_id', async () => {
+    const user = await insertTestUser();
+    const sessionId = newSessionId('shared-erase');
+    const publicId = '00000000-0000-4000-8000-000000000011';
+    await insertSession(user.id, sessionId, undefined, publicId);
+    await db.insert(shared_cloud_agent_sessions).values({
+      public_id: publicId,
+      kilo_user_id: user.id,
+      session_id: sessionId,
+      cloud_agent_session_id: 'workspace_11111111-1111-4111-8111-111111111111',
+    });
+    mockIngestDelete(user.id);
+
+    const outcome = await handleCliV2Sessions({
+      request: { user_id: user.id } as UserDeletionRequest,
+      step: runningStep(),
+      context: handlerContext(),
+    });
+
+    expect(outcome).toEqual({
+      kind: 'succeeded',
+      progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
+    });
+    const rows = await db
+      .select({ public_id: shared_cloud_agent_sessions.public_id })
+      .from(shared_cloud_agent_sessions)
+      .where(
+        and(
+          eq(shared_cloud_agent_sessions.kilo_user_id, user.id),
+          eq(shared_cloud_agent_sessions.session_id, sessionId)
+        )
+      );
+    expect(rows).toEqual([]);
+  });
+
+  it('deletes share rows for a user with no cli_sessions_v2 rows', async () => {
+    const user = await insertTestUser();
+    const other = await insertTestUser();
+    const userPublicId = '00000000-0000-4000-8000-000000000012';
+    const otherPublicId = '00000000-0000-4000-8000-000000000013';
+    await db.insert(shared_cloud_agent_sessions).values([
+      {
+        public_id: userPublicId,
+        kilo_user_id: user.id,
+        session_id: newSessionId('rowless'),
+        cloud_agent_session_id: 'workspace_22222222-2222-4222-8222-222222222222',
+      },
+      {
+        public_id: otherPublicId,
+        kilo_user_id: other.id,
+        session_id: newSessionId('survivor'),
+        cloud_agent_session_id: 'workspace_33333333-3333-4333-8333-333333333333',
+      },
+    ]);
+    mockDeletionFetch();
+
+    const outcome = await handleCliV2Sessions({
+      request: { user_id: user.id } as UserDeletionRequest,
+      step: runningStep(),
+      context: handlerContext(),
+    });
+
+    expect(outcome).toEqual({ kind: 'succeeded', progress: SYNC_ERASURE_PROGRESS });
+    const remaining = await db
+      .select({ public_id: shared_cloud_agent_sessions.public_id })
+      .from(shared_cloud_agent_sessions);
+    expect(remaining).toEqual([{ public_id: otherPublicId }]);
   });
 
   it('leaves public_id null when the ingest DELETE fails', async () => {

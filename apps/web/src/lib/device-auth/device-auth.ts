@@ -6,9 +6,9 @@ import {
   kilocode_users,
   legacy_device_auth_issuance,
 } from '@kilocode/db/schema';
-import { eq, and, gt, isNull, isNotNull, not, sql, type SQL } from 'drizzle-orm';
+import { eq, and, gt, inArray, isNull, isNotNull, not, sql, type SQL } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
-import { randomInt, randomBytes } from 'node:crypto';
+import { createHash, randomInt, randomBytes } from 'node:crypto';
 import { createDeviceSessionWithCredentials } from '@/lib/auth/device-sessions';
 import { hashOpaqueSecret } from '@/lib/auth/secret-hash';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -210,13 +210,28 @@ export function hashDeviceSecret(secret: string): string {
   return hashOpaqueSecret(secret);
 }
 
+function derivePollSecret(deviceSecret: string): string {
+  return createHash('sha256')
+    .update('kilo:device-auth:poll-secret:v2:')
+    .update(deviceSecret)
+    .digest('base64url');
+}
+
+// A poll secret's digest must never match the unprefixed POST lookup for older rows.
+function hashPollSecret(pollSecret: string): string {
+  return `v2:${hashDeviceSecret(pollSecret)}`;
+}
+
+function legacyPollIdentity(pollSecret: string): SQL {
+  return sql`(${eq(device_auth_requests.device_code_hash, hashPollSecret(pollSecret))} OR ${eq(device_auth_requests.code, pollSecret)})`;
+}
+
 /**
  * Create a new device authorization request.
  *
- * `code` is the legacy high-entropy poll secret kept by the requesting client
- * and stored raw in Phase 1; `device_code_hash` is the digest of the separate
- * secret the current poll presents. `user_code` is the short code shown to the
- * user and typed into the approval page.
+ * The client keeps two secrets: `code` for legacy GET polling/cancel and `deviceCode`
+ * for POST redemption (which can mint a refresh session). The short `user_code` is
+ * only for the approval page. A GET secret cannot be used to recover the POST secret.
  *
  * A request that already has `MAX_PENDING_REQUESTS_PER_IP` live pending rows from
  * the same address is refused before any row is written, with a
@@ -250,13 +265,10 @@ export async function createDeviceAuthRequest(params: {
     throw new Error('IP address is required in production');
   }
 
-  // Phase 1 keeps the two poll credentials distinct: the legacy GET poll
-  // presents the raw `code`, while the current POST poll presents `deviceCode`
-  // and matches its digest. Writing one secret to both columns would expose the
-  // modern device credential to any reader of the plaintext `code` column.
-  const pollSecret = generateDeviceSecret();
+  const hashOnly = process.env.DEVICE_AUTH_POLL_SECRET_STORAGE === 'hash_only';
   const deviceSecret = generateDeviceSecret();
-  const deviceCodeHash = hashDeviceSecret(deviceSecret);
+  const pollSecret = hashOnly ? derivePollSecret(deviceSecret) : generateDeviceSecret();
+  const deviceCodeHash = hashOnly ? hashPollSecret(pollSecret) : hashDeviceSecret(deviceSecret);
   const expiresAt = new Date(Date.now() + CODE_EXPIRATION_MINUTES * 60 * 1000);
 
   try {
@@ -306,9 +318,7 @@ export async function createDeviceAuthRequest(params: {
         const [inserted] = await tx
           .insert(device_auth_requests)
           .values({
-            // Dual-write for the rolling release: old instances match the raw
-            // poll secret, new instances match the digest. Phase 2 stops writing it.
-            code: pollSecret,
+            code: hashOnly ? null : pollSecret,
             user_code: userCode,
             device_code_hash: deviceCodeHash,
             status: 'pending',
@@ -600,9 +610,7 @@ export async function denyDeviceAuthRequest(userCode: string): Promise<{ request
 export async function cancelDeviceAuthRequest(
   code: string
 ): Promise<{ requestId: string; changed: boolean }> {
-  // Phase 1 matches only the legacy plaintext column: a modern device code must
-  // never be redeemable through this handler.
-  const identity = eq(device_auth_requests.code, code);
+  const identity = legacyPollIdentity(code);
   const [cancelled] = await db
     .update(device_auth_requests)
     .set({ status: 'denied' })
@@ -782,6 +790,7 @@ export async function consumeDeviceAuthByDeviceCode(
   pendingLink?: PendingLinkResult;
 }> {
   let sessionId: string | undefined;
+  const pollSecret = derivePollSecret(deviceCode);
 
   const outcome = await redeemApprovedRequest<{
     token: string;
@@ -790,13 +799,16 @@ export async function consumeDeviceAuthByDeviceCode(
     userId: string;
     userEmail: string;
   }>({
-    identity: eq(device_auth_requests.device_code_hash, hashDeviceSecret(deviceCode)),
+    identity: inArray(device_auth_requests.device_code_hash, [
+      hashDeviceSecret(deviceCode),
+      hashPollSecret(pollSecret),
+    ]),
     mint: async ({ user, request }) => {
       if (!options?.supportsRefresh) {
         return {
           token: await generateApiToken(
             user,
-            { deviceAuthRequestCode: request.code ?? deviceCode },
+            { deviceAuthRequestCode: request.code ?? pollSecret },
             { expiresIn: TOKEN_EXPIRY.thirtyDays }
           ),
           userId: user.id,
@@ -842,8 +854,7 @@ export async function consumeDeviceAuthByDeviceCode(
 
 /**
  * Poll for device authorization status and return token if approved.
- * Legacy path — presents the high-entropy poll secret, matched by its stored
- * digest (or the raw `code` of a row written before the digest cutover).
+ * Legacy path — matches the poll secret's digest or the raw `code` of an older row.
  * Redeems through the shared pipeline, which consumes atomically to prevent
  * double-spend and restores the row to `approved` when minting fails.
  */
@@ -866,9 +877,7 @@ export async function pollDeviceAuthRequest(code: string): Promise<{
     userId: string;
     userEmail: string;
   }>({
-    // Phase 1 matches only the legacy plaintext column, so a modern device code
-    // is never redeemable through this handler (or its provenance path).
-    identity: eq(device_auth_requests.code, code),
+    identity: legacyPollIdentity(code),
     consumeGuard: isNotNull(device_auth_requests.kilo_user_id),
     mint: async ({ user }) => {
       const token = await generateApiToken(

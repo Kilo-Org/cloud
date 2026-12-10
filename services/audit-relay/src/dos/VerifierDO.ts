@@ -100,7 +100,9 @@ export class VerifierDO extends DurableObject<Env> {
     // in-flight recheck means the archive has not been proven end to end yet.
     await this.ctx.storage.put(
       SCAN_COMPLETE,
-      result.state.forwardCursor === undefined && result.state.recheck === undefined
+      result.state.forwardCursor === undefined &&
+        result.state.forwardScanUnfinished !== true &&
+        result.state.recheck === undefined
     );
     for (const hole of result.agedHoles) {
       console.warn(

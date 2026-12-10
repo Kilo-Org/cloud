@@ -784,13 +784,22 @@ type ByokSkippedKey = { providerId: UserByokProviderId; reason: ByokCandidateSki
 async function kiloRouteFor(
   input: GetProviderInput,
   requestedModel: string,
-  isFree: boolean
+  isFree: boolean,
+  decision: RoutingDecisionRecorder
 ): Promise<GetProviderResult> {
   const { kiloIgnoredProviders = [], boundedSpending = false, openRouterDisabled = false } = input;
+  decision.step({ step: 'managed-routes-only' });
   const routesToVercel = await shouldRouteToVercel(
     { requestedModel, boundedSpending, openRouterDisabled },
     async () => withIgnoredProviders(await input.getRoutingProviderConfig(), kiloIgnoredProviders)
   );
+  decision.step({
+    step: 'kilo',
+    outcome: 'selected',
+    gateway: routesToVercel ? 'vercel' : 'openrouter',
+    bounded_spending: boundedSpending,
+    kilo_ignored_providers: kiloIgnoredProviders,
+  });
   return servedBy({
     provider: routesToVercel ? VERCEL_AI_GATEWAY : OPENROUTER,
     userByok: null,
@@ -847,7 +856,7 @@ async function selectProvider(
     // A measurement run must use one identical transport for every payer: no stored key, no
     // ChatGPT connection, no Claude billing connection, no partner route. Straight to Kilo's
     // own route, whose organization policy still applies.
-    return kiloRouteFor(input, requestedModel, isFree);
+    return kiloRouteFor(input, requestedModel, isFree, decision);
   }
   const fallback = createKiloCreditsFallback(
     !isAnonymousContext(user) && (input.autoModel === true || input.byokKiloCreditsFallback),

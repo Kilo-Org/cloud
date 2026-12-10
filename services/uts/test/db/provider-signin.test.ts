@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
+import { deviceRenewalReturnTo } from '../../src/signin/device/continuation';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { ssoConnectionOf } from '../../src/signin/providers/flow-store';
 import { maintainProviderSignInRows } from '../../src/signin/providers/maintenance';
@@ -15,6 +16,7 @@ import {
   type FlowProvider,
   type ProviderIdentity,
   type ProviderSignInStore,
+  type StartEmailResult,
   type StartFlowResult,
   identityStoreProviderSignIn,
 } from '../../src/signin/providers/store';
@@ -348,6 +350,31 @@ describe('provider sign-in', () => {
   });
 });
 
+it('reads a renewal session without advancing its activity', async () => {
+  const accountId = await accountWithEmail(address());
+  const session = await browserSession(accountId);
+  await owner.query(
+    `UPDATE uts.browser_sessions
+     SET last_seen_at = now() - interval '1 hour',
+         idle_expires_at = now() + interval '13 days 23 hours'
+     WHERE id = $1`,
+    [session.id]
+  );
+  const activity = async () =>
+    (
+      await owner.query<{ last_seen_at: Date; idle_expires_at: Date }>(
+        'SELECT last_seen_at, idle_expires_at FROM uts.browser_sessions WHERE id = $1',
+        [session.id]
+      )
+    ).rows;
+  const before = await activity();
+  expect(await store.readRenewalSession?.(sha256(session.token))).toEqual({
+    sessionId: session.id,
+    accountId,
+  });
+  expect(await activity()).toEqual(before);
+});
+
 describe('linking inside a session', () => {
   async function linkFlow(provider: FlowProvider, session: { token: string }, gatePassId: string) {
     return await startFlow(provider, {
@@ -593,6 +620,99 @@ describe('WorkOS SSO', () => {
     ).toEqual({ outcome: 'sso_changed' });
   });
 
+  it('binds a device renewal to its stored return path and its live initiating session', async () => {
+    const boundId = await accountWithEmail(`bound-${randomUUID()}@${domain}`);
+    const otherId = await accountWithEmail(`other-${randomUUID()}@${domain}`);
+    const [boundSubject, otherSubject] = [randomUUID(), randomUUID()];
+    await seedMethod(boundId, 'workos', boundSubject, undefined, connection);
+    await seedMethod(otherId, 'workos', otherSubject, undefined, connection);
+    const initiating = await browserSession(boundId);
+    const identity = (subject: string) => ({
+      subject,
+      email: `verified-${randomUUID()}@${domain}`,
+      emailProven: false,
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+
+    // Every attempt starts its own flow, whose return path names the initiating session.
+    const renewalFlow = async () => {
+      const marked = deviceRenewalReturnTo('/device', {
+        accountId: boundId,
+        sessionId: initiating.id,
+      });
+      return (await startFlow('workos', { ssoDomain: domain, returnTo: marked })).flow;
+    };
+    const complete = async (subject: string, currentSessionTokenHash?: Buffer) => {
+      const flow = await renewalFlow();
+      const sessionToken = token();
+      const result = await store.completeFlow({
+        environment,
+        provider: 'workos',
+        stateHash: sha256(flow.state),
+        binderHash: sha256(flow.binder),
+        identity: identity(subject),
+        ...(currentSessionTokenHash === undefined ? {} : { currentSessionTokenHash }),
+        sessionTokenHash: sha256(sessionToken),
+        network,
+      });
+      return { result, sessionToken };
+    };
+
+    // The callback without the initiating session refuses, and opens no session.
+    const omitted = await complete(boundSubject);
+    expect(omitted.result).toEqual({ outcome: 'invalid_state' });
+    expect(await sessionRow(omitted.sessionToken)).toBeUndefined();
+    // A replaced session (another account) refuses too.
+    const replacement = await browserSession(otherId);
+    const replaced = await complete(boundSubject, sha256(replacement.token));
+    expect(replaced.result).toMatchObject({ outcome: 'invalid_state' });
+    expect(await sessionRow(replaced.sessionToken)).toBeUndefined();
+    // Another account of the same connection with the live initiating session is refused.
+    const other = await complete(otherSubject, sha256(initiating.token));
+    expect(other.result).toMatchObject({ outcome: 'link_required', returnTo: '/device' });
+    expect(await sessionRow(other.sessionToken)).toBeUndefined();
+
+    // The bound account with its live initiating session signs in, to the plain device page.
+    const flow = await renewalFlow();
+    const sessionToken = token();
+    const signedIn = await store.completeFlow({
+      environment,
+      provider: 'workos',
+      stateHash: sha256(flow.state),
+      binderHash: sha256(flow.binder),
+      identity: identity(boundSubject),
+      currentSessionTokenHash: sha256(initiating.token),
+      sessionTokenHash: sha256(sessionToken),
+      network,
+    });
+    expect(signedIn).toMatchObject({
+      outcome: 'signed_in',
+      returnTo: '/device',
+      signedIn: { accountId: boundId },
+    });
+    const entry = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso, {
+      freshOrgs: authorityFixture.orgs,
+    });
+    expect(await entry.readDeviceEntrySession(sha256(sessionToken), 'localhost')).toMatchObject({
+      accountId: boundId,
+      recent: true,
+    });
+
+    // A signed-out initiating session cancels the renewal without undoing the sign-out.
+    await owner.query(
+      `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out' WHERE id = $1`,
+      [initiating.id]
+    );
+    const revoked = await complete(boundSubject, sha256(initiating.token));
+    expect(revoked.result).toMatchObject({ outcome: 'invalid_state' });
+    expect(await sessionRow(revoked.sessionToken)).toBeUndefined();
+    expect(
+      (await owner.query('SELECT status FROM uts.browser_sessions WHERE id = $1', [initiating.id]))
+        .rows
+    ).toEqual([{ status: 'revoked' }]);
+  });
+
   it('answers a failed live authority read retryably and leaves the flow issued', async () => {
     const down = identityStoreProviderSignIn(new IdentityStore(app), unavailableSsoAuthority, {
       orgs: authorityFixture.orgs,
@@ -785,6 +905,14 @@ describe('WorkOS SSO', () => {
     });
     authorityFixture.domain(pendingOrg, pendingDomain, 'pending');
     expect(await store.ssoDispatchOf(pendingDomain)).toBe('none');
+  });
+
+  it('answers unavailable, not none, when the SSO authority cannot be read', async () => {
+    const down = identityStoreProviderSignIn(new IdentityStore(app), unavailableSsoAuthority, {
+      freshSso: unavailableSsoAuthority,
+      orgs: authorityFixture.orgs,
+    });
+    expect(await down.ssoDispatchOf(domain)).toBe('unavailable');
   });
 
   it('resolves a domain SSO start only where exactly one connection serves it', async () => {
@@ -1043,6 +1171,7 @@ describe('WorkOS SSO', () => {
         binderHash: sha256(token()),
         returnTo: '/signin/done',
         clientIp: network.clientIp,
+        turnstilePassed: true,
       })
     ).toEqual({ outcome: 'sso_required' });
   });
@@ -1575,7 +1704,12 @@ describe('email sign-in', () => {
     return await sendEmailFrom(network.clientIp, email, code);
   }
 
-  async function sendEmailFrom(clientIp: string | null, email: string, code = '123456') {
+  async function sendEmailFrom(
+    clientIp: string | null,
+    email: string,
+    code = '123456',
+    turnstilePassed = true
+  ) {
     const link = token();
     const binder = token();
     binders.set(link, binder);
@@ -1588,6 +1722,7 @@ describe('email sign-in', () => {
       binderHash: sha256(binder),
       returnTo: '/signin/done',
       clientIp,
+      turnstilePassed,
     });
     return { link, result };
   }
@@ -1740,6 +1875,7 @@ describe('email sign-in', () => {
         binderHash: sha256(token()),
         returnTo: '/signin/done',
         clientIp: network.clientIp,
+        turnstilePassed: true,
       })
     ).toMatchObject({ outcome: 'stored', withCode: true });
     authorityFixture.domain(organization, domain);
@@ -1783,6 +1919,108 @@ describe('email sign-in', () => {
     });
   });
 
+  it('keeps the delivered code valid across an undelivered resend and supersedes it only on delivery', async () => {
+    const settle = async (email: string, result: StartEmailResult, delivered: boolean) => {
+      expect(result.outcome).toBe('stored');
+      if (result.outcome !== 'stored') return;
+      await store.settleEmailStart?.({
+        emailHash: keyed('kilo-uts-email', email),
+        id: result.id,
+        delivered,
+      });
+    };
+
+    // A resend whose mail failed exhausts only itself: the code already in the inbox signs in.
+    const undelivered = address();
+    const undeliveredAccount = await accountWithEmail(undelivered);
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES ($1, 'email', $2, $3)`,
+      [undeliveredAccount, undelivered, undelivered]
+    );
+    await settle(undelivered, (await sendEmail(undelivered, '111111')).result, true);
+    await settle(undelivered, (await sendEmail(undelivered, '222222')).result, false);
+    expect((await enter(undelivered, '222222')).result).toMatchObject({
+      outcome: 'invalid_code',
+    });
+    expect((await enter(undelivered, '111111')).result).toMatchObject({ outcome: 'signed_in' });
+
+    // A delivered resend supersedes the earlier code, which no longer signs in.
+    const delivered = address();
+    const deliveredAccount = await accountWithEmail(delivered);
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES ($1, 'email', $2, $3)`,
+      [deliveredAccount, delivered, delivered]
+    );
+    await settle(delivered, (await sendEmail(delivered, '333333')).result, true);
+    await settle(delivered, (await sendEmail(delivered, '444444')).result, true);
+    expect((await enter(delivered, '333333')).result).toMatchObject({ outcome: 'invalid_code' });
+    expect((await enter(delivered, '444444')).result).toMatchObject({ outcome: 'signed_in' });
+  });
+
+  it('never exhausts a newer delivered start when an older settlement lands after it', async () => {
+    const email = address();
+    const accountId = await accountWithEmail(email);
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES ($1, 'email', $2, $3)`,
+      [accountId, email, email]
+    );
+    const first = await sendEmail(email, '111111');
+    const second = await sendEmail(email, '222222');
+    if (first.result.outcome !== 'stored' || second.result.outcome !== 'stored') {
+      throw new Error('expected both starts stored');
+    }
+    const settle = (id: string) =>
+      store.settleEmailStart?.({ emailHash: keyed('kilo-uts-email', email), id, delivered: true });
+    // The newer start settles first, then the older start's late settlement lands: the newer
+    // code must survive, because a settlement supersedes only starts older than itself.
+    await settle(second.result.id);
+    await settle(first.result.id);
+    expect((await enter(email, '222222')).result).toMatchObject({ outcome: 'signed_in' });
+  });
+
+  it('counts a wrong entry against every pending code it was compared with', async () => {
+    const email = address();
+    await accountWithEmailMethod(email);
+    await sendEmail(email, '111111');
+    await sendEmail(email, '222222');
+    expect((await enter(email, '000000')).result).toMatchObject({ outcome: 'invalid_code' });
+    const hash = keyed('kilo-uts-email', email);
+    const { rows } = await owner.query<{ attempts: number }>(
+      `SELECT attempts FROM uts.email_codes
+       WHERE purpose = 'sign_in' AND email_hash = $1 AND status = 'pending' ORDER BY created_at`,
+      [hash]
+    );
+    expect(rows.map(row => row.attempts)).toEqual([1, 1]);
+    // Four more wrong entries exhaust both codes: the older one kept no uncounted guesses.
+    for (let entry = 0; entry < 4; entry += 1) await enter(email, '000000');
+    expect((await enter(email, '111111')).result).toEqual({
+      outcome: 'invalid_code',
+      entriesLeft: 0,
+      returnTo: null,
+    });
+  });
+
+  it('carries the start Turnstile proof of the redeemed challenge, not the mail transport', async () => {
+    for (const turnstilePassed of [true, false]) {
+      const email = address();
+      await accountWithEmail(email);
+      await sendEmailFrom(network.clientIp, email, '123456', turnstilePassed);
+      expect(
+        await store.verifyEmailCode({
+          environment,
+          emailHash: keyed('kilo-uts-email', email),
+          codeHash: keyed('kilo-uts-email-code', `${email}:123456`),
+          sessionTokenHash: sha256(token()),
+          network,
+          redeemOnly: true,
+        })
+      ).toMatchObject({ outcome: 'redeemed_email', turnstilePassed });
+    }
+  });
+
   it('refuses a code entry without a code hash, and leaves the code pending (migration 0022)', async () => {
     const email = address();
     await accountWithEmailMethod(email);
@@ -1791,11 +2029,17 @@ describe('email sign-in', () => {
     expect(result.outcome).toBe('signed_in');
   });
 
-  it('refuses guesses across older codes: a new email exhausts every earlier code', async () => {
+  it('refuses guesses across older codes: a delivered new email exhausts every earlier code', async () => {
     const email = address();
     await accountWithEmailMethod(email);
     const first = await sendEmail(email, '111111');
-    await sendEmail(email, '222222');
+    const second = await sendEmail(email, '222222');
+    if (second.result.outcome !== 'stored') throw new Error('expected a stored start');
+    await store.settleEmailStart?.({
+      emailHash: keyed('kilo-uts-email', email),
+      id: second.result.id,
+      delivered: true,
+    });
     expect((await enter(email, '111111')).result).toMatchObject({ outcome: 'invalid_code' });
     // Five wrong entries exhaust the newest code; no older code takes over.
     for (let entry = 0; entry < 5; entry += 1) await enter(email, '000000');
@@ -2257,6 +2501,7 @@ describe('privileges and maintenance', () => {
       binderHash: sha256(token()),
       returnTo: '/',
       clientIp: network.clientIp,
+      turnstilePassed: false,
     });
     expect(
       await sqlStateOf(() => app.query('DELETE FROM uts.email_codes WHERE email_hash = $1', [hash]))

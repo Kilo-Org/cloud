@@ -17,6 +17,10 @@ export const SANDBOX_ALARM_OBLIGATIONS = {
   workspaceSnapshotCapture: 'workspace-snapshot-capture',
   retainedWorkspaceDeletion: 'retained-workspace-deletion',
   workspaceArtifactSweep: 'workspace-artifact-sweep',
+  workspaceDeletion: 'workspace-deletion',
+  workspacePrepareDeadline: 'workspace-prepare-deadline',
+  workspaceProcessSignals: 'workspace-process-signals',
+  workspacePrepareGrant: 'workspace-prepare-grant',
 } as const;
 
 export type SandboxAlarmObligation =
@@ -25,6 +29,7 @@ export type SandboxAlarmObligation =
 /** Every obligation the session alarm can run or wake for. */
 export const SESSION_ALARM_OBLIGATIONS = {
   loadMessages: 'load-messages',
+  hostedPrecreate: 'hosted-precreate',
   repairOutboxes: 'repair-outboxes',
   retireSandboxGrants: 'retire-sandbox-grants',
   messageBackstops: 'message-backstops',

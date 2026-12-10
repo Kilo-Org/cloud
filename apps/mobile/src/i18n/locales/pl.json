@@ -4015,6 +4015,7 @@
   },
   "authErrors": {
     "differentOauth": "Konto z tym adresem e-mail już istnieje i używa innej metody logowania. Spróbuj innej metody lub użyj „$t(login.moreSignInOptions)”.",
+    "emailUnverified": "Aby dokończyć przenoszenie konta, zaloguj się przez e-mail lub w przeglądarce i potwierdź adres e-mail przypisany do konta.",
     "ssoError": "Twoja organizacja wymaga logowania SSO. Użyj opcji „$t(login.moreSignInOptions)”.",
     "blocked": "To konto zostało zablokowane. Skontaktuj się z pomocą techniczną.",
     "signupRateLimited": "Zbyt wiele prób. Spróbuj ponownie później.",
@@ -5349,89 +5350,23 @@
     "statusFailed": "Nie udało się zapisać.",
     "inputTitle": "Zabezpieczenia danych wejściowych",
     "inputDescription": "Skanuje wszystkie dane wejściowe za pomocą Enkrypt AI, w tym wyniki narzędzi. Gdy Enkrypt jest niedostępny, żądania są wysyłane bez skanowania zamiast być odrzucane.",
-    "outputTitle": "Zabezpieczenia danych wyjściowych",
-    "outputDescription": "Skanuje odpowiedzi za pomocą Enkrypt AI, zanim członkowie je otrzymają. Wyłączone, chyba że je włączysz.",
     "detectorsHint": "Blokuj odrzuca oznaczone żądanie. Tylko rejestruj zapisuje je bez opóźniania żądania.",
-    "detectorsHintOutput": "Blokuj powoduje niepowodzenie oznaczonej odpowiedzi. Tylko rejestruj zapisuje ją bez opóźniania odpowiedzi.",
+    "blockingDelayNotice": "Enkrypt ma ograniczoną szybkość i przepustowość, więc skanowanie z blokowaniem może opóźniać duże żądania lub żądania wysyłane w okresach dużego obciążenia.",
     "choiceLog": "Tylko rejestruj",
     "applyTo": "Zastosuj do",
     "applyToAllMembers": "Wszyscy członkowie",
-    "applyKiloDefault": "Zastosuj domyślne ustawienia Kilo",
-    "applyKiloDefaultEnglishNote": "Tekst domyślnej polityki Kilo jest w języku angielskim, ponieważ Kilo Gateway stosuje go dokładnie tak, jak został zapisany.",
-    "applyKiloDefaultReplaceMessage": "Domyślna polityka Kilo jest napisana w języku angielskim i zastępuje to, co ustawiono w Naruszenie polityki. Tekstu wpisanego w polu tekstu polityki nie można odzyskać.",
     "invalidSavedTitle": "Nie można odczytać zapisanych ustawień detektora danych wejściowych",
-    "invalidSavedBody": "Żądania są blokowane, dopóki detektory danych wejściowych nie zostaną zapisane ponownie. Poniższe detektory zaczynają od domyślnych ustawień Kilo.",
-    "invalidSavedOutputTitle": "Nie można odczytać zapisanych ustawień detektora danych wyjściowych",
-    "invalidSavedOutputBody": "Odpowiedzi są wstrzymywane, dopóki detektory danych wyjściowych nie zostaną zapisane ponownie. Wybierz poniżej detektory danych wyjściowych.",
-    "blockingOutputNote": "Detektor danych wyjściowych blokujący wstrzymuje odpowiedź, dopóki Enkrypt nie sprawdzi jej w całości. Użyj opcji Tylko rejestruj, aby uniknąć opóźnienia.",
+    "invalidSavedBody": "Żądania są blokowane, dopóki detektory danych wejściowych nie zostaną zapisane ponownie.",
     "inputDetectorRequired": "Włącz co najmniej jeden detektor danych wejściowych.",
-    "outputDetectorRequired": "Włącz co najmniej jeden detektor danych wyjściowych.",
-    "rulesTooMany": "Dodaj maksymalnie {{max}} reguł.",
-    "ruleIdRequired": "Wprowadź identyfikator reguły.",
-    "ruleIdInvalid": "Identyfikator reguły może zawierać tylko litery, cyfry, kropki, myślniki i podkreślenia.",
-    "ruleTextRequired": "Opisz, czego reguła zabrania lub czego wymaga.",
-    "keywordTooLong": "Każde słowo kluczowe może mieć maksymalnie {{max}} znaków.",
-    "topicTooLong": "Każdy temat może mieć maksymalnie {{max}} znaków.",
-    "keywordsTooMany": "Dodaj maksymalnie {{max}} słów kluczowych.",
-    "topicsTooMany": "Dodaj maksymalnie {{max}} tematów.",
     "piiEntityRequired": "Wybierz co najmniej jeden typ danych do wykrycia.",
-    "keywordRequired": "Dodaj co najmniej jedno słowo kluczowe.",
-    "topicRequired": "Dodaj co najmniej jeden temat.",
-    "policyTextRequired": "Wpisz tekst polityki.",
-    "ruleRequired": "Dodaj co najmniej jedną regułę.",
-    "ruleIdDuplicate": "Każda reguła musi mieć własne ID.",
     "piiEntities": "Dane do wykrycia",
-    "keywordsLabel": "Słowa kluczowe",
-    "keywordsHint": "Jedno słowo kluczowe w wierszu.",
-    "topicsHint": "Jeden temat w wierszu.",
-    "policyFormat": "Format polityki",
-    "policyFormatRules": "Reguły strukturalne",
-    "policyFormatRulesDescription": "Jedna reguła na wymóg, z kategorią i poziomem istotności. Zalecane.",
-    "policyFormatText": "Tekst polityki",
-    "policyFormatTextDescription": "Wklej istniejącą politykę jako zwykły tekst.",
-    "rulesEmpty": "Brak reguł. Każda reguła opisuje jedną rzecz, której dane wejściowe nie mogą zawierać ani o którą nie mogą prosić.",
-    "addRule": "Dodaj regułę",
-    "ruleNumber": "Reguła {{number}}",
-    "ruleRemove": "Usuń regułę {{number}}",
-    "ruleIdLabel": "Identyfikator reguły",
-    "ruleNameLabel": "Nazwa (opcjonalnie)",
-    "ruleTextLabel": "Reguła",
-    "ruleRiskCategory": "Kategoria ryzyka",
-    "ruleApplicability": "Zakres",
-    "ruleFrameworks": "Standardy",
     "detector": {
       "promptInjection": {
         "label": "Wstrzyknięcie polecenia",
         "description": "Wykrywa próby nadpisania instrukcji lub złamania zabezpieczeń modelu."
       },
-      "policyViolation": {
-        "label": "Naruszenie polityki",
-        "description": "Oznacza dane wejściowe naruszające politykę organizacji zapisaną jako tekst lub reguły.",
-        "descriptionOutput": "Oznacza odpowiedzi naruszające politykę organizacji zapisaną jako tekst lub reguły."
-      },
       "pii": {
-        "label": "PII i sekrety",
-        "description": "Wykrywa dane osobowe, dane uwierzytelniające, adresy IP i adresy URL."
-      },
-      "keywords": {
-        "label": "Zabronione słowa kluczowe",
-        "descriptionOutput": "Wykrywa odpowiedzi zawierające dowolne wymienione słowo kluczowe."
-      },
-      "topics": {
-        "label": "Tematy",
-        "descriptionOutput": "Oznacza odpowiedzi dotyczące dowolnego wymienionego tematu."
-      },
-      "toxicity": {
-        "label": "Toksyczność",
-        "description": "Wykrywa toksyczny, obraźliwy, zagrażający lub nienawistny język."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Wykrywa treści seksualne lub inne nieodpowiednie w miejscu pracy."
-      },
-      "bias": {
-        "label": "Stronniczość",
-        "description": "Wykrywa stronniczy lub dyskryminujący język."
+        "label": "PII i sekrety"
       }
     },
     "pii": {
@@ -5442,39 +5377,7 @@
       "secrets": {
         "label": "Sekrety",
         "description": "Klucze API, tokeny, hasła."
-      },
-      "ipAddress": {
-        "label": "Adresy IP",
-        "description": "Adresy IPv4 i IPv6."
-      },
-      "url": {
-        "label": "Adresy URL",
-        "description": "Adresy internetowe."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Bezpieczeństwo i oszustwa",
-      "safetyHarm": "Bezpieczeństwo i szkody",
-      "privacyDataProtection": "Prywatność i ochrona danych",
-      "brandReputationTrust": "Marka i reputacja",
-      "biasFairnessEthical": "Stronniczość i sprawiedliwość",
-      "legalIpLiability": "Odpowiedzialność prawna i z tytułu własności intelektualnej",
-      "productMisuse": "Niewłaściwe użycie produktu",
-      "performanceQuality": "Wydajność i jakość"
-    },
-    "applicability": {
-      "user": "Dane wejściowe użytkownika",
-      "userAssistant": "Dane wejściowe użytkownika i odpowiedzi"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "RODO",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Akt w sprawie sztucznej inteligencji UE",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

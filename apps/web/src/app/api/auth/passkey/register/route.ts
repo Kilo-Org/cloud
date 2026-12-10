@@ -147,8 +147,13 @@ async function refuseStaleEnrollment(params: {
   userId: string;
   webSessionId?: string;
   authenticatedAt?: number;
+  authTimeFromStepUp?: boolean;
 }): Promise<NextResponse | null> {
+  // A stepped-up `auth_time` is not a primary sign-in: only a fresh primary
+  // sign-in satisfies enrollment on its own, so a step-up falls through to
+  // the live step-up proof below (or `REAUTH_REQUIRED` without one).
   if (
+    params.authTimeFromStepUp !== true &&
     typeof params.authenticatedAt === 'number' &&
     Date.now() - params.authenticatedAt * 1000 <= STEP_UP_ENROLLMENT_FRESH_SIGNIN_MS
   ) {
@@ -364,8 +369,14 @@ async function registerPasskey(request: NextRequest, attempt: AuthAuditAttempt):
   // fresh, the person must prove control of the account's mailbox, and a
   // bearer token never takes this path: see the native handler.
   attempt.method = 'session';
-  const { user, authFailedResponse, webSessionId, webSessionPepper, authenticatedAt } =
-    await getUserFromSessionForCredentialIssuance();
+  const {
+    user,
+    authFailedResponse,
+    webSessionId,
+    webSessionPepper,
+    authenticatedAt,
+    authTimeFromStepUp,
+  } = await getUserFromSessionForCredentialIssuance();
   if (authFailedResponse) {
     return authFailedResponse;
   }
@@ -395,7 +406,12 @@ async function registerPasskey(request: NextRequest, attempt: AuthAuditAttempt):
     if (refusal) return refusal;
   }
 
-  const reauth = await refuseStaleEnrollment({ userId: user.id, webSessionId, authenticatedAt });
+  const reauth = await refuseStaleEnrollment({
+    userId: user.id,
+    webSessionId,
+    authenticatedAt,
+    authTimeFromStepUp,
+  });
   if (reauth) return reauth;
 
   // A session that signed in before browser sessions had ids can not bind a

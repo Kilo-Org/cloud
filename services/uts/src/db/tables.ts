@@ -409,6 +409,11 @@ export const deviceSessions = uts.table(
       .default(sql`'active'::uts.session_status`),
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
     revokeReason: revokeReason('revoke_reason'),
+    /**
+     * The WorkOS organization the SSO sign-in that created this session proved, in the same text
+     * form as `browser_sessions.sso_organization_id`. Null for a sign-in without SSO.
+     */
+    ssoOrganizationId: text('sso_organization_id'),
   },
   table => [
     index('device_sessions_account_idx')
@@ -972,6 +977,7 @@ export const emailCodes = uts.table(
     linkHash: sha256('link_hash'),
     returnTo: text('return_to'),
     binderHash: sha256('binder_hash'),
+    turnstilePassed: boolean('turnstile_passed').notNull().default(false),
   },
   table => [
     index('email_codes_expires_idx').using('btree', table.expiresAt),
@@ -1538,6 +1544,10 @@ export const deviceCodes = uts.table(
       sql`uts.anonymous_writer(client_ip)`
     ),
     approvalSource: text('approval_source').$type<'typed' | 'link'>(),
+    orgId: uuid('org_id'),
+    selectedSsoConnection: text('selected_sso_connection'),
+    selectedSsoOrganization: text('selected_sso_organization'),
+    selectedSsoActivation: uuid('selected_sso_activation'),
   },
   table => [
     index('device_codes_approved_account_idx')
@@ -1567,6 +1577,10 @@ export const deviceCodes = uts.table(
     check('device_codes_user_agent_check', sql`(length(user_agent) <= 512)`),
     check('device_codes_asn_check', sql`(asn > 0)`),
     check('device_codes_city_check', sql`(length(city) <= 128)`),
+    check(
+      'device_codes_selected_sso_shape',
+      sql`(((num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 3) OR ((org_id IS NOT NULL) AND (status = ANY (ARRAY['approved'::uts.device_code_status, 'consumed'::uts.device_code_status])) AND (num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 0))) AND (((client_id)::text !~~ 'https://%'::text) OR (org_id IS NULL)))`
+    ),
     check(
       'device_codes_lifetime',
       sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`

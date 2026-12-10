@@ -58,6 +58,7 @@ export const POST = withRestTiming(APPROVE_PATH, async (request: Request) => {
       userId: auth.user.id,
       email: auth.user.google_user_email,
       authenticatedAt: auth.authenticatedAt,
+      authTimeFromStepUp: auth.authTimeFromStepUp,
       ssoSourceOrganizationId: auth.ssoSourceOrganizationId,
     },
   });

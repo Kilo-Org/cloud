@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Đã có tài khoản với email này nhưng sử dụng phương thức đăng nhập khác. Hãy thử phương thức khác hoặc dùng '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Để hoàn tất việc chuyển tài khoản, hãy đăng nhập bằng email hoặc trong trình duyệt để xác nhận địa chỉ email của tài khoản.",
     "ssoError": "Tổ chức của bạn yêu cầu SSO. Dùng '$t(login.moreSignInOptions)'.",
     "blocked": "Tài khoản này đã bị chặn. Vui lòng liên hệ bộ phận hỗ trợ.",
     "signupRateLimited": "Quá nhiều lần thử. Vui lòng thử lại sau.",
@@ -5161,89 +5162,23 @@
     "statusFailed": "Không thể lưu.",
     "inputTitle": "Rào chắn đầu vào",
     "inputDescription": "Quét mọi đầu vào bằng Enkrypt AI, bao gồm cả kết quả công cụ. Khi Enkrypt không khả dụng, yêu cầu được gửi đi mà không quét thay vì bị từ chối.",
-    "outputTitle": "Rào chắn đầu ra",
-    "outputDescription": "Quét phản hồi bằng Enkrypt AI trước khi thành viên nhận được. Tắt trừ khi bạn bật.",
     "detectorsHint": "Chặn sẽ từ chối yêu cầu bị gắn cờ. Chỉ ghi nhật ký sẽ ghi lại mà không làm chậm yêu cầu.",
-    "detectorsHintOutput": "Chặn sẽ làm phản hồi bị gắn cờ thất bại. Chỉ ghi nhật ký sẽ ghi lại mà không làm chậm phản hồi.",
+    "blockingDelayNotice": "Enkrypt có giới hạn về tốc độ và dung lượng, nên các lần quét có chặn có thể làm chậm yêu cầu có kích thước lớn hoặc được gửi vào giờ cao điểm.",
     "choiceLog": "Chỉ ghi nhật ký",
     "applyTo": "Áp dụng cho",
     "applyToAllMembers": "Tất cả thành viên",
-    "applyKiloDefault": "Áp dụng Mặc định của Kilo",
-    "applyKiloDefaultEnglishNote": "Văn bản chính sách mặc định của Kilo là tiếng Anh, vì Kilo Gateway áp dụng nó đúng như đã viết.",
-    "applyKiloDefaultReplaceMessage": "Chính sách mặc định của Kilo được viết bằng tiếng Anh và thay thế nội dung bạn đã đặt trong Vi phạm chính sách. Văn bản bạn đã nhập trong trường văn bản chính sách không thể khôi phục.",
     "invalidSavedTitle": "Không thể đọc cài đặt bộ phát hiện đầu vào đã lưu",
-    "invalidSavedBody": "Yêu cầu bị chặn cho đến khi các bộ phát hiện đầu vào được lưu lại. Các bộ phát hiện bên dưới bắt đầu từ Mặc định của Kilo.",
-    "invalidSavedOutputTitle": "Không thể đọc cài đặt bộ phát hiện đầu ra đã lưu",
-    "invalidSavedOutputBody": "Phản hồi bị giữ lại cho đến khi các bộ phát hiện đầu ra được lưu lại. Chọn bộ phát hiện đầu ra bên dưới.",
-    "blockingOutputNote": "Bộ phát hiện đầu ra ở chế độ chặn sẽ giữ phản hồi cho đến khi Enkrypt đã kiểm tra toàn bộ. Dùng Chỉ ghi nhật ký để tránh độ trễ.",
+    "invalidSavedBody": "Yêu cầu bị chặn cho đến khi các bộ phát hiện đầu vào được lưu lại.",
     "inputDetectorRequired": "Bật ít nhất một bộ phát hiện đầu vào.",
-    "outputDetectorRequired": "Bật ít nhất một bộ phát hiện đầu ra.",
-    "rulesTooMany": "Thêm tối đa {{max}} quy tắc.",
-    "ruleIdRequired": "Nhập ID quy tắc.",
-    "ruleIdInvalid": "ID quy tắc chỉ có thể dùng chữ cái, số, dấu chấm, dấu gạch ngang và dấu gạch dưới.",
-    "ruleTextRequired": "Mô tả điều mà quy tắc cấm hoặc yêu cầu.",
-    "keywordTooLong": "Mỗi từ khóa có thể dài tối đa {{max}} ký tự.",
-    "topicTooLong": "Mỗi chủ đề có thể dài tối đa {{max}} ký tự.",
-    "keywordsTooMany": "Thêm tối đa {{max}} từ khóa.",
-    "topicsTooMany": "Thêm tối đa {{max}} chủ đề.",
     "piiEntityRequired": "Chọn ít nhất một loại dữ liệu cần phát hiện.",
-    "keywordRequired": "Thêm ít nhất một từ khóa.",
-    "topicRequired": "Thêm ít nhất một chủ đề.",
-    "policyTextRequired": "Nhập văn bản chính sách.",
-    "ruleRequired": "Thêm ít nhất một quy tắc.",
-    "ruleIdDuplicate": "Mỗi quy tắc cần có ID quy tắc riêng.",
     "piiEntities": "Dữ liệu cần phát hiện",
-    "keywordsLabel": "Từ khóa",
-    "keywordsHint": "Mỗi dòng một từ khóa.",
-    "topicsHint": "Mỗi dòng một chủ đề.",
-    "policyFormat": "Định dạng chính sách",
-    "policyFormatRules": "Quy tắc có cấu trúc",
-    "policyFormatRulesDescription": "Mỗi yêu cầu một quy tắc, kèm danh mục và mức độ nghiêm trọng. Được khuyến nghị.",
-    "policyFormatText": "Văn bản chính sách",
-    "policyFormatTextDescription": "Dán chính sách hiện có dưới dạng văn bản thuần.",
-    "rulesEmpty": "Chưa có quy tắc nào. Mỗi quy tắc mô tả một điều mà đầu vào không được chứa hoặc không được yêu cầu.",
-    "addRule": "Thêm quy tắc",
-    "ruleNumber": "Quy tắc {{number}}",
-    "ruleRemove": "Xóa quy tắc {{number}}",
-    "ruleIdLabel": "ID quy tắc",
-    "ruleNameLabel": "Tên (không bắt buộc)",
-    "ruleTextLabel": "Quy tắc",
-    "ruleRiskCategory": "Danh mục rủi ro",
-    "ruleApplicability": "Phạm vi",
-    "ruleFrameworks": "Khung tuân thủ",
     "detector": {
       "promptInjection": {
         "label": "Chèn lệnh nhắc",
         "description": "Phát hiện các nỗ lực ghi đè hướng dẫn hoặc vượt qua rào chắn mô hình."
       },
-      "policyViolation": {
-        "label": "Vi phạm chính sách",
-        "description": "Gắn cờ các đầu vào vi phạm chính sách tổ chức của bạn, được viết dưới dạng văn bản hoặc quy tắc.",
-        "descriptionOutput": "Gắn cờ các phản hồi vi phạm chính sách tổ chức của bạn, được viết dưới dạng văn bản hoặc quy tắc."
-      },
       "pii": {
-        "label": "PII và bí mật",
-        "description": "Phát hiện dữ liệu cá nhân, thông tin xác thực, địa chỉ IP và URL."
-      },
-      "keywords": {
-        "label": "Từ khóa bị cấm",
-        "descriptionOutput": "Phát hiện các phản hồi chứa bất kỳ từ khóa nào bạn liệt kê."
-      },
-      "topics": {
-        "label": "Chủ đề",
-        "descriptionOutput": "Gắn cờ các phản hồi về bất kỳ chủ đề nào bạn liệt kê."
-      },
-      "toxicity": {
-        "label": "Tính độc hại",
-        "description": "Phát hiện ngôn ngữ độc hại, xúc phạm, đe dọa hoặc thù địch."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Phát hiện nội dung khiêu dâm hoặc nội dung không an toàn cho nơi làm việc."
-      },
-      "bias": {
-        "label": "Thiên kiến",
-        "description": "Phát hiện ngôn ngữ thiên kiến hoặc phân biệt đối xử."
+        "label": "PII và bí mật"
       }
     },
     "pii": {
@@ -5254,39 +5189,7 @@
       "secrets": {
         "label": "Bí mật",
         "description": "Khóa API, mã thông báo, mật khẩu."
-      },
-      "ipAddress": {
-        "label": "Địa chỉ IP",
-        "description": "Địa chỉ IPv4 và IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Địa chỉ trang mạng."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Bảo mật và gian lận",
-      "safetyHarm": "An toàn và tổn hại",
-      "privacyDataProtection": "Quyền riêng tư và bảo vệ dữ liệu",
-      "brandReputationTrust": "Thương hiệu và uy tín",
-      "biasFairnessEthical": "Thiên kiến và công bằng",
-      "legalIpLiability": "Trách nhiệm pháp lý và sở hữu trí tuệ",
-      "productMisuse": "Lạm dụng sản phẩm",
-      "performanceQuality": "Hiệu suất và chất lượng"
-    },
-    "applicability": {
-      "user": "Đầu vào của người dùng",
-      "userAssistant": "Đầu vào của người dùng và phản hồi"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Đạo luật AI EU",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

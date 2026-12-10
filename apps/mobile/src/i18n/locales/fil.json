@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "May account nang gumagamit ng email na ito sa ibang paraan ng pag-sign in. Subukan ang ibang paraan o gamitin ang '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Para matapos ang paglipat ng account mo, kumpirmahin ang email address nito sa pamamagitan ng pag-sign in gamit ang email o sa browser mo.",
     "ssoError": "Nangangailangan ng SSO ang iyong organisasyon. Gamitin ang '$t(login.moreSignInOptions)'.",
     "blocked": "Na-block ang account na ito. Makipag-ugnayan sa support team.",
     "signupRateLimited": "Masyado nang maraming pagsubok. Pakisubukan muli mamaya.",
@@ -5161,89 +5162,23 @@
     "statusFailed": "Hindi ma-save.",
     "inputTitle": "Mga input guardrail",
     "inputDescription": "Ini-scan ang bawat input gamit ang Enkrypt AI, kasama ang mga resulta ng tool. Kapag hindi available ang Enkrypt, ipinapadala ang mga request nang hindi na-scan sa halip na tanggihan.",
-    "outputTitle": "Mga output guardrail",
-    "outputDescription": "Ini-scan ang mga sagot gamit ang Enkrypt AI bago ito matanggap ng mga miyembro. Naka-off maliban kung i-on mo.",
     "detectorsHint": "Tinatanggihan ng Harangin ang na-flag na request. Itinatala lang ito ng Log lang nang hindi naaantala ang request.",
-    "detectorsHintOutput": "Pinapalya ng Harangin ang na-flag na sagot. Itinatala lang ito ng Log lang nang hindi naaantala ang sagot.",
+    "blockingDelayNotice": "May limitasyon sa bilis at kapasidad ang Enkrypt, kaya maaaring maantala ng mga scan na nakatakda sa Harangin ang malalaking request o mga request na ipinadala sa mga abalang oras.",
     "choiceLog": "Log lang",
     "applyTo": "Ilapat sa",
     "applyToAllMembers": "Lahat ng miyembro",
-    "applyKiloDefault": "Ilapat ang Kilo Default",
-    "applyKiloDefaultEnglishNote": "Ang teksto ng Kilo Default na patakaran ay nasa Ingles, dahil inilalapat ito ng Kilo Gateway nang eksakto ayon sa pagkakasulat.",
-    "applyKiloDefaultReplaceMessage": "Ang Kilo Default na patakaran ay nakasulat sa Ingles at pinapalitan ang itinakda mo sa Paglabag sa patakaran. Hindi na mababawi ang tekstong inilagay mo sa field ng teksto ng patakaran.",
     "invalidSavedTitle": "Hindi mabasa ang na-save na setting ng input detector",
-    "invalidSavedBody": "Haharangin ang mga request hanggang ma-save muli ang mga input detector. Nagsisimula sa Kilo Default ang mga detector sa ibaba.",
-    "invalidSavedOutputTitle": "Hindi mabasa ang na-save na setting ng output detector",
-    "invalidSavedOutputBody": "Pipigilan ang mga sagot hanggang ma-save muli ang mga output detector. Pumili ng mga output detector sa ibaba.",
-    "blockingOutputNote": "Pinipigil ng blocking output detector ang sagot hanggang masuri ito nang buo ng Enkrypt. Gamitin ang Log lang para maiwasan ang pagkaantala.",
+    "invalidSavedBody": "Haharangin ang mga request hanggang ma-save muli ang mga input detector.",
     "inputDetectorRequired": "Mag-on ng kahit isang input detector.",
-    "outputDetectorRequired": "Mag-on ng kahit isang output detector.",
-    "rulesTooMany": "Magdagdag ng hanggang {{max}} na panuntunan.",
-    "ruleIdRequired": "Maglagay ng rule ID.",
-    "ruleIdInvalid": "Mga titik, numero, tuldok, gitling, at underscore lang ang puwede sa rule ID.",
-    "ruleTextRequired": "Ilarawan kung ano ang ipinagbabawal o hinihingi ng panuntunan.",
-    "keywordTooLong": "Hanggang {{max}} na character ang bawat keyword.",
-    "topicTooLong": "Hanggang {{max}} na character ang bawat paksa.",
-    "keywordsTooMany": "Magdagdag ng hanggang {{max}} na keyword.",
-    "topicsTooMany": "Magdagdag ng hanggang {{max}} na paksa.",
     "piiEntityRequired": "Pumili ng kahit isang uri ng datos na ide-detect.",
-    "keywordRequired": "Magdagdag ng kahit isang keyword.",
-    "topicRequired": "Magdagdag ng kahit isang paksa.",
-    "policyTextRequired": "Ilagay ang teksto ng patakaran.",
-    "ruleRequired": "Magdagdag ng kahit isang panuntunan.",
-    "ruleIdDuplicate": "Kailangan ng bawat panuntunan ng sarili nitong rule ID.",
     "piiEntities": "Datos na ide-detect",
-    "keywordsLabel": "Mga keyword",
-    "keywordsHint": "Isang keyword bawat linya.",
-    "topicsHint": "Isang paksa bawat linya.",
-    "policyFormat": "Format ng patakaran",
-    "policyFormatRules": "Mga structured na panuntunan",
-    "policyFormatRulesDescription": "Isang panuntunan bawat requirement, may kategorya at kalubhaan. Inirerekomenda.",
-    "policyFormatText": "Teksto ng patakaran",
-    "policyFormatTextDescription": "I-paste ang kasalukuyang patakaran bilang plain text.",
-    "rulesEmpty": "Wala pang panuntunan. Inilalarawan ng bawat panuntunan ang isang bagay na hindi dapat laman o hingin ng mga input.",
-    "addRule": "Magdagdag ng panuntunan",
-    "ruleNumber": "Panuntunan {{number}}",
-    "ruleRemove": "Alisin ang panuntunan {{number}}",
-    "ruleIdLabel": "Rule ID",
-    "ruleNameLabel": "Pangalan (opsyonal)",
-    "ruleTextLabel": "Panuntunan",
-    "ruleRiskCategory": "Kategorya ng panganib",
-    "ruleApplicability": "Saklaw",
-    "ruleFrameworks": "Mga framework",
     "detector": {
       "promptInjection": {
         "label": "Prompt injection",
         "description": "Nade-detect ang mga pagtatangkang i-override ang mga tagubilin o i-jailbreak ang modelo."
       },
-      "policyViolation": {
-        "label": "Paglabag sa patakaran",
-        "description": "Fina-flag ang mga input na lumalabag sa patakaran ng iyong organisasyon, nakasulat man bilang teksto o mga panuntunan.",
-        "descriptionOutput": "Fina-flag ang mga sagot na lumalabag sa patakaran ng iyong organisasyon, nakasulat man bilang teksto o mga panuntunan."
-      },
       "pii": {
-        "label": "PII at mga secret",
-        "description": "Nade-detect ang personal na datos, mga credential, IP address, at URL."
-      },
-      "keywords": {
-        "label": "Mga ipinagbabawal na keyword",
-        "descriptionOutput": "Nade-detect ang mga sagot na naglalaman ng alinmang keyword na inilista mo."
-      },
-      "topics": {
-        "label": "Mga paksa",
-        "descriptionOutput": "Fina-flag ang mga sagot tungkol sa alinmang paksang inilista mo."
-      },
-      "toxicity": {
-        "label": "Toxicity",
-        "description": "Nade-detect ang toxic, mapang-insulto, nagbabanta, o mapoot na pananalita."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Nade-detect ang sekswal o iba pang content na hindi angkop sa trabaho."
-      },
-      "bias": {
-        "label": "Bias",
-        "description": "Nade-detect ang may kinikilingan o mapandiskriminang pananalita."
+        "label": "PII at mga secret"
       }
     },
     "pii": {
@@ -5254,39 +5189,7 @@
       "secrets": {
         "label": "Mga secret",
         "description": "Mga API key, token, password."
-      },
-      "ipAddress": {
-        "label": "Mga IP address",
-        "description": "Mga IPv4 at IPv6 address."
-      },
-      "url": {
-        "label": "Mga URL",
-        "description": "Mga web address."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Seguridad at panloloko",
-      "safetyHarm": "Kaligtasan at pinsala",
-      "privacyDataProtection": "Privacy at proteksyon ng datos",
-      "brandReputationTrust": "Brand at reputasyon",
-      "biasFairnessEthical": "Bias at pagiging patas",
-      "legalIpLiability": "Legal at IP na pananagutan",
-      "productMisuse": "Maling paggamit ng produkto",
-      "performanceQuality": "Performance at kalidad"
-    },
-    "applicability": {
-      "user": "Input ng user",
-      "userAssistant": "Input ng user at mga sagot"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EU AI Act",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

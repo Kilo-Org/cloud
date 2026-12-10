@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, authorityHoldEffects, authorityHolds } from '../db/schema';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
+import { verifiedFeedEntries } from '../revocation/store';
 
 export function rejectAuthorityEffect(sqlState: '22023' | '40001'): never {
   throw new IdentityStoreError(sqlState === '40001' ? 'retryable' : 'permanent', {
@@ -90,7 +91,7 @@ export async function beginAuthorityEffect(
       kind: 'replay',
       outcome: saved.outcome === 'applied' ? 'already_applied' : saved.outcome,
       error: saved.error,
-      feedEntries: saved.feed_entries,
+      feedEntries: await verifiedFeedEntries(tx, saved.feed_entries),
       mailboxAction: saved.mailbox_action,
     } as const;
   }

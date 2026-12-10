@@ -6,10 +6,10 @@ import {
   SUBTASK_TYPE_CODES,
   TASK_TYPE_CODES,
 } from '@kilocode/usage-contracts';
+import { ROUTING_CLASSIFIER_MODEL } from './routing-usage-cohort';
 
 // Matches the cap in the usage_hourly dictionaries.
 const DIMENSION_MAX_LENGTH = 256;
-const CLASSIFIER_MODEL = 'auto-routing/classifier';
 
 function knownCode(column: SQL, codes: Record<string, number>): SQL {
   return sql`CASE WHEN ${column} = ANY(${sql.param(Object.values(codes))}::smallint[]) THEN ${column} END`;
@@ -26,20 +26,26 @@ function knownCode(column: SQL, codes: Record<string, number>): SQL {
 export function usageHourlyRequestSource(
   start: string,
   end: string,
-  { metadataById = false }: { metadataById?: boolean } = {}
+  {
+    metadataById = false,
+    start: metadataStart = start,
+    end: metadataEnd = end,
+  }: { metadataById?: boolean; start?: string; end?: string } = {}
 ): SQL {
-  const isClassifier = sql`mu.model IS NOT DISTINCT FROM ${CLASSIFIER_MODEL}`;
+  const isClassifier = sql`mu.model IS NOT DISTINCT FROM ${ROUTING_CLASSIFIER_MODEL}`;
   const metadataWindow = metadataById
     ? sql``
     : sql`
-      AND meta.created_at >= ${start}
-      AND meta.created_at < ${end}`;
+      AND meta.created_at >= ${metadataStart}
+      AND meta.created_at < ${metadataEnd}`;
   return sql`
     SELECT
       mu.id AS usage_id,
       mu.created_at,
       mu.kilo_user_id,
       mu.organization_id,
+      meta.id IS NOT NULL AS has_metadata,
+      meta.api_kind_id,
       left(mu.model, ${DIMENSION_MAX_LENGTH}) AS model,
       left(mu.requested_model, ${DIMENSION_MAX_LENGTH}) AS requested_model,
       meta.auto_model_id,

@@ -1031,7 +1031,7 @@ export class SessionSyncDO extends DurableObject<Env> {
         status: null,
         statusUpdatedAt: null,
         updatedAt: now,
-        lastActivityAt: now,
+        lastActivityAt: request.lastActivityAt ?? now,
         cloudAgentSessionId: request.cloudAgentSessionId ?? null,
         createdOnPlatform: request.createdOnPlatform ?? null,
       };
@@ -1134,9 +1134,13 @@ export class SessionSyncDO extends DurableObject<Env> {
     if (!parsed.ok) return parsed;
     const { sessionID, request } = parsed.value;
     const principal = request.principal;
+    const journal = request.cleanup?.mode === 'authorized_journal' ? request.cleanup : undefined;
+    // A journal deletion can arrive before the control plane's delayed precreate. Fence the exact
+    // binding now, so the later create fails closed instead of resurrecting a deleted session.
+    const fenced = await this.fenceJournalBeforePrecreate(principal, sessionID, journal);
+    if (!fenced.ok) return fenced;
     const missing = this.missingSession();
     if (missing) return missing;
-    const journal = request.cleanup?.mode === 'authorized_journal' ? request.cleanup : undefined;
     const erased = await this.tombstone(principal, sessionID, 'hosted', journal);
     if (!erased.ok) return erased;
     if (erased.value.created) await this.pushSummaryNow(erased.value.meta);
@@ -1145,6 +1149,59 @@ export class SessionSyncDO extends DurableObject<Env> {
     const meta = session.load(this.db);
     if (!meta) return fail('session_not_found', 'The session is not registered');
     return { ...ok({ session: session.binding(this.db, meta) }), r2Ms: finished.value };
+  }
+
+  /**
+   * A journal deletion that arrives before its session row gets an exact-binding tombstone fence
+   * instead of a `session_not_found` answer, so a delayed precreate cannot create an immortal
+   * hosted object for a deleted workspace. An abandoned precreate intent is reconciled first, so
+   * its creator-index row and tenant reservation are released before the fence is written.
+   */
+  private async fenceJournalBeforePrecreate(
+    principal: Principal,
+    sessionID: string,
+    journal: { cloudAgentSessionId: string } | undefined
+  ): Promise<Result<null>> {
+    if (journal === undefined) return ok(null);
+    if (this.hasStoredSchema() && session.load(this.db) !== undefined) return ok(null);
+    return this.serial(async () => {
+      await this.initialize();
+      if (session.load(this.db) !== undefined) return ok(null);
+      const pending = this.pendingRegistration;
+      if (pending !== undefined) {
+        const released = await this.tenantCall(() =>
+          getTenantStub(this.env, pending.tenant).release({
+            tenant: pending.tenant,
+            sessionID: pending.sessionID,
+            bytes: 0,
+          })
+        );
+        if (!released.ok) return released;
+        const creatorID = pending.creatorID;
+        if (creatorID !== undefined) {
+          const forgotten = await this.tenantCall(() =>
+            getTenantStub(this.env, { type: 'user', id: creatorID }).forgetCreatedSession({
+              tenant: pending.tenant,
+              sessionID: pending.sessionID,
+              bytes: 0,
+            })
+          );
+          if (!forgotten.ok) return forgotten;
+        }
+        await this.ctx.storage.delete('pendingRegistration');
+        this.pendingRegistration = undefined;
+      }
+      const fenced = this.tx(() =>
+        hosted.fenceMissingHostedSession(
+          this.db,
+          principal,
+          sessionID,
+          journal.cloudAgentSessionId,
+          Date.now()
+        )
+      );
+      return fenced.ok ? ok(null) : fenced;
+    });
   }
 
   override async alarm(): Promise<void> {
@@ -1203,22 +1260,62 @@ export class SessionSyncDO extends DurableObject<Env> {
     journal?: { cloudAgentSessionId: string }
   ): Promise<Result<erase.Tombstone>> {
     const erased = await this.serial(async () => {
+      // Arm the recovery before the tombstone commits. An early alarm with no tombstone to clean
+      // is a no-op, while a crash after the commit must still find the alarm. Authority is checked
+      // first so a refused caller never arms work.
+      const precheck = this.tx(() => {
+        const meta = session.load(this.db);
+        if (meta === undefined) return { live: false };
+        session.visible(this.db, principal, sessionID);
+        if (journal !== undefined) {
+          if (session.isHosted(meta)) {
+            session.requireHosted(meta);
+            hosted.requireJournalBinding(meta, journal.cloudAgentSessionId);
+          } else {
+            session.requireLocal(meta);
+            if (
+              meta.cloud_agent_session_id !== null &&
+              meta.cloud_agent_session_id !== journal.cloudAgentSessionId
+            ) {
+              session.raise(
+                'source_conflict',
+                'The authorized deletion does not match this session'
+              );
+            }
+          }
+        } else if (kind === 'local') session.requireLocal(meta);
+        else session.requireHosted(meta);
+        return { live: meta.deleted_at === null };
+      });
+      if (!precheck.ok) return precheck;
+      if (precheck.value.live) await this.armDeletionRecovery();
       // Every call, including a replay after the tombstone, must prove the same authority; only
       // the recovery alarm depends on a new tombstone. A refused replay never reaches cleanup.
+      // The binding and the tombstone share one transaction, so a native row can never be bound
+      // without also being deleted, or deleted without the exact id an adoption would check.
       const authorized = this.tx(() => {
         const meta = session.load(this.db);
+        let resolvedKind = kind;
         if (meta !== undefined) {
           session.visible(this.db, principal, sessionID);
-          if (kind === 'local') session.requireLocal(meta);
+          if (journal !== undefined) {
+            // An authorized PostgreSQL deletion may name a native row. A hosted row must match
+            // its committed binding; an unbound native row binds this exact id first.
+            if (session.isHosted(meta)) {
+              session.requireHosted(meta);
+              hosted.requireJournalBinding(meta, journal.cloudAgentSessionId);
+              resolvedKind = 'hosted';
+            } else {
+              session.requireLocal(meta);
+              hosted.bindNativeJournal(this.db, meta, journal.cloudAgentSessionId);
+              resolvedKind = 'local';
+            }
+          } else if (kind === 'local') session.requireLocal(meta);
           else session.requireHosted(meta);
-          if (journal !== undefined)
-            hosted.requireJournalBinding(meta, journal.cloudAgentSessionId);
         }
-        return meta !== undefined && meta.deleted_at === null;
+        return erase.tombstone(this.db, principal, sessionID, Date.now(), resolvedKind);
       });
-      if (!authorized.ok) return authorized;
-      if (authorized.value) await this.armDeletionRecovery();
-      return this.tx(() => erase.tombstone(this.db, principal, sessionID, Date.now(), kind));
+      return authorized;
     });
     if (erased.ok) this.notify(principal.userID, erased.value.notification);
     return erased;

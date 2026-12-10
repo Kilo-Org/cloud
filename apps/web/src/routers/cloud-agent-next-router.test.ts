@@ -333,20 +333,10 @@ jest.mock('@/lib/cloud-agent/uts-entry-ticket', () => {
   const actual = jest.requireActual<typeof UtsEntryTicketModule>(
     '@/lib/cloud-agent/uts-entry-ticket'
   );
-  // The router tests assert ticket plumbing, not the UTS browser mint (covered by its own
-  // suites), so the mock signs through the shared ticket helper instead of a browser session.
-  const { signStreamTicket } = jest.requireActual<typeof StreamTicketModule>(
-    '@/lib/cloud-agent/stream-ticket'
-  );
-  mockMintTerminalTicket.mockImplementation(async params =>
-    signStreamTicket({
-      purpose: 'terminal',
-      userId: params.userId,
-      cloudAgentSessionId: params.cloudAgentSessionId,
-      ...(params.organizationId === undefined ? {} : { organizationId: params.organizationId }),
-      ptyId: params.ptyId,
-    })
-  );
+  mockMintTerminalTicket.mockResolvedValue({
+    ticket: 'uts_ticket_fixture',
+    expiresAt: 2_000_000_000,
+  });
   return { ...actual, mintTerminalTicket: mockMintTerminalTicket };
 });
 

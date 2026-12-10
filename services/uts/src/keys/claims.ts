@@ -60,6 +60,8 @@ export const SignableClaimsSchema = z
     scope: ScopeSchema,
     nbf: NumericDateSchema.optional(),
     org: z.string().min(1).optional(),
+    /** The WorkOS organization an SSO sign-in proved, while UTS_EMIT_SSO_ORG_CLAIM is on. */
+    sso_org: z.string().min(1).max(255).optional(),
     act: ActorSchema.optional(),
     req: z.string().min(1).optional(),
     sid: z.string().min(1).optional(),

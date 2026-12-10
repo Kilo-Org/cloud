@@ -1,5 +1,5 @@
-# An empty scriptTags map denies every mint. Pin both real Worker tags after operator bootstrap
-# and GitHub protection setup; do not remove the map, which would allow an account-wide token.
+# Add a script-scoped deploy grant only after operator bootstrap supplies both Worker tags
+# and GitHub branch and environment protections are in place.
 workload: ci-deploy-factory
 environments: [production]
 identity:
@@ -13,13 +13,3 @@ identity:
   events: [push, workflow_dispatch]
   directWorkflow: true
 secrets: []
-dynamic:
-  - grant: cloudflare-deploy
-    permissionSet: factory-workers-deploy
-    permissionGroups:
-      - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
-    intendedScripts: [factory, factory-vault]
-    scriptTags: {}
-    ttlSeconds: 900
-    maxActive: 2
-    maxPerHour: 12

@@ -23,7 +23,8 @@ export class TicketRedeemer extends WorkerEntrypoint<Env> {
     ticket: unknown,
     audience: unknown,
     purpose: unknown,
-    resource: unknown
+    resource: unknown,
+    includeSourceExpiry?: boolean
   ): Promise<TicketRedeemResult> {
     const config = readConfig(this.env);
     const binding = identityStoreBinding(this.env);
@@ -41,7 +42,8 @@ export class TicketRedeemer extends WorkerEntrypoint<Env> {
       ticket,
       audience,
       purpose,
-      resource
+      resource,
+      includeSourceExpiry === true
     );
   }
 }

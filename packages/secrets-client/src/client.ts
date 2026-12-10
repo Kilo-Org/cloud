@@ -27,9 +27,13 @@ export type BundleTransport = (request: BundleRequest) => Promise<BundleResult |
  * with whatever identity the source answers.
  */
 export class PendingIdentityDenialError extends Error {
-  constructor() {
+  /** STS's retry delay from the retry's `unavailable` answer, when it named one. */
+  readonly retryAfterSeconds: number | undefined;
+
+  constructor(retryAfterSeconds?: number) {
     super('STS refused the identity before its source confirmed the token was dropped');
     this.name = 'PendingIdentityDenialError';
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -84,7 +88,7 @@ type Outcome =
   | { kind: 'ok'; result: OkBundle }
   | { kind: 'not_modified'; result: NotModifiedResult }
   | { kind: 'denied' }
-  | { kind: 'pending_denial'; error: SecretUnavailableError }
+  | { kind: 'pending_denial'; error: SecretUnavailableError; retryAfterMs: number }
   | { kind: 'unavailable'; result: UnavailableResult; httpStatus?: number }
   | { kind: 'transport_error'; cause: unknown };
 
@@ -265,7 +269,7 @@ export function createSecrets(transport: BundleTransport): Secrets {
         cache = {
           phase: 'denied',
           error: outcome.error,
-          retryAt: at + PENDING_DENIAL_RETRY_MS,
+          retryAt: at + Math.max(PENDING_DENIAL_RETRY_MS, outcome.retryAfterMs),
         };
         return;
       case 'unavailable': {
@@ -560,8 +564,10 @@ async function requestBundle(
         // backoff, so this is transient and never the terminal `denied` code.
         error: new SecretUnavailableError('unavailable', {
           code: 'upstream_unavailable',
+          retryAfterSeconds: cause.retryAfterSeconds,
           cause,
         }),
+        retryAfterMs: (cause.retryAfterSeconds ?? 0) * 1000,
       };
     }
     return { kind: 'transport_error', cause };

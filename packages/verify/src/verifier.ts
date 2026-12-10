@@ -80,6 +80,12 @@ export type AcceptedEnvironment = z.infer<typeof AcceptedEnvironmentSchema>;
  */
 const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   env: AcceptedEnvironmentSchema,
+  /**
+   * The WorkOS organization an SSO sign-in proved, which UTS emits only while its
+   * `UTS_EMIT_SSO_ORG_CLAIM` switch is on. Consumers pass it as `ssoOrganizationId` to the
+   * interactive-organization admission checks.
+   */
+  sso_org: z.string().min(1).max(255).optional(),
   workflow_grant: z.literal(true).optional(),
   workflow_root: z.uuid().optional(),
   automation_runtime: z.literal(true).optional(),
@@ -228,6 +234,7 @@ export type VerifySuccess =
       ok: true;
       credential: 'access_token';
       issuerKind: IssuerKind;
+      kid?: string;
       claims: VerifiedAccessTokenClaims;
       caller: Caller;
     }
@@ -309,7 +316,7 @@ export type Verifier<RequireAddress extends boolean = true> = {
    */
   checkUtsTokenRecord(
     record: UtsTokenRecord,
-    ctx: { waitUntil: WaitUntil }
+    ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult>;
 };
 
@@ -667,6 +674,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       ok: true,
       credential: 'access_token',
       issuerKind: 'uts',
+      kid: signed.kid,
       claims,
       caller: {
         kind: 'user',
@@ -703,6 +711,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       shared: pats.prefetch(hash, request),
     }));
 
+    const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
     const cold = await utsLoaded(issuer, scope);
     if (cold !== null) return cold;
     // The feed head verifies under a feed key of the UTS key set.
@@ -731,7 +740,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const record = resolved.record;
     // The shared-cache read or the lookup may have waited: decide on the feed as it is now, so a
     // revocation installed meanwhile counts and the head is still at most 60 s old.
-    const read = await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope);
+    const read = await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope, refreshFeed);
     if (read.status === 'unavailable') {
       return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
     }
@@ -784,6 +793,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     if (!admitBotKeyLookup(clientAddress)) return failures.rateLimited(1, 'bot_key_rate_limited');
 
+    const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
     const cold = await utsLoaded(issuer, scope);
     if (cold !== null) return cold;
     const keys = await issuer.keySet.ready(scope);
@@ -826,7 +836,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const record = resolved.record;
 
     // Decide on the feed as it is now, so a revocation installed during the lookup counts.
-    const read = await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope);
+    const read = await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope, refreshFeed);
     if (read.status === 'unavailable') {
       return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
     }

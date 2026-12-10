@@ -1,5 +1,6 @@
 import { withTimeout } from '@kilocode/worker-utils';
 import { workspaceFailureUserMessage } from '@kilocode/worker-utils/cloud-agent-failure';
+import type { WorkspaceSpecRecord } from './workspace-spec.js';
 import type { EnvironmentBuild } from '../../environment-build/environment-build-do.js';
 import type { SnapshotResolution } from '../../environment-build/coordinator.js';
 import { SNAPSHOT_LOOKUP_BUDGET_MS } from '../../environment-build/policy.js';
@@ -78,6 +79,26 @@ export function environmentLaunchCandidate(
     ...preparing.map(route => route.spec.environmentSetupCommandCount ?? 0)
   );
   return { candidate: { reference, actorUserId, buildCommands } };
+}
+
+/**
+ * The environment candidate a workspace owns before its first chat. A routed
+ * candidate reads the route's admitted environment; a workspace-first one reads
+ * the persisted environment pin, so the requested build is never replaced by a
+ * plain image.
+ */
+export function workspaceEnvironmentLaunchCandidate(
+  workspace: WorkspaceSpecRecord | null
+): EnvironmentCandidateResult {
+  const reference = workspace?.spec.environment ?? null;
+  if (reference === null) return { reason: 'no_environment' };
+  return {
+    candidate: {
+      reference,
+      actorUserId: workspace?.spec.owner.userId ?? '',
+      buildCommands: workspace?.spec.environmentSetupCommandCount ?? 0,
+    },
+  };
 }
 
 export type EnvironmentLookup =

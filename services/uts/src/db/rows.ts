@@ -141,6 +141,7 @@ export const DeviceSessionRowSchema = z.strictObject({
   status: z.enum(enums.SESSION_STATUSES),
   revoked_at: timestamp.nullable(),
   revoke_reason: z.enum(enums.REVOKE_REASONS).nullable(),
+  sso_organization_id: z.string().nullable(),
 });
 
 export const GatePassRowSchema = z.strictObject({
@@ -327,6 +328,10 @@ export const DeviceCodeRowSchema = z.strictObject({
   dpop_jkt: sha256.nullable(),
   anonymous_writer: z.string().nullable(),
   approval_source: z.string().nullable(),
+  org_id: uuid.nullable(),
+  selected_sso_connection: z.string().nullable(),
+  selected_sso_organization: z.string().nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 export const EmailCodeRowSchema = z.strictObject({
@@ -345,6 +350,7 @@ export const EmailCodeRowSchema = z.strictObject({
   link_hash: sha256.nullable(),
   return_to: z.string().nullable(),
   binder_hash: sha256.nullable(),
+  turnstile_passed: z.boolean(),
 });
 
 export const EmailCodeLimitRowSchema = z.strictObject({

@@ -60,7 +60,11 @@ import type { StripeConfig } from '@kilocode/web-shared/lib/credits';
 import { processTopUp } from '@kilocode/web-shared/lib/credits';
 import type { PaidCreditGrant } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
-import { processTopupForOrganization } from '@/lib/organizations/organization-billing';
+import {
+  getOrganizationPaymentTrustMetadata,
+  processTopupForOrganization,
+  type OrganizationPaymentTrustMetadata,
+} from '@/lib/organizations/organization-billing';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import {
   STRIPE_SUB_QUERY_STRING_KEY,
@@ -229,7 +233,12 @@ function stripeReferenceId(reference: StripeReference): string | undefined {
   return reference?.id || undefined;
 }
 
-type BouncerCreditOwner = { userId: string; orgId: string | null };
+type BouncerCreditOwner = {
+  userId: string;
+  orgId: string | null;
+  /** The organization family's established-organization answer; absent for a personal payer. */
+  trustedOrganization?: boolean;
+};
 
 /**
  * Resolves the bouncer payer for a webhook charge or invoice: the metadata actor/org when present,
@@ -258,6 +267,7 @@ async function resolveBouncerCreditOwner(params: {
     return {
       userId: actorUserId,
       orgId: family?.payerRootOrganizationId ?? params.organizationId,
+      trustedOrganization: family?.payerTrustedOrganization,
     };
   }
   if (params.kiloUserId) {
@@ -277,6 +287,7 @@ async function resolveBouncerCreditOwner(params: {
   return {
     userId: organization.created_by_kilo_user_id,
     orgId: family?.payerRootOrganizationId ?? organization.id,
+    trustedOrganization: family?.payerTrustedOrganization,
   };
 }
 
@@ -461,6 +472,7 @@ async function enforceDeclinedChargeStanding(params: {
       requestId: params.requestId,
       accountId: bouncerAccountId(params.payer.userId, params.payer.orgId),
       userId: params.payer.userId,
+      trustedOrganization: params.payer.trustedOrganization,
     });
     if (!verdict?.enforced) return;
     await expireOpenCheckoutSessionsForDeclinedCharge({
@@ -600,6 +612,8 @@ export type StripeTopupMetadata = {
   type?: string;
   kiloUserId?: User['id'];
   organizationId?: Organization['id'] | null;
+  /** The root organization of the payer's family, for an organization purchase. */
+  rootOrganizationId?: Organization['id'];
   amountCents?: string;
   paid_credit_policy?: string;
   serviceFeeAssessmentKey?: string;
@@ -2236,6 +2250,9 @@ export async function getStripeTopUpCheckoutUrl(
   attempt?: ChargeAttemptContext
 ): Promise<string | null> {
   const client = await getStripeClient();
+  const trustMetadata = organizationId
+    ? await getOrganizationPaymentTrustMetadata(organizationId)
+    : {};
   const feeDeps = createStripeTopUpFeeDeps(client);
   const paidCreditTerms = getPaidCreditTerms('stripe');
   const defaultPriceId = amount ? null : getEnvVariable('STRIPE_TOP_UP_PRICE_ID');
@@ -2331,6 +2348,7 @@ export async function getStripeTopUpCheckoutUrl(
           kiloUserId,
           paid_credit_policy: paidCreditTerms,
           ...(organizationId ? { organizationId } : {}),
+          ...trustMetadata,
         },
         prepared.commercialMetadata
       ),
@@ -2342,6 +2360,7 @@ export async function getStripeTopUpCheckoutUrl(
             organizationId: organizationId ?? null,
             amountCents: String(principalMinor),
             paid_credit_policy: paidCreditTerms,
+            ...trustMetadata,
           } satisfies StripeTopupMetadata,
           prepared.commercialMetadata
         ),
@@ -2435,12 +2454,13 @@ export async function getStripeSeatsCheckoutUrl(
   const { kiloUserId, stripeCustomerId, quantity, organizationId, cancelUrl, plan, billingCycle } =
     props;
 
-  const subscriptionMetadata: SubscriptionMetadata = {
+  const subscriptionMetadata: SubscriptionMetadata & OrganizationPaymentTrustMetadata = {
     type: 'seats',
     kiloUserId,
     organizationId,
     seats: quantity,
     planType: plan,
+    ...(await getOrganizationPaymentTrustMetadata(organizationId)),
   };
 
   const client = await getStripeClient();

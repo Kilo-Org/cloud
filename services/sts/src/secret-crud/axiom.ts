@@ -2,16 +2,21 @@ import { z } from 'zod';
 
 /**
  * The delete gate's Axiom half (Step 14, S5): server-side APL over the `kilo-audit` dataset
- * proving zero `ai.kilo.sts.bundle.delivered` reads naming this key in the past 30 days
- * (720 h), through the supported Axiom edge query endpoint (`AXIOM_EDGE_URL`, tabular
- * format — the legacy `/v1/datasets/_apl` path retires 2026-12-31 and rejects
- * query-budgeted tokens). A delivery names a key in
- * `data.attributes.secrets` (`NAME:version` rows) or, for an aliased `/shared` row, in
- * `data.attributes.sources` (`ref:/shared/NAME`); both are matched. Fail closed throughout:
- * no token, an unreachable Axiom, a partial result, an unparsable answer, or the STS delivery stream's own
- * watermark (its latest `bundle.delivered` event) older than 15 minutes — the relay is
- * lagging or down, so "zero reads" proves nothing — all refuse the delete. The key is a validated SCREAMING_SNAKE_CASE name and the
- * folder a canonical path, so interpolating them into APL is safe.
+ * proving zero `ai.kilo.sts.bundle.delivered` reads naming this key in the past 30 days,
+ * through the supported Axiom edge query endpoint (`AXIOM_EDGE_URL`, tabular format — the
+ * legacy `/v1/datasets/_apl` path retires 2026-12-31 and rejects query-budgeted tokens).
+ * The scanned window is 744 h: the 720 h silence proof plus BundleDO's 24 h revalidation
+ * sample interval, so a full delivery just outside 720 h cannot suppress the one sample
+ * that would have landed inside it. A delivery names a key in `data.attributes.secrets`
+ * (`NAME:version` rows) or, for an aliased `/shared` row, in the index-aligned
+ * `data.attributes.sources` (`ref:/shared/NAME`); for an own-folder target the two arrays
+ * are matched pairwise, so a shared-sourced entry never counts as a read of the folder's
+ * own copy, while a missing or `unknown` provenance still counts (fail closed). Fail closed
+ * throughout: no token, an unreachable Axiom, a partial result, an unparsable answer, or
+ * the STS delivery stream's own watermark (its latest `bundle.delivered` event) older than
+ * 15 minutes — the relay is lagging or down, so "zero reads" proves nothing — all refuse
+ * the delete. The key is a validated SCREAMING_SNAKE_CASE name, the folder a canonical
+ * path, and the workload a validated name, so interpolating them into APL is safe.
  */
 export type AxiomDeleteGateResult =
   | {
@@ -35,6 +40,7 @@ const TabularSchema = z.looseObject({
   ),
 });
 
+export const DELETE_EVIDENCE_WINDOW_HOURS = 744;
 const FRESH_WATERMARK_MS = 15 * 60 * 1000;
 
 /** Each STS deployment's own audit dataset, unless an explicit override names another. */
@@ -53,13 +59,35 @@ export function deleteGateApl(
   folder: string,
   key: string,
   stsEnvironment: string,
-  datasetOverride?: string | null
+  datasetOverride?: string | null,
+  ownerWorkload?: string
 ): string {
-  return [
+  const head = [
     `['${auditDataset(stsEnvironment, datasetOverride)}']`,
-    `| where _time > ago(720h)`,
+    `| where _time > ago(${DELETE_EVIDENCE_WINDOW_HOURS}h)`,
     `| where source == 'kilo:sts:${stsEnvironment}'`,
     `| where type == 'ai.kilo.sts.bundle.delivered'`,
+  ];
+  if (folder !== '/shared' && ownerWorkload !== undefined && ownerWorkload.length > 0) {
+    // An own-folder secret can only ever be delivered to its one owning workload. Entries
+    // are matched index-aligned (`with_itemindex`, the form Axiom APL supports): only a
+    // direct shared fallback (`src == 'shared'`, the resolver serving `/shared/<key>` for
+    // a name the own folder never held) is excluded. A `ref:/shared/...` source on a
+    // same-named entry is this folder's local alias row being read, so it counts, as do
+    // missing and 'unknown' provenances (fail closed).
+    return [
+      ...head,
+      `| where tostring(column_ifexists('data.attributes.workload', '')) == '${ownerWorkload}'`,
+      `| extend secrets_arr = column_ifexists('data.attributes.secrets', dynamic([])), sources_arr = column_ifexists('data.attributes.sources', dynamic([]))`,
+      `| mv-expand with_itemindex=idx secrets_arr`,
+      `| extend src = tostring(sources_arr[toint(idx)])`,
+      `| where tostring(secrets_arr) startswith '${key}:' and src != 'shared'`,
+      `| summarize reads = dcount(id)`,
+    ].join(' ');
+  }
+  // `/shared` has no single owner and keeps scanning every workload and both arrays.
+  return [
+    ...head,
     `| extend named = array_concat(column_ifexists('data.attributes.secrets', dynamic([])), column_ifexists('data.attributes.sources', dynamic([])))`,
     `| mv-expand named`,
     `| where tostring(named) startswith '${key}:' or tostring(named) == 'ref:/shared/${key}'`,
@@ -68,23 +96,21 @@ export function deleteGateApl(
 }
 
 /**
- * The audit-relay's R2-only fallback signals for this deployment's bundle streams, in
- * the relay's Worker logs (cloudflare-logpush, same parsed shape as its README queries):
- * a batch the queue gave up on after R2 retention (`dead_letter_axiom_owed`), an aged
- * sequence hole, or the hole check itself failing. Any of them in the window means part
- * of the 720 h history may exist only in R2, so "zero reads in Axiom" proves nothing.
+ * Relay Worker logs that make zero Axiom reads inconclusive: terminal delivery and hole
+ * signals across the 744 h audit window, plus custody registration failures in the last
+ * 3 h (2 h sweep freshness + 1 h hourly sweep interval, so any invalidated sweep expires
+ * before the failure signal clears).
  */
 export function relaySignalsApl(stsEnvironment: string, scriptOverride?: string | null): string {
   return [
     `['cloudflare-logpush']`,
-    `| where _time > ago(720h)`,
+    `| where _time > ago(${DELETE_EVIDENCE_WINDOW_HOURS}h)`,
     `| where ScriptName == '${relayScriptName(stsEnvironment, scriptOverride)}'`,
-    `| project Logs`,
+    `| project _time, Logs`,
     `| mv-expand Logs`,
-    `| extend event = parse_json(tostring(Logs.Message[0]))`,
-    `| where tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_dropped')`,
+    `| extend event = parse_json(tostring(Logs.Message[0])), log_time = _time`,
     `| where tostring(event.stream) startswith 'sts:${stsEnvironment}:bundle:'`,
-    `| summarize signals = count()`,
+    `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_dropped') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
   ].join(' ');
 }
 
@@ -96,17 +122,23 @@ export function relaySignalsApl(stsEnvironment: string, scriptOverride?: string 
  * per-stream objects at sweep time. A missing field is not a zero (`toint` of an absent
  * key is null), so a sweep that could not read custody never reads as clean.
  */
-export function relaySweepApl(stsEnvironment: string, scriptOverride?: string | null): string {
+export function relaySweepApl(
+  stsEnvironment: string,
+  scriptOverride?: string | null,
+  nowMs = Date.now()
+): string {
+  const minSweepMs = nowMs - 2 * 60 * 60 * 1000;
   return [
     `['cloudflare-logpush']`,
-    `| where _time > ago(2h)`,
+    `| where _time > ago(3h)`,
     `| where ScriptName == '${relayScriptName(stsEnvironment, scriptOverride)}'`,
     `| project Logs`,
     `| mv-expand Logs`,
-    `| extend event = parse_json(tostring(Logs.Message[0]))`,
+    `| extend event = parse_json(tostring(Logs.Message[0])), sweep_ms = tolong(Logs.TimestampMs)`,
     `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
-    `| top 1 by _time desc`,
-    `| extend clean = toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.direct_axiom_pending) == 0 and toint(event.incomplete_scans) == 0 and toint(event.sequence_holes) == 0`,
+    `| where isnotnull(sweep_ms)`,
+    `| top 1 by sweep_ms desc`,
+    `| extend clean = sweep_ms >= ${minSweepMs} and toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.direct_axiom_pending) == 0 and toint(event.incomplete_scans) == 0 and toint(event.sequence_holes) == 0`,
     `| summarize fresh_clean_sweeps = countif(clean)`,
   ].join(' ');
 }
@@ -115,7 +147,7 @@ export function relaySweepApl(stsEnvironment: string, scriptOverride?: string | 
  * Highest producer sequence per workload that Axiom has ingested, from the `seq` the
  * relay stamps on its Axiom copies. Together with each BundleDO's local scanned suffix
  * this proves no producer suffix (or pruned prefix) fell between the local log and Axiom.
- * Deliberately NOT bounded to the 720 h read window: a legacy idle workload (no producer
+ * Deliberately NOT bounded to the 744 h read window: a legacy idle workload (no producer
  * stamp yet) whose last deliveries predate the window still proves coverage from its
  * full-retention max(seq); the caller queries it over the full dataset window.
  */
@@ -237,6 +269,8 @@ export async function checkAxiomZeroReads(params: {
   relayScript?: string | null;
   /** Reader workloads whose Axiom sequence coverage the caller will verify per workload. */
   workloads?: readonly string[];
+  /** Own-folder deletes only: the one workload that owns the folder, scoping the read count. */
+  ownerWorkload?: string;
   fetcher?: typeof fetch;
   now?: number;
   /** The delete gate's shared end-to-end deadline; every query here obeys what remains of it. */
@@ -246,7 +280,7 @@ export async function checkAxiomZeroReads(params: {
   const fetcher = params.fetcher ?? fetch;
   const now = params.now ?? Date.now();
   const window = {
-    start: new Date(now - 720 * 60 * 60 * 1000).toISOString(),
+    start: new Date(now - DELETE_EVIDENCE_WINDOW_HOURS * 60 * 60 * 1000).toISOString(),
     end: new Date(now).toISOString(),
   };
   let reads: number | null;
@@ -259,7 +293,13 @@ export async function checkAxiomZeroReads(params: {
       aplQuery(
         params.endpoint,
         params.token,
-        deleteGateApl(params.folder, params.key, params.stsEnvironment, params.auditDataset),
+        deleteGateApl(
+          params.folder,
+          params.key,
+          params.stsEnvironment,
+          params.auditDataset,
+          params.ownerWorkload
+        ),
         window,
         fetcher,
         params.deadlineMs
@@ -283,7 +323,7 @@ export async function checkAxiomZeroReads(params: {
       aplQuery(
         params.endpoint,
         params.token,
-        relaySweepApl(params.stsEnvironment, params.relayScript),
+        relaySweepApl(params.stsEnvironment, params.relayScript, now),
         window,
         fetcher,
         params.deadlineMs
@@ -293,7 +333,7 @@ export async function checkAxiomZeroReads(params: {
             params.endpoint,
             params.token,
             axiomMaxSeqApl(params.stsEnvironment, params.auditDataset),
-            // Full-retention window, separate from the 720 h read-count window above.
+            // Full-retention window, separate from the 744 h read-count window above.
             { start: new Date(0).toISOString(), end: window.end },
             fetcher,
             params.deadlineMs

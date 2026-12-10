@@ -108,6 +108,7 @@ describe('the UTS exchange organization SSO policy', () => {
     expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: ORGANIZATION,
       amr: undefined,
+      tokenOrganizationId: ORGANIZATION,
     });
   });
 
@@ -123,6 +124,49 @@ describe('the UTS exchange organization SSO policy', () => {
     expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: ORGANIZATION,
       amr: ['sso'],
+      tokenOrganizationId: ORGANIZATION,
     });
+  });
+
+  it('refuses a mismatched sso_org, admits a matching sso_org, and keeps legacy undefined admitted', async () => {
+    mockAdmitsInteractiveOrganizationCredential.mockImplementation(
+      async (_db: unknown, params: { ssoOrganizationId?: string }) =>
+        params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+    );
+
+    const mismatched = await exchangeOrganizationToken({ amr: ['sso'], sso_org: 'org_other' });
+    expect(mismatched.status).toBe(403);
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(
+      expect.anything(),
+      {
+        organizationId: ORGANIZATION,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION,
+        ssoOrganizationId: 'org_other',
+      }
+    );
+
+    const matching = await exchangeOrganizationToken({ amr: ['sso'], sso_org: 'org_target' });
+    expect(matching.status).toBe(200);
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(
+      expect.anything(),
+      {
+        organizationId: ORGANIZATION,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION,
+        ssoOrganizationId: 'org_target',
+      }
+    );
+
+    const legacy = await exchangeOrganizationToken({ amr: ['sso'] });
+    expect(legacy.status).toBe(200);
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(
+      expect.anything(),
+      {
+        organizationId: ORGANIZATION,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION,
+      }
+    );
   });
 });

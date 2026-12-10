@@ -3945,6 +3945,7 @@
   },
   "authErrors": {
     "differentOauth": "Nalog sa ovom adresom e-pošte već koristi drugi način prijave. Pokušaj sa drugim načinom ili izaberi „$t(login.moreSignInOptions)“.",
+    "emailUnverified": "Da dovršiš prenos naloga, prijavi se putem e-pošte ili u pregledaču i potvrdi adresu e-pošte svog naloga.",
     "ssoError": "Tvoja organizacija zahteva SSO. Izaberi „$t(login.moreSignInOptions)“.",
     "blocked": "Ovaj nalog je blokiran. Obrati se podršci.",
     "signupRateLimited": "Previše pokušaja. Pokušaj ponovo kasnije.",
@@ -5255,89 +5256,23 @@
     "statusFailed": "Čuvanje nije uspelo.",
     "inputTitle": "Zaštitne mere za ulaz",
     "inputDescription": "Skenira svaki ulaz pomoću Enkrypt AI, uključujući rezultate alata. Kada Enkrypt nije dostupan, zahtevi se šalju bez skeniranja umesto da budu odbijeni.",
-    "outputTitle": "Zaštitne mere za izlaz",
-    "outputDescription": "Skenira odgovore pomoću Enkrypt AI pre nego što ih članovi prime. Isključene su osim ako ih uključite.",
     "detectorsHint": "Režim Blokiraj odbija označeni zahtev. Režim Samo evidentiraj beleži ga bez odlaganja zahteva.",
-    "detectorsHintOutput": "Režim Blokiraj proglašava označeni odgovor neuspešnim. Režim Samo evidentiraj beleži ga bez odlaganja odgovora.",
+    "blockingDelayNotice": "Enkrypt ima ograničenja brzine i kapaciteta, pa skeniranje uz blokiranje može da odloži velike zahteve ili zahteve poslate u periodima velikog opterećenja.",
     "choiceLog": "Samo evidentiraj",
     "applyTo": "Primeni na",
     "applyToAllMembers": "Svi članovi",
-    "applyKiloDefault": "Primeni Kilo podrazumevane vrednosti",
-    "applyKiloDefaultEnglishNote": "Tekst Kilo podrazumevane politike je na engleskom, jer ga Kilo Gateway primenjuje tačno onako kako je napisan.",
-    "applyKiloDefaultReplaceMessage": "Kilo podrazumevana politika napisana je na engleskom i zamenjuje ono što ste postavili u Kršenje politike. Tekst koji ste uneli u polje teksta politike ne može se vratiti.",
     "invalidSavedTitle": "Sačuvana podešavanja ulaznih detektora ne mogu da se pročitaju",
-    "invalidSavedBody": "Zahtevi su blokirani dok se ulazni detektori ponovo ne sačuvaju. Detektori ispod počinju od Kilo podrazumevanih vrednosti.",
-    "invalidSavedOutputTitle": "Sačuvana podešavanja izlaznih detektora ne mogu da se pročitaju",
-    "invalidSavedOutputBody": "Odgovori se zadržavaju dok se izlazni detektori ponovo ne sačuvaju. Izaberite izlazne detektore ispod.",
-    "blockingOutputNote": "Izlazni detektor koji blokira zadržava odgovor dok Enkrypt ne proveri ceo odgovor. Koristite Samo evidentiraj da biste izbegli odlaganje.",
+    "invalidSavedBody": "Zahtevi su blokirani dok se ulazni detektori ponovo ne sačuvaju.",
     "inputDetectorRequired": "Uključite najmanje jedan ulazni detektor.",
-    "outputDetectorRequired": "Uključite najmanje jedan izlazni detektor.",
-    "rulesTooMany": "Dodajte najviše {{max}} pravila.",
-    "ruleIdRequired": "Unesite identifikator pravila.",
-    "ruleIdInvalid": "Identifikator pravila može da sadrži samo slova, brojeve, tačke, crtice i donje crte.",
-    "ruleTextRequired": "Opišite šta pravilo zabranjuje ili zahteva.",
-    "keywordTooLong": "Svaka ključna reč može da ima najviše {{max}} znakova.",
-    "topicTooLong": "Svaka tema može da ima najviše {{max}} znakova.",
-    "keywordsTooMany": "Dodajte najviše {{max}} ključnih reči.",
-    "topicsTooMany": "Dodajte najviše {{max}} tema.",
     "piiEntityRequired": "Izaberite najmanje jednu vrstu podataka za otkrivanje.",
-    "keywordRequired": "Dodajte najmanje jednu ključnu reč.",
-    "topicRequired": "Dodajte najmanje jednu temu.",
-    "policyTextRequired": "Unesite tekst politike.",
-    "ruleRequired": "Dodajte najmanje jedno pravilo.",
-    "ruleIdDuplicate": "Svako pravilo mora da ima sopstveni ID pravila.",
     "piiEntities": "Podaci za otkrivanje",
-    "keywordsLabel": "Ključne reči",
-    "keywordsHint": "Jedna ključna reč po redu.",
-    "topicsHint": "Jedna tema po redu.",
-    "policyFormat": "Format politike",
-    "policyFormatRules": "Strukturirana pravila",
-    "policyFormatRulesDescription": "Jedno pravilo po zahtevu, sa kategorijom i ozbiljnošću. Preporučeno.",
-    "policyFormatText": "Tekst politike",
-    "policyFormatTextDescription": "Nalepite postojeću politiku kao običan tekst.",
-    "rulesEmpty": "Još nema pravila. Svako pravilo opisuje jednu stvar koju ulazi ne smeju da sadrže ili traže.",
-    "addRule": "Dodaj pravilo",
-    "ruleNumber": "Pravilo {{number}}",
-    "ruleRemove": "Ukloni pravilo {{number}}",
-    "ruleIdLabel": "Identifikator pravila",
-    "ruleNameLabel": "Naziv (opciono)",
-    "ruleTextLabel": "Pravilo",
-    "ruleRiskCategory": "Kategorija rizika",
-    "ruleApplicability": "Obim",
-    "ruleFrameworks": "Okviri",
     "detector": {
       "promptInjection": {
         "label": "Ubacivanje upita",
         "description": "Otkriva pokušaje da se prepišu instrukcije ili zaobiđu zaštite modela."
       },
-      "policyViolation": {
-        "label": "Kršenje politike",
-        "description": "Označava ulaze koji krše politiku vaše organizacije, napisanu kao tekst ili pravila.",
-        "descriptionOutput": "Označava odgovore koji krše politiku vaše organizacije, napisanu kao tekst ili pravila."
-      },
       "pii": {
-        "label": "PII i tajne",
-        "description": "Otkriva lične podatke, podatke za pristup, IP adrese i URL adrese."
-      },
-      "keywords": {
-        "label": "Zabranjene ključne reči",
-        "descriptionOutput": "Otkriva odgovore koji sadrže bilo koju ključnu reč koju navedete."
-      },
-      "topics": {
-        "label": "Teme",
-        "descriptionOutput": "Označava odgovore o bilo kojoj temi koju navedete."
-      },
-      "toxicity": {
-        "label": "Toksičnost",
-        "description": "Otkriva toksičan, uvredljiv, preteći ili mrzilački jezik."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Otkriva seksualni ili drugi sadržaj neprikladan za radno okruženje."
-      },
-      "bias": {
-        "label": "Pristrasnost",
-        "description": "Otkriva pristrasan ili diskriminatorski jezik."
+        "label": "PII i tajne"
       }
     },
     "pii": {
@@ -5348,39 +5283,7 @@
       "secrets": {
         "label": "Tajne",
         "description": "API ključevi, tokeni, lozinke."
-      },
-      "ipAddress": {
-        "label": "IP adrese",
-        "description": "IPv4 i IPv6 adrese."
-      },
-      "url": {
-        "label": "URL adrese",
-        "description": "Veb adrese."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Bezbednost i prevara",
-      "safetyHarm": "Sigurnost i šteta",
-      "privacyDataProtection": "Privatnost i zaštita podataka",
-      "brandReputationTrust": "Brend i reputacija",
-      "biasFairnessEthical": "Pristrasnost i pravičnost",
-      "legalIpLiability": "Pravna odgovornost i odgovornost za intelektualnu svojinu",
-      "productMisuse": "Zloupotreba proizvoda",
-      "performanceQuality": "Performanse i kvalitet"
-    },
-    "applicability": {
-      "user": "Korisnički unos",
-      "userAssistant": "Korisnički unos i odgovori"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 najvećih rizika (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Akt EU o veštačkoj inteligenciji",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

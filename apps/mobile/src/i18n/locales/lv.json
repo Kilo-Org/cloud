@@ -3945,6 +3945,7 @@
   },
   "authErrors": {
     "differentOauth": "Ar šo e-pasta adresi jau ir izveidots konts, kurā izmanto citu pierakstīšanās veidu. Izmēģini citu veidu vai izvēlies “$t(login.moreSignInOptions)”.",
+    "emailUnverified": "Lai pabeigtu konta pārcelšanu, pieraksties ar e-pastu vai pārlūkprogrammā un apstiprini sava konta e-pasta adresi.",
     "ssoError": "Tava organizācija pieprasa SSO. Izvēlies “$t(login.moreSignInOptions)”.",
     "blocked": "Šis konts ir bloķēts. Sazinies ar atbalsta dienestu.",
     "signupRateLimited": "Pārāk daudz mēģinājumu. Mēģini vēlreiz vēlāk.",
@@ -5255,89 +5256,23 @@
     "statusFailed": "Neizdevās saglabāt.",
     "inputTitle": "Ievades aizsargbarjeras",
     "inputDescription": "Pārbauda katru ievadi ar Enkrypt AI, tostarp rīku rezultātus. Kad Enkrypt nav pieejams, pieprasījumi tiek nosūtīti bez pārbaudes, nevis noraidīti.",
-    "outputTitle": "Izvades aizsargbarjeras",
-    "outputDescription": "Pārbauda atbildes ar Enkrypt AI, pirms dalībnieki tās saņem. Izslēgts, ja vien to neieslēdzat.",
     "detectorsHint": "Bloķēt noraida atzīmētu pieprasījumu. Tikai reģistrēt to ieraksta, neaizkavējot pieprasījumu.",
-    "detectorsHintOutput": "Bloķēt noraida atzīmētu atbildi. Tikai reģistrēt to ieraksta, neaizkavējot atbildi.",
+    "blockingDelayNotice": "Enkrypt ātrums un jauda ir ierobežota, tāpēc bloķējošas pārbaudes var aizkavēt lielus pieprasījumus vai pieprasījumus, kas nosūtīti noslogotā laikā.",
     "choiceLog": "Tikai reģistrēt",
     "applyTo": "Attiecināt uz",
     "applyToAllMembers": "Visiem dalībniekiem",
-    "applyKiloDefault": "Lietot Kilo noklusējumu",
-    "applyKiloDefaultEnglishNote": "Kilo noklusējuma politikas teksts ir angļu valodā, jo Kilo Gateway to piemēro tieši tā, kā tas uzrakstīts.",
-    "applyKiloDefaultReplaceMessage": "Kilo noklusējuma politika ir rakstīta angļu valodā un aizstāj to, ko iestatījāt sadaļā Politikas pārkāpums. Politikas teksta laukā ievadīto tekstu nevar atjaunot.",
     "invalidSavedTitle": "Saglabātos ievades detektora iestatījumus nevar nolasīt",
-    "invalidSavedBody": "Pieprasījumi tiek bloķēti, līdz ievades detektori tiek saglabāti vēlreiz. Tālāk esošie detektori sāk no Kilo noklusējuma.",
-    "invalidSavedOutputTitle": "Saglabātos izvades detektora iestatījumus nevar nolasīt",
-    "invalidSavedOutputBody": "Atbildes tiek aizturētas, līdz izvades detektori tiek saglabāti vēlreiz. Tālāk izvēlieties izvades detektorus.",
-    "blockingOutputNote": "Bloķējošs izvades detektors aiztur atbildi, līdz Enkrypt to pilnībā pārbauda. Lai izvairītos no aizkaves, izmantojiet opciju Tikai reģistrēt.",
+    "invalidSavedBody": "Pieprasījumi tiek bloķēti, līdz ievades detektori tiek saglabāti vēlreiz.",
     "inputDetectorRequired": "Ieslēdziet vismaz vienu ievades detektoru.",
-    "outputDetectorRequired": "Ieslēdziet vismaz vienu izvades detektoru.",
-    "rulesTooMany": "Pievienojiet līdz {{max}} noteikumiem.",
-    "ruleIdRequired": "Ievadiet noteikuma identifikatoru.",
-    "ruleIdInvalid": "Noteikuma identifikatorā var izmantot tikai burtus, ciparus, punktus, domuzīmes un pasvītrojumus.",
-    "ruleTextRequired": "Aprakstiet, ko noteikums aizliedz vai pieprasa.",
-    "keywordTooLong": "Katrs atslēgvārds var būt ne garāks par {{max}} rakstzīmēm.",
-    "topicTooLong": "Katra tēma var būt ne garāka par {{max}} rakstzīmēm.",
-    "keywordsTooMany": "Pievienojiet līdz {{max}} atslēgvārdiem.",
-    "topicsTooMany": "Pievienojiet līdz {{max}} tēmām.",
     "piiEntityRequired": "Atlasiet vismaz vienu datu veidu, kas jāatklāj.",
-    "keywordRequired": "Pievienojiet vismaz vienu atslēgvārdu.",
-    "topicRequired": "Pievienojiet vismaz vienu tēmu.",
-    "policyTextRequired": "Ievadiet politikas tekstu.",
-    "ruleRequired": "Pievienojiet vismaz vienu noteikumu.",
-    "ruleIdDuplicate": "Katram noteikumam jābūt savam noteikuma ID.",
     "piiEntities": "Atklājamie dati",
-    "keywordsLabel": "Atslēgvārdi",
-    "keywordsHint": "Viens atslēgvārds katrā rindā.",
-    "topicsHint": "Viena tēma katrā rindā.",
-    "policyFormat": "Politikas formāts",
-    "policyFormatRules": "Strukturēti noteikumi",
-    "policyFormatRulesDescription": "Viens noteikums uz katru prasību, ar kategoriju un smaguma pakāpi. Ieteicams.",
-    "policyFormatText": "Politikas teksts",
-    "policyFormatTextDescription": "Ielīmējiet esošo politiku kā vienkāršu tekstu.",
-    "rulesEmpty": "Vēl nav noteikumu. Katrs noteikums apraksta vienu lietu, ko ievade nedrīkst saturēt vai pieprasīt.",
-    "addRule": "Pievienot noteikumu",
-    "ruleNumber": "Noteikums {{number}}",
-    "ruleRemove": "Noņemt noteikumu {{number}}",
-    "ruleIdLabel": "Noteikuma identifikators",
-    "ruleNameLabel": "Nosaukums (neobligāts)",
-    "ruleTextLabel": "Noteikums",
-    "ruleRiskCategory": "Riska kategorija",
-    "ruleApplicability": "Darbības joma",
-    "ruleFrameworks": "Ietvari",
     "detector": {
       "promptInjection": {
         "label": "Uzvednes injekcija",
         "description": "Atklāj mēģinājumus ignorēt norādījumus vai apiet modeļa drošības ierobežojumus."
       },
-      "policyViolation": {
-        "label": "Politikas pārkāpums",
-        "description": "Atzīmē ievades, kas pārkāpj jūsu organizācijas politiku, kas uzrakstīta kā teksts vai noteikumi.",
-        "descriptionOutput": "Atzīmē atbildes, kas pārkāpj jūsu organizācijas politiku, kas uzrakstīta kā teksts vai noteikumi."
-      },
       "pii": {
-        "label": "PII un noslēpumi",
-        "description": "Atklāj personas datus, akreditācijas datus, IP adreses un URL."
-      },
-      "keywords": {
-        "label": "Aizliegtie atslēgvārdi",
-        "descriptionOutput": "Atklāj atbildes, kas satur jebkuru jūsu uzskaitīto atslēgvārdu."
-      },
-      "topics": {
-        "label": "Tēmas",
-        "descriptionOutput": "Atzīmē atbildes par jebkuru jūsu uzskaitīto tēmu."
-      },
-      "toxicity": {
-        "label": "Toksiskums",
-        "description": "Atklāj toksisku, aizvainojošu, draudīgu vai naidīgu valodu."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Atklāj seksuālu vai citādi darbam nepiemērotu saturu."
-      },
-      "bias": {
-        "label": "Aizspriedumi",
-        "description": "Atklāj aizspriedumainu vai diskriminējošu valodu."
+        "label": "PII un noslēpumi"
       }
     },
     "pii": {
@@ -5348,39 +5283,7 @@
       "secrets": {
         "label": "Noslēpumi",
         "description": "API atslēgas, marķieri, paroles."
-      },
-      "ipAddress": {
-        "label": "IP adreses",
-        "description": "IPv4 un IPv6 adreses."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Tīmekļa adreses."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Drošība un krāpšana",
-      "safetyHarm": "Drošība un kaitējums",
-      "privacyDataProtection": "Privātums un datu aizsardzība",
-      "brandReputationTrust": "Zīmols un reputācija",
-      "biasFairnessEthical": "Aizspriedumi un taisnīgums",
-      "legalIpLiability": "Juridiskā un intelektuālā īpašuma atbildība",
-      "productMisuse": "Produkta nepareiza lietošana",
-      "performanceQuality": "Veiktspēja un kvalitāte"
-    },
-    "applicability": {
-      "user": "Lietotāja ievade",
-      "userAssistant": "Lietotāja ievade un atbildes"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "VDAR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "ES MI akts",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

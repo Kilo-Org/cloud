@@ -1,6 +1,10 @@
 import { and, eq, isNotNull, notExists, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { cli_session_retirements, cli_sessions_v2 } from '@kilocode/db/schema';
+import {
+  cli_session_retirements,
+  cli_sessions_v2,
+  shared_cloud_agent_sessions,
+} from '@kilocode/db/schema';
 import type { UserDeletionTaskProgress } from '@kilocode/db/schema-types';
 import {
   SESSION_INGEST_PRODUCTION_ORIGIN,
@@ -101,13 +105,24 @@ async function deleteLeafSession(
   erasureBaseUrl: string
 ): Promise<LeafDeleteResult> {
   // Compatibility: the old path DELETEd first. Keep the null-first order so
-  // share URLs die even if the later DELETE fails.
-  await db
-    .update(cli_sessions_v2)
-    .set({ public_id: null })
-    .where(
-      and(eq(cli_sessions_v2.kilo_user_id, userId), eq(cli_sessions_v2.session_id, sessionId))
-    );
+  // share URLs die even if the later DELETE fails. The narrow share table is the
+  // anonymous-share authority, so the same transaction removes its row too.
+  await db.transaction(async tx => {
+    await tx
+      .update(cli_sessions_v2)
+      .set({ public_id: null })
+      .where(
+        and(eq(cli_sessions_v2.kilo_user_id, userId), eq(cli_sessions_v2.session_id, sessionId))
+      );
+    await tx
+      .delete(shared_cloud_agent_sessions)
+      .where(
+        and(
+          eq(shared_cloud_agent_sessions.kilo_user_id, userId),
+          eq(shared_cloud_agent_sessions.session_id, sessionId)
+        )
+      );
+  });
   const result = scoped
     ? await deletionFetch(context, `${erasureBaseUrl}/internal/account-erasure/delete-leaf`, {
         method: 'POST',
@@ -266,6 +281,12 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     }),
   };
   let credential = scoped ? undefined : await serviceSenderHeaders(erasureCredential);
+  // The share table is the anonymous-share authority, and a hosted workspace
+  // share needs no cli_sessions_v2 row. Remove the user's share rows before the
+  // leaf loop so a rowless account cannot leave a public link live.
+  await db
+    .delete(shared_cloud_agent_sessions)
+    .where(eq(shared_cloud_agent_sessions.kilo_user_id, userId));
   while (true) {
     const stop = continueIfLowTime(context, progress);
     if (stop) return stop;

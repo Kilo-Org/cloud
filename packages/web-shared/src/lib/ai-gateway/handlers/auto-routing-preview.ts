@@ -27,6 +27,8 @@ import {
   resolveGatewayCaller,
   resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -174,11 +176,21 @@ export async function prepareAutoRoutingPreview(request: Request) {
       undefined,
       organizationBot
     );
-    const gatewaySettings = await resolveOrganizationGatewaySettings({
-      organizationId,
-      plan: account.plan,
-      settings: account.settings,
-    });
+    let gatewaySettings;
+    try {
+      gatewaySettings = await resolveOrganizationGatewaySettings({
+        organizationId,
+        plan: account.plan,
+        settings: account.settings,
+      });
+    } catch (error) {
+      if (error instanceof OrganizationFeaturesUnavailableError) {
+        const response = temporarilyUnavailableResponse();
+        response.headers.set('cache-control', 'no-store');
+        return { kind: 'error', response } as const;
+      }
+      throw error;
+    }
     // The classifier itself uses Kilo's OpenRouter credential, regardless of the candidate.
     const classifierRefusal = gatewaySettingsRejection(gatewaySettings, {
       provider: { type: 'openrouter', apiUrl: OPENROUTER_SYSTEM_ONE_URL },

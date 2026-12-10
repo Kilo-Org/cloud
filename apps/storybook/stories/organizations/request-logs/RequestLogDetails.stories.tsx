@@ -262,6 +262,48 @@ const kiloGatewayDetails: RequestLogDetails = {
   },
 };
 
+const autoRoutingBenchmarkDetails: RequestLogDetails = {
+  request: {
+    ...request,
+    model: 'google/gemini-4-hydrogen',
+    requested_model: 'google/gemini-4-hydrogen',
+    provider: 'vercel',
+    inference_provider: 'Google',
+    api_kind: 'chat_completions',
+  },
+  metadata: {
+    status: 'available',
+    routing: {
+      requested_model: 'google/gemini-4-hydrogen',
+      api_kind: 'chat_completions',
+      owner_type: 'organization',
+      steps: [
+        { step: 'custom-llm', outcome: 'skipped', reason: 'no-match' },
+        { step: 'managed-routes-only' },
+        {
+          step: 'kilo',
+          outcome: 'selected',
+          gateway: 'vercel',
+          bounded_spending: false,
+          kilo_ignored_providers: [],
+        },
+      ],
+      byok_candidates: [],
+      result: {
+        kind: 'provider',
+        route: 'kilo',
+        provider_type: 'vercel',
+        byok_provider_ids: [],
+        payer: 'kilo',
+        is_free: false,
+      },
+      enkrypt: null,
+      enkrypt_output: null,
+      byok_failover_attempts: [],
+    },
+  },
+};
+
 const chatGptTurnedOffDetails: RequestLogDetails = {
   request: {
     ...request,
@@ -817,6 +859,18 @@ export const KiloGateway: Story = {
   },
 };
 
+export const AutoRoutingBenchmark: Story = {
+  args: {
+    row: {
+      ...row,
+      model: 'google/gemini-4-hydrogen',
+      provider: 'Google',
+      is_user_byok: false,
+    },
+    details: autoRoutingBenchmarkDetails,
+  },
+};
+
 export const ChatGptConnectionTurnedOff: Story = {
   args: {
     row: {
@@ -849,6 +903,102 @@ export const BlockedByEnkryptInputGuardrail: Story = {
       generation_time_ms: null,
     },
     details: enkryptBlockedDetails,
+  },
+};
+
+/**
+ * A tool result that read a `.env` file with credentials, blocked by PII detection. The counts are
+ * those a local gateway recorded for such a request: the user message and the tool call were
+ * cached from an earlier step, and only the tool result was sent to Enkrypt.
+ */
+const enkryptPiiBlockedDetails: RequestLogDetails = {
+  ...enkryptBlockedDetails,
+  request: { ...enkryptBlockedDetails.request, streamed: false },
+  metadata: {
+    status: 'available',
+    routing: {
+      ...enkryptBlockedRouting,
+      enkrypt: {
+        settings: {
+          status: 'ready',
+          detectors: [
+            { detector: 'injection_attack', action: 'log' },
+            { detector: 'pii', action: 'block', pii_entities: ['pii', 'secrets'] },
+          ],
+        },
+        verdict: 'block',
+        unavailable_reason: null,
+        added_latency_ms: 431,
+        scans: [
+          {
+            scan: 'blocking',
+            part: 'tools',
+            detectors_enabled: ['pii'],
+            detectors_blocking: ['pii'],
+            verdict_cache: 'hit',
+            verdict_cache_write: 'skipped',
+            tools_total: 1,
+            tools_cached: 1,
+            tools_scanned: 0,
+            tools_flagged: 0,
+            total_characters: 119,
+            cached_characters: 119,
+            total_units: 1,
+            cached_units: 1,
+            failed_calls_cached: 0,
+            calls_skipped: 0,
+            scanned_characters: 0,
+            decision: 'allowed',
+            error: null,
+            detectors_fired: [],
+            attempts: 0,
+            credits_cost: null,
+            latency_ms: 0,
+            flagged_tools: [],
+          },
+          {
+            scan: 'blocking',
+            part: 'conversation',
+            detectors_enabled: ['pii'],
+            detectors_blocking: ['pii'],
+            verdict_cache: 'hit',
+            verdict_cache_write: 'written',
+            total_characters: 394,
+            total_segments: 3,
+            cached_characters: 105,
+            cached_segments: 2,
+            total_units: 3,
+            cached_units: 2,
+            omitted_attachments: 0,
+            scanned_characters: 287,
+            decision: 'blocked',
+            error: null,
+            detectors_fired: ['pii'],
+            attempts: 1,
+            credits_cost: 1,
+            latency_ms: 414,
+            chunks: 1,
+          },
+        ],
+      },
+    },
+  },
+};
+
+export const BlockedByEnkryptPiiDetection: Story = {
+  args: {
+    row: {
+      ...row,
+      provider: null,
+      is_user_byok: false,
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_hit_tokens: 0,
+      has_error: true,
+      latency_ms: 477,
+      generation_time_ms: null,
+    },
+    details: enkryptPiiBlockedDetails,
   },
 };
 

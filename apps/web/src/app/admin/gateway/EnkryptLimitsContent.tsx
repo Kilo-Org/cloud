@@ -170,8 +170,8 @@ export function EnkryptLimitsContent() {
       <CardHeader>
         <CardTitle>Enkrypt limits</CardTitle>
         <CardDescription>
-          Limits on the gateway&apos;s calls to Enkrypt for input and output guardrails. Changes
-          reach the gateway within about a minute.
+          Limits on the gateway&apos;s calls to Enkrypt for input guardrails. Changes reach the
+          gateway within about a minute.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-6">

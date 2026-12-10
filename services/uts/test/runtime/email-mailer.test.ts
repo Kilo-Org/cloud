@@ -76,7 +76,12 @@ function storeRecording(withCode = true) {
     completeSignUp: unexpected,
     startEmail: async () => {
       calls.push('startEmail');
-      return { outcome: 'stored', withCode, expiresAt: new Date('2026-11-27T12:10:00Z') };
+      return {
+        outcome: 'stored',
+        id: '11111111-1111-4111-8111-111111111111',
+        withCode,
+        expiresAt: new Date('2026-11-27T12:10:00Z'),
+      };
     },
     verifyEmailCode: async () => {
       calls.push('verifyEmailCode');
@@ -122,6 +127,12 @@ function formOf(call: StandInCall | undefined): FormData {
   return body;
 }
 
+function textField(form: FormData, name: string): string {
+  const value = form.get(name);
+  if (typeof value !== 'string') throw new Error(`the Mailgun form has no text ${name} field`);
+  return value;
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 describe('email start with Turnstile and Mailgun', () => {
@@ -153,13 +164,13 @@ describe('email start with Turnstile and Mailgun', () => {
     expect(message.getAll('to')).toEqual(['person@example.com']);
     expect(message.get('subject')).toBe('Sign in to Kilo');
     expect(message.get('o:tracking')).toBe('no');
-    const text = String(message.get('text'));
+    const text = textField(message, 'text');
     expect(text).toMatch(new RegExp(`${ISSUER}/signin/email/link#t=[A-Za-z0-9_-]{43}\\n`));
     expect(text).not.toContain('?token=');
     expect(text).toMatch(/enter this code on the sign-in page: \d{6}\n/);
     expect(text).toContain('until 12:10 UTC');
     // The HTML part carries the same link (as the button and as text) and the same code.
-    const html = String(message.get('html'));
+    const html = textField(message, 'html');
     const link = /signin\/email\/link#t=[A-Za-z0-9_-]{43}/.exec(text)?.[0];
     expect(link).toBeDefined();
     expect(html.split(`${ISSUER}/${link}`)).toHaveLength(3);
@@ -174,7 +185,7 @@ describe('email start with Turnstile and Mailgun', () => {
       '/signin/email/start',
       methods(fetcher, storeRecording(false).store)
     );
-    const text = String(formOf(calls[1]).get('text'));
+    const text = textField(formOf(calls[1]), 'text');
     expect(text).not.toContain('code');
     expect(text).toContain('The link works for 10 minutes');
   });
@@ -460,7 +471,7 @@ describe('recipient rule', () => {
     expect(calls).toHaveLength(1);
     const form = formOf(calls[0]);
     expect(form.getAll('to')).toEqual(['Owner@Example.com']);
-    expect(JSON.parse(String(form.get('recipient-variables')))).toEqual({
+    expect(JSON.parse(textField(form, 'recipient-variables'))).toEqual({
       'Owner@Example.com': {},
     });
     const logged = errors.mock.calls.flat().join('\n');

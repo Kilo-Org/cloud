@@ -106,7 +106,17 @@ describe('GET /pages-auth', () => {
     for (const query of ['', queryOf(PAGES_DEV, STATE)]) {
       const response = await enter(query);
       expect(response.status).toBe(503);
-      expect(await response.text()).toContain('temporarily unavailable');
+      const html = await response.text();
+      expect(html).toContain('This deployment is not configured to accept sign-ins.');
+      expect(html).toContain('Sign-in not configured');
+      expect(html).not.toContain('temporarily unavailable');
+      expect(html).toContain('Contact the deployment owner to finish setup');
+      expect(html).not.toContain('Try again');
+      expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+      expect(response.headers.get('x-frame-options')).toBe('DENY');
+      expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(response.headers.get('cache-control')).toBe('no-store');
     }
     expect(mockedGetUser).not.toHaveBeenCalled();
   });
@@ -121,6 +131,8 @@ describe('GET /pages-auth', () => {
 
     expect(response.status).toBe(400);
     expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(await response.text()).toContain('This sign-in link is not valid.');
     expect(mockedGetUser).not.toHaveBeenCalled();
   });
 

@@ -2,6 +2,7 @@ import { eq, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { subjectOperations } from '../db/schema';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
+import { verifiedFeedEntries } from '../revocation/store';
 
 type Operation = (typeof subjectOperations.$inferSelect)['operation'];
 
@@ -34,7 +35,8 @@ export async function repeatedOperation(
       systemCode: undefined,
     });
   }
-  return StatementFeedEntriesSchema.parse(row.entries);
+  // The receipt names candidates only; what republishes is re-read from live revocation rows.
+  return verifiedFeedEntries(tx, StatementFeedEntriesSchema.parse(row.entries));
 }
 
 export async function recordOperation(

@@ -167,20 +167,32 @@ export function valueReferencesSecret(params: {
  * resolver serves that name only from its approved reference, so a plain string would
  * silently change what the workload receives.
  */
+/**
+ * The local-only alias half of the literal-write gate, value-free so a claim-time check
+ * (which never sees the value) can enforce it too: a literal write to a local-only alias
+ * key is refused, because the resolver serves that name only from its approved reference
+ * and a plain string would silently change what the workload receives.
+ */
+export function checkLiteralWriteTarget(
+  policies: readonly Policy[],
+  folder: string,
+  key: string
+): GateResult {
+  const owner =
+    folder === '/shared' ? undefined : folderOwner(productionPolicies(policies), folder);
+  const approvedAlias = owner === undefined ? undefined : (owner.aliases ?? {})[key];
+  const localOnly = owner?.localOnlySecrets?.includes(key) === true;
+  return localOnly && approvedAlias !== undefined
+    ? { ok: false, reason: 'invalid_reference_value' }
+    : OK;
+}
+
 export function checkProductionValue(
   policies: readonly Policy[],
   params: { folder: string; key: string; value: string }
 ): GateResult {
   if (params.value.includes('${')) return { ok: false, reason: 'reference_not_allowed' };
-  const owner =
-    params.folder === '/shared'
-      ? undefined
-      : folderOwner(productionPolicies(policies), params.folder);
-  const approvedAlias = owner === undefined ? undefined : (owner.aliases ?? {})[params.key];
-  const localOnly = owner?.localOnlySecrets?.includes(params.key) === true;
-  return localOnly && approvedAlias !== undefined
-    ? { ok: false, reason: 'invalid_reference_value' }
-    : OK;
+  return checkLiteralWriteTarget(policies, params.folder, params.key);
 }
 
 export async function sha256Hex(value: string): Promise<string> {

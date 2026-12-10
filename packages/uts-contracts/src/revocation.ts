@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { UtsEnvironment } from './environment';
+import { UTS_JWKS_INCOMPLETE_SIGNERS_HEADER, type UtsEnvironment } from './environment';
+import { UtsSignerIndexSchema } from './jwks';
 
 /**
  * The UTS revocation feed (design 5.6, 7): a signed head and the list it covers, served by the
@@ -92,7 +93,8 @@ export type KeySetAges = z.infer<typeof KeySetAgesSchema>;
  * The HTTPS bootstrap body: the UTS key set as served at `jwks_uri`, its ages, the current head,
  * and the list bytes that head covers as base64url (JSON cannot carry raw bytes, and the hash
  * covers the exact bytes). The response carries the same ages as `Age` and
- * `Kilo-Key-Set-Oldest-Age`.
+ * `Kilo-Key-Set-Oldest-Age`, and the incomplete signers as the `Kilo-Key-Set-Incomplete-Signers`
+ * header alone: the body keeps exactly the shape every reader release accepts.
  */
 export const UtsBootstrapWireSchema = z.strictObject({
   jwks: z.record(z.string(), z.unknown()),
@@ -180,6 +182,8 @@ export const FeedReaderBootstrapSchema = z.discriminatedUnion('status', [
     keyAges: KeySetAgesSchema,
     head: z.string().min(1),
     list: Bytes,
+    /** The signers this set carries no fresh answer for; see `SignerKeysAnswerSchema`. */
+    incompleteSigners: z.array(UtsSignerIndexSchema).optional(),
   }),
   Unavailable,
   Refused,
@@ -190,6 +194,7 @@ export const FeedReaderJwksSchema = z.discriminatedUnion('status', [
     status: z.literal('ok'),
     jwks: z.record(z.string(), z.unknown()),
     keyAges: KeySetAgesSchema,
+    incompleteSigners: z.array(UtsSignerIndexSchema).optional(),
   }),
   Unavailable,
   Refused,
@@ -226,8 +231,15 @@ export type WidgetGrantReadsBinding = {
 export type FeedReaderBinding = {
   head(): Promise<unknown>;
   list(listHash: string): Promise<unknown>;
-  bootstrap(): Promise<unknown>;
-  jwks(): Promise<unknown>;
+  /**
+   * `options.incompleteSigners` also names the signers whose keys the set carries no fresh
+   * answer for. A reader asks for it only when it treats such a key as unavailable (503): a feed
+   * Worker of an earlier release parses the answer strictly and would refuse a field it does not
+   * know, so the default answer never carries it.
+   */
+  bootstrap(options?: { incompleteSigners?: boolean }): Promise<unknown>;
+  /** `options.incompleteSigners` as for `bootstrap`. */
+  jwks(options?: { incompleteSigners?: boolean }): Promise<unknown>;
   /**
    * Which of these widget grants the identity store no longer holds as active. It reads the
    * grant rows, not the shared revocation feed, so a long-lived widget needs no feed entry.
@@ -242,9 +254,13 @@ export type FeedReaderBinding = {
  * `keyAges.oldest`), whole seconds. The library allows null ages only for an STS set; this source
  * never answers them. Any rejection is a failed fetch.
  */
-export type JwksSourcePort = (
-  signal: AbortSignal
-) => Promise<{ body: unknown; age: number; oldestAge: number }>;
+export type JwksSourcePort = (signal: AbortSignal) => Promise<{
+  body: unknown;
+  age: number;
+  oldestAge: number;
+  /** The signers this set carries no fresh answer for, per the response header. */
+  incompleteSigners?: readonly number[] | null;
+}>;
 
 /**
  * `@kilocode/verify`'s `RevocationFeedSource`, declared here with the same shape so UTS can
@@ -264,6 +280,8 @@ export type UtsBootstrapAnswerPort = {
   keyAges: KeySetAges;
   head: string;
   list: Uint8Array<ArrayBuffer>;
+  /** The signers this set carries no fresh answer for; absent when every signer answered. */
+  incompleteSigners?: readonly number[] | null;
 };
 export type UtsBootstrapSourcePort = (signal: AbortSignal) => Promise<UtsBootstrapAnswerPort>;
 
@@ -345,19 +363,37 @@ export function feedReaderSources(
       },
     },
     async bootstrap(signal) {
-      const read = await rpcCall(() => binding.bootstrap(), FeedReaderBootstrapSchema, signal);
+      const read = await rpcCall(
+        () => binding.bootstrap({ incompleteSigners: true }),
+        FeedReaderBootstrapSchema,
+        signal
+      );
       if (read.status !== 'ok') throw new Error(`bootstrap ${read.status}`);
       return {
         jwks: read.jwks,
         keyAges: read.keyAges,
         head: read.head,
         list: copyBytes(read.list),
+        ...(read.incompleteSigners === undefined
+          ? {}
+          : { incompleteSigners: read.incompleteSigners }),
       };
     },
     async jwks(signal) {
-      const read = await rpcCall(() => binding.jwks(), FeedReaderJwksSchema, signal);
+      const read = await rpcCall(
+        () => binding.jwks({ incompleteSigners: true }),
+        FeedReaderJwksSchema,
+        signal
+      );
       if (read.status !== 'ok') throw new Error(`key set ${read.status}`);
-      return { body: read.jwks, age: read.keyAges.newest, oldestAge: read.keyAges.oldest };
+      return {
+        body: read.jwks,
+        age: read.keyAges.newest,
+        oldestAge: read.keyAges.oldest,
+        ...(read.incompleteSigners === undefined
+          ? {}
+          : { incompleteSigners: read.incompleteSigners }),
+      };
     },
   };
 }
@@ -381,6 +417,22 @@ async function rejectNonOk(response: Response): Promise<never> {
     throw Object.assign(error, { retryAfterSeconds: Math.max(1, Math.min(60, Number(retry))) });
   }
   throw error;
+}
+
+/**
+ * The signer indices a `Kilo-Key-Set-Incomplete-Signers` header names: sorted and unique, `null`
+ * when the header is absent. A value that is not comma-separated signer indices fails the fetch,
+ * as a malformed `Age` does, so a bad answer never replaces a good held set.
+ */
+export function incompleteSignersHeader(headers: Headers): number[] | null {
+  const value = headers.get(UTS_JWKS_INCOMPLETE_SIGNERS_HEADER);
+  if (value === null) return null;
+  const parts = value.split(',').map(part => part.trim());
+  const parsed = UtsSignerIndexSchema.array().min(1).safeParse(parts.map(Number));
+  if (!parsed.success || parts.some(part => !/^[0-9]{1,2}$/.test(part))) {
+    throw new Error('key set answered a malformed incomplete-signers header');
+  }
+  return [...new Set(parsed.data)].sort((a, b) => a - b);
 }
 
 async function okResponse(
@@ -452,11 +504,15 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
         signal
       );
       const body = UtsBootstrapWireSchema.parse(await response.json());
+      // The body keeps the shape every reader release accepts; only the header names the
+      // signers this set carries no fresh answer for.
+      const incompleteSigners = incompleteSignersHeader(response.headers);
       return {
         jwks: body.jwks,
         keyAges: body.key_ages,
         head: body.head,
         list: decodeBase64Url(body.list),
+        ...(incompleteSigners === null ? {} : { incompleteSigners }),
       };
     },
   };

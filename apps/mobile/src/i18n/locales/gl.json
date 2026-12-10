@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Xa existe unha conta con este enderezo de correo que usa outro método de inicio de sesión. Proba outro método ou usa «$t(login.moreSignInOptions)».",
+    "emailUnverified": "Para rematar de transferir a túa conta, confirma o seu enderezo de correo iniciando sesión por correo electrónico ou no navegador.",
     "ssoError": "A túa organización require SSO. Usa \"$t(login.moreSignInOptions)\".",
     "blocked": "Esta conta bloqueouse. Contacta co servizo de asistencia.",
     "signupRateLimited": "Demasiados intentos. Téntao de novo máis tarde.",
@@ -5161,89 +5162,23 @@
     "statusFailed": "Non se puido gardar.",
     "inputTitle": "Barreiras de seguridade da entrada",
     "inputDescription": "Analiza cada entrada con Enkrypt AI, incluídos os resultados das ferramentas. Cando Enkrypt non está dispoñible, as solicitudes envíanse sen analizar en lugar de rexeitarse.",
-    "outputTitle": "Barreiras de seguridade da saída",
-    "outputDescription": "Analiza as respostas con Enkrypt AI antes de que os membros as reciban. Desactivado a menos que o actives.",
     "detectorsHint": "Bloquear rexeita unha solicitude sinalada. Só rexistrar limítase a rexistrala sen atrasar a solicitude.",
-    "detectorsHintOutput": "Bloquear fai fallar unha resposta sinalada. Só rexistrar limítase a rexistrala sen atrasar a resposta.",
+    "blockingDelayNotice": "Enkrypt ten límites de velocidade e capacidade, polo que as análises con bloqueo poden atrasar as solicitudes grandes ou enviadas en momentos de moita actividade.",
     "choiceLog": "Só rexistrar",
     "applyTo": "Aplicar a",
     "applyToAllMembers": "Todos os membros",
-    "applyKiloDefault": "Aplicar o predeterminado de Kilo",
-    "applyKiloDefaultEnglishNote": "O texto da política predeterminada de Kilo está en inglés, porque Kilo Gateway aplícaa exactamente tal e como está escrita.",
-    "applyKiloDefaultReplaceMessage": "A política predeterminada de Kilo está escrita en inglés e substitúe o que estableciches en Vulneración da política. O texto que introduciches no campo de texto da política non se pode recuperar.",
     "invalidSavedTitle": "Non se poden ler os axustes gardados dos detectores de entrada",
-    "invalidSavedBody": "As solicitudes bloquéanse ata que se garden de novo os detectores de entrada. Os detectores de abaixo parten do predeterminado de Kilo.",
-    "invalidSavedOutputTitle": "Non se poden ler os axustes gardados dos detectores de saída",
-    "invalidSavedOutputBody": "As respostas retéñense ata que se garden de novo os detectores de saída. Escolle os detectores de saída a continuación.",
-    "blockingOutputNote": "Un detector de saída de bloqueo retén unha resposta ata que Enkrypt a comprobe por completo. Usa Só rexistrar para evitar o atraso.",
+    "invalidSavedBody": "As solicitudes bloquéanse ata que se garden de novo os detectores de entrada.",
     "inputDetectorRequired": "Activa polo menos un detector de entrada.",
-    "outputDetectorRequired": "Activa polo menos un detector de saída.",
-    "rulesTooMany": "Engade ata {{max}} regras.",
-    "ruleIdRequired": "Introduce un ID de regra.",
-    "ruleIdInvalid": "Un ID de regra só pode usar letras, números, puntos, guións e guións baixos.",
-    "ruleTextRequired": "Describe o que a regra prohibe ou require.",
-    "keywordTooLong": "Cada palabra clave pode ter ata {{max}} caracteres.",
-    "topicTooLong": "Cada tema pode ter ata {{max}} caracteres.",
-    "keywordsTooMany": "Engade ata {{max}} palabras clave.",
-    "topicsTooMany": "Engade ata {{max}} temas.",
     "piiEntityRequired": "Selecciona polo menos un tipo de datos que detectar.",
-    "keywordRequired": "Engade polo menos unha palabra clave.",
-    "topicRequired": "Engade polo menos un tema.",
-    "policyTextRequired": "Introduce o texto da política.",
-    "ruleRequired": "Engade polo menos unha regra.",
-    "ruleIdDuplicate": "Cada regra necesita o seu propio ID de regra.",
     "piiEntities": "Datos que detectar",
-    "keywordsLabel": "Palabras clave",
-    "keywordsHint": "Unha palabra clave por liña.",
-    "topicsHint": "Un tema por liña.",
-    "policyFormat": "Formato da política",
-    "policyFormatRules": "Regras estruturadas",
-    "policyFormatRulesDescription": "Unha regra por requisito, cunha categoría e unha severidade. Recomendado.",
-    "policyFormatText": "Texto da política",
-    "policyFormatTextDescription": "Pega unha política existente como texto plano.",
-    "rulesEmpty": "Aínda non hai regras. Cada regra describe algo que as entradas non deben conter nin solicitar.",
-    "addRule": "Engadir regra",
-    "ruleNumber": "Regra {{number}}",
-    "ruleRemove": "Eliminar regra {{number}}",
-    "ruleIdLabel": "ID da regra",
-    "ruleNameLabel": "Nome (opcional)",
-    "ruleTextLabel": "Regra",
-    "ruleRiskCategory": "Categoría de risco",
-    "ruleApplicability": "Ámbito",
-    "ruleFrameworks": "Marcos",
     "detector": {
       "promptInjection": {
         "label": "Inxección de instrucións",
         "description": "Detecta intentos de anular as instrucións ou de eludir as restricións do modelo."
       },
-      "policyViolation": {
-        "label": "Vulneración da política",
-        "description": "Sinala entradas que incumpren a política da túa organización, escrita como texto ou regras.",
-        "descriptionOutput": "Sinala respostas que incumpren a política da túa organización, escrita como texto ou regras."
-      },
       "pii": {
-        "label": "PII e segredos",
-        "description": "Detecta datos persoais, credenciais, enderezos IP e URL."
-      },
-      "keywords": {
-        "label": "Palabras clave prohibidas",
-        "descriptionOutput": "Detecta respostas que conteñan calquera palabra clave que indiques."
-      },
-      "topics": {
-        "label": "Temas",
-        "descriptionOutput": "Sinala respostas sobre calquera tema que indiques."
-      },
-      "toxicity": {
-        "label": "Toxicidade",
-        "description": "Detecta linguaxe tóxica, insultante, ameazante ou odiosa."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Detecta contido sexual ou que non é apto para o traballo."
-      },
-      "bias": {
-        "label": "Sesgo",
-        "description": "Detecta linguaxe sesgada ou discriminatoria."
+        "label": "PII e segredos"
       }
     },
     "pii": {
@@ -5254,39 +5189,7 @@
       "secrets": {
         "label": "Segredos",
         "description": "Chaves de API, testemuños de acceso, contrasinais."
-      },
-      "ipAddress": {
-        "label": "Enderezos IP",
-        "description": "Enderezos IPv4 e IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Enderezos web."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Seguridade e fraude",
-      "safetyHarm": "Seguridade e danos",
-      "privacyDataProtection": "Privacidade e protección de datos",
-      "brandReputationTrust": "Marca e reputación",
-      "biasFairnessEthical": "Sesgo e equidade",
-      "legalIpLiability": "Responsabilidade legal e de propiedade intelectual",
-      "productMisuse": "Uso indebido do produto",
-      "performanceQuality": "Rendemento e calidade"
-    },
-    "applicability": {
-      "user": "Entrada do usuario",
-      "userAssistant": "Entrada do usuario e respostas"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "RGPD",
-      "ccpa": "CCPA",
-      "owasp": "OWASP: 10 principais riscos dos grandes modelos de linguaxe (2025)",
-      "nist": "Marco de xestión de riscos de IA do NIST",
-      "euAiAct": "Regulamento de IA da UE",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

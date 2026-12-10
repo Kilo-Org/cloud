@@ -265,6 +265,7 @@ a:hover { color: var(--link-hover); }
   border-block: 1px solid var(--border);
 }
 .details ul { padding-inline-start: 1rem; }
+.card > ul:not(.providers, .app-list) { padding-inline-start: 1.25rem; }
 .actions { display: flex; gap: 0.5rem; }
 .actions > button { flex: 1 1 0; min-inline-size: 0; }
 .consent-option {

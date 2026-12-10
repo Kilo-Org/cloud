@@ -22,6 +22,8 @@ type DbState = {
   tokens: {
     user_id: string;
     token: string;
+    id?: string;
+    updatedAt?: string;
     app_version?: string | null;
     locale?: string | null;
     uts_sid?: string | null;
@@ -56,10 +58,12 @@ function installDbMock(state: DbState) {
           if (tableName === 'user_push_tokens') {
             if (state.tokenLookupError) throw state.tokenLookupError;
             return state.tokens.map(t => ({
+              id: t.id ?? `id-${t.token}`,
               token: t.token,
               app_version: t.app_version ?? null,
               locale: t.locale ?? null,
               utsSid: t.uts_sid ?? null,
+              updatedAt: t.updatedAt ?? '1700000000.5',
             }));
           }
           if (tableName === 'user_notification_preferences') {
@@ -390,7 +394,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
     expect(first).toEqual({ kind: 'no_tokens' });
     expect(second).toEqual({ kind: 'duplicate' });
     expect(dbState.tokens).toEqual([]);
-    expect(dbState.deleteCalls).toBe(1);
+    expect(dbState.deleteCalls).toBe(2);
     expect(receiptSpy).not.toHaveBeenCalled();
     await expect(stub.listNonZeroBuckets()).resolves.toEqual([
       { badgeBucket: 'conv1', badgeCount: 1 },
@@ -614,7 +618,16 @@ describe('NotificationChannelDO.dispatchPush', () => {
     const [[messages]] = vi.mocked(sendPushNotifications).mock.calls;
     expect(messages.map(message => message.to)).toEqual(['tok-accepted', 'tok-rate-limited']);
     expect(receiptSpy).toHaveBeenCalledWith(
-      { ticketTokenPairs: [{ ticketId: 'ticket-accepted', token: 'tok-accepted' }] },
+      {
+        ticketTokenPairs: [
+          {
+            registrationId: 'id-tok-accepted',
+            registrationUpdatedAt: '1700000000.5',
+            ticketId: 'ticket-accepted',
+            token: 'tok-accepted',
+          },
+        ],
+      },
       { delaySeconds: 900 }
     );
     await expect(stub.listNonZeroBuckets()).resolves.toEqual([

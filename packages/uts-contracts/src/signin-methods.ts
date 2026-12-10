@@ -115,6 +115,12 @@ export const UtsSignInResolveResponseSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('missing') }),
   z.object({ outcome: z.literal('email_in_use') }),
   z.object({ outcome: z.literal('refused') }),
+  /**
+   * The proven method belongs to an account whose primary mailbox that method does not prove (a
+   * private or different provider address). Confirming the address once through the email sign-in
+   * finishes the move, so this is a step and not a refusal.
+   */
+  z.object({ outcome: z.literal('mailbox_unverified') }),
   /** The proven method belongs to an account whose organization requires SSO sign-in. */
   z.object({ outcome: z.literal('sso_required') }),
   z.object({ outcome: z.literal('retry') }),

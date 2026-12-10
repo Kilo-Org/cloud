@@ -29,7 +29,7 @@ const E2E_PINS: CloudflareDeployPins = {
     { id: 'e2e0000000000000000000000000a003', scope: 'zone' },
   ],
   allowedZones: { staging: ['e2e0000000000000000000000000c001'], production: [] },
-  scriptsWriteGroupId: 'e2e0000000000000000000000000a001',
+  scriptsWriteGroupId: 'e2e0000000000000000000000000a008',
   perWorkerScriptsGroup: {
     id: 'e2e0000000000000000000000000a009',
     name: 'Individual Workers Editor',
@@ -78,7 +78,7 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: e2e-deploy
     permissionGroups:
-      - { id: 'e2e0000000000000000000000000a001', name: Workers Scripts Write, scope: account }
+      - { id: 'e2e0000000000000000000000000a001', name: D1 Write, scope: account }
       - { id: 'e2e0000000000000000000000000a002', name: Containers Write, scope: account }
       - { id: 'e2e0000000000000000000000000a003', name: Workers Routes Write, scope: zone }
     zones: ['e2e0000000000000000000000000c001']
@@ -103,7 +103,7 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: e2e-short
     permissionGroups:
-      - { id: 'e2e0000000000000000000000000a001', name: Workers Scripts Write, scope: account }
+      - { id: 'e2e0000000000000000000000000a001', name: D1 Write, scope: account }
     intendedScripts: [e2e-other-worker]
     ttlSeconds: 300
     maxActive: 1

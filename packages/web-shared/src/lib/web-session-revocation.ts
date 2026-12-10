@@ -1,6 +1,7 @@
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, type User } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { kilocode_users, web_session_signout_attempts, type User } from '@kilocode/db/schema';
+import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
+import { and, eq } from 'drizzle-orm';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
@@ -8,6 +9,7 @@ import { webAccountCopyEnabled } from './uts-bff/account-import-config';
 import {
   advanceUserAuthorityVersion,
   holdsWebAuthority,
+  webAuthorityEnabled,
   withWebAuthorityWriter,
 } from './uts-bff/web-authority-outbox';
 
@@ -32,6 +34,29 @@ export async function readWebSessionPepper(kiloUserId: User['id']): Promise<stri
   return row?.web_session_pepper ?? null;
 }
 
+/**
+ * Whether this exact confirmation already completed its local web-session revocation on the
+ * primary. Checked before contacting UTS so a delayed retry after UTS prunes its 7-day operation
+ * receipt (or during a transient UTS outage) returns success without ending newer UTS sessions.
+ */
+export async function hasWebSessionSignOutAttempt(
+  kiloUserId: User['id'],
+  attemptKey: string,
+  fromDb: DrizzleConnection = db
+): Promise<boolean> {
+  const [row] = await fromDb
+    .select({ attempt_key: web_session_signout_attempts.attempt_key })
+    .from(web_session_signout_attempts)
+    .where(
+      and(
+        eq(web_session_signout_attempts.kilo_user_id, kiloUserId),
+        eq(web_session_signout_attempts.attempt_key, attemptKey)
+      )
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
 /** The account a revocation signed out, read from the revoking update itself. */
 export type WebSessionRevocation = {
   user: Pick<User, 'id' | 'google_user_email'>;
@@ -39,47 +64,135 @@ export type WebSessionRevocation = {
   rotationId: string;
 };
 
-/**
- * Rotates the web-session pepper; resolves null when no such user exists. UTS ends the account's
- * browser sessions before this call (the caller's own direct subject operation), so the local
- * rotation is the whole revocation here.
- */
-export async function revokeWebSessions(
-  kiloUserId: User['id'],
-  fromDb: DrizzleConnection = db
+export type WebSessionRevocationOptions = {
+  /**
+   * Names one client confirmation. A retry of that same confirmation after a lost response must
+   * not rotate the pepper again, because a fresh session created in between would end with it; a
+   * new confirmation names a new key and rotates again. Omitted, every call rotates.
+   */
+  attemptKey?: string;
+};
+
+/** Rotates the pepper of an existing account; resolves null when no such user exists. */
+async function rotateWebSessionPepper(
+  fromDb: DrizzleConnection,
+  kiloUserId: User['id']
 ): Promise<WebSessionRevocation | null> {
-  if (fromDb === db && webAccountCopyEnabled()) {
-    return withWebAuthorityWriter(async tx => {
-      const revocation = await revokeWebSessions(kiloUserId, tx);
-      // A hold-enrolled account's authority row belongs to its prepared hold: advancing the
-      // version would throw, while the pepper rotation above already ends its web sessions.
-      if (revocation && !(await holdsWebAuthority(tx, kiloUserId))) {
-        await advanceUserAuthorityVersion(tx, kiloUserId, { invalidates: true });
-      }
-      return revocation;
-    });
-  }
   const rotation = newPepperRotation();
   const [user] = await fromDb
     .update(kilocode_users)
     .set({ web_session_pepper: rotation.pepper })
     .where(eq(kilocode_users.id, kiloUserId))
     .returning({ id: kilocode_users.id, google_user_email: kilocode_users.google_user_email });
-  const revocation = user ? { user, rotationId: rotation.rotationId } : null;
+  return user ? { user, rotationId: rotation.rotationId } : null;
+}
 
-  // Every proof is bound to a session that is now invalid. The pepper update is
-  // the authoritative revocation; the proof rows are cleared afterwards, not
-  // atomically with it. On the primary, a missing 0325 table must not make
-  // sign-out fail, so this write is best-effort. A caller-supplied transaction
-  // keeps normal error propagation because a failed statement would abort it.
-  if (fromDb === db) {
-    try {
-      await revokeStepUpProofs(kiloUserId, 'session_revoked', fromDb);
-    } catch (error) {
-      reportStepUpFailure('revoke_web_sessions_step_up', error);
-    }
-    return revocation;
-  }
+/**
+ * Claims one confirmation's receipt, then rotates the pepper, on `fromDb`'s unit of work. The
+ * receipt and the rotation must commit together: a claimed key without a rotation would make the
+ * caller's retry skip the revocation, while a rotation without the claim would let a delayed
+ * retry rotate again and end a session created in between.
+ *
+ * Resolves null when the account does not exist or the key was already claimed, and neither case
+ * touches the pepper, the authority version, the step-up proofs, or the owner's notice.
+ */
+async function claimAttemptAndRotateWebSessionPepper(
+  fromDb: DrizzleConnection,
+  kiloUserId: User['id'],
+  attemptKey: string
+): Promise<WebSessionRevocation | null> {
+  // Lock the account first: a receipt must never name an account that does not exist or has been
+  // anonymized by erasure, and the lock serializes two confirmations (and erasure) for the same
+  // account so each claim is exclusive. Ordinary blocked accounts remain revocable.
+  const [account] = await fromDb
+    .select({
+      id: kilocode_users.id,
+      google_user_email: kilocode_users.google_user_email,
+      blocked_reason: kilocode_users.blocked_reason,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, kiloUserId))
+    .for('update');
+  if (!account || isSoftDeletedBlockedReason(account.blocked_reason)) return null;
+  const claimed = await fromDb
+    .insert(web_session_signout_attempts)
+    .values({ kilo_user_id: kiloUserId, attempt_key: attemptKey })
+    .onConflictDoNothing()
+    .returning({ attempt_key: web_session_signout_attempts.attempt_key });
+  // A conflicting row means an earlier call committed this exact confirmation, even if another
+  // confirmation rotated the pepper since. The delayed retry rotates nothing.
+  if (claimed.length === 0) return null;
+
+  const rotation = newPepperRotation();
+  await fromDb
+    .update(kilocode_users)
+    .set({ web_session_pepper: rotation.pepper })
+    .where(eq(kilocode_users.id, kiloUserId));
+  return {
+    user: { id: account.id, google_user_email: account.google_user_email },
+    rotationId: rotation.rotationId,
+  };
+}
+
+/**
+ * Runs the claim (when named), the rotation, and the proof revocation on `fromDb`. Callers pass a
+ * transaction so all three commit or roll back together.
+ */
+async function revokeWebSessionsOnce(
+  fromDb: DrizzleConnection,
+  kiloUserId: User['id'],
+  attemptKey: string | undefined
+): Promise<WebSessionRevocation | null> {
+  const revocation =
+    attemptKey === undefined
+      ? await rotateWebSessionPepper(fromDb, kiloUserId)
+      : await claimAttemptAndRotateWebSessionPepper(fromDb, kiloUserId, attemptKey);
+  if (!revocation) return null;
   await revokeStepUpProofs(kiloUserId, 'session_revoked', fromDb);
+  return revocation;
+}
+
+/**
+ * Rotates the web-session pepper; resolves null when no such user exists. UTS ends the account's
+ * browser sessions before this call (the caller's own direct subject operation), so the local
+ * rotation is the whole revocation here.
+ *
+ * With an `attemptKey`, a second call for the same key resolves null without rotating: the first
+ * call already committed that confirmation, so the caller must not announce a second revocation.
+ * An unnamed sign-out keeps rotating on every call and leaves every claimed receipt in place.
+ */
+export async function revokeWebSessions(
+  kiloUserId: User['id'],
+  fromDb: DrizzleConnection = db,
+  options?: WebSessionRevocationOptions
+): Promise<WebSessionRevocation | null> {
+  const attemptKey = options?.attemptKey;
+  if (fromDb !== db) {
+    // A caller's transaction is the unit of work: the receipt claim, the rotation, and the proof
+    // revocation commit or roll back together.
+    return revokeWebSessionsOnce(fromDb, kiloUserId, attemptKey);
+  }
+  if (attemptKey !== undefined || webAccountCopyEnabled()) {
+    return withWebAuthorityWriter(async tx => {
+      const revocation = await revokeWebSessionsOnce(tx, kiloUserId, attemptKey);
+      // A hold-enrolled account's authority row belongs to its prepared hold: advancing the
+      // version would throw, while the pepper rotation above already ends its web sessions.
+      if (revocation && webAuthorityEnabled() && !(await holdsWebAuthority(tx, kiloUserId))) {
+        await advanceUserAuthorityVersion(tx, kiloUserId, { invalidates: true });
+      }
+      return revocation;
+    });
+  }
+  const revocation = await rotateWebSessionPepper(db, kiloUserId);
+  if (!revocation) return null;
+  // Every proof is bound to a session that is now invalid. The pepper update is the authoritative
+  // revocation; the proof rows are cleared afterwards. On the primary, a missing 0325 table must
+  // not make sign-out fail, so this write is best-effort. Inside a transaction the failure aborts
+  // the unit of work instead.
+  try {
+    await revokeStepUpProofs(kiloUserId, 'session_revoked', db);
+  } catch (error) {
+    reportStepUpFailure('revoke_web_sessions_step_up', error);
+  }
   return revocation;
 }

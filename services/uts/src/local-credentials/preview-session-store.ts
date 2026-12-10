@@ -178,6 +178,9 @@ export async function verifyPreviewSession(
     .select({
       binding: previewSessions.binding,
       expiresAt: sql<number>`extract(epoch FROM ${previewSessions.expiresAt})::integer`,
+      parentIssuedAt: sql<
+        number | null
+      >`floor(extract(epoch FROM ${browserSessions.handleIssuedAt}))::double precision`,
       ...parentAuthority,
     })
     .from(previewSessions)
@@ -193,12 +196,15 @@ export async function verifyPreviewSession(
         allowedParent(db)
       )
     );
-  return row && (await canPreview(db, row, authority))
-    ? PreviewSessionClaimsSchema.parse({
-        ...PreviewSessionBindingSchema.parse(row.binding),
-        expiresAt: row.expiresAt,
-        userId: row.accountId,
-        organizationId: row.organizationId ?? undefined,
-      })
-    : null;
+  if (!row || !(await canPreview(db, row, authority))) return null;
+  return {
+    ...PreviewSessionClaimsSchema.parse({
+      ...PreviewSessionBindingSchema.parse(row.binding),
+      expiresAt: row.expiresAt,
+      userId: row.accountId,
+      organizationId: row.organizationId ?? undefined,
+    }),
+    parentSid: row.sessionId,
+    parentIssuedAt: row.parentIssuedAt,
+  };
 }

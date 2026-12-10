@@ -10,6 +10,11 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { eq } from 'drizzle-orm';
 import { agentBriefingRouter } from './agent-briefing-router';
 
+jest.mock('@/lib/agent-briefing/summary', () => ({
+  estimateBriefingSummary: jest.fn().mockResolvedValue({ canGenerate: true }),
+  verifyBriefingEstimate: jest.fn().mockResolvedValue(undefined),
+}));
+
 beforeEach(cleanupDbForTest);
 it('reads context settings without opting in or initializing a schedule', async () => {
   const user = await insertTestUser();
@@ -147,6 +152,48 @@ it('keeps tenant-bound context updates out of account-wide preferences', async (
   expect(contexts).toEqual([
     expect.objectContaining({ organization_id: org.id, model: 'test/model' }),
   ]);
+});
+
+it('initializes a default schedule for a fresh tenant-bound enable without adopting input preferences', async () => {
+  const user = await insertTestUser();
+  const caller = agentBriefingRouter.createCaller({ user, utsPersonalScopeOnly: true });
+  const enabledAt = Date.now();
+  const result = await caller.updateContextPreferences({
+    enabled: true,
+    estimateToken: 'reviewed-cost-estimate',
+    language: 'de',
+    timezone: 'Europe/Berlin',
+  });
+
+  expect(result.contexts[0]?.enabled).toBe(true);
+  const [schedule] = await db.select().from(agent_briefing_preferences);
+  expect(schedule).toMatchObject({ kilo_user_id: user.id, language: 'en', timezone: 'UTC' });
+  expect(Date.parse(schedule?.next_run_at ?? '')).toBeGreaterThan(enabledAt);
+});
+
+it('clears only the signed organization excerpts when a delegated caller disables a context', async () => {
+  const user = await insertTestUser();
+  const org = await createTestOrganization('Delegated excerpt scope', user.id, 0);
+  const excerpt = { messageId: 'done', completedAt: new Date().toISOString(), text: 'Final' };
+  await db.insert(cli_sessions_v2).values([
+    { session_id: 'ses_personal', kilo_user_id: user.id, briefing_excerpt: excerpt },
+    {
+      session_id: 'ses_org',
+      kilo_user_id: user.id,
+      organization_id: org.id,
+      briefing_excerpt: excerpt,
+    },
+  ]);
+
+  await agentBriefingRouter
+    .createCaller({ user, signedOrganizationId: org.id })
+    .updateContextPreferences({ organizationId: org.id, enabled: false });
+
+  const sessions = await db.select().from(cli_sessions_v2);
+  expect(sessions.find(session => session.session_id === 'ses_org')?.briefing_excerpt).toBeNull();
+  expect(sessions.find(session => session.session_id === 'ses_personal')?.briefing_excerpt).toEqual(
+    excerpt
+  );
 });
 
 it('refuses context settings after membership revocation', async () => {

@@ -320,22 +320,48 @@ export class PreviewTunnel extends DurableObject<Env> {
     if (refused !== null) return previewTunnelFailureResponse(refused);
     if (!(await this.webSocketSlots.acquire())) return previewTunnelFailureResponse('busy');
     let release: (() => void) | null = () => this.webSocketSlots.release();
+    let closeAcceptedBrowser: (() => void) | undefined;
     try {
       const opened = await this.openStream(tunnel => {
         const id = this.nextWebSocketId(tunnel);
         return new WebSocketTunnelStream(id, tunnel, {
           offered: protocols,
-          accept: protocol => this.acceptBrowser(tunnel, id, protocol, expiresAtMs),
+          accept: protocol => {
+            const pair = new WebSocketPair();
+            const socket = pair[1];
+            this.ctx.acceptWebSocket(socket, [BROWSER_TAG, streamTag(id)]);
+            release = null;
+            closeAcceptedBrowser = () =>
+              this.onSocketClosed(socket, 1011, 'Preview upgrade failed');
+            writeTunnelSeq(socket, tunnel.seq, expiresAtMs);
+            const headers = new Headers();
+            if (protocol !== '') headers.set('Sec-WebSocket-Protocol', protocol);
+            return new Response(null, { status: 101, webSocket: pair[0], headers });
+          },
         });
       }, openFrame);
       if (!opened.ok) return previewTunnelFailureResponse(opened.failure);
       opened.stream.startAcceptBackstop(this.limits.acceptBackstopMs);
       const result = await opened.stream.opened();
-      if (!result.ok) return previewTunnelFailureResponse(result.failure);
-      // The browser socket keeps the slot now; its close frees it.
-      release = null;
-      if (expiresAtMs !== undefined) await this.armBrowserExpiry();
+      if (!result.ok) {
+        closeAcceptedBrowser?.();
+        return previewTunnelFailureResponse(result.failure);
+      }
+      if (expiresAtMs !== undefined) {
+        try {
+          await this.armBrowserExpiry();
+        } catch (error) {
+          closeAcceptedBrowser?.();
+          logger
+            .withFields({ error: error instanceof Error ? error.name : typeof error })
+            .error('Failed to arm the preview browser expiry alarm');
+          return previewTunnelFailureResponse('unavailable');
+        }
+      }
       return result.response;
+    } catch (error) {
+      closeAcceptedBrowser?.();
+      throw error;
     } finally {
       release?.();
     }
@@ -393,20 +419,6 @@ export class PreviewTunnel extends DurableObject<Env> {
       if (tunnel.streams.has(id) || tunnel.recent.has(id)) continue;
       if (this.ctx.getWebSockets(streamTag(id)).length === 0) return id;
     }
-  }
-
-  private acceptBrowser(
-    tunnel: TunnelState,
-    id: number,
-    protocol: string,
-    expiresAtMs?: number
-  ): Response {
-    const pair = new WebSocketPair();
-    this.ctx.acceptWebSocket(pair[1], [BROWSER_TAG, streamTag(id)]);
-    writeTunnelSeq(pair[1], tunnel.seq, expiresAtMs);
-    const headers = new Headers();
-    if (protocol !== '') headers.set('Sec-WebSocket-Protocol', protocol);
-    return new Response(null, { status: 101, webSocket: pair[0], headers });
   }
 
   private currentTunnelOf(socket: WebSocket): TunnelState | null {

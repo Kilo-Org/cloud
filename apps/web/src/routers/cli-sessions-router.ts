@@ -48,6 +48,7 @@ import {
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { getCodeReviewById } from '@/lib/code-reviews/db/code-reviews';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
+import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 const PAGE_SIZE = 10;
 
@@ -717,7 +718,9 @@ export const cliSessionsRouter = createTRPCRouter({
       });
     }
 
-    await deleteShareBlobsWithRetry(shareCopyIds);
+    await deleteShareBlobsWithRetry(shareCopyIds).catch(() => {
+      errorExceptInTest('Failed to clean up deleted session share copies', { shareCopyIds });
+    });
     await deleteBlobs(session_id, sessionBlobRefs('sessions'));
 
     return { success: true, session_id };

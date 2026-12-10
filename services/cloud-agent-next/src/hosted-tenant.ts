@@ -1,3 +1,4 @@
+import type { TRPCContext } from './types.js';
 import { TRPCError } from '@trpc/server';
 
 /**
@@ -35,4 +36,12 @@ export function effectiveHostedTenant(ctx: {
   return ctx.legacyTokenOrganizationId === undefined
     ? undefined
     : { organizationId: ctx.legacyTokenOrganizationId };
+}
+
+export function expectedSessionOrganizationId(ctx: TRPCContext): string | null | undefined {
+  if (ctx.personalRuntimeControl) return null;
+  if (ctx.cloudAgentAuthority) return ctx.cloudAgentAuthority.organizationId;
+  if (ctx.utsSessionReaderOrganizationId !== undefined) return ctx.utsSessionReaderOrganizationId;
+  if (ctx.utsSessionReaderUserId !== undefined) return null;
+  return effectiveHostedTenant(ctx)?.organizationId;
 }

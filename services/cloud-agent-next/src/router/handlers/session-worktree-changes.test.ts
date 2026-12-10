@@ -270,3 +270,54 @@ describe('Worker worktree changes procedures', () => {
     }
   );
 });
+
+describe.each([null, 'org_other'])('same-owner mutation target tenant %s', organizationId => {
+  it.each([
+    [
+      'send',
+      (caller: ReturnType<typeof setup>['caller']) =>
+        caller.send({ cloudAgentSessionId: sessionId, message: { prompt: 'Hello' } }),
+    ],
+    [
+      'answerQuestion',
+      (caller: ReturnType<typeof setup>['caller']) =>
+        caller.answerQuestion({ sessionId, questionId: 'question', answers: [['yes']] }),
+    ],
+    [
+      'rejectQuestion',
+      (caller: ReturnType<typeof setup>['caller']) =>
+        caller.rejectQuestion({ sessionId, questionId: 'question' }),
+    ],
+    [
+      'answerPermission',
+      (caller: ReturnType<typeof setup>['caller']) =>
+        caller.answerPermission({ sessionId, permissionId: 'permission', response: 'once' }),
+    ],
+    [
+      'syncWorktreeBranch',
+      (caller: ReturnType<typeof setup>['caller']) =>
+        caller.syncWorktreeBranch({ cloudAgentSessionId: sessionId }),
+    ],
+    [
+      'restackWorktreeBranch',
+      (caller: ReturnType<typeof setup>['caller']) =>
+        caller.restackWorktreeBranch({ cloudAgentSessionId: sessionId }),
+    ],
+    [
+      'adoptWorktreeBase',
+      (caller: ReturnType<typeof setup>['caller']) =>
+        caller.adoptWorktreeBase({
+          cloudAgentSessionId: sessionId,
+          expectedWorktreeId: 'worktree_12345678-1234-4123-8123-123456789012',
+          baseBranch: 'main',
+          baseSha: 'a'.repeat(40),
+        }),
+    ],
+  ] as const)('refuses %s from a different signed legacy organization', async (_name, run) => {
+    const harness = setup();
+    harness.context.legacyTokenOrganizationId = 'org_current';
+    queryAccess.mockResolvedValueOnce({ ...access, organizationId });
+    await expect(run(harness.caller)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(harness.session.get).not.toHaveBeenCalled();
+  });
+});

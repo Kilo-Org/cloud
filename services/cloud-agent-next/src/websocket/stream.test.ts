@@ -549,6 +549,50 @@ describe('stream handler handleStreamRequest', () => {
     expect(serverWs.sentMessages).toEqual([]);
   });
 
+  it('does not send ancillary events or bootstrap status after the grant expires during a read', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue((expiresAt - 1) * 1000);
+    try {
+      const headers = new Headers({ Upgrade: 'websocket' });
+      setUtsSocketHeaders(headers, {
+        sid: 'abcdefab-0000-4000-8000-000000000001',
+        sub: 'user-1',
+        issuedAt: expiresAt - 60,
+        expiresAt,
+      });
+      const ancillary = Promise.withResolvers<{
+        events: StoredEvent[];
+        omittedItemCount: number;
+      }>();
+      const readStarted = Promise.withResolvers<void>();
+      const handler = createStreamHandler(
+        makeFakeState(),
+        makeFakeEventQueries([makeEvent(1)]),
+        SESSION_ID,
+        {
+          getAncillaryBootstrap: async () => {
+            readStarted.resolve();
+            return ancillary.promise;
+          },
+        }
+      );
+      const connecting = handler.handleStreamRequest(
+        new Request('https://example.com/stream?bootstrap=true', { headers })
+      );
+      await readStarted.promise;
+      clock.mockReturnValue(expiresAt * 1000);
+      ancillary.resolve({ events: [makeEvent(2)], omittedItemCount: 0 });
+      await connecting;
+
+      expect(parseSentMessages(serverWs).map(frame => frame.eventId)).toEqual([1]);
+      expect(serverWs.close).toHaveBeenCalledExactlyOnceWith(1008, 'Session expired');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('rejects invalid filter values before accepting the socket', async () => {
     const serverWs = makeFakeWebSocket();
     mockWebSocketPair(serverWs);

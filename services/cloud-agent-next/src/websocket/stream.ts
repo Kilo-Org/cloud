@@ -142,6 +142,18 @@ export type StreamHandlerOptions = {
   checkUtsRevoked?: UtsSocketRevocationChecker;
 };
 
+function socketMaySend(ws: WebSocket, authorization?: StreamAttachment): boolean {
+  if (ws.readyState !== WebSocket.OPEN) return false;
+  if (
+    authorization?.utsSid !== undefined &&
+    utsSocketAuthorizationExpired(authorization, Date.now())
+  ) {
+    closeWebSocketQuietly(ws, 1008, 'Session expired');
+    return false;
+  }
+  return true;
+}
+
 /**
  * Create a stream handler for the /stream WebSocket endpoint.
  *
@@ -241,6 +253,9 @@ export function createStreamHandler(
         // Use a single 'stream' tag since tags are capped at 10
         state.acceptWebSocket(server, ['stream']);
         server.serializeAttachment(attachment);
+        const sendIfAuthorized = (message: string) => {
+          if (socketMaySend(server, attachment)) server.send(message);
+        };
         logger
           .withFields({ sessionId, connectedClientCount: state.getWebSockets('stream').length })
           .info('Client stream WebSocket registered');
@@ -275,7 +290,7 @@ export function createStreamHandler(
           const snapshots = await options.getPreparationSnapshots();
           for (const snapshot of snapshots) {
             if (!matchesFilters({ ...snapshot, id: 0 }, filters)) continue;
-            server.send(
+            sendIfAuthorized(
               JSON.stringify({
                 ...formatStreamEvent({ ...snapshot, id: 0 }, sessionId),
                 eventId: updateCursor === undefined ? 0 : snapshot.id,
@@ -286,9 +301,12 @@ export function createStreamHandler(
         if (options?.reconcileMaterializedEvents) await sendPreparationSnapshots();
 
         const ancillary = await options?.getAncillaryBootstrap?.();
+        if (!socketMaySend(server, attachment)) {
+          return new Response(null, { status: 101, webSocket: client });
+        }
         for (const event of ancillary?.events ?? []) {
           if (!matchesFilters({ ...event, id: 0 }, filters)) continue;
-          server.send(JSON.stringify(formatStreamEvent(event, sessionId)));
+          sendIfAuthorized(JSON.stringify(formatStreamEvent(event, sessionId)));
         }
 
         const derivedPendingInteractions = options?.readPendingInteractions
@@ -299,6 +317,9 @@ export function createStreamHandler(
           options?.deriveSessionStatus?.(),
           options?.deriveQueuedMessages?.() ?? [],
         ]);
+        if (!socketMaySend(server, attachment)) {
+          return new Response(null, { status: 101, webSocket: client });
+        }
         const pendingInteractions = options?.readPendingInteractions
           ? options.readPendingInteractions()
           : derivedPendingInteractions;
@@ -326,7 +347,7 @@ export function createStreamHandler(
             )
           )
             return;
-          server.send(
+          sendIfAuthorized(
             JSON.stringify({
               eventId: 0,
               sessionId,
@@ -361,7 +382,7 @@ export function createStreamHandler(
           connectedData.activeMessageId =
             queued.find(message => message.delivery === 'sent')?.messageId ?? null;
         }
-        server.send(
+        sendIfAuthorized(
           JSON.stringify({
             eventId: 0,
             sessionId,
@@ -422,7 +443,7 @@ export function createStreamHandler(
 
           if (shouldSendCatalog) {
             const data = await options.getAvailableCommands();
-            server.send(
+            sendIfAuthorized(
               JSON.stringify({
                 // eventId: 0 — synthetic, non-persisted (same sentinel as the connected event above)
                 eventId: 0,
@@ -437,7 +458,7 @@ export function createStreamHandler(
         }
 
         if (bootstrap) {
-          server.send(
+          sendIfAuthorized(
             JSON.stringify({
               eventId: 0,
               sessionId,
@@ -495,10 +516,7 @@ export function createStreamHandler(
 
         for (;;) {
           if (ws.readyState !== WebSocket.OPEN) break;
-          if (authorization && utsSocketAuthorizationExpired(authorization, Date.now())) {
-            closeWebSocketQuietly(ws, 1008, 'Session expired');
-            return false;
-          }
+          if (!socketMaySend(ws, authorization)) return false;
 
           let bytesSent = 0;
           let eventsRead = 0;
@@ -538,6 +556,7 @@ export function createStreamHandler(
                 event.mutation_cursor
               );
             const message = JSON.stringify(materialized ? { ...formatted, eventId: 0 } : formatted);
+            if (!socketMaySend(ws, authorization)) return false;
             ws.send(message);
             bytesSent += message.length;
             totalBytesSent += message.length;
@@ -570,6 +589,7 @@ export function createStreamHandler(
             error: error instanceof Error ? error.message : String(error),
           })
           .error('Error replaying client stream events');
+        if (!socketMaySend(ws, authorization)) return false;
         ws.send(
           JSON.stringify(
             createErrorMessage('WS_INTERNAL_ERROR', 'Failed to replay historical events')

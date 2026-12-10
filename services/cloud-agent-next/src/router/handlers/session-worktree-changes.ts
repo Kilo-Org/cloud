@@ -1,4 +1,4 @@
-import { effectiveHostedTenant } from '../../hosted-tenant.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { withLogTags } from '../../logger.js';
 import {
   readWorktreeChanges,
@@ -7,7 +7,7 @@ import {
 } from '../../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
-import type { SessionId, TRPCContext } from '../../types.js';
+import type { SessionId } from '../../types.js';
 import { protectedProcedure } from '../auth.js';
 import {
   GetWorktreeChangesOutput,
@@ -18,11 +18,6 @@ import {
 } from '../schemas.js';
 
 type ControlPlaneSessionStub = ReturnType<typeof getSandboxSessionStub>;
-
-function expectedOrganizationId(ctx: TRPCContext): string | null | undefined {
-  const tenant = effectiveHostedTenant(ctx);
-  return tenant === undefined ? ctx.utsSessionReaderOrganizationId : tenant.organizationId;
-}
 
 /**
  * Runs a worktree-changes operation against the control-plane Session DO (with
@@ -48,7 +43,7 @@ export function createSessionWorktreeChangesHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
-            expectedOrganizationId: expectedOrganizationId(ctx),
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
           return worktreeChangesFor(
             ctx.env,
@@ -68,7 +63,7 @@ export function createSessionWorktreeChangesHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
-            expectedOrganizationId: expectedOrganizationId(ctx),
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
           return worktreeChangesFor(
             ctx.env,
@@ -93,7 +88,7 @@ export function createSessionWorktreeChangesHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
-            expectedOrganizationId: expectedOrganizationId(ctx),
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
           return worktreeChangesFor(
             ctx.env,

@@ -1,4 +1,4 @@
-import { evictDurableObject, reset } from 'cloudflare:test';
+import { evictDurableObject, reset, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   PREVIEW_UPSTREAM_TIMEOUT_TEXT,
@@ -163,6 +163,25 @@ describe('PreviewTunnel WebSocket streams', () => {
     await evictDurableObject(stub);
     await expect(closed.promise).resolves.toBe(1008);
     expect(await peer.takeType('ws_close', open.stream)).toMatchObject({ code: 1008 });
+  });
+
+  it('closes the accepted browser and frees its slot when the expiry alarm fails', async () => {
+    const { stub, peer, allocationId } = await connectedTunnel();
+    await setTunnelLimits(stub, { webSocket: { capacity: 1, maxWaiters: 0, waitMs: 1_000 } });
+    await runInDurableObject(stub, instance => {
+      instance['armBrowserExpiry'] = async () => {
+        throw new Error('Expiry alarm write failed');
+      };
+    });
+    const request = upgradeRequest(allocationId);
+    request.headers.set(PREVIEW_MARKER_EXPIRES_HEADER, String(Date.now() + 60_000));
+    const pending = stub.fetch(request);
+    const open = await peer.takeType('ws_open');
+    peer.send({ type: 'ws_accept', stream: open.stream, protocol: '' });
+    await expectFailure(await pending, 503, PREVIEW_UNAVAILABLE_TEXT);
+    expect(await peer.takeType('ws_close', open.stream)).toMatchObject({ code: 1011 });
+    const next = await openBrowserSocket(stub, peer, allocationId);
+    next.socket.close(1000, 'done');
   });
 
   it('sends the browser close to the wrapper and frees the slot', async () => {

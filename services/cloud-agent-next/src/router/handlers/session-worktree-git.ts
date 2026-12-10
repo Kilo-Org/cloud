@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { withLogTags } from '../../logger.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import type { TRPCContext } from '../../types.js';
 import type { WorktreeBranchOperationInput } from '../../session/worktree-branch-operation.js';
 import type { WorktreeBranchOperationResult } from '../../shared/worktree-git-operations.js';
@@ -30,7 +31,7 @@ export function createSessionWorktreeGitHandlers() {
       env: ctx.env,
       kiloUserId: ctx.userId,
       cloudAgentSessionId,
-      expectedOrganizationId: ctx.cloudAgentAuthority?.organizationId,
+      expectedOrganizationId: expectedSessionOrganizationId(ctx),
     });
     const stub = getSandboxSessionStub(ctx.env, ctx.userId, cloudAgentSessionId);
     let response;
@@ -97,6 +98,7 @@ export function createSessionWorktreeGitHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
           const stub = getSandboxSessionStub(ctx.env, ctx.userId, input.cloudAgentSessionId);
           const response = await stub.adoptWorktreeBase({

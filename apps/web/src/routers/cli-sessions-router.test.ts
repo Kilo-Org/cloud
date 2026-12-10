@@ -1559,12 +1559,13 @@ describe('cli-sessions-router', () => {
         }
       });
 
-      await expect(caller.cliSessions.delete({ session_id: deleteSessionId })).rejects.toThrow(
-        'Persistent R2 failure'
-      );
+      await expect(caller.cliSessions.delete({ session_id: deleteSessionId })).resolves.toEqual({
+        success: true,
+        session_id: deleteSessionId,
+      });
 
       expect(shareDeletionAttempts).toBe(3);
-      expect(deleteBlobs).not.toHaveBeenCalledWith(deleteSessionId, expect.any(Array));
+      expect(deleteBlobs).toHaveBeenCalledWith(deleteSessionId, expect.any(Array));
 
       const [session] = await db
         .select({ session_id: cliSessions.session_id })

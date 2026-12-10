@@ -38,6 +38,7 @@ import type { CloudAgentSessionState } from '../../persistence/types.js';
 import type { ControlPlaneSessionMetadataSummary } from '../../control-plane/session/session-do.js';
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import {
   getSandboxSelectionCapabilities,
   isSandboxAllocationAvailable,
@@ -351,6 +352,7 @@ export function createSessionManagementHandlers() {
               env: ctx.env,
               kiloUserId: ctx.userId,
               cloudAgentSessionId: sessionId,
+              expectedOrganizationId: expectedSessionOrganizationId(ctx),
             });
           })
         );
@@ -391,7 +393,7 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
@@ -476,9 +478,7 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            expectedOrganizationId: ctx.personalRuntimeControl
-              ? null
-              : ctx.cloudAgentAuthority?.organizationId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
@@ -521,15 +521,7 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            ...(cloudAgentAuthority
-              ? { expectedOrganizationId: cloudAgentAuthority.organizationId }
-              : utsUserId !== undefined
-                ? { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }
-                : ctx.hostedTenant !== undefined
-                  ? { expectedOrganizationId: ctx.hostedTenant.organizationId }
-                  : ctx.legacyTokenOrganizationId !== undefined
-                    ? { expectedOrganizationId: ctx.legacyTokenOrganizationId }
-                    : {}),
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
 
           const budget = createDOReplayBudget(signal);
@@ -741,7 +733,7 @@ export function createSessionManagementHandlers() {
           env: ctx.env,
           kiloUserId: ctx.userId,
           cloudAgentSessionId: sessionId,
-          expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+          expectedOrganizationId: expectedSessionOrganizationId(ctx),
         });
 
         try {
@@ -773,6 +765,7 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
           await authorizeBotExecution(ctx, sessionId, 'health');
 
@@ -982,6 +975,7 @@ export function createSessionManagementHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
+              expectedOrganizationId: expectedSessionOrganizationId(ctx),
             });
           }
           const response: MessageResultRPCResponse = await readSessionDO(
@@ -1021,9 +1015,7 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            ...(utsSessionReaderUserId === undefined
-              ? {}
-              : { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }),
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
           const attempts: PreparationAttempt[] = await readSessionDO(
             env,

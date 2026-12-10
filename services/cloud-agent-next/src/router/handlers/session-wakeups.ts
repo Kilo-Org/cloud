@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
-import { effectiveHostedTenant } from '../../hosted-tenant.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { cloudWakeupReplySchema, cloudWakeupSchema } from '../../shared/cloud-wakeup.js';
 import type { SessionId } from '../../types.js';
@@ -10,15 +10,12 @@ import { sessionIdSchema } from '../schemas.js';
 const inputSchema = z.object({ sessionId: sessionIdSchema });
 const wakeupProcedure = protectedProcedure.input(inputSchema).use(async ({ input, ctx, next }) => {
   const sessionId = input.sessionId as SessionId;
-  const effectiveTenant = effectiveHostedTenant(ctx);
   await requireCurrentSessionAccess({
     env: ctx.env,
     kiloUserId: ctx.userId,
     cloudAgentSessionId: sessionId,
     validatedSessionAccess: ctx.validatedSessionAccess,
-    ...(effectiveTenant === undefined
-      ? {}
-      : { expectedOrganizationId: effectiveTenant.organizationId }),
+    expectedOrganizationId: expectedSessionOrganizationId(ctx),
   });
   return next({
     ctx: { wakeupSession: () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId) },

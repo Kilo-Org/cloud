@@ -186,6 +186,8 @@ describe('UTS MCP route authority', () => {
     catalog['organizations.subscription.cancelBillingCycleChange'],
     catalog['organizations.members.resendInvite'],
     catalog['organizations.members.deleteInvite'],
+    catalog['kiloclaw.disconnectGoogle'],
+    catalog['organizations.kiloclaw.disconnectGoogle'],
     { ...row('user.resetAPIKey'), kind: 'mutation' as const },
     { ...row('organizations.futureStaffQuery'), admin: true as const },
   ])('refuses $path even with the invoke consent', async deniedRow => {

@@ -154,8 +154,8 @@ export const agentBriefingRouter = createTRPCRouter({
       }
       const tenant = briefingTenant(ctx);
       await db.transaction(async tx => {
-        if (tenant === undefined && input.enabled) {
-          const timezone = input.timezone ?? 'UTC';
+        if (input.enabled) {
+          const timezone = tenant === undefined ? (input.timezone ?? 'UTC') : 'UTC';
           await tx
             .insert(agent_briefing_preferences)
             .values({
@@ -194,7 +194,7 @@ export const agentBriefingRouter = createTRPCRouter({
             ],
             set: values,
           });
-        if (tenant === undefined && !input.enabled) {
+        if (!input.enabled) {
           await tx
             .update(cli_sessions_v2)
             .set({ briefing_excerpt: null })

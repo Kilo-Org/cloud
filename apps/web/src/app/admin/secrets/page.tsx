@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { BLIND_WRITE_SLOT_TTL_MS } from '@kilocode/sts-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import AdminPage from '@/app/admin/components/AdminPage';
@@ -14,6 +15,8 @@ import {
   reauthRequiredFromSearch,
   scrubbedReauthUrl,
 } from '@/components/admin/step-up/StepUpSignInAgainButton';
+
+const BLIND_WRITE_SLOT_HOURS = BLIND_WRITE_SLOT_TTL_MS / (60 * 60 * 1000);
 
 type EnvTab = 'dev' | 'production';
 
@@ -528,7 +531,7 @@ function ProdTab({
         const expiresAt =
           data.request?.slotExpiresAt != null
             ? new Date(data.request.slotExpiresAt).getTime()
-            : Date.now() + 8 * 60 * 60 * 1000;
+            : Date.now() + BLIND_WRITE_SLOT_TTL_MS;
         setSlots(previous => ({
           ...previous,
           [variables.requestId]: { slotToken: data.slotToken, expiresAt },
@@ -772,7 +775,7 @@ function ProdTab({
                   disabled={openSlot.isPending}
                   onClick={() => openSlot.mutate({ requestId: request.id })}
                 >
-                  Open 8-hour blind-write slot
+                  Open {BLIND_WRITE_SLOT_HOURS}-hour blind-write slot
                 </Button>
               )
             ) : null}
@@ -783,6 +786,21 @@ function ProdTab({
                 onClick={() => executeDelete.mutate({ requestId: request.id })}
               >
                 Execute delete
+              </Button>
+            ) : null}
+            {request.status === 'approved_awaiting_write' ? (
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={hasOpenSlot}
+                onClick={() =>
+                  approvalChallenge.mutate({
+                    requestId: request.id,
+                    decision: 'reject',
+                  })
+                }
+              >
+                Revoke approval
               </Button>
             ) : null}
           </div>

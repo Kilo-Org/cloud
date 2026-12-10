@@ -70,25 +70,23 @@ function approversStillAllowed(row: SecretChangeRow, superAdmins: readonly strin
   );
 }
 
-/** An execution left in flight past its slot window plus this grace is interrupted, not live. */
+/** An execution left in flight past this grace from claim time is interrupted, not live. */
 export const EXECUTING_GRACE_MS = 15 * 60 * 1000;
 
 /**
  * Lazy but total expiry: a request still awaiting approval 72 hours after creation
  * expires, so a stale pending row can never hold its per-key lock or complete quorum on a
- * forgotten vote; awaiting rows at or past the slot window expire; stuck executions fail.
- * Each boundary is inclusive, the one predicate every expiry path (this transition and the
+ * forgotten vote; awaiting rows at or past the slot window expire; an execution still in
+ * flight `EXECUTING_GRACE_MS` after its claim fails. The claim is the row's last update:
+ * both claim transitions stamp `updatedAt`, and nothing rewrites an `executing` row. Each
+ * boundary is inclusive, the one predicate every expiry path (this transition and the
  * ledger's bulk list expiry) shares.
  */
 export function expireIfStale(row: SecretChangeRow, now: number): SecretChangeRow {
   if (row.status === 'pending_approvals' && now >= row.createdAt + PENDING_REQUEST_TTL_MS) {
     return { ...row, status: 'expired', claimAttemptId: null, slotTokenHash: null, updatedAt: now };
   }
-  if (row.slotExpiresAt === null) return row;
-  if (row.status === 'approved_awaiting_write' && now >= row.slotExpiresAt) {
-    return { ...row, status: 'expired', claimAttemptId: null, slotTokenHash: null, updatedAt: now };
-  }
-  if (row.status === 'executing' && now >= row.slotExpiresAt + EXECUTING_GRACE_MS) {
+  if (row.status === 'executing' && now >= row.updatedAt + EXECUTING_GRACE_MS) {
     return {
       ...row,
       status: 'failed',
@@ -96,6 +94,10 @@ export function expireIfStale(row: SecretChangeRow, now: number): SecretChangeRo
       failureCode: 'execution_interrupted',
       updatedAt: now,
     };
+  }
+  if (row.slotExpiresAt === null) return row;
+  if (row.status === 'approved_awaiting_write' && now >= row.slotExpiresAt) {
+    return { ...row, status: 'expired', claimAttemptId: null, slotTokenHash: null, updatedAt: now };
   }
   return row;
 }
@@ -129,9 +131,16 @@ export function applyApproval(
   };
 }
 
+/**
+ * A live super-admin other than the requester rejects a pending request, or revokes an
+ * approved one before its write is claimed: the slot is cancelled and the per-key lock
+ * released at once, instead of holding the key for the rest of the slot window.
+ */
 export function applyReject(input: SecretChangeRow, approverSub: string, now: number): Transition {
   const row = expireIfStale(input, now);
-  if (row.status !== 'pending_approvals') return refused('request_not_pending');
+  if (row.status !== 'pending_approvals' && row.status !== 'approved_awaiting_write') {
+    return refused('request_not_pending');
+  }
   if (approverSub === row.requesterSub) return refused('self_approval');
   return {
     ok: true,
@@ -140,6 +149,7 @@ export function applyReject(input: SecretChangeRow, approverSub: string, now: nu
       status: 'rejected',
       rejectedBySub: approverSub,
       slotTokenHash: null,
+      slotExpiresAt: null,
       updatedAt: now,
     },
   };

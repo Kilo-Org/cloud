@@ -41,6 +41,7 @@ import {
   lockOrganizationMembershipMutation,
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { and, eq, inArray, isNotNull, isNull, ne, type SQL } from 'drizzle-orm';
 
 import { getWorkOsClient } from '@/lib/workos';
@@ -860,6 +861,21 @@ export async function unbindDirectorySubOrganization(
  * A directory group maps to a sub-organization, not to Kilo's
  * `organization_groups` table — that holds model-access policies and is
  * unrelated to directory sync.
+ *
+ * Matching tries three signals in order. First the group id already bound to a
+ * live organization, which is the strongest because it is the identifier the
+ * directory itself assigned and survives renames. Then a unique live child of
+ * the directory's organization, carrying no directory or group binding, whose
+ * normalized name equals the group's. Then it creates a sub-organization.
+ *
+ * The name is the weakest of the three signals: it is not unique, an
+ * administrator may have reused it, and a rename in either system breaks it.
+ * So only an unbound direct child of the same directory-managed organization
+ * can match — never one another directory or group already owns, which would
+ * move a tenant's members elsewhere — and two or more candidates are a refusal
+ * rather than a guess. An adopted child is marked `directory_adopted_at`, so a
+ * later disconnect releases its binding instead of soft-deleting an
+ * organization the customer created.
  */
 export async function upsertDirectorySubOrganization(
   directoryGroupId: string,
@@ -898,6 +914,54 @@ export async function upsertDirectorySubOrganization(
     // A rebind can move the child to a different family root; best-effort, the backfill repairs it.
     await syncOrganizationStripeRootMetadata(existing.id);
     return { id: existing.id, created: false };
+  }
+
+  const root = await resolveDirectoryOwner(db, input.directoryId);
+  const nameCandidates = await db
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(
+      and(
+        eq(organizations.parent_organization_id, root.id),
+        liveOrganization,
+        isNull(organizations.directory_group_id),
+        isNull(organizations.directory_id),
+        sql`lower(btrim(${organizations.name})) = lower(btrim(${input.name}))`
+      )
+    )
+    .limit(2);
+
+  const nameMatch = nameCandidates.at(0);
+  if (nameMatch) {
+    if (nameCandidates.length > 1) {
+      throw new DirectorySyncConflictError(
+        'sub_organization_name_ambiguous',
+        `Several unbound sub-organizations of organization ${root.id} match directory group name "${input.name}": ${nameCandidates.map(candidate => candidate.id).join(', ')}`
+      );
+    }
+    const { updated, leftFamily } = await bindDirectorySubOrganization({
+      organizationId: nameMatch.id,
+      directoryId: input.directoryId,
+      directoryGroupId,
+      directoryIdpId: input.directoryIdpId,
+      expectedParentOrganizationId: root.id,
+      markAdopted: true,
+    });
+    if (leftFamily) {
+      await disconnectLeavingFamilyReviewLinks(leftFamily);
+    }
+    if (!updated) {
+      throw new DirectorySyncConflictError(
+        'sub_organization_not_found',
+        `Sub-organization ${nameMatch.id} changed while binding directory group ${directoryGroupId}`
+      );
+    }
+    logExceptInTest('[scim] Adopted sub-organization by name for directory group', {
+      organizationId: nameMatch.id,
+      directoryGroupId,
+      directoryId: input.directoryId,
+    });
+    return { id: nameMatch.id, created: false };
   }
 
   // Created already bound, in one statement. `createChildOrganization` commits

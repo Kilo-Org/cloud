@@ -402,8 +402,9 @@ The 409 body carries a machine-readable `code`, which is what separates the two
 outcomes a conflict can have. Four codes are retryable, because an event
 *behind* the cursor can still supply what is missing: `directory_not_found`,
 `sub_organization_not_found`, `user_not_found`, and
-`user_provisioning_failed`. Four are terminal, because nothing the directory
-can send repairs them: `sub_organization_cannot_nest`, `domain_not_captured`,
+`user_provisioning_failed`. Every other code is terminal, because nothing the
+directory can send repairs it: `sub_organization_cannot_nest`,
+`sub_organization_name_ambiguous`, `domain_not_captured`,
 `account_bound_to_other_directory_user`, and
 `address_held_by_another_account`. An unrecognized code is treated as
 retryable, which is the direction that cannot lose an event — the retry budget

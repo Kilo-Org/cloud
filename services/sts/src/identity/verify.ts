@@ -1,5 +1,6 @@
 import { type StsEnvironment, type WorkloadName } from '@kilocode/sts-contracts';
 import {
+  base64url,
   createRemoteJWKSet,
   customFetch,
   decodeJwt,
@@ -34,6 +35,30 @@ const DiscoverySchema = z.object({
 });
 
 const RsaPublicParameterSchema = z.string().regex(/^[A-Za-z0-9_-]+$/);
+
+const RSA_MIN_MODULUS_BYTES = 256;
+
+function hasUsableRsaModulus(n: string): boolean {
+  let modulus: Uint8Array;
+  try {
+    modulus = base64url.decode(n);
+  } catch {
+    return false;
+  }
+  // Ignore leading zeroes; exactly 256 bytes need the high bit for a 2048-bit modulus.
+  let significantBytes = modulus.length;
+  for (const byte of modulus) {
+    if (byte !== 0) {
+      return (
+        significantBytes > RSA_MIN_MODULUS_BYTES ||
+        (significantBytes === RSA_MIN_MODULUS_BYTES && byte >= 128)
+      );
+    }
+    significantBytes -= 1;
+  }
+  return false;
+}
+
 // Check every RSA entry before JOSE caches the response or looks up a caller's kid.
 const GoogleJwksSchema = z.object({
   keys: z
@@ -59,13 +84,13 @@ const GoogleJwksSchema = z.object({
     .min(1)
     .refine(keys => {
       const kids = new Set<string>();
-      for (const { alg, kid } of keys) {
+      for (const { alg, kid, n } of keys) {
         if (alg !== undefined && !ALGORITHMS.includes(alg)) continue;
-        if (kids.has(kid)) return false;
+        if (kids.has(kid) || !hasUsableRsaModulus(n)) return false;
         kids.add(kid);
       }
-      return true;
-    }, 'Duplicate signing key ID'),
+      return kids.size > 0;
+    }, 'Expected usable RSA signing keys with unique key IDs'),
 });
 
 export type IdentityProvider = 'fly' | 'github' | 'vercel' | 'gcp';

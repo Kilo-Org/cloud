@@ -214,7 +214,10 @@ describe('Google service-account identity', () => {
   });
 
   it('accepts a pinned account for the configured issuer and caches only the pinned key set', async () => {
-    const { fetcher, verify, sign } = await googleFixture();
+    const { fetcher, verify, sign, provider } = await googleFixture();
+    fetcher.mockImplementation(async () =>
+      Response.json({ keys: provider.jwks.keys.map(key => ({ ...key, alg: undefined })) })
+    );
     const iat = Math.floor(Date.now() / 1000) + 60;
     const exp = iat + 3600;
     const token = await sign({ iat, exp });
@@ -425,6 +428,38 @@ describe('Google service-account identity', () => {
       'duplicate signing key IDs',
       (provider: TestProvider) =>
         Response.json({ keys: [...provider.jwks.keys, ...provider.jwks.keys] }),
+    ],
+    [
+      'a PS256-only key set',
+      (provider: TestProvider) =>
+        Response.json({ keys: provider.jwks.keys.map(key => ({ ...key, alg: 'PS256' })) }),
+    ],
+    [
+      'a 1024-bit RSA key',
+      async (provider: TestProvider) => {
+        const pair = await crypto.subtle.generateKey(
+          {
+            name: 'RSASSA-PKCS1-v1_5',
+            modulusLength: 1024,
+            publicExponent: new Uint8Array([1, 0, 1]),
+            hash: 'SHA-256',
+          },
+          true,
+          ['sign', 'verify']
+        );
+        if (!('publicKey' in pair)) throw new Error('RSA key generation returned a single key');
+        const key = await exportJWK(pair.publicKey);
+        return Response.json({
+          keys: [{ ...key, kid: `${provider.issuer}-key`, alg: 'RS256' }],
+        });
+      },
+    ],
+    [
+      'a 2047-bit RSA key with a 256-byte modulus',
+      (provider: TestProvider) =>
+        Response.json({
+          keys: provider.jwks.keys.map(key => ({ ...key, n: `f${key.n?.slice(1)}` })),
+        }),
     ],
     [
       'a network failure',

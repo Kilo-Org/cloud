@@ -1533,9 +1533,9 @@ export function ReviewConfigForm({
                   </Label>
                   <p className="text-muted-foreground text-sm">
                     When a later review confirms an earlier Kilo finding is fixed, resolve that
-                    review thread. This includes a manual review that publishes to the pull request.
-                    Threads with replies, threads from other authors, and findings without certain
-                    evidence stay open.
+                    review thread. This includes a manual review that publishes to the{' '}
+                    {isGitLab ? 'merge request' : 'pull request'}. Threads with replies, threads
+                    from other authors, and findings without certain evidence stay open.
                   </p>
                 </div>
                 <Switch

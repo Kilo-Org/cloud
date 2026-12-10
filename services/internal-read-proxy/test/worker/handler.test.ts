@@ -1,7 +1,4 @@
-import {
-  INTERNAL_READ_PROXY_PATHS,
-  UTS_STAFF_AUTHORIZATION_HEADER,
-} from '@kilocode/sts-contracts';
+import { INTERNAL_READ_PROXY_PATHS, UTS_STAFF_AUTHORIZATION_HEADER } from '@kilocode/sts-contracts';
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
@@ -88,7 +85,9 @@ describe('internal-read-proxy HTTP handler', () => {
     }));
     const testEnv = {
       ...env,
-      DB_REPLICA: { connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres' } as Hyperdrive,
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+      } as Hyperdrive,
     };
 
     const ctx1 = createExecutionContext();

@@ -70,7 +70,11 @@ export class AuditOutbox {
   }
 
   pruneIfDue(nowMs: number): void {
-    const last = this.#db.select({ prunedAt: auditPrune.prunedAt }).from(auditPrune).where(eq(auditPrune.id, 1)).get();
+    const last = this.#db
+      .select({ prunedAt: auditPrune.prunedAt })
+      .from(auditPrune)
+      .where(eq(auditPrune.id, 1))
+      .get();
     if (last !== undefined && nowMs - last.prunedAt < AUDIT_PRUNE_INTERVAL_MS) return;
     const wm = this.#watermark();
     const cutoff = nowMs - AUDIT_RETENTION_MS;

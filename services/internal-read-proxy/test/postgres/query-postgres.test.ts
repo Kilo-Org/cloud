@@ -78,7 +78,7 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
 
       // Multi-statement escape is rejected.
       const multi = await executeReadOnlyQuery(connStr, {
-        sql: 'SELECT 1; COMMIT; INSERT INTO items VALUES (9999, \'hacked\')',
+        sql: "SELECT 1; COMMIT; INSERT INTO items VALUES (9999, 'hacked')",
       });
       expect(multi.result.status).toBe('invalid_request');
 

@@ -137,7 +137,10 @@ export async function executeReadOnlyQuery(
       if (usedBytes + rowBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
         if (acceptedRows.length === 0) {
           const tooLarge: InternalReadProxyDbQueryResult = { status: 'response_too_large' };
-          return { result: tooLarge, bytesOut: ENCODER.encode(JSON.stringify(tooLarge)).byteLength };
+          return {
+            result: tooLarge,
+            bytesOut: ENCODER.encode(JSON.stringify(tooLarge)).byteLength,
+          };
         }
         truncated = true;
         break;

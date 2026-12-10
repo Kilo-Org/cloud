@@ -4,7 +4,9 @@ import { INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS } from '@kilocode/sts-contrac
  * Strips one optional trailing semicolon + whitespace. Rejects any internal unquoted semicolon
  * early (Postgres extended query protocol provides the authoritative single-statement guarantee).
  */
-export function normalizeSingleStatementSql(rawSql: string): { ok: true; sql: string } | { ok: false; message: string } {
+export function normalizeSingleStatementSql(
+  rawSql: string
+): { ok: true; sql: string } | { ok: false; message: string } {
   const trimmed = rawSql.trim();
   if (trimmed.length === 0) return { ok: false, message: 'SQL statement must not be empty' };
 

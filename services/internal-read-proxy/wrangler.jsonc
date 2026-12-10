@@ -1,6 +1,5 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Top level is production; `wrangler dev --env local` uses the local block below.
   "name": "internal-read-proxy",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
@@ -11,7 +10,7 @@
   "dev": {
     "port": 8828,
     "local_protocol": "http",
-    "ip": "0.0.0.0",
+    "ip": "127.0.0.1",
   },
   "rules": [
     {
@@ -26,6 +25,7 @@
     "logs": { "enabled": true, "invocation_logs": true },
     "traces": { "enabled": false },
   },
+  "logpush": true,
   "routes": [
     {
       "pattern": "internal-read-proxy.kiloapps.io",
@@ -83,57 +83,7 @@
     {
       "binding": "DB_REPLICA",
       "id": "001d353b5f8241fa888b66056e674db1",
+      "localConnectionString": "postgresql://postgres:postgres@127.0.0.1:5432/postgres",
     },
   ],
-  "env": {
-    "local": {
-      "vars": {
-        "ENVIRONMENT": "development",
-        "DO_JURISDICTION": "none",
-        "STS_ISSUER": "http://localhost:8825",
-        "WEB_ORIGIN": "http://localhost:3000",
-      },
-      "services": [
-        {
-          "binding": "STS",
-          "service": "sts-local",
-          "entrypoint": "SecretsBroker",
-          "props": { "caller": "internal-read-proxy" },
-        },
-        {
-          "binding": "UTS_FEED",
-          "service": "uts-feed-local",
-          "entrypoint": "FeedReader",
-          "props": { "caller": "internal-read-proxy-local" },
-        },
-      ],
-      "queues": {
-        "producers": [
-          {
-            "binding": "AUDIT_QUEUE",
-            "queue": "kilo-audit-internal-read-proxy-local",
-          },
-        ],
-      },
-      "durable_objects": {
-        "bindings": [
-          {
-            "name": "TOKEN_LEDGER_DO",
-            "class_name": "TokenLedgerDO",
-          },
-          {
-            "name": "AUDIT_DO",
-            "class_name": "AuditDO",
-          },
-        ],
-      },
-      "hyperdrive": [
-        {
-          "binding": "DB_REPLICA",
-          "id": "001d353b5f8241fa888b66056e674db1",
-          "localConnectionString": "postgresql://postgres:postgres@127.0.0.1:5432/postgres",
-        },
-      ],
-    },
-  },
 }

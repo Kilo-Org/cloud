@@ -100,7 +100,10 @@ async function readBoundedJson(
   request: Request
 ): Promise<{ ok: true; value: unknown } | { ok: false; status: 400 | 413; message: string }> {
   const contentLength = request.headers.get('content-length');
-  if (contentLength !== null && Number(contentLength) > INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES) {
+  if (
+    contentLength !== null &&
+    Number(contentLength) > INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES
+  ) {
     return { ok: false, status: 413, message: 'request body too large' };
   }
   const reader = request.body?.getReader();
@@ -221,7 +224,10 @@ export async function handleRequest(
     }
     const bodyRead = await readBoundedJson(request);
     if (!bodyRead.ok) {
-      return jsonResponse({ status: 'invalid_request', message: bodyRead.message }, bodyRead.status);
+      return jsonResponse(
+        { status: 'invalid_request', message: bodyRead.message },
+        bodyRead.status
+      );
     }
 
     const ledger = tokenLedgerStub(env, config, 'db');
@@ -261,7 +267,10 @@ export async function handleRequest(
     }
     const parsed = InternalReadProxyRevokeAllRequestSchema.safeParse(bodyRead.value);
     if (!parsed.success) {
-      return jsonResponse({ status: 'invalid_request', message: 'invalid revoke-all request' }, 400);
+      return jsonResponse(
+        { status: 'invalid_request', message: 'invalid revoke-all request' },
+        400
+      );
     }
     const res = await ledger.revokeAll({
       subject: auth.staff.sub,
@@ -282,7 +291,10 @@ export async function handleRequest(
     }
     const bodyRead = await readBoundedJson(request);
     if (!bodyRead.ok) {
-      return jsonResponse({ status: 'invalid_request', message: bodyRead.message }, bodyRead.status);
+      return jsonResponse(
+        { status: 'invalid_request', message: bodyRead.message },
+        bodyRead.status
+      );
     }
     const parsed = InternalReadProxyRevokeSubjectRequestSchema.safeParse(bodyRead.value);
     if (!parsed.success) {
@@ -362,7 +374,10 @@ export async function handleRequest(
 
     const bodyRead = await readBoundedJson(request);
     if (!bodyRead.ok) {
-      return jsonResponse({ status: 'invalid_request', message: bodyRead.message }, bodyRead.status);
+      return jsonResponse(
+        { status: 'invalid_request', message: bodyRead.message },
+        bodyRead.status
+      );
     }
 
     const parsed = isExplain

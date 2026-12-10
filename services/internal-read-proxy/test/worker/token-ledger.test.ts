@@ -71,15 +71,29 @@ describe('TokenLedgerDO', () => {
 
     // Another user cannot revoke user-a's token.
     expect(
-      await stub.revoke({ subject: 'user-b', tokenId: m1.summary.tokenId, service: 'db', nowMs: now + 5000 })
+      await stub.revoke({
+        subject: 'user-b',
+        tokenId: m1.summary.tokenId,
+        service: 'db',
+        nowMs: now + 5000,
+      })
     ).toEqual({ status: 'not_found' });
 
     // Owner revokes token 1 -> immediately unauthorized.
     expect(
-      await stub.revoke({ subject: 'user-a', tokenId: m1.summary.tokenId, service: 'db', nowMs: now + 5000 })
+      await stub.revoke({
+        subject: 'user-a',
+        tokenId: m1.summary.tokenId,
+        service: 'db',
+        nowMs: now + 5000,
+      })
     ).toEqual({ status: 'revoked', revokedCount: 1 });
     expect(
-      await stub.authenticateAndConsumeRate({ tokenHash: hash1, service: 'db', nowMs: now + 70_000 })
+      await stub.authenticateAndConsumeRate({
+        tokenHash: hash1,
+        service: 'db',
+        nowMs: now + 70_000,
+      })
     ).toEqual({ status: 'unauthorized' });
   });
 
@@ -136,8 +150,13 @@ describe('TokenLedgerDO', () => {
 
     const hashFresh = await sha256Hex(fresh.token);
     expect(
-      (await stub.authenticateAndConsumeRate({ tokenHash: hashFresh, service: 'db', nowMs: now + 4000 }))
-        .status
+      (
+        await stub.authenticateAndConsumeRate({
+          tokenHash: hashFresh,
+          service: 'db',
+          nowMs: now + 4000,
+        })
+      ).status
     ).toBe('ok');
   });
 });

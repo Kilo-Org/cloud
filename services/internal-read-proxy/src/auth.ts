@@ -61,7 +61,11 @@ export type VerifiedStaff = {
 
 export type ManageAuthResult =
   | { ok: true; staff: VerifiedStaff }
-  | { ok: false; kind: 'identity_rejected' | 'step_up_required' | 'unavailable'; retryAfterSeconds?: number };
+  | {
+      ok: false;
+      kind: 'identity_rejected' | 'step_up_required' | 'unavailable';
+      retryAfterSeconds?: number;
+    };
 
 export type WorkloadAuthResult =
   | { ok: true; workload: string }
@@ -69,7 +73,12 @@ export type WorkloadAuthResult =
 
 export type QueryAuthorityResult =
   | { ok: true; permissionGeneration: number }
-  | { ok: false; kind: 'unauthorized' | 'forbidden' | 'unavailable'; reason?: string; retryAfterSeconds?: number };
+  | {
+      ok: false;
+      kind: 'unauthorized' | 'forbidden' | 'unavailable';
+      reason?: string;
+      retryAfterSeconds?: number;
+    };
 
 export type AuthDeps = {
   verifier: Verifier<false>;
@@ -241,7 +250,10 @@ export async function fetchWebEligibility(
     return { ok: false, retryAfterSeconds: 10 };
   }
   if (minted.status !== 'ok') {
-    return { ok: false, retryAfterSeconds: minted.status === 'unavailable' ? minted.retryAfterSeconds : 30 };
+    return {
+      ok: false,
+      retryAfterSeconds: minted.status === 'unavailable' ? minted.retryAfterSeconds : 30,
+    };
   }
   const entry = minted.tokens[0];
   if (entry?.status !== 'issued') {

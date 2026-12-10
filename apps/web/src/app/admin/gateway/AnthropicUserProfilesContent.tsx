@@ -11,6 +11,8 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { AlertTriangle } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Table,
@@ -122,6 +124,41 @@ function formatAttempts(attemptCount: number, lastAttemptAt: string | null): str
   if (attemptCount === 0 || !lastAttemptAt) return 'Not attempted yet';
   const attempts = `${attemptCount} ${attemptCount === 1 ? 'attempt' : 'attempts'}`;
   return `${attempts}, last ${formatDate(lastAttemptAt)}`;
+}
+
+function ConfigurationWarning() {
+  const trpc = useTRPC();
+  const { data } = useQuery(trpc.admin.gatewayConfig.getAnthropicUserProfilesStatus.queryOptions());
+  if (!data || (data.hashKeyConfigured && data.operatorConfigured)) return null;
+
+  return (
+    <Alert variant="warning">
+      <AlertTriangle />
+      <AlertTitle>The web app cannot create Anthropic user profiles</AlertTitle>
+      <AlertDescription>
+        <p>The web app&apos;s configuration is missing:</p>
+        <ul className="list-disc pl-5">
+          {!data.hashKeyConfigured && (
+            <li>
+              <code>ANTHROPIC_USER_PROFILE_HASH_KEY</code>, a base64 key of at least 32 bytes
+            </li>
+          )}
+          {!data.operatorConfigured && (
+            <li>
+              The Claude operator configuration (<code>CLAUDE_OPERATOR_*</code> and{' '}
+              <code>CLAUDE_FEDERATION_*</code>)
+            </li>
+          )}
+        </ul>
+        <p>
+          The AI gateway, which creates most profiles, reads its own configuration, so check it has
+          the same values. Wherever the values are missing, no new profiles are created and requests
+          from users and organizations without a profile go out unattributed. Existing profiles are
+          still sent.
+        </p>
+      </AlertDescription>
+    </Alert>
+  );
 }
 
 function ProfileDeletionsCard() {
@@ -297,6 +334,7 @@ export function AnthropicUserProfilesContent() {
 
   return (
     <div className="flex w-full flex-col gap-6">
+      <ConfigurationWarning />
       <Card className="min-w-0">
         <CardHeader>
           <CardTitle>Anthropic user profiles</CardTitle>

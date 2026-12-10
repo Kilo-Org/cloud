@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   ai_gateway_config,
@@ -596,6 +596,28 @@ describe('adminGatewayConfigRouter', () => {
       await expect(
         caller.admin.gatewayConfig.listAnthropicUserProfileDeletions()
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(
+        caller.admin.gatewayConfig.getAnthropicUserProfilesStatus()
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+
+    it('reports whether the hash key is configured', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      await expect(caller.admin.gatewayConfig.getAnthropicUserProfilesStatus()).resolves.toEqual(
+        expect.objectContaining({ hashKeyConfigured: true })
+      );
+
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        ANTHROPIC_USER_PROFILE_HASH_KEY: '',
+      });
+      try {
+        await expect(caller.admin.gatewayConfig.getAnthropicUserProfilesStatus()).resolves.toEqual(
+          expect.objectContaining({ hashKeyConfigured: false })
+        );
+      } finally {
+        jest.restoreAllMocks();
+      }
     });
 
     it('lists pending deletions first, then deletions of the last 30 days newest first', async () => {

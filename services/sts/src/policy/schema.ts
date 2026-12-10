@@ -543,7 +543,7 @@ const CloudflareRoutePatternSchema = z
  * One Cloudflare deploy-token grant (design 4.5, 6.3 `dynamic`): the permission set a GitHub
  * deploy job's token carries, its lifetime, and the workload's limits. `intendedScripts` names the
  * Workers the job deploys (empty for a job that deploys none) and `intendedRoutes` the zone route
- * patterns it may add or change. `scriptTags` maps each Worker to its Cloudflare script tag.
+ * patterns it may add or change for audit and review. `scriptTags` maps each Worker to its Cloudflare script tag.
  * A mint selects one tag by name, or every tag when `allowAllScripts` is set and the request
  * names no Worker. The mint uses `Individual Workers Editor` on those tags, never account-wide.
  */

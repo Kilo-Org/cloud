@@ -42,7 +42,7 @@ vi.mock('../environment-build/access.js', () => ({ environmentActorAccess: acces
 vi.mock('../sandbox-selection.js', () => ({ getSandboxSelectionCapabilities: capabilities }));
 vi.mock('./config-support.js', async importOriginal => ({
   ...(await importOriginal<typeof ConfigSupportModule>()),
-  agentPublicKeyBase64: publicKey,
+  agentPublicKeyForWrite: publicKey,
   configDb: () => db,
 }));
 

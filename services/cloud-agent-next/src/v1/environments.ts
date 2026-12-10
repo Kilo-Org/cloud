@@ -47,7 +47,7 @@ import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import {
-  agentPublicKeyBase64,
+  agentPublicKeyForWrite,
   configDb,
   mapConfigServiceFailure,
   uniqueViolation,
@@ -408,7 +408,11 @@ export const environmentHandlers = {
           })();
     const database = configDb(c.env);
     const writes = networkSecretWrites(awsNetworkSecretStore(c.env, owner));
-    const publicKey = await agentPublicKeyBase64(c.env, requestContext(c));
+    const publicKey = await agentPublicKeyForWrite(
+      c.env,
+      requestContext(c),
+      Object.keys(body.secrets ?? {}).length > 0 || (body.networkSecrets ?? []).length > 0
+    );
     const created = await writes
       .settle(database, () =>
         database.transaction(tx => createEnvironment(tx, publicKey, input, writes))
@@ -485,7 +489,12 @@ export const environmentHandlers = {
       awsNetworkSecretStore(c.env, owner),
       environmentSecretPins(c.env, database, owner, id)
     );
-    const publicKey = await agentPublicKeyBase64(c.env, requestContext(c));
+    const publicKey = await agentPublicKeyForWrite(
+      c.env,
+      requestContext(c),
+      (body.secrets ?? []).some(change => !('delete' in change)) ||
+        (body.networkSecrets ?? []).some(change => !('delete' in change))
+    );
     const result = await writes
       .settle(database, () =>
         database.transaction(tx => updateEnvironment(tx, publicKey, input, writes))

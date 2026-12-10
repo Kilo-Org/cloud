@@ -43,6 +43,24 @@ function encryptionUnavailable(): V1Failure {
 }
 
 /**
+ * The public key is only needed to seal a value. A configuration write with no secret keeps
+ * working while the encryption key is unavailable, so a plain environment or profile can still
+ * be managed; a write that must seal a value answers the key's own retryable 503.
+ */
+export async function agentPublicKeyForWrite(
+  env: Env,
+  ctx: SecretsExecutionContext | undefined,
+  needed: boolean
+): Promise<string> {
+  try {
+    return await agentPublicKeyBase64(env, ctx);
+  } catch (error) {
+    if (needed) throw error;
+    return '';
+  }
+}
+
+/**
  * A refusal from the shared configuration services keeps its meaning in the `/v1` envelope:
  * a missing row is 404, a role refusal is 403, a conflict or cap refusal is 409, and an invalid
  * input is 400. Anything else stays an internal error the route logger records.

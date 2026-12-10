@@ -12,7 +12,7 @@ import { requestContext } from '../request-context.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import {
-  agentPublicKeyBase64,
+  agentPublicKeyForWrite,
   configDb,
   mapConfigServiceFailure,
   uniqueViolation,
@@ -126,7 +126,11 @@ export const profileHandlers = {
         );
       }
     }
-    const publicKey = await agentPublicKeyBase64(c.env, requestContext(c));
+    const publicKey = await agentPublicKeyForWrite(
+      c.env,
+      requestContext(c),
+      (body.vars ?? []).some(variable => variable.isSecret)
+    );
     const created = await createProfileWithContent(
       configDb(c.env),
       publicKey,

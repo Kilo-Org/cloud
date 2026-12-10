@@ -483,6 +483,13 @@ it('migration 0436 freezes usage rows early and throttles their vacuum', async (
   expect(byName.get('microdollar_usage_metadata')).toEqual(expected);
 });
 
+it('migration 0463 drops the unused abuse classification index', async () => {
+  const result = await schemaTestDb.db.execute<{ index: string | null }>(sql`
+    SELECT to_regclass('public.idx_abuse_classification')::text AS index
+  `);
+  expect(result.rows).toEqual([{ index: null }]);
+});
+
 it('migration 0462 builds the production microdollar_usage indexes, including INCLUDE columns', async () => {
   const result = await schemaTestDb.db.execute<{ indexdef: string; indisvalid: boolean }>(sql`
     SELECT pg_get_indexdef(x.indexrelid) AS indexdef, x.indisvalid

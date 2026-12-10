@@ -12,6 +12,7 @@ import { snapshot, setHostedStatus } from './notifications';
 import {
   effectiveTitle,
   isHosted,
+  isPlaceholderTitle,
   KEY,
   load,
   logHostedRefusal,
@@ -27,15 +28,6 @@ export const HOSTED_RETENTION: SessionSyncRetentionPolicy = 'hosted_explicit';
 
 export function boundedTitle(title: string): string {
   return title.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, '');
-}
-
-const DEFAULT_SESSION_TITLE_PATTERN =
-  /^(New session - |Child session - )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-
-function isPlaceholderTitle(title: string | null): boolean {
-  if (title === null) return true;
-  const trimmed = title.trim();
-  return trimmed === '' || DEFAULT_SESSION_TITLE_PATTERN.test(trimmed);
 }
 
 /**
@@ -69,6 +61,7 @@ export function precreate(
     cloud_agent_session_id: request.cloudAgentSessionId ?? null,
     created_on_platform: request.createdOnPlatform ?? null,
     title_override: request.title === undefined ? null : boundedTitle(request.title),
+    generated_title: null,
     last_activity_at: request.lastActivityAt ?? now,
     position: 0,
     revision: 0,
@@ -295,9 +288,11 @@ export function updateMetadata(
     if (
       candidate !== '' &&
       !isPlaceholderTitle(candidate) &&
+      meta.title_override === null &&
+      meta.generated_title === null &&
       isPlaceholderTitle(effectiveTitle(db, meta))
     ) {
-      values.title_override = candidate;
+      values.generated_title = candidate;
       titleChanged = true;
     }
   }
@@ -361,6 +356,7 @@ export function fenceMissingHostedSession(
       cloud_agent_session_id: cloudAgentSessionId,
       created_on_platform: null,
       title_override: null,
+      generated_title: null,
       last_activity_at: now,
       position: 0,
       revision: 0,

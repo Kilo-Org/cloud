@@ -751,15 +751,15 @@ function legacyEntryChat(
   summary: SessionSummary | undefined,
   run: SessionRunOutcome | undefined
 ): ManifestChat {
-  return summary === undefined
-    ? legacyChatOf(legacy, run)
-    : chatWithLegacyFields(
-        chatWithRuntimeId(
-          manifestChatOf(legacy.sessionId, legacy.createdAt, summary, run),
-          legacy.cloudAgentSessionId
-        ),
-        legacy
-      );
+  if (summary === undefined) return legacyChatOf(legacy, run);
+  const chat = chatWithRuntimeId(
+    manifestChatOf(legacy.sessionId, legacy.createdAt, summary, run),
+    legacy.cloudAgentSessionId
+  );
+  return {
+    ...chat,
+    title: preferredChatTitle(chat.title, legacy.title),
+  };
 }
 
 function legacyChatsOutsideManifest(

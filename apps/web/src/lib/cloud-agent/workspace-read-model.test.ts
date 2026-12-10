@@ -467,6 +467,65 @@ describe('manifest workspace hydration', () => {
     const [renamed] = await hydrateWorkspaceSummaries(scope, [WORKTREE]);
     expect(renamed?.rootTitle).toBe('Renamed in Session Sync');
   });
+
+  it('falls back only on title for legacy chats outside the manifest and keeps cleared Session Sync status', async () => {
+    const extraLegacySessionId = 'ses_eeeeeeeeeeeeeeeeeeeeeeeeee';
+    const extraCloudAgentId = 'workspace_44444444-4444-4444-8444-444444444444';
+    await db.insert(cli_sessions_v2).values({
+      session_id: extraLegacySessionId,
+      kilo_user_id: USER_ID,
+      version: 2,
+      title: 'Legacy generated title',
+      status: 'question',
+      status_updated_at: at(5 * 60_000),
+      cloud_agent_session_id: extraCloudAgentId,
+      cloud_agent_worktree_id: WORKTREE,
+      created_on_platform: 'cloud-agent-web',
+      created_at: at(2 * DAY),
+      updated_at: at(5 * 60_000),
+      last_activity_at: at(10_000),
+    });
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        if (id === extraLegacySessionId) {
+          return [
+            summary(extraLegacySessionId, extraCloudAgentId, {
+              title: null,
+              status: null,
+              statusUpdatedAt: null,
+              lastActivityAt: NOW - 10_000,
+            }),
+          ];
+        }
+        const found = summaries.get(id);
+        return found === undefined ? [] : [found];
+      }),
+    }));
+
+    const directory = await readWorkspaceDirectory(scope, {});
+    const manifestRow = directory.find(row => row.worktreeId === WORKTREE);
+    expect(manifestRow?.latest).toMatchObject({
+      sessionId: extraLegacySessionId,
+      title: 'Legacy generated title',
+      sessionStatus: null,
+      sessionStatusUpdatedAt: null,
+    });
+    expect(manifestRow?.active.map(chat => chat.sessionId)).not.toContain(extraLegacySessionId);
+
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 10,
+      tabState: 'open',
+    });
+    const extraChat = page.chats.find(chat => chat.sessionId === extraLegacySessionId);
+    expect(extraChat).toMatchObject({
+      sessionId: extraLegacySessionId,
+      title: 'Legacy generated title',
+      sessionStatus: null,
+      sessionStatusUpdatedAt: null,
+    });
+  });
 });
 
 describe('manifest tab paging', () => {

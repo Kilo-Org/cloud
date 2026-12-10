@@ -1405,7 +1405,7 @@ describe('hosted metadata', () => {
     expect(await title()).toBe('Renamed');
   });
 
-  it('applies generatedTitle only when no real title exists and never overwrites a user rename', async () => {
+  it('applies generatedTitle as a fallback below user renames and real CLI titles', async () => {
     const principal = personal(`hosted-generated-title-${crypto.randomUUID()}`);
     const { sessionID, stub, sourceID } = await precreated(principal);
     const summary = () =>
@@ -1425,7 +1425,7 @@ describe('hosted metadata', () => {
       value: { title: 'Fix login form validation' },
     });
 
-    // A second generatedTitle does not overwrite the existing title.
+    // A second generatedTitle does not overwrite the existing generated title.
     expect(
       await stub.updateHostedMetadata({
         sessionID,
@@ -1433,7 +1433,58 @@ describe('hosted metadata', () => {
       })
     ).toMatchObject({ ok: true, value: { session: { title: 'Fix login form validation' } } });
 
-    // A user rename still overrides a generatedTitle, and a late generatedTitle never clobbers it.
+    // A later CLI batch carrying only a creation placeholder does not clobber generatedTitle.
+    await stub.register(
+      { principal, sessionID, request: { version: 1, sourceID } },
+      producer(ALLOCATION_A, 1)
+    );
+    await stub.applyBatch(
+      {
+        principal,
+        sessionID,
+        body: JSON.stringify(
+          batch(sourceID, 0, 1, [
+            {
+              op: 'put',
+              kind: 'session',
+              id: sessionID,
+              value: { title: 'New session - 2026-12-10T18:00:00.000Z' },
+            },
+          ])
+        ),
+      },
+      producer(ALLOCATION_A, 1)
+    );
+    expect(await summary()).toMatchObject({
+      ok: true,
+      value: { title: 'Fix login form validation' },
+    });
+
+    // A later native CLI rename takes precedence over generatedTitle (unlike a user rename).
+    await stub.applyBatch(
+      {
+        principal,
+        sessionID,
+        body: JSON.stringify(
+          batch(sourceID, 1, 2, [
+            {
+              op: 'put',
+              kind: 'session',
+              id: sessionID,
+              value: { title: 'Native CLI rename' },
+            },
+          ])
+        ),
+      },
+      producer(ALLOCATION_A, 1)
+    );
+    expect(await summary()).toMatchObject({
+      ok: true,
+      value: { title: 'Native CLI rename' },
+    });
+
+    // A user rename still overrides both generatedTitle and the native CLI title, and a late
+    // generatedTitle never clobbers it.
     expect(
       await stub.updateHostedMetadata({
         sessionID,
@@ -1447,7 +1498,8 @@ describe('hosted metadata', () => {
       })
     ).toMatchObject({ ok: true, value: { session: { title: 'User rename' } } });
 
-    // A session whose CLI entity only holds the creation placeholder still accepts generatedTitle.
+    // A session whose CLI entity already holds a creation placeholder accepts generatedTitle,
+    // and deleting the session scrubs generated_title cleanly.
     const placeholderSession = await precreated(principal);
     await placeholderSession.stub.register(
       {
@@ -1480,6 +1532,15 @@ describe('hosted metadata', () => {
         request: { version: 1, principal, generatedTitle: 'Replace placeholder title' },
       })
     ).toMatchObject({ ok: true, value: { session: { title: 'Replace placeholder title' } } });
+    expect(
+      await placeholderSession.stub.deleteHostedSession({
+        sessionID: placeholderSession.sessionID,
+        request: { version: 1, principal },
+      })
+    ).toMatchObject({ ok: true, value: { session: { deleted: true, title: null } } });
+    await runInDurableObject(placeholderSession.stub, (_instance, state) => {
+      expect(drizzle(state.storage).select().from(session).get()?.generated_title).toBeNull();
+    });
 
     // A session whose CLI entity already carries a real title is untouched by generatedTitle.
     const cliTitled = await precreated(principal);
@@ -1487,7 +1548,7 @@ describe('hosted metadata', () => {
       {
         principal,
         sessionID: cliTitled.sessionID,
-        request: { version: 1, sourceID },
+        request: { version: 1, sourceID: cliTitled.sourceID },
       },
       producer(ALLOCATION_A, 1)
     );
@@ -1496,7 +1557,7 @@ describe('hosted metadata', () => {
         principal,
         sessionID: cliTitled.sessionID,
         body: JSON.stringify(
-          batch(sourceID, 0, 1, [
+          batch(cliTitled.sourceID, 0, 1, [
             {
               op: 'put',
               kind: 'session',

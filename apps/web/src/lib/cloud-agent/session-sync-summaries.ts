@@ -181,11 +181,12 @@ async function resolveClient(): Promise<ClientResolution> {
 
 function failureOf(failure: { status: number | null; code: string }): HostedSummaryFailure {
   const status = failure.status;
-  if (status === null) return { reason: 'transport_error', status: null };
   if (failure.code === 'timeout') return { reason: 'timeout', status };
+  if (status === null) return { reason: 'transport_error', status: null };
+  if (status >= 500) return { reason: 'http_error', status };
+  if (failure.code === 'invalid_response') return { reason: 'invalid_response', status };
   // A refusal from a receiver is the same outcome for every 4xx: the read did not answer.
-  if (status < 500) return { reason: 'rejected', status };
-  return { reason: 'http_error', status };
+  return { reason: 'rejected', status };
 }
 
 function isRetryableSummaryFailure(failure: HostedSummaryFailure): boolean {
@@ -223,10 +224,12 @@ export async function withTransientSummaryRetry<T>(
   const maxTimeoutMs = options.maxTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
   const retryDelayMs = options.retryDelayMs ?? TRANSIENT_RETRY_DELAY_MS;
   const sleep = options.sleep ?? delayMs;
+  // Always bound both attempts to a single total deadline so omitting `deadlineAt` still recovers
+  // from fast transient errors without doubling hang latency before fallback.
+  const deadlineAt = options.deadlineAt ?? now() + maxTimeoutMs;
 
   const remainingTimeout = (): number | null => {
-    if (options.deadlineAt === undefined) return maxTimeoutMs;
-    const remaining = options.deadlineAt - now();
+    const remaining = deadlineAt - now();
     return remaining > 0 ? Math.min(maxTimeoutMs, remaining) : null;
   };
 
@@ -241,10 +244,7 @@ export async function withTransientSummaryRetry<T>(
   if (!isRetryableSummaryFailure(firstFailure)) {
     return { ok: false, failure: firstFailure };
   }
-  if (
-    options.deadlineAt !== undefined &&
-    options.deadlineAt - now() <= retryDelayMs + MIN_RETRY_TIMEOUT_MS
-  ) {
+  if (deadlineAt - now() <= retryDelayMs + MIN_RETRY_TIMEOUT_MS) {
     return { ok: false, failure: firstFailure };
   }
   if (retryDelayMs > 0) await sleep(retryDelayMs);

@@ -174,6 +174,70 @@ describe('withTransientSummaryRetry', () => {
     expect(execute).toHaveBeenCalledTimes(1);
     expect(sleep).not.toHaveBeenCalled();
   });
+
+  it('bounds both attempts to one default deadline when deadlineAt is omitted', async () => {
+    let clock = 10_000;
+    const sleep = jest.fn(async (ms: number) => {
+      clock += ms;
+    });
+    const timeouts: number[] = [];
+    const execute = jest.fn(async (timeoutMs: number) => {
+      timeouts.push(timeoutMs);
+      clock += timeoutMs;
+      return { ok: false as const, status: null, code: 'timeout', message: 'timed out' };
+    });
+
+    const result = await withTransientSummaryRetry(execute, {
+      maxTimeoutMs: 5_000,
+      retryDelayMs: 100,
+      sleep,
+      now: () => clock,
+    });
+
+    expect(result).toEqual({ ok: false, failure: { reason: 'timeout', status: null } });
+    expect(timeouts).toEqual([5_000]);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('spends only the remaining default budget on retry after a fast failure', async () => {
+    let clock = 10_000;
+    const sleep = jest.fn(async (ms: number) => {
+      clock += ms;
+    });
+    const timeouts: number[] = [];
+    const execute = jest.fn(async (timeoutMs: number) => {
+      timeouts.push(timeoutMs);
+      clock += 200;
+      return timeouts.length === 1
+        ? { ok: false as const, status: null, code: 'transport_error', message: 'reset' }
+        : { ok: true as const, value: 'ok' };
+    });
+
+    const result = await withTransientSummaryRetry(execute, {
+      maxTimeoutMs: 5_000,
+      retryDelayMs: 100,
+      sleep,
+      now: () => clock,
+    });
+
+    expect(result).toEqual({ ok: true, value: 'ok' });
+    expect(timeouts).toEqual([5_000, 4_700]);
+    expect(sleep).toHaveBeenCalledWith(100);
+  });
+
+  it('does not retry an invalid_response on HTTP 200 and preserves invalid_response reason', async () => {
+    const sleep = jest.fn(async (_ms: number) => undefined);
+    const execute = jest
+      .fn<Promise<RetryExecuteResult>, [number]>()
+      .mockResolvedValueOnce({ ok: false, status: 200, code: 'invalid_response', message: 'bad' });
+
+    const result = await withTransientSummaryRetry(execute, { retryDelayMs: 50, sleep });
+
+    expect(result).toEqual({ ok: false, failure: { reason: 'invalid_response', status: 200 } });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
 });
 
 describe('listHostedSessionSummaries credential classification', () => {

@@ -235,6 +235,69 @@ describe('Session Sync internal client', () => {
     ).resolves.toMatchObject({ ok: false, code: 'invalid_response' });
   });
 
+  it('classifies post-header body disconnects and timeouts as transport/timeout errors, not invalid_response', async () => {
+    const disconnected = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      fetch: (async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error('peer reset mid-body'));
+            },
+          }),
+          { status: 200 }
+        )) as unknown as typeof fetch,
+    });
+    await expect(
+      disconnected.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: null,
+      code: 'transport_error',
+      message: 'The Session Sync response stream failed',
+    });
+
+    const timedOut = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      fetch: (async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new DOMException('The operation timed out', 'TimeoutError'));
+            },
+          }),
+          { status: 200 }
+        )) as unknown as typeof fetch,
+    });
+    await expect(
+      timedOut.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: null,
+      code: 'timeout',
+      message: 'The Session Sync response timed out',
+    });
+
+    const badUtf8 = client(new Response(new Uint8Array([0xff, 0xfe]), { status: 200 }));
+    await expect(
+      badUtf8.api.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toMatchObject({ ok: false, status: 200, code: 'invalid_response' });
+  });
+
   it('refuses a redirect without reading its body or forwarding the token', async () => {
     let cancelled = false;
     const body = new ReadableStream({

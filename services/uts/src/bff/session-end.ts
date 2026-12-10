@@ -11,6 +11,8 @@ import {
 import { endGrant } from '../grants/end';
 import { StoredFeedEntrySchema } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
+import { handleAccountId } from '../sso-authority/prefetch';
+import { lockSubject } from '../subjects/authority-locks';
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
 import {
@@ -89,8 +91,12 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
   const { jkt, jti, expiresAt } = input.assertion;
   if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt)))
     return { outcome: 'assertion_replay' };
-  const state = await webSessionState(tx, input.handleHash);
-  if (!state) return { outcome: 'invalid_session' };
+  const accountId = await handleAccountId(tx, input.handleHash);
+  if (accountId === null) return { outcome: 'invalid_session' };
+  // Order end-all calls on different handles before any session row lock.
+  await lockSubject(tx, accountId);
+  const state = await webSessionState(tx, input.handleHash, 'update');
+  if (state?.session.accountId !== accountId) return { outcome: 'invalid_session' };
   const { session: named, sessionLive, accountActive, accountHeld } = state;
   if (sessionLive && accountActive) {
     const rows = await tx
@@ -100,7 +106,9 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
         and(eq(browserSessions.accountId, named.accountId), eq(browserSessions.status, 'active'))
       )
       .returning({ id: browserSessions.id });
-    if (rows.length === 0) return { outcome: 'invalid_session' };
+    if (!rows.some(row => row.id === named.id)) {
+      throw new Error('End-all did not revoke the initiating session');
+    }
     await auditEnd(tx, input.environment, named, 'all_browser_sessions', rows.length, true);
     return {
       outcome: 'ended',

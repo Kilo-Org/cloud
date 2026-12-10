@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { JtiUse } from '../../src/bff/client-auth';
 import { browserRecoveryCodeChallenge } from '../../src/bff/client-auth';
+import { endAllWebSessions, endWebSession } from '../../src/bff/session-end';
 import { writeSessionAudit } from '../../src/bff/session-audit';
 import {
   type MintResult,
@@ -14,7 +15,7 @@ import {
   type WebSessionStore,
   identityStoreWebSessions,
 } from '../../src/bff/store';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, createUtsDb } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
@@ -26,6 +27,7 @@ import {
   insertBrowserSession,
   insertGatePass,
   sqlStateOf,
+  waitForLockWaiters,
 } from './harness';
 import { AuthorityFixture, type OrgRole } from './sso-stub';
 
@@ -1594,6 +1596,52 @@ describe('end, end-all and device revoke', () => {
     expect(repeat.feedEntries.map(entry => entry.id).sort()).toEqual([sessionId, second].sort());
     expect(await sessions.endAll(handleInput(token()))).toEqual({ outcome: 'invalid_session' });
   });
+
+  it.each(['end', 'end-all'] as const)(
+    'keeps the end-all batch replayable when %s wins the initiating row lock',
+    async first => {
+      const { accountId, sessionId, handle } = await webSession();
+      const other = await insertBrowserSession(owner, accountId);
+      const holder = await db.connect('uts_app_b');
+      const tx = createUtsDb(holder);
+      await holder.query('BEGIN');
+      let drained: Promise<unknown> | undefined;
+      try {
+        const { rows } = await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+        const input = handleInput(handle);
+        const ended =
+          first === 'end' ? await endWebSession(tx, input) : await endAllWebSessions(tx, input);
+        if (ended.outcome !== 'ended') throw new Error('Expected the first sign-out to succeed');
+        const nextInput = handleInput(handle);
+        const competing = first === 'end' ? sessions.endAll(nextInput) : sessions.end(nextInput);
+        drained = Promise.allSettled([competing]);
+        await waitForLockWaiters(owner, rows[0].pid, 1);
+        await holder.query('COMMIT');
+
+        const result = await competing;
+        const replay = await sessions.endAll(handleInput(handle));
+
+        if (first === 'end') {
+          expect(result).toEqual({ outcome: 'invalid_session' });
+          expect(replay).toEqual({ outcome: 'invalid_session' });
+          expect((await sessionRow(other)).status).toBe('active');
+        } else {
+          expect(result).toMatchObject({ outcome: 'already_ended' });
+          const ids = ended.feedEntries.map(entry => entry.id);
+          expect(ids.sort()).toEqual([sessionId, other].sort());
+          expect(replay).toEqual({
+            outcome: 'ended',
+            ended: 0,
+            replayed: true,
+            feedEntries: ended.feedEntries,
+          });
+        }
+      } finally {
+        await holder.query('ROLLBACK');
+        await drained;
+      }
+    }
+  );
 
   it.each([null, 'current_session', 'all_browser_sessions'] as const)(
     'classifies a historical sign_out with audit extent %s',

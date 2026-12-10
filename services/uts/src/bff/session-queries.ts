@@ -80,7 +80,8 @@ export type BrowserSessionState = {
  */
 export async function webSessionState(
   db: UtsDb,
-  handleHash: Uint8Array
+  handleHash: Uint8Array,
+  lock?: 'update'
 ): Promise<BrowserSessionState | undefined> {
   const sessionLive = and(
     eq(browserSessions.status, 'active'),
@@ -88,7 +89,7 @@ export async function webSessionState(
     gt(browserSessions.expiresAt, sql`now()`),
     subjectNotRevoked(db, browserSessions.accountId, browserSessions.handleIssuedAt)
   );
-  const [state] = await db
+  const query = db
     .select({
       session: browserSessions,
       sessionLive: sql<boolean>`${sessionLive}`,
@@ -103,6 +104,7 @@ export async function webSessionState(
     .from(browserSessions)
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
     .where(eq(browserSessions.handleHash, byteaParameter(handleHash)));
+  const [state] = await (lock === 'update' ? query.for('update', { of: browserSessions }) : query);
   return state;
 }
 

@@ -100,6 +100,14 @@ describe('describeStep', () => {
     });
   });
 
+  test('explains why a benchmark call skipped the routes the owner pays for', () => {
+    expect(describeStep({ step: 'managed-routes-only' })).toEqual({
+      title: 'Auto-routing benchmark',
+      detail: 'BYOK and partner providers are not allowed for auto-routing benchmarks.',
+      tone: 'info',
+    });
+  });
+
   test('says the selected BYOK key was only tried first when the request failed over', () => {
     expect(
       describeStep(

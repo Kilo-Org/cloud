@@ -104,6 +104,13 @@ export const SignerKeysAnswerSchema = z
      * it and a verifier of an earlier release drops it.
      */
     heldSigners: z.array(UtsSignerIndexSchema).optional(),
+    /**
+     * Every signer whose keys this answer does not carry from this read: `heldSigners` together
+     * with each signer that answered `misconfigured` or `unavailable`. Sorted and unique. A reader
+     * treats a `kid` of one as unavailable (503), never unknown (401). Optional because a mint
+     * Worker of an earlier release omits it and a reader of an earlier release drops it.
+     */
+    incompleteSigners: z.array(UtsSignerIndexSchema).optional(),
     // Present only when the request asks for it (`SignerKeysRequest`): a feed Worker of the
     // release before feed objects parses the answer strictly and would refuse it. An answer
     // without it holds no feed keys; the feed Worker keeps any it holds.

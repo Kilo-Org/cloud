@@ -97,3 +97,50 @@ describe('SCM-only build authority', () => {
     }
   );
 });
+
+describe('unmanaged requests outside a repository grant', () => {
+  const release = {
+    target: {
+      url: 'https://gitlab.com/gitlab-org/cli/-/releases/v1.124.0/downloads/glab.deb',
+      method: 'GET',
+    },
+    authorization: {},
+  };
+
+  it('admits a request without Authorization or Private-Token when the caller allows the target', async () => {
+    const f = fixture();
+    const allowUnmanagedTarget = vi.fn(
+      (request: { url: URL }) => request.url.hostname === 'gitlab.com'
+    );
+    expect(await admitScopedScmRequest(release, { ...f.deps, allowUnmanagedTarget })).toMatchObject(
+      { ok: true, authority: { type: 'unmanaged' } }
+    );
+    expect(allowUnmanagedTarget).toHaveBeenCalledWith({
+      url: expect.any(URL),
+      method: 'GET',
+      authorizationClass: 'none',
+    });
+  });
+
+  it('denies the same request without the target allowance', async () => {
+    const f = fixture();
+    expect(await admitScopedScmRequest(release, f.deps)).toMatchObject({
+      ok: false,
+      status: 403,
+      code: 'target_denied',
+    });
+  });
+
+  it('still denies a managed credential for a host outside its grant', async () => {
+    const f = fixture();
+    expect(
+      await admitScopedScmRequest(
+        {
+          ...release,
+          authorization: { authorization: `Bearer ${f.build.scm!.alias}` },
+        },
+        { ...f.deps, allowUnmanagedTarget: () => true }
+      )
+    ).toMatchObject({ ok: false, status: 403, code: 'target_denied' });
+  });
+});

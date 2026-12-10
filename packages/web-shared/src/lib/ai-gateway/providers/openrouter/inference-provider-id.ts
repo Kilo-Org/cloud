@@ -5,6 +5,8 @@ import { ByokPrivateProviderIdSchema, type ByokPrivateProviderId } from '@kiloco
 // every web read path compare with the same rule.
 import { normalizeInferenceProviderId as normalizeInferenceProviderIdFromAppShared } from '@kilocode/app-shared/organizations/model-access-providers';
 
+// To sync the provider lists in this file with the live OpenRouter and Vercel AI Gateway
+// catalogs, follow the inference-provider-sync skill (.kilo/skills/inference-provider-sync).
 export const OpenRouterInferenceProviderIdSchema = z.enum([
   'aion-labs',
   'akashml',

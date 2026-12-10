@@ -5,6 +5,7 @@ import type { SessionId } from '../../types/ids.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { protectedProcedure } from '../auth.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { SANDBOX_STATUS_DETAIL_MESSAGES } from '../../shared/sandbox-status.js';
 import {
   CloseTerminalInput,
@@ -45,6 +46,7 @@ export function createSessionTerminalHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
 
           // Generate once so a retry reuses the same creation identity.
@@ -77,6 +79,7 @@ export function createSessionTerminalHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
           const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).terminalResize(
             {
@@ -106,6 +109,7 @@ export function createSessionTerminalHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
 
           const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).terminalClose({

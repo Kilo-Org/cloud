@@ -8,6 +8,7 @@ import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { utsStartPath } from '@/lib/auth/uts-start-path';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
 import { AuthErrorNotification } from '@/components/auth/AuthErrorNotification';
+import { BlockedNotification } from '@/components/auth/BlockedNotification';
 import { NextAuthSignInPage } from '@/components/auth/NextAuthSignInPage';
 import SignUpPage from '@/app/users/sign_up/page';
 import { SIGNUP_STEP_UP_METHODS_PARAM } from '@/lib/auth/redirect-urls';
@@ -120,19 +121,106 @@ export default async function SignInPage({
   const startPath = utsStartPath(params, hint);
 
   if (params.error !== undefined) {
+    const errorCode = typeof params.error === 'string' ? params.error : '';
+    if (errorCode === 'BLOCKED') {
+      return (
+        <AuthPageLayout>
+          <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">
+            {localSignOut && <LocalSignOutNotice />}
+            <BlockedNotification />
+          </div>
+        </AuthPageLayout>
+      );
+    }
+    const appError = [
+      'DIFFERENT-OAUTH',
+      'ACCOUNT-ALREADY-LINKED',
+      'PROVIDER-ALREADY-LINKED',
+      'LINKING-FAILED',
+      'USER-NOT-FOUND',
+      'UNKNOWN-ERROR',
+      'TURNSTILE_REQUIRED',
+      'SYSTEM_ERROR',
+      'INVALID_VERIFICATION',
+      'IP_MISMATCH',
+      'SIGNUP-RATE-LIMITED',
+      'SIGNUP-STEP-UP',
+      'SIGNUP-UNAVAILABLE',
+      'EMAIL-ALREADY-USED',
+      'EMAIL-SIGNUP-DISABLED',
+      'ADMISSION_REQUIRED',
+      'SSO_ERROR',
+      'EMAIL-REQUIRED',
+      'SIGN-IN-METHOD-SSO-REQUIRED',
+    ].includes(errorCode);
+    const retryableAppError =
+      appError &&
+      [
+        'LINKING-FAILED',
+        'UNKNOWN-ERROR',
+        'SYSTEM_ERROR',
+        'SIGNUP-RATE-LIMITED',
+        'SIGNUP-UNAVAILABLE',
+      ].includes(errorCode);
+    const nonRetryable =
+      (appError && !retryableAppError) ||
+      [
+        'AccessDenied',
+        'access_denied',
+        'Configuration',
+        'Verification',
+        'AccountRefused',
+        'account_refused',
+        'ACCOUNT-DELETED',
+      ].includes(errorCode);
     return (
       <AuthPageLayout>
         <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">
           {localSignOut && <LocalSignOutNotice />}
+          {appError && (
+            <AuthErrorNotification
+              error={errorCode}
+              stepUpMethods={
+                typeof params[SIGNUP_STEP_UP_METHODS_PARAM] === 'string'
+                  ? params[SIGNUP_STEP_UP_METHODS_PARAM]
+                  : undefined
+              }
+            />
+          )}
           <h1 className="text-foreground mb-2 text-3xl font-bold tracking-tight">
             The sign-in did not finish.
           </h1>
-          <p className="text-muted-foreground mb-6 text-sm">
-            Your account is unchanged. Start the sign-in again to continue.
-          </p>
-          <Link className="underline" href={startPath}>
-            Start the sign-in again
-          </Link>
+          {nonRetryable ? (
+            <>
+              <p className="text-muted-foreground mb-6 text-sm">
+                Your account is unchanged. This sign-in method cannot continue. Try a different
+                sign-in method, contact your organization admin if your organization requires SSO,
+                or return home.
+              </p>
+              <div className="flex flex-col items-center gap-3">
+                <Button asChild>
+                  <Link href={startPath}>Start the sign-in again</Link>
+                </Button>
+                <Link className="underline" href="/">
+                  Return to Kilo
+                </Link>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="text-muted-foreground mb-6 text-sm">
+                Your account is unchanged. Start the sign-in again to continue.
+              </p>
+              <div className="flex flex-col items-center gap-3">
+                <Button asChild>
+                  <Link href={startPath}>Try again</Link>
+                </Button>
+                <Link className="underline" href="/">
+                  Return to Kilo
+                </Link>
+              </div>
+            </>
+          )}
         </div>
       </AuthPageLayout>
     );

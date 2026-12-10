@@ -4,7 +4,10 @@ import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
@@ -334,6 +337,7 @@ export async function importWorkspaceTabs(
 }
 
 const workspaceTabProcedure = baseProcedure.input(scopeSchema).use(async ({ ctx, input, next }) => {
+  assertSignedOrganizationScope(ctx, input.organizationId ?? undefined);
   if (input.organizationId !== null) await ensureOrganizationAccess(ctx, input.organizationId);
   return next({ ctx: { tabScope: { userId: ctx.user.id, organizationId: input.organizationId } } });
 });

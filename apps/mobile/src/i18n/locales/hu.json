@@ -3873,6 +3873,7 @@
   },
   "authErrors": {
     "differentOauth": "Ezzel az e-mail-címmel már létezik fiók, de más bejelentkezési módot használ. Próbálj másik módot, vagy válaszd ezt: „$t(login.moreSignInOptions)”.",
+    "emailUnverified": "A fiókod áthelyezésének befejezéséhez jelentkezz be e-maillel vagy a böngészőben, és erősítsd meg a fiókodhoz tartozó e-mail-címet.",
     "ssoError": "A szervezeted egyszeri bejelentkezést (SSO) követel meg. Válaszd ezt: „$t(login.moreSignInOptions)”.",
     "blocked": "Ezt a fiókot letiltották. Vedd fel a kapcsolatot az ügyfélszolgálattal.",
     "signupRateLimited": "Túl sok próbálkozás történt. Próbáld újra később.",

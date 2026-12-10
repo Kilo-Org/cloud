@@ -91,6 +91,7 @@ import {
   enrollBitbucketCodeReviewGrant,
   revokeBitbucketCodeReviewGrants,
 } from '@/lib/integrations/platforms/bitbucket/code-review-grant';
+import type { BitbucketOrganizationManagerAuthority } from '@/lib/integrations/platforms/bitbucket/workspace-access-token-organization-authorization';
 import {
   ManualBitbucketCodeReviewTriggerError,
   triggerManualBitbucketCodeReview,
@@ -403,7 +404,12 @@ function manualBitbucketCodeReviewErrorCode(error: ManualBitbucketCodeReviewTrig
 async function ensureBitbucketWorkspaceWebhook(input: {
   organizationId: string;
   workspace: BitbucketCodeReviewWebhookWorkspace;
-  grant: { headers: Headers | undefined; userId: string; keepLive: boolean };
+  grant: {
+    headers: Headers | undefined;
+    userId: string;
+    keepLive: boolean;
+    authority: BitbucketOrganizationManagerAuthority;
+  };
 }): Promise<void> {
   {
     const enrollment = await enrollBitbucketCodeReviewGrant({
@@ -412,6 +418,7 @@ async function ensureBitbucketWorkspaceWebhook(input: {
       organizationId: input.organizationId,
       workspace: input.workspace,
       keepLive: input.grant.keepLive,
+      authority: input.grant.authority,
     });
     if (enrollment.kind === 'denied') {
       throw new TRPCError({
@@ -784,7 +791,12 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             await ensureBitbucketWorkspaceWebhook({
               organizationId: input.organizationId,
               workspace,
-              grant: { headers: ctx.headersList, userId: ctx.user.id, keepLive: true },
+              grant: {
+                headers: ctx.headersList,
+                userId: ctx.user.id,
+                keepLive: true,
+                authority: ctx.organizationAccess.kind === 'member' ? 'member' : 'staff',
+              },
             });
           }
         }
@@ -1616,7 +1628,12 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           await ensureBitbucketWorkspaceWebhook({
             organizationId: input.organizationId,
             workspace,
-            grant: { headers: ctx.headersList, userId: ctx.user.id, keepLive: false },
+            grant: {
+              headers: ctx.headersList,
+              userId: ctx.user.id,
+              keepLive: false,
+              authority: ctx.organizationAccess.kind === 'member' ? 'member' : 'staff',
+            },
           });
 
           const [freshConfig, freshReadiness] = await Promise.all([

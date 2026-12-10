@@ -211,7 +211,8 @@ export async function redeemTicket(
   ticket: unknown,
   audience: unknown,
   purpose: unknown,
-  resource: unknown
+  resource: unknown,
+  includeSourceExpiry = false
 ): Promise<TicketRedeemResult> {
   const redeemers = TICKET_REDEEMERS[deps.config.environment];
   // An own property only: a name such as `constructor` is on every object's prototype.
@@ -256,6 +257,9 @@ export async function redeemTicket(
         audience: parsedAudience.data,
         ...(result.resource === null ? {} : { resource: result.resource }),
         ...(result.orgId === null ? {} : { org: result.orgId }),
+        ...(includeSourceExpiry && result.sourceExpiresAt !== undefined
+          ? { sourceExpiresAt: result.sourceExpiresAt }
+          : {}),
       },
     };
   } catch (error) {

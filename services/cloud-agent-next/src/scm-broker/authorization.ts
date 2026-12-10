@@ -21,7 +21,7 @@ type AuthorizationExtraction =
 
 const NO_AUTHORIZATION_CAPABILITY = { type: 'none' } satisfies AuthorizationExtraction;
 
-type AuthorizationClass =
+export type AuthorizationClass =
   | 'github-managed'
   | 'gitlab-managed'
   | 'bitbucket-managed'

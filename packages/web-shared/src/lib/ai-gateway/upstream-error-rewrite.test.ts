@@ -52,7 +52,7 @@ describe('makeErrorReadable', () => {
 
     const message =
       '[BYOK] Vercel AI Gateway rejected your API key. Check that the key is correct and has not been revoked.';
-    expect(result?.status).toBe(401);
+    expect(result?.status).toBe(422);
     await expect(result?.json()).resolves.toEqual({
       error: message,
       error_type: 'byok_error',
@@ -235,7 +235,7 @@ describe('makeErrorReadable', () => {
         ),
       });
 
-      expect(result?.status).toBe(status);
+      expect(result?.status).toBe(status === 401 || status === 403 ? 422 : status);
       const body = await result?.json();
       const baselineBody = await baseline?.json();
       expect(body).toMatchObject({ error_type: 'byok_error' });
@@ -264,7 +264,7 @@ describe('makeErrorReadable', () => {
 
     const expected =
       '[BYOK] Your API key is invalid or has been revoked. Please check your API key configuration. Provider message: This API key has expired. Create a new API key in OpenCode Console and replace it in your client or secret store.';
-    expect(result?.status).toBe(401);
+    expect(result?.status).toBe(422);
     await expect(result?.json()).resolves.toEqual({
       error: expected,
       error_type: 'byok_error',
@@ -595,17 +595,147 @@ describe('makeErrorReadable', () => {
     });
   });
 
-  it('does not use generic BYOK errors for a null provider set', async () => {
-    await expect(
-      makeErrorReadable({
+  it.each([
+    [
+      401,
+      502,
+      "The model provider rejected Kilo's credentials. Please try again later or choose a different model.",
+    ],
+    [403, 422, 'The model provider refused this request.'],
+  ] as const)(
+    'answers an upstream %i on a Kilo route with %i and no upstream error codes',
+    async (status, expectedStatus, error) => {
+      const result = await makeErrorReadable({
         provider: 'vercel',
         requestedModel: 'anthropic/claude-sonnet-5',
         request,
+        response: Response.json(
+          {
+            type: 'error',
+            error: { type: 'permission_error', message: 'Provider refused the request.' },
+          },
+          { status }
+        ),
+        userByokProviderIds: null,
+      });
+
+      const message = `${error} Provider message: Provider refused the request.`;
+      expect(result?.status).toBe(expectedStatus);
+      await expect(result?.json()).resolves.toEqual({
+        error: message,
+        error_type: 'upstream_error',
+        message,
+      });
+    }
+  );
+
+  it('answers a non-JSON upstream 401 on a Kilo route without a provider message', async () => {
+    const result = await makeErrorReadable({
+      provider: 'openrouter',
+      requestedModel: 'anything',
+      request,
+      response: new Response('Unauthorized', {
+        status: 401,
+        headers: { 'content-type': 'text/plain' },
+      }),
+      userByokProviderIds: null,
+    });
+
+    const message =
+      "The model provider rejected Kilo's credentials. Please try again later or choose a different model.";
+    expect(result?.status).toBe(502);
+    await expect(result?.json()).resolves.toEqual({
+      error: message,
+      error_type: 'upstream_error',
+      message,
+    });
+  });
+
+  it.each([
+    [
+      'openai-chatgpt',
+      'OpenAI rejected your ChatGPT connection. Reconnect it, or choose a different model.',
+    ],
+    [
+      'claude-billing',
+      'Anthropic rejected your Claude connection. Reconnect it, or choose a different model.',
+    ],
+  ] as const)(
+    'answers an upstream 401 on a %s route with 422 and names the caller credential',
+    async (provider, error) => {
+      const result = await makeErrorReadable({
+        provider,
+        requestedModel: 'synthetic-model',
+        request,
+        response: Response.json({ error: { message: 'bad key' } }, { status: 401 }),
+        userByokProviderIds: null,
+      });
+
+      const message = `${error} Provider message: bad key`;
+      expect(result?.status).toBe(422);
+      await expect(result?.json()).resolves.toEqual({
+        error: message,
+        error_type: 'upstream_error',
+        message,
+      });
+    }
+  );
+
+  it.each(['partner', 'custom', 'custom-public'] as const)(
+    'answers an upstream 401 on a %s route with 502 without blaming Kilo',
+    async provider => {
+      const result = await makeErrorReadable({
+        provider,
+        requestedModel: 'synthetic-model',
+        request,
         response: Response.json({}, { status: 401 }),
         userByokProviderIds: null,
-      })
-    ).resolves.toBeUndefined();
+      });
+
+      const message =
+        "This model's provider rejected its credentials. Please try again later or choose a different model.";
+      expect(result?.status).toBe(502);
+      await expect(result?.json()).resolves.toEqual({
+        error: message,
+        error_type: 'upstream_error',
+        message,
+      });
+    }
+  );
+
+  it('drops an oversized upstream 403 body instead of buffering it', async () => {
+    const result = await makeErrorReadable({
+      provider: 'openrouter',
+      requestedModel: 'synthetic-model',
+      request,
+      response: Response.json({ error: { message: 'x'.repeat(64 * 1024) } }, { status: 403 }),
+      userByokProviderIds: null,
+    });
+
+    const message = 'The model provider refused this request.';
+    expect(result?.status).toBe(422);
+    await expect(result?.json()).resolves.toEqual({
+      error: message,
+      error_type: 'upstream_error',
+      message,
+    });
   });
+
+  it.each([401, 403] as const)(
+    'answers a BYOK upstream %i with 422 and a byok_error body',
+    async status => {
+      const result = await makeErrorReadable({
+        provider: 'vercel',
+        requestedModel: 'anthropic/claude-sonnet-5',
+        request,
+        response: Response.json({}, { status }),
+        userByokProviderIds: ['anthropic'],
+      });
+
+      expect(result?.status).toBe(422);
+      await expect(result?.json()).resolves.toMatchObject({ error_type: 'byok_error' });
+    }
+  );
 
   it.each([null, ['anthropic']] as const)(
     'keeps provider routing errors ahead of generic BYOK rejection with provider set %j',

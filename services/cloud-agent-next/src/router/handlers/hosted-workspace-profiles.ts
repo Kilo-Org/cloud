@@ -10,7 +10,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
 import { getPgDb } from '../../db/pg.js';
-import { assertHostedTenant } from '../../hosted-tenant.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { protectedProcedure } from '../auth.js';
 
 const hostedWorkspaceProfileSummarySchema = z
@@ -70,7 +70,7 @@ export const listHostedWorkspaceProfiles = protectedProcedure
   .query(async ({ input, ctx }) => {
     const db = getPgDb(ctx.env);
     const organizationId = input.kilocodeOrganizationId;
-    assertHostedTenant(ctx.hostedTenant, organizationId);
+    assertHostedTenant(effectiveHostedTenant(ctx), organizationId);
     if (
       organizationId !== undefined &&
       !(await hasOrganizationAccess(db, {
@@ -82,7 +82,8 @@ export const listHostedWorkspaceProfiles = protectedProcedure
     }
 
     // An organization-bound hosted CLI token sees no personal profiles or personal default.
-    const personal = !ctx.hostedTenant || ctx.hostedTenant.organizationId === null;
+    const effectiveTenant = effectiveHostedTenant(ctx);
+    const personal = !effectiveTenant || effectiveTenant.organizationId === null;
     const [personalProfiles, organizationProfiles] = await Promise.all([
       personal ? listProfiles(db, { type: 'user', id: ctx.userId }) : Promise.resolve([]),
       organizationId === undefined
@@ -110,7 +111,7 @@ export const setHostedWorkspacePersonalDefaultProfile = protectedProcedure
   .output(setHostedWorkspacePersonalDefaultProfileOutput)
   .mutation(async ({ input, ctx }) => {
     // The personal default is personal data: an organization-bound token cannot change it.
-    assertHostedTenant(ctx.hostedTenant, null);
+    assertHostedTenant(effectiveHostedTenant(ctx), null);
     await setDefaultProfile(getPgDb(ctx.env), input.profileId, {
       type: 'user',
       id: ctx.userId,
@@ -122,7 +123,7 @@ export const clearHostedWorkspacePersonalDefaultProfile = protectedProcedure
   .input(clearHostedWorkspacePersonalDefaultProfileInput)
   .output(clearHostedWorkspacePersonalDefaultProfileOutput)
   .mutation(async ({ input, ctx }) => {
-    assertHostedTenant(ctx.hostedTenant, null);
+    assertHostedTenant(effectiveHostedTenant(ctx), null);
     await clearDefaultProfile(getPgDb(ctx.env), input.profileId, {
       type: 'user',
       id: ctx.userId,

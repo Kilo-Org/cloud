@@ -14,6 +14,7 @@ import {
 } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { orgAuthorityIsMember, orgAuthorityRole } from '../subjects/selected-sso';
+import { allowsRefreshGrant } from '../third-party/store';
 
 const refreshGrants = alias(refreshGrantsTable, 'grant_row');
 const thirdPartyGrantFamilies = alias(thirdPartyGrantFamiliesTable, 'family');
@@ -120,6 +121,8 @@ export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       revision: refreshGrants.widgetRevision,
       authTime: deviceSessions.authTime,
       amr: deviceSessions.amr,
+      /** The SSO organization the interactive sign-in proved, for the `sso_org` claim. */
+      ssoOrganizationId: deviceSessions.ssoOrganizationId,
       /**
        * The grant itself is live: its row and device session are active and unexpired. It says
        * nothing about the account, so a read can compare it with `accountActive` and `accountHeld`
@@ -175,7 +178,8 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       AND ${thirdPartyGrantFamilies.expiresAt} > now()
       AND ${thirdPartyConsents.status} = 'active'
       AND ${accounts.status} = 'active'
-      AND (SELECT client.status FROM ${thirdPartyClients} AS client WHERE client.client_id = ${thirdPartyGrantFamilies.clientId}) = 'active')`,
+      AND ${thirdPartyClients.status} = 'active'
+      AND ${allowsRefreshGrant})`,
     })
     .from(thirdPartyRefreshTokens)
     .innerJoin(
@@ -184,6 +188,7 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
     )
     .innerJoin(thirdPartyConsents, eq(thirdPartyConsents.id, thirdPartyGrantFamilies.consentId))
     .innerJoin(accounts, eq(accounts.id, thirdPartyGrantFamilies.accountId))
+    .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, thirdPartyGrantFamilies.clientId))
     .where(sql`${thirdPartyRefreshTokens.tokenHash} = ${tokenHash}`);
   const [row] = await (lock
     ? query.for('update', { of: [thirdPartyRefreshTokens, thirdPartyGrantFamilies] })

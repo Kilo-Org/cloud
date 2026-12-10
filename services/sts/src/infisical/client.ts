@@ -113,8 +113,7 @@ export type CrudWriteResult =
   | {
       status: 'unreachable';
       detail: string;
-      /** True when the mutation may still commit (no HTTP response was received). */
-      uncertain?: boolean;
+      mutationOutcome?: 'not_applied' | 'unknown';
     };
 
 const CrudSecretSchema = z.looseObject({
@@ -170,7 +169,7 @@ async function readCappedJson(response: Response, limit: number): Promise<unknow
   } catch {
     // A mid-body disconnect is a transport failure, never a parsed answer: callers settle
     // their execution claim from this typed error instead of hanging.
-    throw new ManagerUnreachableError('manager response stream failed', null, true);
+    throw new ManagerUnreachableError('manager response stream failed', null);
   }
   const bytes = new Uint8Array(size);
   let offset = 0;
@@ -214,12 +213,7 @@ class ManagerUnreachableError extends Error {
   constructor(
     readonly detail: string,
     readonly retryAfterMs: number | null,
-    /**
-     * True when the request may have reached the manager (transport failure or timeout
-     * after sending): a mutation in that state may still commit, so callers must not
-     * treat the outcome as a confirmed non-write.
-     */
-    readonly uncertain = false
+    readonly requestNotSent = false
   ) {
     super(detail);
     this.name = 'ManagerUnreachableError';
@@ -233,13 +227,9 @@ function retryAfterMs(response: Response): number | null {
 
 /** Status-only detail: no response body is kept, because a body can echo request data. */
 function unreachableFor(response: Response, action: string): ManagerUnreachableError {
-  // A 5xx means the request reached the manager (or its gateway) and may have been
-  // applied before the failure: for a mutation that outcome is uncertain. Only a 2xx
-  // or 4xx answer (or a pre-send failure) confirms the mutation did not land.
   return new ManagerUnreachableError(
     `manager ${action} failed with status ${response.status}`,
-    response.status === 429 ? retryAfterMs(response) : null,
-    response.status >= 500
+    response.status === 429 ? retryAfterMs(response) : null
   );
 }
 
@@ -254,7 +244,7 @@ async function managerFetch(
 ): Promise<Response> {
   const remainingMs = deadlineMs === undefined ? Number.POSITIVE_INFINITY : deadlineMs - Date.now();
   if (remainingMs <= 0) {
-    throw new ManagerUnreachableError('manager operation deadline exceeded', null);
+    throw new ManagerUnreachableError('manager operation deadline exceeded', null, true);
   }
   try {
     // Workerd rejects `redirect: 'error'` ("Invalid redirect value") before sending. `manual` is the
@@ -270,8 +260,7 @@ async function managerFetch(
     const timedOut = error instanceof Error && error.name === 'TimeoutError';
     throw new ManagerUnreachableError(
       timedOut ? 'manager request timed out' : 'manager request failed',
-      null,
-      true
+      null
     );
   }
 }
@@ -843,8 +832,10 @@ export class InfisicalClient {
       deadlineMs?: number;
     }
   ): Promise<CrudWriteResult> {
+    let mutationOutcome: 'not_applied' | 'unknown' = 'not_applied';
     try {
       const token = await this.login(params.deadlineMs);
+      mutationOutcome = 'unknown';
       const response = await managerFetch(
         `${this.config.baseUrl}/api/v4/secrets/${encodeURIComponent(params.key)}`,
         {
@@ -863,7 +854,16 @@ export class InfisicalClient {
       if (response.status === 401 || response.status === 403) this.token = null;
       if (response.status === 404) return { status: 'not_found' };
       if (response.status === 409) return { status: 'conflict' };
-      if (!response.ok) throw unreachableFor(response, 'crud write');
+      if (!response.ok) {
+        return {
+          status: 'unreachable',
+          detail: `manager crud write failed with status ${response.status}`,
+          mutationOutcome:
+            response.status === 400 || response.status === 401 || response.status === 403
+              ? 'not_applied'
+              : 'unknown',
+        };
+      }
       const body: unknown = await readCappedJson(response, CRUD_MUTATION_MAX_BYTES);
       if (typeof body === 'object' && body !== null && 'approval' in body) {
         throw new ManagerUnreachableError('manager mutation requires approval', null);
@@ -875,7 +875,11 @@ export class InfisicalClient {
       return { status: 'ok', version: parsed.data.secret.version };
     } catch (error) {
       if (error instanceof ManagerUnreachableError) {
-        return { status: 'unreachable', detail: error.detail, uncertain: error.uncertain };
+        return {
+          status: 'unreachable',
+          detail: error.detail,
+          mutationOutcome: error.requestNotSent ? 'not_applied' : mutationOutcome,
+        };
       }
       throw error;
     }

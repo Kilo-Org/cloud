@@ -3873,6 +3873,7 @@
   },
   "authErrors": {
     "differentOauth": "I-akhawunti enaleli kheli le-imeyili isivele ikhona ngenye indlela yokungena. Zama enye indlela noma usebenzise '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Ukuze uqedele ukudlulisa i-akhawunti yakho, ngena nge-imeyili noma ngesiphequluli sakho ukuze uqinisekise ikheli le-imeyili le-akhawunti.",
     "ssoError": "Inhlangano yakho idinga i-SSO. Sebenzisa '$t(login.moreSignInOptions)'.",
     "blocked": "Le akhawunti ivinjiwe. Sicela uxhumane nethimba losizo.",
     "signupRateLimited": "Imizamo eminingi kakhulu. Sicela uzame futhi kamuva.",

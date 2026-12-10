@@ -16,9 +16,9 @@ import {
   isTransientPartitionError,
   provisionWebhookEventPartitions,
   pruneExpiredWebhookEventSignatures,
+  WEBHOOK_EVENTS_RETENTION_DAYS,
 } from '@/lib/integrations/db/webhook-event-partitions';
 
-const RETENTION_DAYS = 60;
 const BATCH_SIZE = 2_500;
 const MAX_BATCHES_PER_RUN = 2;
 
@@ -128,7 +128,9 @@ export async function GET(request: Request) {
   }
 
   try {
-    const cutoffDate = new Date(Date.now() - RETENTION_DAYS * 24 * 60 * 60 * 1_000).toISOString();
+    const cutoffDate = new Date(
+      Date.now() - WEBHOOK_EVENTS_RETENTION_DAYS * 24 * 60 * 60 * 1_000
+    ).toISOString();
 
     let deletedCount = 0;
     let hasMore = false;

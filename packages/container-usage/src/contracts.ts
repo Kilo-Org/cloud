@@ -39,6 +39,12 @@ const usageContextBaseSchema = z
     actor: billingActorSchema,
     onBehalfOf: billingSubjectSchema.optional(),
     sessionId: z.string().min(1).max(256).optional(),
+    /**
+     * The workspace that owns compute without a chat. A zero-chat sandbox has no
+     * session, so its usage is attributed to the workspace instead of inventing
+     * a session identity.
+     */
+    workspaceId: z.string().min(1).max(256).optional(),
     metadata: metadataSchema.optional(),
   })
   .strict();
@@ -67,6 +73,13 @@ function validateAttribution(
       code: 'custom',
       path: ['onBehalfOf'],
       message: 'User actors cannot set onBehalfOf',
+    });
+  }
+  if (context.sessionId !== undefined && context.workspaceId !== undefined) {
+    refinement.addIssue({
+      code: 'custom',
+      path: ['workspaceId'],
+      message: 'Usage is attributed to a session or a workspace, never both',
     });
   }
   if (context.subject.type === 'user' && context.actor.id !== context.subject.id) {

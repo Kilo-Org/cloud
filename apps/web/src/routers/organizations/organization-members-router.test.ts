@@ -3,6 +3,7 @@ import {
   createCallerForUser,
   createSessionCallerForUser,
 } from '@/routers/test-utils';
+import { organizationsMembersRouter } from './organization-members-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   createOrganization,
@@ -18,6 +19,7 @@ import {
   organization_invitations,
   organization_membership_removals,
   organization_memberships,
+  organization_sso_domains,
   organization_user_limits,
   organizations,
   external_side_effect_outbox,
@@ -265,6 +267,47 @@ describe('organizations members trpc router', () => {
           },
         ],
       });
+    });
+
+    it('refuses members of another organization when the credential signs a different organization', async () => {
+      const caller = organizationsMembersRouter.createCaller({
+        user: memberUser,
+        userBearerFamily: 'uts',
+        signedOrganizationId: crypto.randomUUID(),
+      });
+      await expect(
+        caller.search({ organizationId: testOrganization.id, query: 'regular' })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    });
+
+    it('requires an SSO sign-in before searching an SSO organization', async () => {
+      const organization = await createOrganization('SSO member search', regularUser.id);
+      try {
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'sso-search-' + crypto.randomUUID() + '.example.test',
+        });
+        await db
+          .update(organizations)
+          .set({ external_org_id: 'org_' + crypto.randomUUID() })
+          .where(eq(organizations.id, organization.id));
+        const caller = organizationsMembersRouter.createCaller({
+          user: regularUser,
+          userBearerFamily: 'uts',
+          utsInteractiveSso: { amr: ['oauth'] },
+        });
+        await expect(
+          caller.search({ organizationId: organization.id, query: 'regular' })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'This organization requires SSO sign-in',
+        });
+      } finally {
+        await db.delete(organizations).where(eq(organizations.id, organization.id));
+      }
     });
 
     it('refuses a Kilo admin who holds no membership of their own', async () => {

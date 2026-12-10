@@ -165,16 +165,16 @@ describe('dropExpiredWebhookEventPartitions', () => {
   test('keeps a day until all of it is past the retention window', async () => {
     await provisionWebhookEventPartitions(db, new Date('2020-04-01T10:00:00.000Z'));
     // The 2020-04-01 partition ends at 2020-04-02 00:00, which falls out of the
-    // 60-day window at 2020-06-01 00:00 and not a second earlier.
+    // 30-day window at 2020-05-02 00:00 and not a second earlier.
     const oneSecondEarly = await dropExpiredWebhookEventPartitions(
       db,
-      new Date('2020-05-31T23:59:59.000Z')
+      new Date('2020-05-01T23:59:59.000Z')
     );
     expect(oneSecondEarly.dropped).toEqual([]);
 
     const atBoundary = await dropExpiredWebhookEventPartitions(
       db,
-      new Date('2020-06-01T00:00:00.000Z')
+      new Date('2020-05-02T00:00:00.000Z')
     );
     expect(atBoundary.dropped).toEqual(['webhook_events_v2_2020_04_01']);
   });
@@ -259,7 +259,7 @@ describe('pruneExpiredWebhookEventSignatures', () => {
     const now = new Date('2026-11-19T10:00:00.000Z');
     const at = (daysAgo: number) => new Date(now.getTime() - daysAgo * DAY_MS).toISOString();
     await db.insert(webhook_event_signatures).values(
-      [61, 59].map(daysAgo => ({
+      [31, 29].map(daysAgo => ({
         event_signature: `signature-${daysAgo}`,
         webhook_event_id: crypto.randomUUID(),
         webhook_event_created_at: at(daysAgo),
@@ -273,6 +273,6 @@ describe('pruneExpiredWebhookEventSignatures', () => {
     const remaining = await db
       .select({ signature: webhook_event_signatures.event_signature })
       .from(webhook_event_signatures);
-    expect(remaining).toEqual([{ signature: 'signature-59' }]);
+    expect(remaining).toEqual([{ signature: 'signature-29' }]);
   });
 });

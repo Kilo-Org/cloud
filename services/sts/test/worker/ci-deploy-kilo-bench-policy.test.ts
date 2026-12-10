@@ -99,6 +99,22 @@ describe('shipped ci-deploy-kilo-bench policy', () => {
     expect(policyIndex.get('staging', WORKLOAD)).toBeNull();
   });
 
+  it('refuses the bootstrap permission for a changed repository ID or workflow', () => {
+    const policy = policyIndex.get('production', WORKLOAD);
+    if (policy?.identity.kind !== 'github-oidc') throw new Error('missing bench deploy policy');
+    for (const identity of [
+      { ...policy.identity, repositoryId: '1160413908' },
+      {
+        ...policy.identity,
+        jobWorkflowRefs: ['Kilo-Org/kilo-bench/.github/workflows/other.yml@refs/heads/main'],
+      },
+    ]) {
+      expect(policyFileProblems({ ...policy, identity }).join('\n')).toContain(
+        'Workers Scripts Write requires scriptTags'
+      );
+    }
+  });
+
   it.each(['push', 'workflow_dispatch'])('issues it to the deploy job on %s', async event => {
     const { verify } = await fixture('production');
     expect(await verify(claims({ event }))).toMatchObject({

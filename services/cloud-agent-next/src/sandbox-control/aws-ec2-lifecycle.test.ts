@@ -289,16 +289,18 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(f.workspace().allocation).not.toHaveProperty('env');
     await f.controller.validateAdmission(ref);
     await f.controller.confirmAdmission(ref);
+    expect(await f.controller.verifyCurrentDisk('retired-ref')).toBe(false);
+    expect(await f.controller.verifyCurrentDisk(ref)).toBe(true);
     expect(f.documents.has(firstKey)).toBe(false);
-    expect(await f.controller.stop(firstAllocation)).toBe('pending');
+    expect(await f.controller.stopVerified(ref)).toBe('pending');
     await expect(f.controller.reserve(nextAllocation)).rejects.toMatchObject({ code: 'stopping' });
     // The VM writes its clean stop through its grant, so the grant outlives the running VM.
     expect(f.egress.revoke).not.toHaveBeenCalled();
     f.state('stopped');
-    expect(await f.controller.stop(firstAllocation)).toBe('ready');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
     expect(f.workspace().allocation.granted).toBeUndefined();
     const controller = f.restartController();
-    expect(await controller.hasRetainedWorkspace()).toBe(true);
+    expect(await controller.hasRetainedWorkspace(f.workspace().generation)).toBe(true);
     const wakeRef = await controller.reserve(nextAllocation);
     await controller.launch(wakeRef, startup, 5000);
     expect(f.events).toEqual([
@@ -313,7 +315,39 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(f.workspace().instanceId).toBe(instanceId);
     expect(awsEc2LaunchKey(f.workspace())).not.toBe(firstKey);
     expect(await controller.stop(firstAllocation)).toBe('ready');
-    expect(f.ec2.stop).toHaveBeenCalledTimes(1);
+    expect(f.workspace().rootVolume).toBe(root.id);
+    expect(f.ec2.runInstance).toHaveBeenCalledTimes(1);
+    expect(f.ec2.stop).toHaveBeenCalledExactlyOnceWith(instanceId);
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+  });
+
+  it('does not retire a verified root when its instance is gone on Wake', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const generation = f.workspace().generation;
+    f.state('terminated');
+    await expect(f.controller.hasRetainedWorkspace(generation)).rejects.toMatchObject({
+      code: 'stopping',
+    });
+    expect(f.workspace()).toMatchObject({ phase: 'retained', rootVolume: root.id });
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+    expect(f.ec2.deleteVolume).not.toHaveBeenCalled();
+    expect(f.ec2.runInstance).toHaveBeenCalledTimes(1);
+  });
+
+  it('cannot stop or terminate an unadmitted instance on the verified path', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    expect(await f.controller.verifyCurrentDisk(ref)).toBe(false);
+    expect(await f.controller.stopVerified(ref)).toBe('pending');
+    expect(f.ec2.stop).not.toHaveBeenCalled();
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+    expect(f.workspace()).toMatchObject({ phase: 'active', rootVolume: root.id });
   });
 
   it('retains a stopped VM only after the stack proxy drops its grant', async () => {
@@ -365,6 +399,28 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(f.ec2.terminate).not.toHaveBeenCalled();
     expect(await f.controller.hasRetainedWorkspace()).toBe(true);
     expect(f.workspace().instanceMissingSince).toBeUndefined();
+  });
+
+  it('retires a verified generation after repeated absence of both instance and disk', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const generation = f.workspace().generation;
+    f.ec2.describeInstance.mockResolvedValue(null);
+    await expect(f.controller.hasRetainedWorkspace(generation)).rejects.toMatchObject({
+      code: 'stopping',
+    });
+    expect(f.workspace().instanceMissingSince).toBeDefined();
+    f.advanceTime(6 * 60_000);
+    await expect(f.controller.hasRetainedWorkspace(generation)).rejects.toMatchObject({
+      code: 'stopping',
+    });
+    f.deleteTestVolumes();
+    expect(await f.controller.hasRetainedWorkspace(generation)).toBe(false);
+    expect(await f.controller.hasRetainedWorkspace()).toBe(false);
   });
 
   it('does not destroy a retained disk on one missing observation', async () => {
@@ -460,6 +516,23 @@ describe('EC2 retained workspace lifecycle', () => {
     });
     expect(f.objects.putLaunch).not.toHaveBeenCalled();
     expect(f.egress.grant).not.toHaveBeenCalled();
+  });
+
+  it('refuses to verify a live root disk that fails the retained volume checks', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.makeUnencrypted();
+    await expect(f.controller.verifyCurrentDisk(ref)).rejects.toMatchObject({
+      code: 'invalid_configuration',
+    });
+    await expect(f.controller.stopVerified(ref)).rejects.toMatchObject({
+      code: 'invalid_configuration',
+    });
+    expect(f.ec2.stop).not.toHaveBeenCalled();
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+    expect(f.workspace().rootVolume).toBe(root.id);
   });
 
   it('refuses admission once the grant is gone', async () => {

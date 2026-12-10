@@ -753,9 +753,26 @@ describe('PAT routes', () => {
     expect(await response.json()).toMatchObject({ error: 'org_mismatch' });
   });
 
+  it('refuses an org-bound PAT for a personal token, before any statement', async () => {
+    const fake = fakeAccount({});
+    const response = await call(
+      request('/account/pats', {
+        method: 'POST',
+        token: await accessToken(),
+        json: { name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE, org: ORG },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: 'org_mismatch' });
+    expect(fake.calls).toEqual([]);
+  });
+
   it.each([
     ['invalid_session', 401],
     ['org_denied', 403],
+    ['org_sso_required', 403],
+    ['unavailable', 503],
     ['limit_reached', 409],
   ] as const)('answers %s with %i', async (outcome, status) => {
     const fake = fakeAccount({ createPat: async () => ({ outcome }) });

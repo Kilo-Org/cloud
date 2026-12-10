@@ -892,7 +892,7 @@ describe('handleSystemOneRequest', () => {
   });
 
   it.each([
-    { features: ['org-123'], status: 403 },
+    { features: ['org-123'], status: 404 },
     { features: [], status: 200 },
   ])(
     'rejects a request when the organization disabled OpenRouter, with feature organizations $features',
@@ -910,7 +910,7 @@ describe('handleSystemOneRequest', () => {
       const response = await handleSystemOneRequest(makeRequest());
 
       expect(response.status).toBe(status);
-      if (status === 403) {
+      if (status === 404) {
         await expect(response.json()).resolves.toMatchObject({
           error:
             'This request would be routed through OpenRouter, which your organization has disabled.',
@@ -2209,7 +2209,7 @@ describe('handleSystemOneRequest', () => {
 
         const response = await handleSystemOneRequest(makeRequest());
 
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(404);
         await expect(response.json()).resolves.toMatchObject({
           error:
             'No eligible provider can serve the selected model. Please enable provider: typesafe-ai, digitalocean',
@@ -2302,7 +2302,7 @@ describe('handleSystemOneRequest', () => {
 
       const response = await handleSystemOneRequest(makeRequest());
 
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(404);
       await expect(response.json()).resolves.toMatchObject({ error_type: 'provider_not_allowed' });
       expect(mockedFetch).not.toHaveBeenCalled();
       expect(deferredUsageCallbacks()).toHaveLength(0);

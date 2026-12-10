@@ -197,6 +197,27 @@ describe('create card page', () => {
       'challenges.cloudflare.com'
     );
   });
+
+  it('renders the widget on a native email card whose start ran no Turnstile', async () => {
+    const row = pending({
+      provider: 'email',
+      method: 'email_code',
+      turnstilePassed: false,
+      clientId: null,
+      name: null,
+      hostedDomain: null,
+    });
+    const { methods } = methodsWith({ readSignUp: async () => row });
+    const response = await handleSignUpRequest(
+      cardRequest(`/signin/create?id=${row.id}`, cookieFor(row.id)),
+      '/signin/create',
+      methods
+    );
+    expect(response?.status).toBe(200);
+    const html = await response?.text();
+    expect(html).toContain('cf-turnstile');
+    expect(html).toContain('data-action="create-account"');
+  });
 });
 
 describe('create card post', () => {
@@ -246,6 +267,95 @@ describe('create card post', () => {
     const cookies = response?.headers.get('Set-Cookie') ?? '';
     expect(cookies).toContain('__Host-uts_session=');
     expect(cookies).toContain(`${signUpCookieName(row.id)}=; Path=/; Max-Age=0`);
+  });
+
+  it('requires the token on a native email card and keeps the card when no verifier is configured', async () => {
+    const row = pending({
+      provider: 'email',
+      method: 'email_code',
+      turnstilePassed: false,
+      clientId: null,
+      name: null,
+      hostedDomain: null,
+    });
+    const create = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'web-account-1' }));
+    // No verifier configured: the submission must not silently skip the check.
+    const unavailable = await handleSignUpRequest(
+      postRequest({ id: row.id, [TURNSTILE_RESPONSE_FIELD]: 'ok' }, cookieFor(row.id)),
+      '/signin/create',
+      methodsWith({ readSignUp: async () => row }, { create }).methods
+    );
+    expect(unavailable?.status).toBe(503);
+    expect(create).not.toHaveBeenCalled();
+    // With a verifier, the token is checked and only then does the create run.
+    const refused = await handleSignUpRequest(
+      postRequest({ id: row.id, [TURNSTILE_RESPONSE_FIELD]: 'bad' }, cookieFor(row.id)),
+      '/signin/create',
+      methodsWith(
+        { readSignUp: async () => row },
+        { create, turnstile: async token => (token === 'ok' ? 'passed' : 'refused') }
+      ).methods
+    );
+    expect(refused?.status).toBe(400);
+    expect(create).not.toHaveBeenCalled();
+    const signed = await handleSignUpRequest(
+      postRequest({ id: row.id, [TURNSTILE_RESPONSE_FIELD]: 'ok' }, cookieFor(row.id)),
+      '/signin/create',
+      methodsWith(
+        {
+          readSignUp: async () => row,
+          completeSignUp: async () => ({
+            outcome: 'signed_in',
+            signedIn: {
+              sessionId: 's-1',
+              accountId: 'web-account-1',
+              accountCreated: true,
+              methodLinked: false,
+            },
+            returnTo: row.returnTo,
+            provider: 'email',
+            method: 'email_code',
+          }),
+        },
+        { create, turnstile: async token => (token === 'ok' ? 'passed' : 'refused') }
+      ).methods
+    );
+    expect(create).toHaveBeenCalledExactlyOnceWith({
+      provider: 'email',
+      email: row.email,
+      admissionId: row.admissionId,
+      clientIp: '203.0.113.9',
+    });
+    expect(signed?.status).toBe(303);
+  });
+
+  it('fails closed with 503 on the native email card while mail is unavailable, and never creates', async () => {
+    const row = pending({
+      provider: 'email',
+      method: 'email_code',
+      turnstilePassed: false,
+      clientId: null,
+      name: null,
+      hostedDomain: null,
+    });
+    const create = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'web-account-1' }));
+    const { methods } = methodsWith(
+      { readSignUp: async () => row },
+      { create, settings: { ...SETTINGS, mail: { status: 'unavailable' } } }
+    );
+    const shown = await handleSignUpRequest(
+      cardRequest(`/signin/create?id=${row.id}`, cookieFor(row.id)),
+      '/signin/create',
+      methods
+    );
+    expect(shown?.status).toBe(503);
+    const submitted = await handleSignUpRequest(
+      postRequest({ id: row.id, [TURNSTILE_RESPONSE_FIELD]: 'ok' }, cookieFor(row.id)),
+      '/signin/create',
+      methods
+    );
+    expect(submitted?.status).toBe(503);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('keeps the sign-in hint for a failure way back and drops it only on the signed-in redirect', async () => {
@@ -785,6 +895,37 @@ describe('create card follow-ups', () => {
     expect(response?.status).toBe(503);
     expect(response?.headers.get('Set-Cookie')).toBeNull();
     expect(await response?.text()).toContain(`href="/signin/create?id=${row.id}"`);
+  });
+
+  it('links a transient card GET back to the card but a permanent one to a fresh sign-in', async () => {
+    const row = pending();
+    const transient = methodsWith({
+      readSignUp: async () => {
+        throw storeFailure('retryable');
+      },
+    }).methods;
+    const retry = await handleSignUpRequest(
+      cardRequest(`/signin/create?id=${row.id}`, cookieFor(row.id)),
+      '/signin/create',
+      transient
+    );
+    expect(retry?.status).toBe(503);
+    expect(await retry?.text()).toContain(`href="/signin/create?id=${row.id}"`);
+
+    const permanent = methodsWith({
+      readSignUp: async () => {
+        throw storeFailure('permanent');
+      },
+    }).methods;
+    const stopped = await handleSignUpRequest(
+      cardRequest(`/signin/create?id=${row.id}`, cookieFor(row.id)),
+      '/signin/create',
+      permanent
+    );
+    expect(stopped?.status).toBe(500);
+    const html = (await stopped?.text()) ?? '';
+    expect(html).toContain('/users/sign_in');
+    expect(html).not.toContain(`href="/signin/create?id=${row.id}"`);
   });
 
   it('keeps a sealed device continuation through a step-up tile', async () => {

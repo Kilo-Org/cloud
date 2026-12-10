@@ -3943,6 +3943,7 @@
   },
   "authErrors": {
     "differentOauth": "Un compte utilise déjà cette adresse e-mail avec une autre méthode de connexion. Essayez une autre méthode ou utilisez « $t(login.moreSignInOptions) ».",
+    "emailUnverified": "Pour terminer le transfert de votre compte, connectez-vous par e-mail ou dans votre navigateur afin de confirmer l’adresse e-mail associée.",
     "ssoError": "Votre organisation exige une connexion SSO. Utilisez « $t(login.moreSignInOptions) ».",
     "blocked": "Ce compte a été bloqué. Veuillez contacter l'assistance.",
     "signupRateLimited": "Trop de tentatives. Veuillez réessayer plus tard.",

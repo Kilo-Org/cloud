@@ -16,6 +16,7 @@ type WorkspacePreviewRequest = {
   kiloUserId: string;
   worktreeId: string;
   expectedOrganizationId: string | null;
+  workspace?: CloudAgentWorkspaceSummary;
 };
 
 export async function requireCurrentWorkspaceAccess(
@@ -50,7 +51,7 @@ export async function requireCurrentWorkspaceAccess(
 export async function resolveWorkspacePreviewTarget(
   request: WorkspacePreviewRequest
 ): Promise<ResolvedPreviewTarget> {
-  const workspace = await requireCurrentWorkspaceAccess(request);
+  const workspace = request.workspace ?? (await requireCurrentWorkspaceAccess(request));
   const root = workspace.sessions[0];
   if (root === undefined) return { status: 'not_running' };
   const metadata = await readSessionMetadata(

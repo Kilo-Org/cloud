@@ -3873,6 +3873,7 @@
   },
   "authErrors": {
     "differentOauth": "Helbide elektroniko honekin badago kontu bat saioa hasteko beste metodo batekin. Probatu beste metodo bat edo erabili '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Kontuaren migrazioa amaitzeko, berretsi kontuko helbide elektronikoa posta elektronikoz edo arakatzailean saioa hasita.",
     "ssoError": "Zure erakundeak SSO eskatzen du. Erabili '$t(login.moreSignInOptions)'.",
     "blocked": "Kontu hau blokeatu da. Jarri harremanetan laguntza-taldearekin.",
     "signupRateLimited": "Saiakera gehiegi. Saiatu berriro geroago.",

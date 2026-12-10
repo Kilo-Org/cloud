@@ -43,6 +43,8 @@ export type HonoContext = {
     // The verified UTS grant's sign-in record and whether it is an interactive user token.
     uts_amr?: readonly string[] | undefined;
     uts_interactive?: boolean;
+    uts_token_org?: string | undefined;
+    uts_sso_org?: string | undefined;
     // The UTS contract of the route, named before the bearer middleware runs. A route without one
     // is served by the legacy credential only.
     uts_route?: AttributionUserRoute;

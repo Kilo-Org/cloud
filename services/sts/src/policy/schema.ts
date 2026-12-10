@@ -27,6 +27,7 @@ import { z } from 'zod';
 import {
   CLOUDFLARE_ACCOUNT_SHARED_ACROSS_ENVIRONMENTS,
   CLOUDFLARE_DEPLOY_PINS,
+  CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
   type CloudflareDeployPins,
   DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
   GITHUB_APP_INSTALLATIONS,
@@ -497,6 +498,9 @@ export const Q71_CLOUDFLARE_DEPLOY_CARVE_OUT = {
   jobWorkflowRefs: [
     'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main',
   ],
 } as const;
@@ -527,14 +531,21 @@ const CloudflarePermissionGroupSchema = z.strictObject({
   scope: z.enum(['account', 'zone']),
 });
 
+// https://developers.cloudflare.com/workers/configuration/routing/routes/#validity
+const CloudflareRoutePatternSchema = z
+  .string()
+  .max(256)
+  .regex(
+    /^(?:https?:\/\/)?(?:\*\.?)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?:\/[^\s*?#<>\\]*\*?)?$/i
+  );
+
 /**
  * One Cloudflare deploy-token grant (design 4.5, 6.3 `dynamic`): the permission set a GitHub
  * deploy job's token carries, its lifetime, and the workload's limits. `intendedScripts` names the
  * Workers the job deploys (empty for a job that deploys none) and `intendedRoutes` the zone route
- * patterns it may add or change, for audit and review only. `scriptTags` maps a Worker of
- * `intendedScripts` to its Cloudflare script tag: a mint that names that Worker carries
- * `pins.perWorkerScriptsGroup` on that tag instead of the account-wide `Workers Scripts Write`
- * group. Without it, or for a Worker it does not map, a mint cannot be scoped to one Worker.
+ * patterns it may add or change for audit and review. `scriptTags` maps each Worker to its Cloudflare script tag.
+ * A mint selects one tag by name, or every tag when `allowAllScripts` is set and the request
+ * names no Worker. The mint uses `Individual Workers Editor` on those tags, never account-wide.
  */
 export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
@@ -549,7 +560,8 @@ export const CloudflareDeployGrantSchema = z.strictObject({
     .max(64)
     .default([]),
   scriptTags: z.record(CloudflareDeployScriptSchema, CloudflareIdSchema).optional(),
-  intendedRoutes: z.array(z.string().min(1).max(256)).max(16).default([]),
+  allowAllScripts: z.literal(true).optional(),
+  intendedRoutes: z.array(CloudflareRoutePatternSchema).max(16).default([]),
   ttlSeconds: z
     .number()
     .int()
@@ -1108,6 +1120,89 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
   return problems;
 }
 
+const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
+  'ci-deploy-o11y': 'deploy-o11y.yml',
+  'ci-deploy-sts': 'deploy-sts.yml',
+  'ci-deploy-uts': 'deploy-uts.yml',
+  'ci-deploy-uts-feed': 'deploy-uts-feed.yml',
+};
+const KILOAPPS_IO_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
+
+function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
+  const { identity } = policy;
+  if (
+    identity.kind !== 'github-oidc' ||
+    identity.repositoryOwnerId !== KILO_ORG_CLOUD_REPOSITORY.repositoryOwnerId ||
+    identity.environment !== 'production' ||
+    !sameList(policy.environments, ['production']) ||
+    !sameList(identity.refs, [GITHUB_PRODUCTION_REF]) ||
+    identity.directWorkflow !== undefined ||
+    identity.jobWorkflowEvents !== undefined ||
+    identity.legacySubject !== undefined ||
+    identity.repoContextRef !== undefined
+  ) {
+    return false;
+  }
+  if (policy.workload === 'ci-deploy-bouncer') {
+    return (
+      identity.repository === 'Kilo-Org/bouncer' &&
+      identity.repositoryId === '1395255492' &&
+      sameList(identity.jobWorkflowRefs, [
+        'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main',
+      ]) &&
+      identity.callerWorkflowRefs === undefined &&
+      sameList(identity.events, ['push'])
+    );
+  }
+  return (
+    Object.hasOwn(CUSTOM_DOMAIN_CLOUD_WORKFLOWS, policy.workload) &&
+    identity.repository === KILO_ORG_CLOUD_REPOSITORY.repository &&
+    identity.repositoryId === KILO_ORG_CLOUD_REPOSITORY.repositoryId &&
+    sameList(identity.jobWorkflowRefs, [
+      `Kilo-Org/cloud/.github/workflows/${CUSTOM_DOMAIN_CLOUD_WORKFLOWS[policy.workload]}@refs/heads/main`,
+    ]) &&
+    sameList(identity.callerWorkflowRefs ?? [], [
+      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
+    ]) &&
+    sameList(identity.events, ['workflow_run', 'schedule', 'workflow_dispatch'])
+  );
+}
+
+/**
+ * o11y's Basin Pipelines upload fails with Cloudflare 10164 under Individual Workers Editor.
+ * The bench workflow deploys both Workers with one token; only dashboard has a script tag until
+ * the first ingest deploy creates its Worker. Remove each exception when its blocker is gone.
+ */
+function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant): boolean {
+  const { identity } = policy;
+  if (
+    identity.kind !== 'github-oidc' ||
+    identity.repositoryOwnerId !== KILO_ORG_CLOUD_REPOSITORY.repositoryOwnerId ||
+    identity.environment !== 'production' ||
+    !sameList(policy.environments, ['production'])
+  ) {
+    return false;
+  }
+  switch (policy.workload) {
+    case 'ci-deploy-o11y':
+      return matchesCustomDomainDeployIdentity(policy) && sameList(entry.intendedScripts, ['o11y']);
+    case 'ci-deploy-kilo-bench':
+      return (
+        identity.repository === 'Kilo-Org/kilo-bench' &&
+        identity.repositoryId === '1160413907' &&
+        identity.directWorkflow === true &&
+        sameList(identity.jobWorkflowRefs ?? [], [
+          'Kilo-Org/kilo-bench/.github/workflows/deploy-prod.yml@refs/heads/main',
+        ]) &&
+        sameList(entry.intendedScripts, ['kilo-bench-dashboard', 'kilo-bench-ingest'])
+      );
+    default:
+      return false;
+  }
+}
+
 /**
  * A Cloudflare deploy-token grant serves only a GitHub job bound to a protected GitHub environment.
  * While staging and production share one Cloudflare account
@@ -1174,41 +1269,66 @@ function cloudflareDeployProblems(
   if (hasDuplicates(entry.intendedScripts)) {
     problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedScripts contains a duplicate`);
   }
-  if (entry.scriptTags !== undefined) {
-    for (const script of Object.keys(entry.scriptTags)) {
+  const hasAccountWideScripts = entry.permissionGroups.some(
+    group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
+  );
+  if (
+    hasAccountWideScripts &&
+    entry.scriptTags === undefined &&
+    !allowsAccountWideScripts(policy, entry)
+  ) {
+    problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: Workers Scripts Write requires scriptTags`);
+  }
+  if (
+    entry.allowAllScripts === true &&
+    (entry.scriptTags === undefined || entry.intendedScripts.length < 2)
+  ) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: allowAllScripts requires scriptTags for at least two Workers`
+    );
+  }
+  const { scriptTags } = entry;
+  if (scriptTags !== undefined) {
+    for (const script of Object.keys(scriptTags)) {
       if (!entry.intendedScripts.includes(script)) {
         problems.push(
           `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script}, which intendedScripts does not list`
         );
       }
     }
-    const tags = Object.values(entry.scriptTags);
+    const tags = Object.values(scriptTags);
     if (new Set(tags).size !== tags.length) {
       problems.push(
         `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps two Workers to one script tag`
       );
     }
-    if (Object.keys(entry.scriptTags).length > 0) {
-      if (
-        !entry.permissionGroups.some(
-          group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
-        )
-      ) {
-        problems.push(
-          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags needs the account-wide Workers Scripts Write group the per-Worker mint replaces`
-        );
-      }
-      if (pins.perWorkerScriptsGroup.id === pins.scriptsWriteGroupId) {
-        problems.push(
-          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: the pins name one group as both the account-wide and the per-Worker script group`
-        );
-      }
+    if (
+      tags.length === 0 ||
+      entry.intendedScripts.some(script => !Object.hasOwn(scriptTags, script))
+    ) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags must map every Worker in intendedScripts`
+      );
+    }
+    if (pins.perWorkerScriptsGroup.id === pins.scriptsWriteGroupId) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: the pins name one group as both the account-wide and the per-Worker script group`
+      );
     }
   }
   if (hasDuplicates(entry.intendedRoutes)) {
     problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutes contains a duplicate`);
   }
   for (const group of entry.permissionGroups) {
+    if (
+      group.id === CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID &&
+      entry.intendedRoutes.length === 0 &&
+      !(sameList(entry.zones, [KILOAPPS_IO_ZONE_ID]) && matchesCustomDomainDeployIdentity(policy))
+    ) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: Workers Routes Write requires zone patterns in intendedRoutes or a pinned Custom Domain workload and zone`
+      );
+    }
     if (FORBIDDEN_PERMISSION_GROUP_NAME.test(group.name)) {
       problems.push(
         `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permission group ${group.name} administers tokens or members`

@@ -3873,6 +3873,7 @@
   },
   "authErrors": {
     "differentOauth": "Ekziston tashmë një llogari me këtë adresë emaili dhe me një metodë tjetër hyrjeje. Provo një metodë tjetër ose përdor '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Për të përfunduar transferimin e llogarisë, hyr me email ose nga shfletuesi për të konfirmuar adresën e emailit të llogarisë.",
     "ssoError": "Organizata jote kërkon SSO. Përdor '$t(login.moreSignInOptions)'.",
     "blocked": "Kjo llogari është bllokuar. Kontakto ekipin e mbështetjes.",
     "signupRateLimited": "Ke bërë shumë përpjekje. Provo përsëri më vonë.",

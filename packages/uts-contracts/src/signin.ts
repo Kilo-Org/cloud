@@ -176,5 +176,6 @@ export const TicketRedemptionSchema = z.strictObject({
   audience: UtsAudienceSchema,
   resource: UtsTicketResourceSchema.optional(),
   org: z.uuid().optional(),
+  sourceExpiresAt: z.number().int().positive().optional(),
 });
 export type TicketRedemption = z.infer<typeof TicketRedemptionSchema>;

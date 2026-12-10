@@ -174,12 +174,12 @@ export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
  * or billing data. Minted only by the broker exchange, with `act` naming Kilo MCP.
  */
 export const KILO_API_MCP_READ_SCOPE = 'kilo-api:mcp.read';
-/** The fixed v1 catalog permissions that can be delegated after third-party consent. */
+/** Third-party consent to invoke the non-guarded Kilo MCP catalog. */
 export const KILO_MCP_CATALOG_INVOKE_SCOPE = 'kilo-mcp:catalog.invoke';
 /**
  * The Kilo API call a `kilo-mcp:catalog.invoke` consent delegates to. One token names one exact
- * procedure path in its signed `target`, with no user, organization, usage or billing data beyond
- * what that procedure itself reads.
+ * non-guarded procedure path in its signed `target`; admin and debug actions stay excluded at
+ * every layer, and an input organization must match the grant's signed tenant.
  */
 export const KILO_API_MCP_CALL_SCOPE = 'kilo-api:mcp.call';
 export const KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE =
@@ -298,9 +298,10 @@ export const PAGES_DEV_TOOLS_USE_SCOPE = 'pages-dev:tools.use';
  */
 export const KILO_MCP_CATALOG_CONSENT_TEXT =
   "Read your Kilo tool catalog and Kilo's global preferred models and model provider names through Kilo MCP";
-/** Consent for the fixed v1 invoke list, distinct from the read-only grant. */
+/** Consent for the full non-guarded invoke surface, distinct from the read-only grant. */
 export const KILO_MCP_CATALOG_INVOKE_CONSENT_TEXT =
-  'Let this app read Kilo account, usage, model, and agent profile data and change your profile, agent profiles, and model preferences through Kilo MCP. Admin and debug actions are excluded.';
+  'Let this app use the full Kilo API through Kilo MCP to read data and take actions. ' +
+  'Admin and debug actions are excluded.';
 
 /** The audience of the AI gateway (`apps/ai-gateway`), the one gateway user resource. */
 export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';

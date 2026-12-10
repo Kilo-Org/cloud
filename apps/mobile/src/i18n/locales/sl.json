@@ -4013,6 +4013,7 @@
   },
   "authErrors": {
     "differentOauth": "Račun s tem e-poštnim naslovom že obstaja, vendar uporablja drug način prijave. Poskusi drug način ali izberi »$t(login.moreSignInOptions)«.",
+    "emailUnverified": "Za dokončanje prenosa računa potrdi njegov e-poštni naslov tako, da se prijaviš prek e-pošte ali v brskalniku.",
     "ssoError": "Tvoja organizacija zahteva SSO. Izberi »$t(login.moreSignInOptions)«.",
     "blocked": "Ta račun je blokiran. Obrni se na podporo.",
     "signupRateLimited": "Preveč poskusov. Poskusi znova pozneje.",

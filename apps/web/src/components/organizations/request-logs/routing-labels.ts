@@ -610,6 +610,12 @@ export function describeStep(
         tone: 'info',
       };
     }
+    case 'managed-routes-only':
+      return {
+        title: 'Auto-routing benchmark',
+        detail: 'BYOK and partner providers are not allowed for auto-routing benchmarks.',
+        tone: 'info',
+      };
     case 'chatgpt':
       return {
         title: 'ChatGPT subscription',

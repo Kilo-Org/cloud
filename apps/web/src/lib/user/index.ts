@@ -188,6 +188,7 @@ import {
   agent_briefing_preferences,
   cli_sessions_v2,
   cli_session_retirements,
+  web_session_signout_attempts,
 } from '@kilocode/db/schema';
 import { lockAccountErasure } from '@/lib/usage-analytics/routing-usage-lock';
 import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
@@ -1512,7 +1513,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  * - kiloclaw_admin_audit_logs (actor PII nulled, target_user_id anonymized)
  * - admin_action_audit_logs (actor PII nulled, user target_id anonymized)
  * - GitHub and GitLab webhook payloads and headers in the R2 webhook events
- *   bucket (retained until the bucket's 60-day lifecycle rule deletes them;
+ *   bucket (retained until the bucket's 30-day lifecycle rule deletes them;
  *   their webhook_events_v2 rows are deleted below)
  * - auth_audit_logs (retained until pruned; user_id anonymized and the
  *   subject email hash nulled on the user's rows, and on rows owned by no
@@ -1716,6 +1717,12 @@ export async function anonymizeCloudUserData(
       anthropic_user_profile_id: null,
     })
     .where(eq(kilocode_users.id, userId));
+
+  // Sign-out receipts only record that the account ended its sessions; erasure removes the
+  // user-linked identifiers they carry.
+  await tx
+    .delete(web_session_signout_attempts)
+    .where(eq(web_session_signout_attempts.kilo_user_id, userId));
 
   await tx
     .delete(cli_session_retirements)

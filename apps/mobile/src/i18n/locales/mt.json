@@ -4083,6 +4083,7 @@
   },
   "authErrors": {
     "differentOauth": "Diġà jeżisti kont b'dan l-indirizz tal-email li juża metodu differenti ta' dħul. Ipprova metodu ieħor jew uża '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Biex tlesti t-trasferiment tal-kont tiegħek, idħol bl-email jew mill-brawżer tiegħek biex tikkonferma l-indirizz tal-email tal-kont.",
     "ssoError": "L-organizzazzjoni tiegħek teħtieġ SSO. Uża '$t(login.moreSignInOptions)'.",
     "blocked": "Dan il-kont ġie bblokkat. Ikkuntattja t-tim tal-appoġġ.",
     "signupRateLimited": "Wisq tentattivi. Jekk jogħġbok erġa' pprova aktar tard.",

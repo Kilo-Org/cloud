@@ -119,8 +119,18 @@ function webReturnUrl(
   return `${base}#${fragment.toString()}`;
 }
 
-const INVALID_LINK =
-  '<p>This confirmation link is invalid or has expired. Start the approval again from the admin page.</p>';
+function invalidLinkPage(deps: SignInDeps): Response {
+  const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
+  const href = origin === null ? '/admin/secrets' : `${origin}/admin/secrets`;
+  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}`;
+  const signInHref = origin === null ? signIn : `${origin}${signIn}`;
+  return page(
+    'Confirm secret change',
+    'message',
+    `<p>This confirmation link is invalid or has expired. Start the approval again from the admin page.</p><p><a class="button" href="${escapeHtml(href)}">Return to the admin secrets page</a></p><p><a href="${escapeHtml(signInHref)}">If you are signed out of Kilo, sign in here first</a></p>`,
+    400
+  );
+}
 
 /**
  * Recovery goes back to the Web admin page with its re-auth flag, never to a UTS-only
@@ -157,7 +167,7 @@ export async function handleSecretCrudConfirmPage(
   const url = new URL(request.url);
   const ref = challengeRefOf(url);
   if (ref === null) {
-    return page('Confirm secret change', 'message', INVALID_LINK, 400);
+    return invalidLinkPage(deps);
   }
   const session = await requestSession(request, deps);
   if (session === null || session.hasHandle !== true) {
@@ -165,10 +175,10 @@ export async function handleSecretCrudConfirmPage(
   }
   const canonical = await canonicalOf(deps, ref);
   if (canonical === null || canonical.approverSub !== session.accountId) {
-    return page('Confirm secret change', 'message', INVALID_LINK, 400);
+    return invalidLinkPage(deps);
   }
   const body = `<p>You are confirming a production secret change decision.</p>
-<dl>
+<dl class="details">
 <dt>Decision</dt><dd><strong>${escapeHtml(canonical.decision.toUpperCase())}</strong></dd>
 <dt>Operation</dt><dd><strong>${escapeHtml(canonical.operation.toUpperCase())}</strong></dd>
 <dt>Environment</dt><dd><code>${escapeHtml(canonical.environment)}</code></dd>
@@ -177,7 +187,7 @@ export async function handleSecretCrudConfirmPage(
 <dt>Request</dt><dd><code>${escapeHtml(ref.requestId)}</code></dd>
 <dt>Nonce</dt><dd><code>${escapeHtml(ref.nonce)}</code></dd>
 </dl>
-<div id="secret-crud-confirm" data-request-id="${escapeHtml(ref.requestId)}" data-nonce="${escapeHtml(ref.nonce)}"></div>
+<div id="secret-crud-confirm" data-request-id="${escapeHtml(ref.requestId)}" data-nonce="${escapeHtml(ref.nonce)}" hidden></div>
 <button type="button" id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>`;
   return secretCrudConfirmPage(body, deps.config.relyingParty.rpId);
 }

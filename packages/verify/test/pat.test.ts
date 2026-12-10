@@ -385,6 +385,19 @@ describe('two cache layers keyed by the full hash', () => {
     expect(lookup.hashes).toHaveLength(2);
   });
 
+  it('finds a revocation on a refresh route while the held list is still warm', async () => {
+    h.feed.headIssuedAt = Date.now() - 2_000;
+    expect(await verify()).toMatchObject({ ok: true, credential: 'pat' });
+    await drain(h.background);
+    h.feed.headIssuedAt = Date.now();
+    h.feed.list = { ...emptyList(), revokedPatIds: new Set(['pat-1']) };
+    expect(await verify(pat, { feed: 'refresh' })).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'pat_revoked',
+    });
+  });
+
   it('keys shared entries by workload and hash, never by the PAT', async () => {
     await verify();
     await drain(h.background);

@@ -81,6 +81,7 @@ export async function awsEgressFixture(options: { now?: () => number } = {}) {
       transaction: unexpected('update'),
     } as unknown as Parameters<typeof createAwsSandboxEgress>[0]['operationStorage'],
     readPolicy: () => ({ allowlist: context.allowlist, audit: context.audit }),
+    networkSecretExcludedUrls: () => (env.WORKER_URL ? [env.WORKER_URL] : []),
     resolveEc2Configuration,
     now: () => options.now?.() ?? now,
   });

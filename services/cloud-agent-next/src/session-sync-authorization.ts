@@ -132,7 +132,14 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
         }),
         handle,
         originProof,
-        'ingest-binding'
+        'ingest-binding',
+        false,
+        // The uploaded session may be a sibling root of the handle's own chat; the Session DO
+        // reads that session's own lease for the verified incarnation. Only a named upload
+        // carries the upload intent: an identity exchange has no transcript to write and must
+        // not depend on the lease, just as legacy ingest and root export do not.
+        sessionID,
+        ...(sessionID === undefined ? [] : (['session-sync'] as const))
       )
     );
     if (
@@ -187,10 +194,20 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
       // Native capture can arrive before the wrapper's ancestry event. Do not discard pending uploads.
       if (!owned) throw new Error('Native session ownership is not available');
     }
+    // A hosted session accepts no write without both the authenticated allocation and the
+    // producer epoch committed for exactly this runtime incarnation. The epoch fences writes that
+    // were already admitted when a wrapper restarts inside the same allocation.
+    const hostedProducer = credential.hostedProducer;
     return cloudAgentSyncAuthorizationSchema.parse({
       userID: claims.userId,
       ...(credential.organizationId ? { organizationID: credential.organizationId } : {}),
       expiresAt: claims.exp * 1000,
+      ...(hostedProducer === undefined
+        ? {}
+        : {
+            allocationID: hostedProducer.allocationID,
+            producerEpoch: hostedProducer.producerEpoch,
+          }),
     });
   }
 }

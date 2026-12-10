@@ -3873,6 +3873,7 @@
   },
   "authErrors": {
     "differentOauth": "Bu elektron pochta manziliga boshqa kirish usulidan foydalanadigan hisob allaqachon bog'langan. Boshqa usulni sinab ko'ring yoki '$t(login.moreSignInOptions)' orqali davom eting.",
+    "emailUnverified": "Hisobni ko‘chirishni yakunlash uchun elektron pochta orqali yoki brauzerda tizimga kiring va hisobingizning elektron pochta manzilini tasdiqlang.",
     "ssoError": "Tashkilotingiz SSO orqali kirishni talab qiladi. '$t(login.moreSignInOptions)' orqali davom eting.",
     "blocked": "Bu hisob bloklangan. Iltimos, qo‘llab-quvvatlash xizmatiga murojaat qiling.",
     "signupRateLimited": "Juda ko'p urinish bo'ldi. Keyinroq qayta urinib ko'ring.",

@@ -4013,6 +4013,7 @@
   },
   "authErrors": {
     "differentOauth": "Paskyra su šiuo el. pašto adresu jau yra, bet joje naudojamas kitas prisijungimo būdas. Išbandyk kitą būdą arba pasirink „$t(login.moreSignInOptions)“.",
+    "emailUnverified": "Kad užbaigtum paskyros perkėlimą, prisijunk el. paštu arba naršyklėje ir patvirtink paskyros el. pašto adresą.",
     "ssoError": "Tavo organizacija reikalauja prisijungti per SSO. Pasirink „$t(login.moreSignInOptions)“.",
     "blocked": "Ši paskyra užblokuota. Susisiek su pagalbos komanda.",
     "signupRateLimited": "Per daug bandymų. Bandyk dar kartą vėliau.",

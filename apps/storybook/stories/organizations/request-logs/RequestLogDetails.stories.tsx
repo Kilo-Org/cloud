@@ -262,6 +262,48 @@ const kiloGatewayDetails: RequestLogDetails = {
   },
 };
 
+const autoRoutingBenchmarkDetails: RequestLogDetails = {
+  request: {
+    ...request,
+    model: 'google/gemini-4-hydrogen',
+    requested_model: 'google/gemini-4-hydrogen',
+    provider: 'vercel',
+    inference_provider: 'Google',
+    api_kind: 'chat_completions',
+  },
+  metadata: {
+    status: 'available',
+    routing: {
+      requested_model: 'google/gemini-4-hydrogen',
+      api_kind: 'chat_completions',
+      owner_type: 'organization',
+      steps: [
+        { step: 'custom-llm', outcome: 'skipped', reason: 'no-match' },
+        { step: 'managed-routes-only' },
+        {
+          step: 'kilo',
+          outcome: 'selected',
+          gateway: 'vercel',
+          bounded_spending: false,
+          kilo_ignored_providers: [],
+        },
+      ],
+      byok_candidates: [],
+      result: {
+        kind: 'provider',
+        route: 'kilo',
+        provider_type: 'vercel',
+        byok_provider_ids: [],
+        payer: 'kilo',
+        is_free: false,
+      },
+      enkrypt: null,
+      enkrypt_output: null,
+      byok_failover_attempts: [],
+    },
+  },
+};
+
 const chatGptTurnedOffDetails: RequestLogDetails = {
   request: {
     ...request,
@@ -814,6 +856,18 @@ export const KiloGateway: Story = {
       cost_microdollars: 41_250,
     },
     details: kiloGatewayDetails,
+  },
+};
+
+export const AutoRoutingBenchmark: Story = {
+  args: {
+    row: {
+      ...row,
+      model: 'google/gemini-4-hydrogen',
+      provider: 'Google',
+      is_user_byok: false,
+    },
+    details: autoRoutingBenchmarkDetails,
   },
 };
 

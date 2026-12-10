@@ -864,7 +864,6 @@ describe('organization Bitbucket router', () => {
       actorUserId: billingManager.id,
       accessToken: 'ATCT-manager-secret',
       createWorkflowGrant: expect.any(Function),
-      retireWorkflowGrant: expect.any(Function),
     });
   });
 });

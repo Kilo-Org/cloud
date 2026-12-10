@@ -57,6 +57,8 @@ import { jktOfParameter } from './dpop';
 import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
 import { audiencesOfResources, paramsOf, parseScopes, targetMismatch } from './params';
 import { CodeChallengeSchema } from './pkce';
+import { prefersHtml } from '../http-negotiation';
+import { appOriginOf, escapeHtml, page } from '../signin/pages';
 
 /**
  * GET /authorize: OAuth 2.1 authorization code with PKCE S256 (design 5.4). The client id and the
@@ -173,9 +175,100 @@ export type AuthorizeDeps = {
   attestation: AttestationService;
 };
 
+/** Marks a content-negotiated `/authorize` error so caches never serve one caller's shape to another. */
+function withVary(response: Response): Response {
+  response.headers.set('Vary', 'Accept, Sec-Fetch-Mode');
+  return response;
+}
+
+const DIRECT_ERROR_COPY: Partial<Record<OAuthErrorCode, string>> = {
+  invalid_request:
+    'This sign-in request is malformed or names a return address Kilo does not trust, so it cannot continue. Return to Kilo and start sign-in again from the app.',
+  invalid_client:
+    'This app is not recognized by Kilo. Return to Kilo, and contact the app developer if you expected it to work.',
+  unauthorized_client:
+    'This app cannot sign in with a browser in this environment. Return to Kilo, and contact the app developer if you expected it to work.',
+  invalid_scope:
+    'This app asked for permissions Kilo cannot grant. Return to Kilo and start sign-in again, or contact the app developer.',
+  unsupported_response_type:
+    'This app asked for a sign-in response Kilo does not grant. Return to Kilo and start sign-in again from the app.',
+  invalid_target:
+    'This app asked to sign in to a service Kilo cannot grant. Return to Kilo and start sign-in again from the app.',
+};
+
 /** An error before the redirect URI is trusted: shown, never redirected. */
-function directError(error: OAuthErrorCode, description: string, status = 400): Response {
-  return oauthError(error, status, description);
+function directError(
+  request: Request,
+  appOrigin: string | null,
+  error: OAuthErrorCode,
+  description: string,
+  status = 400,
+  headers: Record<string, string> = {}
+): Response {
+  if (!prefersHtml(request)) return withVary(oauthError(error, status, description, headers));
+  const explanation =
+    status === 405
+      ? 'This sign-in request uses a method Kilo does not accept. Open it from the app that started sign-in, or return to Kilo and start again.'
+      : (DIRECT_ERROR_COPY[error] ??
+        'This sign-in request cannot continue. Return to Kilo and start sign-in again from the app.');
+  const home =
+    appOrigin === null
+      ? ''
+      : `\n<p><a class="button" href="${escapeHtml(appOrigin)}">Return to Kilo</a></p>`;
+  const response = page(
+    'Sign-in request',
+    'message',
+    `<p>${escapeHtml(explanation)}</p>${home}`,
+    status
+  );
+  for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  return withVary(response);
+}
+
+/** A retryable pre-trust failure for a browser navigation: same status and `Retry-After`, a retry. */
+function retryPage(
+  request: Request,
+  status: number,
+  retryAfterSeconds: number,
+  message: string
+): Response {
+  const retryUrl = new URL(request.url);
+  // A POST retry must never replay as a bare GET `/authorize`, which could auto-approve an
+  // existing consent: `prompt=consent` forces the user to review it again (src/third-party/consent.ts).
+  if (request.method === 'POST') retryUrl.searchParams.set('prompt', 'consent');
+  const retryHref = `${UTS_AUTHORIZE_PATH}${retryUrl.search}`;
+  const minutes = Math.floor(retryAfterSeconds / 60);
+  const seconds = retryAfterSeconds % 60;
+  const wait =
+    retryAfterSeconds >= 60
+      ? `Wait ${minutes} minute${minutes === 1 ? '' : 's'}${seconds === 0 ? '' : ` and ${seconds} second${seconds === 1 ? '' : 's'}`}, then try again.`
+      : `Wait ${retryAfterSeconds} second${retryAfterSeconds === 1 ? '' : 's'}, then try again.`;
+  const response = page(
+    'Sign-in unavailable',
+    'message',
+    `<p>${escapeHtml(message)} ${escapeHtml(wait)}</p>\n<p><a class="button" href="${escapeHtml(retryHref)}">Try again</a></p>`,
+    status
+  );
+  response.headers.set('Retry-After', String(retryAfterSeconds));
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  return withVary(response);
+}
+
+/** A fixed deployment fault (the web client's keys are unconfigured): terminal, never a retry promise. */
+function configFaultPage(appOrigin: string | null): Response {
+  const home =
+    appOrigin === null
+      ? ''
+      : `\n<p><a class="button" href="${escapeHtml(appOrigin)}">Return to Kilo</a></p>`;
+  const response = page(
+    'Sign-in unavailable',
+    'message',
+    `<p>Sign-in is not configured on this environment. Contact support or return to Kilo.</p>${home}`,
+    503
+  );
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  return withVary(response);
 }
 
 function redirect(location: URL): Response {
@@ -187,7 +280,14 @@ function redirect(location: URL): Response {
 
 export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') {
-    return oauthError('invalid_request', 405, 'use GET', { Allow: 'GET, POST' });
+    return directError(
+      request,
+      appOriginOf(deps.config.environment),
+      'invalid_request',
+      'use GET',
+      405,
+      { Allow: 'GET, POST' }
+    );
   }
   const searchParams = new URL(request.url).searchParams;
   const params = paramsOf(searchParams);
@@ -195,10 +295,20 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   const clientIdParam = params.one('client_id');
   const redirectParam = params.one('redirect_uri');
   if (clientIdParam.status !== 'present') {
-    return directError('invalid_request', 'client_id is required once');
+    return directError(
+      request,
+      appOriginOf(deps.config.environment),
+      'invalid_request',
+      'client_id is required once'
+    );
   }
   if (redirectParam.status !== 'present') {
-    return directError('invalid_request', 'redirect_uri is required once');
+    return directError(
+      request,
+      appOriginOf(deps.config.environment),
+      'invalid_request',
+      'redirect_uri is required once'
+    );
   }
   const redirectUri = redirectParam.value;
   const identity = identifyClient(clientIdParam.value);
@@ -207,7 +317,12 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   let webKeys: ClientKeys | undefined;
   if (identity.kind === 'first_party') {
     if (!isRegisteredRedirect(identity.client, redirectUri, deps.config)) {
-      return directError('invalid_request', 'redirect_uri is not registered for this client');
+      return directError(
+        request,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        'redirect_uri is not registered for this client'
+      );
     }
     if (!clientServedIn(identity.client, deps.attestation.kind)) {
       if (deps.attestation.kind === 'refused' && deps.attestation.problems.length > 0) {
@@ -219,6 +334,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         );
       }
       return directError(
+        request,
+        appOriginOf(deps.config.environment),
         'unauthorized_client',
         'this client needs device attestation, which this environment is not configured to verify'
       );
@@ -233,21 +350,44 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   } else if (identity.kind === 'third_party') {
     const resolved = await deps.clients(identity.clientId, requestNetwork(request).clientIp);
     if (resolved.kind === 'unavailable') {
-      return temporarilyUnavailable(resolved.retryAfterSeconds);
+      return prefersHtml(request)
+        ? retryPage(request, 503, resolved.retryAfterSeconds, 'Sign-in is not available right now.')
+        : withVary(temporarilyUnavailable(resolved.retryAfterSeconds));
     }
     if (resolved.kind === 'rate_limited') {
-      return oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
-        'Retry-After': String(resolved.retryAfterSeconds),
-      });
+      return prefersHtml(request)
+        ? retryPage(request, 429, resolved.retryAfterSeconds, 'Too many requests.')
+        : withVary(
+            oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
+              'Retry-After': String(resolved.retryAfterSeconds),
+            })
+          );
     }
-    if (resolved.kind === 'refused') return directError('invalid_client', 'unknown client', 401);
+    if (resolved.kind === 'refused')
+      return directError(
+        request,
+        appOriginOf(deps.config.environment),
+        'invalid_client',
+        'unknown client',
+        401
+      );
     const record = resolved.client;
     if (!record.authorizationCode) {
-      return directError('unauthorized_client', 'this client does not use authorization_code');
+      return directError(
+        request,
+        appOriginOf(deps.config.environment),
+        'unauthorized_client',
+        'this client does not use authorization_code'
+      );
     }
     // A copy cached under an earlier rule is checked again, never trusted.
     if (!record.redirectUris.includes(redirectUri) || !isAllowedThirdPartyRedirect(redirectUri)) {
-      return directError('invalid_request', 'redirect_uri is not registered for this client');
+      return directError(
+        request,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        'redirect_uri is not registered for this client'
+      );
     }
     client = {
       kind: 'third_party',
@@ -257,14 +397,28 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     };
   } else if (webClient?.kind === 'confidential_web') {
     if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
-      return directError('invalid_request', 'redirect_uri is not registered for this client');
+      return directError(
+        request,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        'redirect_uri is not registered for this client'
+      );
     }
     const keySet = await deps.web.keys();
-    if (keySet.status !== 'ready') return webClientUnavailable();
+    if (keySet.status !== 'ready')
+      return prefersHtml(request)
+        ? configFaultPage(appOriginOf(deps.config.environment))
+        : withVary(webClientUnavailable());
     webKeys = keySet.keys;
     client = { kind: 'confidential_web', clientId: webClient.clientId, name: webClient.name };
   } else {
-    return directError('invalid_client', 'unknown client', 401);
+    return directError(
+      request,
+      appOriginOf(deps.config.environment),
+      'invalid_client',
+      'unknown client',
+      401
+    );
   }
 
   // The redirect URI is registered from here on; it is trusted before the hand-off only for a
@@ -282,7 +436,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     back({ error, error_description: description });
   /** An error before the hand-off. */
   const refuse = (error: OAuthErrorCode, description: string): Response =>
-    client.kind === 'third_party' ? directError(error, description) : fail(error, description);
+    client.kind === 'third_party'
+      ? directError(request, appOriginOf(deps.config.environment), error, description)
+      : fail(error, description);
 
   if (stateParam.status === 'repeated' || (state !== null && state.length > MAX_STATE_LENGTH)) {
     return refuse('invalid_request', 'state must appear once and hold at most 1024 characters');

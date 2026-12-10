@@ -17,8 +17,12 @@ import {
   subjectTombstones,
   webAccountMirrors,
 } from '../db/schema';
-import type { FeedEntry } from '../revocation/entries';
-import { feedEntriesOfTransaction } from '../revocation/store';
+import {
+  FeedEntriesSchema,
+  StatementFeedEntriesSchema,
+  type FeedEntry,
+} from '../revocation/entries';
+import { feedEntriesOfTransaction, verifiedFeedEntries } from '../revocation/store';
 import { recordImportReceipts } from './account-import-receipts';
 import { lockSsoDomain, lockSubject } from './authority-locks';
 import type { OrgAuthority } from '../sso-authority/ports';
@@ -139,6 +143,16 @@ export async function reconcileWebAccount(
   const absentPermanently = tombstones.some(row => row.reason === 'account_deleted');
   if (absentPermanently && request.status !== 'deleted') return deleted;
   if (tombstones[0] && BigInt(tombstones[0].sourceVersion) > BigInt(version)) return stale;
+  // A replay republishes only entries re-read from live revocation rows, never receipt JSON.
+  // Stored candidates are untrusted JSON: parse either stored shape, and a malformed receipt
+  // republishes nothing (the feed backfill reads the live rows itself). Computed only after
+  // the deleted/stale returns above, so those answers never depend on stored candidates.
+  const replayCandidates = replay
+    ? (StatementFeedEntriesSchema.safeParse(replay.feedEntries).data ??
+      FeedEntriesSchema.safeParse(replay.feedEntries).data ??
+      [])
+    : [];
+  const replayFeedEntries = replay ? await verifiedFeedEntries(tx, replayCandidates) : [];
   if (request.status !== 'deleted') await lockMirrorAuthority(tx, subject, request);
   const [account] = await tx
     .select({
@@ -147,6 +161,7 @@ export async function reconcileWebAccount(
       statusVersion: a.statusVersion,
       emailVersion: a.emailVersion,
       credentialImportVersion: a.credentialImportVersion,
+      blockedAt: a.blockedAt,
       credentialRecoveryRequired: a.credentialRecoveryRequired,
       importedAt: a.importedAt,
     })
@@ -187,7 +202,7 @@ export async function reconcileWebAccount(
     return { outcome: 'imported', feedEntries };
   };
   if (request.status === 'deleted') {
-    if (replay && !account) return { outcome: 'already_imported', feedEntries: replay.feedEntries };
+    if (replay && !account) return { outcome: 'already_imported', feedEntries: replayFeedEntries };
     const result = await applySubjectOperation(tx, {
       ...operation,
       operation: 'revoke',
@@ -200,7 +215,7 @@ export async function reconcileWebAccount(
   if (account?.credentialRecoveryRequired)
     return {
       ...refuse('credential_recovery_required'),
-      ...(replay ? { feedEntries: replay.feedEntries } : {}),
+      ...(replay ? { feedEntries: replayFeedEntries } : {}),
     };
   if (account && account.importedAt === null) return conflict;
   if (request.passkeys.length !== 0 && request.rp_id !== rpId) return conflict;
@@ -472,8 +487,8 @@ export async function reconcileWebAccount(
     await adoptMethods();
     const feedEntries =
       account.status === 'active'
-        ? replay.feedEntries.filter(entry => entry.kind !== 'blocked_account')
-        : replay.feedEntries;
+        ? replayFeedEntries.filter(entry => entry.kind !== 'blocked_account')
+        : replayFeedEntries;
     return { outcome: 'already_imported', feedEntries };
   }
 
@@ -487,13 +502,30 @@ export async function reconcileWebAccount(
     (account?.emailVersion === version && account.primaryEmail !== email)
   )
     return conflict;
-  if (account && account.status !== request.status) {
-    const result = await applySubjectOperation(
-      tx,
-      request.status === 'blocked'
-        ? { ...operation, operation: 'revoke', reason: 'access_block' }
-        : { ...operation, operation: 'unblock', reason: 'access_unblock' }
-    );
+  // A block applies at once. An unblock is deferred until after the credential removals
+  // below: when a removal lands the account in credential recovery, no unblocked_account
+  // row is ever written beside the recovery block in the same transaction (both would
+  // stamp in the same millisecond and the feed could merge them either way), and the
+  // final status the snapshot asked for never briefly holds.
+  const unblockDeferred =
+    account && account.status !== request.status && request.status !== 'blocked'
+      ? ({ ...operation, operation: 'unblock', reason: 'access_unblock' } as const)
+      : null;
+  // An unblock inside the 60-second wait after the block would only retry later; answer
+  // that before any write, exactly as the early status change did, so no mirror receipt
+  // or credential write from this snapshot is committed ahead of the unblock.
+  if (
+    unblockDeferred !== null &&
+    account?.blockedAt != null &&
+    Date.parse(account.blockedAt) > Date.now() - 60_000
+  )
+    return { outcome: 'unavailable' };
+  if (account && account.status !== request.status && request.status === 'blocked') {
+    const result = await applySubjectOperation(tx, {
+      ...operation,
+      operation: 'revoke',
+      reason: 'access_block',
+    });
     if (result.outcome === 'retry_later') return { outcome: 'unavailable' };
     if (result.outcome === 'refused') return conflict;
   }
@@ -655,6 +687,13 @@ export async function reconcileWebAccount(
       authority.unmirrored
     );
     if (result.outcome === 'refused') recovery = true;
+  }
+  if (unblockDeferred !== null && !recovery) {
+    const result = await applySubjectOperation(tx, unblockDeferred);
+    // Past the early wait check this can only race the boundary: roll the whole snapshot
+    // back (a committed receipt would poison the replay) and let the caller retry it.
+    if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
+    if (result.outcome === 'refused') return conflict;
   }
   if (recovery) {
     const feedEntries = await feedEntriesOfTransaction(tx);

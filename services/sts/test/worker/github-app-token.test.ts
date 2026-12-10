@@ -24,8 +24,12 @@ import { GithubAppTokenDO, type GithubAppTokenMintRequest } from '../../src/dos/
 import { getDenialStub, getGithubAppTokenStub, getTokenKeySetStub } from '../../src/dos/stubs';
 import { GithubAppTokens, RELAY_AUTHORIZATION_HEADER } from '../../src/github/app-tokens';
 import { handleRequest } from '../../src/http';
-import { loadPolicies } from '../../src/policy/load';
-import { githubAppTokenGrant, type GithubAppTokenGrant } from '../../src/policy/schema';
+import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
+import {
+  githubAppTokenGrant,
+  type GithubAppTokenGrant,
+  type Policy,
+} from '../../src/policy/schema';
 import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
 import { resetDenialObject, resetGithubAppTokenObject } from './reset';
@@ -388,7 +392,19 @@ beforeAll(async () => {
   vercel = await createProvider(VERCEL_ISSUER, config.issuer);
   const pair = await generateKeyPair('RS256', { extractable: true });
   key = { publicKey: pair.publicKey, pem: await exportPKCS8(pair.privateKey) };
+  GithubAppTokenDO.policyIndexOverride = authority.policies;
 });
+
+/** A policy index whose grant for `workload` is `grant`, for direct-object tests. */
+function grantIndex(workload: string, grant: GithubAppTokenGrant): PolicyIndex {
+  return {
+    ...authority.policies,
+    get: (environment, name) =>
+      name === workload
+        ? ({ workload, dynamic: [grant] } as unknown as Policy)
+        : authority.policies.get(environment, name),
+  };
+}
 
 beforeEach(async () => {
   pending = [];
@@ -402,6 +418,7 @@ afterEach(() => {
   stubOfflineNetwork();
   vi.restoreAllMocks();
   vi.useRealTimers();
+  GithubAppTokenDO.policyIndexOverride = authority.policies;
 });
 
 function fake(): FakeGithub {
@@ -1093,6 +1110,8 @@ describe('mint', () => {
     const policy = authority.policies.get('staging', 'ci-app-token');
     const found = policy === null ? undefined : githubAppTokenGrant(policy);
     if (found === undefined) throw new Error('no grant');
+    const widened = { ...found, maxPerHour: 13 };
+    GithubAppTokenDO.policyIndexOverride = grantIndex('ci-app-token', widened);
     const result = await getGithubAppTokenStub(env, config).mint({
       environment: config.environment,
       caller: {
@@ -1101,12 +1120,33 @@ describe('mint', () => {
         channel: 'http',
         run: { jobWorkflowRef: WORKFLOW, runId: '1' },
       },
-      grant: { ...found, maxPerHour: 13 },
+      grant: widened,
       repositories: found.repositories,
       permissions: found.permissions,
       requestedAt: Date.now(),
     });
     expect(result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('refuses a workload with no compiled app-token grant, never falling back to the request grant', async () => {
+    fake();
+    const policy = authority.policies.get('staging', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const result = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      caller: {
+        workload: 'ci-unknown',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '1' },
+      },
+      grant,
+      repositories: grant.repositories,
+      permissions: grant.permissions,
+      requestedAt: Date.now(),
+    });
+    expect(result).toEqual({ status: 'denied', reason: 'grant_not_allowed' });
   });
 
   it('refuses a request that reaches the object after its budget', async () => {
@@ -1376,6 +1416,16 @@ environmentGrants:
 
   const caller = { workload: 'web', identity: 'vercel', channel: 'http', run: null } as const;
 
+  // The object runs as staging while this policy serves production only: read the production
+  // grant through the test index, as the production object would.
+  beforeEach(() => {
+    GithubAppTokenDO.policyIndexOverride = {
+      ...index,
+      get: (_environment, workload, vercelTarget) =>
+        index.get('production', workload, vercelTarget),
+    };
+  });
+
   function mintVercel(overrides: Partial<GithubAppTokenMintRequest> = {}) {
     return getGithubAppTokenStub(env, config).mint({
       environment: config.environment,
@@ -1419,6 +1469,7 @@ environmentGrants:
   it('counts a runless caller against maxPerHour alone', async () => {
     fake();
     const limited = { ...grant(), maxPerHour: 1 };
+    GithubAppTokenDO.policyIndexOverride = grantIndex('web', limited);
     expect((await mintVercel({ grant: limited })).status).toBe('minted');
     expect(await mintVercel({ grant: limited })).toMatchObject({
       status: 'limited',
@@ -1428,7 +1479,9 @@ environmentGrants:
 
   it('refuses a run limit on a caller that names no run', async () => {
     fake();
-    expect(await mintVercel({ grant: { ...grant(), maxPerRun: 4 } })).toEqual({
+    const runLimited = { ...grant(), maxPerRun: 4 };
+    GithubAppTokenDO.policyIndexOverride = grantIndex('web', runLimited);
+    expect(await mintVercel({ grant: runLimited })).toEqual({
       status: 'denied',
       reason: 'request_exceeds_grant',
     });
@@ -1436,9 +1489,14 @@ environmentGrants:
 
   it('refuses a write the grant carries, even when the request narrows it to read', async () => {
     fake();
+    const writing: GithubAppTokenGrant = {
+      ...grant(),
+      permissions: { members: 'read', pull_requests: 'write' },
+    };
+    GithubAppTokenDO.policyIndexOverride = grantIndex('web', writing);
     expect(
       await mintVercel({
-        grant: { ...grant(), permissions: { members: 'read', pull_requests: 'write' } },
+        grant: writing,
         permissions: { members: 'read', pull_requests: 'read' },
       })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
@@ -1485,6 +1543,8 @@ environmentGrants:
     const policy = authority.policies.get('staging', 'ci-app-token');
     const found = policy === null ? undefined : githubAppTokenGrant(policy);
     if (found === undefined) throw new Error('no grant');
+    const limited = { ...found, maxPerHour: 1 };
+    GithubAppTokenDO.policyIndexOverride = grantIndex('ci-app-token', limited);
     const result = await getGithubAppTokenStub(env, config).mint({
       environment: config.environment,
       caller: {
@@ -1493,7 +1553,7 @@ environmentGrants:
         channel: 'http',
         run: { jobWorkflowRef: WORKFLOW, runId: '7001', runAttempt: '1' },
       },
-      grant: { ...found, maxPerHour: 1 },
+      grant: limited,
       repositories: found.repositories,
       permissions: found.permissions,
       requestedAt: Date.now(),

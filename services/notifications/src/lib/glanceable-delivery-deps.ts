@@ -502,11 +502,16 @@ export function glanceableDeliveryDeps(
           console.warn('notifications_widget_grant_check_unavailable');
           continue;
         }
+        // The producer this deployment negotiates with always answers `held` when delivery asks
+        // for it. An answer without it comes from a degraded or rolled-back producer that cannot
+        // name a masked grant, so the chunk is unconfirmed: its rows skip this wake without being
+        // retired, and a later hint delivers them again once the answer is whole.
+        if (check.held === undefined) {
+          for (const sid of chunk) unavailableSids.add(sid);
+          console.warn('notifications_widget_grant_check_unavailable');
+          continue;
+        }
         for (const sid of check.revoked) revoked.add(sid);
-        // A chunk whose answer omits `held` came from a producer of an earlier release, which
-        // cannot name a masked grant. That is the behaviour before holds existed: deliver every
-        // grant it did not revoke, and suppress nothing.
-        if (check.held === undefined) continue;
         for (const sid of check.held) held.add(sid);
       }
       // A revoked grant is retired here so the suppression outlives the feed entry. A held grant

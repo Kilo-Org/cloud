@@ -3943,6 +3943,7 @@
   },
   "authErrors": {
     "differentOauth": "Există deja un cont cu această adresă de e-mail, dar cu o altă metodă de autentificare. Încearcă altă metodă sau folosește „$t(login.moreSignInOptions)”.",
+    "emailUnverified": "Pentru a finaliza transferul contului, autentifică-te prin e-mail sau în browser și confirmă adresa de e-mail a contului.",
     "ssoError": "Organizația ta impune autentificarea unică (SSO). Folosește „$t(login.moreSignInOptions)”.",
     "blocked": "Acest cont a fost blocat. Contactează echipa de asistență.",
     "signupRateLimited": "Prea multe încercări. Încearcă din nou mai târziu.",

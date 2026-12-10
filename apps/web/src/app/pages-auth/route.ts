@@ -1,4 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import {
+  renderUtsHtmlPage,
+  utsHtmlSecurityHeaders,
+} from '@kilocode/web-shared/lib/uts-bff/html-page';
 import { getUserFromSessionForCredentialIssuanceOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import { pagesAuthAcceptMode } from '@/lib/pages-auth/pages-auth-accept';
 import { isPagesAuthAudience, pagesAuthCallbackUrl } from '@/lib/pages-auth/pages-auth-clients';
@@ -15,23 +19,30 @@ function single(params: URLSearchParams, name: string): string | null {
 }
 
 function invalidLink(): NextResponse {
-  return new NextResponse('This sign-in link is not valid.', {
-    status: 400,
-    headers: {
-      'Cache-Control': 'no-store',
-      'Content-Type': 'text/plain; charset=utf-8',
-    },
-  });
+  return new NextResponse(
+    renderUtsHtmlPage({
+      title: 'Sign-in link not valid',
+      message: 'This sign-in link is not valid.',
+      tone: 'error',
+      detail:
+        'This deployment sign-in link is invalid or has expired. Start a new sign-in from the deployment, or return to Kilo.',
+      primaryAction: { kind: 'link', label: 'Return to Kilo', href: '/' },
+    }),
+    { status: 400, headers: utsHtmlSecurityHeaders() }
+  );
 }
 
 function unavailable(): NextResponse {
-  return new NextResponse('This sign-in is temporarily unavailable.', {
-    status: 503,
-    headers: {
-      'Cache-Control': 'no-store',
-      'Content-Type': 'text/plain; charset=utf-8',
-    },
-  });
+  return new NextResponse(
+    renderUtsHtmlPage({
+      title: 'Sign-in not configured',
+      message: 'This deployment is not configured to accept sign-ins.',
+      tone: 'error',
+      detail: 'Contact the deployment owner to finish setup, or return to Kilo.',
+      primaryAction: { kind: 'link', label: 'Return to Kilo', href: '/' },
+    }),
+    { status: 503, headers: utsHtmlSecurityHeaders() }
+  );
 }
 
 /**

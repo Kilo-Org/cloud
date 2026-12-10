@@ -23,7 +23,10 @@ type ErrorResponse = { error: string; message?: string };
  */
 export function createTRPCRouteHandler<TCaller>(
   createCaller: (ctx: TRPCContext) => TCaller,
-  options?: { fromDb?: ModelStatsLoadClient }
+  options?: {
+    fromDb?: ModelStatsLoadClient;
+    mapError?: (error: unknown) => NextResponse<ErrorResponse> | undefined;
+  }
 ) {
   /**
    * Wraps a tRPC procedure call with standard error handling for Next.js API routes
@@ -49,6 +52,8 @@ export function createTRPCRouteHandler<TCaller>(
       const result = await handler(caller);
       return NextResponse.json(result);
     } catch (error) {
+      const mapped = options?.mapError?.(error);
+      if (mapped !== undefined) return mapped;
       // A selected UTS browser session's final answer goes out as it is: its status, body,
       // `no-store` and Retry-After. It is no server error, so it is not logged.
       if (error instanceof UtsBrowserSessionRefusal) return error.response;

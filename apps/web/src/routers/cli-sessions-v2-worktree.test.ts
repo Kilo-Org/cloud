@@ -18,7 +18,7 @@ import {
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import { TRPCClientError } from '@trpc/client';
 import type * as TrpcServerModule from '@trpc/server';
-import { and, eq, inArray, isNotNull, or } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type { cliSessionsV2Router } from './cli-sessions-v2-router';
 import type {
@@ -299,6 +299,10 @@ beforeEach(async () => {
       )
     );
   await db
+    .update(organizations)
+    .set({ deleted_at: null })
+    .where(eq(organizations.id, ORGANIZATION_ID));
+  await db
     .delete(organization_memberships)
     .where(inArray(organization_memberships.kilo_user_id, userIds));
   await db.insert(organization_memberships).values([
@@ -528,6 +532,29 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
     await expect(createCaller({ user }).delete({ session_id: SESSION_ID })).rejects.toMatchObject({
       code: 'CONFLICT',
       message: 'workspace_requires_root_session',
+    });
+
+    expect(await readSessions()).toHaveLength(1);
+    expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('forwards a retryable ingest delete without a diagnostic capture', async () => {
+    mockHostedRuntimeDelete.mockRejectedValueOnce(
+      new TRPCClientError('session_delete_retry', {
+        result: {
+          error: {
+            code: -32603,
+            message: 'session_delete_retry',
+            data: { code: 'CONFLICT' },
+          },
+        },
+      })
+    );
+
+    await expect(createCaller({ user }).delete({ session_id: SESSION_ID })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'session_delete_retry',
     });
 
     expect(await readSessions()).toHaveLength(1);
@@ -1275,6 +1302,7 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
         .where(eq(cli_sessions_v2.session_id, SESSION_ID));
       const oldest = await insertSession({
         organization_id: organizationId,
+        cloud_agent_session_id: 'agent_legacy_session',
         created_at: '2020-01-02 03:04:05.678+00',
       });
       await insertSession({
@@ -1285,6 +1313,12 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
       await insertSession({
         organization_id: organizationId === null ? ORGANIZATION_ID : null,
         created_at: '2010-01-01T00:00:00.000Z',
+      });
+      await insertSession({
+        organization_id: organizationId,
+        parent_session_id: oldest.session_id,
+        cloud_agent_session_id: null,
+        cloud_agent_session_scope_id: 'agent_legacy_session',
       });
       const sessionsBeforeRename = await readSessions();
       expect(await readWorktree()).toBeUndefined();
@@ -1302,6 +1336,14 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
         kilo_user_id: USER_ID,
         organization_id: organizationId,
         name: 'Historical worktree',
+        session_manifest: [
+          {
+            sessionId: oldest.session_id,
+            cloudAgentSessionId: 'agent_legacy_session',
+            createdAt: '2020-01-02T03:04:05.678Z',
+          },
+          { sessionId: SESSION_ID, cloudAgentSessionId: WORKSPACE_ID, createdAt: INITIAL_TIME },
+        ],
       });
       expect(worktree.created_at).toBe(oldest.created_at);
       expect(await readSessions()).toEqual(sessionsBeforeRename);
@@ -1327,6 +1369,41 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
     expect((await readSessions())[0].title).toBe(ownershipRow.title);
   });
 
+  it('rolls back a first rename when the last root is concurrently deleted', async () => {
+    const locked = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    const deletion = db.transaction(async tx => {
+      await tx.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, SESSION_ID));
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      locked.resolve(rows[0].pid);
+      await release.promise;
+    });
+    const pid = await locked.promise;
+    const rename = createCaller({ user }).renameWorktree({
+      worktreeId: WORKTREE_ID,
+      organizationId: null,
+      name: 'Disappearing worktree',
+    });
+    const result = Promise.allSettled([rename]);
+    try {
+      let blocked = false;
+      for (let attempt = 0; attempt < 2_000 && !blocked; attempt++) {
+        const { rows } = await db.execute(sql`
+          SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+          AND wait_event_type = 'Lock' AND ${pid} = ANY(pg_blocking_pids(pid))
+        `);
+        blocked = rows.length > 0;
+      }
+      expect(blocked).toBe(true);
+    } finally {
+      release.resolve();
+      await deletion;
+      await result;
+    }
+    await expect(rename).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await readWorktree()).toBeUndefined();
+  });
+
   it('requires an existing owned worktree and never inserts metadata for a foreign or missing group', async () => {
     const missingId = newWorktreeId();
     await expect(
@@ -1341,6 +1418,13 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
         worktreeId: missingId,
         organizationId: null,
         name: 'Missing name',
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      createCaller({ user }).renameWorktree({
+        worktreeId: missingId,
+        organizationId: crypto.randomUUID(),
+        name: 'Missing organization',
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(
@@ -1457,40 +1541,50 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
-  it('requires current organization membership even for an owner marked as a Kilo admin', async () => {
-    await db
-      .update(cli_sessions_v2)
-      .set({ organization_id: ORGANIZATION_ID })
-      .where(eq(cli_sessions_v2.session_id, SESSION_ID));
-    await createCaller({ user }).renameWorktree({
-      worktreeId: WORKTREE_ID,
-      organizationId: ORGANIZATION_ID,
-      name: 'Owned org group',
-    });
-    await db
-      .delete(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.kilo_user_id, USER_ID),
-          eq(organization_memberships.organization_id, ORGANIZATION_ID)
-        )
-      );
+  it.each(['removed membership', 'deleted organization'])(
+    'soft-hides a worktree with %s even for a Kilo admin',
+    async loss => {
+      await db
+        .update(cli_sessions_v2)
+        .set({ organization_id: ORGANIZATION_ID })
+        .where(eq(cli_sessions_v2.session_id, SESSION_ID));
+      await createCaller({ user }).renameWorktree({
+        worktreeId: WORKTREE_ID,
+        organizationId: ORGANIZATION_ID,
+        name: 'Owned org group',
+      });
+      if (loss === 'deleted organization') {
+        await db
+          .update(organizations)
+          .set({ deleted_at: INITIAL_TIME })
+          .where(eq(organizations.id, ORGANIZATION_ID));
+      } else {
+        await db
+          .delete(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.kilo_user_id, USER_ID),
+              eq(organization_memberships.organization_id, ORGANIZATION_ID)
+            )
+          );
+      }
 
-    for (const currentUser of [user, { ...user, is_admin: true }]) {
-      const caller = createCaller({ user: currentUser });
-      await expect(
-        caller.worktreeDetails({ worktreeIds: [WORKTREE_ID], organizationId: ORGANIZATION_ID })
-      ).resolves.toEqual({ worktrees: {} });
-      await expect(
-        caller.renameWorktree({
-          worktreeId: WORKTREE_ID,
-          organizationId: ORGANIZATION_ID,
-          name: 'No longer authorized',
-        })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      for (const currentUser of [user, { ...user, is_admin: true }]) {
+        const caller = createCaller({ user: currentUser });
+        await expect(
+          caller.worktreeDetails({ worktreeIds: [WORKTREE_ID], organizationId: ORGANIZATION_ID })
+        ).resolves.toEqual({ worktrees: {} });
+        await expect(
+          caller.renameWorktree({
+            worktreeId: WORKTREE_ID,
+            organizationId: ORGANIZATION_ID,
+            name: 'No longer authorized',
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      }
+      expect((await readWorktree()).name).toBe('Owned org group');
     }
-    expect((await readWorktree()).name).toBe('Owned org group');
-  });
+  );
 
   it.each([false, true])(
     'refuses renames and hides deleting metadata (completed=%s)',

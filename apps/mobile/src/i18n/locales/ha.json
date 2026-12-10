@@ -3873,6 +3873,7 @@
   },
   "authErrors": {
     "differentOauth": "Akwai asusu mai wannan imel da ke amfani da wata hanyar shiga daban. Gwada wata hanya ko yi amfani da '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Don kammala ƙaura da asusunka, tabbatar da adireshin imel ɗin asusun ta hanyar shiga da imel ko a burauzarka.",
     "ssoError": "Ƙungiyarka tana buƙatar SSO. Yi amfani da '$t(login.moreSignInOptions)'.",
     "blocked": "An toshe wannan asusun. Tuntuɓi masu taimako.",
     "signupRateLimited": "An yi ƙoƙari da yawa. Sake gwadawa daga baya.",

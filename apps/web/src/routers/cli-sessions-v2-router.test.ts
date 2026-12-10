@@ -40,6 +40,7 @@ import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { rootRouter } from '@/routers/root-router';
 import {
+  cliSessionsV2Router,
   getPrLinkVerificationKey,
   parseGitHubOwnerRepo,
   parseGitHubPrUrl,
@@ -2447,6 +2448,151 @@ describe('cli-sessions-v2-router', () => {
       await removeCreatorMembership();
     });
 
+    function signedCaller(organizationId = testOrganization.id) {
+      return cliSessionsV2Router.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        signedOrganizationId: organizationId,
+      });
+    }
+
+    it('binds stored-session reads and writes to the organization the credential signs', async () => {
+      const personalSessionId = 'ses_signed_scope_personal';
+      await db.insert(cli_sessions_v2).values({
+        session_id: personalSessionId,
+        kilo_user_id: regularUser.id,
+        created_on_platform: 'cloud-agent',
+      });
+      try {
+        const caller = signedCaller();
+        await expect(caller.get({ session_id: organizationSessionId })).resolves.toMatchObject({
+          organization_id: testOrganization.id,
+        });
+        await expect(
+          signedCaller(crypto.randomUUID()).get({ session_id: organizationSessionId })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+        const input = { session_id: personalSessionId };
+        const refusal = {
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        };
+        await expect(caller.get(input)).rejects.toMatchObject(refusal);
+        await expect(caller.getWithRuntimeState(input)).rejects.toMatchObject(refusal);
+        await expect(caller.rename({ ...input, title: 'Wrong tenant' })).rejects.toMatchObject(
+          refusal
+        );
+        await expect(caller.share(input)).rejects.toMatchObject(refusal);
+        await expect(caller.delete(input)).rejects.toMatchObject(refusal);
+      } finally {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, personalSessionId));
+      }
+    });
+
+    it.each(['uts', undefined] as const)(
+      'pins lists, search and recent repositories to the signed organization (bearer family %s)',
+      async userBearerFamily => {
+        const title = 'signed-tenant-search';
+        const gitUrl = 'https://github.com/test/signed-tenant';
+        const updatedSince = '2026-01-01T00:00:00.000Z';
+        await db
+          .update(cli_sessions_v2)
+          .set({ title, git_url: gitUrl })
+          .where(eq(cli_sessions_v2.session_id, organizationSessionId));
+        const caller = cliSessionsV2Router.createCaller({
+          user: regularUser,
+          userBearerFamily,
+          signedOrganizationId: testOrganization.id,
+        });
+        const listed = await caller.list({});
+        expect(listed.cliSessions.map(row => row.session_id)).toEqual([organizationSessionId]);
+        const searched = await caller.search({ search_string: title });
+        expect(searched.results.map(row => row.session_id)).toEqual([organizationSessionId]);
+        const recent = await caller.recentRepositories({ updatedSince });
+        expect(recent.repositories.map(row => row.gitUrl)).toEqual([gitUrl]);
+        await expect(caller.list({ organizationId: testOrganization.id })).resolves.toEqual(listed);
+        await expect(
+          caller.search({ search_string: title, organizationId: testOrganization.id })
+        ).resolves.toEqual(searched);
+        await expect(
+          caller.recentRepositories({ updatedSince, organizationId: testOrganization.id })
+        ).resolves.toEqual(recent);
+
+        for (const organizationId of [null, crypto.randomUUID()]) {
+          await expect(caller.list({ organizationId })).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+          await expect(
+            caller.search({ search_string: title, organizationId })
+          ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+          await expect(
+            caller.recentRepositories({ updatedSince, organizationId })
+          ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        }
+      }
+    );
+
+    it.each([{ userBearerFamily: 'uts' }, { utsPersonalScopeOnly: true }] as const)(
+      'limits unbound UTS and personal delegated callers to personal history: %j',
+      async authority => {
+        const personalId = 'ses_history_scope_personal';
+        const title = 'personal-tenant-search';
+        const gitUrl = 'https://github.com/test/personal-tenant';
+        const updatedSince = '2026-01-01T00:00:00.000Z';
+        const organizationId = testOrganization.id;
+        await db.insert(cli_sessions_v2).values({
+          session_id: personalId,
+          kilo_user_id: regularUser.id,
+          created_on_platform: 'cloud-agent',
+          title,
+          git_url: gitUrl,
+        });
+        try {
+          await db
+            .update(cli_sessions_v2)
+            .set({ title, git_url: 'https://github.com/test/org-tenant' })
+            .where(eq(cli_sessions_v2.session_id, organizationSessionId));
+          const caller = cliSessionsV2Router.createCaller({ user: regularUser, ...authority });
+          expect((await caller.list({})).cliSessions.map(row => row.session_id)).toContain(
+            personalId
+          );
+          expect(
+            (await caller.search({ search_string: title })).results.map(row => row.session_id)
+          ).toEqual([personalId]);
+          expect(
+            (await caller.recentRepositories({ updatedSince })).repositories.map(row => row.gitUrl)
+          ).not.toContain('https://github.com/test/org-tenant');
+          await expect(caller.get({ session_id: organizationSessionId })).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+          await expect(caller.list({ organizationId })).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+        } finally {
+          await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, personalId));
+        }
+      }
+    );
+
+    it('refuses cross-tenant worktree reads and writes before choosing a workspace', async () => {
+      const caller = signedCaller();
+      const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc' as const;
+      const refusal = { code: 'FORBIDDEN', message: 'Organization does not match the credential' };
+      for (const organizationId of [null, crypto.randomUUID()]) {
+        const scope = { organizationId, worktreeId };
+        const details = { organizationId, worktreeIds: [worktreeId] };
+        await expect(caller.worktreeDetails(details)).rejects.toMatchObject(refusal);
+        await expect(caller.worktreeParent(scope)).rejects.toMatchObject(refusal);
+        await expect(caller.listWorkspaces({ organizationId })).rejects.toMatchObject(refusal);
+        await expect(caller.workspaceSummaries(details)).rejects.toMatchObject(refusal);
+        await expect(caller.workspaceChats(scope)).rejects.toMatchObject(refusal);
+        await expect(
+          caller.renameWorktree({ ...scope, name: 'Wrong tenant' })
+        ).rejects.toMatchObject(refusal);
+        await expect(caller.deleteWorktree(scope)).rejects.toMatchObject(refusal);
+      }
+    });
+
     it('list omits organization sessions after their creator loses membership', async () => {
       const personalSessionId = 'ses_read_auth_personal_1234';
       await db.insert(cli_sessions_v2).values({
@@ -2476,7 +2622,7 @@ describe('cli-sessions-v2-router', () => {
       }
     });
 
-    it('list omits organization sessions after the organization is soft-deleted', async () => {
+    it('omits soft-deleted organizations in listings and hides their worktrees', async () => {
       const caller = await createCallerForUser(regularUser.id);
 
       try {
@@ -2489,6 +2635,16 @@ describe('cli-sessions-v2-router', () => {
         expect(result.cliSessions.map(session => session.session_id)).not.toContain(
           organizationSessionId
         );
+
+        const scoped = signedCaller();
+        const organizationId = testOrganization.id;
+        const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc' as const;
+        await expect(
+          scoped.worktreeDetails({ organizationId, worktreeIds: [worktreeId] })
+        ).resolves.toEqual({ worktrees: {} });
+        await expect(
+          scoped.renameWorktree({ organizationId, worktreeId, name: 'Unavailable workspace' })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
       } finally {
         await db
           .update(organizations)

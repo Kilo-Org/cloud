@@ -3810,6 +3810,7 @@
   },
   "authErrors": {
     "differentOauth": "このメールアドレスは、別のサインイン方法ですでに登録されています。別の方法を試すか、「$t(login.moreSignInOptions)」を選択してください。",
+    "emailUnverified": "アカウントの移行を完了するには、メールまたはブラウザーでサインインし、アカウントのメールアドレスを確認してください。",
     "ssoError": "所属する組織ではSSOでのサインインが必要です。「$t(login.moreSignInOptions)」を選択してください。",
     "blocked": "このアカウントはブロックされています。サポートにお問い合わせください。",
     "signupRateLimited": "試行回数が多すぎます。しばらくしてからもう一度お試しください。",

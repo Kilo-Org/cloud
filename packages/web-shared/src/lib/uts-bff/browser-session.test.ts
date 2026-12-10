@@ -927,6 +927,25 @@ describe('readBrowserSession, touch and end', () => {
     });
   });
 
+  test('reads a session whose in-place step-up moved auth_time past issued_at', async () => {
+    const { sessionCookie } = await signIn();
+    const now = Math.floor(clock / 1000);
+    for (const session of uts.sessions.values()) {
+      session.issued_at = now - 3600;
+      session.auth_time = now - 60;
+      session.amr = ['email', 'passkey'];
+    }
+    expect(await readBrowserSession(setup, sessionCookie)).toMatchObject({
+      status: 'active',
+      session: {
+        subject: SUBJECT,
+        auth_time: now - 60,
+        issued_at: now - 3600,
+        amr: ['email', 'passkey'],
+      },
+    });
+  });
+
   test('the idle clock is due only once the session was last seen 10 minutes ago', async () => {
     const { sessionCookie } = await signIn();
     const read = await readBrowserSession(setup, sessionCookie);

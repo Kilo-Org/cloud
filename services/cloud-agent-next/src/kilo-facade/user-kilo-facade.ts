@@ -1121,6 +1121,13 @@ async function eventStreamResponse(params: {
         'Global event selectors are not supported'
       );
     }
+    if (tenant !== undefined) {
+      return facadeError(
+        403,
+        'KILO_TENANT_GLOBAL_UNSUPPORTED',
+        'Global event stream is not available to a tenant-bound credential'
+      );
+    }
     const globalEvents = deps?.globalEvents;
     if (!globalEvents) {
       return facadeError(500, 'KILO_FACADE_UNAVAILABLE', 'Kilo facade stream is unavailable');

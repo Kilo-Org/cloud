@@ -2,8 +2,10 @@ import { z } from 'zod';
 import {
   cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
+  isWorkspaceAnchorSessionId,
   MESSAGE_ID_PATTERN,
   sessionIdSchema,
+  workspaceAnchorSessionId,
 } from '@kilocode/session-ingest-contracts';
 import { AttachmentsSchema } from './cloud-agent-attachments';
 import { workspaceArtifactRelativePathSchema } from './cloud-agent-workspace-artifacts';
@@ -63,6 +65,8 @@ export const CloudAgentSpawnProcedureSchema = z.enum([
   'cloudAgentNext.prepareSession',
   'organizations.cloudAgentNext.prepareSession',
 ]);
+
+export { isWorkspaceAnchorSessionId, workspaceAnchorSessionId };
 
 export const CloudAgentAuthoritySchema = z
   .object({

@@ -278,6 +278,7 @@ jest.mock('@kilocode/worker-utils/organization-membership', () => ({
 jest.mock('@kilocode/worker-utils/organization-sso', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/worker-utils/organization-sso'),
   admitsInteractiveOrganizationCredential: jest.fn(async () => true),
+  findEffectiveOrganizationSsoStatus: jest.fn(async () => 'not_required'),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
@@ -3021,7 +3022,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
         const response = await send(OPENAI_MODEL);
 
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(404);
         await expect(response.json()).resolves.toMatchObject({
           error_type: 'provider_not_allowed',
           message:
@@ -3040,7 +3041,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
         const response = await send(CLAUDE_MODEL);
 
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(404);
         await expect(response.json()).resolves.toMatchObject({
           message:
             'No eligible provider can serve the selected model. Please enable provider: google-vertex',
@@ -3072,7 +3073,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
           }) as never
         );
 
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(404);
         await expect(response.json()).resolves.toMatchObject({
           message:
             'No eligible provider can serve the selected model. Please enable provider: azure, openai',
@@ -3268,7 +3269,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       const { handleLlmProxyRequest } = await import('./llm-proxy');
       const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
 
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(404);
       await expect(response.json()).resolves.toMatchObject({
         error:
           'This request would be routed through OpenRouter, which your organization has disabled.',
@@ -3311,7 +3312,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
         const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
 
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(404);
         await expect(response.json()).resolves.toMatchObject({
           error: `This request would be routed through ${gatewayName}, which your organization has disabled.`,
           error_type: 'provider_not_allowed',
@@ -3321,7 +3322,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     );
 
     it.each([
-      ['https://api.example.com/v1', { chat_completions: 'https://openrouter.ai/api/v1' }, 403],
+      ['https://api.example.com/v1', { chat_completions: 'https://openrouter.ai/api/v1' }, 404],
       ['https://openrouter.ai/api/v1', { chat_completions: 'https://api.example.com/v1' }, 200],
       ['https://api.example.com/v1', { messages: 'https://openrouter.ai/api/v1' }, 200],
     ] as const)(
@@ -3406,7 +3407,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       const { handleLlmProxyRequest } = await import('./llm-proxy');
       const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
 
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(404);
       await expect(response.json()).resolves.toMatchObject({
         error:
           'Your organization requires inference in the European Union region, which this request cannot use.',
@@ -3428,7 +3429,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
       const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
 
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(404);
       expect(mockedUpstreamRequest).not.toHaveBeenCalled();
     });
 
@@ -7392,7 +7393,7 @@ describe('custom routers and signed auto decisions', () => {
         ALIAS_MODEL
       );
 
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(400);
       expect(await response.json()).toMatchObject({
         error: { code: 'invalid_auto_decision', reason: 'pool_stale_alias' },
         error_type: 'invalid_auto_decision',
@@ -7406,7 +7407,7 @@ describe('custom routers and signed auto decisions', () => {
         'meta/llama-4'
       );
 
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(400);
       expect(await response.json()).toMatchObject({
         error: { code: 'invalid_auto_decision', reason: 'pool_mismatch' },
         error_type: 'invalid_auto_decision',
@@ -7467,7 +7468,7 @@ describe('custom routers and signed auto decisions', () => {
       async (_name, overrides, reason) => {
         const response = await requestWithDecision(overrides);
 
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(400);
         expect(await response.json()).toMatchObject({
           error: { code: 'invalid_auto_decision', reason },
           error_type: 'invalid_auto_decision',
@@ -7489,7 +7490,7 @@ describe('custom routers and signed auto decisions', () => {
         })
       );
 
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(400);
       expect(await response.json()).toMatchObject({ error: { reason: 'bad_signature' } });
       expect(mockedUpstreamRequest).not.toHaveBeenCalled();
     });
@@ -7509,7 +7510,7 @@ describe('custom routers and signed auto decisions', () => {
         'kilo-auto/custom/mine'
       );
 
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(400);
       expect(await response.json()).toMatchObject({ error: { reason: 'auto_model' } });
       expect(mockedFetchCustomRouterDecision).not.toHaveBeenCalled();
       expect(mockedUpstreamRequest).not.toHaveBeenCalled();
@@ -8757,7 +8758,7 @@ describe('custom LLM requests', () => {
       makeRequest({ ...makeBody('acme/public-model'), provider: { only: ['openai'] } }) as never
     );
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(404);
     await expect(response.json()).resolves.toMatchObject({ error_type: 'provider_not_allowed' });
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
@@ -8832,7 +8833,7 @@ describe('custom LLM requests', () => {
       makeRequest({ ...makeBody('acme/public-model'), provider: { ignore: ['acme'] } }) as never
     );
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(404);
     await expect(response.json()).resolves.toMatchObject({ error_type: 'provider_not_allowed' });
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
@@ -8863,7 +8864,7 @@ describe('custom LLM requests', () => {
       makeRequest({ ...makeBody('acme/public-model'), provider: { only: ['acme'] } }) as never
     );
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(404);
     await expect(response.json()).resolves.toMatchObject({ error_type: 'provider_not_allowed' });
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });

@@ -11,12 +11,11 @@ import { appRouter } from './router.js';
 import type { Env, TRPCContext } from './types.js';
 import type { HonoContext } from './hono-context.js';
 import { logger, withLogTags } from './logger.js';
-import { validateStreamTicket, STREAM_TICKET_AUDIENCE, TERMINAL_TICKET_AUDIENCE } from './auth.js';
+import { validateStreamTicket, STREAM_TICKET_AUDIENCE } from './auth.js';
 import { validateKiloToken } from './validate-kilo-token.js';
 import { readCloudAgentNextSecret } from './secrets.js';
 import { requestContext } from './request-context.js';
 import { createTrpcContext } from './trpc-context.js';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
@@ -56,6 +55,11 @@ import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { streamFilterQueryError } from './websocket/filters.js';
 import { isControlSession } from './session-identity.js';
 import { redeemUtsEntryTicket } from './uts-entry-ticket.js';
+import {
+  checkUtsSocketRevocation,
+  setUtsSocketHeaders,
+  type UtsSocketRecord,
+} from './uts-socket-revocation.js';
 import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 import { PREVIEW_OPEN_PATH, handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
 import { matchPreviewHost } from './preview/host.js';
@@ -159,7 +163,8 @@ function createTerminalForwardRequest(
   request: Request,
   pathname: '/terminal/browser' | '/terminal/wrapper',
   ptyId: string,
-  authorization?: string
+  authorization?: string,
+  utsSocket?: UtsSocketRecord
 ): Request {
   const url = new URL(request.url);
   url.pathname = pathname;
@@ -172,8 +177,16 @@ function createTerminalForwardRequest(
     if (value !== null) headers.set(name, value);
   }
   if (authorization !== undefined) headers.set('Authorization', authorization);
+  if (utsSocket !== undefined) setUtsSocketHeaders(headers, utsSocket);
 
   return new Request(url, { method: 'GET', headers });
+}
+
+/** The same upgrade with the redeemed UTS grant named on internal headers for the DO. */
+function withUtsSocketHeaders(request: Request, utsSocket?: UtsSocketRecord): Request {
+  const headers = new Headers(request.headers);
+  setUtsSocketHeaders(headers, utsSocket);
+  return new Request(request, { headers });
 }
 
 function webSocketUnavailable(
@@ -192,12 +205,7 @@ function webSocketUnavailable(
   return new Response(message, { status: 503 });
 }
 
-// TODO: the name is not very clear. I thought it is a termination of a websocket, not that websocket is for PTY
-async function handleTerminalWebSocket(
-  request: Request,
-  env: Env,
-  ctx?: SecretsExecutionContext
-): Promise<Response> {
+async function handleTerminalWebSocket(request: Request, env: Env): Promise<Response> {
   const upgradeHeader = request.headers.get('Upgrade');
   if (upgradeHeader?.toLowerCase() !== 'websocket') {
     return new Response('Expected WebSocket upgrade', { status: 426 });
@@ -231,111 +239,43 @@ async function handleTerminalWebSocket(
     return new Response('Missing ticket', { status: 401 });
   }
 
-  if (isUtsTicket(ticket)) {
-    if (!isControlSession(cloudAgentSessionId)) return new Response('Not found', { status: 404 });
-    const redeemed = await redeemUtsEntryTicket(env, ticket, {
-      purpose: 'terminal',
-      cloudAgentSessionId,
-      ptyId,
-    });
-    if (redeemed instanceof Response) {
-      logger.withFields({ cloudAgentSessionId }).warn('/terminal: UTS ticket refused');
-      return redeemed;
-    }
-    try {
-      await requireCurrentSessionAccess({
-        env,
-        kiloUserId: redeemed.userId,
-        cloudAgentSessionId,
-        expectedOrganizationId: redeemed.organizationId,
-      });
-    } catch (error) {
-      return projectSessionAccessHttpError(error);
-    }
-    const forwardRequest = createTerminalForwardRequest(request, '/terminal/browser', ptyId);
-    try {
-      return await getSandboxSessionStub(env, redeemed.userId, cloudAgentSessionId).fetch(
-        forwardRequest
-      );
-    } catch (error) {
-      return webSocketUnavailable(error, '/terminal', 'upgrade');
-    }
+  if (!isUtsTicket(ticket)) return new Response('Invalid ticket', { status: 401 });
+  if (!isControlSession(cloudAgentSessionId)) return new Response('Not found', { status: 404 });
+  const redeemed = await redeemUtsEntryTicket(env, ticket, {
+    purpose: 'terminal',
+    cloudAgentSessionId,
+    ptyId,
+  });
+  if (redeemed instanceof Response) {
+    logger.withFields({ cloudAgentSessionId }).warn('/terminal: UTS ticket refused');
+    return redeemed;
   }
-
-  const nextAuthSecret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(
-    () => null
-  );
-  const ticketResult = validateStreamTicket(ticket, nextAuthSecret, TERMINAL_TICKET_AUDIENCE);
-  if (!ticketResult.success) {
-    logger
-      .withFields({ cloudAgentSessionId, error: ticketResult.error })
-      .warn('/terminal: Ticket validation failed');
-    return new Response(ticketResult.error, { status: 401 });
-  }
-
-  const userId = ticketResult.payload.userId;
-  if (!userId) {
-    logger.withFields({ cloudAgentSessionId }).warn('/terminal: Invalid ticket - missing userId');
-    return new Response('Invalid ticket: missing userId', { status: 401 });
-  }
-
-  if (ticketResult.payload.purpose !== 'terminal') {
-    logger.withFields({ cloudAgentSessionId, userId }).warn('/terminal: Invalid ticket purpose');
-    return new Response('Invalid ticket purpose', { status: 403 });
-  }
-
-  const ticketCloudAgentSessionId =
-    ticketResult.payload.cloudAgentSessionId ?? ticketResult.payload.sessionId;
-  if (ticketCloudAgentSessionId !== cloudAgentSessionId) {
-    logger
-      .withFields({ cloudAgentSessionId, ticketCloudAgentSessionId })
-      .warn('/terminal: Session mismatch between URL and ticket');
-    return new Response('Session mismatch', { status: 403 });
-  }
-
-  if (ticketResult.payload.ptyId !== ptyId) {
-    logger.withFields({ cloudAgentSessionId, userId, ptyId }).warn('/terminal: PTY mismatch');
-    return new Response('PTY mismatch', { status: 403 });
-  }
-
-  if (!isControlSession(cloudAgentSessionId)) {
-    logger.withFields({ cloudAgentSessionId, userId }).warn('/terminal: Legacy session rejected');
-    return new Response('Not found', { status: 404 });
-  }
-
   try {
     await requireCurrentSessionAccess({
       env,
-      kiloUserId: userId,
+      kiloUserId: redeemed.userId,
       cloudAgentSessionId,
-      expectedOrganizationId: ticketResult.payload.organizationId ?? null,
-      expectedKiloSessionId: ticketResult.payload.kiloSessionId,
+      expectedOrganizationId: redeemed.organizationId,
     });
   } catch (error) {
     return projectSessionAccessHttpError(error);
   }
-
-  const nonce = ticketResult.payload.nonce;
-  if (!nonce) {
-    logger.withFields({ cloudAgentSessionId, userId }).warn('/terminal: Missing ticket nonce');
-    return new Response('Missing ticket nonce', { status: 401 });
-  }
-  let consumed: boolean;
+  const forwardRequest = createTerminalForwardRequest(
+    request,
+    '/terminal/browser',
+    ptyId,
+    undefined,
+    {
+      sub: redeemed.userId,
+      sid: redeemed.sid,
+      issuedAt: redeemed.redeemedAt,
+      expiresAt: redeemed.sourceExpiresAt,
+    }
+  );
   try {
-    consumed = await consumeStreamTicketNonce(env, nonce, ticketResult.payload.exp * 1000);
-  } catch (error) {
-    return webSocketUnavailable(error, '/terminal', 'ticket');
-  }
-  if (!consumed) {
-    logger.withFields({ cloudAgentSessionId, userId }).warn('/terminal: Ticket nonce already used');
-    return new Response('Ticket nonce already used', { status: 401 });
-  }
-
-  logger.withFields({ cloudAgentSessionId, userId, ptyId }).info('/terminal: WebSocket authorized');
-
-  const forwardRequest = createTerminalForwardRequest(request, '/terminal/browser', ptyId);
-  try {
-    return await getSandboxSessionStub(env, userId, cloudAgentSessionId).fetch(forwardRequest);
+    return await getSandboxSessionStub(env, redeemed.userId, cloudAgentSessionId).fetch(
+      forwardRequest
+    );
   } catch (error) {
     return webSocketUnavailable(error, '/terminal', 'upgrade');
   }
@@ -1109,7 +1049,17 @@ async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Re
   }
   if (authResult.cloudAgentAuthority)
     return c.text('Cloud Agent authority only permits preparation', 403);
-  return routeToUserKiloFacade(c, authResult.userId, authResult.token);
+  // A legacy control token that signed an organization keeps that tenant in
+  // the facade: dropping it would let the token read personal sessions. A
+  // genuinely unbound legacy credential stays unbound (no tenant header).
+  return routeToUserKiloFacade(
+    c,
+    authResult.userId,
+    authResult.token,
+    authResult.organizationId === undefined
+      ? undefined
+      : { organizationId: authResult.organizationId }
+  );
 }
 
 app.all('/kilo', routeAuthenticatedKiloFacade);
@@ -1168,7 +1118,12 @@ app.get('/stream', async (c: Context<HonoContext>) => {
     }
     try {
       return await getSandboxSessionStub(c.env, redeemed.userId, cloudAgentSessionId).fetch(
-        c.req.raw
+        withUtsSocketHeaders(c.req.raw, {
+          sub: redeemed.userId,
+          sid: redeemed.sid,
+          issuedAt: redeemed.redeemedAt,
+          expiresAt: redeemed.sourceExpiresAt,
+        })
       );
     } catch (error) {
       return webSocketUnavailable(error, '/stream', 'upgrade');
@@ -1199,7 +1154,7 @@ app.get('/stream', async (c: Context<HonoContext>) => {
       if (!(await session.isDiscordRunStreamLive(target.kiloSessionId, target.organizationId))) {
         return c.text('Invalid ticket', 401);
       }
-      return await session.fetch(c.req.raw);
+      return await session.fetch(withUtsSocketHeaders(c.req.raw));
     } catch (error) {
       return webSocketUnavailable(error, '/stream', 'upgrade');
     }
@@ -1255,6 +1210,35 @@ app.get('/stream', async (c: Context<HonoContext>) => {
     return projectSessionAccessHttpError(error);
   }
 
+  const { utsGrantId, utsGrantIssuedAt, utsGrantExpiresAt, utsGrantKid, iat } =
+    ticketResult.payload;
+  let utsSocket: UtsSocketRecord | undefined;
+  if (utsGrantId !== undefined) {
+    const issuedAt = utsGrantIssuedAt ?? iat;
+    if (
+      issuedAt === undefined ||
+      utsGrantExpiresAt === undefined ||
+      utsGrantExpiresAt * 1000 <= Date.now()
+    ) {
+      return c.text('UTS grant expired or incomplete', 401);
+    }
+    utsSocket = {
+      sub: userId,
+      sid: utsGrantId,
+      issuedAt,
+      expiresAt: utsGrantExpiresAt,
+      kid: utsGrantKid,
+    };
+    const verdict = await checkUtsSocketRevocation(
+      c.env,
+      promise => c.executionCtx.waitUntil(promise),
+      utsSocket
+    ).catch(() => 'unavailable' as const);
+    if (verdict === 'unavailable') return c.text('Session check unavailable', 503);
+    if (verdict === 'revoked' || utsGrantExpiresAt * 1000 <= Date.now())
+      return c.text('Invalid UTS grant', 401);
+  }
+
   const nonce = ticketResult.payload.nonce;
   if (!nonce) {
     logger.withFields({ cloudAgentSessionId, userId }).warn('/stream: Missing ticket nonce');
@@ -1274,14 +1258,15 @@ app.get('/stream', async (c: Context<HonoContext>) => {
   logger.withFields({ cloudAgentSessionId, userId }).info('/stream: WebSocket upgrade authorized');
 
   try {
-    return await getSandboxSessionStub(c.env, userId, cloudAgentSessionId).fetch(c.req.raw);
+    const forwardRequest = withUtsSocketHeaders(c.req.raw, utsSocket);
+    return await getSandboxSessionStub(c.env, userId, cloudAgentSessionId).fetch(forwardRequest);
   } catch (error) {
     return webSocketUnavailable(error, '/stream', 'upgrade');
   }
 });
 
 app.get('/terminal', async (c: Context<HonoContext>) => {
-  return handleTerminalWebSocket(c.req.raw, c.env, requestContext(c));
+  return handleTerminalWebSocket(c.req.raw, c.env);
 });
 
 /** Concurrent revocation closes per wave. */
@@ -1441,7 +1426,7 @@ function serve(incoming: Request, env: Env, ctx: ExecutionContext): Response | P
     url.pathname === '/terminal' &&
     request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
   ) {
-    return handleTerminalWebSocket(request, env, ctx);
+    return handleTerminalWebSocket(request, env);
   }
 
   return app.fetch(request, env, ctx);

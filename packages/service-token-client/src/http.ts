@@ -5,7 +5,7 @@ import {
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
-import { createServiceTokens, type MintAnswer } from './client';
+import { createServiceTokens, PendingIdentityDenialError, type MintAnswer } from './client';
 import { ServiceTokenTransportError } from './errors';
 import type { ServiceTokens } from './types';
 
@@ -161,8 +161,11 @@ function retryAfterSeconds(header: string | null): number | undefined {
  * refusal is the attempt's answer and reaches `invalidate` too, so the source can stop asking for
  * fresh tokens (the Vercel source's refusal marker): one refusal costs at most one more identity
  * token and one more mint per attempt, and the client asks again only after `DENIED_RECHECK_MS`.
- * Both tries share one deadline just under `HTTP_ATTEMPT_TIMEOUT_MS`: each identity token must
- * arrive `MINT_RESERVE_MS` before it, and each mint request ends by it.
+ * A retry that instead fails — deadline, identity fetch, or transport — raises
+ * `PendingIdentityDenialError`, so the explicit refusal drops the held tokens rather than
+ * degrading into an outage that keeps serving them. Both tries share one deadline just under
+ * `HTTP_ATTEMPT_TIMEOUT_MS`: each identity token must arrive `MINT_RESERVE_MS` before it, and
+ * each mint request ends by it.
  */
 export function createHttpServiceTokens(options: HttpServiceTokensOptions): ServiceTokens {
   const url = `${options.stsUrl.replace(/\/+$/, '')}${STS_TOKEN_HTTP_PATH}`;
@@ -237,11 +240,24 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Serv
       const firstAnswer: MintAnswer = { result: first.result, httpStatus: first.httpStatus };
       if (first.result.status !== 'identity_rejected') return firstAnswer;
       if (!(await invalidatedBefore(identity, first.token, deadline))) return firstAnswer;
-      const second = await mintWith(request, deadline);
-      if (second.result.status === 'identity_rejected') {
-        await invalidatedBefore(identity, second.token, deadline);
+      // The source confirmed the refused token is gone: from here the explicit denial
+      // outlives any failure of the retry, as a pending denial the client drops held
+      // tokens for instead of serving tokens a rejected identity minted.
+      try {
+        const second = await mintWith(request, deadline);
+        if (second.result.status === 'unavailable') {
+          // A valid 503 on the retry is still downstream of an explicit identity_rejected:
+          // returning it as an ordinary outage would keep serving held tokens.
+          throw new PendingIdentityDenialError(second.result.retryAfterSeconds);
+        }
+        if (second.result.status === 'identity_rejected') {
+          await invalidatedBefore(identity, second.token, deadline);
+        }
+        return { result: second.result, httpStatus: second.httpStatus };
+      } catch (cause) {
+        if (cause instanceof PendingIdentityDenialError) throw cause;
+        throw new PendingIdentityDenialError();
       }
-      return { result: second.result, httpStatus: second.httpStatus };
     },
     { attemptTimeoutMs: HTTP_ATTEMPT_TIMEOUT_MS }
   );

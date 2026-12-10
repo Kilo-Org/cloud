@@ -20,6 +20,7 @@ import { classifySandboxId, generateSandboxId } from '../../sandbox-id.js';
 import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import type { Env } from '../../types.js';
 import {
   readCloudAgentNextAttachmentsR2Credentials,
@@ -203,7 +204,7 @@ export function createSessionWorkspaceArtifactsHandlers() {
             ctx.env,
             ctx.userId,
             input.cloudAgentSessionId,
-            ctx.cloudAgentAuthority?.organizationId,
+            expectedSessionOrganizationId(ctx),
             createDOReplayBudget(signal)
           );
           if (sandbox.kind === 'unregistered') {
@@ -247,7 +248,7 @@ export function createSessionWorkspaceArtifactsHandlers() {
               ctx.env,
               ctx.userId,
               input.cloudAgentSessionId,
-              ctx.cloudAgentAuthority?.organizationId
+              expectedSessionOrganizationId(ctx)
             )
           );
           logger.setTags({
@@ -305,7 +306,12 @@ export function createSessionWorkspaceArtifactsHandlers() {
       .mutation(({ input, ctx }) =>
         withLogTags({ source: 'deleteWorkspaceArtifact' }, async () => {
           const sandboxId = requireWorkspaceArtifactSandboxId(
-            await resolveWorkspaceArtifactSandbox(ctx.env, ctx.userId, input.cloudAgentSessionId)
+            await resolveWorkspaceArtifactSandbox(
+              ctx.env,
+              ctx.userId,
+              input.cloudAgentSessionId,
+              expectedSessionOrganizationId(ctx)
+            )
           );
           logger.setTags({
             userId: ctx.userId,

@@ -179,6 +179,7 @@ import {
   session_step_up_challenges,
   session_step_up_proofs,
   auto_routing_usage_hourly,
+  web_session_signout_attempts,
 } from '@kilocode/db/schema';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 
@@ -5301,6 +5302,10 @@ describe('User', () => {
         can_manage_credits: true,
         can_export_api_request_logs: true,
       });
+      await db.insert(web_session_signout_attempts).values({
+        kilo_user_id: user.id,
+        attempt_key: 'mobile:attempt:web-sign-out',
+      });
 
       await softDeleteUser(user.id);
 
@@ -5331,6 +5336,12 @@ describe('User', () => {
       expect(softDeleted!.api_token_pepper).not.toBe('api-token-pepper');
       expect(softDeleted!.web_session_pepper).toEqual(expect.any(String));
       expect(softDeleted!.web_session_pepper).not.toBe('web-session-pepper');
+      expect(
+        await db
+          .select({ attemptKey: web_session_signout_attempts.attempt_key })
+          .from(web_session_signout_attempts)
+          .where(eq(web_session_signout_attempts.kilo_user_id, user.id))
+      ).toEqual([]);
       expect(softDeleted!.default_model).toBeNull();
       expect(softDeleted!.blocked_reason).toMatch(/^soft-deleted at \d{4}-\d{2}-\d{2}T/);
       expect(softDeleted!.blocked_at).toBeNull();

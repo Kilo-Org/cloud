@@ -20,6 +20,7 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
+import type { GatewayInteractiveSso } from './gateway-interactive-sso';
 import { z } from 'zod';
 
 const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
@@ -49,6 +50,21 @@ export type GatewayBotPurpose = Exclude<z.infer<typeof botPurposePair>, undefine
 function canonicalUuid(value: string): string | null {
   const parsed = z.uuid().safeParse(value);
   return parsed.success ? parsed.data.toLowerCase() : null;
+}
+
+/**
+ * The interactive user token's SSO facts: its `amr`, and the WorkOS organization it signed
+ * through when the token carries one (`sso_org`). A token minted before that provenance was
+ * recorded carries none and keeps the `amr`-only admission.
+ */
+function interactiveSsoOf(claims: {
+  readonly amr?: readonly string[];
+  readonly sso_org?: string;
+}): GatewayInteractiveSso {
+  return {
+    amr: claims.amr,
+    ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+  };
 }
 
 function insufficientScope(reason: string, scope: string = SCOPE) {
@@ -394,7 +410,7 @@ export async function decideGatewayUtsAccess(
       kind: 'uts-cimd',
       subject,
       organizationId: org,
-      ...(isInteractiveUserUtsGrant(claims) ? { interactiveSso: { amr: claims.amr } } : {}),
+      ...(isInteractiveUserUtsGrant(claims) ? { interactiveSso: interactiveSsoOf(claims) } : {}),
     } as const;
   }
   // A first-party client mints this scope from a signed-in session for one organization, after
@@ -410,7 +426,7 @@ export async function decideGatewayUtsAccess(
       kind: 'uts',
       subject,
       boundOrganizationId: org,
-      interactiveSso: { amr: claims.amr },
+      interactiveSso: interactiveSsoOf(claims),
     } as const;
   }
   if (actor === null && org !== null) {
@@ -429,6 +445,6 @@ export async function decideGatewayUtsAccess(
     // Only a person acting in their own session answers to the organization's live SSO policy.
     // A renewable runtime delegation carries `actor` and reaches this branch without `amr`; it
     // keeps its grant-based admission and must not be read as an interactive user token.
-    ...(isInteractiveUserUtsGrant(claims) ? { interactiveSso: { amr: claims.amr } } : {}),
+    ...(isInteractiveUserUtsGrant(claims) ? { interactiveSso: interactiveSsoOf(claims) } : {}),
   } as const;
 }

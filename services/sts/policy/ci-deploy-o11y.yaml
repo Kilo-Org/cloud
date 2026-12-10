@@ -1,6 +1,6 @@
 # o11y's production deploy: its own workflow (deploy-o11y.yml) and therefore its own verified
-# GitHub OIDC identity, so no other Worker's deploy job can mint this token. o11y is the one Worker
-# that keeps the account-wide Workers Scripts Write group: its version upload carries two Basin
+# GitHub OIDC identity, so no other Worker's deploy job can mint this token. o11y keeps the
+# account-wide Workers Scripts Write group because its version upload carries two Basin
 # Pipelines bindings (services/o11y/wrangler.jsonc), and Cloudflare refuses that upload under
 # `Individual Workers Editor` with "You do not have permission to perform this Pipelines
 # operation. [code: 10164]" (production runs 48223046301 and 48227509027; the second already held

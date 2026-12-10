@@ -54,12 +54,15 @@ export type HttpSecretsOptions = {
  * serving the bundle it holds. When STS answers `identity_rejected`, the identity source hears
  * of it through `invalidate`; when it drops a token it took from a shared cache, or a concurrent
  * request already replaced one, the same attempt asks once more with a different one. Both tries
- * share one request deadline; a retry the source confirmed but the deadline cut short is a
- * retryable timeout, never a denial, and a refusal of the second token reaches `invalidate` too.
- * A source that never answers, or confirms it dropped the second token as well, makes both
- * refusals a retryable pending denial: only a source that keeps the second token ends the denial.
- * An `invalidate` that does not settle before the deadline is a retryable failure as well: the
- * source may still finish dropping the token, so its refusal is never cached as a denial.
+ * share one request deadline, and a refusal of the second token reaches `invalidate` too. Once
+ * the source confirmed the drop, the explicit denial outlives every later failure of that
+ * attempt — a deadline, an identity fetch failure, an empty replacement token, or a transport
+ * error on the retry all answer the retryable pending denial, so the client drops its held
+ * bundle instead of serving secrets minted for a rejected identity. A source that never
+ * answers, or confirms it dropped the second token as well, makes both refusals a pending
+ * denial too: only a source that keeps the second token ends the denial. An `invalidate` that
+ * does not settle before the deadline is a pending denial as well: the source may still finish
+ * dropping the token, so its refusal is never cached as a terminal denial.
  */
 export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
   const url = `${options.stsUrl.replace(/\/+$/, '')}${STS_BUNDLE_HTTP_PATH}`;
@@ -86,6 +89,12 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
         throw new SecretTransportError('timeout', RETRY_DEADLINE_MESSAGE);
       }
       const second = await postBundle(fetchFn, url, request, fresh, deadline);
+      if (second.result.status === 'unavailable') {
+        // A valid 503 on the retry is still downstream of an explicit identity_rejected:
+        // returning it as an ordinary outage would keep serving the held bundle. Carry
+        // STS's retry delay into the pending denial instead.
+        throw new PendingIdentityDenialError(second.result.retryAfterSeconds);
+      }
       if (second.result.status === 'denied' && second.result.reason === 'identity_rejected') {
         // A source that dropped the first token and still confirms dropping this one has nothing
         // left STS would accept, and one that never answers may still drop it: the refusal stays
@@ -105,15 +114,22 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
       throw new PendingIdentityDenialError();
     }
     if (invalidation) {
-      // The source dropped the refused token, or another request already replaced it: the
-      // attempt owes a retry with the token the source answers now. Running out of time before
-      // that retry is a retryable timeout, never a terminal denial.
-      if (Date.now() >= deadline) {
-        throw new SecretTransportError('timeout', RETRY_DEADLINE_MESSAGE);
+      // The source dropped the refused token, or another request already replaced it: STS has
+      // explicitly rejected this identity, so any failure from here — the deadline, a fresh
+      // identity that never arrives or is empty, or the retry itself — keeps that denial as a
+      // pending one. Answering an ordinary transport error would let the client keep serving
+      // the bundle a rejected identity fetched.
+      try {
+        if (Date.now() >= deadline) {
+          throw new SecretTransportError('timeout', RETRY_DEADLINE_MESSAGE);
+        }
+        const fresh = await identityBefore(identity, deadline);
+        if (!fresh) throw new SecretTransportError('configuration', 'STS identity token is empty');
+        return await retryWith(fresh);
+      } catch (cause) {
+        if (cause instanceof PendingIdentityDenialError) throw cause;
+        throw new PendingIdentityDenialError();
       }
-      const fresh = await identityBefore(identity, deadline);
-      if (!fresh) throw new SecretTransportError('configuration', 'STS identity token is empty');
-      return await retryWith(fresh);
     }
     return first;
   });

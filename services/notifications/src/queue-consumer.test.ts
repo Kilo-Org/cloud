@@ -64,6 +64,7 @@ describe('receipt queue consumer', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.mocked(checkPushReceipts).mockResolvedValueOnce({
       staleTokens: [],
+      staleRegistrations: [],
       receiptErrors: [
         { ticketId: 'ticket-terminal', errorCode: 'InvalidCredentials' },
         { ticketId: 'ticket-rate-exceeded', errorCode: 'MessageRateExceeded' },
@@ -138,6 +139,14 @@ describe('receipt queue consumer', () => {
     const staleToken = 'ExponentPushToken[stale-secret]';
     vi.mocked(checkPushReceipts).mockResolvedValueOnce({
       staleTokens: [staleToken],
+      staleRegistrations: [
+        {
+          ticketId: 'ticket-stale',
+          token: staleToken,
+          registrationId: 'registration-1',
+          registrationUpdatedAt: '1700000000.5',
+        },
+      ],
       receiptErrors: [],
     });
     // A database error's message is the SQL plus its params: here, the push token.
@@ -145,8 +154,8 @@ describe('receipt queue consumer', () => {
       delete: () => ({
         where: async () => {
           throw new DrizzleQueryError(
-            'delete from "user_push_tokens" where "user_push_tokens"."token" in ($1)',
-            [staleToken],
+            'delete from "user_push_tokens" where "user_push_tokens"."id" = $1',
+            ['registration-1'],
             new Error('connection reset')
           );
         },
@@ -154,7 +163,14 @@ describe('receipt queue consumer', () => {
     };
     const dbSpy = vi.spyOn(dbClient, 'getWorkerDb').mockReturnValue(fakeDb as unknown as WorkerDb);
     const { batch, ack, retry } = fakeBatch({
-      ticketTokenPairs: [{ ticketId: 'ticket-stale', token: staleToken }],
+      ticketTokenPairs: [
+        {
+          ticketId: 'ticket-stale',
+          token: staleToken,
+          registrationId: 'registration-1',
+          registrationUpdatedAt: '1700000000.5',
+        },
+      ],
     });
 
     await queue(batch, fakeEnv(), { waitUntil: vi.fn() });
@@ -210,7 +226,11 @@ describe('receipt queue consumer', () => {
   });
 
   it.each(OPEN_GATES)('checks receipts in %s', async (_label, vars) => {
-    vi.mocked(checkPushReceipts).mockResolvedValueOnce({ staleTokens: [], receiptErrors: [] });
+    vi.mocked(checkPushReceipts).mockResolvedValueOnce({
+      staleTokens: [],
+      staleRegistrations: [],
+      receiptErrors: [],
+    });
     const env = fakeEnv(vars);
     const pairs = [{ ticketId: 'ticket-1', token: 'ExponentPushToken[device]' }];
     const { batch, ack, retry } = fakeBatch({ ticketTokenPairs: pairs });

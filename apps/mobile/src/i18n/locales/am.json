@@ -3873,6 +3873,7 @@
   },
   "authErrors": {
     "differentOauth": "በዚህ ኢሜይል አድራሻ ሌላ የመግቢያ ዘዴ የሚጠቀም መለያ አስቀድሞ አለ። ሌላ ዘዴ ሞክር ወይም '$t(login.moreSignInOptions)'ን ተጠቀም።",
+    "emailUnverified": "የመለያህን ማዛወር ለማጠናቀቅ በኢሜይል ወይም በአሳሽህ ግባና የመለያህን ኢሜይል አድራሻ አረጋግጥ።",
     "ssoError": "ድርጅትህ SSOን መጠቀም ይጠይቃል። '$t(login.moreSignInOptions)'ን ተጠቀም።",
     "blocked": "ይህ መለያ ታግዷል። የድጋፍ ቡድኑን አነጋግር።",
     "signupRateLimited": "በጣም ብዙ ሙከራዎች ተደርገዋል። በኋላ እንደገና ሞክር።",

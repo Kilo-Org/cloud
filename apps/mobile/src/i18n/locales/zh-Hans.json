@@ -3809,6 +3809,7 @@
   },
   "authErrors": {
     "differentOauth": "此邮箱已通过其他登录方式注册。请尝试其他方式，或选择“$t(login.moreSignInOptions)”。",
+    "emailUnverified": "请通过电子邮件或在浏览器中登录，确认账户的电子邮件地址，以完成账户迁移。",
     "ssoError": "你所在的组织要求使用单点登录（SSO）。请选择“$t(login.moreSignInOptions)”。",
     "blocked": "此账号已被封禁。请联系支持团队。",
     "signupRateLimited": "尝试次数过多。请稍后再试。",

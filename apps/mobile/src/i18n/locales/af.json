@@ -3873,6 +3873,7 @@
   },
   "authErrors": {
     "differentOauth": "Daar is reeds 'n rekening met hierdie e-posadres wat 'n ander aanmeldmetode gebruik. Probeer 'n ander metode of gebruik '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Bevestig jou rekening se e-posadres deur met e-pos of in jou blaaier aan te meld om jou rekening se oordrag te voltooi.",
     "ssoError": "Jou organisasie vereis SSO. Gebruik '$t(login.moreSignInOptions)'.",
     "blocked": "Hierdie rekening is geblokkeer. Kontak asseblief ondersteuning.",
     "signupRateLimited": "Te veel pogings. Probeer asseblief later weer.",

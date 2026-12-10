@@ -25,6 +25,8 @@ import {
   type ControlDiagnosticFields,
 } from '../sandbox-control/diagnostics.js';
 import { fetchPreviewPort, previewNotRunningResponse } from '../preview/container-port-fetch.js';
+import { readPreviewParentMarkers } from '../preview/socket-auth.js';
+import { checkUtsSocketRevocation } from '../uts-socket-revocation.js';
 import { isReservedPreviewPort } from '../shared/reserved-ports.js';
 import {
   ENVIRONMENT_BUILD_RUNNER_DELIVERY_SCRIPT,
@@ -33,6 +35,7 @@ import {
 } from '../shared/environment-build-protocol.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
+  PREVIEW_MARKER_EXPIRES_HEADER,
   PREVIEW_MARKER_PORT_HEADER,
 } from '../shared/preview-headers.js';
 import {
@@ -878,8 +881,26 @@ export class SandboxContainers extends DurableObject<Env> {
     const container = this.ctx.container;
     if (!container) return previewNotRunningResponse();
     if (!(await this.isRunningAllocation(allocationRef))) return previewNotRunningResponse();
-    return fetchPreviewPort(container, Number.parseInt(marker, 10), request, port =>
-      isReservedPreviewPort('cloudflare-containers', port)
+    const expiresHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
+    const expiry = expiresHeader === null ? undefined : Number(expiresHeader);
+    const expiresAtMs = expiry !== undefined && Number.isSafeInteger(expiry) ? expiry : undefined;
+    const parent = readPreviewParentMarkers(request.headers);
+    return fetchPreviewPort(
+      container,
+      Number.parseInt(marker, 10),
+      request,
+      port => isReservedPreviewPort('cloudflare-containers', port),
+      expiresAtMs,
+      parent === null
+        ? undefined
+        : {
+            record: {
+              ...parent,
+              expiresAt: expiresAtMs === undefined ? undefined : expiresAtMs / 1000,
+            },
+            check: record =>
+              checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record),
+          }
     );
   }
 

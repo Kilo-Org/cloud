@@ -54,7 +54,13 @@ import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
-import { DbMigrationLeaseGrantSchema, type DbMigrationLeaseGrant } from '../policy/schema';
+import { policyIndex } from '../policy';
+import type { PolicyIndex } from '../policy/load';
+import {
+  DbMigrationLeaseGrantSchema,
+  dbMigrationLeaseGrant,
+  type DbMigrationLeaseGrant,
+} from '../policy/schema';
 import { GithubHttpCallerSchema, errorName, retryAfterSeconds, runKey } from './common';
 
 type DbMigrationLeaseDatabase = DrizzleSqliteDODatabase<typeof schema>;
@@ -145,7 +151,7 @@ export type DbMigrationLeaseIssueResult =
       statementTimeoutMs?: number;
     }
   | { status: 'limited'; reason: DbMigrationLeaseLimitedReason; retryAfterSeconds: number }
-  | { status: 'refused'; reason: 'not_configured' }
+  | { status: 'refused'; reason: 'not_configured' | 'grant_not_allowed' }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
 export type DbMigrationLeaseRevokeRequest = {
@@ -211,6 +217,8 @@ function parseStoredCaller(raw: string): DbMigrationLeaseAuditCaller {
 export class DbMigrationLeaseDO extends DurableObject<Env> {
   /** Seam for worker tests; production uses `PgDbMigrationClient`. */
   static postgresClient: DbMigrationPostgresClient = new PgDbMigrationClient();
+  /** Test-only policy index for synthetic workloads; production reads the compiled index. */
+  static policyIndexOverride: PolicyIndex | null = null;
 
   readonly #config: StsConfig;
   readonly #env: Env;
@@ -250,22 +258,44 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     const input = DbMigrationLeaseIssueRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
 
+    // This object's own compiled policy is the only grant source: a caller-supplied grant can
+    // never widen the target, TTL or statement timeout, and an unknown or grant-less workload
+    // is refused instead of falling back to the request's grant.
+    const index =
+      (this.constructor as typeof DbMigrationLeaseDO).policyIndexOverride ?? policyIndex;
+    const bundledPolicy = index.get(input.environment, input.caller.workload);
+    const grant = bundledPolicy === null ? undefined : dbMigrationLeaseGrant(bundledPolicy);
+    if (
+      grant === undefined ||
+      input.ttlSeconds > grant.ttlSeconds ||
+      (isDbOperatorLeaseTarget(grant.target)
+        ? input.statementTimeoutMs === undefined ||
+          input.statementTimeoutMs >
+            (grant.maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
+        : input.statementTimeoutMs !== undefined)
+    ) {
+      console.error('sts: db migration lease refused: no compiled lease grant for this workload', {
+        workload: input.caller.workload,
+      });
+      return { status: 'refused', reason: 'grant_not_allowed' };
+    }
+
     const callStartedAt = Date.now();
     const deadline =
       Math.min(input.requestedAt, callStartedAt) + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS;
     if (callStartedAt >= deadline) {
       console.error('sts: db migration lease request reached the object after its budget', {
         workload: input.caller.workload,
-        target: input.grant.target,
+        target: grant.target,
       });
       return UNAVAILABLE;
     }
 
-    const limited = this.#limitFor(input.caller, input.grant, callStartedAt);
+    const limited = this.#limitFor(input.caller, grant, callStartedAt);
     if (limited !== null) return limited;
 
     const leaseId = crypto.randomUUID();
-    const roleName = newMigrationRoleName(input.caller.run.runId, input.grant.target);
+    const roleName = newMigrationRoleName(input.caller.run.runId, grant.target);
     const { slot } = this.#db
       .insert(schema.dbMigrationLease)
       .values({
@@ -274,7 +304,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         caller: JSON.stringify(input.caller),
         runId: input.caller.run.runId,
         runAttempt: input.caller.run.runAttempt ?? null,
-        target: input.grant.target,
+        target: grant.target,
         roleName,
         state: 'pending',
         createdAt: callStartedAt,
@@ -292,7 +322,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         leaseId,
         roleName,
         input.caller,
-        input.grant,
+        grant,
         input.ttlSeconds,
         input.statementTimeoutMs,
         deadline

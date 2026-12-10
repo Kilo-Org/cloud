@@ -64,6 +64,7 @@ export const controlPlanePrepareInputWithSelectionSchema = z
     sandboxSelection: controlPlaneSandboxSelectionSchema.optional(),
     /** The admitted repository environment; DO-private like `credentials`. */
     environment: environmentReferenceSchema.optional(),
+    profileId: z.uuid().optional(),
     /**
      * The newest workspace stop this session observed. A prepare that names an
      * older epoch than the Sandbox's current one is stale work and must not

@@ -3873,6 +3873,7 @@
   },
   "authErrors": {
     "differentOauth": "Bu e-poçt ünvanı ilə başqa giriş üsulundan istifadə edən hesab artıq mövcuddur. Başqa üsulu sına və ya “$t(login.moreSignInOptions)” seçimini aç.",
+    "emailUnverified": "Hesabının köçürülməsini tamamlamaq üçün e-poçtla və ya brauzerində daxil olaraq hesabının e-poçt ünvanını təsdiqlə.",
     "ssoError": "Təşkilatın SSO tələb edir. “$t(login.moreSignInOptions)” seçimini aç.",
     "blocked": "Bu hesab bloklanıb. Dəstək xidməti ilə əlaqə saxla.",
     "signupRateLimited": "Həddindən çox cəhd edilib. Bir az sonra yenidən cəhd et.",

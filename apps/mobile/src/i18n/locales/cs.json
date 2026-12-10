@@ -4013,6 +4013,7 @@
   },
   "authErrors": {
     "differentOauth": "Účet s tímto e-mailem už existuje a používá jiný způsob přihlášení. Zkus jiný způsob nebo vyber „$t(login.moreSignInOptions)“.",
+    "emailUnverified": "Přihlas se e-mailem nebo v prohlížeči. Tím potvrdíš e-mailovou adresu a dokončíš převod účtu.",
     "ssoError": "Tvá organizace vyžaduje SSO. Vyber „$t(login.moreSignInOptions)“.",
     "blocked": "Tento účet je zablokovaný. Obrať se na podporu.",
     "signupRateLimited": "Proběhlo příliš mnoho pokusů. Zkus to později.",

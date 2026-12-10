@@ -77,13 +77,17 @@ export async function serveDeployToken(
     recordDeployTokenDenial(env, config, caller, waitUntil, 'identity_rejected', 'create');
     return { status: 'denied', reason: 'identity_rejected' };
   }
-  // A policy that maps scripts grants only per-Worker tokens. A request that names none must
-  // never fall back to the account-wide `Workers Scripts Write` set.
-  if (grant.scriptTags !== undefined && parsed.data.script === undefined) {
+  if (
+    grant.scriptTags !== undefined &&
+    grant.allowAllScripts !== true &&
+    parsed.data.script === undefined
+  ) {
     recordDeployTokenDenial(env, config, caller, waitUntil, 'script_not_allowed', 'create');
     return { status: 'denied', reason: 'script_not_allowed' };
   }
 
+  // An older deploy-token object must reject the new opt-in field rather than mint from its
+  // stale account-wide Bouncer policy. Grants that do not opt in have no such field.
   const requestedAt = Date.now();
   const result = await callCiObject({
     label: 'deploy-token',

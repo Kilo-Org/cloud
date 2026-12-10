@@ -587,6 +587,9 @@ describe('Secret Catalog', () => {
       expect(isValidCustomSecretKey('REQUIRE_PROXY_TOKEN')).toBe(false);
       expect(isValidCustomSecretKey('TELEGRAM_DM_POLICY')).toBe(false);
       expect(isValidCustomSecretKey('DISCORD_DM_POLICY')).toBe(false);
+      expect(isValidCustomSecretKey('KILO_API_URL')).toBe(false);
+      expect(isValidCustomSecretKey('KILO_API_KEY')).toBe(false);
+      expect(isValidCustomSecretKey('KILOCODE_API_BASE_URL')).toBe(false);
     });
 
     it('rejects invalid shell identifiers', () => {

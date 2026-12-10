@@ -3873,6 +3873,7 @@
   },
   "authErrors": {
     "differentOauth": "Tällä sähköpostiosoitteella on jo tili, joka käyttää eri kirjautumistapaa. Kokeile toista tapaa tai valitse ”$t(login.moreSignInOptions)”.",
+    "emailUnverified": "Vahvista tilisi sähköpostiosoite kirjautumalla sähköpostilla tai selaimessa, jotta tilisi siirto voidaan viimeistellä.",
     "ssoError": "Organisaatiosi edellyttää kertakirjautumista (SSO). Valitse ”$t(login.moreSignInOptions)”.",
     "blocked": "Tämä tili on estetty. Ota yhteyttä tukeen.",
     "signupRateLimited": "Liian monta yritystä. Yritä myöhemmin uudelleen.",

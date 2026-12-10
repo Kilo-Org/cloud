@@ -3873,6 +3873,7 @@
   },
   "authErrors": {
     "differentOauth": "Reikningur með þessu netfangi er þegar til og notar aðra innskráningaraðferð. Reyndu aðra aðferð eða veldu „$t(login.moreSignInOptions)“.",
+    "emailUnverified": "Staðfestu netfang reikningsins með því að skrá þig inn með netfangi eða í vafranum til að ljúka flutningi reikningsins.",
     "ssoError": "Fyrirtækið þitt krefst samræmdrar innskráningar (SSO). Veldu „$t(login.moreSignInOptions)“.",
     "blocked": "Lokað hefur verið á þennan reikning. Hafðu samband við þjónustuver.",
     "signupRateLimited": "Of margar tilraunir. Reyndu aftur síðar.",

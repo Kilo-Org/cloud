@@ -180,13 +180,11 @@ function rethrowBitbucketMutationError(error: unknown): never {
 }
 
 /**
- * The consent hooks a workspace-access-token connect or replace runs with: one fresh
- * `git-forge` grant for the organization, and its retirement.
+ * The consent hook a workspace-access-token connect or replace runs with: one fresh
+ * `git-forge` grant for the organization. Retirement is binding-aware settlement inside the
+ * credential service, never a blind retire from here.
  */
-function bitbucketWorkspaceGrantHooks(
-  ctx: { user: { id: string }; headersList?: Headers },
-  organizationId: string
-) {
+function bitbucketWorkspaceGrantHooks(ctx: { user: { id: string }; headersList?: Headers }) {
   return {
     createWorkflowGrant: async (targetOrganizationId: string) => {
       if (!ctx.headersList) throw new TRPCError({ code: 'FORBIDDEN' });
@@ -206,8 +204,6 @@ function bitbucketWorkspaceGrantHooks(
         message: 'Connecting Bitbucket is temporarily unavailable. Try again.',
       });
     },
-    retireWorkflowGrant: (grantId: string) =>
-      retireBitbucketWorkspaceAccessTokenGrant(grantId, organizationId),
   };
 }
 
@@ -244,7 +240,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
           organizationId: input.organizationId,
           actorUserId: ctx.user.id,
           accessToken: input.accessToken,
-          ...bitbucketWorkspaceGrantHooks(ctx, input.organizationId),
+          ...bitbucketWorkspaceGrantHooks(ctx),
         });
       } catch (error) {
         rethrowBitbucketMutationError(error);
@@ -261,7 +257,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
           actorUserId: ctx.user.id,
           integrationId: input.integrationId,
           accessToken: input.accessToken,
-          ...bitbucketWorkspaceGrantHooks(ctx, input.organizationId),
+          ...bitbucketWorkspaceGrantHooks(ctx),
         });
       } catch (error) {
         rethrowBitbucketMutationError(error);

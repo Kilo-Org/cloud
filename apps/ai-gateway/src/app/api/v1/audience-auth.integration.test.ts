@@ -74,6 +74,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
 jest.mock('next/server', () => ({
   ...jest.requireActual('next/server'),
   connection: jest.fn(async () => undefined),
+  after: jest.fn(),
 }));
 jest.mock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server',
@@ -82,7 +83,7 @@ jest.mock(
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import jwt from 'jsonwebtoken';
-import { NextRequest } from 'next/server';
+import { after, NextRequest } from 'next/server';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -91,6 +92,7 @@ import { resolve } from 'node:path';
 import type { PatLookupBinding } from '@kilocode/uts-contracts';
 import { GET as models } from './models/route';
 import { GET as organizationModels } from './organizations/[id]/models/route';
+import { POST as validateOrganizationModel } from './organizations/[id]/models/validate/route';
 import { GET as modelsByProvider } from './models-by-provider/route';
 import { POST as validateModel } from './models/validate/route';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
@@ -99,6 +101,7 @@ import {
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  app_min_versions,
   auto_routing_custom_routers,
   blacklisted_domains,
   kilocode_users,
@@ -132,6 +135,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import {
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
@@ -254,6 +258,13 @@ function signToken(
 describe('gateway models audience authentication', () => {
   beforeAll(async () => {
     fixture = await createUtsFixture([]);
+    await db.transaction(async tx => {
+      await tx.delete(app_min_versions);
+      await tx.insert(app_min_versions).values({
+        ios_min_version: '1.0.0',
+        android_min_version: '1.0.0',
+      });
+    });
   });
 
   afterEach(() => {
@@ -543,6 +554,126 @@ describe('gateway models audience authentication', () => {
     expect(getDirectByokModelsForUser).toHaveBeenCalledTimes(4);
     expect(mockUtsTransport).not.toHaveBeenCalled();
   });
+
+  test('keeps the invalid-token challenge for an expired legacy bearer under reject_all', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      LEGACY_GATEWAY_ORG_HEADER_POLICY: 'reject_all',
+    });
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const token = jwt.sign(
+      {
+        version: KILO_TOKEN_VERSION,
+        kiloUserId: user.id,
+        apiTokenPepper: user.api_token_pepper,
+        env: process.env.NODE_ENV,
+      },
+      NEXTAUTH_SECRET,
+      { algorithm: 'HS256', expiresIn: -60 }
+    );
+    const response = await embeddings(
+      new NextRequest('http://localhost/api/v1/embeddings', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-forwarded-for': '203.0.113.7',
+          [ORGANIZATION_ID_HEADER]: crypto.randomUUID(),
+        },
+        body: JSON.stringify({ model: 'private-a1b2c3d4e5/test', input: 'fixture' }),
+      })
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+    await expect(response.json()).resolves.toMatchObject({ error: { code: 'INVALID_TOKEN' } });
+  });
+
+  test.each([
+    { method: 'GET', suffix: '', handler: organizationModels },
+    { method: 'POST', suffix: '/validate', handler: validateOrganizationModel },
+  ])(
+    '$method applies the legacy org-header policy after minimum version and membership',
+    async ({ method, suffix, handler }) => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        LEGACY_GATEWAY_ORG_HEADER_POLICY: 'reject_all',
+      });
+      const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+      const organizationId = crypto.randomUUID();
+      await db.insert(organizations).values({ id: organizationId, name: 'Catalog fixture' });
+      await db
+        .insert(organization_memberships)
+        .values({ organization_id: organizationId, kilo_user_id: user.id, role: 'member' });
+      const token = signToken(user.id, user.api_token_pepper);
+      const headers = new Headers({ authorization: `Bearer ${token}` });
+      const loadCatalog = (target = organizationId) =>
+        handler(
+          new NextRequest(`http://localhost/api/v1/organizations/${target}/models${suffix}`, {
+            headers,
+            method,
+            body: method === 'POST' ? JSON.stringify({ modelId: 'organization/model' }) : undefined,
+          }),
+          { params: Promise.resolve({ id: target }) }
+        );
+
+      const admitted = await loadCatalog();
+      expect(admitted.status).toBe(200);
+      if (method === 'POST') await expect(admitted.json()).resolves.toEqual({ valid: true });
+      expect(getAvailableModelsForOrganization).toHaveBeenCalledWith(
+        organizationId,
+        expect.objectContaining({ kiloUserId: user.id }),
+        'member',
+        expect.anything()
+      );
+      getAvailableModelsForOrganization.mockClear();
+
+      headers.set(ORGANIZATION_ID_HEADER, organizationId);
+      headers.set('x-kilo-client', 'mobile');
+      headers.set('x-kilo-app-platform', 'ios');
+      headers.set('x-kilo-app-version', '0.9.9');
+      const outdated = await loadCatalog();
+      expect(outdated.status).toBe(403);
+      await expect(outdated.json()).resolves.toEqual({
+        error: 'App update required',
+        message: 'App update required',
+      });
+      expect(jest.mocked(after)).not.toHaveBeenCalled();
+
+      headers.set('x-kilo-app-version', '2.0.0');
+      const refused = await loadCatalog();
+      expect(refused.status).toBe(403);
+      expect(refused.headers.get('cache-control')).toBe('no-store');
+      await expect(refused.json()).resolves.toEqual({
+        success: false,
+        error: 'access_denied',
+        message: 'Sign in again to use this organization.',
+      });
+      expect(getAvailableModelsForOrganization).not.toHaveBeenCalled();
+
+      const [report] = jest.mocked(after).mock.calls.at(-1) ?? [];
+      if (typeof report !== 'function') throw new Error('Expected catalog telemetry callback');
+      const log = jest.spyOn(console, 'info').mockImplementation(() => {});
+      await report();
+      expect(log).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'legacy_gateway_org_header',
+          policy: 'reject_all',
+          ssoPolicy: 'not_required',
+        })
+      );
+
+      // A caller who names an accessible org in the header still needs access to the path org.
+      const nonMemberOrganizationId = crypto.randomUUID();
+      await db
+        .insert(organizations)
+        .values({ id: nonMemberOrganizationId, name: 'Other catalog fixture' });
+      const inaccessible = await loadCatalog(nonMemberOrganizationId);
+      expect(inaccessible.status).toBe(401);
+      await expect(inaccessible.json()).resolves.toMatchObject({
+        error: 'You do not have access to this organization',
+      });
+    }
+  );
 
   test('verifies the Gateway JWT and feed, then applies catalog and account policy', async () => {
     const user = await insertTestUser({ is_admin: true });

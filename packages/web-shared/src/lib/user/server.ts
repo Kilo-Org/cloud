@@ -431,6 +431,9 @@ async function resolveUtsBrowserSession(
           : auth
       );
     }
+    const authTimeFromStepUp =
+      session.auth_time > session.issued_at ||
+      (session.amr.includes('passkey') && session.amr.length > 1);
     const auth = await validateUserAuthorization({
       kiloUserId: user.id,
       user,
@@ -442,6 +445,7 @@ async function resolveUtsBrowserSession(
         id: session.session_id,
         pepper,
         authenticatedAt: session.auth_time,
+        authTimeFromStepUp,
         ssoSourceOrganizationId: sso.ssoSourceOrganizationId,
       },
     });
@@ -896,6 +900,7 @@ type GetAuthResponse =
       webSessionId?: undefined;
       webSessionPepper?: undefined;
       authenticatedAt?: undefined;
+      authTimeFromStepUp?: undefined;
       ssoSourceOrganizationId?: undefined;
       /**
        * Set when the request's browser session could not be checked: the request is neither
@@ -928,6 +933,7 @@ type GetAuthResponse =
       /** Never set on a refusal: both are facts of a verified credential. */
       utsInteractiveSso?: undefined;
       signedOrganizationId?: undefined;
+      utsPersonalScopeOnly?: undefined;
       orgPendingInteractionsGrant?: undefined;
       userBearerSid?: undefined;
       userBearerClientId?: undefined;
@@ -958,6 +964,8 @@ type GetAuthResponse =
       webSessionPepper?: string | null;
       /** Unix seconds when the browser session signed in. */
       authenticatedAt?: number;
+      /** True when `authenticatedAt` reflects a UTS passkey step-up rather than sign-in. */
+      authTimeFromStepUp?: boolean;
       /**
        * The WorkOS organization this browser session authenticated through,
        * recorded only when the session signed in through SSO. Server-only: it
@@ -986,18 +994,33 @@ type GetAuthResponse =
       /**
        * A verified interactive UTS user bearer's `amr`, for a receiver that resolves the target
        * organization after the gate: a personal token carries no organization, so the procedure
-       * that names one applies that organization's live SSO policy.
+       * that names one applies that organization's live SSO policy. `ssoOrganizationId` is the
+       * WorkOS organization the token signed through (`sso_org`), absent on a token minted
+       * before that provenance was recorded.
        */
-      utsInteractiveSso?: { amr: readonly string[] | undefined };
+      utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
       /** The organization the credential itself signs, in canonical spelling. */
       signedOrganizationId?: string;
+      /**
+       * Set only for a delegated MCP call token (`kilo-api:mcp.call`) whose signed tenant is
+       * personal (`org: null`): the grant consented to the caller's personal namespace only, so
+       * every organization target must fail closed even where a procedure derives its tenant
+       * from a stored row instead of its input.
+       */
+      utsPersonalScopeOnly?: true;
       orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
       /** That bearer's signed `sid` (its UTS grant), when it carries one. */
       userBearerSid?: string;
       /** That bearer's verified OAuth `client_id`, when it carries one. */
       userBearerClientId?: string;
-      /** The verified grant behind that UTS user bearer (`sid`, and its token's UTC seconds). */
-      utsGrant?: { sid: string; issuedAt: number; expiresAt: number; authenticatedAt?: number };
+      /** The verified UTS grant and the token metadata needed to recheck it. */
+      utsGrant?: {
+        sid: string;
+        issuedAt: number;
+        expiresAt: number;
+        authenticatedAt?: number;
+        kid?: string;
+      };
     };
 
 export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAuthResponse> {
@@ -1691,6 +1714,15 @@ async function resolveKiloApiBearer(
   }
   const { subject, org, sessionId, clientId, actor } = verified.caller;
   const { claims } = verified;
+  // A runtime-lease token must not outlive its lease, even within verifier clock skew.
+  if (uts.runtimeActor !== undefined && claims.exp <= Math.floor(Date.now() / 1000)) {
+    return bearerGateRefusal(
+      401,
+      'expired',
+      { error: 'invalid_token' },
+      { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
+    );
+  }
   const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
   const mcpRead = uts.scope === KILO_API_MCP_READ_SCOPE;
   const mcpDelegation = mcpCall || mcpRead;
@@ -1806,6 +1838,7 @@ async function resolveKiloApiBearer(
         organizationId,
         amr: claims.amr,
         tokenOrganizationId: organizationId,
+        ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
       }))
     ) {
       return bearerGateRefusal(403, 'sso_required', { error: 'access_denied' }, {});
@@ -1852,9 +1885,13 @@ async function resolveKiloApiBearer(
     userBearerFamily: 'uts',
     ...(actor === null &&
       isInteractiveUserUtsGrant(claims) && {
-        utsInteractiveSso: { amr: claims.amr },
+        utsInteractiveSso: {
+          amr: claims.amr,
+          ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+        },
       }),
     ...(organizationId !== null && { signedOrganizationId: organizationId }),
+    ...(mcpCall && organizationId === null && { utsPersonalScopeOnly: true as const }),
     ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
     ...(sessionId !== null && { userBearerSid: sessionId }),
     ...(typeof claims.client_id === 'string' && { userBearerClientId: claims.client_id }),
@@ -1864,6 +1901,7 @@ async function resolveKiloApiBearer(
         issuedAt: claims.iat,
         expiresAt: claims.exp,
         ...(claims.auth_time !== undefined && { authenticatedAt: claims.auth_time }),
+        ...(verified.kid !== undefined && { kid: verified.kid }),
       },
     }),
   };
@@ -2342,6 +2380,7 @@ type UserAuthorizationRequest = {
     id?: string;
     pepper?: string | null;
     authenticatedAt?: number;
+    authTimeFromStepUp?: boolean;
     ssoSourceOrganizationId?: string;
   };
 };
@@ -2470,6 +2509,7 @@ async function validateUserAuthorization({
     webSessionId: webSession?.id,
     webSessionPepper: webSession?.pepper,
     authenticatedAt: webSession?.authenticatedAt,
+    authTimeFromStepUp: webSession?.authTimeFromStepUp,
     ssoSourceOrganizationId: webSession?.ssoSourceOrganizationId,
   };
 }

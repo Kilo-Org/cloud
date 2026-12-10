@@ -49,21 +49,50 @@ function signInPage(setup: { appOrigin: string } | null): Response {
   return browserSessionResponse({ status: 303, location: `${origin}/users/sign_in?sso=true` });
 }
 
-function startUnavailable(setCookies: readonly string[] = []): Response {
+function startUnavailable(
+  setCookies: readonly string[] = [],
+  retryHref = '/users/sign_in?sso=true',
+  appOrigin?: string
+): Response {
   return browserSessionResponse({
     status: 503,
-    text: 'Could not start the sign-in. Reload this page to try again.',
     setCookies,
+    html: {
+      title: 'Sign-in could not start',
+      message: 'Could not start the sign-in. Reload this page to try again.',
+      tone: 'warning',
+      primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
+      secondaryAction: {
+        label: 'Sign in with SSO',
+        href: appOrigin ? `${appOrigin}/users/sign_in?sso=true` : '/users/sign_in?sso=true',
+      },
+      appOrigin: appOrigin ?? null,
+    },
   });
 }
 
 export async function GET(request: NextRequest): Promise<Response> {
   const setup = browserSessionSetup();
+  const retryHref = `/api/auth/uts/sso/initiate${request.nextUrl.search}`;
   // No UTS browser sign-in in this deployment (off, or an emergency rollback): the app's
   // Enterprise SSO page signs the employee in, on the canonical app origin (never the Host).
   if (setup === null) return signInPage(null);
   if (!isAppOriginRequest(setup, request, new URL(request.url))) {
-    return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
+    return browserSessionResponse({
+      status: 403,
+      html: {
+        title: 'Sign in from Kilo',
+        message: 'Start the sign-in from the app.',
+        tone: 'error',
+        primaryAction: {
+          kind: 'link',
+          label: 'Sign in with SSO',
+          href: `${setup.appOrigin}/users/sign_in?sso=true`,
+        },
+        secondaryAction: { label: 'Return to Kilo', href: `${setup.appOrigin}/` },
+        appOrigin: setup.appOrigin,
+      },
+    });
   }
   if (isSpeculativeRequest(request)) return browserSessionResponse({ status: 204 });
 
@@ -85,8 +114,18 @@ export async function GET(request: NextRequest): Promise<Response> {
   if (state.status === 'unavailable') {
     return browserSessionResponse({
       status: 503,
-      text: 'Could not check your sign-in. Reload this page to try again.',
       retryAfterSeconds: state.retryAfterSeconds,
+      html: {
+        title: 'Sign-in could not be checked',
+        message: 'Could not check your sign-in. Reload this page to try again.',
+        tone: 'warning',
+        primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
+        secondaryAction: {
+          label: 'Sign in with SSO',
+          href: `${setup.appOrigin}/users/sign_in?sso=true`,
+        },
+        appOrigin: setup.appOrigin,
+      },
     });
   }
 
@@ -95,7 +134,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   let expiryCookies: readonly string[] = [];
   try {
     const selected = await readBrowserAuthority(cookieHeader, secure);
-    if (selected.kind === 'unavailable') return startUnavailable();
+    if (selected.kind === 'unavailable') return startUnavailable([], retryHref, setup.appOrigin);
     // Computed before any early answer, so a stray authority cookie whose binding is gone is
     // expired on every response, not only when a new binding is minted.
     expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
@@ -118,17 +157,18 @@ export async function GET(request: NextRequest): Promise<Response> {
       selected.kind !== 'missing_credential' &&
       browserReservationIsLive(selected.authority)
     ) {
-      return startUnavailable(expiryCookies);
+      return startUnavailable(expiryCookies, retryHref, setup.appOrigin);
     }
     // A recovery here is a tile click, never an explicit reauth: the authority is reconciled to an
     // ended generation, and the transaction is the ordinary sign-in the callback consumes. Only
     // `/api/auth/uts/start`'s `reauth` sends a signed recovery request.
     const started = startBrowserSignIn(setup, null, undefined, connectionId);
     const startState = new URL(started.location).searchParams.get('state');
-    if (startState === null) return startUnavailable(expiryCookies);
+    if (startState === null) return startUnavailable(expiryCookies, retryHref, setup.appOrigin);
     if (recovering !== null) {
       const recovered = await recoverBrowserAuthority(recovering, cookieHeader, secure, startState);
-      if (recovered === undefined) return startUnavailable(expiryCookies);
+      if (recovered === undefined)
+        return startUnavailable(expiryCookies, retryHref, setup.appOrigin);
       expiryCookies = recovered.setCookies;
     } else {
       // The callback consumes this continuation and publishes the browser session under it.
@@ -140,6 +180,6 @@ export async function GET(request: NextRequest): Promise<Response> {
       setCookies: [started.setCookie, ...expiryCookies],
     });
   } catch {
-    return startUnavailable(expiryCookies);
+    return startUnavailable(expiryCookies, retryHref, setup.appOrigin);
   }
 }

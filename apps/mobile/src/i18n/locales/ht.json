@@ -3873,6 +3873,7 @@
   },
   "authErrors": {
     "differentOauth": "Gen yon kont ki deja itilize adrès imèl sa a avèk yon lòt metòd koneksyon. Eseye yon lòt metòd oswa itilize '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Pou fini transfere kont ou, konekte pa imèl oswa nan navigatè w pou konfime adrès imèl ki sou kont ou a.",
     "ssoError": "Òganizasyon ou mande SSO. Itilize '$t(login.moreSignInOptions)'.",
     "blocked": "Kont sa a bloke. Tanpri kontakte sèvis asistans lan.",
     "signupRateLimited": "Twòp tantativ. Tanpri eseye ankò pita.",

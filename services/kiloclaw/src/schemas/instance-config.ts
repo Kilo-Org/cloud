@@ -13,6 +13,7 @@ import {
   type MachineSize,
 } from '@kilocode/kiloclaw-instance-tiers';
 import { IMAGE_TAG_RE, IMAGE_TAG_MAX_LENGTH } from '../lib/image-tag-validation';
+import { RESERVED_ENV_VAR_NAMES } from '../utils/env-encryption';
 
 export const EncryptedEnvelopeSchema = z.object({
   // AES-256-GCM ciphertext: 16-byte IV + ciphertext + 16-byte tag, base64-encoded.
@@ -29,12 +30,13 @@ export { MachineSizeSchema, type MachineSize };
 /**
  * Valid env var name: must be a valid shell identifier and must not use
  * the reserved KILOCLAW_ prefix (used for encryption, feature flags,
- * and other internal system vars).
+ * and other internal system vars) or a reserved platform name.
  */
 const envVarNameSchema = z
   .string()
   .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'Must be a valid shell identifier')
-  .refine(s => !s.startsWith('KILOCLAW_'), 'Uses reserved prefix (KILOCLAW_*)');
+  .refine(s => !s.startsWith('KILOCLAW_'), 'Uses reserved prefix (KILOCLAW_*)')
+  .refine(s => !RESERVED_ENV_VAR_NAMES.includes(s), 'Uses a reserved platform env var name');
 
 export const GoogleCredentialsSchema = z.object({
   gogConfigTarball: EncryptedEnvelopeSchema, // base64 tar.gz of ~/.config/gogcli/

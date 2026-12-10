@@ -138,6 +138,34 @@ describe('AWS stack proxy requests through the sandbox DO', () => {
     vi.unstubAllGlobals();
   });
 
+  it('passes a GitHub GraphQL body from the link to credential redemption', async () => {
+    const h = await admittedSandbox();
+    const payload = JSON.stringify({
+      query: 'query { repository(owner: "acme", name: "repo") { id } }',
+    });
+    const reply = await answerStackProxyRequest(h.workerEnv, h.grant, {
+      ...h.scm,
+      url: 'https://api.github.com/graphql',
+      body: {
+        contentType: 'application/json',
+        base64: Buffer.from(payload).toString('base64'),
+      },
+    });
+    expect(reply).toEqual({
+      type: 'scm_result',
+      id: h.scm.id,
+      result: { kind: 'forward', headers: [['authorization', 'Bearer upstream-secret']] },
+    });
+    expect(h.fixture.redeem).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        requestMethod: 'POST',
+        requestUrl: 'https://api.github.com/graphql',
+        requestContentType: 'application/json',
+        requestBody: new TextEncoder().encode(payload),
+      })
+    );
+  });
+
   it('denies a retired grant without redeeming', async () => {
     const h = await admittedSandbox();
     h.fixture.context.grants = [];

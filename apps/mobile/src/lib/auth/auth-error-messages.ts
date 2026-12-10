@@ -94,6 +94,7 @@ const NATIVE_REFUSAL_KEYS = {
   code_locked: 'authErrors.tooManyAttempts',
   rate_limited: 'authErrors.tooManySignInAttempts',
   account_blocked: 'authErrors.blocked',
+  email_unverified: 'authErrors.emailUnverified',
 } satisfies Record<string, AuthErrorMessageKey>;
 
 /** The catalog key for a native sign-in refusal code, or undefined when no copy names it. */

@@ -15,7 +15,10 @@ import {
 import { createAwsStackProxyProof } from '@kilocode/worker-utils/aws-stack-proxy-proof';
 import { STANDARD_SCM_HOSTS } from '@kilocode/worker-utils/scm-capability-contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AwsStackProxy } from '../../src/aws-stack-proxy/aws-stack-proxy-do.js';
+import {
+  AWS_STACK_PROXY_MAX_BODY_DECISIONS,
+  type AwsStackProxy,
+} from '../../src/aws-stack-proxy/aws-stack-proxy-do.js';
 import { createAwsEc2SetupService } from '../../src/byoc/aws-ec2-setup.js';
 import type { Env } from '../../src/types.js';
 const namespace = (env as unknown as { AWS_STACK_PROXY: DurableObjectNamespace<AwsStackProxy> })
@@ -27,6 +30,8 @@ const credentials = {
   sessionToken: 'dGVzdC1zZXNzaW9uLXRva2Vu',
 };
 const proxyInstanceId = 'i-0fedcba9876543210';
+/** The sandbox-facing alias the Worker mints and AWS admission resolves to the capability. */
+const githubAlias = `kcp1.${Buffer.from('sbx-stack-proxy-test').toString('base64url')}.github.${'a'.repeat(64)}`;
 
 function grant(address = '10.84.1.20'): AwsStackProxyGrant {
   return {
@@ -127,6 +132,64 @@ describe('AWS stack proxy DO', () => {
     stubSts(installationId, 403);
     const link = await connect(proxy);
     await expect(link.prove()).rejects.toThrow('Link closed with 4401');
+  });
+
+  it('accepts a GitHub GraphQL SCM decision larger than the former small-message cap', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    await link.prove();
+    link.send({
+      type: 'scm',
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx-stack-proxy-test',
+      allocationId: crypto.randomUUID(),
+      method: 'POST',
+      url: 'https://api.github.com/graphql',
+      headers: [['authorization', 'Bearer placeholder']],
+      body: { contentType: 'application/json', base64: 'a'.repeat(1024 * 1024) },
+    });
+    expect(await link.next('scm_result')).toMatchObject({
+      result: { kind: 'deny', status: 403 },
+    });
+  });
+
+  it('refuses a body-carrying SCM decision over the in-flight limit and frees its slot', async () => {
+    const sandbox = grant();
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    await link.prove();
+    const bodyDecisions = (value?: number) =>
+      runInDurableObject(proxy, instance => {
+        const field = instance as unknown as { bodyDecisions: number };
+        if (value !== undefined) field.bodyDecisions = value;
+        return field.bodyDecisions;
+      });
+
+    const scm = (): Extract<AwsStackProxyMessage, { type: 'scm' }> => ({
+      type: 'scm',
+      id: crypto.randomUUID(),
+      sandboxId: sandbox.sandboxId,
+      allocationId: sandbox.allocationId,
+      method: 'POST',
+      url: 'https://api.github.com/graphql',
+      headers: [['authorization', `Bearer ${githubAlias}`]],
+      body: { contentType: 'application/json', base64: 'e30=' },
+    });
+
+    await bodyDecisions(AWS_STACK_PROXY_MAX_BODY_DECISIONS);
+    link.send(scm());
+    expect(await link.next('scm_result')).toMatchObject({
+      result: { kind: 'deny', status: 503 },
+    });
+
+    await bodyDecisions(AWS_STACK_PROXY_MAX_BODY_DECISIONS - 1);
+    link.send(scm());
+    expect(await link.next('scm_result')).toMatchObject({
+      result: { kind: 'deny', status: 403 },
+    });
+    await vi.waitFor(async () =>
+      expect(await bodyDecisions()).toBe(AWS_STACK_PROXY_MAX_BODY_DECISIONS - 1)
+    );
   });
 
   it('reports a revoke as done only after the proxy acknowledges it', async () => {

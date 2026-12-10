@@ -40,10 +40,13 @@ import {
 import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
+import { policyIndex } from '../policy';
+import type { PolicyIndex } from '../policy/load';
 import {
   GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING,
   GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
   GithubAppTokenGrantSchema,
+  githubAppTokenGrants,
   type GithubAppTokenGrant,
 } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
@@ -103,6 +106,8 @@ const UNAVAILABLE = {
  * can call every prototype method, so everything but `mint` and `alarm` is ECMAScript-private.
  */
 export class GithubAppTokenDO extends DurableObject<Env> {
+  /** Test-only policy index for synthetic workloads; production reads the compiled index. */
+  static policyIndexOverride: PolicyIndex | null = null;
   readonly #config: StsConfig;
   readonly #db: GithubAppTokenDatabase;
   readonly #audit: AuditLog;
@@ -162,9 +167,34 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   async mint(raw: GithubAppTokenMintRequest): Promise<GithubAppTokenMintResult> {
     const input = GithubAppTokenMintRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
+    const { caller } = input;
+    // This object's own compiled policy is the only grant source: the caller-supplied grant
+    // only selects (by installation) among the workload's compiled grants, and the requested
+    // repositories/permissions are then checked against that compiled grant below. A workload
+    // with no compiled grant, or no grant for the named installation, is refused.
+    const index = (this.constructor as typeof GithubAppTokenDO).policyIndexOverride ?? policyIndex;
+    const bundledPolicy = index.get(input.environment, caller.workload);
+    const candidates =
+      bundledPolicy === null
+        ? []
+        : githubAppTokenGrants(bundledPolicy).filter(
+            grant => grant.installation === input.grant.installation
+          );
+    const grant =
+      candidates.find(candidate => {
+        const allowedPermissions: Readonly<Record<string, 'read' | 'write' | undefined>> =
+          candidate.permissions;
+        return (
+          input.repositories.every(repository => candidate.repositories.includes(repository)) &&
+          Object.entries(input.permissions).every(([name, level]) => {
+            const allowed = allowedPermissions[name];
+            return allowed !== undefined && (level !== 'write' || allowed === 'write');
+          })
+        );
+      }) ?? candidates[0];
+    if (grant === undefined) return { status: 'denied', reason: 'grant_not_allowed' };
     const installationConfig: GithubAppInstallationConfig =
-      GITHUB_APP_INSTALLATIONS[input.grant.installation];
-    const { caller, grant } = input;
+      GITHUB_APP_INSTALLATIONS[grant.installation];
     // The loader refuses a grant outside the installation's list; this holds even for one that
     // did not pass it, and for a stub caller.
     const asked = input.repositories;

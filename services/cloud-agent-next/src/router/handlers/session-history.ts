@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { cloudAgentManagedProcedure, cloudAgentSessionHistoryHydrateProcedure } from '../auth.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import {
   decodeSessionHistoryCursor,
@@ -13,22 +14,16 @@ import {
 } from '../../control-plane/session/tool-detail.js';
 import type { TRPCContext } from '../../types.js';
 
-/**
- * The tenant a history read must match. A legacy bearer bound to an organization must not name
- * another one, and reaches only sessions of its own organization.
- */
-function historyTenant(
-  ctx: Pick<TRPCContext, 'legacyTokenOrganizationId'>,
-  requestedOrganizationId: string | undefined,
-  scopedPersonal: boolean
-): { expectedOrganizationId?: string | null } {
-  if (scopedPersonal) return { expectedOrganizationId: null };
-  const tokenOrganizationId = ctx.legacyTokenOrganizationId;
-  if (tokenOrganizationId === undefined) return {};
-  if (requestedOrganizationId !== undefined && requestedOrganizationId !== tokenOrganizationId) {
+function historyTenant(ctx: TRPCContext, requestedOrganizationId: string | undefined) {
+  const expectedOrganizationId = expectedSessionOrganizationId(ctx);
+  if (
+    requestedOrganizationId !== undefined &&
+    expectedOrganizationId !== undefined &&
+    requestedOrganizationId !== expectedOrganizationId
+  ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
-  return { expectedOrganizationId: tokenOrganizationId };
+  return expectedOrganizationId;
 }
 
 export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
@@ -51,7 +46,7 @@ export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
       kiloUserId: ctx.userId,
       cloudAgentSessionId: input.sessionId,
       validatedSessionAccess: ctx.validatedSessionAccess,
-      ...historyTenant(ctx, input.organizationId, scopedPersonal),
+      expectedOrganizationId: scopedPersonal ? null : historyTenant(ctx, input.organizationId),
     });
     if (
       scopedPersonal &&
@@ -116,7 +111,7 @@ export const getSessionToolPartDetail = cloudAgentManagedProcedure
       kiloUserId: ctx.userId,
       cloudAgentSessionId: input.sessionId,
       validatedSessionAccess: ctx.validatedSessionAccess,
-      ...historyTenant(ctx, input.organizationId, false),
+      expectedOrganizationId: historyTenant(ctx, input.organizationId),
     });
     let detail: ToolPartDetail | null;
     try {

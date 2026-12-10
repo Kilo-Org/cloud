@@ -425,11 +425,10 @@ function classifyAssistantFailureText(message: string): CloudAgentAssistantFailu
     reason => ASSISTANT_FAILURE_MESSAGES[reason].toLocaleLowerCase() === canonicalMessage
   );
   if (canonicalReason !== undefined) return canonicalReason;
-  // Kilo v2 reports a catalog load failure as `provider.no-route`. Only a 404
-  // is claimed: it means the catalog path is missing on the Kilo side (for
-  // example, refused by the runtime credential proxy). Other statuses keep
-  // their provider, authentication or unknown reasons below.
-  if (/\bfailed to load the kilo model catalog \(http 404\)/.test(message)) {
+  // Kilo v2 reports catalog load failures as `provider.no-route`. Recognize
+  // network failures and missing catalog paths. Other HTTP statuses retain
+  // their existing classification below.
+  if (/\bfailed to load the kilo model catalog \((?:network|http 404)\)/.test(message)) {
     return 'model_catalog_unavailable';
   }
   // Kilo v2 reports each team catalog failure kind with a fixed text that holds

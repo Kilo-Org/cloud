@@ -130,7 +130,7 @@ export type UserBearerDecision =
   /** Run the route's legacy path unchanged. */
   | { kind: 'legacy' }
   /** A verified UTS user token; `claims` are the verified claims (`iat`, `exp`, `sid`, ...). */
-  | { kind: 'uts'; caller: UtsUserCaller; claims: UtsAccessTokenClaims }
+  | { kind: 'uts'; caller: UtsUserCaller; claims: UtsAccessTokenClaims; kid?: string }
   /**
    * The answer to send: status, headers (`WWW-Authenticate`, `Retry-After`) and body. `code` is
    * the public error code the body carries; `reason` is the gate's own, more specific reason.
@@ -167,7 +167,8 @@ export type UtsUserGate<Route extends string> = {
   checkTokenRecord(
     record: UtsTokenRecord,
     env: UserBearerEnv,
-    waitUntil: WaitUntil
+    waitUntil: WaitUntil,
+    feed?: BrowserSessionCheckContext['feed']
   ): Promise<RecordCheckResult>;
   /**
    * Re-checks a browser session or access-token record the Worker authenticated earlier (a
@@ -392,6 +393,7 @@ export function createUtsUserGate<Route extends string>(
     return {
       kind: 'uts',
       claims: result.claims,
+      ...(result.kid !== undefined && { kid: result.kid }),
       caller: {
         userId: caller.subject,
         clientId: caller.clientId,
@@ -434,12 +436,12 @@ export function createUtsUserGate<Route extends string>(
       if ('error' in configured) return misconfigured(configured.error);
       return await verifyUts(token, configured, config.routes[routeName], waitUntil, requestOrg);
     },
-    async checkTokenRecord(record, env, waitUntil) {
+    async checkTokenRecord(record, env, waitUntil, feed) {
       const configured = utsConfig(env);
       if ('error' in configured) {
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
-      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil });
+      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil, feed });
     },
 
     async checkSession(record, env, ctx) {

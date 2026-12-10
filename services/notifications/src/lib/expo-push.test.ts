@@ -357,6 +357,7 @@ describe('checkPushReceipts', () => {
 
     expect(result).toEqual({
       staleTokens: ['ExponentPushToken[stale]'],
+      staleRegistrations: [{ ticketId: 'ticket-stale', token: 'ExponentPushToken[stale]' }],
       receiptErrors: [
         { ticketId: 'ticket-terminal', errorCode: 'InvalidCredentials' },
         { ticketId: 'ticket-retryable', errorCode: 'MessageRateExceeded' },

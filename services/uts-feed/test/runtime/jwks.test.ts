@@ -172,6 +172,11 @@ function expectKeySetHeaders(
   expect(response.headers.get('Cache-Control')).toBe(cacheControl);
   expect(response.headers.get('Age')).toBe(age);
   expect(response.headers.get('Kilo-Key-Set-Oldest-Age')).toBe(oldestAge);
+  // The absolute oldest read time is the one header a cache cannot make younger: whole
+  // epoch seconds, never in the future.
+  const readAt = response.headers.get('Kilo-Key-Set-Oldest-Read-At');
+  expect(readAt).toMatch(/^[0-9]+$/);
+  expect(Number(readAt)).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
 }
 
 /** The limits while the oldest keys are as old as the newest: 300 - Age + 86100 + Age = 86400. */
@@ -193,6 +198,8 @@ describe('key set endpoint', () => {
     );
     expect(response.status).toBe(200);
     expectKeySetHeaders(response, '0', '0', SAME_AGE_LIMITS);
+    // Keys read at T0 and served at T0: the absolute read time is T0 in epoch seconds.
+    expect(response.headers.get('Kilo-Key-Set-Oldest-Read-At')).toBe(String(T0 / 1000));
     expect(response.headers.get('Content-Type')).toBe('application/json');
     const keys = await keysOf(response);
     expect(keys).toHaveLength(36);
@@ -532,6 +539,27 @@ describe('failures', () => {
     }
   });
 
+  it('marks every signer incomplete after a failed whole-keyset read, and a later successful read clears it', async () => {
+    let fail = false;
+    const mint = mintBinding(async () => {
+      if (fail) throw new Error('network connection lost');
+      return okAnswer();
+    });
+    const fresh = await get(mint, T0);
+    expect(fresh.status).toBe(200);
+    expect(fresh.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBeNull();
+    fail = true;
+    const held = await get(mint, T0 + KEY_SET_MAX_SERVED_AGE_MS);
+    expect(held.status).toBe(200);
+    expect(held.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBe(
+      '0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15'
+    );
+    fail = false;
+    const cleared = await get(mint, T0 + KEY_SET_MAX_SERVED_AGE_MS + KEY_SET_READ_GUARD_MS);
+    expect(cleared.status).toBe(200);
+    expect(cleared.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBeNull();
+  });
+
   it('answers 503 with Retry-After when it holds nothing, and reads at most once per guard window', async () => {
     let fail = true;
     const mint = mintBinding(async () => {
@@ -596,12 +624,11 @@ describe('failures', () => {
     expectKeySetHeaders(response, '120', '120', SAME_AGE_LIMITS);
   });
 
-  it('takes an answer without the feed objects, from a mint Worker of the previous release', async () => {
+  it('answers 503 to an answer without the feed objects, from a mint Worker of the previous release', async () => {
     const response = await get(
       mintBinding(async () => ({ status: 'answered', answer: { signers: allSigners() } }))
     );
-    expect(response.status).toBe(200);
-    expect(await keysOf(response)).toHaveLength(32);
+    expect(response.status).toBe(503);
   });
 
   it('answers 500 when the mint Worker refuses this caller or a signer object is misconfigured', async () => {
@@ -625,5 +652,127 @@ describe('failures', () => {
       resetIsolate();
       expect((await get(mintBinding(async () => answered(body.signers)))).status).toBe(500);
     }
+  });
+});
+
+describe('incomplete signers and missing feed keys', () => {
+  it('answers 503 when both feed objects have no keys, so a verifier keeps its last good set', async () => {
+    const answer = answered(allSigners(), [
+      { feed: 0, status: 'unavailable' },
+      { feed: 1, status: 'unavailable' },
+    ]);
+    const response = await get(
+      mintBinding(async () => answer),
+      T0
+    );
+    expect(response.status).toBe(503);
+  });
+
+  it('keeps the held feed keys when a later answer carries none', async () => {
+    let degraded = false;
+    const mint = mintBinding(async () =>
+      degraded
+        ? answered(allSigners(1), [
+            { feed: 0, status: 'unavailable' },
+            { feed: 1, status: 'unavailable' },
+          ])
+        : okAnswer(0, T0)
+    );
+    expect((await get(mint, T0)).status).toBe(200);
+    degraded = true;
+    const response = await get(mint, T0 + KEY_SET_FRESH_MS);
+    expect(response.status).toBe(200);
+    expect((await keysOf(response)).map(key => key.kid)).toEqual(
+      expect.arrayContaining(feedEntry(0, 0).keys.map(key => key.kid))
+    );
+  });
+
+  it('names every signer that answered no keys in the key-set header', async () => {
+    const signers = allSigners(0, T0);
+    signers[4] = { signer: 4, status: 'unavailable' };
+    signers[9] = { signer: 9, status: 'misconfigured' };
+    const response = await get(
+      mintBinding(async () => answered(signers)),
+      T0
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBe('4,9');
+  });
+
+  it('marks an explicit failure of a rolled-back mint answer incomplete without being told', async () => {
+    let rolledBack = false;
+    const mint = mintBinding(async () => {
+      if (!rolledBack) return okAnswer(0, T0);
+      const signers = allSigners(0, T0);
+      signers[11] = { signer: 11, status: 'unavailable' };
+      // A mint Worker of the base release names no incomplete and no held signers at all.
+      return {
+        status: 'answered',
+        answer: { signers, feeds: [feedEntry(0, 0, T0), feedEntry(1, 0, T0)] },
+      };
+    });
+    const complete = await get(mint, T0);
+    expect(complete.status).toBe(200);
+    expect(complete.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBeNull();
+    rolledBack = true;
+    const degraded = await get(mint, T0 + 20_000);
+    expect(degraded.status).toBe(200);
+    // Its held keys still verify, and a verifier counts signer 11 as retryable rather than unknown.
+    expect(degraded.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBe('11');
+    expect(await xsOf(degraded, 11)).toEqual(xs(11, 0));
+  });
+
+  it('names a signer whose keys the mint held, and omits the header when every signer answered', async () => {
+    let failing = false;
+    const mint = mintBinding(async () => {
+      if (!failing) return okAnswer(0, T0);
+      const signers = allSigners(0, T0);
+      signers[7] = { signer: 7, status: 'unavailable' };
+      return {
+        status: 'answered',
+        answer: {
+          signers,
+          feeds: [feedEntry(0, 0, T0), feedEntry(1, 0, T0)],
+          heldSigners: [7],
+          incompleteSigners: [7],
+        },
+      };
+    });
+    const complete = await get(mint, T0);
+    expect(complete.status).toBe(200);
+    expect(complete.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBeNull();
+    failing = true;
+    const held = await get(mint, T0 + 20_000);
+    expect(held.status).toBe(200);
+    expect(held.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBe('7');
+  });
+
+  it('classifies misconfigured only from the key group that prevented serving', async () => {
+    const transientSignersWithOneMisconfiguredFeed = mintBinding(async () => ({
+      status: 'answered',
+      answer: {
+        signers: Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => ({
+          signer,
+          status: 'unavailable' as const,
+        })),
+        feeds: [feedEntry(0, 0, T0), { feed: 1, status: 'misconfigured' }],
+      },
+    }));
+    const retryable = await get(transientSignersWithOneMisconfiguredFeed, T0);
+    expect(retryable.status).toBe(503);
+
+    resetIsolate();
+    const allFeedsMisconfigured = mintBinding(async () => ({
+      status: 'answered',
+      answer: {
+        signers: allSigners(0, T0),
+        feeds: [
+          { feed: 0, status: 'misconfigured' },
+          { feed: 1, status: 'misconfigured' },
+        ],
+      },
+    }));
+    const deployError = await get(allFeedsMisconfigured, T0);
+    expect(deployError.status).toBe(500);
   });
 });

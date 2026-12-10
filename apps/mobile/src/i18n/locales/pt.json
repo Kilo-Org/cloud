@@ -4013,6 +4013,7 @@
   },
   "authErrors": {
     "differentOauth": "Já existe uma conta com este email associada a outro método de início de sessão. Experimenta outro método ou usa '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Para terminares a migração da tua conta, confirma o endereço de email associado ao iniciares sessão por email ou no navegador.",
     "ssoError": "A tua organização exige SSO. Usa '$t(login.moreSignInOptions)'.",
     "blocked": "Esta conta foi bloqueada. Contacta a equipa de apoio.",
     "signupRateLimited": "Demasiadas tentativas. Tenta novamente mais tarde.",

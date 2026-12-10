@@ -16,7 +16,10 @@ import {
 } from '@kilocode/db/schema';
 import { watchPrPolicySchema } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
 import {
   assertGitHubInstallationRuntimeAuthorized,
@@ -85,6 +88,7 @@ async function ownedSession(ctx: WatchContext, sessionId: string) {
     ),
   });
   if (!session) throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+  assertSignedOrganizationScope(ctx, session.organization_id ?? undefined);
   if (session.organization_id) await ensureOrganizationAccess(ctx, session.organization_id);
   return session;
 }
@@ -138,6 +142,7 @@ async function ownedWatch(ctx: WatchContext, watchId: string) {
     ),
   });
   if (!watch) throw new TRPCError({ code: 'NOT_FOUND', message: 'Watch not found' });
+  assertSignedOrganizationScope(ctx, watch.organization_id ?? undefined);
   if (watch.organization_id) await ensureOrganizationAccess(ctx, watch.organization_id);
   return watch;
 }

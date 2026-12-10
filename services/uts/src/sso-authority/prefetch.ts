@@ -2,8 +2,9 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { Buffer } from 'node:buffer';
+import { clientNetwork } from '../signin/rate-store';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -19,7 +20,6 @@ import {
   runtimeHandles,
   sandboxGrants,
   sessionIngestRuntimeParents,
-  thirdPartyClients,
   thirdPartyGrantFamilies,
   thirdPartyRefreshTokens,
   tickets,
@@ -313,28 +313,82 @@ export async function sessionAccountIdByToken(
   return row?.accountId ?? null;
 }
 
-/** The account and organization the third-party family of a device code binds, if it has one. */
+/**
+ * The account and organization a live `/device` page or decision can act on: a live browser
+ * session, a pending code inside its lifetime, and neither wrong-code limit spent. A null answer
+ * means the statement decides a terminal outcome (`no_session`, `unknown_code`,
+ * `too_many_attempts`), so no live Web authority read is needed for it.
+ */
+export async function deviceCodeAuthorityTarget(
+  db: UtsDb,
+  input: { userCodeHash: Uint8Array; sessionTokenHash: Uint8Array; clientIp: string | null }
+): Promise<{ accountId: string; orgId: string | null } | null> {
+  const session = browserSessions;
+  const [row] = await db
+    .select({ accountId: session.accountId, orgId: deviceCodes.orgId })
+    .from(deviceCodes)
+    .innerJoin(
+      session,
+      and(
+        eq(session.tokenHash, bytes(input.sessionTokenHash)),
+        eq(session.status, 'active'),
+        sql`now() < least(${session.expiresAt}, ${session.idleExpiresAt})`
+      )
+    )
+    .innerJoin(accounts, and(eq(accounts.id, session.accountId), eq(accounts.status, 'active')))
+    .where(
+      and(
+        eq(deviceCodes.userCodeHash, bytes(input.userCodeHash)),
+        eq(deviceCodes.status, 'pending'),
+        gt(deviceCodes.expiresAt, sql`now()`),
+        sql`not exists (select 1 from uts.account_user_code_failures as f
+          where f.account_id = ${session.accountId} and f.failures >= 10
+            and f.window_started_at > now() - interval '1 hour')`,
+        input.clientIp === null
+          ? undefined
+          : sql`not exists (select 1 from uts.network_user_code_failures as n
+              where n.client_network = ${clientNetwork(input.clientIp)} and n.failures >= 30
+                and n.window_started_at > now() - interval '1 hour')`
+      )
+    );
+  return row ?? null;
+}
+
+/**
+ * The account and organization a device code binds: the account on the code's own row for a
+ * first-party grant, or the third-party family's account and organization once its approval
+ * created one. Only a live approved or consumed code of this client can mint or retry, so a
+ * denied, expired or pending code reads no authority.
+ */
 export async function deviceFamilyBinding(
   db: UtsDb,
-  deviceCodeHash: Uint8Array
+  deviceCodeHash: Uint8Array,
+  clientId: string
 ): Promise<OrgBinding | null> {
   const [row] = await db
     .select({
-      accountId: thirdPartyGrantFamilies.accountId,
-      orgId: thirdPartyGrantFamilies.orgId,
-      scopes: thirdPartyGrantFamilies.scopes,
+      accountId: sql<
+        string | null
+      >`coalesce(${thirdPartyGrantFamilies.accountId}, ${deviceCodes.accountId})`,
+      orgId: sql<string | null>`coalesce(${thirdPartyGrantFamilies.orgId}, ${deviceCodes.orgId})`,
+      scopes: sql<string[]>`coalesce(${thirdPartyGrantFamilies.scopes}, ${deviceCodes.scopes})`,
     })
     .from(deviceCodes)
-    .innerJoin(thirdPartyGrantFamilies, eq(thirdPartyGrantFamilies.id, deviceCodes.id))
-    .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, thirdPartyGrantFamilies.clientId))
-    .where(eq(deviceCodes.deviceCodeHash, bytes(deviceCodeHash)));
-  return row === undefined
-    ? null
-    : {
-        accountId: row.accountId,
-        orgId: row.orgId,
-        requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
-      };
+    .leftJoin(thirdPartyGrantFamilies, eq(thirdPartyGrantFamilies.id, deviceCodes.id))
+    .where(
+      and(
+        eq(deviceCodes.deviceCodeHash, bytes(deviceCodeHash)),
+        eq(deviceCodes.clientId, clientId),
+        gt(deviceCodes.expiresAt, sql`now()`),
+        sql`${deviceCodes.status} in ('approved'::uts.device_code_status, 'consumed'::uts.device_code_status)`
+      )
+    );
+  if (row === undefined || row.accountId === null) return null;
+  return {
+    accountId: row.accountId,
+    orgId: row.orgId,
+    requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+  };
 }
 
 /** The run a Discord stream reference or ticket names, for its grant's authority. */

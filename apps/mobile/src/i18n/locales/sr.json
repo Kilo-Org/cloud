@@ -3943,6 +3943,7 @@
   },
   "authErrors": {
     "differentOauth": "Nalog sa ovom adresom e-pošte već koristi drugi način prijave. Pokušaj sa drugim načinom ili izaberi „$t(login.moreSignInOptions)“.",
+    "emailUnverified": "Da dovršiš prenos naloga, prijavi se putem e-pošte ili u pregledaču i potvrdi adresu e-pošte svog naloga.",
     "ssoError": "Tvoja organizacija zahteva SSO. Izaberi „$t(login.moreSignInOptions)“.",
     "blocked": "Ovaj nalog je blokiran. Obrati se podršci.",
     "signupRateLimited": "Previše pokušaja. Pokušaj ponovo kasnije.",

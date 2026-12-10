@@ -2446,7 +2446,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'model_catalog_unavailable',
         'unknown',
         'The Kilo model catalog could not be loaded',
-        'assistant_failed',
+        'model_catalog_unavailable',
       ],
       [
         'provider_unavailable',

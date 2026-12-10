@@ -3943,6 +3943,7 @@
   },
   "authErrors": {
     "differentOauth": "Račun s ovom adresom e-pošte već postoji, ali koristi drugi način prijave. Pokušaj s drugim načinom ili odaberi „$t(login.moreSignInOptions)”.",
+    "emailUnverified": "Za dovršetak prijenosa računa potvrdi njegovu adresu e-pošte tako da se prijaviš putem e-pošte ili u pregledniku.",
     "ssoError": "Tvoja organizacija zahtijeva SSO. Odaberi „$t(login.moreSignInOptions)”.",
     "blocked": "Ovaj je račun blokiran. Obrati se podršci.",
     "signupRateLimited": "Previše pokušaja. Pokušaj ponovno kasnije.",

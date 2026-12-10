@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { type SignInMethods, signInChoices } from '../../src/signin/flows';
+import { type SignInMethods, lazyImportRefusal, signInChoices } from '../../src/signin/flows';
 import { LAST_METHOD_COOKIE, lastMethodCookie, lastMethodOf } from '../../src/signin/last-method';
+import { codeEntryPage } from '../../src/signin/email/routes';
 import {
   confirmAppPage,
   consentPage,
   deviceApprovalPage,
   deviceCodeEntryPage,
+  deviceMessagePage,
   emailCheckPage,
   emailLinkLandingPage,
   messagePage,
+  passkeyStepUpPage,
   passkeysPage,
   signInPage,
   signUpCardPage,
@@ -28,6 +31,7 @@ const APPROVAL_SESSION = 'a'.repeat(43);
 
 const device: PendingDevice = {
   deviceCodeId: '7c1e7f1e-6a4e-4d4e-9c1e-000000000001',
+  accountId: 'oauth/page-user',
   accountEmail: 'user@example.test',
   clientId: 'kilo-cli',
   scopes: ['gateway:models.read'],
@@ -99,6 +103,21 @@ describe('sign-in page policy', () => {
     );
     expect(policy).toContain("form-action 'self' com.kilocode.kiloapp:;");
     expect(policy).not.toContain('well-known');
+  });
+
+  it('shows the organization the grant binds even without a selected-organization preflight', async () => {
+    const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const html = await confirmAppPage(
+      'Kilo',
+      'com.kilocode.kiloapp:/oauth/callback',
+      [],
+      undefined,
+      undefined,
+      orgId
+    ).text();
+    expect(html).toContain(`Organization: <code>${orgId}</code>`);
+    const personal = await confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback').text();
+    expect(personal).not.toContain('Organization:');
   });
 
   it('lets Cloudflare Turnstile run only on a sign-in page whose email form carries the widget', async () => {
@@ -270,6 +289,127 @@ describe('passkey SSO notice markup', () => {
 });
 
 describe('device sign-in markup', () => {
+  it('shows the organization a first-party code is bound to and offers Approve', async () => {
+    const organization = {
+      id: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',
+      name: 'Acme <Org> & Co',
+      member: true,
+      roleDenied: false,
+      ssoRequired: false,
+      eligible: true,
+      ssoAvailable: false,
+    };
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      undefined,
+      undefined,
+      organization
+    ).text();
+    expect(html).toContain('<dt>Organization</dt>');
+    expect(html).toContain(
+      'Acme &lt;Org&gt; &amp; Co <code>3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b</code>'
+    );
+    expect(html).toContain('id="device-approve"');
+    expect(html).not.toContain('id="device-no-first-party-organization"');
+  });
+
+  it('offers the organization SSO when a required SSO is unsatisfied', async () => {
+    const organization = {
+      id: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',
+      name: null,
+      member: true,
+      roleDenied: false,
+      ssoRequired: true,
+      eligible: false,
+      ssoAvailable: true,
+    };
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      undefined,
+      undefined,
+      organization
+    ).text();
+    expect(html).toContain(
+      '<p class="notice notice-warning" id="device-no-first-party-organization">Approving this device asks for your organization&#39;s single sign-on. Continue with your organization, then type the code from your device.</p>'
+    );
+    expect(html).toContain(
+      `<form method="post" action="/device" id="device-organization-sso-form">\n<input type="hidden" name="user_code" value="ABCD-EFGH">\n<input type="hidden" name="approval_session" value="${APPROVAL_SESSION}">\n<input type="hidden" name="sso_org" value="1">\n<button type="submit" id="device-organization-sso">Continue with SSO</button>\n</form>`
+    );
+    expect(html).not.toContain('id="device-approve"');
+    expect(html).not.toContain('id="device-no-passkey-notice"');
+  });
+
+  it('refuses an organization the account does not belong to without an SSO recovery', async () => {
+    const organization = {
+      id: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',
+      name: null,
+      member: false,
+      roleDenied: false,
+      ssoRequired: false,
+      eligible: false,
+      ssoAvailable: false,
+    };
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      undefined,
+      undefined,
+      organization
+    ).text();
+    expect(html).toContain(
+      'Your account is not a member of this organization. Deny this request, or sign in with another account.'
+    );
+    expect(html).not.toContain('device-organization-sso-form');
+    expect(html).not.toContain('id="device-approve"');
+    expect(html).toContain('id="device-deny"');
+  });
+
+  it('names a role that cannot approve and offers no SSO recovery', async () => {
+    const organization = {
+      id: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',
+      name: null,
+      member: true,
+      roleDenied: true,
+      ssoRequired: true,
+      eligible: false,
+      ssoAvailable: false,
+    };
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      undefined,
+      undefined,
+      organization
+    ).text();
+    expect(html).toContain(
+      'Your role in this organization cannot approve the requested access. Deny this request, or ask an organization owner to change your role.'
+    );
+    expect(html).not.toContain('device-organization-sso-form');
+    expect(html).not.toContain('id="device-approve"');
+  });
+
   it('escapes the signed-in account email as text', async () => {
     const accountEmail = `<b>&"'@example.test`;
     const html = await deviceApprovalPage(
@@ -860,7 +1000,7 @@ describe('noscript notices', () => {
         ).text()
       )
     ).toBe('Approving or denying a device needs JavaScript.');
-    const consent = (state: 'ask' | 'gate') =>
+    const consent = (state: 'ask' | 'gate', stepUp = false) =>
       consentPage({
         clientName: 'Example App',
         clientId: 'https://app.example/client',
@@ -868,9 +1008,15 @@ describe('noscript notices', () => {
         orgId: null,
         redirectUri: 'https://app.example/callback',
         rpId: RP_ID,
+        sessionId: '11111111-1111-4111-8111-111111111111',
         state,
+        stepUp,
       }).text();
     expect(noscript(await consent('gate'))).toBe(
+      'Allowing this app needs a passkey check, which needs JavaScript.'
+    );
+    // A stale sign-in pre-arms the step-up on the first view, so the page needs the notice then.
+    expect(noscript(await consent('ask', true))).toBe(
       'Allowing this app needs a passkey check, which needs JavaScript.'
     );
     for (const html of [
@@ -883,6 +1029,109 @@ describe('noscript notices', () => {
   });
 });
 
+describe('consent step-up per organization', () => {
+  const ORG_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const ORG_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const organizations = [
+    { id: ORG_A, name: 'Org A' },
+    { id: ORG_B, name: 'Org B' },
+  ];
+  const page = (view: Partial<Parameters<typeof consentPage>[0]> = {}) =>
+    consentPage({
+      clientName: 'Example App',
+      clientId: 'https://app.example/client',
+      lines: [{ scope: 'profile', text: 'Read your profile' }],
+      orgId: null,
+      redirectUri: 'https://app.example/callback',
+      rpId: RP_ID,
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      state: 'ask',
+      stepUp: true,
+      ...view,
+    }).text();
+
+  it('pre-arms the step-up only for the organizations the store would gate', async () => {
+    const html = await page({
+      picker: { organizations, selected: ORG_B, allowPersonal: true },
+      consentedOrgs: new Set([ORG_A]),
+    });
+    expect(html).toContain(`<option value="${ORG_A}">Org A</option>`);
+    expect(html).toContain(`<option value="${ORG_B}" selected data-step-up="true">Org B</option>`);
+    expect(html).toContain(
+      `<option value="personal" data-step-up="true">Personal account</option>`
+    );
+    expect(html).toContain(
+      'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
+    );
+    expect(html).toContain(
+      '<p id="consent-step-up-notice" class="notice" role="status" data-passkey>'
+    );
+    expect(html).toContain(
+      '<noscript><p class="notice">Allowing this app needs a passkey check, which needs JavaScript.</p></noscript>'
+    );
+  });
+
+  it('keeps a plain Allow, a hidden notice and no noscript for a consented selection', async () => {
+    const html = await page({
+      picker: { organizations, selected: ORG_A, allowPersonal: true },
+      consentedOrgs: new Set([ORG_A, null]),
+    });
+    expect(html).toContain(`<option value="${ORG_A}" selected>Org A</option>`);
+    expect(html).toContain(`<option value="${ORG_B}" data-step-up="true">Org B</option>`);
+    expect(html).toContain('<option value="personal">Personal account</option>');
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-passkey');
+    expect(html).toContain('<p id="consent-step-up-notice" class="notice" role="status" hidden>');
+    expect(html).not.toContain('<noscript>');
+  });
+
+  it('gates a page the store answered with a gate, whatever the consent set says', async () => {
+    const html = await page({ state: 'gate', consentedOrgs: new Set([null]) });
+    expect(html).toContain(
+      'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
+    );
+    expect(html).toContain(
+      '<p id="consent-step-up-notice" class="notice notice-warning" role="alert" data-passkey>You signed in more than 10 minutes ago. Select Allow with passkey to confirm.</p>'
+    );
+    expect(html).toContain(
+      '<noscript><p class="notice">Allowing this app needs a passkey check, which needs JavaScript.</p></noscript>'
+    );
+  });
+
+  it('treats an organization the picker does not list as the personal selection', async () => {
+    const former = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const html = await page({
+      picker: { organizations, selected: former, allowPersonal: true },
+      consentedOrgs: new Set([null]),
+    });
+    // No listed option carries `selected`, so a browser selects the first one, Personal account,
+    // whose exact consent makes the page plain.
+    expect(html).toContain('<option value="personal">Personal account</option>');
+    expect(html).not.toContain(' selected');
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-passkey');
+    expect(html).toContain('<p id="consent-step-up-notice" class="notice" role="status" hidden>');
+  });
+
+  it('marks each stale-sign-in notice as a passkey control only while it is visible', async () => {
+    expect(await page()).toContain(
+      '<p id="consent-step-up-notice" class="notice" role="status" data-passkey>'
+    );
+    expect(await page({ consentedOrgs: new Set([null]) })).toContain(
+      '<p id="consent-step-up-notice" class="notice" role="status" hidden>'
+    );
+    expect(await page({ state: 'gate' })).toContain(
+      '<p id="consent-step-up-notice" class="notice notice-warning" role="alert" data-passkey>'
+    );
+  });
+
+  it('does not pre-arm a fresh session even with consented organizations', async () => {
+    const html = await page({ stepUp: false, consentedOrgs: new Set([ORG_A]) });
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-step-up');
+  });
+});
+
 describe('unavailable page', () => {
   it('links back to where the step started, and keeps Retry-After', async () => {
     const page = unavailablePage(true, '/authorize?client_id=kilo-cli&state=a"b');
@@ -892,6 +1141,35 @@ describe('unavailable page', () => {
       '<p><a href="/authorize?client_id=kilo-cli&amp;state=a&quot;b" class="back-link">Back</a></p>'
     );
     expect(await unavailablePage(false).text()).not.toContain('back-link');
+  });
+
+  it('stops a permanent failure with restart copy and the safe exit, never the failing URL', async () => {
+    const page = unavailablePage(
+      false,
+      '/authorize?client_id=kilo-cli',
+      null,
+      'https://app.kilo.ai/users/sign_in'
+    );
+    expect(page.status).toBe(500);
+    expect(page.headers.get('Retry-After')).toBeNull();
+    const html = await page.text();
+    expect(html).toContain(
+      'Sign-in could not complete because of a server error. Start again to continue.'
+    );
+    expect(html).toContain(
+      '<a href="https://app.kilo.ai/users/sign_in" class="back-link">Return to Kilo</a>'
+    );
+    expect(html).not.toContain('href="/authorize?client_id=kilo-cli"');
+    const retryable = await unavailablePage(
+      true,
+      '/authorize?client_id=kilo-cli',
+      null,
+      'https://app.kilo.ai/users/sign_in'
+    ).text();
+    expect(retryable).toContain('Sign-in is not available right now. Try again in a moment.');
+    expect(retryable).toContain(
+      '<a href="/authorize?client_id=kilo-cli" class="back-link">Back</a>'
+    );
   });
 });
 
@@ -975,5 +1253,192 @@ describe('create card', () => {
     expect(html).toContain('href="/signin/oauth/apple/start?return_to=');
     expect(html).toContain('Continue with Google');
     expect(html).toContain('Continue with Apple');
+  });
+});
+
+describe('lazy import refusal', () => {
+  const returnTo = '/authorize?client_id=kilo-web&state=a';
+
+  it('offers the one-time email confirmation for a sign-in that does not prove the account address', async () => {
+    const response = lazyImportRefusal('mailbox_unverified', returnTo, 'person@example.test', true);
+    expect(response.status).toBe(409);
+    const html = await response.text();
+    expect(html).toContain(
+      'Enter the address your account uses once to finish signing in; we email you a link'
+    );
+    expect(html).toContain('id="email-recovery-form"');
+    expect(html).toContain('action="/signin/email/start"');
+    // The account exists and its address is unproved; that is not the "already exists" refusal.
+    expect(html).not.toContain('already have a Kilo account');
+    expect(html).not.toContain('already exists');
+  });
+
+  it('stops with a next step when this server offers no email sign-in', async () => {
+    const response = lazyImportRefusal(
+      'mailbox_unverified',
+      returnTo,
+      'person@example.test',
+      false
+    );
+    expect(response.status).toBe(409);
+    const html = await response.text();
+    expect(html).toContain('email sign-in is unavailable on this server');
+    expect(html).not.toContain('email-recovery-form');
+  });
+
+  it('opens the organization SSO page prefilled with the address the sign-in proved', async () => {
+    const response = lazyImportRefusal(
+      'sso_required',
+      returnTo,
+      'person@example.test',
+      true,
+      'signup_unavailable',
+      true
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('action="/signin/sso/start"');
+    expect(html).toContain('name="return_to" value="/authorize?client_id=kilo-web&amp;state=a"');
+    expect(html).toContain('value="person@example.test"');
+    // A required-SSO organization refuses the email sign-in, so the page offers no such form.
+    expect(html).not.toContain('/signin/email/start');
+  });
+
+  it('keeps the SSO refusal when this server runs no SSO start', async () => {
+    const response = lazyImportRefusal('sso_required', returnTo, 'person@example.test', true);
+    expect(response.status).toBe(403);
+    const html = await response.text();
+    expect(html).toContain('requires single sign-on');
+    expect(html).not.toContain('sso-continuation-form');
+  });
+
+  it("keeps the device tab's flow on the SSO continuation, and no code with it", async () => {
+    const flow = 'f'.repeat(32);
+    const response = lazyImportRefusal(
+      'sso_required',
+      `/device?flow=${flow}&user_code=ABCD-EFGH`,
+      'person@example.test',
+      true,
+      'signup_unavailable',
+      true
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain(`name="return_to" value="/device?flow=${flow}"`);
+  });
+
+  it('keeps the SSO refusal when this sign-in proved no address', async () => {
+    const response = lazyImportRefusal(
+      'sso_required',
+      returnTo,
+      null,
+      true,
+      'signup_unavailable',
+      true
+    );
+    expect(response.status).toBe(403);
+    expect(await response.text()).toContain('requires single sign-on');
+  });
+
+  describe('styled surfaces and next steps', () => {
+    it('hides the empty passkey step-up dataset marker', async () => {
+      const html = await passkeyStepUpPage(
+        'https://app.kilo.ai/admin',
+        RP_ID,
+        'https://app.kilo.ai/admin/secrets?reauth_required=1',
+        '11111111-1111-4111-8111-111111111111'
+      ).text();
+      expect(html).toContain(
+        '<div id="passkey-step-up" data-return-to="https://app.kilo.ai/admin" data-session-id="11111111-1111-4111-8111-111111111111" hidden></div>'
+      );
+    });
+
+    it('renders requested access in the details grid, not a bare list', async () => {
+      const html = await confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback', [
+        'chat:read',
+        'chat:write',
+      ]).text();
+      expect(html).toContain('<dl class="details"><dt>Access requested</dt><dd><ul>');
+      expect(html).toContain('<li><code>chat:read</code></li>');
+      expect(html).not.toContain('<p>Access requested by the app:</p><ul>');
+    });
+
+    it('hides the empty device-consent marker when the session cannot approve', async () => {
+      const html = await deviceApprovalPage(
+        'ABCD-EFGH',
+        'typed',
+        'App',
+        device,
+        RP_ID,
+        APPROVAL_SESSION,
+        false,
+        {
+          deviceCodeId: 'device-code-1',
+          page: 'page-binding',
+          deny: 'deny-binding',
+          personal: undefined,
+          organizations: new Map(),
+          lines: [{ scope: 'chat:read', text: 'Read chat' }],
+          picker: { organizations: [], selected: null, allowPersonal: false },
+        }
+      ).text();
+      expect(html).toContain('data-denial-binding="deny-binding" hidden></div>');
+    });
+
+    it('gives a device message a way back to entering a code', async () => {
+      const html = await deviceMessagePage('Open this page again.', 403).text();
+      expect(html).toContain('<a href="/device" class="back-link">Open device sign-in</a>');
+      const bare = await deviceMessagePage('Open this page again.', 403, null).text();
+      expect(bare).not.toContain('back-link');
+    });
+
+    it('gives an unavailable page without a retry target its fallback next step', async () => {
+      const fallback = await unavailablePage(
+        false,
+        null,
+        null,
+        'https://app.kilo.ai/users/sign_in'
+      ).text();
+      expect(fallback).toContain(
+        '<a href="https://app.kilo.ai/users/sign_in" class="back-link">Return to Kilo</a>'
+      );
+    });
+
+    it('links the add-a-passkey page back to account settings', async () => {
+      const html = await passkeysPage(RP_ID, 'https://app.kilo.ai/profile').text();
+      expect(html).toContain(
+        '<a href="https://app.kilo.ai/profile" class="back-link">Return to account settings</a>'
+      );
+      expect(await passkeysPage(RP_ID).text()).not.toContain('Return to account settings');
+    });
+
+    it('links an incomplete email link to a fresh sign-in', async () => {
+      const html = await emailLinkLandingPage('https://app.kilo.ai/users/sign_in').text();
+      expect(html).toContain('This link is incomplete or expired. Request a new link.');
+      expect(html).toContain(
+        '<a href="https://app.kilo.ai/users/sign_in" class="back-link">Start sign-in again</a>'
+      );
+    });
+
+    it('links an exhausted email code to a fresh sign-in', async () => {
+      const html = await codeEntryPage(
+        'user@example.test',
+        false,
+        null,
+        'No code is waiting for this address. Request a new email.',
+        400,
+        'https://app.kilo.ai/users/sign_in'
+      ).text();
+      expect(html).toContain('No code is waiting for this address.');
+      expect(html).toContain(
+        '<a href="https://app.kilo.ai/users/sign_in" class="back-link">Start sign-in again</a>'
+      );
+      const retryable = await codeEntryPage(
+        'user@example.test',
+        true,
+        null,
+        'That code is not right.'
+      ).text();
+      expect(retryable).not.toContain('Start sign-in again');
+    });
   });
 });

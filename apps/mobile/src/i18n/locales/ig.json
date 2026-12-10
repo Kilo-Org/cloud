@@ -3814,6 +3814,7 @@
   },
   "authErrors": {
     "differentOauth": "Akaụntụ nwere adreesị ozi-e a adịlarị, ma ọ na-eji ụzọ nbanye ọzọ. Nwaa ụzọ ọzọ ma ọ bụ jiri '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Iji mechaa ịkwaga akaụntụ gị, banye site na ozi-e ma ọ bụ na ihe nchọgharị gị iji kwado adreesị ozi-e nke akaụntụ gị.",
     "ssoError": "Òtù gị chọrọ SSO. Jiri '$t(login.moreSignInOptions)'.",
     "blocked": "Egbochiela akaụntụ a. Biko kpọtụrụ ndị enyemaka.",
     "signupRateLimited": "Mgbalị karịrị akarị. Biko nwaa ọzọ ma emechaa.",

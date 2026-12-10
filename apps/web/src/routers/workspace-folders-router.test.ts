@@ -7,6 +7,7 @@ import {
   operation_ledgers,
   organization_memberships,
   organizations,
+  organization_sso_domains,
   type NewCliSessionV2,
   type User,
 } from '@kilocode/db/schema';
@@ -15,7 +16,7 @@ import {
   createSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
-import { and, asc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   workspaceFolderColorSchema,
   type WorkspaceFolderColor,
@@ -659,6 +660,56 @@ describe('workspaceFolders persistence and validation', () => {
 });
 
 describe('workspaceFolders authorization', () => {
+  it('binds folder reads and writes to the signed organization even for a member of both', async () => {
+    const caller = workspaceFoldersRouter.createCaller({
+      user,
+      signedOrganizationId: ORGANIZATION_ID,
+      userBearerFamily: 'uts',
+    });
+    const own = await createFolder(ORGANIZATION_ID, 'Signed organization');
+    await expect(caller.list({ organizationId: ORGANIZATION_ID })).resolves.toEqual({
+      folders: [own],
+    });
+    for (const organizationId of [null, OTHER_ORGANIZATION_ID]) {
+      const folder = await createFolder(organizationId, 'Not signed');
+      await expect(caller.list({ organizationId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(
+        caller.update({ organizationId, folderId: folder.id, name: 'Changed' })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect((await callerFor().list({ organizationId })).folders).toEqual([folder]);
+    }
+  });
+
+  it('requires an SSO sign-in for an interactive bearer to read an SSO organization', async () => {
+    await db.insert(organization_sso_domains).values({
+      organization_id: ORGANIZATION_ID,
+      domain: 'sso-folders-' + crypto.randomUUID() + '.example.test',
+    });
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_' + crypto.randomUUID() })
+      .where(eq(organizations.id, ORGANIZATION_ID));
+    try {
+      const caller = workspaceFoldersRouter.createCaller({
+        user,
+        userBearerFamily: 'uts',
+        utsInteractiveSso: { amr: ['oauth'] },
+      });
+      await expect(caller.list({ organizationId: ORGANIZATION_ID })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    } finally {
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, ORGANIZATION_ID));
+      await db
+        .update(organizations)
+        .set({ external_org_id: null })
+        .where(eq(organizations.id, ORGANIZATION_ID));
+    }
+  });
+
   it.each([null, ORGANIZATION_ID])('isolates OAuth owners in scope %p', async organizationId => {
     const own = await createFolder(organizationId, 'Mine');
     const other = await createFolder(organizationId, 'Private', otherUser);
@@ -901,7 +952,8 @@ describe('workspaceFolders worktree membership', () => {
       .update(cli_sessions_v2)
       .set({ created_at: '2020-01-01T00:00:00.000Z', updated_at: '2020-01-01T00:00:00.000Z' })
       .where(eq(cli_sessions_v2.session_id, SESSION_ID));
-    await insertSession();
+    const legacyId = 'agent_legacy_session';
+    const legacySession = await insertSession({ cloud_agent_session_id: legacyId });
     const sessions = await readSessions();
     expect(await readWorktree()).toBeUndefined();
     await callerFor().moveWorktree({
@@ -915,6 +967,18 @@ describe('workspaceFolders worktree membership', () => {
       organization_id: null,
       folder_id: folder.id,
       name: null,
+      session_manifest: [
+        {
+          sessionId: SESSION_ID,
+          cloudAgentSessionId: WORKSPACE_ID,
+          createdAt: '2020-01-01T00:00:00.000Z',
+        },
+        {
+          sessionId: legacySession.session_id,
+          cloudAgentSessionId: legacyId,
+          createdAt: INITIAL_TIME,
+        },
+      ],
     });
     expect(new Date(worktree?.created_at ?? '').toISOString()).toBe('2020-01-01T00:00:00.000Z');
     expect(await readSessions()).toEqual(sessions);
@@ -1148,6 +1212,13 @@ describe('workspaceFolders session moves', () => {
       organization_id: null,
       folder_id: folder.id,
       name: null,
+      session_manifest: [
+        {
+          sessionId: session.session_id,
+          cloudAgentSessionId: workspaceId,
+          createdAt: INITIAL_TIME,
+        },
+      ],
     });
     expect(new Date(worktree?.created_at ?? '').toISOString()).toBe(INITIAL_TIME);
     expect(
@@ -1173,6 +1244,69 @@ describe('workspaceFolders session moves', () => {
           .where(eq(cli_sessions_v2.session_id, session.session_id))
       )[0]?.cloudAgentWorktreeId
     ).toBe(worktreeId);
+  });
+
+  it('appends the linked root without dropping entries from an existing manifest', async () => {
+    const folder = await createFolder();
+    const workspaceId = newWorkspaceId();
+    const worktreeId = 'worktree_' + workspaceId.slice('workspace_'.length);
+    const existing: NonNullable<WorktreeInsert['session_manifest']>[number] = {
+      sessionId: SESSION_ID,
+      cloudAgentSessionId: WORKSPACE_ID,
+      createdAt: INITIAL_TIME,
+    };
+    await insertWorktree({ worktree_id: worktreeId, session_manifest: [existing] });
+    const root = await insertSession({
+      cloud_agent_session_id: workspaceId,
+      cloud_agent_worktree_id: null,
+      created_at: LATER_TIME,
+    });
+    await callerFor().moveSession({
+      organizationId: null,
+      sessionId: workspaceId,
+      folderId: folder.id,
+    });
+    expect(await readWorktree(worktreeId)).toMatchObject({
+      session_manifest: [
+        existing,
+        { sessionId: root.session_id, cloudAgentSessionId: workspaceId, createdAt: LATER_TIME },
+      ],
+    });
+  });
+
+  it('rebuilds a malformed manifest with both existing and newly linked roots', async () => {
+    const folder = await createFolder();
+    const workspaceId = newWorkspaceId();
+    const worktreeId = 'worktree_' + workspaceId.slice('workspace_'.length);
+    await insertWorktree({ worktree_id: worktreeId });
+    const existing = await insertSession({ cloud_agent_worktree_id: worktreeId });
+    await db.execute(sql`
+      UPDATE ${cloud_agent_worktrees} SET session_manifest = '{"not":"an array"}'::jsonb
+      WHERE worktree_id = ${worktreeId}
+    `);
+    const root = await insertSession({
+      cloud_agent_session_id: workspaceId,
+      cloud_agent_worktree_id: null,
+      created_at: LATER_TIME,
+    });
+
+    await callerFor().moveSession({
+      organizationId: null,
+      sessionId: workspaceId,
+      folderId: folder.id,
+    });
+
+    expect(await readWorktree(worktreeId)).toMatchObject({
+      folder_id: folder.id,
+      session_manifest: [
+        {
+          sessionId: existing.session_id,
+          cloudAgentSessionId: existing.cloud_agent_session_id,
+          createdAt: INITIAL_TIME,
+        },
+        { sessionId: root.session_id, cloudAgentSessionId: workspaceId, createdAt: LATER_TIME },
+      ],
+    });
   });
 
   it('links descendants of a standalone root when materializing its worktree', async () => {
@@ -1291,6 +1425,9 @@ describe('workspaceFolders session moves', () => {
 
     expect(await readWorktree()).toMatchObject({
       runtime_locations: [{ sandboxId, provider: 'cloudflare' }],
+      session_manifest: [
+        { sessionId: SESSION_ID, cloudAgentSessionId: WORKSPACE_ID, createdAt: INITIAL_TIME },
+      ],
     });
   });
 

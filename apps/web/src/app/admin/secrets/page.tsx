@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { BLIND_WRITE_SLOT_TTL_MS } from '@kilocode/sts-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import AdminPage from '@/app/admin/components/AdminPage';
@@ -9,18 +10,22 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useTRPC } from '@/lib/trpc/utils';
 import { dotenvLine } from '@/lib/admin-secrets/dotenv';
+import { pruneSettledSlots, settledRequestIds } from '@/lib/admin-secrets/open-slots';
 import {
   StepUpSignInAgainButton,
   reauthRequiredFromSearch,
   scrubbedReauthUrl,
 } from '@/components/admin/step-up/StepUpSignInAgainButton';
 
+const BLIND_WRITE_SLOT_HOURS = BLIND_WRITE_SLOT_TTL_MS / (60 * 60 * 1000);
+
 type EnvTab = 'dev' | 'production';
 
 /**
  * Open one-shot blind-write slots, keyed by request. Held above the tab switch: the
  * token exists exactly once, so switching tabs or rows must never discard it — entries
- * leave only when the write executes or the slot expires.
+ * leave only when the write executes, the slot expires, or a refreshed list shows the
+ * request no longer awaiting its write (revoked, expired or settled elsewhere).
  */
 type OpenSlots = Record<string, { slotToken: string; expiresAt: number }>;
 
@@ -56,7 +61,15 @@ export default function AdminSecretsPage() {
         toast.success('Approval recorded');
         invalidateAll();
       },
-      onError: error => toast.error(errorMessage(error)),
+      onError: error => {
+        const message = errorMessage(error);
+        if (message === 'approval_confirmation_expired') {
+          toast.error('Approval confirmation expired or already used. Start the approval again.');
+          return;
+        }
+        if (message === 'uts_step_up_required') setReauthRequired(true);
+        toast.error(message);
+      },
     })
   );
   const reject = useMutation(
@@ -65,7 +78,15 @@ export default function AdminSecretsPage() {
         toast.success('Request rejected');
         invalidateAll();
       },
-      onError: error => toast.error(errorMessage(error)),
+      onError: error => {
+        const message = errorMessage(error);
+        if (message === 'approval_confirmation_expired') {
+          toast.error('Rejection confirmation expired or already used. Start the rejection again.');
+          return;
+        }
+        if (message === 'uts_step_up_required') setReauthRequired(true);
+        toast.error(message);
+      },
     })
   );
 
@@ -142,7 +163,7 @@ export default function AdminSecretsPage() {
           <strong>{tab === 'dev' ? 'DEV' : 'PRODUCTION'}</strong>{' '}
           {tab === 'dev'
             ? '— isolated dev environment. Self-serve CRUD is immediate and never touches production.'
-            : '— metadata only. Every change needs 2 distinct super-admin approvals; values are blind-written and can never be read here.'}
+            : '— metadata only. Every change needs 1 super-admin approval (from someone other than the requester); values are blind-written and can never be read here.'}
         </div>
         {reauthRequired ? (
           <div
@@ -481,7 +502,7 @@ function ProdTab({
     },
   });
   const submit = useMutation(
-    trpc.admin.secrets.submitRequest.mutationOptions(onDone('Request submitted (0/2 approvals)'))
+    trpc.admin.secrets.submitRequest.mutationOptions(onDone('Request submitted (0/1 approval)'))
   );
   // While any slot is open, UTS approval navigation would abandon its one-shot token.
   const hasOpenSlot = Object.values(slots).some(slot => slot.expiresAt > Date.now());
@@ -512,7 +533,7 @@ function ProdTab({
         const expiresAt =
           data.request?.slotExpiresAt != null
             ? new Date(data.request.slotExpiresAt).getTime()
-            : Date.now() + 15 * 60 * 1000;
+            : Date.now() + BLIND_WRITE_SLOT_TTL_MS;
         setSlots(previous => ({
           ...previous,
           [variables.requestId]: { slotToken: data.slotToken, expiresAt },
@@ -555,10 +576,20 @@ function ProdTab({
   );
 
   const secrets = list.data?.secrets ?? [];
-  const allRequests = [
-    ...(requests.data?.requests ?? []),
-    ...(extraRequests as unknown as NonNullable<typeof requests.data>['requests']),
-  ];
+  const allRequests = useMemo(
+    () => [
+      ...(requests.data?.requests ?? []),
+      ...(extraRequests as unknown as NonNullable<typeof requests.data>['requests']),
+    ],
+    [requests.data, extraRequests]
+  );
+  // A revoked, expired or settled request leaves its cached token unspendable: drop it and
+  // close its blind-write form, so `hasOpenSlot` no longer blocks other decisions.
+  useEffect(() => {
+    const settled = settledRequestIds(allRequests);
+    setSlots(previous => pruneSettledSlots(previous, settled));
+    setSlotRequestId(current => (current !== null && settled.has(current) ? null : current));
+  }, [allRequests, setSlots]);
   const activeHasMore =
     nextCursor === undefined ? (requests.data?.activeHasMore ?? false) : nextCursor !== null;
   const loadMoreActive = async () => {
@@ -675,7 +706,7 @@ function ProdTab({
             placeholder="PR#1234"
           />
           <Button type="submit" disabled={submit.isPending || key === '' || ticketRef === ''}>
-            Submit for 2 super-admin approvals
+            Submit for super-admin approval
           </Button>
         </form>
       </section>
@@ -704,7 +735,8 @@ function ProdTab({
               {request.operation} {request.folder}/{request.key}
             </span>
             <span>
-              {request.approvals}/2 approvals · {request.status}
+              {request.status === 'pending_approvals' ? 0 : Math.min(request.approvals, 1)}/1
+              approval · {request.status}
               {request.slotExpiresAt ? ` · slot until ${request.slotExpiresAt}` : ''}
             </span>
             <span className="text-xs">
@@ -755,7 +787,7 @@ function ProdTab({
                   disabled={openSlot.isPending}
                   onClick={() => openSlot.mutate({ requestId: request.id })}
                 >
-                  Open 15-min blind-write slot
+                  Open {BLIND_WRITE_SLOT_HOURS}-hour blind-write slot
                 </Button>
               )
             ) : null}
@@ -766,6 +798,21 @@ function ProdTab({
                 onClick={() => executeDelete.mutate({ requestId: request.id })}
               >
                 Execute delete
+              </Button>
+            ) : null}
+            {request.status === 'approved_awaiting_write' ? (
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={hasOpenSlot}
+                onClick={() =>
+                  approvalChallenge.mutate({
+                    requestId: request.id,
+                    decision: 'reject',
+                  })
+                }
+              >
+                Revoke approval
               </Button>
             ) : null}
           </div>

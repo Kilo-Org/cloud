@@ -1,5 +1,7 @@
 import { UTS_DEVICE_VERIFICATION_PATH } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
+import { z } from 'zod';
+import { base64url, sha256 } from '../../token/credentials';
 import { formatUserCode, normalizeUserCode } from './user-code';
 
 /**
@@ -19,20 +21,19 @@ import { formatUserCode, normalizeUserCode } from './user-code';
  *   before the fragment form) does, only when the navigation came from no site or from this
  *   origin (`Sec-Fetch-Site`), so another site cannot put its code into a browser. A finished
  *   email sign-in does when its stored return path holds a sealed code: the sign-in page's email
- *   form posts the tab's code (`device_code`, in the body), the start seals it with AES-256-GCM
- *   under a key derived from `SIGNIN_EMAIL_HASH_KEY` into the email row's return path, and the
- *   code or link completion opens it in the browser that finished the sign-in. So a link opened in
- *   another tab or browser lands on a filled page. And a finished sign-in whose stored return path
- *   is still of the query form (`/device?user_code=`, a flow or email stored before `returnPathOf`
- *   dropped every query but an authorization request's) does, so its redirect holds no code; the
- *   sign-in's own state and binder, not `Sec-Fetch-Site`, tie that redirect to the browser that
- *   started it.
+ *   form posts the tab's code (`device_code`, in the body) or names the device-flow cookie. The
+ *   start seals the code with AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY` into
+ *   the email row's return path. Code or link completion opens it, even in a different tab or
+ *   browser. A finished sign-in with an older query-form return path (`/device?user_code=`) also
+ *   starts a continuation, so its redirect holds no code. The sign-in's own state and binder,
+ *   not `Sec-Fetch-Site`, tie that redirect to the browser that started it.
  * * No stored return path reaches a URL as stored when it names the device page: every one is
  *   opened (`openReturnPath`, `continuedReturnPath`) or stripped (`plainReturnPath`) first, so the
  *   sealed value and a query code never leave the server, and no GET route opens a sealed value.
  */
 
 const FLOW_PARAM = 'flow';
+const FLOW_RETURN_PREFIX = `${UTS_DEVICE_VERIFICATION_PATH}?${FLOW_PARAM}=`;
 const SEALED_PARAM = 'continuation';
 const FLOW_FORMAT = /^[0-9a-f]{32}$/;
 const COOKIE_PREFIX = '__Host-uts_device_';
@@ -57,6 +58,23 @@ export function newContinuation(normalized: string): { location: string; cookie:
   return { location: `${UTS_DEVICE_VERIFICATION_PATH}?${query}`, cookie: cookie(flow, normalized) };
 }
 
+export function deviceFlowOf(path: string): string | null {
+  if (!path.startsWith(FLOW_RETURN_PREFIX)) return null;
+  const flow = path.slice(FLOW_RETURN_PREFIX.length);
+  return isDeviceFlow(flow) ? flow : null;
+}
+
+/** The code from the one valid cookie for a validated flow id. */
+export function deviceFlowCookieCode(request: Request, flow: string): string | null {
+  const name = `${COOKIE_PREFIX}${flow}=`;
+  const values = (request.headers.get('Cookie') ?? '')
+    .split(';')
+    .map(part => part.trim())
+    .filter(part => part.startsWith(name))
+    .map(part => part.slice(name.length));
+  return values.length === 1 ? normalizeUserCode(values[0]) : null;
+}
+
 /**
  * The continuation a device page request names (`?flow=`): its formatted code, or null when the
  * cookie is gone, repeated or malformed, the cookie that ends it, and the page URL that names it
@@ -68,13 +86,7 @@ export function continuationOf(
 ): { code: string | null; endCookie: string; location: string } | null {
   const flow = new URL(request.url).searchParams.get(FLOW_PARAM);
   if (flow === null || !FLOW_FORMAT.test(flow)) return null;
-  const name = `${COOKIE_PREFIX}${flow}=`;
-  const values = (request.headers.get('Cookie') ?? '')
-    .split(';')
-    .map(part => part.trim())
-    .filter(part => part.startsWith(name))
-    .map(part => part.slice(name.length));
-  const normalized = values.length === 1 ? normalizeUserCode(values[0]) : null;
+  const normalized = deviceFlowCookieCode(request, flow);
   return {
     code: normalized === null ? null : formatUserCode(normalized),
     endCookie: cookie(flow, null),
@@ -129,23 +141,100 @@ function deviceReturnOf(
   };
 }
 
-/** A return path without any code, for a page's way back: the device page's is the bare `/device`. */
-export function plainReturnPath(path: string): string {
-  return deviceReturnOf(path) === null ? path : UTS_DEVICE_VERIFICATION_PATH;
+/** The internal query parameter that binds a device renewal, server-side only. */
+const RENEWAL_PARAM = 'uts_device_renew';
+
+/** The account and session pair a renewal marker encodes, as `[accountId, sessionId]`. */
+const RENEWAL_BINDING = z.tuple([z.string().min(1).max(320), z.string().min(1).max(64)]);
+
+/**
+ * The proof an approval page or a recovery form was rendered for a browser session, without the
+ * cookie or its store hash leaving the server.
+ */
+export async function approvalSession(cookie: string): Promise<string> {
+  return base64url(await sha256(`uts-device-approval:${cookie}`));
+}
+
+/** The account and issuer session an automatic device renewal started for. */
+export type DeviceRenewalBinding = { accountId: string; sessionId: string };
+
+export type DeviceRenewalRead =
+  | { kind: 'none'; returnTo: string }
+  | { kind: 'bound'; binding: DeviceRenewalBinding; returnTo: string }
+  | { kind: 'invalid'; returnTo: string };
+
+/**
+ * The stored return path that binds a device renewal to its initiating account and session. The
+ * marker lives only in the flow row, never in a page, a `Location` or a cookie, so no browser can
+ * omit it to downgrade the renewal into an ordinary sign-in.
+ */
+export function deviceRenewalReturnTo(returnTo: string, binding: DeviceRenewalBinding): string {
+  const url = new URL(returnTo, 'https://issuer.invalid');
+  url.searchParams.set(
+    RENEWAL_PARAM,
+    Buffer.from(JSON.stringify([binding.accountId, binding.sessionId])).toString('base64url')
+  );
+  return `${url.pathname}?${url.searchParams.toString()}`;
 }
 
 /**
- * The return path an email sign-in stores for `returnTo`, a path `returnPathOf` accepted: the
- * device page's seals the tab's code (`posted`) when there is a well-formed one; any other is
- * stored as it is.
+ * The renewal binding a stored return path carries, and that path without the marker. Only the
+ * device page may carry one: a marker on any other path is ignored and left untouched, so a
+ * caller-controlled `/authorize?...` value can never bind or fail an ordinary sign-in.
+ */
+export function readDeviceRenewal(returnTo: string): DeviceRenewalRead | null {
+  const url = new URL(returnTo, 'https://issuer.invalid');
+  if (url.pathname !== UTS_DEVICE_VERIFICATION_PATH) return null;
+  const value = url.searchParams.get(RENEWAL_PARAM);
+  if (value === null) return { kind: 'none', returnTo };
+  url.searchParams.delete(RENEWAL_PARAM);
+  const query = url.searchParams.toString();
+  const plain = `${url.pathname}${query === '' ? '' : `?${query}`}${url.hash}`;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+  } catch {
+    return { kind: 'invalid', returnTo: plain };
+  }
+  const parsed = RENEWAL_BINDING.safeParse(decoded);
+  if (!parsed.success) return { kind: 'invalid', returnTo: plain };
+  const [accountId, sessionId] = parsed.data;
+  return { kind: 'bound', binding: { accountId, sessionId }, returnTo: plain };
+}
+
+/** A return path without any code, for a page's way back: the device page's is the bare `/device`. */
+export function plainReturnPath(path: string): string {
+  const stored = readDeviceRenewal(path)?.returnTo ?? path;
+  return deviceReturnOf(stored) === null ? stored : UTS_DEVICE_VERIFICATION_PATH;
+}
+
+/**
+ * The return path an SSO start keeps: the device page's tab-bound continuation, and nothing else
+ * from the query — no code and no sealed value travel with it — or the plain return path.
+ */
+export function ssoReturnPath(path: string): string {
+  const device = deviceReturnOf(path);
+  return device !== null && device.continuation !== null
+    ? `${UTS_DEVICE_VERIFICATION_PATH}?${FLOW_PARAM}=${device.continuation}`
+    : plainReturnPath(path);
+}
+
+/**
+ * The return path an email sign-in stores: seal the device code if the path is the bare device
+ * page or names only a device flow. Leave other paths unchanged.
  */
 export async function emailReturnPath(
   hashKey: Uint8Array,
   returnTo: string,
-  posted: string | null
+  deviceCode: string | null
 ): Promise<string> {
-  const code =
-    returnTo === UTS_DEVICE_VERIFICATION_PATH && posted !== null ? normalizeUserCode(posted) : null;
+  if (
+    deviceCode === null ||
+    (returnTo !== UTS_DEVICE_VERIFICATION_PATH && deviceFlowOf(returnTo) === null)
+  ) {
+    return returnTo;
+  }
+  const code = normalizeUserCode(deviceCode);
   return code === null ? returnTo : await sealedReturnPath(hashKey, code);
 }
 
@@ -154,7 +243,9 @@ export async function emailReturnPath(
  * query-form code becomes a new continuation in this browser, any other device return path the
  * bare `/device`, and any other page returns as stored.
  */
-export function continuedReturnPath(stored: string): { returnTo: string; cookies: string[] } {
+export function continuedReturnPath(path: string): { returnTo: string; cookies: string[] } {
+  // The renewal binding is server-only: every device page a browser receives leaves without it.
+  const stored = readDeviceRenewal(path)?.returnTo ?? path;
   const device = deviceReturnOf(stored);
   if (device === null) return { returnTo: stored, cookies: [] };
   // A live continuation (a step-up tile kept the browser's cookie) returns to its own page.

@@ -35,7 +35,7 @@ export const BenchmarkModelCatalogSchema = z.object({
         .object({
           variants: BenchmarkCatalogVariantsSchema.optional(),
           // The models.dev reasoning options the variants derive from (see getModelVariants).
-          reasoning_options: z.array(z.unknown()).nullish(),
+          reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
           // The CLI's prompt and SDK choices for this model (see probe/family.ts).
           prompt: z.string().nullish(),
           ai_sdk_provider: z.string().nullish(),

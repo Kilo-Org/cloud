@@ -25,7 +25,7 @@ const catalogSchema = z.object({
       opencode: z
         .object({
           variants: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
-          reasoning_options: z.array(z.unknown()).nullish(),
+          reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
           ai_sdk_provider: z.string().nullish(),
         })
         .optional(),

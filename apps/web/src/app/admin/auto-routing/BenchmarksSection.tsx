@@ -1,6 +1,7 @@
 'use client';
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
+import { getModelVariants, type ModelVariantSource } from '@kilocode/app-shared/model-variants';
 
 import {
   BENCHMARK_CONTAINER_BUDGET,
@@ -168,7 +169,9 @@ export type BenchmarkModelOption = ModelOption & { measuredModelId?: string };
 
 type BenchmarkCatalogModel = Parameters<typeof toEligibleModelOptions>[0][number] & {
   alias_target?: string;
-  opencode?: { variants?: Parameters<typeof getReasoningVariantKeys>[0] } | null;
+  opencode?: ModelVariantSource<
+    NonNullable<Parameters<typeof getReasoningVariantKeys>[0]>[string]
+  > | null;
 };
 
 /** Mirrors `platformRegistryEntries`: an alias counts only through a concrete catalog target. */
@@ -182,7 +185,7 @@ export function toBenchmarkModelOptions(models: BenchmarkCatalogModel[]): Benchm
     return {
       ...option,
       measuredModelId: measured.id,
-      reasoningVariants: getReasoningVariantKeys(measured.opencode?.variants),
+      reasoningVariants: getReasoningVariantKeys(getModelVariants(measured.opencode)),
     };
   });
 }

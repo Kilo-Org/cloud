@@ -1,3 +1,4 @@
+import { getModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { z } from 'zod';
 import type { FetchLike } from './kilo-api-url';
 import { modelNameWithRetirement } from './retirement-note';
@@ -65,6 +66,23 @@ interface ParsedGatewayModelOption {
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 const nonEmptyStringSchema = z.string().min(1);
+const optionalStringSchema = z.string();
+const reasoningOptionsSchema = z.array(z.unknown());
+/** Bad catalog data in these fields must never break parsing: anything that does not match is `null`. */
+const lenientStringSchema = z
+  .unknown()
+  .optional()
+  .transform(value => {
+    const parsed = optionalStringSchema.safeParse(value);
+    return parsed.success ? parsed.data : null;
+  });
+const lenientArraySchema = z
+  .unknown()
+  .optional()
+  .transform(value => {
+    const parsed = reasoningOptionsSchema.safeParse(value);
+    return parsed.success ? parsed.data : null;
+  });
 const modelSchema = z.object({
   architecture: z
     .object({
@@ -79,7 +97,9 @@ const modelSchema = z.object({
   name: nonEmptyStringSchema,
   opencode: z
     .object({
-      variants: z.record(z.string(), z.unknown()).optional(),
+      ai_sdk_provider: lenientStringSchema,
+      reasoning_options: lenientArraySchema,
+      variants: z.record(z.string(), z.unknown()).nullable().default(null),
     })
     .optional(),
   preferredIndex: z.number().optional(),
@@ -111,9 +131,6 @@ const withOrganizationHeader = (
   organizationId === undefined || organizationId === ''
     ? headers
     : { ...headers, [organizationHeaderName]: organizationId };
-
-const getModelVariants = (model: z.infer<typeof modelSchema>): string[] =>
-  Object.keys(model.opencode?.variants ?? {});
 
 const compareModelOptions = (
   left: ParsedGatewayModelOption,
@@ -172,7 +189,7 @@ export const parseKiloGatewayModelsResponse = (value: unknown): KiloGatewayModel
         id: model.data.id,
         isPreferred: model.data.preferredIndex !== undefined,
         name: formatShortModelName(model.data.name),
-        variants: getModelVariants(model.data),
+        variants: getModelVariantKeys(model.data.opencode),
         ...(model.data.retires_on === undefined ? {} : { retires_on: model.data.retires_on }),
         ...(model.data.context_length !== undefined &&
         model.data.context_length !== null &&

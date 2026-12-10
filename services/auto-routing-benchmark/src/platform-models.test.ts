@@ -111,6 +111,63 @@ describe('platform catalog expansion', () => {
     ).toEqual([{ model: 'vendor/current', variant: 'thinking' }]);
   });
 
+  it('derives variants from reasoning_options when the catalog sends no variants', () => {
+    const catalog = BenchmarkModelCatalogSchema.parse({
+      data: [
+        {
+          id: 'vendor/options',
+          opencode: {
+            reasoning_options: [{ type: 'effort', values: ['low', 'high'] }],
+          },
+        },
+      ],
+    });
+    expect(platformRegistryEntries({ deciderModels: [{ id: 'vendor/options' }] }, catalog)).toEqual(
+      [
+        { model: 'vendor/options', variant: 'low' },
+        { model: 'vendor/options', variant: 'high' },
+      ]
+    );
+    expect(
+      catalogSupportsBenchmarkPair(catalog, { model: 'vendor/options', variant: 'high' })
+    ).toBe(true);
+    expect(catalogSupportsBenchmarkPair(catalog, { model: 'vendor/options', variant: null })).toBe(
+      false
+    );
+  });
+
+  // The pinned Kilo CLI sends the catalog's explicit variants, so admin-authored ones win.
+  it('prefers explicit variants over reasoning_options and ignores malformed options', () => {
+    const catalog = BenchmarkModelCatalogSchema.parse({
+      data: [
+        {
+          id: 'vendor/custom',
+          opencode: {
+            reasoning_options: [{ type: 'effort', values: ['low'] }],
+            variants: { deep: { reasoning: { effort: 'high' } } },
+          },
+        },
+        {
+          id: 'vendor/malformed',
+          opencode: {
+            reasoning_options: 'nope',
+            ai_sdk_provider: 7,
+            variants: { high: { reasoning: { effort: 'high' } } },
+          },
+        },
+      ],
+    });
+    expect(
+      platformRegistryEntries(
+        { deciderModels: [{ id: 'vendor/custom' }, { id: 'vendor/malformed' }] },
+        catalog
+      )
+    ).toEqual([
+      { model: 'vendor/custom', variant: 'deep' },
+      { model: 'vendor/malformed', variant: 'high' },
+    ]);
+  });
+
   it('requests a new concrete pair when an alias is retargeted', () => {
     const config = { deciderModels: [{ id: '~vendor/latest' }] };
     const entriesForTarget = (target: string) =>

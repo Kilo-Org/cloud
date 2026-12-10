@@ -1,3 +1,4 @@
+import { getModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { KILO_API_MCP_READ_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
 import { ORGANIZATION_MODEL_AUDIENCES } from '@kilocode/app-shared/organizations';
@@ -60,7 +61,7 @@ export const modelsRouter = createTRPCRouter({
       name: model.name,
       supportsVision: model.architecture.input_modalities.includes('image'),
       isPreferred: preferredSet.has(model.id),
-      variants: Object.keys(model.opencode?.variants ?? {}),
+      variants: getModelVariantKeys(model.opencode),
       // The providers that can serve this model. This catalog is the whole
       // gateway's, unlike an organization's filtered list, so a client without
       // the providers snapshot (the mobile app) can still name every provider.

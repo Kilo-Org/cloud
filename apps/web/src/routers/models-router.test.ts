@@ -88,6 +88,14 @@ describe('modelsRouter.list', () => {
           inference_provider_ids: ['provider', 'other-provider'],
         },
         {
+          id: 'provider/options-only',
+          name: 'Options only',
+          architecture: { input_modalities: ['text'] },
+          opencode: {
+            reasoning_options: [{ type: 'effort', values: ['low', 'high'] }],
+          },
+        },
+        {
           id: 'provider/plain',
           name: 'Plain',
           architecture: { input_modalities: ['text'] },
@@ -114,6 +122,14 @@ describe('modelsRouter.list', () => {
         variants: ['high', 'low'],
         inference_provider_ids: ['provider', 'other-provider'],
         alias_target: 'provider/target',
+      },
+      {
+        id: 'provider/options-only',
+        name: 'Options only',
+        supportsVision: false,
+        isPreferred: false,
+        variants: ['low', 'high'],
+        inference_provider_ids: [],
       },
       {
         id: 'provider/plain',

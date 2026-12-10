@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@cloudflare/containers": "0.1.1",
+    "@kilocode/app-shared": "workspace:*",
     "@kilocode/auto-routing-contracts": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",

@@ -59,6 +59,22 @@ describe('rewriteModelResponse_Fim', () => {
     expect(upstreamIds).toEqual([]);
   });
 
+  test('drops the Vercel copies of the id from an error JSON body', async () => {
+    const rewritten = await rewriteModelResponse_Fim({
+      response: Response.json(
+        {
+          generationId: 'gen-vercel',
+          provider_metadata: { gateway: { generationId: 'gen-vercel' } },
+          error: { message: 'x' },
+        },
+        { status: 429 }
+      ),
+      responseIds,
+    });
+    expect(await rewritten.json()).toEqual({ error: { message: 'x' } });
+    expect(upstreamIds).toEqual(['gen-vercel']);
+  });
+
   test('replaces only the id of an error JSON body', async () => {
     const rewritten = await rewriteModelResponse_Fim({
       response: Response.json({ id: 'cmpl-1', error: { message: 'x' } }, { status: 429 }),

@@ -99,6 +99,38 @@ describe('response id', () => {
     }
   );
 
+  test.each([
+    ['rewriteModelResponse_UsageEndpoint'],
+    ['rewriteBilledResponse_UsageEndpoint'],
+  ] as const)('%s drops the Vercel copies of the id from an error response', async name => {
+    const errorBody = {
+      generationId: 'gen-vercel',
+      provider_metadata: { gateway: { generationId: 'gen-vercel' } },
+      providerMetadata: { gateway: { generationId: 'gen-vercel' } },
+      error: {},
+    };
+    const text = JSON.stringify(errorBody);
+    const response = jsonResponse(errorBody, { status: 422 });
+    const rewritten =
+      name === 'rewriteModelResponse_UsageEndpoint'
+        ? await rewriteModelResponse_UsageEndpoint({
+            response,
+            usageContext: context,
+            responseIds,
+            vercelRequestId: null,
+          })
+        : await rewriteBilledResponse_UsageEndpoint({
+            response,
+            body: Promise.resolve({ text, json: parseJson(text) }),
+            billed: Promise.resolve(null),
+            usageContext: context,
+            responseIds,
+            vercelRequestId: null,
+          });
+    expect(await rewritten.json()).toEqual({ error: {} });
+    expect(upstreamIds).toEqual(['gen-vercel']);
+  });
+
   test('rewriteBilledResponse_UsageEndpoint replaces only the id of an error response', async () => {
     const text = JSON.stringify({ id: 'gen-failed', model: 'upstream/model', error: {} });
     const rewritten = await rewriteBilledResponse_UsageEndpoint({

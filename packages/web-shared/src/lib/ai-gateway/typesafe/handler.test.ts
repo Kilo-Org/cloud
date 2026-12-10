@@ -1528,6 +1528,28 @@ describe('handleSystemOneRequest', () => {
     }
   );
 
+  it('drops the Vercel copies of the upstream id from a forwarded error and archives it', async () => {
+    enableUpstreamIdArchive();
+    mockedFetch.mockResolvedValue(
+      Response.json(
+        {
+          error: 'upstream failure',
+          generationId: 'gen-vercel',
+          provider_metadata: { gateway: { generationId: 'gen-vercel' } },
+        },
+        { status: 500 }
+      )
+    );
+
+    const response = await handleSystemOneRequest(makeRequest());
+    await runDeferred();
+
+    expect(await response.json()).toEqual({ error: 'upstream failure' });
+    expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId())).toMatchObject({
+      upstream_id: 'gen-vercel',
+    });
+  });
+
   it('delegates a non-JSON upstream error to the safe response wrapper and archives nothing', async () => {
     enableUpstreamIdArchive();
     const upstream = new Response('upstream failure', {

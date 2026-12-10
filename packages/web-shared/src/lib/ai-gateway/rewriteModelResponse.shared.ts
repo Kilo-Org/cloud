@@ -19,6 +19,7 @@ import { isDelegatedBillingProvider } from '@kilocode/web-shared/lib/ai-gateway/
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
 import { isModelRewriteExempt } from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import {
   getOutputHeaders,
   wrapInSafeNextResponse,
@@ -73,6 +74,41 @@ export function archivedResponseIds(
   const archive = createUpstreamIdArchive(usageId);
   if (upstreamIdFallback) archive?.captureUpstreamIdFallback(upstreamIdFallback);
   return { usageId, onUpstreamId: id => archive?.captureUpstreamId(id) };
+}
+
+export type ErrorBodyIds = {
+  id?: unknown;
+  generationId?: unknown;
+  provider_metadata?: unknown;
+  providerMetadata?: unknown;
+};
+
+function vercelGenerationId(metadata: unknown): string | undefined {
+  if (!isRecord(metadata) || !isRecord(metadata.gateway)) return undefined;
+  const { generationId } = metadata.gateway;
+  return typeof generationId === 'string' && generationId !== '' ? generationId : undefined;
+}
+
+/**
+ * Removes the upstream response id from an upstream error body that is forwarded: the top-level
+ * `id` becomes the usage id, and Vercel's other copies, `generationId` and the provider metadata
+ * that can hold `gateway.generationId`, are dropped. A body without a top-level id keeps none, but
+ * the Vercel id it carried still goes to `onUpstreamId`. Mutates `body`.
+ */
+export function rewriteErrorBodyIds(body: ErrorBodyIds, ids: ResponseIdRewrite) {
+  if (typeof body.id !== 'string' || body.id === '') {
+    const vercelId =
+      vercelGenerationId(body.provider_metadata) ??
+      vercelGenerationId(body.providerMetadata) ??
+      (typeof body.generationId === 'string' && body.generationId !== ''
+        ? body.generationId
+        : undefined);
+    if (vercelId) ids.onUpstreamId(vercelId);
+  }
+  rewriteResponseId(body, ids);
+  delete body.generationId;
+  delete body.provider_metadata;
+  delete body.providerMetadata;
 }
 
 export type RewriteResponseParams = {
@@ -333,7 +369,8 @@ export async function rewriteJsonResponse<Body extends object>({
 
 /**
  * Forwards an upstream error response with its status and headers, replacing only the top-level
- * response id of a JSON object body. A body that is not JSON, or not an object, passes through.
+ * response id of a JSON object body, and the Vercel copies of it (see `rewriteErrorBodyIds`). A body
+ * that is not JSON, or not an object, passes through.
  */
 export async function forwardErrorResponse(
   response: Response,
@@ -348,7 +385,7 @@ export async function forwardErrorResponse(
     vercelRequestId: null,
     capture: null,
     reasoningEffort: null,
-    mutate: body => rewriteResponseId(body, responseIds),
+    mutate: body => rewriteErrorBodyIds(body, responseIds),
   });
 }
 

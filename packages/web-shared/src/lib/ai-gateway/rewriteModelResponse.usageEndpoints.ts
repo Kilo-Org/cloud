@@ -14,6 +14,7 @@ import {
   rewriteBilledUsage,
   rewriteJsonBody,
   rewriteJsonResponse,
+  rewriteErrorBodyIds,
   rewriteResponseId,
   rewriteResponseMetadata,
   rewriteUsageFromTokens,
@@ -155,7 +156,7 @@ async function rewriteBilledBody({
     return new NextResponse(read.text, init);
   }
   if (!response.ok) {
-    return rewriteJsonBody(read, init, errorBody => rewriteResponseId(errorBody, responseIds));
+    return rewriteJsonBody(read, init, errorBody => rewriteErrorBodyIds(errorBody, responseIds));
   }
   // A pricing failure fails the ledger write, not the response.
   const billedCosts = await billed.catch(() => null);

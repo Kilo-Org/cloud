@@ -1,5 +1,7 @@
-import { describe, test, expect } from '@jest/globals';
+import { beforeEach, describe, test, expect } from '@jest/globals';
 import {
+  forwardErrorResponse,
+  rewriteErrorBodyIds,
   rewriteJsonResponse,
   type RequestLogCapture,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
@@ -92,5 +94,92 @@ describe('rewriteJsonResponse', () => {
     expect(capture.setReadError).toHaveBeenCalledWith(error);
     expect(capture.setBody).not.toHaveBeenCalled();
     expect(mutate).not.toHaveBeenCalled();
+  });
+});
+
+describe('rewriteErrorBodyIds', () => {
+  const upstreamIds: string[] = [];
+  const ids = {
+    usageId: '019e0000-0000-7000-8000-000000000001',
+    onUpstreamId: (id: string) => upstreamIds.push(id),
+  };
+
+  beforeEach(() => {
+    upstreamIds.length = 0;
+  });
+
+  test('replaces the id and drops the Vercel copies of it', () => {
+    const body = {
+      id: 'gen-upstream',
+      generationId: 'gen-upstream',
+      provider_metadata: { gateway: { generationId: 'gen-upstream' } },
+      providerMetadata: { gateway: { generationId: 'gen-upstream' } },
+      error: { message: 'nope' },
+    };
+    rewriteErrorBodyIds(body, ids);
+    expect(body).toEqual({ id: ids.usageId, error: { message: 'nope' } });
+    expect(upstreamIds).toEqual(['gen-upstream']);
+  });
+
+  test.each([
+    ['provider_metadata', { provider_metadata: { gateway: { generationId: 'gen-vercel' } } }],
+    ['providerMetadata', { providerMetadata: { gateway: { generationId: 'gen-vercel' } } }],
+    ['generationId', { generationId: 'gen-vercel' }],
+  ])('archives the id of %s when the body has no id, and adds none', (_name, fields) => {
+    const body = { error: { message: 'nope' }, ...fields };
+    rewriteErrorBodyIds(body, ids);
+    expect(body).toEqual({ error: { message: 'nope' } });
+    expect(upstreamIds).toEqual(['gen-vercel']);
+  });
+
+  test('prefers the top-level id over the metadata id', () => {
+    rewriteErrorBodyIds(
+      { id: 'gen-top', provider_metadata: { gateway: { generationId: 'gen-vercel' } } },
+      ids
+    );
+    expect(upstreamIds).toEqual(['gen-top']);
+  });
+
+  test.each([{}, { provider_metadata: 'x' }, { provider_metadata: { gateway: null } }])(
+    'archives nothing for %j',
+    fields => {
+      const body = { ...fields };
+      rewriteErrorBodyIds(body, ids);
+      expect(body).toEqual({});
+      expect(upstreamIds).toEqual([]);
+    }
+  );
+});
+
+describe('forwardErrorResponse', () => {
+  const ids = { usageId: 'usage-id', onUpstreamId: jest.fn() };
+
+  test('removes the upstream id copies of a JSON error body, keeping status and headers', async () => {
+    const forwarded = await forwardErrorResponse(
+      new Response(
+        JSON.stringify({
+          id: 'gen-upstream',
+          generationId: 'gen-upstream',
+          provider_metadata: { gateway: { generationId: 'gen-upstream' } },
+          error: 'nope',
+        }),
+        { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '3' } }
+      ),
+      ids
+    );
+    expect(forwarded.status).toBe(429);
+    expect(forwarded.headers.get('retry-after')).toBe('3');
+    expect(await forwarded.json()).toEqual({ id: 'usage-id', error: 'nope' });
+  });
+
+  test('passes a body that is not a JSON object through', async () => {
+    const forwarded = await forwardErrorResponse(
+      new Response('[{"generationId":"gen"}]', {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+      }),
+      ids
+    );
+    expect(await forwarded.text()).toBe('[{"generationId":"gen"}]');
   });
 });

@@ -7,7 +7,8 @@ import {
 import { getMaxTokens } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
-  rewriteResponseId,
+  rewriteErrorBodyIds,
+  type ErrorBodyIds,
   type ResponseIdRewrite,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
@@ -91,11 +92,11 @@ export async function detectContextOverflow({
   const upstreamBody = await extractUpstreamContextOverflowBody(response);
   if (upstreamBody) {
     warnExceptInTest(`Responding with ${response.status} upstream context-length overflow`);
-    const body: { id?: unknown; error_type: ProxyErrorType } = {
+    const body: ErrorBodyIds & { error_type: ProxyErrorType } = {
       ...upstreamBody,
       error_type: ProxyErrorType.context_length_exceeded,
     };
-    if (responseIds) rewriteResponseId(body, responseIds);
+    if (responseIds) rewriteErrorBodyIds(body, responseIds);
     return NextResponse.json(body, { status: response.status });
   }
 

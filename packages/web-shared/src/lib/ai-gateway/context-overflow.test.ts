@@ -134,6 +134,32 @@ describe('detectContextOverflow', () => {
     expect(upstreamIds).toEqual(['gen-upstream']);
   });
 
+  it('drops the Vercel copies of the upstream id when asked to rewrite ids', async () => {
+    const upstreamIds: string[] = [];
+    const responseIds = { usageId: 'usage-id', onUpstreamId: (id: string) => upstreamIds.push(id) };
+    const response = new Response(
+      JSON.stringify({
+        error: { message: 'maximum context length is 1000 tokens.' },
+        generationId: 'gen-vercel',
+        providerMetadata: { gateway: { generationId: 'gen-vercel' } },
+      }),
+      { status: 400 }
+    );
+
+    const result = await detectContextOverflow({
+      requestedModel: 'some-unknown-model',
+      request: emptyRequest,
+      response,
+      responseIds,
+    });
+
+    expect(await result?.json()).toEqual({
+      error: { message: 'maximum context length is 1000 tokens.' },
+      error_type: ProxyErrorType.context_length_exceeded,
+    });
+    expect(upstreamIds).toEqual(['gen-vercel']);
+  });
+
   it('leaves unknown-shape JSON bodies alone', async () => {
     // Valid JSON but no recognized error field — we intentionally do not
     // rewrite, even though the raw text contains the overflow phrase.

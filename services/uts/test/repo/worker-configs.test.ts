@@ -514,7 +514,7 @@ describe('UTS names and hostnames', () => {
 describe('the UTS configs themselves', () => {
   const configWith = (
     path: string,
-    edit: (raw: Record<string, unknown>) => Record<string, unknown>
+    edit: (raw: WorkerConfig['config']) => Record<string, unknown>
   ) => [
     ...repoConfigs().filter(worker => worker.path !== path),
     parseWorkerConfig(path, edit(structuredClone(configAt(path).config))),
@@ -541,6 +541,14 @@ describe('the UTS configs themselves', () => {
   /** The repository's configs with `vars` over production's vars, minus its real client ids. */
   const productionWith = (vars: Record<string, unknown>) =>
     mintWith(raw => ({ ...raw, vars: { ...withoutClientIds(raw.vars), ...vars } }));
+
+  it('requires public-only fetches in both deployed mint Worker environments', () => {
+    const { compatibility_flags, env } = configAt(MINT_CONFIG).config;
+    expect(compatibility_flags).toContain('global_fetch_strictly_public');
+    expect(env?.staging?.compatibility_flags ?? compatibility_flags).toContain(
+      'global_fetch_strictly_public'
+    );
+  });
 
   it('fail traces enabled in any block', () => {
     const problems = utsConfigProblems(
@@ -815,14 +823,14 @@ describe('the UTS configs themselves', () => {
   // compatibility date that makes `unhandled_rejection_after_microtask_checkpoint` the default and
   // refuses an explicit listing there (panva/jose#892). The flag therefore goes with a date before
   // that one, so a config behaves the same before and after it.
-  const withFlag = (raw: Record<string, unknown>, date: string) => ({
-    ...raw,
-    compatibility_date: date,
-    compatibility_flags: [
-      ...((raw.compatibility_flags ?? []) as string[]),
-      JOSE_UNHANDLED_REJECTION_FLAG,
-    ],
-  });
+  const withFlag = (raw: WorkerConfig['config'], date: string) => {
+    raw.compatibility_date = date;
+    raw.compatibility_flags = [...(raw.compatibility_flags ?? []), JOSE_UNHANDLED_REJECTION_FLAG];
+    for (const block of Object.values(raw.env ?? {})) {
+      block.compatibility_flags?.push(JOSE_UNHANDLED_REJECTION_FLAG);
+    }
+    return raw;
+  };
 
   // The feed Worker verifies STS tokens with jose for its HTTPS feed (src/https-auth.ts), so its
   // configs follow the same rule.

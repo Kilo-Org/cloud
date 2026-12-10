@@ -561,6 +561,51 @@ it('settles a mailbox move through the subject operation before mirroring the ne
   expect(await write(changed)).toMatchObject({ outcome: 'already_imported' });
 });
 
+it('ends an aged grant through the restricted mirror role and preserves its feed entry', async () => {
+  const first = account();
+  const subject = first.app_user_id;
+  expect(await write(first)).toMatchObject({ outcome: 'imported' });
+  const clientId = `https://client.example.test/${randomUUID()}`;
+  await owner.query(
+    `INSERT INTO uts.third_party_clients
+       (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+     VALUES ($1, 'Mirror fixture', '{https://client.example.test/callback}', '{}',
+             now(), now() + interval '1 hour')`,
+    [clientId]
+  );
+  const { rows } = await owner.query<{ id: string }>(
+    `WITH consent AS (
+       INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, '{uts:probe.read}', $3) RETURNING id
+     )
+     INSERT INTO uts.third_party_grant_families
+       (account_id, client_id, consent_id, scopes, auth_time, amr, created_at, expires_at)
+     SELECT $1, $2, id, '{uts:probe.read}', now() - interval '1 day', '{oauth}',
+            now() - interval '1 day', now() + interval '89 days'
+     FROM consent RETURNING id`,
+    [subject, clientId, await insertGatePass(owner, subject, 'third_party_approve')]
+  );
+
+  expect(
+    await write({
+      mode: 'web_mirror',
+      app_user_id: subject,
+      status: 'deleted',
+      source_version: 101,
+    })
+  ).toMatchObject({
+    outcome: 'imported',
+    feedEntries: expect.arrayContaining([
+      expect.objectContaining({ kind: 'third_party_family', id: rows[0].id }),
+    ]),
+  });
+  const remaining = await owner.query(
+    'SELECT id FROM uts.third_party_consents WHERE account_id = $1',
+    [subject]
+  );
+  expect(remaining.rows).toEqual([]);
+});
+
 it('publishes a fresh subject revocation when a previously blocked account is deleted', async () => {
   const first = account();
   const id = first.app_user_id;

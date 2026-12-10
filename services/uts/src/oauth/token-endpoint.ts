@@ -144,11 +144,13 @@ const GRANT_ERRORS = {
   invalid_scope:
     'the scopes are not all granted, a scope needs another role in the organization, or there are more than 8',
   invalid_target: 'each resource must name a Kilo service that a requested scope belongs to',
+  access_denied: 'too many grants; disconnect an existing sign-in and retry',
 } as const;
 
 /** The outcomes a grant statement refuses. */
 type GrantErrorOutcome =
-  | keyof typeof GRANT_ERRORS
+  | Exclude<keyof typeof GRANT_ERRORS, 'access_denied'>
+  | 'grant_limit'
   | 'dpop_mismatch'
   | 'reuse_detected'
   | 'dpop_replay';
@@ -158,6 +160,7 @@ type GrantErrorCode = keyof typeof GRANT_ERRORS;
 
 /** The OAuth error the client sees for an outcome other than a refused proof. */
 function grantErrorCode(outcome: Exclude<GrantErrorOutcome, 'dpop_replay'>): GrantErrorCode {
+  if (outcome === 'grant_limit') return 'access_denied';
   return outcome === 'dpop_mismatch' || outcome === 'reuse_detected' ? 'invalid_grant' : outcome;
 }
 

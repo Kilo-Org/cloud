@@ -271,6 +271,8 @@ const SCRIPT = `'use strict';
     no_session: 'Your sign-in ended. Enter the code again.',
     unknown_code: 'That code is unknown or has expired. Check the code on your device.',
     too_many_attempts: 'Too many wrong codes. Try again in an hour.',
+    rate_limited: 'Too many recent authorizations. Wait a minute and retry.',
+    grant_limit: 'Too many grants. Disconnect an existing sign-in and retry.',
     session_changed: 'Your sign-in changed. Go back and enter the code again.',
     gate_required: 'This sign-in needs a passkey check first. Try again.',
     consent_required: 'Tick each box to allow this access.',

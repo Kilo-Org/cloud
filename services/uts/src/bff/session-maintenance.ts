@@ -1,4 +1,16 @@
-import { and, eq, exists, inArray, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import {
+  and,
+  count,
+  eq,
+  exists,
+  inArray,
+  isNull,
+  lt,
+  or,
+  sql,
+  type SQL,
+  type SQLWrapper,
+} from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { UtsDb } from '../db/client';
 import {
@@ -16,6 +28,7 @@ import {
   secretCrudConfirmations,
   stepUps,
   thirdPartyConsents,
+  thirdPartyGrantFamilies,
   tickets,
   webauthnChallenges,
 } from '../db/schema';
@@ -33,6 +46,37 @@ async function deleteStale(tx: UtsDb, table: PgTable, key: PgColumn, time: PgCol
     .delete(table)
     .where(and(due, inArray(key, tx.select({ key }).from(table).where(due).limit(batch))));
   return result.rowCount ?? 0;
+}
+
+async function deleteStaleDeviceCodes(tx: UtsDb) {
+  const code = deviceCodes;
+  const family = thirdPartyGrantFamilies;
+  const due = lt(code.expiresAt, hourAgo);
+  const deleted = tx.$with('deleted_device_codes').as(
+    tx
+      .delete(code)
+      .where(
+        and(due, inArray(code.id, tx.select({ id: code.id }).from(code).where(due).limit(batch)))
+      )
+      .returning({ id: code.id, consumedAt: code.consumedAt })
+  );
+  const retired = tx.$with('retired_unredeemed_families').as(
+    tx
+      .update(family)
+      .set({ status: 'revoked', revokedAt: sql`now()`, revokeReason: 'session_ended' })
+      .where(
+        and(
+          eq(family.status, 'active'),
+          inArray(
+            family.id,
+            tx.select({ id: deleted.id }).from(deleted).where(isNull(deleted.consumedAt))
+          )
+        )
+      )
+      .returning({ id: family.id })
+  );
+  const [result] = await tx.with(deleted, retired).select({ count: count() }).from(deleted);
+  return result.count;
 }
 
 function hasGatedProvenance(tx: UtsDb) {
@@ -99,7 +143,11 @@ export async function maintainSignInRows(tx: UtsDb) {
       networkUserCodeFailures.windowStartedAt,
     ],
   ] satisfies [string, PgTable, PgColumn, PgColumn][]) {
-    counts.push({ kind, deleted: await deleteStale(tx, table, key, time, hourAgo) });
+    const deleted =
+      kind === 'device_codes'
+        ? await deleteStaleDeviceCodes(tx)
+        : await deleteStale(tx, table, key, time, hourAgo);
+    counts.push({ kind, deleted });
   }
 
   const due = tx.$with('due_browser_sessions').as(

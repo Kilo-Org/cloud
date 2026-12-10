@@ -35,6 +35,7 @@ import { allowsRefreshGrant } from '../third-party/store';
 import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
+import { codeIssuanceAllowed, grantIssuanceAllowed } from './limits';
 import {
   consumeProof,
   grantAuthority,
@@ -124,6 +125,9 @@ export async function issueCode(
     (firstParty || scopes.length !== 1 || audiences.length !== 1 || audiences[0] !== 'kilo-mcp')
   ) {
     return { outcome: 'invalid_scope' };
+  }
+  if (!(await codeIssuanceAllowed(tx, accountId, client.clientId))) {
+    return { outcome: 'rate_limited' };
   }
   let consentActivation: string | null = null;
   if (mcp) {
@@ -259,6 +263,14 @@ export async function deviceSessionSsoOrganization(
     .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
     .where(eq(refreshGrants.id, grantId));
   return session?.ssoOrganizationId ?? null;
+}
+
+async function consumeFreshCode(tx: UtsDb, key: SQL, grantId: string): Promise<boolean> {
+  const updated = await tx
+    .update(authorizationCodes)
+    .set({ status: 'consumed', consumedAt: sql`now()`, grantId })
+    .where(and(key, gt(authorizationCodes.expiresAt, sql`clock_timestamp()`)));
+  return updated.rowCount === 1;
 }
 
 export async function exchangeCode(
@@ -405,6 +417,12 @@ export async function exchangeCode(
   let ssoOrganizationId: string | null = null;
   if (!retry) {
     if (binding.kind === 'first_party') {
+      if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
+        return { outcome: 'grant_limit', feedEntries: [] };
+      }
+      if (!(await consumeFreshCode(tx, key, grantId))) {
+        return { outcome: 'invalid_grant', feedEntries: [] };
+      }
       const { clientClass, device } = binding;
       const idleDays = clientClass === 'desktop' ? 30 : 60;
       const maxDays = clientClass === 'desktop' ? 180 : 365;
@@ -459,12 +477,19 @@ export async function exchangeCode(
         )
         .for('share', { of: consent });
       if (!activeConsent) return { outcome: 'invalid_grant', feedEntries: [] };
+      if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
+        return { outcome: 'grant_limit', feedEntries: [] };
+      }
+      if (!(await consumeFreshCode(tx, key, grantId))) {
+        return { outcome: 'invalid_grant', feedEntries: [] };
+      }
       const codeOrgSso =
         code.orgId !== null &&
         code.browserSessionId !== null &&
         code.selectedSsoConnection !== null &&
         code.selectedSsoOrganization !== null;
       await createThirdPartyFamily(tx, {
+        refreshable: activeConsent.refreshToken,
         id: grantId,
         accountId: code.accountId,
         clientId,
@@ -481,10 +506,6 @@ export async function exchangeCode(
         ? await createThirdPartyRefresh(tx, grantId, refreshTokenHash)
         : null;
     }
-    await tx
-      .update(authorizationCodes)
-      .set({ status: 'consumed', consumedAt: sql`now()`, grantId })
-      .where(key);
   } else {
     const [grant] = await tx
       .select({

@@ -1733,6 +1733,63 @@ describe('authorization endpoint', () => {
   });
 });
 
+describe('anonymous token endpoint limits', () => {
+  it.each(['/revoke', '/introspect'])('limits %s before the identity store', async path => {
+    const grants = fakeGrants({
+      revoke: async () => ({ outcome: 'unknown', feedEntries: [] }),
+      introspect: async () => ({ outcome: 'inactive' }),
+    });
+    const deps = oauthDeps(grants.access);
+    const address = path === '/revoke' ? '192.0.2.20' : '192.0.2.21';
+    const submit = (clientId: string, clientIp = address) =>
+      call(
+        formRequest(
+          path,
+          { token: randomCredential(), client_id: clientId },
+          { 'CF-Connecting-IP': clientIp }
+        ),
+        deps
+      );
+    for (let request = 0; request < 60; request++) {
+      expect((await submit(THIRD_PARTY)).status).toBe(200);
+    }
+
+    const limited = await submit('https://another.example.com/metadata.json');
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(grants.calls).toHaveLength(60);
+    expect((await submit(THIRD_PARTY, '192.0.2.22')).status).toBe(200);
+    expect(grants.calls).toHaveLength(61);
+  });
+
+  it('uses the same introspection limit before checking a first-party DPoP proof', async () => {
+    const grants = fakeGrants({ introspect: async () => ({ outcome: 'inactive' }) });
+    const deps = oauthDeps(grants.access);
+    const address = '192.0.2.23';
+    const headers = { 'CF-Connecting-IP': address };
+    const body = {
+      token: firstPartyRefreshToken(crypto.randomUUID(), randomCredential()),
+      client_id: 'kilo-cli',
+    };
+    const proof = await dpopProof(await dpopKey(), INTROSPECT_URL);
+    const first = await call(formRequest('/introspect', body, { ...headers, DPoP: proof }), deps);
+    expect(first.status).toBe(200);
+    for (let request = 0; request < 59; request++) {
+      const form = formRequest(
+        '/introspect',
+        { token: randomCredential(), client_id: THIRD_PARTY },
+        headers
+      );
+      expect((await call(form, deps)).status).toBe(200);
+    }
+
+    const limited = await call(formRequest('/introspect', body, headers), deps);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(grants.calls).toHaveLength(60);
+  });
+});
+
 describe('revocation endpoint', () => {
   it('revokes a refresh token, publishes its feed entry, and answers 200 for unknown and malformed tokens', async () => {
     const entry = grantEntry();
@@ -2145,6 +2202,40 @@ describe('token endpoint: refused grants', () => {
     } finally {
       errors.mockRestore();
     }
+  });
+
+  it('audits a grant-limit refusal without changing the access-denied response', async () => {
+    const recorder = refusalRecorder();
+    const grants = fakeGrants({
+      exchangeCode: async () => ({ outcome: 'grant_limit', feedEntries: [] }),
+    });
+    const refused = await call(
+      formRequest('/token', {
+        grant_type: 'authorization_code',
+        code: randomCredential(),
+        redirect_uri: 'https://client.example.com/callback',
+        client_id: THIRD_PARTY,
+        code_verifier: VERIFIER,
+      }),
+      oauthDeps(grants.access, { refusals: recorder.refusals })
+    );
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({
+      error: 'access_denied',
+      error_description: 'too many grants; disconnect an existing sign-in and retry',
+    });
+    await recorder.settled();
+    expect(recorder.rows).toEqual([
+      {
+        environment: config.environment,
+        refusal: {
+          grantType: 'authorization_code',
+          clientKind: 'third_party',
+          reason: 'grant_limit',
+          clientId: THIRD_PARTY,
+        },
+      },
+    ]);
   });
 
   it('logs a malformed code refusal without a denied row or a statement', async () => {

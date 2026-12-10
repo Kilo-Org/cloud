@@ -8,7 +8,7 @@ import {
   revocations,
   workflowGrants,
 } from '../db/schema';
-import { endGrant } from '../grants/end';
+import { type FeedMode, endGrant } from '../grants/end';
 import { StoredFeedEntrySchema } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 import { handleAccountId } from '../sso-authority/prefetch';
@@ -270,13 +270,18 @@ export async function revokeWebDevice(
   return { outcome: 'ended', feedEntries };
 }
 
-export async function endBrowserSessionsOf(tx: UtsDb, subject: string, reason: RevokeReason) {
+export async function endBrowserSessionsOf(
+  tx: UtsDb,
+  subject: string,
+  reason: RevokeReason,
+  feedMode: FeedMode
+) {
   const rows = await tx
     .update(browserSessions)
     .set({ ...endedAt, revokeReason: reason })
     .where(and(eq(browserSessions.accountId, subject), eq(browserSessions.status, 'active')))
     .returning({ id: browserSessions.id });
-  return rows.length + (await endSubjectSessionGrants(tx, subject, reason, true));
+  return rows.length + (await endSubjectSessionGrants(tx, subject, reason, true, feedMode));
 }
 
 /** A canonical lowercase or uppercase UUID text, so the guarded cast can never fail. */
@@ -337,9 +342,10 @@ export async function endDeviceGrantsOf(
   tx: UtsDb,
   subject: string,
   reason: RevokeReason,
+  feedMode: FeedMode,
   codeScope: 'first_party' | 'all' = 'first_party'
 ) {
-  const deviceGrants = await endSubjectSessionGrants(tx, subject, reason, false);
+  const deviceGrants = await endSubjectSessionGrants(tx, subject, reason, false, feedMode);
   const { rowCount } = await tx
     .update(deviceCodes)
     .set({
@@ -367,7 +373,8 @@ async function endSubjectSessionGrants(
   tx: UtsDb,
   subject: string,
   reason: RevokeReason,
-  browser: boolean
+  browser: boolean,
+  feedMode: FeedMode
 ) {
   const rows = await tx
     .select({ id: refreshGrants.id })
@@ -381,7 +388,7 @@ async function endSubjectSessionGrants(
     );
   let ended = 0;
   for (const { id } of rows) {
-    if ((await endGrant(tx, 'first_party', id, reason)) !== null) ended++;
+    if ((await endGrant(tx, 'first_party', id, reason, feedMode)) !== null) ended++;
   }
   return ended;
 }

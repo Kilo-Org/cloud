@@ -13,6 +13,7 @@ import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { clientNetwork } from '../../src/signin/rate-store';
 import {
   type DeviceExchangeInput,
+  type DeviceExchangeResult,
   type NetworkContext,
   type SignInStore,
   type RegistrationInput,
@@ -1755,6 +1756,46 @@ describe('device grant', () => {
       'expired_token'
     );
     expect((await signIn.exchangeDeviceCode(exchangeInput(token()))).outcome).toBe('invalid_grant');
+  });
+
+  it('does not consume a first-party device code that expires during redemption', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+
+    const { rows } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    let redeem: Promise<DeviceExchangeResult> | undefined;
+    await owner.query('BEGIN');
+    try {
+      await owner.query('SELECT id FROM uts.device_codes WHERE id = $1 FOR UPDATE', [deviceCodeId]);
+      redeem = signIn.exchangeDeviceCode(exchangeInput(code));
+      await waitForLockWaiters(owner, rows[0].pid, 1);
+      await owner.query(
+        'UPDATE uts.device_codes SET expires_at = clock_timestamp() WHERE id = $1',
+        [deviceCodeId]
+      );
+      await owner.query('COMMIT');
+    } catch (error) {
+      await owner.query('ROLLBACK');
+      await redeem?.catch(() => undefined);
+      throw error;
+    }
+
+    await expect(redeem).resolves.toMatchObject({ outcome: 'expired_token' });
+    expect(
+      (await owner.query('SELECT status FROM uts.device_codes WHERE id = $1', [deviceCodeId])).rows
+    ).toEqual([{ status: 'approved' }]);
   });
 });
 

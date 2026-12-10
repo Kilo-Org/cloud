@@ -28,7 +28,14 @@ import { tokenRefusalAccess } from '../../src/oauth/refusals';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { handleToken, type TokenDeps } from '../../src/oauth/token-endpoint';
 import { firstPartyRefreshToken } from '../../src/token/credentials';
-import { TestDatabase, insertAccount, insertGatePass, proofOf, sqlStateOf } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertGatePass,
+  proofOf,
+  sqlStateOf,
+  waitForLockWaiters,
+} from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -176,11 +183,7 @@ async function thirdPartyConsent(accountId: string, scopes = '{mcp:tools.read}')
   return { clientId, consentId: consent.rows[0].id };
 }
 
-/**
- * A third-party family created through a code exchange; returns its first refresh token and the
- * exchange it came from.
- */
-async function thirdPartyFamily(accountId: string) {
+async function issueThirdPartyCode(accountId: string) {
   const { clientId, consentId } = await thirdPartyConsent(accountId);
   const code = token();
   const verifier = token();
@@ -215,8 +218,13 @@ async function thirdPartyFamily(accountId: string) {
     scopes: null,
     resources: null,
   };
-  expect((await grants.exchangeCode(exchange)).outcome).toBe('issued');
   return { clientId, consentId, familyId, refreshToken, exchange };
+}
+
+async function thirdPartyFamily(accountId: string) {
+  const fixture = await issueThirdPartyCode(accountId);
+  expect((await grants.exchangeCode(fixture.exchange)).outcome).toBe('issued');
+  return fixture;
 }
 
 function refreshThirdParty(clientId: string, presented: string, next = token()) {
@@ -234,6 +242,44 @@ function refreshThirdParty(clientId: string, presented: string, next = token()) 
 }
 
 describe('authorization codes', () => {
+  it('counts redeemed codes against the recent account and client allowance', async () => {
+    const accountId = await insertAccount(owner);
+    for (let count = 0; count < 10; count++) {
+      const fixture = await issueFirstPartyCode(accountId);
+      expect((await grants.exchangeCode(exchangeInput(fixture))).outcome).toBe('issued');
+    }
+    const issue: Omit<IssueCodeInput, 'client'> = {
+      environment,
+      accountId,
+      browserSessionId: null,
+      redirectUri: 'http://127.0.0.1:4100/callback',
+      codeHash: sha256(token()),
+      codeChallenge: token(),
+      audiences: ['gateway'],
+      scopes: ['gateway:models.read'],
+      orgId: null,
+      authTime: new Date(),
+      amr: ['passkey'],
+    };
+    const cli: IssueCodeInput['client'] = {
+      kind: 'first_party',
+      clientId: 'kilo-cli',
+      dpopJkt: randomBytes(32),
+    };
+    await expect(grants.issueCode({ ...issue, client: cli })).resolves.toEqual({
+      outcome: 'rate_limited',
+    });
+    await expect(
+      grants.issueCode({
+        ...issue,
+        client: { ...cli, clientId: 'kilo-mobile' },
+        redirectUri: 'com.kilocode.kiloapp:/oauth/callback',
+        audiences: ['kilo-api'],
+        scopes: [KILO_API_PROFILE_READ_SCOPE],
+      })
+    ).resolves.toMatchObject({ outcome: 'issued' });
+  });
+
   it('issues, exchanges and refreshes an open-organization extension grant without SSO', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
@@ -395,6 +441,35 @@ describe('authorization codes', () => {
 });
 
 describe('code exchange', () => {
+  it('caps concurrent live grants without removing the right to revoke one and free a slot', async () => {
+    const accountId = await insertAccount(owner);
+    const existing = await firstPartyGrant(accountId);
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (
+         account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+         allowed_scopes, idle_expires_at, expires_at
+       )
+       SELECT account_id, device_session_id, client_id, client_class,
+              sha256(uuid_send(gen_random_uuid())), dpop_jkt, allowed_scopes,
+              idle_expires_at, expires_at
+       FROM uts.refresh_grants CROSS JOIN generate_series(1, 29)
+       WHERE id = $1`,
+      [existing.grantId]
+    );
+    const fixture = await issueFirstPartyCode(accountId);
+    const input = exchangeInput(fixture);
+    expect(await grants.exchangeCode(input)).toEqual({ outcome: 'grant_limit', feedEntries: [] });
+    const revoked = await grants.revoke({
+      environment,
+      tokenHash: existing.refreshTokenHash,
+      clientId: input.clientId,
+    });
+    expect(revoked.feedEntries).toEqual([feedEntry('grant', existing.grantId)]);
+    expect(
+      (await grants.exchangeCode(exchangeInput(fixture, { grantId: input.grantId }))).outcome
+    ).toBe('issued');
+  });
+
   it('creates a device session and a DPoP-bound desktop grant, and lists every jti in one audit row', async () => {
     const accountId = await insertAccount(owner);
     const fixture = await issueFirstPartyCode(accountId);
@@ -524,6 +599,51 @@ describe('code exchange', () => {
       feedEntries: [],
     });
   });
+
+  it.each(['first_party', 'third_party'])(
+    'does not create a %s grant when the code expires during exchange',
+    async kind => {
+      const accountId = await insertAccount(owner);
+      const input =
+        kind === 'first_party'
+          ? exchangeInput(await issueFirstPartyCode(accountId))
+          : (await issueThirdPartyCode(accountId)).exchange;
+
+      const { rows } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      let redeem: Promise<{ outcome: string }> | undefined;
+      await owner.query('BEGIN');
+      try {
+        await owner.query(
+          'SELECT code_hash FROM uts.authorization_codes WHERE code_hash = $1 FOR UPDATE',
+          [input.codeHash]
+        );
+        redeem = grants.exchangeCode(input);
+        await waitForLockWaiters(owner, rows[0].pid, 1);
+        await owner.query(
+          'UPDATE uts.authorization_codes SET expires_at = clock_timestamp() WHERE code_hash = $1',
+          [input.codeHash]
+        );
+        await owner.query('COMMIT');
+      } catch (error) {
+        await owner.query('ROLLBACK');
+        await redeem?.catch(() => undefined);
+        throw error;
+      }
+
+      await expect(redeem).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+      const state = await owner.query(
+        `SELECT status, grant_id FROM uts.authorization_codes WHERE code_hash = $1`,
+        [input.codeHash]
+      );
+      expect(state.rows).toEqual([{ status: 'issued', grant_id: null }]);
+      const created = await owner.query(
+        `SELECT id FROM uts.refresh_grants WHERE id = $1
+         UNION ALL SELECT id FROM uts.third_party_grant_families WHERE id = $1`,
+        [input.grantId]
+      );
+      expect(created.rows).toEqual([]);
+    }
+  );
 
   it('selects the requested scopes and refuses a scope or resource outside the code', async () => {
     const accountId = await insertAccount(owner);
@@ -1543,6 +1663,26 @@ describe('third-party refresh rotation', () => {
 });
 
 describe('revocation', () => {
+  it('revokes an old expired grant without recording a feed entry', async () => {
+    const accountId = await insertAccount(owner);
+    const grant = await firstPartyGrant(accountId);
+    await owner.query(
+      `UPDATE uts.refresh_grants SET idle_expires_at = now() - interval '21 minutes' WHERE id = $1`,
+      [grant.grantId]
+    );
+    expect(
+      await grants.revoke({
+        environment,
+        tokenHash: grant.refreshTokenHash,
+        clientId: grant.clientId,
+      })
+    ).toEqual({ outcome: 'revoked', feedEntries: [] });
+    const stored = await owner.query('SELECT status FROM uts.refresh_grants WHERE id = $1', [
+      grant.grantId,
+    ]);
+    expect(stored.rows).toEqual([{ status: 'revoked' }]);
+  });
+
   it('revokes a first-party grant and its device session once, with a feed entry and an audit row', async () => {
     const accountId = await insertAccount(owner);
     const grant = await firstPartyGrant(accountId);

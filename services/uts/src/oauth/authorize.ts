@@ -737,6 +737,12 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       'the authorization could not be completed'
     );
   }
+  if (outcome.outcome === 'rate_limited') {
+    return fail(
+      'temporarily_unavailable',
+      'too many recent authorizations; wait a minute and retry'
+    );
+  }
   if (outcome.outcome === 'invalid_scope') {
     // The statement stored nothing: the caller's role in the organization is not one the scope
     // registry lists for a requested scope (`uts.scope_org_roles`).

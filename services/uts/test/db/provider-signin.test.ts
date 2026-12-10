@@ -2233,9 +2233,9 @@ describe('email sign-in', () => {
     ).toEqual([{ starts: 1 }]);
   });
 
-  it('caps device-proof attempts apart from sends, so failed proofs never spend a browser email', async () => {
+  it('limits each network to a small share of the project-wide decodes without spending a send', async () => {
     const signIn = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso);
-    for (let round = 0; round < 30; round += 1) {
+    for (let round = 0; round < 6; round += 1) {
       expect(await signIn.countEmailStartAttestationAttempt('203.0.113.9')).toEqual({
         allowed: true,
       });
@@ -2252,10 +2252,13 @@ describe('email sign-in', () => {
     });
     expect(
       (await owner.query('SELECT attempts FROM uts.network_email_start_attestations')).rows
-    ).toEqual([{ attempts: 30 }]);
+    ).toEqual([{ attempts: 6 }]);
     await expect(
       app.query('UPDATE uts.network_email_start_attestations SET attempts = 1')
     ).rejects.toMatchObject({ code: '23514', constraint: 'sign_in_start_window' });
+    expect(await signIn.countEmailStartAttestationAttempt('198.51.100.10')).toEqual({
+      allowed: true,
+    });
   });
 
   it('caps the project-wide daily Play Integrity budget and keeps its count one-way', async () => {

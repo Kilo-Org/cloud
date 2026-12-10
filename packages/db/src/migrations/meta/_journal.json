@@ -3242,6 +3242,13 @@
       "when": 1796911654080,
       "tag": "0462_microdollar_usage_production_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 463,
+      "version": "7",
+      "when": 1796915321703,
+      "tag": "0463_drop_idx_abuse_classification",
+      "breakpoints": true
     }
   ]
 }

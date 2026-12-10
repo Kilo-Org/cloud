@@ -18,7 +18,7 @@ import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
 import { sha256 } from '../token/credentials';
 import type { SignInDeps } from './deps';
 import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoContinuation } from './cli-org-continuation';
-import { beginConnectionFlow, returnPathOf, signInChoices } from './flows';
+import { beginConnectionFlow, cookieHeaderBinder, returnPathOf, signInChoices } from './flows';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
 import {
@@ -324,7 +324,13 @@ async function signInInteraction(
     store !== undefined &&
     anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'signup_ja4_bind') === null
   ) {
-    const cookie = await bindSignupJa4Cookie(store, deps.config, returnTo);
+    const cookies = request.headers.get('Cookie');
+    const cookie = await bindSignupJa4Cookie(
+      store,
+      deps.config,
+      returnTo,
+      cookies === null ? undefined : name => cookieHeaderBinder(cookies, name)
+    );
     if (cookie !== undefined) response.headers.append('Set-Cookie', cookie);
   }
   return { status: 'interaction', response };

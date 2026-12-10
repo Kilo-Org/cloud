@@ -8,7 +8,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
 import { provedSignupJa4 } from '../../src/signin/flows';
 import { handleSignupJa4Registration } from '../../src/signin/signup/ja4-route';
-import { SignupJa4SaturatedError, signupJa4CookieName, signupJa4HashOfReturn } from '../../src/signin/signup/ja4';
+import {
+  SignupJa4SaturatedError,
+  bindSignupJa4Cookie,
+  signupJa4CookieName,
+  signupJa4HashOfReturn,
+} from '../../src/signin/signup/ja4';
 import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
 import { sha256 } from '../../src/token/credentials';
 import { config, env, noSignInMethods } from '../runtime/test-env';
@@ -142,6 +147,59 @@ describe('JA4 after identity proof', () => {
       expect(read).toHaveBeenCalledOnce();
     } finally {
       held.resolve(body.ja4);
+    }
+  });
+
+  it('skips rebinding when the request already carries the transaction cookie', async () => {
+    const stored = returnPath();
+    const cookieName = signupJa4CookieName(await hashOf(stored));
+    const bind = vi.fn(async () => true);
+    const cookie = await bindSignupJa4Cookie(
+      { bind, read: async () => undefined },
+      config,
+      stored,
+      name => (name === cookieName ? binder : null)
+    );
+    expect(cookie).toBeUndefined();
+    expect(bind).not.toHaveBeenCalled();
+  });
+
+  it('emits the binder cookie when a slow bind stays in flight past the deadline, not on miss or error', async () => {
+    const stored = returnPath();
+    const cookieName = signupJa4CookieName(await hashOf(stored));
+    expect(
+      await bindSignupJa4Cookie(
+        { bind: async () => false, read: async () => undefined },
+        config,
+        stored
+      )
+    ).toBeUndefined();
+    expect(
+      await bindSignupJa4Cookie(
+        {
+          bind: async () => {
+            throw new Error('store unavailable');
+          },
+          read: async () => undefined,
+        },
+        config,
+        stored
+      )
+    ).toBeUndefined();
+
+    const held = Promise.withResolvers<boolean>();
+    const bind = vi.fn(() => held.promise);
+    try {
+      const cookie = await bindSignupJa4Cookie(
+        { bind, read: async () => undefined },
+        config,
+        stored
+      );
+      expect(cookie).toBeDefined();
+      expect(cookie?.startsWith(`${cookieName}=`)).toBe(true);
+      expect(bind).toHaveBeenCalledOnce();
+    } finally {
+      held.resolve(true);
     }
   });
 });

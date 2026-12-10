@@ -209,16 +209,36 @@ async function optionalSignal<T>(work: () => Promise<T>): Promise<T | undefined>
 export async function bindSignupJa4Cookie(
   store: SignupJa4BrowserAccess,
   config: SignupJa4Config,
-  returnTo: string
+  returnTo: string,
+  binderOf?: (name: string) => string | null
 ): Promise<string | undefined> {
   const hash = signupJa4HashOfReturn(config, returnTo);
   if (hash === null) return undefined;
-  return optionalSignal(async () => {
-    const txHash = await hash;
-    const binder = randomCredential();
-    if (!(await store.bind(txHash, await sha256(binder)))) return undefined;
-    return `${signupJa4CookieName(txHash)}=${binder}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=None`;
-  });
+  const txHash = await hash;
+  const cookieName = signupJa4CookieName(txHash);
+  // If this browser already carries a binder cookie for this transaction (for example a reload
+  // of `/authorize`), keep it without touching the store.
+  if (binderOf !== undefined && binderOf(cookieName) !== null) return undefined;
+  const binder = randomCredential();
+  const binderHash = await sha256(binder);
+  const cookie = `${cookieName}=${binder}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=None`;
+  const deadline = Promise.withResolvers<'timeout'>();
+  const timer = setTimeout(() => deadline.resolve('timeout'), SIGNAL_DEADLINE_MS);
+  try {
+    const outcome = await Promise.race([
+      store.bind(txHash, binderHash).then(
+        bound => (bound ? ('bound' as const) : ('missed' as const)),
+        () => 'failed' as const
+      ),
+      deadline.promise,
+    ]);
+    // Emit the cookie on confirmed bind or when the bind is still in flight at the UI deadline so
+    // a late commit is never stranded without its browser binder; a late miss or failure leaves a
+    // harmless cookie that `readSignupJa4` ignores.
+    return outcome === 'bound' || outcome === 'timeout' ? cookie : undefined;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Look up the signal only after identity proof, using its stored return target and this browser. */

@@ -100,8 +100,7 @@ function signupJa4Body(
   if (authorize.pathname !== `${issuerPath}${UTS_AUTHORIZE_PATH}`) return null;
   const webClient = firstPartyClient(KILO_WEB_CLIENT_ID);
   const registeredCallback =
-    webClient?.kind === 'confidential_web' &&
-    webClient.redirectUris[setup.environment].length === 1
+    webClient?.kind === 'confidential_web' && webClient.redirectUris[setup.environment].length === 1
       ? webClient.redirectUris[setup.environment][0]
       : undefined;
   if (registeredCallback === undefined || setup.redirectUri !== registeredCallback) return null;

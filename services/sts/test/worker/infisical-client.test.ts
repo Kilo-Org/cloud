@@ -110,21 +110,52 @@ describe('InfisicalClient write outcomes and login deadlines', () => {
     const timedOut = new InfisicalClient(CONFIG, async () => 'login-jwt');
     await expect(write(timedOut)).resolves.toMatchObject({
       status: 'unreachable',
-      uncertain: true,
+      mutationOutcome: 'unknown',
     });
 
     standInStep(() => new Response(null, { status: 504 }));
     const gatewayTimeout = new InfisicalClient(CONFIG, async () => 'login-jwt');
     await expect(write(gatewayTimeout)).resolves.toMatchObject({
       status: 'unreachable',
-      uncertain: true,
+      mutationOutcome: 'unknown',
     });
 
     standInStep(() => new Response(null, { status: 400 }));
     const answered = new InfisicalClient(CONFIG, async () => 'login-jwt');
     await expect(write(answered)).resolves.toMatchObject({
       status: 'unreachable',
-      uncertain: false,
+      mutationOutcome: 'not_applied',
+    });
+  });
+
+  it('does not send a mutation when login is unavailable', async () => {
+    const calls = standInStep(
+      () => new Response(null, { status: 500 }),
+      () => new Response(null, { status: 504 })
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    await expect(write(client)).resolves.toMatchObject({
+      status: 'unreachable',
+      mutationOutcome: 'not_applied',
+    });
+    expect(calls.map(call => call.url.pathname)).toEqual(['/api/v1/auth/jwt-auth/login']);
+  });
+
+  it('classifies a definitive mutation authorization refusal as not applied', async () => {
+    standInStep(() => new Response(null, { status: 403 }));
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    await expect(write(client)).resolves.toMatchObject({
+      status: 'unreachable',
+      mutationOutcome: 'not_applied',
+    });
+  });
+
+  it('classifies a mutation without a valid success reply as unknown', async () => {
+    standInStep(() => Response.json({}));
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    await expect(write(client)).resolves.toMatchObject({
+      status: 'unreachable',
+      mutationOutcome: 'unknown',
     });
   });
 

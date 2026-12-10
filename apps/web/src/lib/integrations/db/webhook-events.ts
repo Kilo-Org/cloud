@@ -1,5 +1,5 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { webhook_event_signatures, webhook_events, webhook_events_v2 } from '@kilocode/db/schema';
+import { webhook_event_signatures, webhook_events_v2 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import { S3ServiceException } from '@aws-sdk/client-s3';
 import { after } from 'next/server';
@@ -48,23 +48,6 @@ function stripNulBytes(value: unknown): unknown {
     );
   }
   return value;
-}
-
-/**
- * Whether the pre-partitioning `webhook_events` table already holds this
- * delivery. Until its rows age out, a redelivery of an event accepted before
- * the switch is only recorded there. Remove once that table is dropped.
- */
-export async function legacyWebhookEventIdForSignature(
-  tx: DrizzleTransaction,
-  eventSignature: string
-): Promise<string | null> {
-  const [row] = await tx
-    .select({ id: webhook_events.id })
-    .from(webhook_events)
-    .where(eq(webhook_events.event_signature, eventSignature))
-    .limit(1);
-  return row?.id ?? null;
 }
 
 /**
@@ -218,10 +201,6 @@ export async function logWebhookEvent(data: {
 
   const result = await withWebhookEventPartitions(db, () =>
     db.transaction(async tx => {
-      if (await legacyWebhookEventIdForSignature(tx, data.event_signature)) {
-        console.log('Duplicate webhook event detected:', data.event_signature);
-        return { isDuplicate: true };
-      }
       if (!(await claimWebhookEventSignature(tx, data.event_signature, event))) {
         console.log('Duplicate webhook event detected:', data.event_signature);
         return { isDuplicate: true };

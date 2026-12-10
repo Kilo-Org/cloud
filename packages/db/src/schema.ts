@@ -6114,6 +6114,8 @@ export const organization_recommendation_dismissals = pgTable(
 export type OrganizationRecommendationDismissal =
   typeof organization_recommendation_dismissals.$inferSelect;
 
+// Legacy, unpartitioned predecessor of `webhook_events_v2`. No code reads or
+// writes it any more; a follow-up migration drops it.
 export const webhook_events = pgTable(
   'webhook_events',
   {
@@ -6167,8 +6169,8 @@ export const webhook_events = pgTable(
   ]
 );
 
-// Replaces `webhook_events`, which keeps serving reads until its rows age out.
-// Partitioned daily on created_at in the migration; Drizzle cannot express it.
+// Replaced the unpartitioned `webhook_events`. Partitioned daily on created_at
+// in the migration; Drizzle cannot express it.
 // `apps/web/src/lib/integrations/db/webhook-event-partitions.ts` creates future
 // partitions and drops ones past retention.
 //

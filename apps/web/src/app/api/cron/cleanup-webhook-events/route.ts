@@ -8,47 +8,15 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { webhook_events } from '@kilocode/db/schema';
-import { asc, inArray, lt } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   dropExpiredWebhookEventPartitions,
   isTransientPartitionError,
   provisionWebhookEventPartitions,
   pruneExpiredWebhookEventSignatures,
-  WEBHOOK_EVENTS_RETENTION_DAYS,
 } from '@/lib/integrations/db/webhook-event-partitions';
 
-const BATCH_SIZE = 2_500;
-const MAX_BATCHES_PER_RUN = 2;
-
 export const maxDuration = 300;
-
-type BatchResult = {
-  deletedCount: number;
-  hasMore: boolean;
-};
-
-/**
- * Retention for the pre-partitioning `webhook_events` table, which only shrinks
- * now that writes go to `webhook_events_v2`. Remove once that table is dropped.
- */
-async function deleteExpiredBatch(cutoffDate: string): Promise<BatchResult> {
-  const expiredRows = await db
-    .select({ id: webhook_events.id })
-    .from(webhook_events)
-    .where(lt(webhook_events.created_at, cutoffDate))
-    .orderBy(asc(webhook_events.created_at))
-    .limit(BATCH_SIZE + 1);
-
-  const batchIds = expiredRows.slice(0, BATCH_SIZE).map(row => row.id);
-  const result =
-    batchIds.length > 0
-      ? await db.delete(webhook_events).where(inArray(webhook_events.id, batchIds))
-      : null;
-
-  return { deletedCount: result?.rowCount ?? 0, hasMore: expiredRows.length > BATCH_SIZE };
-}
 
 /**
  * `blocking` issues need an operator. A lock or statement timeout, or a detach
@@ -63,8 +31,8 @@ function describeIssue({ step, name, error }: MaintenanceIssue): string {
 
 /**
  * Keeps `webhook_events_v2` writable and within retention. Never throws: each
- * step is isolated so a failure in one, or in the legacy cleanup that runs
- * after, cannot stop the coming days' partitions from being created.
+ * step is isolated so a failure in one cannot stop the coming days' partitions
+ * from being created.
  */
 async function maintainPartitions() {
   const issues: MaintenanceIssue[] = [];
@@ -111,7 +79,6 @@ export async function GET(request: Request) {
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,
   });
 
-  // First, so nothing below can keep the partitioned table from staying writable.
   const maintenance = await maintainPartitions();
   const blockingIssues = maintenance.issues.filter(issue => issue.blocking);
   for (const issue of maintenance.issues) {
@@ -127,72 +94,38 @@ export async function GET(request: Request) {
     }
   }
 
-  try {
-    const cutoffDate = new Date(
-      Date.now() - WEBHOOK_EVENTS_RETENTION_DAYS * 24 * 60 * 60 * 1_000
-    ).toISOString();
+  const summary = {
+    partitionsCreated: maintenance.provisioning?.created ?? [],
+    partitionsDropped: maintenance.retention?.dropped ?? [],
+    partitionsFinalized: maintenance.retention?.finalized ?? [],
+    partitionErrors: blockingIssues.map(describeIssue),
+    partitionWarnings: maintenance.issues.filter(issue => !issue.blocking).map(describeIssue),
+    signaturesDeleted: maintenance.signatures?.deletedCount ?? 0,
+    signaturesHasMore: maintenance.signatures?.hasMore ?? false,
+    timestamp: new Date().toISOString(),
+  };
 
-    let deletedCount = 0;
-    let hasMore = false;
-    let batchesRun = 0;
-
-    for (let batch = 0; batch < MAX_BATCHES_PER_RUN; batch++) {
-      const result = await deleteExpiredBatch(cutoffDate);
-      deletedCount += result.deletedCount;
-      hasMore = result.hasMore;
-      batchesRun++;
-
-      if (!hasMore || result.deletedCount === 0) {
-        break;
-      }
-    }
-
-    const summary = {
-      deletedCount,
-      batchSize: BATCH_SIZE,
-      batchesRun,
-      hasMore,
-      cutoffDate,
-      partitionsCreated: maintenance.provisioning?.created ?? [],
-      partitionsDropped: maintenance.retention?.dropped ?? [],
-      partitionsFinalized: maintenance.retention?.finalized ?? [],
-      partitionErrors: blockingIssues.map(describeIssue),
-      partitionWarnings: maintenance.issues.filter(issue => !issue.blocking).map(describeIssue),
-      signaturesDeleted: maintenance.signatures?.deletedCount ?? 0,
-      signaturesHasMore: maintenance.signatures?.hasMore ?? false,
-      timestamp: new Date().toISOString(),
-    };
-
-    if (blockingIssues.length > 0) {
-      emitScheduledJobEvent(
-        buildScheduledJobFailureEvent(
-          run,
-          new Error(
-            `webhook_events_v2 partition maintenance failed: ${summary.partitionErrors.join('; ')}`
-          )
-        )
-      );
-      return NextResponse.json(summary, { status: 500 });
-    }
-
+  if (blockingIssues.length > 0) {
     emitScheduledJobEvent(
-      buildScheduledJobSuccessEvent(run, {
-        deleted_webhook_events_count: deletedCount,
-        deleted_count: deletedCount,
-        batch_size: BATCH_SIZE,
-        batches_run: batchesRun,
-        has_more: hasMore,
-        created_partition_count: summary.partitionsCreated.length,
-        dropped_partition_count: summary.partitionsDropped.length,
-        partition_warning_count: summary.partitionWarnings.length,
-        deleted_signature_count: summary.signaturesDeleted,
-        signatures_has_more: summary.signaturesHasMore,
-      })
+      buildScheduledJobFailureEvent(
+        run,
+        new Error(
+          `webhook_events_v2 partition maintenance failed: ${summary.partitionErrors.join('; ')}`
+        )
+      )
     );
-
-    return NextResponse.json(summary);
-  } catch (error) {
-    emitScheduledJobEvent(buildScheduledJobFailureEvent(run, error));
-    throw error;
+    return NextResponse.json(summary, { status: 500 });
   }
+
+  emitScheduledJobEvent(
+    buildScheduledJobSuccessEvent(run, {
+      created_partition_count: summary.partitionsCreated.length,
+      dropped_partition_count: summary.partitionsDropped.length,
+      partition_warning_count: summary.partitionWarnings.length,
+      deleted_signature_count: summary.signaturesDeleted,
+      signatures_has_more: summary.signaturesHasMore,
+    })
+  );
+
+  return NextResponse.json(summary);
 }

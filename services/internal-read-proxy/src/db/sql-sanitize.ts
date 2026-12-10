@@ -19,11 +19,54 @@ const FORBIDDEN_FUNCTIONS = new Set([
   'pg_sleep_until',
   'pg_reload_conf',
   'pg_rotate_logfile',
+  'pg_export_snapshot',
+  'pg_create_restore_point',
+  'pg_switch_wal',
+  'pg_log_backend_memory_contexts',
+  'pg_read_file',
+  'pg_read_binary_file',
+  'pg_ls_dir',
+  'pg_stat_file',
+  'pg_ls_logdir',
+  'pg_ls_waldir',
+  'pg_ls_tmpdir',
+  'pg_ls_archive_statusdir',
+  'pg_ls_logicalmapdir',
+  'pg_ls_logicalsnapdir',
+  'pg_ls_replslotdir',
   'set_config',
+  // SQL-evaluating XML/table/cursor/schema/database catalog routines (can execute arbitrary inner SQL)
+  'query_to_xml',
+  'query_to_xmlschema',
+  'query_to_xml_and_xmlschema',
+  'table_to_xml',
+  'table_to_xmlschema',
+  'table_to_xml_and_xmlschema',
+  'cursor_to_xml',
+  'cursor_to_xmlschema',
+  'schema_to_xml',
+  'schema_to_xmlschema',
+  'schema_to_xml_and_xmlschema',
+  'database_to_xml',
+  'database_to_xmlschema',
+  'database_to_xml_and_xmlschema',
+  // Large-object & dblink routines
+  'lo_import',
+  'lo_export',
+  'lo_open',
+  'lo_create',
+  'lo_unlink',
+  'lo_from_bytea',
+  'lo_put',
+  'lo_get',
+  'dblink',
+  'dblink_exec',
+  'dblink_connect',
+  'dblink_connect_u',
+  'dblink_send_query',
 ]);
 
 const FORBIDDEN_RELATIONS = new Set(['pg_stat_activity']);
-
 const SAFE_QUOTED_IDENT = /^[A-Za-z_][A-Za-z0-9_$]*$/;
 const FULL_TOKEN_OR_DSN =
   /kilo_irp_[A-Za-z0-9_]+(?:\s*-\s*[A-Za-z0-9_]+)*|postgres(?:ql)?\s*:\s*\/\s*\/\s*[^\s,;)]+(?:\s*[:/@._-]\s*[^\s,;)]+)*/gi;
@@ -406,58 +449,155 @@ export function normalizeSingleStatementSql(
   return { ok: true, sql: trimmed };
 }
 
-const RAW_CREDENTIAL_PATTERN = /kilo_irp_[A-Za-z0-9_-]+|postgres(?:ql)?:\/\/[^\s,;)'"]+/gi;
+const RAW_CREDENTIAL_PREFIX = /kilo_irp_|postgres(?:ql)?:\/\//i;
 const MAX_AUDIT_RELATIONS = 12;
+const MAX_REL_SUFFIX_CHARS = 160;
+const FROM_CLAUSE_ENDERS = new Set([
+  'where',
+  'group',
+  'having',
+  'order',
+  'limit',
+  'offset',
+  'fetch',
+  'union',
+  'intersect',
+  'except',
+  'window',
+  'for',
+  'on',
+  'using',
+  'join',
+  'inner',
+  'left',
+  'right',
+  'full',
+  'cross',
+  'natural',
+]);
+
+function readRelationNameAt(
+  tokens: SqlToken[],
+  startIdx: number
+): { name: string; nextIdx: number } | null {
+  let idx = startIdx;
+  while (idx < tokens.length) {
+    const kw = identLower(tokens[idx]);
+    if (kw === 'only' || kw === 'lateral') {
+      idx += 1;
+      continue;
+    }
+    break;
+  }
+  const first = tokens[idx];
+  if (!first || (first.kind === 'punct' && first.text === '(')) return null;
+  let name = identLower(first);
+  if (name === null) return null;
+  if (first.kind === 'quoted_ident' && !SAFE_QUOTED_IDENT.test(first.inner)) {
+    name = '"?"';
+  }
+  let nextIdx = idx + 1;
+  const dot = tokens[nextIdx];
+  const qual = tokens[nextIdx + 1];
+  if (dot?.kind === 'punct' && dot.text === '.' && qual) {
+    const qName = identLower(qual);
+    if (qName !== null) {
+      const safeQual =
+        qual.kind === 'quoted_ident' && !SAFE_QUOTED_IDENT.test(qual.inner) ? '"?"' : qName;
+      name = `${name}.${safeQual}`;
+      nextIdx += 2;
+    }
+  }
+  return { name, nextIdx };
+}
 
 function extractReferencedRelations(tokens: SqlToken[]): { names: string[]; overflow: number } {
   const seen = new Set<string>();
   const names: string[] = [];
   let overflow = 0;
+  const record = (name: string) => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    if (names.length < MAX_AUDIT_RELATIONS) names.push(name);
+    else overflow += 1;
+  };
+
   for (let idx = 0; idx < tokens.length; idx += 1) {
     const kw = identLower(tokens[idx]);
     if (kw !== 'from' && kw !== 'join') continue;
-    const next = tokens[idx + 1];
-    if (!next) continue;
-    if (next.kind === 'punct' && next.text === '(') continue;
-    let name = identLower(next);
-    if (name === null) continue;
-    if (next.kind === 'quoted_ident' && !SAFE_QUOTED_IDENT.test(next.inner)) {
-      name = '"?"';
-    }
-    const dot = tokens[idx + 2];
-    const qual = tokens[idx + 3];
-    if (dot?.kind === 'punct' && dot.text === '.' && qual) {
-      const qName = identLower(qual);
-      if (qName !== null) {
-        const safeQual =
-          qual.kind === 'quoted_ident' && !SAFE_QUOTED_IDENT.test(qual.inner) ? '"?"' : qName;
-        name = `${name}.${safeQual}`;
+    const first = readRelationNameAt(tokens, idx + 1);
+    if (!first) continue;
+    record(first.name);
+
+    if (kw === 'from') {
+      // Walk comma-separated FROM items (`FROM ONLY a AS x, public.b y, c`) at the same paren depth.
+      let cursor = first.nextIdx;
+      let depth = 0;
+      while (cursor < tokens.length) {
+        const tok = tokens[cursor];
+        if (tok.kind === 'semicolon') break;
+        if (tok.kind === 'punct' && tok.text === '(') {
+          depth += 1;
+          cursor += 1;
+          continue;
+        }
+        if (tok.kind === 'punct' && tok.text === ')') {
+          if (depth === 0) break;
+          depth -= 1;
+          cursor += 1;
+          continue;
+        }
+        if (depth === 0) {
+          const lower = identLower(tok);
+          if (lower !== null && FROM_CLAUSE_ENDERS.has(lower)) break;
+          if (tok.kind === 'punct' && tok.text === ',') {
+            const item = readRelationNameAt(tokens, cursor + 1);
+            if (item) {
+              record(item.name);
+              cursor = item.nextIdx;
+              continue;
+            }
+          }
+        }
+        cursor += 1;
       }
-    }
-    if (seen.has(name)) continue;
-    seen.add(name);
-    if (names.length < MAX_AUDIT_RELATIONS) {
-      names.push(name);
-    } else {
-      overflow += 1;
     }
   }
   return { names, overflow };
 }
 
+function formatRelationSuffix(rels: { names: string[]; overflow: number }): string {
+  if (rels.names.length === 0) return '';
+  const totalCount = rels.names.length + rels.overflow;
+  const kept: string[] = [];
+  for (const name of rels.names) {
+    const remainingAfter = totalCount - (kept.length + 1);
+    const tail = remainingAfter > 0 ? ` +${remainingAfter}` : '';
+    const candidate = ` [tables: ${[...kept, name].join(', ')}${tail}]`;
+    if (candidate.length > MAX_REL_SUFFIX_CHARS) break;
+    kept.push(name);
+  }
+  if (kept.length === 0) {
+    return ` [tables: +${totalCount}]`;
+  }
+  const omitted = totalCount - kept.length;
+  return ` [tables: ${kept.join(', ')}${omitted > 0 ? ` +${omitted}` : ''}]`;
+}
+
 /**
  * Produces a deterministic, literal-redacted SQL preview capped at 512 characters for audit logs.
- * - Scrubs raw bearer tokens (`kilo_irp_*`) and Postgres DSNs BEFORE lexing so hyphens/punctuation
- *   never split a secret across tokens or leak fragments from malformed SQL.
+ * - Suppresses the preview completely if raw SQL contains any `kilo_irp_` token or `postgres(ql)://`
+ *   URI prefix so punctuation inside passwords (commas, semicolons) can never leak fragments.
  * - Strips comments and replaces all string/dollar-quoted/numeric literals with `?`.
  * - Replaces non-simple double-quoted strings (e.g. `"alice@example.com"`) with `"?"`.
- * - Captures referenced FROM/JOIN relations separately when truncated so padding on both sides
- *   can never omit queried tables from the immutable audit record.
+ * - Captures referenced FROM/JOIN relations (including ONLY and comma-separated lists) without
+ *   ever truncating the `+N` overflow marker.
  */
 export function redactSqlPreview(sql: string): string {
-  // Scrub full bearer tokens and DSNs on raw SQL before tokenization so hyphens/slashes cannot split them.
-  const preScrubbed = sql.replace(RAW_CREDENTIAL_PATTERN, "'[redacted]'");
-  const lexed = lexPostgresSql(preScrubbed);
+  if (RAW_CREDENTIAL_PREFIX.test(sql)) {
+    return '[redacted credential in sql]';
+  }
+  const lexed = lexPostgresSql(sql);
   if (!lexed.ok) {
     return '[unparseable sql]';
   }
@@ -494,11 +634,7 @@ export function redactSqlPreview(sql: string): string {
   if (collapsed.length <= INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS) return collapsed;
 
   const rels = extractReferencedRelations(lexed.tokens);
-  const relSuffix =
-    rels.names.length > 0
-      ? ` [tables: ${rels.names.join(', ')}${rels.overflow > 0 ? ` +${rels.overflow}` : ''}]`
-      : '';
-  const boundedRelSuffix = relSuffix.slice(0, 160);
+  const boundedRelSuffix = formatRelationSuffix(rels);
   const bodyBudget = INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS - boundedRelSuffix.length;
   const keepHead = Math.floor((bodyBudget - 5) / 2);
   const keepTail = bodyBudget - 5 - keepHead;

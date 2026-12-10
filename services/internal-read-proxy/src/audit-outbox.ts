@@ -1,7 +1,7 @@
 import {
-  AuditEventSchema,
   assertRelayable,
   encodeAuditBatch,
+  isInternalReadProxyAuditEvent,
   relayAudit,
   type AuditEvent,
   type AuditRelayStore,
@@ -54,15 +54,14 @@ export class AuditOutbox {
    * `transactionSync` so state mutations and their audit records commit atomically.
    */
   appendSync(event: AuditEvent): void {
-    if (!AuditEventSchema.safeParse(event).success) {
-      throw new Error('audit event failed schema validation');
+    if (!isInternalReadProxyAuditEvent(event)) {
+      throw new Error('audit event failed internal-read-proxy stream schema validation');
     }
     if (new TextEncoder().encode(JSON.stringify(event)).byteLength >= 50_000) {
       throw new Error('audit event exceeds synchronous append size bound');
     }
     this.#db.insert(auditEvent).values({ event, createdAt: Date.now() }).run();
   }
-
   async relay(stream: string): Promise<number> {
     return await relayAudit({
       store: this.#store(),

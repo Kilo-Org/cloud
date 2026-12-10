@@ -449,10 +449,30 @@ describe('internal-read-proxy HTTP handler', () => {
     await waitOnExecutionContext(q1Ctx);
     expect(q1Res.status).toBe(200);
 
-    // 2. UTS feed adds `revoked_before` cutoff -> REAL checkBrowserSession denies with 403 subject_revoked
-    //    AND handler durably persists revocation in TokenLedgerDO.
+    // 2a. Cutoff strictly BEFORE token creation still allows the token (pins issuedAt > revoked_before).
     feedIat += 1;
-    revokedBefore = { 'admin-real': Math.floor(Date.now() / 1000) + 60 };
+    revokedBefore = { 'admin-real': Math.floor(Date.now() / 1000) - 60 };
+    const q1bCtx = createExecutionContext();
+    const q1bRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${minted.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      testEnv,
+      q1bCtx,
+      { authDeps: () => realSessionAuthDeps, executeQuery }
+    );
+    await waitOnExecutionContext(q1bCtx);
+    expect(q1bRes.status).toBe(200);
+
+    // 2b. Cutoff at-or-after token creation (`now`) denies with 403 revoked_session without corrupting
+    //     Web's permissionGeneration floor.
+    feedIat += 1;
+    revokedBefore = { 'admin-real': Math.floor(Date.now() / 1000) };
     const q2Ctx = createExecutionContext();
     const q2Res = await handleRequest(
       new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
@@ -469,10 +489,16 @@ describe('internal-read-proxy HTTP handler', () => {
     );
     await waitOnExecutionContext(q2Ctx);
     expect(q2Res.status).toBe(403);
+    expect(await q2Res.json()).toEqual({ status: 'forbidden', reason: 'revoked_session' });
 
-    // 3. Feed entry expires after 70 min (revokedBefore cleared) -> token stays permanently denied (401)!
+    // 3. When Web advances permissionGeneration (as recovery/reset/block does) and feed expires,
+    //    the pre-recovery token stays permanently rejected (403 stale_permission_generation) even if idle!
     feedIat += 1;
     revokedBefore = {};
+    vi.mocked(realSessionAuthDeps.checkWebEligibility).mockResolvedValueOnce({
+      ok: true,
+      response: { status: 'eligible', permissionGeneration: 2 },
+    });
     const q3Ctx = createExecutionContext();
     const q3Res = await handleRequest(
       new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
@@ -488,6 +514,10 @@ describe('internal-read-proxy HTTP handler', () => {
       { authDeps: () => realSessionAuthDeps, executeQuery }
     );
     await waitOnExecutionContext(q3Ctx);
-    expect(q3Res.status).toBe(401);
+    expect(q3Res.status).toBe(403);
+    expect(await q3Res.json()).toEqual({
+      status: 'forbidden',
+      reason: 'stale_permission_generation',
+    });
   });
 });

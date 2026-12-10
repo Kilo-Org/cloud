@@ -1,6 +1,7 @@
 import {
   INTERNAL_READ_PROXY_DB_DEFAULT_TIMEOUT_MS,
   INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS,
+  INTERNAL_READ_PROXY_DB_MAX_COLUMNS,
   INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES,
   INTERNAL_READ_PROXY_DB_MAX_ROWS,
   INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
@@ -17,7 +18,36 @@ const CONNECT_TIMEOUT_MS = 5_000;
 const CURSOR_NAME = 'irp_cursor';
 const FETCH_BATCH_ROWS = 4;
 const MAX_SINGLE_ROW_WIRE_BYTES = 262_144; // 256 KiB text wire size -> FETCH 4 <= 1 MiB
+const MAX_WIRE_BYTES_IN = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES + 262_144; // ~2.25 MiB hard socket cap
 const ENCODER = new TextEncoder();
+
+type PgStreamLike = {
+  on?: (event: string, listener: (chunk: Uint8Array) => void) => void;
+  destroy?: (err?: Error) => void;
+};
+
+/**
+ * Enforces an incoming wire-byte ceiling directly on the underlying `pg` TCP stream so neither
+ * `/v1/db/query` nor `/v1/db/explain` (including constant-folded plans) can buffer unbounded
+ * payloads into Worker memory before application-level checks run.
+ */
+function attachWireByteLimit(client: pg.Client, maxBytes: number): void {
+  // Ensure a mid-flight socket destroy only rejects the active query promise and never surfaces
+  // as an unhandled EventEmitter `'error'` event on `pg.Client`.
+  client.on('error', () => undefined);
+  const stream = (client as unknown as { connection?: { stream?: PgStreamLike } }).connection
+    ?.stream;
+  if (!stream?.on || !stream.destroy) return;
+  let received = 0;
+  let tripped = false;
+  stream.on('data', chunk => {
+    received += chunk.byteLength;
+    if (!tripped && received > maxBytes) {
+      tripped = true;
+      stream.destroy?.(new Error('IRP_WIRE_TOO_LARGE'));
+    }
+  });
+}
 
 export type QueryExecutionOutput = {
   result: InternalReadProxyDbQueryResult;
@@ -44,11 +74,14 @@ function mapPgError(error: unknown): {
   if (sqlState === '55P03') {
     return { status: 'timeout', code: sqlState, message: 'Query exceeded lock timeout' };
   }
-  if (sqlState === '22P02' && msg.includes('IRP_ROW_TOO_LARGE')) {
+  if (
+    (sqlState === '22P02' && msg.includes('IRP_ROW_TOO_LARGE')) ||
+    msg.includes('IRP_WIRE_TOO_LARGE')
+  ) {
     return {
       status: 'response_too_large',
       code: 'ROW_TOO_LARGE',
-      message: 'A single row exceeded the 256 KiB wire size cap',
+      message: 'Database response exceeded the bounded wire size cap',
     };
   }
   if (sqlState === '42501') {
@@ -141,9 +174,11 @@ export async function executeReadOnlyQuery(
 
   try {
     await client.connect();
+    attachWireByteLimit(client, MAX_WIRE_BYTES_IN);
     await client.query('BEGIN TRANSACTION READ ONLY');
     await client.query(`SET LOCAL statement_timeout = '${timeoutMs}ms'`);
     await client.query(`SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'`);
+    await client.query('SET LOCAL search_path = public');
 
     // Wrap user SELECT on its own line (so trailing `--` comments never swallow `) AS ...`) with
     // a random unguessable alias (so a user column cannot shadow the whole-row reference) and
@@ -192,7 +227,20 @@ export async function executeReadOnlyQuery(
         throw fetchErr;
       }
 
+      if (Date.now() > deadlineMs) {
+        const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
+        return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+      }
+
       if (columns === null) {
+        if (fetched.fields.length > INTERNAL_READ_PROXY_DB_MAX_COLUMNS) {
+          const res: InternalReadProxyDbQueryResult = {
+            status: 'query_error',
+            code: 'TOO_MANY_COLUMNS',
+            message: `Query returned ${fetched.fields.length} columns (max ${INTERNAL_READ_PROXY_DB_MAX_COLUMNS})`,
+          };
+          return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+        }
         columns = fetched.fields.map((field: pg.FieldDef) => ({
           name: field.name,
           dataTypeId: field.dataTypeID,
@@ -302,9 +350,11 @@ export async function executeReadOnlyExplain(
 
   try {
     await client.connect();
+    attachWireByteLimit(client, MAX_WIRE_BYTES_IN);
     await client.query('BEGIN TRANSACTION READ ONLY');
     await client.query(`SET LOCAL statement_timeout = '${timeoutMs}ms'`);
     await client.query(`SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'`);
+    await client.query('SET LOCAL search_path = public');
 
     const explained = await client.query<Record<string, unknown>>({
       name: 'irp_explain_stmt',
@@ -328,6 +378,10 @@ export async function executeReadOnlyExplain(
     const mapped = mapPgError(error);
     if (mapped.status === 'timeout') {
       const res: InternalReadProxyDbExplainResult = { status: 'timeout' };
+      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+    }
+    if (mapped.status === 'response_too_large') {
+      const res: InternalReadProxyDbExplainResult = { status: 'response_too_large' };
       return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
     }
     if (mapped.status === 'unavailable') {

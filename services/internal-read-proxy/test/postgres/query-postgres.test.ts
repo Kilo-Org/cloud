@@ -51,27 +51,25 @@ describe('sql-sanitize', () => {
     expect(hexPreview).not.toContain('DEADBEEF');
     expect(hexPreview).not.toContain('10101');
 
-    // Full hyphenated token & DSN scrub (constructed from parts so no literal credential URI sits in source).
+    // Full hyphenated token & DSN with comma/semicolon password suppress preview completely (zero fragment leak).
     const fakeTok = ['kilo_irp', 'db', 'abc-def-ghi-' + 'A'.repeat(30)].join('_');
-    const fakeDsn = ['postgres', '://', 'user', ':', 'secretpass', '@db.example/prod'].join('');
-    const scrubbed = redactSqlPreview(`SELECT ${fakeTok}, ${fakeDsn} FROM t`);
-    expect(scrubbed).not.toMatch(/kilo_irp_|postgresql?:\/\//i);
-    expect(scrubbed).not.toContain('def');
-    expect(scrubbed).not.toContain('A'.repeat(10));
-    expect(scrubbed).not.toContain('secretpass');
+    const fakeDsn = ['postgres', '://', 'user', ':', 'sec,ret;pass', '@db.example/prod'].join('');
+    expect(redactSqlPreview(`SELECT ${fakeTok} FROM t`)).toBe('[redacted credential in sql]');
+    expect(redactSqlPreview(`SELECT ${fakeDsn} FROM t`)).toBe('[redacted credential in sql]');
 
     // Continued E-string literals preserve backslash escape mode across newlines.
     const continuedE = redactSqlPreview("SELECT E'foo'\n'bar\\'secret_tail' FROM t");
     expect(continuedE).not.toContain('secret_tail');
 
-    // Long SQL padded on BOTH sides still preserves referenced FROM/JOIN tables in `[tables: ...]`.
-    const paddedBoth = `SELECT ${Array.from({ length: 120 }, () => `'x'`).join(', ')} FROM secret_audit_table WHERE ${Array.from({ length: 120 }, () => `c = 'y'`).join(' AND ')}`;
+    // Long SQL padded on BOTH sides still preserves FROM ONLY + comma-separated tables and +N overflow marker.
+    const paddedBoth = `SELECT ${Array.from({ length: 100 }, () => `'x'`).join(', ')} FROM ONLY secret_audit_table AS s, public.other_tbl o WHERE ${Array.from({ length: 100 }, () => `c = 'y'`).join(' AND ')}`;
     const paddedPreview = redactSqlPreview(paddedBoth);
     expect(paddedPreview.length).toBeLessThanOrEqual(512);
     expect(paddedPreview).toContain('secret_audit_table');
+    expect(paddedPreview).toContain('public.other_tbl');
   });
 
-  it('rejects multiple statements, forbidden backend/lock/sleep functions, U& escapes, CR-comment smuggling, unbalanced parens, and row-locking clauses', () => {
+  it('rejects multiple statements, forbidden backend/lock/sleep/XML/dblink functions, U& escapes, CR-comment smuggling, unbalanced parens, and row-locking clauses', () => {
     expect(normalizeSingleStatementSql('SELECT 1;')).toEqual({ ok: true, sql: 'SELECT 1' });
     expect(normalizeSingleStatementSql('SELECT 1; SELECT 2').ok).toBe(false);
     expect(normalizeSingleStatementSql("SELECT 'a;b'").ok).toBe(true);
@@ -80,6 +78,9 @@ describe('sql-sanitize', () => {
     expect(normalizeSingleStatementSql('SELECT * FROM pg_stat_activity').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT pg_advisory_lock(1)').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT pg_sleep(10)').ok).toBe(false);
+    expect(normalizeSingleStatementSql("SELECT query_to_xml('SELECT 1', true, false, '')").ok).toBe(
+      false
+    );
     expect(normalizeSingleStatementSql('SELECT U&"pg_\\0073leep"(1)').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT 1 -- comment\r, pg_sleep(1)').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT 1) AS x UNION SELECT (1').ok).toBe(false);
@@ -158,6 +159,20 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         sql: 'SELECT id FROM items WHERE id = 1 -- trailing comment',
       });
       expect(trailingComment.result.status).toBe('ok');
+
+      // Projection wider than 256 columns is rejected cleanly with TOO_MANY_COLUMNS.
+      const wideCols = Array.from({ length: 260 }, (_, idx) => `1 AS c${idx}`).join(', ');
+      const tooWide = await executeReadOnlyQuery(connStr, { sql: `SELECT ${wideCols}` });
+      expect(tooWide.result.status).toBe('query_error');
+      if (tooWide.result.status === 'query_error') {
+        expect(tooWide.result.code).toBe('TOO_MANY_COLUMNS');
+      }
+
+      // Constant-folded oversized EXPLAIN plan is aborted on the wire before buffering.
+      const giantExplain = await executeReadOnlyExplain(connStr, {
+        sql: "SELECT 1 FROM items WHERE label = repeat('x', 3500000)",
+      });
+      expect(giantExplain.result.status).toBe('response_too_large');
 
       // Oversized lookahead row at row `maxRows + 1` preserves valid prefix with `truncated: true`.
       const lookaheadOversize = await executeReadOnlyQuery(connStr, {

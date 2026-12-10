@@ -377,21 +377,6 @@ export async function handleRequest(
           authority.retryAfterSeconds ?? 10
         );
       }
-      // When the UTS revocation feed reports a subject-wide cutoff (account recovery/reset),
-      // durably raise the ledger floor so the token stays revoked after the 70m feed entry expires.
-      if (
-        authority.kind === 'forbidden' &&
-        (authority.reason === 'revoked_session' || authority.reason === 'account_blocked')
-      ) {
-        await ledger
-          .revokeSubject('db', {
-            subject: authToken.subject,
-            maxGeneration: authToken.permissionGeneration,
-            operationId: `uts-feed-revoke:${authToken.subject}:${authToken.permissionGeneration}`,
-            reason: 'account_blocked',
-          })
-          .catch(() => undefined);
-      }
       await auditDo
         .record(
           shard,

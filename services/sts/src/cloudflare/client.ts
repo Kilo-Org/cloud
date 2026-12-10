@@ -141,21 +141,28 @@ export type RouteList = { status: 'ok'; routes: ListedRoute[] } | CloudflareUnre
 /** A 429 without a readable `Retry-After` still asks STS to wait this long. */
 const RATE_LIMITED_DEFAULT_WAIT_MS = 60_000;
 
+/** Upper bound on an upstream `Retry-After` hint parsed on token creation 503 responses. */
+const CREATE_RETRY_AFTER_CAP_MS = 3_600_000;
+
 function retryAfterMs(response: Response): number | null {
-  if (response.status === 429) {
-    const seconds = Number(response.headers.get('retry-after'));
-    return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : RATE_LIMITED_DEFAULT_WAIT_MS;
+  if (response.status !== 429) return null;
+  const seconds = Number(response.headers.get('retry-after'));
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : RATE_LIMITED_DEFAULT_WAIT_MS;
+}
+
+/** Parses a bounded `Retry-After` header on a 503 create response without affecting other calls. */
+function createRetryAfterMs(response: Response): number | null {
+  if (response.status !== 503) return null;
+  const header = response.headers.get('retry-after');
+  if (header === null) return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(CREATE_RETRY_AFTER_CAP_MS, seconds * 1000);
   }
-  if (response.status === 503) {
-    const header = response.headers.get('retry-after');
-    if (header === null) return null;
-    const seconds = Number(header);
-    if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
-    const at = Date.parse(header);
-    if (Number.isFinite(at)) {
-      const wait = at - Date.now();
-      return wait > 0 ? wait : null;
-    }
+  const at = Date.parse(header);
+  if (Number.isFinite(at)) {
+    const wait = at - Date.now();
+    return wait > 0 ? Math.min(CREATE_RETRY_AFTER_CAP_MS, wait) : null;
   }
   return null;
 }
@@ -248,7 +255,7 @@ export class CloudflareTokens {
       };
     }
     if (!response.ok) {
-      const retry = retryAfterMs(response);
+      const retry = createRetryAfterMs(response);
       await response.body?.cancel();
       return {
         status: 'unknown',

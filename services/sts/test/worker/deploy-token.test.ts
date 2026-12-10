@@ -1970,7 +1970,7 @@ describe('mint', () => {
     expect(cloudflare.creates()).toHaveLength(1);
   });
 
-  it('does not exceed workload rate limits when retrying a Cloudflare 500', async () => {
+  it('does not exceed workload rate limits when retrying a Cloudflare 5xx and preserves its Retry-After', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     // ci-deploy-bouncer allows maxActive: 2 and maxPerHour: 4. Spend 3 slots cleanly first.
@@ -1978,11 +1978,14 @@ describe('mint', () => {
       const ok = issued((await mint()).result);
       expect((await revoke(ok.tokenId)).status).toBe(200);
     }
-    // The 4th slot hits a Cloudflare 500: no 5th slot may be allocated inside the hour.
-    cloudflare.queueCreateResponse(() => new Response('upstream error', { status: 500 }));
+    // The 4th slot hits a Cloudflare 503 with Retry-After: 1 (within budget): no 5th slot may be
+    // allocated inside the hour, and the caller keeps the 1-second hint from attempt 1.
+    cloudflare.queueCreateResponse(
+      () => new Response('upstream error', { status: 503, headers: { 'retry-after': '1' } })
+    );
     const fourth = await mint();
     expect(fourth.status).toBe(503);
-    expect(fourth.result).toMatchObject({ status: 'unavailable' });
+    expect(fourth.result).toMatchObject({ status: 'unavailable', retryAfterSeconds: 1 });
     expect(cloudflare.creates()).toHaveLength(4);
   });
 

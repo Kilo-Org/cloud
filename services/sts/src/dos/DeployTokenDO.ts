@@ -382,8 +382,9 @@ export class DeployTokenDO extends DurableObject<Env> {
   /**
    * Mints one token. The budget runs from when STS called this object. The pending row taken
    * before the Cloudflare call holds the workload's slot, so concurrent requests cannot pass the
-   * limits together. Never retried by STS: a creation that timed out may have made a token, which
-   * the sweep deletes once it expired.
+   * limits together. A Cloudflare HTTP 5xx is retried at most once in a fresh slot while the
+   * failed slot stays recorded as `outcomeUnknown` (counted against limits and swept); timeouts,
+   * transport errors, and unreadable 200 answers are never retried.
    */
   async mint(raw: DeployTokenMintRequest): Promise<DeployTokenMintResult> {
     const input = DeployTokenMintRequestSchema.parse(raw);
@@ -476,11 +477,12 @@ export class DeployTokenDO extends DurableObject<Env> {
       });
       return UNAVAILABLE;
     }
+    let lastResult: DeployTokenMintResult = UNAVAILABLE;
     for (let attempt = 0; attempt <= DEPLOY_TOKEN_CREATE_MAX_RETRIES; attempt += 1) {
       const attemptStartedAt = Date.now();
       if (attempt > 0) {
         if (deadline - attemptStartedAt < DEPLOY_TOKEN_CREATE_RETRY_MIN_BUDGET_MS) {
-          return UNAVAILABLE;
+          return lastResult;
         }
         if (attemptStartedAt < this.#cloudflareHoldUntil) {
           return {
@@ -495,9 +497,8 @@ export class DeployTokenDO extends DurableObject<Env> {
           ? this.#limitFor(caller.workload, grant, attemptStartedAt)
           : this.#runLimitFor(caller, grant.maxPerRun, grant, attemptStartedAt));
       if (limited !== null) {
-        return attempt === 0 ? limited : UNAVAILABLE;
+        return attempt === 0 ? limited : lastResult;
       }
-
       const { slot } = this.#db
         .insert(schema.deployToken)
         .values({
@@ -531,6 +532,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       } finally {
         this.#creating.delete(slot);
       }
+      lastResult = outcome.result;
       if (outcome.retryDelayMs === null || attempt >= DEPLOY_TOKEN_CREATE_MAX_RETRIES) {
         return outcome.result;
       }

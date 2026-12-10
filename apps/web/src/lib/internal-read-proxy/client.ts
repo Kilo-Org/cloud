@@ -2,21 +2,15 @@ import 'server-only';
 import {
   INTERNAL_READ_PROXY_PATHS,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
-  InternalReadProxyListResponseSchema,
-  InternalReadProxyMintResponseSchema,
-  InternalReadProxyRevokeResponseSchema,
-  InternalReadProxyRevokeSubjectResponseSchema,
+  InternalReadProxyManageResultSchema,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   UTS_STAFF_AUTHORIZATION_HEADER,
   type InternalReadProxyListRequest,
-  type InternalReadProxyListResponse,
+  type InternalReadProxyManageResult,
   type InternalReadProxyMintRequest,
-  type InternalReadProxyMintResponse,
   type InternalReadProxyRevokeRequest,
-  type InternalReadProxyRevokeResponse,
   type InternalReadProxyRevokeSubjectRequest,
-  type InternalReadProxyRevokeSubjectResponse,
 } from '@kilocode/sts-contracts';
 import {
   localStsIssuer,
@@ -25,7 +19,6 @@ import {
 } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import type { z } from 'zod';
 
 const DEFAULT_PRODUCTION_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const DEFAULT_LOCAL_ORIGIN = 'http://localhost:8828';
@@ -54,7 +47,9 @@ function proxyOrigin(): string {
 }
 
 async function mintStsToken(
-  grant: typeof STS_INTERNAL_READ_PROXY_TOKENS_MANAGE | typeof STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE
+  grant:
+    | typeof STS_INTERNAL_READ_PROXY_TOKENS_MANAGE
+    | typeof STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE
 ): Promise<string> {
   const localIssuer = localStsIssuer();
   return localIssuer === null
@@ -68,7 +63,11 @@ async function mintUtsStaffToken(): Promise<string> {
   if (handle === undefined) throw new InternalReadProxyStepUpRequiredError();
   const setup = browserSessionSetup(undefined, undefined, 'existing');
   if (setup === null) {
-    throw new InternalReadProxyClientError(503, 'not_configured', 'UTS browser session not configured');
+    throw new InternalReadProxyClientError(
+      503,
+      'not_configured',
+      'UTS browser session not configured'
+    );
   }
   const minted = await setup.client.mintAccountToken(handle, {
     scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
@@ -86,11 +85,10 @@ async function mintUtsStaffToken(): Promise<string> {
   return minted.value;
 }
 
-async function postManage<TResponse>(
+async function postManage(
   path: string,
-  body: Record<string, unknown>,
-  schema: z.ZodType<TResponse>
-): Promise<TResponse> {
+  body: Record<string, unknown>
+): Promise<InternalReadProxyManageResult> {
   const [workloadToken, staffToken] = await Promise.all([
     mintStsToken(STS_INTERNAL_READ_PROXY_TOKENS_MANAGE),
     mintUtsStaffToken(),
@@ -108,65 +106,52 @@ async function postManage<TResponse>(
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch {
-    throw new InternalReadProxyClientError(503, 'unavailable', 'Failed to reach internal-read-proxy');
+    throw new InternalReadProxyClientError(
+      503,
+      'unavailable',
+      'Failed to reach internal-read-proxy'
+    );
   }
+
   const json: unknown = await response.json().catch(() => null);
-  if (
-    response.status === 403 &&
-    typeof json === 'object' &&
-    json !== null &&
-    'status' in json &&
-    json.status === 'step_up_required'
-  ) {
-    throw new InternalReadProxyStepUpRequiredError();
-  }
-  const parsed = schema.safeParse(json);
+  const parsed = InternalReadProxyManageResultSchema.safeParse(json);
   if (!parsed.success) {
     throw new InternalReadProxyClientError(
       response.status || 502,
       response.status === 503 ? 'unavailable' : 'unexpected_response'
     );
   }
+  if (parsed.data.status === 'step_up_required') {
+    throw new InternalReadProxyStepUpRequiredError();
+  }
   return parsed.data;
 }
 
 export function listInternalReadProxyTokens(
   input: InternalReadProxyListRequest
-): Promise<InternalReadProxyListResponse> {
-  return postManage(
-    INTERNAL_READ_PROXY_PATHS.tokensList,
-    input,
-    InternalReadProxyListResponseSchema
-  );
+): Promise<InternalReadProxyManageResult> {
+  return postManage(INTERNAL_READ_PROXY_PATHS.tokensList, input);
 }
 
 export function mintInternalReadProxyToken(
   input: InternalReadProxyMintRequest
-): Promise<InternalReadProxyMintResponse> {
-  return postManage(
-    INTERNAL_READ_PROXY_PATHS.tokensMint,
-    input,
-    InternalReadProxyMintResponseSchema
-  );
+): Promise<InternalReadProxyManageResult> {
+  return postManage(INTERNAL_READ_PROXY_PATHS.tokensMint, input);
 }
 
 export function revokeInternalReadProxyToken(
   input: InternalReadProxyRevokeRequest
-): Promise<InternalReadProxyRevokeResponse> {
-  return postManage(
-    INTERNAL_READ_PROXY_PATHS.tokensRevoke,
-    input,
-    InternalReadProxyRevokeResponseSchema
-  );
+): Promise<InternalReadProxyManageResult> {
+  return postManage(INTERNAL_READ_PROXY_PATHS.tokensRevoke, input);
 }
 
 export async function revokeInternalReadProxySubject(
   input: InternalReadProxyRevokeSubjectRequest
-): Promise<InternalReadProxyRevokeSubjectResponse> {
+): Promise<InternalReadProxyManageResult> {
   const workloadToken = await mintStsToken(STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE);
   let response: Response;
   try {
-    response = await fetch(`${proxyOrigin()}${INTERNAL_READ_PROXY_PATHS.internalSubjectsRevoke}`, {
+    response = await fetch(`${proxyOrigin()}${INTERNAL_READ_PROXY_PATHS.subjectsRevoke}`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${workloadToken}`,
@@ -176,10 +161,14 @@ export async function revokeInternalReadProxySubject(
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch {
-    throw new InternalReadProxyClientError(503, 'unavailable', 'Failed to reach internal-read-proxy');
+    throw new InternalReadProxyClientError(
+      503,
+      'unavailable',
+      'Failed to reach internal-read-proxy'
+    );
   }
   const json: unknown = await response.json().catch(() => null);
-  const parsed = InternalReadProxyRevokeSubjectResponseSchema.safeParse(json);
+  const parsed = InternalReadProxyManageResultSchema.safeParse(json);
   if (!parsed.success) {
     throw new InternalReadProxyClientError(response.status || 502, 'unexpected_response');
   }

@@ -78,18 +78,15 @@ describe('admin.readProxy router', () => {
     mockMint.mockResolvedValue({
       status: 'minted',
       token: rawToken,
-      record: {
-        id: '11111111-1111-4111-8111-111111111111',
+      summary: {
+        tokenId: '11111111-1111-4111-8111-111111111111',
         service: 'db',
-        subject: user.id,
         name: 'CLI debug',
-        tokenPrefix: 'kilo_irp_db_AAAA',
-        permissionGeneration: 4,
-        createdAtMs: 1000,
-        expiresAtMs: 2000,
-        revokedAtMs: null,
-        lastUsedAtMs: null,
-        queryCount: 0,
+        lastFour: 'AAAA',
+        createdAt: '2026-12-10T00:00:00.000Z',
+        expiresAt: '2026-12-17T00:00:00.000Z',
+        lastUsedAt: null,
+        revokedAt: null,
       },
     });
     const caller = await createSessionCallerForUser(user.id);
@@ -99,6 +96,7 @@ describe('admin.readProxy router', () => {
       ttlDays: 7,
     });
     expect(res.token).toBe(rawToken);
+    expect(res.summary.lastFour).toBe('AAAA');
     expect(mockMint).toHaveBeenCalledWith({
       service: 'db',
       name: 'CLI debug',

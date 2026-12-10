@@ -37,9 +37,9 @@ import {
 
 type TtlDays = 1 | 7 | 30;
 
-function formatDate(ms: number | null): string {
-  if (ms === null) return 'Never';
-  return new Date(ms).toLocaleString();
+function formatIso(iso: string | null): string {
+  if (iso === null) return 'Never';
+  return new Date(iso).toLocaleString();
 }
 
 export default function AdminReadProxyPage() {
@@ -119,8 +119,11 @@ export default function AdminReadProxyPage() {
   }
 
   const isStepUpError = error?.message === 'uts_step_up_required';
-  const activeTokens = (data?.tokens ?? []).filter(t => t.revokedAtMs === null && t.expiresAtMs > Date.now());
+  const nowMs = Date.now();
   const allTokens = data?.tokens ?? [];
+  const activeTokens = allTokens.filter(
+    t => t.revokedAt === null && new Date(t.expiresAt).getTime() > nowMs
+  );
 
   const cliSnippet = revealedToken
     ? `printf '%s\\n' '${revealedToken}' | node scripts/kilo-read.mjs login --service db && node scripts/kilo-read.mjs sql "SELECT count(*) FROM kilocode_users"`
@@ -145,7 +148,11 @@ export default function AdminReadProxyPage() {
             <RefreshCw className={`h-4 w-4 mr-2 ${isFetching ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
-          <Button size="sm" onClick={() => setMintOpen(true)} disabled={isStepUpError || activeTokens.length >= 2}>
+          <Button
+            size="sm"
+            onClick={() => setMintOpen(true)}
+            disabled={isStepUpError || activeTokens.length >= 2}
+          >
             <Plus className="h-4 w-4 mr-2" />
             Mint Token ({activeTokens.length}/2)
           </Button>
@@ -180,7 +187,9 @@ export default function AdminReadProxyPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Your Read Proxy Tokens (PostgreSQL Read Replica)</CardTitle>
+          <CardTitle className="text-base">
+            Your Read Proxy Tokens (PostgreSQL Read Replica)
+          </CardTitle>
           <CardDescription>
             Up to 2 active tokens per service. Tokens expire automatically and are immediately
             invalidated on revocation, admin demotion, or account block.
@@ -206,25 +215,24 @@ export default function AdminReadProxyPage() {
                 <TableRow>
                   <TableHead>Label</TableHead>
                   <TableHead>Service</TableHead>
-                  <TableHead>Prefix</TableHead>
+                  <TableHead>Suffix</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Expires</TableHead>
                   <TableHead>Last Used</TableHead>
-                  <TableHead className="text-right">Queries</TableHead>
                   <TableHead className="text-right">Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {allTokens.map(token => {
-                  const isRevoked = token.revokedAtMs !== null;
-                  const isExpired = !isRevoked && token.expiresAtMs <= Date.now();
+                  const isRevoked = token.revokedAt !== null;
+                  const isExpired = !isRevoked && new Date(token.expiresAt).getTime() <= nowMs;
                   return (
-                    <TableRow key={token.id}>
+                    <TableRow key={token.tokenId}>
                       <TableCell className="font-medium">{token.name}</TableCell>
                       <TableCell>
                         <Badge variant="outline">{token.service}</Badge>
                       </TableCell>
-                      <TableCell className="font-mono text-xs">{token.tokenPrefix}…</TableCell>
+                      <TableCell className="font-mono text-xs">…{token.lastFour}</TableCell>
                       <TableCell>
                         {isRevoked ? (
                           <Badge variant="secondary">Revoked</Badge>
@@ -234,18 +242,15 @@ export default function AdminReadProxyPage() {
                           <Badge variant="default">Active</Badge>
                         )}
                       </TableCell>
-                      <TableCell className="text-xs">{formatDate(token.expiresAtMs)}</TableCell>
-                      <TableCell className="text-xs">{formatDate(token.lastUsedAtMs)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{token.queryCount}</TableCell>
+                      <TableCell className="text-xs">{formatIso(token.expiresAt)}</TableCell>
+                      <TableCell className="text-xs">{formatIso(token.lastUsedAt)}</TableCell>
                       <TableCell className="text-right">
                         {!isRevoked && !isExpired && (
                           <Button
                             variant="destructive"
                             size="sm"
                             disabled={revokeMutation.isPending}
-                            onClick={() =>
-                              revokeMutation.mutate({ service: token.service, tokenId: token.id })
-                            }
+                            onClick={() => revokeMutation.mutate({ tokenId: token.tokenId })}
                           >
                             <Trash2 className="h-3.5 w-3.5 mr-1" />
                             Revoke

@@ -4,6 +4,24 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { asc, eq, isNull, sql } from 'drizzle-orm';
 import { revokeInternalReadProxySubject } from './client';
 
+type RevocationReason =
+  | 'admin_demoted'
+  | 'permission_revoked'
+  | 'account_blocked'
+  | 'account_deleted';
+
+function toRevocationReason(raw: string): RevocationReason {
+  switch (raw) {
+    case 'admin_demoted':
+    case 'permission_revoked':
+    case 'account_blocked':
+    case 'account_deleted':
+      return raw;
+    default:
+      return 'permission_revoked';
+  }
+}
+
 /**
  * Best-effort outbox drainer for `internal_read_proxy_revocations`.
  * Each demotion / permission-revocation / block writes a row in the same DB transaction as the
@@ -31,9 +49,9 @@ export async function drainPendingReadProxyRevocations(limit = 20): Promise<{
         operationId: row.id,
         subject: row.user_id,
         minGeneration: row.target_generation,
-        reason: row.reason,
+        reason: toRevocationReason(row.reason),
       });
-      if (result.status === 'ok') {
+      if (result.status === 'revoked') {
         await db
           .update(internal_read_proxy_revocations)
           .set({

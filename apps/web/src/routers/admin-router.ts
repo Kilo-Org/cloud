@@ -2513,7 +2513,7 @@ export const adminRouter = createTRPCRouter({
                 reason: 'platform admin access revoked',
                 performedByKiloUserId: actor.id,
               });
-              await revokeInternalReadProxyAccess(tx, target.id, 'admin_revoked');
+              await revokeInternalReadProxyAccess(tx, target.id, 'admin_demoted');
             }
             // The session pepper and API pepper rotated above, so every step-up
             // proof bound to the old credentials is no longer usable.

@@ -46,16 +46,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   });
 
   if (!user) {
-    return jsonResponse({ status: 'ineligible', reason: 'not_found' });
+    return jsonResponse({ status: 'denied', reason: 'not_found' });
   }
   if (isBlockedAccount(user)) {
-    return jsonResponse({ status: 'ineligible', reason: 'blocked' });
+    return jsonResponse({ status: 'denied', reason: 'blocked' });
   }
   if (!user.is_admin) {
-    return jsonResponse({ status: 'ineligible', reason: 'not_admin' });
+    return jsonResponse({ status: 'denied', reason: 'not_admin' });
   }
   if (!user.can_use_internal_read_proxy) {
-    return jsonResponse({ status: 'ineligible', reason: 'permission_revoked' });
+    return jsonResponse({ status: 'denied', reason: 'permission_missing' });
   }
   return jsonResponse({
     status: 'eligible',

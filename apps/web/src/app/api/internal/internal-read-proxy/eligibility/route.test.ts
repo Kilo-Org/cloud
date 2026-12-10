@@ -30,7 +30,10 @@ function req(body: unknown): NextRequest {
 describe('POST /api/internal/internal-read-proxy/eligibility', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockAuthorize.mockResolvedValue({ credential: 'sts', scope: 'web:internal-read-proxy.eligibility.read' });
+    mockAuthorize.mockResolvedValue({
+      credential: 'sts',
+      scope: 'web:internal-read-proxy.eligibility.read',
+    });
   });
 
   it('returns eligible with live permissionGeneration for active permitted admin', async () => {
@@ -47,7 +50,7 @@ describe('POST /api/internal/internal-read-proxy/eligibility', () => {
     expect(await res.json()).toEqual({ status: 'eligible', permissionGeneration: 3 });
   });
 
-  it('returns ineligible when permission revoked, non-admin, blocked, or missing', async () => {
+  it('returns denied when permission missing, non-admin, blocked, or missing', async () => {
     mockFindFirst.mockResolvedValueOnce({
       id: 'user-1',
       is_admin: true,
@@ -56,8 +59,8 @@ describe('POST /api/internal/internal-read-proxy/eligibility', () => {
       internal_read_proxy_generation: 2,
     });
     expect(await (await POST(req({ subject: 'user-1' }))).json()).toEqual({
-      status: 'ineligible',
-      reason: 'permission_revoked',
+      status: 'denied',
+      reason: 'permission_missing',
     });
 
     mockFindFirst.mockResolvedValueOnce({
@@ -68,7 +71,7 @@ describe('POST /api/internal/internal-read-proxy/eligibility', () => {
       internal_read_proxy_generation: 1,
     });
     expect(await (await POST(req({ subject: 'user-2' }))).json()).toEqual({
-      status: 'ineligible',
+      status: 'denied',
       reason: 'not_admin',
     });
 
@@ -80,13 +83,13 @@ describe('POST /api/internal/internal-read-proxy/eligibility', () => {
       internal_read_proxy_generation: 1,
     });
     expect(await (await POST(req({ subject: 'user-3' }))).json()).toEqual({
-      status: 'ineligible',
+      status: 'denied',
       reason: 'blocked',
     });
 
     mockFindFirst.mockResolvedValueOnce(null);
     expect(await (await POST(req({ subject: 'missing' }))).json()).toEqual({
-      status: 'ineligible',
+      status: 'denied',
       reason: 'not_found',
     });
   });

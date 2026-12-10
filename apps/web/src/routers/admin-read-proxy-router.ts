@@ -21,6 +21,7 @@ import { internalReadProxyProcedure, superadminProcedure } from '@/lib/trpc/admi
 
 const ServiceSchema = z.enum(INTERNAL_READ_PROXY_SERVICES);
 const TtlDaysSchema = z.union([z.literal(1), z.literal(7), z.literal(30)]);
+
 function toTrpcError(error: unknown): never {
   if (error instanceof InternalReadProxyStepUpRequiredError) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
@@ -46,7 +47,7 @@ export const adminReadProxyRouter = createTRPCRouter({
     .query(async ({ input }) => {
       try {
         const result = await listInternalReadProxyTokens({ service: input?.service ?? 'db' });
-        if (result.status !== 'ok') {
+        if (result.status !== 'listed') {
           throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: result.status });
         }
         return { tokens: result.tokens };
@@ -87,7 +88,7 @@ export const adminReadProxyRouter = createTRPCRouter({
         toTrpcError(error);
       }
 
-      if (minted.status === 'active_cap_reached') {
+      if (minted.status === 'limit_reached') {
         throw new TRPCError({
           code: 'CONFLICT',
           message: `Maximum active tokens reached (${minted.maxActive}). Revoke an existing token first.`,
@@ -96,28 +97,28 @@ export const adminReadProxyRouter = createTRPCRouter({
       if (minted.status !== 'minted') {
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: minted.status });
       }
+
       await recordAdminAction(ctx, {
         action: 'internal_read_proxy.token.minted',
-        target: { type: 'other', id: minted.record.id },
+        target: { type: 'other', id: minted.summary.tokenId },
         message: 'Minted an internal read-proxy token',
         metadata: {
-          service: minted.record.service,
-          tokenPrefix: minted.record.tokenPrefix,
+          service: minted.summary.service,
+          lastFour: minted.summary.lastFour,
           ttlDays: input.ttlDays,
-          permissionGeneration: minted.record.permissionGeneration,
+          permissionGeneration: liveUser.internal_read_proxy_generation,
         },
       });
 
       return {
         token: minted.token,
-        record: minted.record,
+        summary: minted.summary,
       };
     }),
 
   revokeToken: internalReadProxyProcedure
     .input(
       z.object({
-        service: ServiceSchema.default('db'),
         tokenId: InternalReadProxyTokenIdSchema,
       })
     )
@@ -125,7 +126,6 @@ export const adminReadProxyRouter = createTRPCRouter({
       let revoked;
       try {
         revoked = await revokeInternalReadProxyToken({
-          service: input.service,
           tokenId: input.tokenId,
         });
       } catch (error) {
@@ -137,21 +137,24 @@ export const adminReadProxyRouter = createTRPCRouter({
       if (revoked.status !== 'revoked') {
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: revoked.status });
       }
+
       await recordAdminAction(ctx, {
         action: 'internal_read_proxy.token.revoked',
         target: { type: 'other', id: input.tokenId },
         message: 'Revoked an internal read-proxy token',
-        metadata: { service: input.service },
+        metadata: { revokedCount: revoked.revokedCount },
       });
 
-      return { revoked: true };
+      return { revoked: true, revokedCount: revoked.revokedCount };
     }),
 
   revokeAllForUser: superadminProcedure
     .input(
       z.object({
         targetUserId: z.string().min(1).max(256),
-        reason: z.string().trim().min(1).max(128).default('superadmin_emergency_revoke'),
+        reason: z
+          .enum(['admin_demoted', 'permission_revoked', 'account_blocked', 'account_deleted'])
+          .default('permission_revoked'),
       })
     )
     .mutation(async ({ ctx, input }) => {

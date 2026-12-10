@@ -174,9 +174,7 @@ it('retries transient registry login failures and surfaces sanitized status afte
 
     await fs.writeFile(
       path.join(bin, 'docker'),
-      '#!' +
-        process.execPath +
-        '\nprocess.stderr.write("secret-registry-pw");process.exit(17);',
+      '#!' + process.execPath + '\nprocess.stderr.write("secret-registry-pw");process.exit(17);',
       { mode: 0o755 }
     );
     const failure = await withRuntimeRegistry(root, async () => 'unreachable', {

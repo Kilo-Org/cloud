@@ -252,8 +252,8 @@ export async function withRuntimeRegistry<T>(
           break;
         }
         const detail = [
-          login.error && 'code' in login.error && login.error.code
-            ? `code=${String(login.error.code)}`
+          login.error && 'code' in login.error && typeof login.error.code === 'string'
+            ? `code=${login.error.code}`
             : undefined,
           login.status !== null ? `status=${login.status}` : undefined,
           login.signal !== null ? `signal=${login.signal}` : undefined,

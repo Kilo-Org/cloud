@@ -1377,6 +1377,9 @@ test('stops retrying initial D1 authentication errors once the auth-ready budget
   });
   const result = await state.start();
   assert.equal(result.code, 1);
-  assert.ok(state.count('d1_auth_10000') >= 2, `expected retries, saw ${state.count('d1_auth_10000')}`);
+  assert.ok(
+    state.count('d1_auth_10000') >= 2,
+    `expected retries, saw ${state.count('d1_auth_10000')}`
+  );
   assert.match(result.stderr, /Authentication error \[code: 10000\]/);
 });

@@ -58,6 +58,9 @@ export function allowedInferenceProviders(
   );
 }
 
+// Policy refusals never answer 401 or 403: Kilo clients read those statuses as a rejected Kilo
+// credential and prompt the user to sign in again. 404 matches OpenRouter's answer when no allowed
+// provider can serve a model.
 export function inferenceProvidersNotAllowedResponse(inferenceProviders: readonly string[]) {
   const error =
     inferenceProviders.length > 0
@@ -69,7 +72,7 @@ export function inferenceProvidersNotAllowedResponse(inferenceProviders: readonl
       error_type: ProxyErrorType.provider_not_allowed,
       message: error,
     },
-    { status: 403 }
+    { status: 404 }
   );
 }
 
@@ -88,7 +91,7 @@ export function managedGatewayDisabledResponse(gateway: ManagedGatewayId) {
       error_type: ProxyErrorType.provider_not_allowed,
       message: `${error} ${ADVANCED_POLICIES_HINT}`,
     },
-    { status: 403 }
+    { status: 404 }
   );
 }
 
@@ -100,7 +103,7 @@ export function inferenceRegionRefusedResponse(region: OrganizationDataRegion) {
       error_type: ProxyErrorType.provider_not_allowed,
       message: `${error} In that region, requests paid with Kilo credits run only through the Vercel AI Gateway. ${ADVANCED_POLICIES_HINT}`,
     },
-    { status: 403 }
+    { status: 404 }
   );
 }
 
@@ -224,6 +227,6 @@ export function invalidAutoDecisionResponse(reason: AutoDecisionRejection) {
       error_type: ProxyErrorType.invalid_auto_decision,
       message,
     },
-    { status: reason === 'malformed' ? 400 : 403 }
+    { status: 400 }
   );
 }

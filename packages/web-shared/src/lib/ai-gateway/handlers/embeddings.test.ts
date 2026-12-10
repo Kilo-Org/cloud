@@ -518,7 +518,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(makeRequest());
 
-      expect(response.status).toBe(401);
+      expect(response.status).toBe(400);
       await expect(response.json()).resolves.toMatchObject({
         error_type: ProxyErrorType.byok_error,
         message: expect.stringContaining('Provider message: Incorrect API key provided'),
@@ -990,7 +990,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(makeRequest());
 
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(404);
       await expect(response.json()).resolves.toMatchObject({
         error:
           'This request would be routed through OpenRouter, which your organization has disabled.',
@@ -1056,7 +1056,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(makeRequest());
 
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(404);
       await expect(response.json()).resolves.toMatchObject({
         error: expect.stringContaining('region'),
         error_type: ProxyErrorType.provider_not_allowed,
@@ -1285,7 +1285,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         const { handleEmbeddingsRequest } = await import('./embeddings');
         const response = await handleEmbeddingsRequest(makeRequest({ provider: { only, ignore } }));
 
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(404);
         await expect(response.json()).resolves.toMatchObject({
           error:
             'No eligible provider can serve the selected model. Please enable provider: azure, openai',

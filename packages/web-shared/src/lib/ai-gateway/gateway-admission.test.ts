@@ -731,7 +731,7 @@ describe('gatewaySettingsRejection', () => {
   ] as const)('rejects a $type provider at $apiUrl when OpenRouter is disabled', async provider => {
     const response = gatewaySettingsRejection(openRouterDisabled, { provider, userByok: null });
 
-    expect(response?.status).toBe(403);
+    expect(response?.status).toBe(404);
     await expect(response?.json()).resolves.toMatchObject({
       error:
         'This request would be routed through OpenRouter, which your organization has disabled.',
@@ -745,7 +745,7 @@ describe('gatewaySettingsRejection', () => {
   ] as const)('rejects a $type provider under an inference region', async provider => {
     const response = gatewaySettingsRejection(euRegion, { provider, userByok: null });
 
-    expect(response?.status).toBe(403);
+    expect(response?.status).toBe(404);
     await expect(response?.json()).resolves.toMatchObject({
       error:
         'Your organization requires inference in the European Union region, which this request cannot use.',

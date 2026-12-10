@@ -154,6 +154,13 @@ Consumers: `getProvider` and `applyPreferredProvider` (`provider.ignore`),
 `kiloRoutesExhaustedFor` (auto routing and organization model lists), and the
 Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
 
+## Client-facing error statuses
+
+Kilo clients read a 401 or 403 from the gateway as a rejected Kilo credential and offer to sign
+in again. Use them only for a Kilo credential or account the caller must replace or switch. A
+policy refusal (organization model or provider policy, gateway settings, inference region) answers
+404 or 400, and `makeErrorReadable` never forwards an upstream provider's 401 or 403 as is.
+
 ## Autocomplete routes
 
 The FIM (autocomplete) handler intentionally skips the account rate

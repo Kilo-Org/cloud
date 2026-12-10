@@ -262,7 +262,7 @@ test.each([{ disable_openrouter: true }, { data_region: 'eu' }] as const)(
 
     const response = await handleAutoRoutingPreview(request());
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(404);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(getTable).not.toHaveBeenCalled();
     expect(fetchPreview).not.toHaveBeenCalled();

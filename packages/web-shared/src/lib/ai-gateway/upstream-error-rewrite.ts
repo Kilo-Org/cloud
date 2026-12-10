@@ -322,10 +322,33 @@ async function rewriteUpstreamError({
           error_type: ProxyErrorType.byok_error,
           message: byokMessage,
         },
-        { status: response.status }
+        { status: clientStatusForUpstreamStatus(response.status, 'byok') }
       );
     }
   }
 
-  return undefined;
+  return kiloCredentialStatusResponse(response);
+}
+
+/**
+ * Kilo clients read 401 and 403 as a rejected Kilo credential and prompt the user to sign in
+ * again, so an upstream provider's 401 or 403 is never forwarded as is. A rejected BYOK key is the
+ * caller's to fix (400). On Kilo's own route a 401 means Kilo's provider credential failed (502),
+ * and a 403 is the provider refusing the request, for example after moderation (400).
+ */
+function clientStatusForUpstreamStatus(status: number, payer: 'byok' | 'kilo'): number {
+  if (status === 401) return payer === 'byok' ? 400 : 502;
+  if (status === 403) return 400;
+  return status;
+}
+
+/** The upstream 401 or 403 body under a status that does not ask the client to sign in. */
+async function kiloCredentialStatusResponse(response: Response) {
+  if (response.status !== 401 && response.status !== 403) return undefined;
+  const status = clientStatusForUpstreamStatus(response.status, 'kilo');
+  warnExceptInTest(`Responding with ${status} for an upstream ${response.status}`);
+  const headers = new Headers();
+  const contentType = response.headers.get('content-type');
+  if (contentType) headers.set('content-type', contentType);
+  return new NextResponse(await response.clone().arrayBuffer(), { status, headers });
 }

@@ -71,8 +71,33 @@ export function setMobileGrantRefusedHandler(
   };
 }
 
+const RETIRED_STAGING_STORE_KEY = 'mobile.uts.credentials.v1.staging';
+
 function storeKey(): string {
   return `mobile.uts.credentials.v1.${mobileUtsConfig().environment}`;
+}
+
+/**
+ * Purges any leftover grant stored under the retired staging namespace (and its native widget key)
+ * without contacting the removed staging issuer. Safe across upgrades to production or local dev.
+ */
+async function purgeRetiredStagingGrant(): Promise<void> {
+  const raw = await readStoredValueWithRetry(RETIRED_STAGING_STORE_KEY, storageOptions()).catch(
+    () => null
+  );
+  if (raw === null) {
+    return;
+  }
+  try {
+    const parsed = retiredStagingRecordSchema.safeParse(JSON.parse(raw));
+    if (parsed.success) {
+      const { deleteUtsWidgetKey } = await import('./uts-widget-key');
+      await deleteUtsWidgetKey(parsed.data.key)?.catch(() => undefined);
+    }
+  } catch {
+    // Malformed JSON has no recoverable widget key; discard below.
+  }
+  await deleteStoredValue(RETIRED_STAGING_STORE_KEY, storageOptions()).catch(() => undefined);
 }
 
 /**
@@ -256,6 +281,9 @@ export async function restoreMobileGrant(
   epoch: number,
   isRestoreCurrent: () => boolean
 ): Promise<MobileUtsSession | null> {
+  if (storeKey() !== RETIRED_STAGING_STORE_KEY) {
+    await purgeRetiredStagingGrant();
+  }
   const owner = active;
   const record = await readRecord();
   if (record === null) {
@@ -451,6 +479,7 @@ export function publishMobileGrant(session: MobileUtsSession, epoch: number): vo
 }
 
 export async function retireMobileGrant(): Promise<void> {
+  await purgeRetiredStagingGrant();
   let record: z.infer<typeof recordSchema> | null = null;
   try {
     record = await readRecord();
@@ -465,7 +494,7 @@ export async function retireMobileGrant(): Promise<void> {
         const parsed = retiredStagingRecordSchema.safeParse(JSON.parse(raw));
         if (parsed.success) {
           const { deleteUtsWidgetKey } = await import('./uts-widget-key');
-          await deleteUtsWidgetKey(parsed.data.key).catch(() => undefined);
+          await deleteUtsWidgetKey(parsed.data.key)?.catch(() => undefined);
         }
       } catch {
         // Malformed JSON has no recoverable widget key; discard below.

@@ -53,6 +53,8 @@ internal object HomeWidgetUts {
     }
   }
 
+  fun isRetiredStagingKey(key: String?): Boolean = key != null && retiredStagingAliasPattern.matches(key)
+
   fun deleteKey(key: String) {
     val alias = if (retiredStagingAliasPattern.matches(key)) key else target(key).key
     keyStore().deleteEntry(alias)

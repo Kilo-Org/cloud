@@ -27,6 +27,9 @@ export const AI_GATEWAY_PATH_REWRITES = [
  * @returns {string}
  */
 export function resolveAiGatewayOrigin(env) {
+  if (env.VERCEL && env.VERCEL_TARGET_ENV === 'staging') {
+    throw new Error('The staging Vercel target is retired and cannot be built.');
+  }
   if (env.AI_GATEWAY_URL) return new URL(env.AI_GATEWAY_URL).origin;
   if (env.VERCEL_TARGET_ENV === 'production') return PRODUCTION_AI_GATEWAY_ORIGIN;
   if (env.VERCEL) {

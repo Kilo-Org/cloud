@@ -80,7 +80,7 @@ enum HomeWidgetUts {
     return true
   }
 
-  private static func isRetiredStagingKey(_ key: String) -> Bool {
+  static func isRetiredStagingKey(_ key: String) -> Bool {
     let parts = key.split(separator: ":")
     guard parts.count == 3, parts[0] == "native", parts[1] == "staging",
           let id = UUID(uuidString: String(parts[2])),

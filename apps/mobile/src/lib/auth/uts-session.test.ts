@@ -370,4 +370,19 @@ describe('mobile UTS grant ownership', () => {
       vi.resetModules();
     }
   );
+
+  it('purges a leftover retired staging grant and widget key on upgrade', async () => {
+    const stagingKey = 'native:staging:00000000-0000-4000-8000-000000000009';
+    deps.store.set(
+      'mobile.uts.credentials.v1.staging',
+      JSON.stringify({ kind: 'grant', key: stagingKey, refreshToken })
+    );
+    widgetKeyMock.deleteUtsWidgetKey.mockResolvedValueOnce(undefined);
+
+    await retireMobileGrant();
+
+    expect(widgetKeyMock.deleteUtsWidgetKey).toHaveBeenCalledWith(stagingKey);
+    expect(deps.store.has('mobile.uts.credentials.v1.staging')).toBe(false);
+    expect(deps.revokeMobileGrant).not.toHaveBeenCalled();
+  });
 });

@@ -354,6 +354,7 @@ enum HomeWidgetRefreshStore {
   private enum RefreshCredential {
     case noConfig
     case legacy
+    case retiredStaging(String)
     case child([String: Any])
   }
 
@@ -368,6 +369,9 @@ enum HomeWidgetRefreshStore {
       let credential = locked({ _ -> RefreshCredential in
         guard let config = context() else { return .noConfig }
         guard let grant = HomeWidgetUts.grant(config) else { return .legacy }
+        if let key = grant["key"] as? String, HomeWidgetUts.isRetiredStagingKey(key) {
+          return .retiredStaging(key)
+        }
         return .child(grant)
       })
     else { return true }
@@ -387,6 +391,24 @@ enum HomeWidgetRefreshStore {
         defaults.removeObject(forKey: "homeWidgetUtsPending")
         defaults.synchronize()
       }
+      return false
+    case .retiredStaging(let retiredKey):
+      // Retired staging grants cannot dial the removed staging issuer: detach the config and
+      // delete the retired device key so the timeline stops waking on the first wake.
+      var detached = false
+      _ = locked { defaults in
+        guard let config = context(),
+              let grant = HomeWidgetUts.grant(config),
+              grant["key"] as? String == retiredKey else { return }
+        SecItemDelete(keyQuery as CFDictionary)
+        defaults.removeObject(forKey: "homeWidgetRefreshAt")
+        defaults.removeObject(forKey: "homeWidgetRefreshDelay")
+        defaults.removeObject(forKey: "homeWidgetGeneration")
+        defaults.removeObject(forKey: "homeWidgetUtsPending")
+        defaults.synchronize()
+        detached = true
+      }
+      if detached { try? HomeWidgetUts.deleteKey(retiredKey) }
       return false
     case .child(let grant):
       return HomeWidgetUtsPolicy.canRefresh(
@@ -483,11 +505,28 @@ enum HomeWidgetRefreshStore {
   static func refresh() async {
     // The revocation queue is drained off the snapshot path, one bounded batch per wake.
     Task { await revokeRetired(limit: 2) }
+    var retiredStagingKey: String? = nil
     let captured = locked { defaults -> ([String: Any], String)? in
       guard !defaults.bool(forKey: "homeWidgetFixture"), let config = context(),
             let generation = defaults.string(forKey: "homeWidgetGeneration") else { return nil }
+      if let grant = HomeWidgetUts.grant(config),
+         let key = grant["key"] as? String,
+         HomeWidgetUts.isRetiredStagingKey(key) {
+        SecItemDelete(keyQuery as CFDictionary)
+        defaults.removeObject(forKey: "homeWidgetRefreshAt")
+        defaults.removeObject(forKey: "homeWidgetRefreshDelay")
+        defaults.removeObject(forKey: "homeWidgetGeneration")
+        defaults.removeObject(forKey: "homeWidgetUtsPending")
+        defaults.synchronize()
+        retiredStagingKey = key
+        return nil
+      }
       return (config, generation)
     } ?? nil
+    if let retiredStagingKey {
+      try? HomeWidgetUts.deleteKey(retiredStagingKey)
+      return
+    }
     guard let (config, generation) = captured else { return }
     do {
       guard let token = try await widgetToken(config, generation),

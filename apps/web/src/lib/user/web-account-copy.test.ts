@@ -103,14 +103,12 @@ it('rolls back the block, dirty version, and unsent revoke together', async () =
 it.each([
   ['production', 'access_block'],
   ['production', 'account_deleted'],
-  ['staging', 'access_block'],
-  ['staging', 'account_deleted'],
 ] as const)(
   'sends %s %s after commit and retries the same operation',
   async (environment, reason) => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      VERCEL_ENV: environment === 'production' ? 'production' : 'preview',
+      VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: environment,
     });
     jest.mocked(stsServiceToken).mockClear();

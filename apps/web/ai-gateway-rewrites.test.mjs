@@ -94,7 +94,17 @@ test('refuses to build a Vercel deployment without a known gateway', () => {
   assert.throws(
     () =>
       buildAiGatewayRewrites({ VERCEL: '1', VERCEL_TARGET_ENV: 'staging', VERCEL_ENV: 'preview' }),
-    /No AI gateway for Vercel target "staging"/
+    /The staging Vercel target is retired/
+  );
+  assert.throws(
+    () =>
+      buildAiGatewayRewrites({
+        AI_GATEWAY_URL: 'http://localhost:3010',
+        VERCEL: '1',
+        VERCEL_TARGET_ENV: 'staging',
+        VERCEL_ENV: 'preview',
+      }),
+    /The staging Vercel target is retired/
   );
 });
 

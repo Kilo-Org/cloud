@@ -2975,9 +2975,16 @@ export const microdollar_usage = pgTable(
       .concurrently(),
     index('idx_abuse_classification').on(table.abuse_classification),
     index('idx_kilo_user_id_created_at2').on(table.kilo_user_id, table.created_at),
+    // Production also carries `INCLUDE (cost, abuse_classification, created_at)`,
+    // which Drizzle cannot declare; migration 0462 creates it that way.
+    index('idx_kilo_user_id_abuse_agg1').on(table.kilo_user_id).concurrently(),
     index('idx_microdollar_usage_organization_id')
       .on(table.organization_id)
       .where(isNotNull(table.organization_id)),
+    index('idx_microdollar_usage_org_created_at')
+      .on(table.organization_id, table.created_at)
+      .where(isNotNull(table.organization_id))
+      .concurrently(),
   ]
 );
 

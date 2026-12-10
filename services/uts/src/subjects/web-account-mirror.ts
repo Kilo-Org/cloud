@@ -48,6 +48,9 @@ export type MirrorImportRow =
   | { outcome: 'unavailable' }
   | { outcome: 'not_ready' };
 
+// Mirror requests use the restricted account-import binding, not the app DB role.
+const mirrorFeedMode = 'conservative';
+
 type LiveSnapshot = Exclude<WebMirrorImportRequest, { status: 'deleted' }>;
 const a = accounts;
 const m = signInMethods;
@@ -203,11 +206,11 @@ export async function reconcileWebAccount(
   };
   if (request.status === 'deleted') {
     if (replay && !account) return { outcome: 'already_imported', feedEntries: replayFeedEntries };
-    const result = await applySubjectOperation(tx, {
-      ...operation,
-      operation: 'revoke',
-      reason: 'account_deleted',
-    });
+    const result = await applySubjectOperation(
+      tx,
+      { ...operation, operation: 'revoke', reason: 'account_deleted' },
+      mirrorFeedMode
+    );
     if (result.outcome === 'retry_later') return { outcome: 'unavailable' };
     if (result.outcome === 'refused') return conflict;
     return save();
@@ -521,11 +524,11 @@ export async function reconcileWebAccount(
   )
     return { outcome: 'unavailable' };
   if (account && account.status !== request.status && request.status === 'blocked') {
-    const result = await applySubjectOperation(tx, {
-      ...operation,
-      operation: 'revoke',
-      reason: 'access_block',
-    });
+    const result = await applySubjectOperation(
+      tx,
+      { ...operation, operation: 'revoke', reason: 'access_block' },
+      mirrorFeedMode
+    );
     if (result.outcome === 'retry_later') return { outcome: 'unavailable' };
     if (result.outcome === 'refused') return conflict;
   }
@@ -627,7 +630,8 @@ export async function reconcileWebAccount(
         primaryEmail: email,
       },
       ssoRequired,
-      authority.unmirrored
+      authority.unmirrored,
+      mirrorFeedMode
     );
     if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
     if (result.outcome === 'refused') {
@@ -663,7 +667,8 @@ export async function reconcileWebAccount(
       },
       row.legacyCredentialRef ?? undefined,
       ssoRequired,
-      authority.unmirrored
+      authority.unmirrored,
+      mirrorFeedMode
     );
     if (result.outcome === 'refused') recovery = true;
   }
@@ -684,12 +689,13 @@ export async function reconcileWebAccount(
       },
       undefined,
       ssoRequired,
-      authority.unmirrored
+      authority.unmirrored,
+      mirrorFeedMode
     );
     if (result.outcome === 'refused') recovery = true;
   }
   if (unblockDeferred !== null && !recovery) {
-    const result = await applySubjectOperation(tx, unblockDeferred);
+    const result = await applySubjectOperation(tx, unblockDeferred, mirrorFeedMode);
     // Past the early wait check this can only race the boundary: roll the whole snapshot
     // back (a committed receipt would poison the replay) and let the caller retry it.
     if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');

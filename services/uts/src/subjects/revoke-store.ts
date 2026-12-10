@@ -21,7 +21,7 @@ import {
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../db/schema';
-import { endGrant } from '../grants/end';
+import { type FeedMode, endGrant } from '../grants/end';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
@@ -146,7 +146,8 @@ export async function revokeEverything(
   subject: string,
   reason: Reason,
   keepMinutes: number,
-  auditContext?: { environment: string }
+  auditContext?: { environment: string },
+  feedMode: FeedMode = 'credential'
 ) {
   const r = revocations;
   const {
@@ -164,8 +165,8 @@ export async function revokeEverything(
     .update(accounts)
     .set({ revokedBefore: cutoff, updatedAt: now })
     .where(eq(accounts.id, subject));
-  const browserSessions = await endBrowserSessionsOf(tx, subject, reason);
-  const deviceGrants = await endDeviceGrantsOf(tx, subject, reason);
+  const browserSessions = await endBrowserSessionsOf(tx, subject, reason, feedMode);
+  const deviceGrants = await endDeviceGrantsOf(tx, subject, reason, feedMode);
   const f = thirdPartyGrantFamilies;
   const families = await tx
     .select({ id: f.id })
@@ -173,8 +174,7 @@ export async function revokeEverything(
     .where(and(eq(f.accountId, subject), eq(f.status, 'active')));
   let thirdPartyFamilies = 0;
   for (const { id } of families)
-    if ((await endGrant(tx, 'third_party', id, reason, 'conservative')) !== null)
-      thirdPartyFamilies++;
+    if ((await endGrant(tx, 'third_party', id, reason, feedMode)) !== null) thirdPartyFamilies++;
   const pats = await revokePats(tx, subject, reason, auditContext);
   const ci = ciTrustPolicies;
   const policies = await tx
@@ -227,7 +227,14 @@ export async function revokeForMirrorNarrowing(
   input: Omit<OperationInput, 'operation' | 'reason'>
 ) {
   const operation = { ...input, operation: 'revoke', reason: 'account_recovery' } as const;
-  const counts = await revokeEverything(tx, input.subject, operation.reason, 70);
+  const counts = await revokeEverything(
+    tx,
+    input.subject,
+    operation.reason,
+    70,
+    undefined,
+    'conservative'
+  );
   await audit(tx, operation, 'subject.revoked', 3001, 99, counts);
   const entries = await feedEntriesOfTransaction(tx);
   await recordOperation(
@@ -254,7 +261,8 @@ export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
 async function applyUnheld(
   tx: UtsDb,
   input: OperationInput,
-  operationId: string
+  operationId: string,
+  feedMode: FeedMode
 ): Promise<OperationRow> {
   const { operation, subject, reason, sourceVersion } = input;
   const dbOperation = operationNames[operation];
@@ -369,7 +377,7 @@ async function applyUnheld(
               ? 'account_deleted'
               : 'account_recovery';
         const keep = deleting ? 1440 : 70;
-        counts = await revokeEverything(tx, subject, revokeReason, keep);
+        counts = await revokeEverything(tx, subject, revokeReason, keep, undefined, feedMode);
         if (!deleting) counts.flaggedBotKeys = await flagBotKeys(tx, input);
         if (block)
           await tx
@@ -391,7 +399,7 @@ async function applyUnheld(
         reason === 'apple_consent_revoked'
           ? reason
           : 'staff_signout';
-      const count = await endBrowserSessionsOf(tx, subject, browserReason);
+      const count = await endBrowserSessionsOf(tx, subject, browserReason, feedMode);
       counts = { browserSessions: count };
       changed = count > 0;
       break;
@@ -400,7 +408,7 @@ async function applyUnheld(
       event = 'device_sessions.ended';
       classUid = 3002;
       activityId = 2;
-      const count = await endDeviceGrantsOf(tx, subject, 'apple_consent_revoked');
+      const count = await endDeviceGrantsOf(tx, subject, 'apple_consent_revoked', feedMode);
       counts = { deviceGrants: count };
       changed = count > 0;
       break;
@@ -447,7 +455,8 @@ async function applyUnheld(
 
 export async function applySubjectOperation(
   tx: UtsDb,
-  input: OperationInput
+  input: OperationInput,
+  feedMode: FeedMode = 'credential'
 ): Promise<OperationRow> {
   if (!reasonAllowed(input.operation, input.reason)) rejectAuthorityEffect('22023');
   const { subject, workload, operation, reason, actor, sourceVersion } = input;
@@ -469,7 +478,7 @@ export async function applySubjectOperation(
         }
       : { outcome: effect.outcome, feedEntries: effect.feedEntries };
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
-  const result = await applyUnheld(tx, { ...input, operationId }, operationId);
+  const result = await applyUnheld(tx, { ...input, operationId }, operationId, feedMode);
   if (effect.kind === 'held') {
     const feedEntries: FeedEntry[] = 'feedEntries' in result ? result.feedEntries : [];
     await settleAuthorityEffect(tx, {

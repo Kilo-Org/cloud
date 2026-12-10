@@ -5,7 +5,7 @@ import { deviceSessions, refreshGrants, revocations, thirdPartyGrantFamilies } f
 import { grantFeedCutoff, thirdPartyFamilyFeedEligible } from './limits';
 
 // The import role can end grants but cannot read credential evidence.
-type FeedMode = 'credential' | 'conservative';
+export type FeedMode = 'credential' | 'conservative';
 
 export async function recordThirdPartyFamilyRevocations(
   tx: UtsDb,

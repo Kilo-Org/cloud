@@ -1,7 +1,7 @@
 import { and, eq, gt, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { browserSessions, refreshGrants, revocations, workflowGrants } from '../db/schema';
-import { endGrant } from '../grants/end';
+import { type FeedMode, endGrant } from '../grants/end';
 import { StoredFeedEntrySchema } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 import { revokeWorkflowGrant } from '../workflow-grants/store';
@@ -227,13 +227,18 @@ export async function revokeWebDevice(
   return { outcome: 'ended', feedEntries };
 }
 
-export async function endBrowserSessionsOf(tx: UtsDb, subject: string, reason: RevokeReason) {
+export async function endBrowserSessionsOf(
+  tx: UtsDb,
+  subject: string,
+  reason: RevokeReason,
+  feedMode: FeedMode
+) {
   const rows = await tx
     .update(browserSessions)
     .set({ ...endedAt, revokeReason: reason })
     .where(and(eq(browserSessions.accountId, subject), eq(browserSessions.status, 'active')))
     .returning({ id: browserSessions.id });
-  return rows.length + (await endSubjectSessionGrants(tx, subject, reason, true));
+  return rows.length + (await endSubjectSessionGrants(tx, subject, reason, true, feedMode));
 }
 
 /** A canonical lowercase or uppercase UUID text, so the guarded cast can never fail. */
@@ -290,15 +295,21 @@ export async function liveBrowserSessionFeedEntries(tx: UtsDb, subject: string) 
   return rows.map(row => StoredFeedEntrySchema.parse(row));
 }
 
-export async function endDeviceGrantsOf(tx: UtsDb, subject: string, reason: RevokeReason) {
-  return endSubjectSessionGrants(tx, subject, reason, false);
+export async function endDeviceGrantsOf(
+  tx: UtsDb,
+  subject: string,
+  reason: RevokeReason,
+  feedMode: FeedMode
+) {
+  return endSubjectSessionGrants(tx, subject, reason, false, feedMode);
 }
 
 async function endSubjectSessionGrants(
   tx: UtsDb,
   subject: string,
   reason: RevokeReason,
-  browser: boolean
+  browser: boolean,
+  feedMode: FeedMode
 ) {
   const rows = await tx
     .select({ id: refreshGrants.id })
@@ -312,7 +323,7 @@ async function endSubjectSessionGrants(
     );
   let ended = 0;
   for (const { id } of rows) {
-    if ((await endGrant(tx, 'first_party', id, reason, 'conservative')) !== null) ended++;
+    if ((await endGrant(tx, 'first_party', id, reason, feedMode)) !== null) ended++;
   }
   return ended;
 }

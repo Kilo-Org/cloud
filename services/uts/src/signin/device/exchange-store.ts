@@ -195,7 +195,14 @@ export async function exchangeDeviceCode(
     }
   }
   if (firstParty === undefined) {
-    return await exchangeThirdPartyDeviceCode(tx, input, stored.id, retry, authority);
+    return await exchangeThirdPartyDeviceCode(
+      tx,
+      input,
+      stored.id,
+      stored.accountId,
+      retry,
+      authority
+    );
   }
   const { clientClass, device, grantId, proof } = firstParty;
   const jkt = bytes(proof.jkt);
@@ -386,13 +393,14 @@ async function exchangeThirdPartyDeviceCode(
   tx: UtsDb,
   input: DeviceExchangeInput,
   id: string,
+  accountId: string | null,
   reused: boolean,
   authority: OrgAuthorityAnswer | null
 ): Promise<DeviceExchangeResult> {
   const { environment, clientId, refreshTokenHash } = input;
   if (reused) {
-    const accountId = await endGrant(tx, 'third_party', id, 'reuse_detected');
-    if (accountId === null) return { outcome: 'invalid_grant', feedEntries: [] };
+    const endedAccount = await endGrant(tx, 'third_party', id, 'reuse_detected');
+    if (endedAccount === null) return { outcome: 'invalid_grant', feedEntries: [] };
     await writeSignInAudit(
       tx,
       environment,
@@ -401,7 +409,7 @@ async function exchangeThirdPartyDeviceCode(
       99,
       'denied',
       'grant revoked',
-      accountId,
+      endedAccount,
       {
         clientId: await auditClientId(clientId),
         deviceCodeId: id,
@@ -410,6 +418,9 @@ async function exchangeThirdPartyDeviceCode(
     );
     return { outcome: 'invalid_grant', feedEntries: await feedEntriesOfTransaction(tx) };
   }
+  if (accountId === null) return { outcome: 'invalid_grant', feedEntries: [] };
+  // Approval can hold the issuance lock while waiting for consent withdrawal, which locks families.
+  const allowed = await grantIssuanceAllowed(tx, accountId, clientId, id);
 
   const familyTable = alias(thirdPartyGrantFamilies, 'family');
   const [family] = await tx
@@ -431,18 +442,19 @@ async function exchangeThirdPartyDeviceCode(
     .where(
       and(
         eq(familyTable.id, id),
+        eq(familyTable.accountId, accountId),
         eq(familyTable.clientId, clientId),
         eq(familyTable.status, 'active'),
-        gt(familyTable.expiresAt, now),
+        gt(familyTable.expiresAt, sql`clock_timestamp()`),
         eq(thirdPartyClients.status, 'active'),
-        gt(thirdPartyClients.cacheExpiresAt, now),
+        gt(thirdPartyClients.cacheExpiresAt, sql`clock_timestamp()`),
         declaresDeviceGrant,
         eq(thirdPartyConsents.status, 'active')
       )
     )
     .for('update', { of: familyTable });
   if (!family) return { outcome: 'invalid_grant', feedEntries: [] };
-  const { accountId, orgId, authTime, amr } = family;
+  const { orgId, authTime, amr } = family;
   // An approval that committed after the pre-read leaves no authority for its organization. The
   // caller must roll back and resolve it: treating that as a personal grant would skip the
   // organization's live authority entirely.
@@ -498,7 +510,6 @@ async function exchangeThirdPartyDeviceCode(
   const chosen = selectTokenScopes(family.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
-  const allowed = await grantIssuanceAllowed(tx, accountId, clientId, id);
   if (!allowed) {
     const [live] = await tx
       .select({ id: code.id })

@@ -2853,6 +2853,39 @@ under the row lock, applies the existing `status_transition_id` ordering, and
 broadcasts `session.status.updated` through the existing UserConnectionDO. A browser
 still uses one user-level WebSocket for the whole sidebar, not one per session.
 
+The same user socket carries the open page's live state, through the sibling
+`SESSION_INGEST.publishCloudAgentSessionLiveState` publication and the same
+UserConnectionDO fan-out. Each frame is `{ type: 'system', event, data }` with a
+versioned payload: `cloud.wakeup.updated` only says the wakeup may have changed
+(it is scheduled, cancelled, fired, fails, or is cancelled by rollout or
+teardown), so the browser reads `getWakeup` and the prompt stays there;
+`cloud.background.activity.changed` only says the wrapper's activity inventory may
+have changed, so the browser reads `session.background` then and not once per
+transcript event; `cloud.sandbox.status` carries the sandbox snapshot. The Session DO coalesces activity changes with a
+one-second leading/trailing window on its alarm, so a burst of shell or subagent
+events becomes one publication. Sandbox status is republished from the sandbox
+status stream the Session DO proxies while a chat stream socket is open, and a
+client bootstrap read reopens that proxy if the object was evicted. The proxy
+exists only while an attended workspace socket exists: a chat stream socket or a
+bridged browser terminal socket. With neither, the toolbar badge reads the status
+once on mount, on user-socket reconnect and on window focus, and no proxy is
+opened for an unattended session. Ingest proves on every publication that the
+owner still reaches the exact session and its organization, so a removed
+organization member's still-open socket receives nothing the reads would refuse,
+and an organization frame skips a subscription-only viewer socket whose
+organization reads are restricted. A sandbox frame names the worktree whose
+sandbox it describes, so every chat of that worktree applies the same snapshot.
+Wakeup frames are read triggers and carry only the session and its scope: the
+browser cancels any in-flight read of the exact wakeup key and refetches it, so a
+delayed mount or reconnect response cannot restore a cancelled bar. The personal
+and organization roster's session events are read triggers in the same way,
+coalesced to at most one read per key per short window, and never write the cache;
+the UTS-scoped roster keeps its base 10 s `activeSessions.list` poll because a
+tenant CLI claim or release sends no signal on this socket. Sandbox snapshots are applied in observation order, so a late
+publication or a delayed read cannot replace a newer status. Every frame is a
+replacement snapshot or a read trigger, so a reconnecting browser converges with
+one bootstrap read and never duplicates rows.
+
 Kilo v2 has no session-ingest client, so the same publication also carries what that
 client writes for Kilo v1. `lastActivityAt` is the receipt time of the latest event
 that wrote the transcript (`TRANSCRIPT_EVENT_TYPES` in `list-status.ts`); ingest

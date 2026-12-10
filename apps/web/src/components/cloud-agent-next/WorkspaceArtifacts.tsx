@@ -18,6 +18,8 @@ import {
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import type { WorkspaceArtifactEntry } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 import { useWorkspaceArtifacts } from './useWorkspaceArtifacts';
+import { subscribeSandboxStatus } from './sandbox-status-push';
+import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
 import {
   formatWorkspaceArtifactSize,
   groupWorkspaceArtifactsByFolder,
@@ -38,6 +40,8 @@ export function WorkspaceArtifactsButton({
 }: {
   userId: string;
   cloudAgentSessionId: string;
+  /** The worktree scope its chats share; falls back to the chat id. */
+  sandboxScopeId?: string | null;
   organizationId?: string;
   open: boolean;
   onToggle: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -76,6 +80,7 @@ export function WorkspaceArtifactsButton({
 export function WorkspaceArtifactsView({
   userId,
   cloudAgentSessionId,
+  sandboxScopeId,
   organizationId,
   open,
   readOnly,
@@ -85,6 +90,8 @@ export function WorkspaceArtifactsView({
 }: {
   userId: string;
   cloudAgentSessionId: string;
+  /** The worktree scope its chats share; falls back to the chat id. */
+  sandboxScopeId?: string | null;
   organizationId?: string;
   open: boolean;
   readOnly: boolean;
@@ -165,7 +172,19 @@ export function WorkspaceArtifactsView({
     retry: false,
   });
 
-  const status = sandboxStatus.data?.status;
+  // The pushed snapshot is the live evidence; the on-open read only covers a
+  // panel opened before the first frame arrived.
+  const [pushedSandbox, setPushedSandbox] = useState<SandboxStatusSnapshot | null>(null);
+  useEffect(
+    () =>
+      subscribeSandboxStatus({
+        scopeId: sandboxScopeId ?? cloudAgentSessionId,
+        onSnapshot: setPushedSandbox,
+        onDisconnected: () => undefined,
+      }),
+    [cloudAgentSessionId, sandboxScopeId]
+  );
+  const status = pushedSandbox?.status ?? sandboxStatus.data?.status;
   const sandboxNotRunning = isSandboxNotRunning(status);
 
   return (

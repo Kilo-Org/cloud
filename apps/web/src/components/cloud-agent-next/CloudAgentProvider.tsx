@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Provider as JotaiProvider, createStore } from 'jotai';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
@@ -45,6 +45,30 @@ import {
 const ManagerContext = createContext<SessionManager | null>(null);
 const UserWebConnectionContext = createContext<UserWebConnection | null>(null);
 const CloudAgentContext = createContext<WorktreeReviewSendApi | null>(null);
+/**
+ * The confirmed sign-in recovery state. `authFailureAt` advances when the
+ * browser could not mint a user-socket ticket because its sign-in expired;
+ * `recoveryRequired` is set only after a session check confirms it, and is kept
+ * at the provider so a worktree switch (which remounts the indicator) keeps it.
+ */
+type AuthRecovery = {
+  authFailureAt: number;
+  recoveryRequired: boolean;
+  setRecoveryRequired: (required: boolean) => void;
+};
+const noopAuthRecovery: AuthRecovery = {
+  authFailureAt: 0,
+  recoveryRequired: false,
+  setRecoveryRequired: () => undefined,
+};
+const AuthRecoveryContext = createContext<AuthRecovery>(noopAuthRecovery);
+
+function isUnauthorizedTicketError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  if (!('data' in error) || typeof error.data !== 'object' || error.data === null) return false;
+  const data = error.data as { httpStatus?: unknown; code?: unknown };
+  return data.httpStatus === 401 || data.code === 'UNAUTHORIZED';
+}
 
 /** Historical and child transcripts must not inherit live interaction handlers. */
 export function ReadOnlyCloudAgentBoundary({ children }: { children: ReactNode }) {
@@ -100,6 +124,8 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
   const transcriptScopeRef = useRef(transcriptCacheScope(userId, organizationId ?? null));
   transcriptScopeRef.current = transcriptCacheScope(userId, organizationId ?? null);
 
+  const [authFailureAt, setAuthFailureAt] = useState(0);
+  const [recoveryRequired, setRecoveryRequired] = useState(false);
   const sharedConnectionRef = useRef<ReturnType<typeof createUserWebConnection> | null>(null);
   if (!SESSION_INGEST_WS_URL) {
     throw new Error('NEXT_PUBLIC_SESSION_INGEST_WS_URL is required for Cloud Agent sessions');
@@ -108,8 +134,17 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
     sharedConnectionRef.current = createUserWebConnection({
       websocketUrl: `${SESSION_INGEST_WS_URL}/api/user/web`,
       getAuthToken: async () => {
-        const result = await trpcClient.activeSessions.createWebTicket.mutate();
-        return result.token;
+        try {
+          const result = await trpcClient.activeSessions.createWebTicket.mutate();
+          // A fresh ticket proves the sign-in works again.
+          setRecoveryRequired(false);
+          return result.token;
+        } catch (error) {
+          // Only a confirmed end of the browser session: an access refusal must
+          // not offer a sign-in the user cannot use.
+          if (isUnauthorizedTicketError(error)) setAuthFailureAt(Date.now());
+          throw error;
+        }
       },
       lifecycleHooks: createBrowserLifecycleHooks(),
     });
@@ -478,7 +513,11 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
       <UserWebConnectionContext.Provider value={sharedConnection}>
         <ManagerContext.Provider value={managerRef.current}>
           <CloudAgentContext.Provider value={reviewSendRef.current}>
-            <MarkdownParseCacheProvider>{children}</MarkdownParseCacheProvider>
+            <AuthRecoveryContext.Provider
+              value={{ authFailureAt, recoveryRequired, setRecoveryRequired }}
+            >
+              <MarkdownParseCacheProvider>{children}</MarkdownParseCacheProvider>
+            </AuthRecoveryContext.Provider>
           </CloudAgentContext.Provider>
         </ManagerContext.Provider>
       </UserWebConnectionContext.Provider>
@@ -504,4 +543,13 @@ export function useManager(): SessionManager {
 
 export function useUserWebConnection(): UserWebConnection | null {
   return useContext(UserWebConnectionContext);
+}
+
+/**
+ * The confirmed sign-in recovery state shared with the sandbox indicator: the
+ * ticket failure token, whether a confirmed recovery is still required, and the
+ * setter that clears it on recovery.
+ */
+export function useAuthRecovery(): AuthRecovery {
+  return useContext(AuthRecoveryContext);
 }

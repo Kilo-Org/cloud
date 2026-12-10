@@ -140,6 +140,7 @@ jest.mock('./use-preview', () => ({
 jest.mock('./CloudAgentProvider', () => ({
   useManager: () => mockManager,
   useCloudAgent: () => ({}),
+  useUserWebConnection: () => null,
 }));
 jest.mock('./resume-anchor', () => ({
   planResumeAttempt: () => mockPlanResumeAttempt(),

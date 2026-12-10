@@ -72,7 +72,6 @@ export function useWorkspaceArtifacts({
           ),
     enabled: enabled && sandboxStatusEnabled,
     staleTime: 30_000,
-    refetchInterval: enabled && sandboxStatusEnabled ? 30_000 : false,
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
     retry: false,

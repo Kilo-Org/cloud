@@ -10,8 +10,7 @@ import {
   SANDBOX_STATUS_DETAIL_MESSAGES,
   type SandboxLifecycleStatus,
 } from '@/routers/cloud-agent-next-schemas';
-import { subscribeSandboxStatus } from './sandbox-status-stream';
-import { fetchSandboxStatusTicket } from './sandbox-status-ticket';
+import { subscribeSandboxStatus } from './sandbox-status-push';
 import { loadGhostty } from './ghostty-wasm';
 import type { TerminalClientFailureCode } from '@/lib/cloud-agent-next/terminal-client-failure';
 import {
@@ -58,6 +57,7 @@ type TerminalStreamMode = 'pending' | 'raw' | 'persistent';
 
 export function useCloudAgentTerminal({
   cloudAgentSessionId,
+  sandboxScopeId,
   organizationId,
   enabled,
   active,
@@ -65,6 +65,8 @@ export function useCloudAgentTerminal({
   onPtyIdChange,
 }: {
   cloudAgentSessionId: string | null | undefined;
+  /** The worktree scope its chats share; falls back to the chat id. */
+  sandboxScopeId?: string | null;
   organizationId?: string;
   enabled: boolean;
   active: boolean;
@@ -117,9 +119,6 @@ export function useCloudAgentTerminal({
   const reportFailure = useMutation(
     trpc.cloudAgentNext.reportTerminalClientFailure.mutationOptions({ retry: false })
   );
-  const reportSandboxStreamFailure = useMutation(
-    trpc.cloudAgentNext.reportSandboxStatusStreamFailure.mutationOptions({ retry: false })
-  );
 
   const personalCreateRef = useRef(personalCreate.mutateAsync);
   const orgCreateRef = useRef(orgCreate.mutateAsync);
@@ -130,7 +129,6 @@ export function useCloudAgentTerminal({
   const personalCloseRef = useRef(personalClose.mutate);
   const orgCloseRef = useRef(orgClose.mutate);
   const reportFailureRef = useRef(reportFailure.mutate);
-  const reportSandboxStreamFailureRef = useRef(reportSandboxStreamFailure.mutate);
 
   personalCreateRef.current = personalCreate.mutateAsync;
   orgCreateRef.current = orgCreate.mutateAsync;
@@ -141,7 +139,6 @@ export function useCloudAgentTerminal({
   personalCloseRef.current = personalClose.mutate;
   orgCloseRef.current = orgClose.mutate;
   reportFailureRef.current = reportFailure.mutate;
-  reportSandboxStreamFailureRef.current = reportSandboxStreamFailure.mutate;
 
   const createTerminal = useCallback(
     (input: { cloudAgentSessionId: string; cols?: number; rows?: number }) => {
@@ -203,27 +200,12 @@ export function useCloudAgentTerminal({
   useEffect(() => {
     if (!enabled || !cloudAgentSessionId) return;
 
-    let disposed = false;
-    const unsubscribe = subscribeSandboxStatus({
-      baseUrl: CLOUD_AGENT_NEXT_WS_URL,
-      sessionId: cloudAgentSessionId,
-      getTicket: () =>
-        fetchSandboxStatusTicket({
-          cloudAgentSessionId,
-          ...(organizationId === undefined ? {} : { organizationId }),
-        }),
-      onStreamFailure: code => reportSandboxStreamFailureRef.current({ code }),
-      onSnapshot: snapshot => {
-        if (!disposed) applySandboxStatusRef.current(snapshot.status);
-      },
+    return subscribeSandboxStatus({
+      scopeId: sandboxScopeId ?? cloudAgentSessionId,
+      onSnapshot: snapshot => applySandboxStatusRef.current(snapshot.status),
       onDisconnected: () => undefined,
     });
-
-    return () => {
-      disposed = true;
-      unsubscribe();
-    };
-  }, [cloudAgentSessionId, enabled, organizationId, statusRestartKey]);
+  }, [cloudAgentSessionId, enabled, sandboxScopeId, statusRestartKey]);
 
   useEffect(() => {
     if (!enabled || !cloudAgentSessionId) return;

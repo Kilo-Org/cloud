@@ -984,6 +984,71 @@ describe('UserConnectionDO', () => {
       expect(cliWs.send).not.toHaveBeenCalled();
     });
 
+    it('broadcasts a live-state frame to every web socket of the owner', async () => {
+      const { doInstance, mockCtx } = setup();
+      const first = addWebSocket(mockCtx, 'tab-1');
+      const second = addWebSocket(mockCtx, 'tab-2');
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+
+      const result = await doInstance.notifySessionEvent({
+        type: 'cloud.wakeup.updated',
+        data: {
+          v: 1,
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          organizationId: null,
+        },
+      });
+
+      expect(result).toEqual({ delivered: 2 });
+      for (const webWs of [first, second]) {
+        expect(parseSent(webWs)).toEqual({
+          type: 'system',
+          event: 'cloud.wakeup.updated',
+          data: {
+            v: 1,
+            cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+            organizationId: null,
+          },
+        });
+      }
+      expect(cliWs.send).not.toHaveBeenCalled();
+    });
+
+    it('keeps organization live-state away from subscription-only web sockets', async () => {
+      const { doInstance, mockCtx } = setup();
+      const browser = addWebSocket(mockCtx, 'browser');
+      const restricted = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'restricted',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        replaced: 'subscription',
+      });
+      mockCtx.addSocket(restricted);
+      const data = {
+        v: 1 as const,
+        cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        organizationId: 'org-1',
+      };
+
+      const result = await doInstance.notifySessionEvent({ type: 'cloud.wakeup.updated', data });
+
+      expect(result).toEqual({ delivered: 1 });
+      expect(parseSent(browser)).toEqual({
+        type: 'system',
+        event: 'cloud.wakeup.updated',
+        data,
+      });
+      expect(restricted.send).not.toHaveBeenCalled();
+
+      const personal = await doInstance.notifySessionEvent({
+        type: 'cloud.wakeup.updated',
+        data: { ...data, organizationId: null },
+      });
+      expect(personal).toEqual({ delivered: 2 });
+      expect(restricted.send).toHaveBeenCalledTimes(1);
+    });
+
     it('does not send session frames after a viewer grant expires', async () => {
       const { doInstance, mockCtx } = setup();
       const cli = addCliSocket(mockCtx, 'cli-1');

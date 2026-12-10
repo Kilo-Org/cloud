@@ -3,6 +3,7 @@ import {
   cloudAgentChildSessionLineageSchema,
   cloudAgentSessionIdSchema,
 } from './cloud-agent-session-scope';
+import { type PublishCloudAgentSessionLiveStateParams } from './cloud-agent-live-state';
 import {
   cloudAgentWorktreeIdSchema,
   type CloudAgentWorktreeId,
@@ -1682,6 +1683,9 @@ export const getSessionMessagesPageInputSchema = z
 
 export type SessionIngestRpcMethods = {
   publishCloudAgentSessionStatus: (params: PublishCloudAgentSessionStatusParams) => Promise<void>;
+  publishCloudAgentSessionLiveState: (
+    params: PublishCloudAgentSessionLiveStateParams
+  ) => Promise<void>;
   recordCloudAgentSessionHarness: (
     params: RecordCloudAgentSessionHarnessParams
   ) => Promise<boolean>;

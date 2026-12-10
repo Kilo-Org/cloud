@@ -4,6 +4,7 @@ import {
   environmentBuildLogsSchema,
   environmentBuildRequestResultSchema,
   environmentBuildStatusSchema,
+  environmentBuildSummarySchema,
 } from '../shared/environment-build-status.js';
 import { resolveEnvironmentBuildTarget } from '../environment-build/target.js';
 import { requestContext } from '../request-context.js';
@@ -23,6 +24,11 @@ const BUILD_CLAIM_MS = 2 * 60_000;
 
 function buildIdOf(c: { req: { param(name: string): string | undefined } }): string {
   return c.req.param('buildId') ?? '';
+}
+
+/** A build id is the coordinator's immutable UUID; anything else names no build. */
+function isBuildId(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 
 /**
@@ -123,6 +129,21 @@ export const environmentBuildHandlers = {
     return json(environmentBuildStatusSchema.parse(status));
   },
 
+  'GET /v1/environments/:id/builds/:buildId': async c => {
+    const auth = requireAuth(c);
+    const id = c.req.param('id') ?? '';
+    const buildId = buildIdOf(c);
+    // The literal `current` route is registered first; this route only reads a real id.
+    if (!isBuildId(buildId)) throw notFound('No such build');
+    await requireEnvironmentAccess(c.env, auth, id, 'read');
+    const build = await c.env.ENVIRONMENT_BUILD.getByName(id).build({
+      environmentId: id,
+      buildId,
+    });
+    if (build === null) throw notFound('No such build');
+    return json(environmentBuildSummarySchema.parse(build));
+  },
+
   'GET /v1/environments/:id/builds/:buildId/logs': async c => {
     const auth = requireAuth(c);
     const id = c.req.param('id') ?? '';
@@ -152,6 +173,7 @@ export const environmentBuildHandlers = {
   Record<
     | 'POST /v1/environments/:id/builds'
     | 'GET /v1/environments/:id/builds/current'
+    | 'GET /v1/environments/:id/builds/:buildId'
     | 'GET /v1/environments/:id/builds/:buildId/logs'
     | 'POST /v1/environments/:id/builds/:buildId/cancel',
     V1Handler

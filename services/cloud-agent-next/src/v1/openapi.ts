@@ -65,6 +65,7 @@ import {
   environmentBuildLogsSchema,
   environmentBuildRequestResultSchema,
   environmentBuildStatusSchema,
+  environmentBuildSummarySchema,
 } from '../shared/environment-build-status.js';
 
 type Success = {
@@ -329,6 +330,10 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'GET /v1/environments/:id/builds/current': {
     summary: 'Read the current and latest build, the published snapshot and its staleness',
     success: { status: 200, schema: environmentBuildStatusSchema },
+  },
+  'GET /v1/environments/:id/builds/:buildId': {
+    summary: 'Read one immutable build by its id. A build of another environment is not found',
+    success: { status: 200, schema: environmentBuildSummarySchema },
   },
   'GET /v1/environments/:id/builds/:buildId/logs': {
     summary: 'Read a build log page. Requires environment management access',

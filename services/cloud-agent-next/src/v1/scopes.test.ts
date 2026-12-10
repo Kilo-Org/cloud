@@ -99,6 +99,7 @@ describe('the /v1 route-scope map', () => {
       'GET /v1/environments',
       'GET /v1/environments/:id',
       'GET /v1/environments/:id/builds/current',
+      'GET /v1/environments/:id/builds/:buildId',
       'GET /v1/profiles',
       'GET /v1/profiles/:id',
     ];

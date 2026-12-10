@@ -110,6 +110,12 @@ export const V1_ROUTES = [
     method: 'GET',
     path: '/v1/environments/:id/builds/current',
   },
+  // Registered after `current`, so the literal path is never read as a build id.
+  {
+    id: 'GET /v1/environments/:id/builds/:buildId',
+    method: 'GET',
+    path: '/v1/environments/:id/builds/:buildId',
+  },
   {
     id: 'GET /v1/environments/:id/builds/:buildId/logs',
     method: 'GET',
@@ -201,6 +207,7 @@ export const SANDBOX_V1_ROUTE_SCOPES: Readonly<Record<V1RouteId, readonly Sandbo
   'DELETE /v1/environments/:id': [config],
   'POST /v1/environments/:id/builds': [config],
   'GET /v1/environments/:id/builds/current': [use, config, read],
+  'GET /v1/environments/:id/builds/:buildId': [use, config, read],
   'GET /v1/environments/:id/builds/:buildId/logs': [config],
   'POST /v1/environments/:id/builds/:buildId/cancel': [config],
   'GET /v1/profiles': [use, config, read],

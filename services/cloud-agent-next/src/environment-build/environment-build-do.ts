@@ -30,6 +30,7 @@ import type {
 import type {
   EnvironmentBuildCancelResult,
   EnvironmentBuildLogs,
+  EnvironmentBuildSummary,
   EnvironmentBuildRequestResult,
   EnvironmentBuildStatus,
 } from '../shared/environment-build-status.js';
@@ -267,6 +268,17 @@ export class EnvironmentBuild extends DurableObject<Env> {
     return await (
       await this.coordinatorFor(input.environmentId)
     ).status(input.configurationRevision, input.owner);
+  }
+
+  /**
+   * One stored build addressed by its immutable id. The object is bound to one
+   * environment, so a build of another environment is absent here.
+   */
+  async build(input: {
+    environmentId: string;
+    buildId: string;
+  }): Promise<EnvironmentBuildSummary | null> {
+    return (await this.coordinatorFor(input.environmentId)).build(input.buildId);
   }
 
   async logs(input: {

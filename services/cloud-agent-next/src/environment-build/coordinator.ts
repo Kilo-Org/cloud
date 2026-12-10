@@ -623,6 +623,12 @@ export class EnvironmentBuildCoordinator {
     };
   }
 
+  /** One stored build of this environment, or null for a build this environment never had. */
+  build(buildId: string): EnvironmentBuildSummary | null {
+    const build = this.deps.store.build(buildId);
+    return build === null ? null : summarize(build);
+  }
+
   logs(buildId: string, cursor: number | undefined, limit: number): EnvironmentBuildLogs | null {
     const build = this.deps.store.build(buildId);
     if (build === null) return null;

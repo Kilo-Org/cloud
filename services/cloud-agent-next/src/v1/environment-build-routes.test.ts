@@ -20,7 +20,8 @@ const requestBuild = vi.fn();
 const status = vi.fn();
 const logs = vi.fn();
 const cancel = vi.fn();
-const build = () => ({ requestBuild, status, logs, cancel });
+const getBuild = vi.fn();
+const stub = () => ({ requestBuild, status, logs, cancel, build: getBuild });
 
 vi.mock('./environments.js', () => ({
   requireEnvironmentAccess: (...args: unknown[]) => requireEnvironmentAccess(...args),
@@ -66,7 +67,7 @@ function context(
   });
   rememberAuth(raw, auth);
   return {
-    env: { ENVIRONMENT_BUILD: { getByName: () => build() } },
+    env: { ENVIRONMENT_BUILD: { getByName: () => stub() } },
     req: {
       url,
       raw,
@@ -332,5 +333,134 @@ describe('build reads', () => {
       environmentId,
       'manage'
     );
+  });
+});
+
+const buildSummary = {
+  buildId,
+  revision: 2,
+  trigger: 'manual' as const,
+  state: 'succeeded' as const,
+  outcome: 'succeeded' as const,
+  step: null,
+  failureReason: null,
+  failureDetail: null,
+  sourceCommit: 'a'.repeat(40),
+  sourceBranch: 'main',
+  setupDurationMs: 1_200,
+  createdAt: 1,
+  finishedAt: 2,
+  cleanup: 'confirmed' as const,
+  logTruncated: false,
+};
+
+describe('GET /v1/environments/:id/builds/:buildId', () => {
+  const read = environmentBuildHandlers['GET /v1/environments/:id/builds/:buildId'];
+
+  it('reads one immutable build with member access', async () => {
+    getBuild.mockResolvedValue(buildSummary);
+    const response = await read(
+      context(`https://x.test/v1/environments/${environmentId}/builds/${buildId}`, {
+        id: environmentId,
+        buildId,
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(buildSummary);
+    expect(requireEnvironmentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      auth,
+      environmentId,
+      'read'
+    );
+    expect(getBuild).toHaveBeenCalledWith({ environmentId, buildId });
+  });
+
+  it('answers an unknown build id with 404', async () => {
+    getBuild.mockResolvedValue(null);
+    const error = await failure(
+      read(
+        context(`https://x.test/v1/environments/${environmentId}/builds/${buildId}`, {
+          id: environmentId,
+          buildId,
+        })
+      )
+    );
+    expect(error.status).toBe(404);
+  });
+
+  it('refuses an id that is not a build id without reading the build', async () => {
+    const error = await failure(
+      read(
+        context(`https://x.test/v1/environments/${environmentId}/builds/not-a-build`, {
+          id: environmentId,
+          buildId: 'not-a-build',
+        })
+      )
+    );
+    expect(error.status).toBe(404);
+    expect(requireEnvironmentAccess).not.toHaveBeenCalled();
+    expect(getBuild).not.toHaveBeenCalled();
+  });
+
+  it('answers a build of another environment with 404', async () => {
+    const otherBuildId = '00000000-0000-4000-8000-0000000000c9';
+    getBuild.mockResolvedValue(null);
+    const error = await failure(
+      read(
+        context(`https://x.test/v1/environments/${environmentId}/builds/${otherBuildId}`, {
+          id: environmentId,
+          buildId: otherBuildId,
+        })
+      )
+    );
+    expect(error.status).toBe(404);
+    // The read is scoped to the environment in the URL; the other environment's build is absent.
+    expect(getBuild).toHaveBeenCalledWith({ environmentId, buildId: otherBuildId });
+  });
+
+  it('answers another tenant with 404 before the build read', async () => {
+    requireEnvironmentAccess.mockRejectedValue(
+      new V1Failure(404, 'not_found', 'No such environment')
+    );
+    const error = await failure(
+      read(
+        context(`https://x.test/v1/environments/${environmentId}/builds/${buildId}`, {
+          id: environmentId,
+          buildId,
+        })
+      )
+    );
+    expect(error.status).toBe(404);
+    expect(getBuild).not.toHaveBeenCalled();
+  });
+
+  it('serves the Location an accepted build request returns', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: 'request-1',
+      complete,
+      fail: vi.fn(),
+    });
+    requestBuild.mockResolvedValue({ status: 'accepted', buildId, created: true });
+    const accepted = await environmentBuildHandlers['POST /v1/environments/:id/builds'](
+      context(
+        `https://x.test/v1/environments/${environmentId}/builds`,
+        { id: environmentId },
+        { expectedRevision: 2 },
+        { 'idempotency-key': 'k1' }
+      )
+    );
+    expect(accepted.status).toBe(202);
+    const location = accepted.headers.get('location') ?? '';
+    expect(location).toBe(`/v1/environments/${environmentId}/builds/${buildId}`);
+
+    getBuild.mockResolvedValue(buildSummary);
+    const followed = await read(
+      context(`https://x.test${location}`, { id: environmentId, buildId })
+    );
+    expect(followed.status).toBe(200);
+    expect(await followed.json()).toEqual(buildSummary);
   });
 });

@@ -34,6 +34,8 @@ export type PaginatedRawDataResponse = {
 
 export type GroupedDataResponse = {
   data: GroupedData[];
+  /** True when the groups exceeded the server cap and only the first ones were returned. */
+  truncated: boolean;
   classificationPerformed?: boolean;
 };
 

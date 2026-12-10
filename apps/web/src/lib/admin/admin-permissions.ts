@@ -21,6 +21,10 @@ export function userCanExportOrgUsage(user: User): boolean {
   return user.is_admin && user.can_export_org_usage;
 }
 
+export function userCanUseInternalReadProxy(user: User): boolean {
+  return user.is_admin && user.can_use_internal_read_proxy;
+}
+
 // Permission checks read the primary so a granted or revoked permission
 // applies to a session that is already signed in.
 export async function currentUserHasPermission(
@@ -52,4 +56,8 @@ export function canCurrentUserExportApiRequestLogs(kiloUserId: string): Promise<
 
 export function canCurrentUserExportOrgUsage(kiloUserId: string): Promise<boolean> {
   return currentUserHasPermission(kiloUserId, userCanExportOrgUsage);
+}
+
+export function canCurrentUserUseInternalReadProxy(kiloUserId: string): Promise<boolean> {
+  return currentUserHasPermission(kiloUserId, userCanUseInternalReadProxy);
 }

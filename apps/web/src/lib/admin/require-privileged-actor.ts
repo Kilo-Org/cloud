@@ -18,6 +18,7 @@ import {
 import {
   userCanExportApiRequestLogs,
   userCanExportOrgUsage,
+  userCanUseInternalReadProxy,
   userCanViewSessions,
   userIsSuperadmin,
 } from '@/lib/admin/admin-permissions';
@@ -29,7 +30,8 @@ export type PrivilegedPermission =
   | 'credit_manager'
   | 'session_viewer'
   | 'api_request_log_exporter'
-  | 'org_usage_exporter';
+  | 'org_usage_exporter'
+  | 'internal_read_proxy_user';
 
 type GuardContext = StaffAuthorityContext & { tokenSource?: string | null };
 
@@ -57,6 +59,10 @@ const permissionRules: Record<
   org_usage_exporter: {
     allowed: user => userCanExportOrgUsage(user),
     message: 'Organization usage export permission required',
+  },
+  internal_read_proxy_user: {
+    allowed: user => userCanUseInternalReadProxy(user),
+    message: 'Internal read proxy permission required',
   },
 };
 
@@ -130,6 +136,7 @@ export async function requirePrivilegedActor(
         canManageCredits: userCanManageCredits(currentUser),
         canExportApiRequestLogs: userCanExportApiRequestLogs(currentUser),
         canExportOrgUsage: userCanExportOrgUsage(currentUser),
+        canUseInternalReadProxy: userCanUseInternalReadProxy(currentUser),
       },
       stepUp,
     }),

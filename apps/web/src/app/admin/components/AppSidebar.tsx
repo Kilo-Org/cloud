@@ -244,6 +244,11 @@ const productEngineeringItems: MenuItem[] = [
     url: '/admin/secrets',
     icon: () => <KeyRound />,
   },
+  {
+    title: () => 'Read Proxy',
+    url: '/admin/read-proxy',
+    icon: () => <KeyRound />,
+  },
 ];
 
 const analyticsObservabilityItems: MenuItem[] = [
@@ -328,6 +333,7 @@ type AppSidebarViewProps = {
   pendingDisputesCount?: number;
   canViewSessions?: boolean;
   canExportOrgUsage?: boolean;
+  canUseInternalReadProxy?: boolean;
   isSuperadmin?: boolean;
   supportAccessEnabled?: boolean;
 } & React.ComponentProps<typeof Sidebar>;
@@ -338,6 +344,7 @@ export function AppSidebarView({
   pendingDisputesCount = 0,
   canViewSessions = false,
   canExportOrgUsage = false,
+  canUseInternalReadProxy = false,
   isSuperadmin = false,
   supportAccessEnabled = false,
   ...props
@@ -375,6 +382,7 @@ export function AppSidebarView({
                 {section.items
                   .filter(item => item.url !== '/admin/session-traces' || canViewSessions)
                   .filter(item => item.url !== '/admin/org-usage-export' || canExportOrgUsage)
+                  .filter(item => item.url !== '/admin/read-proxy' || canUseInternalReadProxy)
                   .filter(item => item.url !== '/admin/action-audit-log' || isSuperadmin)
                   .filter(item => item.url !== '/admin/support-access' || supportAccessEnabled)
                   .map(item => {
@@ -428,7 +436,8 @@ export function AppSidebar({
 >) {
   const pathname = usePathname();
   const trpc = useTRPC();
-  const { canViewSessions, canExportOrgUsage, isSuperadmin } = useAdminPermissions();
+  const { canViewSessions, canExportOrgUsage, canUseInternalReadProxy, isSuperadmin } =
+    useAdminPermissions();
   const disputesSummaryQuery = useQuery({
     ...trpc.admin.disputes.summary.queryOptions(),
     staleTime: DISPUTES_SUMMARY_STALE_TIME_MS,
@@ -442,6 +451,7 @@ export function AppSidebar({
       pendingDisputesCount={pendingDisputesCount}
       canViewSessions={canViewSessions}
       canExportOrgUsage={canExportOrgUsage}
+      canUseInternalReadProxy={canUseInternalReadProxy}
       isSuperadmin={isSuperadmin}
       supportAccessEnabled={supportAccessEnabled}
     >

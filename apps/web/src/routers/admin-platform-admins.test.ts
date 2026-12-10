@@ -2,6 +2,7 @@ import { describe, test, expect } from '@jest/globals';
 import { eq, and, isNull } from 'drizzle-orm';
 import {
   admin_action_audit_logs,
+  internal_read_proxy_revocations,
   kilocode_users,
   support_access_grants,
   passkey_credentials,
@@ -282,6 +283,7 @@ describe('admin.users.setPlatformAdminAccess — grant', () => {
     expect(updated.can_manage_credits).toBe(false);
     expect(updated.can_export_api_request_logs).toBe(false);
     expect(updated.can_export_org_usage).toBe(false);
+    expect(updated.can_use_internal_read_proxy).toBe(false);
     expect(updated.web_session_pepper).not.toBe('before-grant-pepper');
     // Grant must rotate api_token_pepper so pre-grant bearer tokens can't
     // inherit admin capability.
@@ -415,6 +417,7 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
       can_view_sessions: true,
       can_export_api_request_logs: true,
       can_export_org_usage: true,
+      can_use_internal_read_proxy: true,
       web_session_pepper: 'before-revoke-pepper',
       api_token_pepper: 'before-revoke-api-pepper',
     });
@@ -434,6 +437,20 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
     expect(updated.can_manage_credits).toBe(false);
     expect(updated.can_export_api_request_logs).toBe(false);
     expect(updated.can_export_org_usage).toBe(false);
+    expect(updated.can_use_internal_read_proxy).toBe(false);
+    expect(updated.internal_read_proxy_generation).toBe(2);
+    const revocations = await db
+      .select()
+      .from(internal_read_proxy_revocations)
+      .where(eq(internal_read_proxy_revocations.user_id, target.id));
+    expect(revocations).toEqual([
+      expect.objectContaining({
+        target_generation: 2,
+        reason: 'admin_revoked',
+        delivered_at: null,
+        attempt_count: 0,
+      }),
+    ]);
     expect(updated.web_session_pepper).not.toBe('before-revoke-pepper');
     // Revoke must rotate api_token_pepper so pre-revoke bearer tokens lose
     // their admin capability immediately.
@@ -676,6 +693,56 @@ describe('admin.users.setAdminPermissions', () => {
     expect(notes.map(note => note.note_content).sort()).toEqual([
       'Granted organization usage export access.',
       'Revoked organization usage export access.',
+    ]);
+  });
+
+  test('grants and revokes internal read proxy access, enqueueing a revocation only on revoke', async () => {
+    const admin = await insertQualifyingAdmin();
+    const target = await insertQualifyingAdmin({ can_export_org_usage: true });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const granted = await caller.admin.users.setAdminPermissions({
+      userId: target.id,
+      permissions: { canUseInternalReadProxy: true },
+    });
+
+    expect(granted).toMatchObject({
+      changed: true,
+      user: { can_use_internal_read_proxy: true, can_export_org_usage: true },
+    });
+    expect((await getUser(target.id)).internal_read_proxy_generation).toBe(1);
+    expect(
+      await db
+        .select()
+        .from(internal_read_proxy_revocations)
+        .where(eq(internal_read_proxy_revocations.user_id, target.id))
+    ).toEqual([]);
+
+    await caller.admin.users.setAdminPermissions({
+      userId: target.id,
+      permissions: { canUseInternalReadProxy: false },
+    });
+
+    const updated = await getUser(target.id);
+    expect(updated.can_use_internal_read_proxy).toBe(false);
+    expect(updated.can_export_org_usage).toBe(true);
+    expect(updated.internal_read_proxy_generation).toBe(2);
+    expect(
+      await db
+        .select()
+        .from(internal_read_proxy_revocations)
+        .where(eq(internal_read_proxy_revocations.user_id, target.id))
+    ).toEqual([
+      expect.objectContaining({
+        target_generation: 2,
+        reason: 'permission_revoked',
+        delivered_at: null,
+      }),
+    ]);
+    const notes = await getUserAdminNotes(target.id);
+    expect(notes.map(note => note.note_content).sort()).toEqual([
+      'Granted internal read proxy access.',
+      'Revoked internal read proxy access.',
     ]);
   });
 

@@ -14,7 +14,8 @@ export type PrivilegedGuardTier =
   | 'credit_manager'
   | 'session_viewer'
   | 'api_request_log_exporter'
-  | 'org_usage_exporter';
+  | 'org_usage_exporter'
+  | 'internal_read_proxy_user';
 
 type GuardTagged = { [PRIVILEGED_GUARD_TIER]?: PrivilegedGuardTier };
 
@@ -124,6 +125,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   salesDemo: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   serviceFeeRollback: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   secrets: { read: 'platform_read', write: 'worker_admin', target: 'service' },
+  readProxy: { read: 'platform_read', write: 'worker_admin', target: 'service' },
   securityAdvisorContent: support,
   sessionTraces: { read: 'support_read', write: 'support_write', target: 'user' },
   supportAccess: support,
@@ -859,6 +861,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'return user.is_admin&&user.can_view_sessions;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_export_api_request_logs;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_export_org_usage;', use: 'guard' },
+      { snippet: 'return user.is_admin&&user.can_use_internal_read_proxy;', use: 'guard' },
     ],
   },
   {
@@ -1050,7 +1053,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'if(input.isAdmin)', use: 'target_metadata' },
       {
         snippet:
-          'input.isAdmin?{is_admin:true,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}:{is_admin:false,is_super_admin:false,can_view_sessions:false,can_manage_credits:false,can_export_api_request_logs:false,can_export_org_usage:false,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}',
+          'input.isAdmin?{is_admin:true,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}:{is_admin:false,is_super_admin:false,can_view_sessions:false,can_manage_credits:false,can_export_api_request_logs:false,can_export_org_usage:false,can_use_internal_read_proxy:false,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}',
         use: 'target_metadata',
       },
       { snippet: 'if(!input.isAdmin)', use: 'target_metadata' },

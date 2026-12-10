@@ -1,5 +1,6 @@
 import {
   apiRequestLogExporterProcedure,
+  internalReadProxyProcedure,
   orgUsageExporterProcedure,
   sessionViewerProcedure,
   superadminProcedure,
@@ -17,6 +18,7 @@ import {
 import {
   userCanExportApiRequestLogs,
   userCanExportOrgUsage,
+  userCanUseInternalReadProxy,
   userCanViewSessions,
   userIsSuperadmin,
 } from '@/lib/admin/admin-permissions';
@@ -31,6 +33,7 @@ import { insertKiloClawSubscriptionChangeLog, type KiloClawSubscription } from '
 import {
   user_admin_notes,
   kilocode_users,
+  internal_read_proxy_revocations,
   stytch_fingerprints,
   enrichment_data,
   user_auth_provider,
@@ -114,6 +117,8 @@ import { adminActionAuditLogsRouter } from '@/routers/admin/admin-action-audit-l
 import { adminShellSecurityContentRouter } from '@/routers/admin/shell-security-content-router';
 import { adminWebhookTriggersRouter } from '@/routers/admin-webhook-triggers-router';
 import { adminSecretsRouter } from '@/routers/admin-secrets-router';
+import { adminReadProxyRouter } from '@/routers/admin-read-proxy-router';
+import { drainPendingReadProxyRevocations } from '@/lib/internal-read-proxy/revocation-outbox';
 import { adminAlertingRouter } from '@/routers/admin-alerting-router';
 import { adminBotRequestsRouter } from '@/routers/admin-bot-requests-router';
 import { adminModelTrafficRouter } from '@/routers/admin/model-traffic-router';
@@ -442,6 +447,7 @@ const SetAdminPermissionsSchema = z.object({
       canManageCredits: z.boolean().optional(),
       canExportApiRequestLogs: z.boolean().optional(),
       canExportOrgUsage: z.boolean().optional(),
+      canUseInternalReadProxy: z.boolean().optional(),
     })
     .refine(
       permissions => Object.values(permissions).some(value => value !== undefined),
@@ -466,6 +472,7 @@ const platformAdminUserColumns = {
   can_manage_credits: kilocode_users.can_manage_credits,
   can_export_api_request_logs: kilocode_users.can_export_api_request_logs,
   can_export_org_usage: kilocode_users.can_export_org_usage,
+  can_use_internal_read_proxy: kilocode_users.can_use_internal_read_proxy,
   is_admin: kilocode_users.is_admin,
 };
 
@@ -486,6 +493,7 @@ function toPlatformAdminUser(user: typeof kilocode_users.$inferSelect): Platform
     can_manage_credits: user.can_manage_credits,
     can_export_api_request_logs: user.can_export_api_request_logs,
     can_export_org_usage: user.can_export_org_usage,
+    can_use_internal_read_proxy: user.can_use_internal_read_proxy,
     is_admin: user.is_admin,
   };
 }
@@ -605,7 +613,39 @@ function adminRoleSnapshot(user: User) {
     canManageCredits: user.can_manage_credits,
     canExportApiRequestLogs: user.can_export_api_request_logs,
     canExportOrgUsage: user.can_export_org_usage,
+    canUseInternalReadProxy: user.can_use_internal_read_proxy,
   };
+}
+
+/**
+ * Bumps the user's internal read proxy generation and enqueues the revocation in the caller's
+ * transaction, so proxy tokens minted under an earlier generation stop working.
+ */
+async function revokeInternalReadProxyAccess(
+  tx: DrizzleTransaction,
+  userId: string,
+  reason: 'admin_revoked' | 'permission_revoked'
+) {
+  const [bumped] = await tx
+    .update(kilocode_users)
+    .set({
+      internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
+    })
+    .where(eq(kilocode_users.id, userId))
+    .returning({ generation: kilocode_users.internal_read_proxy_generation });
+
+  if (!bumped) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to revoke internal read proxy access',
+    });
+  }
+
+  await tx.insert(internal_read_proxy_revocations).values({
+    user_id: userId,
+    target_generation: bumped.generation,
+    reason,
+  });
 }
 
 // A reason is operator-typed text that every platform admin can read in the
@@ -720,6 +760,7 @@ export const adminRouter = createTRPCRouter({
       canManageCredits: userCanManageCredits(currentUser),
       canExportApiRequestLogs: userCanExportApiRequestLogs(currentUser),
       canExportOrgUsage: userCanExportOrgUsage(currentUser),
+      canUseInternalReadProxy: userCanUseInternalReadProxy(currentUser),
     };
   }),
   utsAccount: adminUtsAccountRouter,
@@ -728,6 +769,7 @@ export const adminRouter = createTRPCRouter({
   impactReferrals: adminImpactReferralsRouter,
   webhookTriggers: adminWebhookTriggersRouter,
   secrets: adminSecretsRouter,
+  readProxy: adminReadProxyRouter,
   github: createTRPCRouter({
     lookupOrganizationInstallation: adminProcedure
       .meta({
@@ -2450,6 +2492,7 @@ export const adminRouter = createTRPCRouter({
                       can_manage_credits: false,
                       can_export_api_request_logs: false,
                       can_export_org_usage: false,
+                      can_use_internal_read_proxy: false,
                       web_session_pepper: crypto.randomUUID(),
                       api_token_pepper: crypto.randomUUID(),
                     }
@@ -2470,6 +2513,7 @@ export const adminRouter = createTRPCRouter({
                 reason: 'platform admin access revoked',
                 performedByKiloUserId: actor.id,
               });
+              await revokeInternalReadProxyAccess(tx, target.id, 'admin_revoked');
             }
             // The session pepper and API pepper rotated above, so every step-up
             // proof bound to the old credentials is no longer usable.
@@ -2511,6 +2555,9 @@ export const adminRouter = createTRPCRouter({
             code: 'INTERNAL_SERVER_ERROR',
             message: 'Failed to serialize superadmin revocation',
           });
+        }
+        if (attempt.result.changed && !input.isAdmin) {
+          void drainPendingReadProxyRevocations(20).catch(() => undefined);
         }
 
         // user_admin_notes can be deleted by any admin, so the audit row is the
@@ -2596,6 +2643,10 @@ export const adminRouter = createTRPCRouter({
               input.permissions.canExportOrgUsage !== target.can_export_org_usage && {
                 can_export_org_usage: input.permissions.canExportOrgUsage,
               }),
+            ...(input.permissions.canUseInternalReadProxy !== undefined &&
+              input.permissions.canUseInternalReadProxy !== target.can_use_internal_read_proxy && {
+                can_use_internal_read_proxy: input.permissions.canUseInternalReadProxy,
+              }),
           };
 
           if (Object.keys(changes).length === 0) {
@@ -2626,6 +2677,9 @@ export const adminRouter = createTRPCRouter({
             });
           }
 
+          if (changes.can_use_internal_read_proxy === false) {
+            await revokeInternalReadProxyAccess(tx, target.id, 'permission_revoked');
+          }
           await revokeStepUpProofs(target.id, 'permission_change', tx);
           await enqueueUserAuthority(
             tx,
@@ -2661,6 +2715,10 @@ export const adminRouter = createTRPCRouter({
               (changes.can_export_org_usage
                 ? 'Granted organization usage export access.'
                 : 'Revoked organization usage export access.'),
+            changes.can_use_internal_read_proxy !== undefined &&
+              (changes.can_use_internal_read_proxy
+                ? 'Granted internal read proxy access.'
+                : 'Revoked internal read proxy access.'),
           ].filter((note): note is string => typeof note === 'string');
 
           await tx.insert(user_admin_notes).values(
@@ -2676,6 +2734,9 @@ export const adminRouter = createTRPCRouter({
             audit: { notes, changes, previous: adminRoleSnapshot(target) },
           };
         });
+        if (outcome.result.changed && outcome.audit?.changes.can_use_internal_read_proxy === false) {
+          void drainPendingReadProxyRevocations(20).catch(() => undefined);
+        }
 
         await recordAdminAction(ctx, {
           action: 'admin.permissions.set',

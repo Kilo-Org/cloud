@@ -545,6 +545,8 @@ export const kilocode_users = pgTable(
     can_manage_credits: boolean().default(false).notNull(),
     can_export_api_request_logs: boolean().default(false).notNull(),
     can_export_org_usage: boolean().default(false).notNull(),
+    can_use_internal_read_proxy: boolean().default(false).notNull(),
+    internal_read_proxy_generation: integer().default(1).notNull(),
     total_microdollars_acquired: bigint({ mode: 'number' })
       .default(sql`'0'`)
       .notNull(),
@@ -701,6 +703,34 @@ export const web_session_signout_attempts = pgTable(
       .notNull(),
   },
   table => [primaryKey({ columns: [table.kilo_user_id, table.attempt_key] })]
+);
+
+/**
+ * Outbox of internal read proxy revocations. Revoking platform admin access or the read proxy
+ * permission bumps `kilocode_users.internal_read_proxy_generation` and inserts a row here in the
+ * same transaction; a worker delivers `target_generation` to the proxy and sets `delivered_at`.
+ *
+ * No foreign key to `kilocode_users`: a pending revocation must outlive a deleted user row.
+ */
+export const internal_read_proxy_revocations = pgTable(
+  'internal_read_proxy_revocations',
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    user_id: text().notNull(),
+    target_generation: integer().notNull(),
+    reason: text().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    delivered_at: timestamp({ withTimezone: true, mode: 'string' }),
+    attempt_count: integer().default(0).notNull(),
+    last_error: text(),
+  },
+  table => [
+    index('IDX_internal_read_proxy_revocations_delivered_at_created_at').on(
+      table.delivered_at,
+      table.created_at
+    ),
+    index('IDX_internal_read_proxy_revocations_user_id').on(table.user_id),
+  ]
 );
 
 export const web_uts_authority_schema = pgSchema('web_uts_authority');

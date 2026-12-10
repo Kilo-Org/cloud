@@ -118,6 +118,20 @@ function fromStored(row: StoredRow): SecretChangeRow {
 
 const ACTIVE_STATUSES = `('pending_approvals', 'approved_awaiting_write', 'executing')`;
 
+const WORKER_AUDIT_ACTIONS: Partial<Record<SecretCrudAuditAction, true>> = {
+  dev_read: true,
+  dev_export: true,
+  dev_write: true,
+  dev_delete: true,
+  dev_write_attempted: true,
+  dev_write_failed: true,
+  dev_delete_attempted: true,
+  dev_delete_failed: true,
+  dev_list: true,
+  metadata_listed: true,
+  denied: true,
+};
+
 function parseCursor(cursor: string | undefined): { createdAt: number; id: string } | null {
   if (cursor === undefined) return null;
   const split = cursor.indexOf(':');
@@ -320,24 +334,23 @@ export class SecretCrudDO extends DurableObject<Env> {
     }
   }
 
-  /**
-   * One Worker-side secret-CRUD record (a dev operation, a metadata listing, or a
-   * refusal the Worker decided before reaching this ledger). The record type carries no
-   * value field, so nothing a caller passes can put a secret into the stream. A record
-   * claiming a successful operation must come from staff this object itself recognizes
-   * while CRUD is enabled. Denial and failure records always land, even while disabled.
-   */
-  async recordAudit(record: SecretCrudAuditRecord): Promise<void> {
+  async recordAudit(
+    record: SecretCrudAuditRecord,
+    reportRefusal?: true
+  ): Promise<void | { reason: 'not_configured' | 'not_staff' }> {
     if (
-      (record.action.startsWith('dev_') || record.action === 'metadata_listed') &&
-      record.outcome === 'success'
+      !Object.hasOwn(WORKER_AUDIT_ACTIONS, record.action) ||
+      record.actorKind === 'system' ||
+      (record.action === 'denied' && record.outcome === 'success')
     ) {
+      throw new Error('invalid Worker secret-crud audit record');
+    }
+    if (record.outcome === 'success') {
       const reason = this.#staffRefusal(record.actorSub);
-      if (reason === 'not_configured') {
-        throw new Error('secret-crud audit refused: CRUD is not configured');
-      }
-      if (reason === 'not_staff') {
-        throw new Error('secret-crud audit refused: actor is not staff');
+      if (reason !== null) {
+        // Old Workers ignore the return value; they must not release data on an audit refusal.
+        if (reportRefusal) return { reason };
+        throw new Error(`secret-crud audit refused: ${reason}`);
       }
     }
     await this.#commitAudit([record]);
@@ -399,9 +412,9 @@ export class SecretCrudDO extends DurableObject<Env> {
    * Loads a row with lazy expiry applied, persisted, and audited, so no caller sees a
    * stale slot and no expiry or interrupted execution leaves the stream silently.
    */
-  async #load(id: string, now: number): Promise<SecretChangeRow | null> {
+  async #load(id: string, now: number, executingOnly = false): Promise<SecretChangeRow | null> {
     const row = this.#get(id);
-    if (row === null) return null;
+    if (row === null || (executingOnly && row.status !== 'executing')) return null;
     const current = expireIfStale(row, now);
     if (current !== row) {
       const action = current.status === 'expired' ? 'expired' : 'failed';
@@ -924,11 +937,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     requesterSub: string;
     now: number;
   }): Promise<CrudDoResult> {
-    const reason = this.#staffRefusal(params.requesterSub);
-    if (reason !== null) return { ok: false, reason };
-    const row = await this.#load(params.requestId, params.now);
-    if (row === null) return { ok: false, reason: 'not_found' };
-    if (row.requesterSub !== params.requesterSub) return { ok: false, reason: 'not_requester' };
+    const row = await this.#settlementRow(params);
+    if ('reason' in row) return { ok: false, reason: row.reason };
     const result = applyReleaseExecution(row, params.now);
     if (!result.ok) return result;
     this.#save(result.row);
@@ -954,11 +964,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     infisicalVersion: number | null;
     now: number;
   }): Promise<CrudDoResult> {
-    const reason = this.#staffRefusal(params.requesterSub);
-    if (reason !== null) return { ok: false, reason };
-    const row = await this.#load(params.requestId, params.now);
-    if (row === null) return { ok: false, reason: 'not_found' };
-    if (row.requesterSub !== params.requesterSub) return { ok: false, reason: 'not_requester' };
+    const row = await this.#settlementRow(params);
+    if ('reason' in row) return { ok: false, reason: row.reason };
     if (row.status !== 'executing') {
       return { ok: false, reason: 'request_not_awaiting_write' };
     }
@@ -975,11 +982,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     failureCode: string;
     now: number;
   }): Promise<CrudDoResult> {
-    const reason = this.#staffRefusal(params.requesterSub);
-    if (reason !== null) return { ok: false, reason };
-    const row = await this.#load(params.requestId, params.now);
-    if (row === null) return { ok: false, reason: 'not_found' };
-    if (row.requesterSub !== params.requesterSub) return { ok: false, reason: 'not_requester' };
+    const row = await this.#settlementRow(params);
+    if ('reason' in row) return { ok: false, reason: row.reason };
     // A terminal row is never overwritten: a lost reply from a committed execution makes the
     // caller retry settlement, and that retry must not turn `executed` back into `failed`.
     if (row.status !== 'executing') {
@@ -995,5 +999,22 @@ export class SecretCrudDO extends DurableObject<Env> {
       () => this.#save(next)
     );
     return { ok: true, request: toView(next) };
+  }
+
+  async #settlementRow(params: {
+    requestId: string;
+    requesterSub: string;
+    now: number;
+  }): Promise<SecretChangeRow | { reason: SecretCrudRefusalReason }> {
+    // Pre-update Workers can settle only an already authorized execution during the drain.
+    const legacy = params.requesterSub === undefined;
+    if (!legacy) {
+      const reason = this.#staffRefusal(params.requesterSub);
+      if (reason !== null) return { reason };
+    }
+    const row = await this.#load(params.requestId, params.now, legacy);
+    if (row === null) return { reason: 'not_found' };
+    if (!legacy && row.requesterSub !== params.requesterSub) return { reason: 'not_requester' };
+    return row;
   }
 }

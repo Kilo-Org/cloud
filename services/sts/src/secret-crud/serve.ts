@@ -355,15 +355,18 @@ async function auditServeOutcome(
   deps: SecretCrudDeps,
   result: SecretCrudResult,
   auditCtx: ServeAuditContext
-): Promise<void> {
+): Promise<void | { reason: 'not_configured' | 'not_staff' }> {
   // When this Worker isolate itself is unconfigured, no ledger audit is expected; when a
   // stale isolate reached a frozen ledger and the ledger returned `not_configured`, audit
   // the refusal so the freeze leaves a durable denial trail.
   if (result.status === 'not_configured' && (deps.crud === null || deps.client === null)) return;
   const auditedAction = SERVE_AUDITED_ACTIONS.get(path);
+  const authorizationDenied =
+    result.status === 'not_configured' ||
+    (result.status === 'refused' && result.reason === 'not_staff');
   // A dev mutation that was attempted settles as its failure action, not a plain denied.
   const failedAction =
-    auditCtx.devAttempted && result.status !== 'ok'
+    auditCtx.devAttempted && result.status !== 'ok' && !authorizationDenied
       ? path === STS_SECRET_CRUD_DEV_WRITE_PATH
         ? 'dev_write_failed'
         : path === STS_SECRET_CRUD_DEV_DELETE_PATH
@@ -436,7 +439,7 @@ async function auditServeOutcome(
   } else if (result.status !== 'ok') {
     base.refusalReason = result.status;
   }
-  await deps.ledger.recordAudit(base);
+  return deps.ledger.recordAudit(base, true);
 }
 
 export async function serveSecretCrud(
@@ -447,8 +450,11 @@ export async function serveSecretCrud(
 ): Promise<SecretCrudResult> {
   const auditCtx: ServeAuditContext = { devAttempted: false };
   const result = await serveSecretCrudRoutes(path, body, staff, deps, auditCtx);
-  await auditServeOutcome(path, body, staff, deps, result, auditCtx);
-  return result;
+  const auditRefusal = await auditServeOutcome(path, body, staff, deps, result, auditCtx);
+  if (auditRefusal === undefined) return result;
+  const denied = refused(auditRefusal.reason);
+  await auditServeOutcome(path, body, staff, deps, denied, auditCtx);
+  return denied;
 }
 
 async function serveSecretCrudRoutes(
@@ -513,7 +519,10 @@ async function serveSecretCrudRoutes(
         parsed.data.folder,
         parsed.data.key
       );
-      if (!gate.ok) return refused(gate.reason);
+      if (!gate.ok) {
+        const auth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+        return refused(auth.ok ? gate.reason : auth.reason);
+      }
       const result = await deps.ledger.submit({
         id: crypto.randomUUID(),
         operation: parsed.data.operation,
@@ -648,12 +657,18 @@ async function serveSecretCrudRoutes(
       // The slot is non-renewable: every post-claim refusal settles the request as failed,
       // so one approval can never be reused to probe /shared equality more than once.
       const fail = async (result: SecretCrudResult): Promise<SecretCrudResult> => {
-        await deps.ledger.markFailed({
+        const settled = await deps.ledger.markFailed({
           requestId: parsed.data.requestId,
           requesterSub: staff.sub,
           failureCode: result.status === 'refused' ? result.reason : result.status,
           now: now(),
         });
+        if (
+          !settled.ok &&
+          (settled.reason === 'not_staff' || settled.reason === 'not_configured')
+        ) {
+          return refused(settled.reason);
+        }
         return result;
       };
       try {
@@ -777,11 +792,17 @@ async function serveSecretCrudRoutes(
       try {
         const target = claimed.request;
         const release = async (result: SecretCrudResult): Promise<SecretCrudResult> => {
-          await deps.ledger.releaseExecution({
+          const settled = await deps.ledger.releaseExecution({
             requestId: parsed.data.requestId,
             requesterSub: staff.sub,
             now: now(),
           });
+          if (
+            !settled.ok &&
+            (settled.reason === 'not_staff' || settled.reason === 'not_configured')
+          ) {
+            return refused(settled.reason);
+          }
           return result;
         };
         const refs = checkZeroPolicyRefs(deps.policies, target.folder, target.key);
@@ -1000,16 +1021,20 @@ async function serveSecretCrudRoutes(
       // a Worker crash or a failed settled-outcome audit cannot hide that it was sent.
       const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
       if (!devAuth.ok) return refused(devAuth.reason);
-      await deps.ledger.recordAudit({
-        action: 'dev_write_attempted',
-        actorSub: staff.sub,
-        outcome: 'success',
-        attemptedAction: ATTEMPTED_ACTIONS[path],
-        targetEnvironment: DEV_ENVIRONMENT_SLUG,
-        folder: parsed.data.folder,
-        key: parsed.data.key,
-        operation: parsed.data.operation,
-      });
+      const auditRefusal = await deps.ledger.recordAudit(
+        {
+          action: 'dev_write_attempted',
+          actorSub: staff.sub,
+          outcome: 'success',
+          attemptedAction: ATTEMPTED_ACTIONS[path],
+          targetEnvironment: DEV_ENVIRONMENT_SLUG,
+          folder: parsed.data.folder,
+          key: parsed.data.key,
+          operation: parsed.data.operation,
+        },
+        true
+      );
+      if (auditRefusal !== undefined) return refused(auditRefusal.reason);
       auditCtx.devAttempted = true;
       const written = await client.writeSecretForCrud({
         environmentSlug: DEV_ENVIRONMENT_SLUG,
@@ -1030,16 +1055,20 @@ async function serveSecretCrudRoutes(
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
       const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
       if (!devAuth.ok) return refused(devAuth.reason);
-      await deps.ledger.recordAudit({
-        action: 'dev_delete_attempted',
-        actorSub: staff.sub,
-        outcome: 'success',
-        attemptedAction: ATTEMPTED_ACTIONS[path],
-        targetEnvironment: DEV_ENVIRONMENT_SLUG,
-        folder: parsed.data.folder,
-        key: parsed.data.key,
-        operation: 'delete',
-      });
+      const auditRefusal = await deps.ledger.recordAudit(
+        {
+          action: 'dev_delete_attempted',
+          actorSub: staff.sub,
+          outcome: 'success',
+          attemptedAction: ATTEMPTED_ACTIONS[path],
+          targetEnvironment: DEV_ENVIRONMENT_SLUG,
+          folder: parsed.data.folder,
+          key: parsed.data.key,
+          operation: 'delete',
+        },
+        true
+      );
+      if (auditRefusal !== undefined) return refused(auditRefusal.reason);
       auditCtx.devAttempted = true;
       const deleted = await client.deleteSecretForCrud({
         environmentSlug: DEV_ENVIRONMENT_SLUG,

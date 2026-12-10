@@ -204,10 +204,14 @@ export async function revokeEverything(
   const c = authorizationCodes;
   const removed = await tx.delete(c).where(and(eq(c.accountId, subject), eq(c.status, 'issued')));
   const consent = thirdPartyConsents;
-  const consents = await tx
-    .update(consent)
-    .set({ status: 'revoked', revokedAt: now })
-    .where(and(eq(consent.accountId, subject), eq(consent.status, 'active')));
+  const activeConsents = and(eq(consent.accountId, subject), eq(consent.status, 'active'));
+  // Erasure cascades to consents. Updating them first queues a deferred check whose family
+  // lookup needs columns the restricted mirror role cannot read.
+  const consents =
+    reason === 'account_deleted'
+      ? await tx.$count(consent, activeConsents)
+      : (await tx.update(consent).set({ status: 'revoked', revokedAt: now }).where(activeConsents))
+          .rowCount;
   return {
     browserSessions,
     deviceGrants,
@@ -217,7 +221,7 @@ export async function revokeEverything(
     sandboxGrants: sandboxes.rowCount,
     deviceCodes: denied.rowCount,
     authorizationCodes: removed.rowCount,
-    consents: consents.rowCount,
+    consents,
   };
 }
 

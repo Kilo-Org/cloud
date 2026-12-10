@@ -492,6 +492,11 @@ it('ends an aged grant through the restricted mirror role and preserves its feed
       expect.objectContaining({ kind: 'third_party_family', id: rows[0].id }),
     ]),
   });
+  const remaining = await owner.query(
+    'SELECT id FROM uts.third_party_consents WHERE account_id = $1',
+    [subject]
+  );
+  expect(remaining.rows).toEqual([]);
 });
 
 it('publishes a fresh subject revocation when a previously blocked account is deleted', async () => {

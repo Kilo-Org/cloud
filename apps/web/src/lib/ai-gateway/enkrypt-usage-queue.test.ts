@@ -43,7 +43,7 @@ import {
 } from '@/tests/helpers/sts-usage-record.helper';
 
 const INGEST_URL = 'https://ingest.synthetic.invalid/enkrypt-usage';
-const WRITER_ORIGIN = 'https://staging-app.kilo.ai';
+const WRITER_ORIGIN = 'http://localhost:3000';
 const ENKRYPT_WRITER_URL = `${WRITER_ORIGIN}${ENKRYPT_USAGE_WRITE_PATH}`;
 
 type QueueMessage = {

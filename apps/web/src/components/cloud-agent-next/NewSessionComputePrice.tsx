@@ -10,7 +10,6 @@ import { repositoryName } from './environment-repositories';
 import { formatSandboxCapacity } from './sandbox-selection';
 import { newSessionSandboxDestination } from './new-session-sandbox';
 
-/** The compute price of a personal session's sandbox. Hidden until the price and billing mode are known. */
 export function NewSessionComputePrice({
   repository,
   environment,
@@ -37,13 +36,27 @@ export function NewSessionComputePrice({
     billingMode,
     rates.data?.find(rate => rate.instance === instance)
   );
-  if (!note || !destination) return null;
+  if (destination?.provider.account === 'byoc') return null;
 
   return (
-    <p className="text-muted-foreground mt-0.5 flex items-center gap-1.5 pl-[calc(0.5rem+1px)] text-xs tabular-nums">
-      <Box className="size-3.5 shrink-0" aria-hidden="true" />
+    <p className="text-muted-foreground mt-0.5 flex items-start gap-1.5 pl-[calc(0.5rem+1px)] text-xs">
+      <Box className="mt-px size-3.5 shrink-0" aria-hidden="true" />
       <span>
-        {note.label}: {note.price} · {formatSandboxCapacity(destination)}
+        Starting January 5, 2027, Kilo bills personal accounts for Kilo-hosted Cloud Agent compute
+        separately from model inference.{' '}
+        <a
+          href="https://kilo.ai/pricing#cloud-compute-pricing"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-link hover:text-link-hover underline underline-offset-4"
+        >
+          View compute pricing
+        </a>
+        {note && destination && (
+          <span className="block tabular-nums">
+            {note.label}: {note.price} · {formatSandboxCapacity(destination)}
+          </span>
+        )}
       </span>
     </p>
   );

@@ -1208,6 +1208,39 @@ describe('Kilo v2 agent selection', () => {
     expect(logs).toContainEqual(expect.stringContaining('kilo2 agent_catalog_unconfirmed'));
   });
 
+  it('bounds a hung catalog read and still submits the prompt with architect', async () => {
+    const logs: string[] = [];
+    let reads = 0;
+    const stub = startStub((request, url, requests) => {
+      if (url.pathname === '/api/agent') {
+        reads++;
+        // The first read never answers; the post-model re-read returns an
+        // incomplete catalog instead.
+        if (reads === 1) return new Promise<Response>(() => {}) as unknown as Response;
+        return Response.json({ data: [] });
+      }
+      return withModelCatalog(() => new Response(null, { status: 204 }))(request, url, requests);
+    });
+    const harness = createKilo2Harness({
+      server: { url: stub.url, authorization: 'Basic harness-test' },
+      directory,
+      lifecycle: createKilo2Lifecycle(),
+      log: message => logs.push(message),
+      wait: async () => {},
+    });
+    const started = Date.now();
+    await harness.submit({ ...input, agent: 'architect' });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(2900);
+    expect(
+      stub.requests
+        .filter(request => request.method === 'POST' && request.pathname.endsWith('/agent'))
+        .map(request => request.body)
+    ).toEqual([{ agent: 'architect' }]);
+    expect(stub.requests.filter(request => request.pathname.endsWith('/prompt'))).toHaveLength(1);
+    expect(logs).toContainEqual(expect.stringContaining('kilo2 agent_catalog_unavailable'));
+    expect(logs).toContainEqual(expect.stringContaining('kilo2 agent_catalog_unconfirmed'));
+  });
+
   it('preserves architect when the catalog never becomes ready', async () => {
     let reads = 0;
     const waits: number[] = [];

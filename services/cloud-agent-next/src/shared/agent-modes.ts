@@ -21,8 +21,8 @@ export type InternalAgentMode = (typeof InternalAgentModes)[number];
  * - build: a Kilo v2 agent of its own (hidden, an alias of code)
  * - architect: dispatches as 'plan' only when the runtime registers no
  *   architect agent, so a repository or profile architect keeps running
- * - custom: accepted for stored sessions but has no Kilo v2 agent, so it
- *   dispatches as 'code'
+ * - custom: accepted for stored sessions but has no Kilo v2 agent, so the v2
+ *   harness runs it as 'code'; the payload keeps the selected slug
  * All other modes pass through 1:1 to the CLI.
  */
 export const AgentModes = [
@@ -45,14 +45,16 @@ export type BuiltinAgentMode = (typeof AgentModes)[number];
 export const AgentModeSchema = z.enum(AgentModes);
 
 /**
- * Maps an accepted Cloud Agent mode to the fixed runtime agent id it selects.
+ * Maps an accepted Cloud Agent mode to the fixed runtime agent id the v2
+ * harness selects.
  *
  * `custom` has no Kilo v2 agent: Cloud Agent's appended system prompt is not
  * materialized into the runtime, so the mode runs as `code` instead of failing
  * the turn. Every other slug passes through unchanged, including the accepted
  * `architect` and `build` modes and any runtime agent from the session profile
  * or the repository. `resolveRuntimeAgent` makes the runtime-dependent
- * `architect` decision.
+ * `architect` decision. The Worker payload does not apply this mapping: a v1
+ * session still receives the original slug.
  */
 export function normalizeAgentMode(mode: string): string {
   return mode === 'custom' ? 'code' : mode;

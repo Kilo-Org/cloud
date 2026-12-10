@@ -31,7 +31,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { dispatchedKilocodeModelId } from '../persistence/model-utils.js';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from '../sandbox-containers/instance-size.js';
 import { createMessageId } from './message-id.js';
-import { isMappedAgentMode, normalizeAgentMode } from '../shared/agent-modes.js';
+import { isMappedAgentMode } from '../shared/agent-modes.js';
 import { logger } from '../logger.js';
 import {
   buildSessionMetadataFromRegistration,
@@ -153,18 +153,16 @@ export function buildControlPlanePromptPayload(input: {
           arguments: input.turn.arguments,
         };
   const dispatchedModel = dispatchedKilocodeModelId(input.agent.model);
-  // The agent-less `custom` mode dispatches as Code. Every other mode keeps the
-  // mode name the caller selected: `architect` may name a repository or profile
-  // agent, so the runtime boundary resolves it against the registered agents.
-  const runtimeAgent = normalizeAgentMode(input.agent.mode);
+  // Keep the mode the caller selected. The v2 harness maps the agent-less
+  // `custom` mode to Code; a v1 session still receives the original slug, where
+  // a repository agent named `custom` can run.
   if (isMappedAgentMode(input.agent.mode)) {
     logger
       .withFields({
         logTag: 'cloud_agent_mode_mapped',
         mode: input.agent.mode,
-        runtimeAgent,
       })
-      .info('Cloud Agent mode dispatches as a Kilo v2 agent');
+      .info('Cloud Agent custom mode selected');
   }
   return {
     messageId: input.messageId,
@@ -183,7 +181,7 @@ export function buildControlPlanePromptPayload(input: {
       : {}),
     turn,
     agent: {
-      mode: runtimeAgent,
+      mode: input.agent.mode,
       ...(dispatchedModel === undefined ? {} : { model: dispatchedModel }),
       ...(input.agent.variant === undefined ? {} : { variant: input.agent.variant }),
     },

@@ -28,6 +28,12 @@ const MODEL_NOT_FOUND_RETRY_DELAYS_MS = [
  */
 const AGENT_CATALOG_READY_ATTEMPTS = 4;
 const AGENT_CATALOG_READY_DELAY_MS = 250;
+/**
+ * Each catalog read gets its own bound. The turn signal has no deadline, so a
+ * hung `/api/agent` read could otherwise consume the turn delivery deadline
+ * before the prompt is sent.
+ */
+const AGENT_CATALOG_READ_TIMEOUT_MS = 3_000;
 const agentCatalogSchema = z.array(z.object({ id: z.string() }));
 const modelCatalogSchema = z.array(z.object({ id: z.string(), providerID: z.string() }));
 const mcpServerSchema = z.object({
@@ -68,15 +74,19 @@ export function createKilo2Harness(options: {
     try {
       for (let attempt = 0; ; attempt++) {
         signal?.throwIfAborted();
+        // A hung read ends at its own deadline as unconfirmed; only a turn
+        // abort is re-thrown below.
+        const deadline = AbortSignal.timeout(AGENT_CATALOG_READ_TIMEOUT_MS);
+        const readSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
         const agents = agentCatalogSchema.parse(
-          await api.data(`/api/agent?${locationQuery(directory)}`, { signal })
+          await api.data(`/api/agent?${locationQuery(directory)}`, { signal: readSignal })
         );
         const ids = new Set(agents.map(agent => agent.id));
         // The catalog fills in after a location's plugins start; `code` is the
         // readiness signal. Without it the read proves nothing about absence.
         if (ids.has('code')) return ids;
         if (attempt >= AGENT_CATALOG_READY_ATTEMPTS - 1) return undefined;
-        await wait(AGENT_CATALOG_READY_DELAY_MS, signal);
+        await wait(AGENT_CATALOG_READY_DELAY_MS, readSignal);
       }
     } catch (error) {
       // An aborted turn is a cancellation, not a catalog failure.

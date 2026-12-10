@@ -133,16 +133,16 @@ describe('buildControlPlaneMessagePayload custom mode', () => {
     });
   }
 
-  it('dispatches a stored custom-mode session as Code', async () => {
-    // The pinned runtime has no synthetic `custom` agent; the mode falls back
-    // to Code so the stored session keeps running.
+  it('keeps a stored custom-mode session in the payload for the runtime', async () => {
+    // The v2 harness has no synthetic `custom` agent and runs the mode as Code.
+    // A v1 session still receives the slug, so the payload keeps the selection.
     const payload = await buildWithStoredMode('custom');
-    expect(payload.agent.mode).toBe('code');
+    expect(payload.agent.mode).toBe('custom');
   });
 
-  it('dispatches an override that repeats the stored custom mode as Code', async () => {
+  it('keeps an override that repeats the stored custom mode', async () => {
     const payload = await buildWithStoredMode('custom', 'custom');
-    expect(payload.agent.mode).toBe('code');
+    expect(payload.agent.mode).toBe('custom');
   });
 
   it.each(['architect', 'build'])(

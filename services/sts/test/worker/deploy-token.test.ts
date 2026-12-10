@@ -2982,12 +2982,12 @@ dynamic:${value.grant}
   });
 
   it.each([
-    ['no tag map', ''],
-    ['only one intended Worker', `\n    scriptTags: { x: '${SCRIPT_TAG}' }`],
-  ])('refuses allowAllScripts with %s', (_name, mapping) => {
-    expect(() =>
-      load(policyFile({ grant: `${base.grant}${mapping}\n    allowAllScripts: true` }))
-    ).toThrow('allowAllScripts requires scriptTags for at least two Workers');
+    ['no tag map', base.grant.replace('intendedScripts: [x]', 'intendedScripts: [x, y]')],
+    ['only one intended Worker', `${base.grant}\n    scriptTags: { x: '${SCRIPT_TAG}' }`],
+  ])('refuses allowAllScripts with %s', (_name, grant) => {
+    expect(() => load(policyFile({ grant: `${grant}\n    allowAllScripts: true` }))).toThrow(
+      'allowAllScripts requires scriptTags for at least two Workers'
+    );
   });
 
   it('refuses allowAllScripts when an intended Worker has no tag', () => {

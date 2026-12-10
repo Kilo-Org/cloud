@@ -21,7 +21,7 @@ dynamic:
     permissionGroups: # ids from GET /accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/permission_groups
       # Bootstrap exception: deploy-prod.yml deploys dashboard and ingest with one token.
       # Cloudflare returned 10007 for kilo-bench-ingest on 2026-12-10; it has no tag until its
-      # first deploy. After that deploy, scope the token to both tags and remove the exception.
+      # first deploy. Then map both tags, set allowAllScripts, and drop this group.
       - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
       # `pnpm exec wrangler d1 migrations apply kilo-bench-prod --remote` (dashboard/package.json).
       - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }

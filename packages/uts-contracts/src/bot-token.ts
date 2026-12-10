@@ -113,7 +113,7 @@ export function matchesInternalBotGrant(
     claims.bot_user === true &&
     claims.client_id === grant.workload &&
     claims.req === claims.client_id &&
-    claims.org === grant.organizationId &&
+    claims.org?.toLowerCase() === grant.organizationId &&
     grant.subjects.some(subject => subject === claims.sub) &&
     claims.act === undefined &&
     claims.sid === undefined &&

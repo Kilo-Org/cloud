@@ -591,14 +591,22 @@ describe('purpose-bound internal bot tRPC bearers', () => {
     expect(tryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 
-  test('retries a failed payer review once and refuses a foreign review even for a member', async () => {
+  test('hides foreign reviews from dispatch bearers and retries a failed payer review once', async () => {
     const token = await botToken(dispatch);
     jest.mocked(tryDispatchPendingReviews).mockResolvedValue({
       dispatched: 1,
       notDispatched: 0,
       activeCount: 1,
     });
-    expect((await postSingle(retrigger, { reviewId: foreignReview }, token)).status).toBe(403);
+    const missing = await postSingle(retrigger, { reviewId: crypto.randomUUID() }, token);
+    const foreign = await postSingle(retrigger, { reviewId: foreignReview }, token);
+    for (const response of [missing, foreign]) {
+      expect(response.status).toBe(404);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { message: 'Code review not found', data: { code: 'NOT_FOUND' } },
+      });
+    }
+    expect(tryDispatchPendingReviews).not.toHaveBeenCalled();
     const allowed = await postSingle(retrigger, { reviewId: ownReview }, token);
     expect(allowed.status).toBe(200);
     await expect(allowed.json()).resolves.toMatchObject({ result: { data: { success: true } } });

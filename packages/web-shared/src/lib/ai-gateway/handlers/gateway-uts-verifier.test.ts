@@ -106,17 +106,31 @@ test('isolates verified Gateway bot grants by workload, subject, route and payer
     });
   }
   const ci = GATEWAY_CI_BOTS['ci-kilocode-docs-sync'];
-  expect(
-    await verify(
-      {
-        sub: ci.accountId,
-        client_id: 'ci-kilocode-docs-sync',
-        req: 'ci-kilocode-docs-sync',
-        org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-      },
-      { allowCiBot: true, requestedOrganizationId: null }
-    )
-  ).toMatchObject({ kind: 'uts-ci-bot' });
+  for (const org of [
+    KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+    KILO_CI_BOT_PAYER_ORGANIZATION_ID.toUpperCase(),
+  ]) {
+    expect(
+      await verify(
+        {
+          sub: ci.accountId,
+          client_id: 'ci-kilocode-docs-sync',
+          req: 'ci-kilocode-docs-sync',
+          org,
+        },
+        { allowCiBot: true, requestedOrganizationId: org }
+      )
+    ).toEqual({
+      kind: 'uts-ci-bot',
+      subject: ci.accountId,
+      organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+    });
+  }
+  expect(await verify({ org: payer.toUpperCase() }, route)).toEqual({
+    kind: 'uts-internal-bot',
+    subject,
+    organizationId: payer,
+  });
   expect(
     await verify(
       {

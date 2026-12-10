@@ -52,7 +52,8 @@ async function grant() {
   } satisfies RuntimeHandleBinding;
   const issued = await identityStoreSandboxGrants(
     new IdentityStore(app),
-    authorityFixture.ports
+    authorityFixture.ports,
+    'development'
   ).issue({
     accountId,
     orgId: null,
@@ -128,7 +129,11 @@ describe('UTS runtime handles', () => {
     expect(await verify(firstHash)).toBeNull();
     expect((await issue(binding, randomHash(), firstHash)).rows).toEqual([]);
 
-    await identityStoreSandboxGrants(new IdentityStore(app), authorityFixture.ports).end({
+    await identityStoreSandboxGrants(
+      new IdentityStore(app),
+      authorityFixture.ports,
+      'development'
+    ).end({
       environment: 'development',
       sessionId: binding.sandboxSessionKey,
       authorizationId: binding.authorizationId,
@@ -199,7 +204,8 @@ describe('UTS runtime handles', () => {
     } satisfies RuntimeHandleBinding;
     const issuedGrant = await identityStoreSandboxGrants(
       new IdentityStore(app),
-      authorityFixture.ports
+      authorityFixture.ports,
+      'development'
     ).issue({
       accountId,
       orgId,

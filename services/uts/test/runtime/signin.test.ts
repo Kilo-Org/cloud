@@ -1443,8 +1443,9 @@ describe('device verification page', () => {
     const flow = /flow=([0-9a-f]{32})/.exec(starts.at(-1)?.returnTo ?? '')?.[1];
     expect(flow).toBeDefined();
     const pair =
-      /__Host-uts_device_[0-9a-f]{32}=typed:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.exec(cookieHeader)?.[0] ??
-      '';
+      /__Host-uts_device_[0-9a-f]{32}=typed:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.exec(
+        cookieHeader
+      )?.[0] ?? '';
     expect(pair).not.toBe('');
 
     // The SSO callback returns to the continuation with a fresh session and no passkey: the
@@ -1534,8 +1535,9 @@ describe('device verification page', () => {
     const flow = /flow=([0-9a-f]{32})/.exec(starts.map(start => start.returnTo).join(' '))?.[1];
     expect(flow).toBeDefined();
     const pair =
-      /__Host-uts_device_[0-9a-f]{32}=typed:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.exec(cookieHeader)?.[0] ??
-      '';
+      /__Host-uts_device_[0-9a-f]{32}=typed:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.exec(
+        cookieHeader
+      )?.[0] ?? '';
 
     // A forged binding proves nothing: the same form falls back to the stricter link source.
     const forged = await postOrgSso('b'.repeat(43));
@@ -1581,8 +1583,9 @@ describe('device verification page', () => {
     const cookieHeader = posted.headers.get('Set-Cookie') ?? '';
     const flow = /flow=([0-9a-f]{32})/.exec(starts.at(-1)?.returnTo ?? '')?.[1];
     const pair =
-      /__Host-uts_device_[0-9a-f]{32}=typed:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.exec(cookieHeader)?.[0] ??
-      '';
+      /__Host-uts_device_[0-9a-f]{32}=typed:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.exec(
+        cookieHeader
+      )?.[0] ?? '';
     expect(flow).toBeDefined();
     expect(pair).not.toBe('');
 

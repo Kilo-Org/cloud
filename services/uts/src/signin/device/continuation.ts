@@ -51,14 +51,6 @@ function cookie(flow: string, value: string | null): string {
   const [cookieValue, maxAge] = value === null ? ['', 0] : [value, MAX_AGE_SECONDS];
   return `${COOKIE_PREFIX}${flow}=${cookieValue}; Path=/; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=Lax`;
 }
-/**
- * Where a continuation's code came from. A code the user typed on the entry page keeps its
- * `typed` source across a sign-in detour (its approval then passes on the recent sign-in); a
- * code from a link stays `link`. Only a server path that already received a typed POST may
- * mint the typed form: the cookie is HttpOnly and sealed here (see `newTypedContinuation`),
- * so a browser cannot forge it or retarget it to another account or pending row.
- */
-export type ContinuationSource = 'link' | 'typed';
 
 const TYPED_PREFIX = 'typed:';
 
@@ -81,7 +73,11 @@ export function newContinuation(normalized: string): { location: string; cookie:
 }
 
 /** What a typed continuation is bound to: the account that typed the code, its pending row, and the code. */
-export type TypedContinuationBinding = { accountId: string; deviceCodeId: string; normalized: string };
+export type TypedContinuationBinding = {
+  accountId: string;
+  deviceCodeId: string;
+  normalized: string;
+};
 
 const TypedBindingSchema = z.tuple([
   z.string().min(1).max(320),
@@ -164,44 +160,28 @@ function deviceFlowCookieValue(request: Request, flow: string): string | null {
   return values.length === 1 ? values[0] : null;
 }
 
-/** The code a flow's cookie carries, in either stored form, or null. */
+/** The code a flow's link-form cookie carries, or null. */
 export function deviceFlowCookieCode(request: Request, flow: string): string | null {
-  return deviceFlowCookie(request, flow).code;
-}
-
-/** The code and source a flow's cookie carries; an absent or malformed cookie is a link of no code. */
-export function deviceFlowCookie(
-  request: Request,
-  flow: string
-): { code: string | null; source: ContinuationSource } {
   const value = deviceFlowCookieValue(request, flow);
-  if (value === null) return { code: null, source: 'link' };
-  const typed = value.startsWith(TYPED_PREFIX);
-  const normalized = normalizeUserCode(typed ? value.slice(TYPED_PREFIX.length) : value);
-  return {
-    code: normalized,
-    source: typed && normalized !== null ? 'typed' : 'link',
-  };
+  if (value === null || value.startsWith(TYPED_PREFIX)) return null;
+  return normalizeUserCode(value);
 }
 
 /**
- * The continuation a device page request names (`?flow=`): its formatted code and source, or
- * null when the cookie is gone, repeated or malformed, the cookie that ends it, and the page URL
- * that names it again (only the validated id, never a code), for a way back that keeps it. Null
- * without a valid id.
+ * The continuation a device page request names (`?flow=`): its formatted code, or null when the
+ * cookie is gone, repeated or malformed, the cookie that ends it, and the page URL that names it
+ * again (only the validated id, never a code), for a way back that keeps it. Null without a valid id.
  */
 export function continuationOf(request: Request): {
   code: string | null;
-  source: ContinuationSource;
   endCookie: string;
   location: string;
 } | null {
   const flow = new URL(request.url).searchParams.get(FLOW_PARAM);
   if (flow === null || !FLOW_FORMAT.test(flow)) return null;
-  const { code: normalized, source } = deviceFlowCookie(request, flow);
+  const normalized = deviceFlowCookieCode(request, flow);
   return {
     code: normalized === null ? null : formatUserCode(normalized),
-    source,
     endCookie: cookie(flow, null),
     location: `${UTS_DEVICE_VERIFICATION_PATH}?${new URLSearchParams({ [FLOW_PARAM]: flow }).toString()}`,
   };

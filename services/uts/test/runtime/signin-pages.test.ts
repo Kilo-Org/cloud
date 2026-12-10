@@ -1157,7 +1157,9 @@ describe('consent step-up per organization', () => {
       signInAgainHref: '/authorize?client_id=example&choose_method=1',
     });
     expect(html).toContain('id="consent-allow">Allow</button>');
-    expect(html).toContain('id="consent-sign-in-again" href="/authorize?client_id=example&amp;choose_method=1" hidden>');
+    expect(html).toContain(
+      'id="consent-sign-in-again" href="/authorize?client_id=example&amp;choose_method=1" hidden>'
+    );
   });
 
   it('keeps Allow with passkey when a step-up is possible', async () => {

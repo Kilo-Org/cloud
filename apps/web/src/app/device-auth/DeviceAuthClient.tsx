@@ -93,7 +93,7 @@ const TERMINAL_DEVICE_AUTH_REFUSAL_CODES: Record<string, true> = {
   [DEVICE_AUTH_REFUSAL_CODES.requestExpired]: true,
   [DEVICE_AUTH_REFUSAL_CODES.requestNotFound]: true,
   [DEVICE_AUTH_REFUSAL_CODES.requestNotPending]: true,
-  LEGACY_CREDENTIAL_ISSUANCE_RETIRED: true,
+  [DEVICE_AUTH_REFUSAL_CODES.legacyCredentialIssuanceRetired]: true,
 };
 
 export function isTerminalDeviceAuthRefusal(code: string | undefined): boolean {

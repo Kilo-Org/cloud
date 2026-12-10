@@ -192,16 +192,26 @@ describe('start liveness', () => {
     const firstHtml = await first.text();
     expect(firstHtml).toContain(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`);
     expect(firstHtml).not.toContain('Finish signing in from this page.');
-    // The second hop arrives same-origin with the binding cookie already set.
-    authority.mockResolvedValue({ kind: 'unavailable' } as never);
+    // The second hop arrives same-origin with the binding cookie already set and starts a flow.
+    authority.mockResolvedValueOnce({
+      kind: 'initial',
+      authority: {
+        id: 'auth-1',
+        state: 'initial',
+        reservation_hash: null,
+        reservation_action: null,
+        reservation_expires_at: null,
+        reservation_rotated: false,
+      } as never,
+    });
     const cookiePair = setCookies[0]?.split(';')[0] ?? '';
     const second = await GET(
       new NextRequest(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, {
         headers: { host: 'localhost:3000', 'sec-fetch-site': 'same-origin', cookie: cookiePair },
       })
     );
-    const secondHtml = await second.text();
-    expect(secondHtml).not.toContain('Finish signing in from this page.');
-    expect(second.status).toBe(503);
+    expect(second.status).toBe(303);
+    expect(second.headers.get('location')).toContain('/authorize?');
+    expect(store).toHaveBeenCalledTimes(1);
   });
 });

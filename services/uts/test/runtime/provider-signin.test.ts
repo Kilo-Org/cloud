@@ -3286,7 +3286,11 @@ describe('email routes', () => {
     const { methods } = methodsWith(
       {
         startEmail: async input => {
-          row = { linkHash: input.linkHash, binderHash: input.binderHash, returnTo: input.returnTo };
+          row = {
+            linkHash: input.linkHash,
+            binderHash: input.binderHash,
+            returnTo: input.returnTo,
+          };
           return {
             outcome: 'stored',
             id: '11111111-1111-4111-8111-111111111111',
@@ -3708,19 +3712,18 @@ describe('email routes', () => {
     expect(codeCookies[0]).toMatch(/^__Host-uts_session=/);
     expect(codeCookies.some(cookie => CONTINUATION_COOKIE.test(cookie))).toBe(true);
 
-    // A refusal's way back is the bare device page.
+    // A refusal's way back comes from the submitting form's validated return_to, never a sealed code.
     const locked = methodsWith({
       verifyEmailCode: async () => ({ outcome: 'code_locked', returnTo: sealed }),
     });
     const refused = await handleEmailRequest(
-      post('/signin/email/code', 'email=a%40example.com&code=123456'),
+      post('/signin/email/code', 'email=a%40example.com&code=123456&return_to=%2Fdevice'),
       '/signin/email/code',
       locked.methods
     );
     const refusedHtml = (await refused?.text()) ?? '';
     expect(refusedHtml).toContain('<a href="/device" class="back-link">Back</a>');
     expect(refusedHtml).not.toContain('continuation');
-
     // A value sealed under another key or altered returns to the device page without a code.
     const foreign = await sealedReturnPath(new Uint8Array(32).fill(1), 'BCDFGHJK');
     const altered = `${sealed.slice(0, -1)}${sealed.endsWith('A') ? 'B' : 'A'}`;
@@ -3826,10 +3829,14 @@ describe('email routes', () => {
       return new URL(href.replaceAll('&amp;', '&'), ISSUER);
     };
 
-    // A refused code keeps the hint, so the page's way back shows the hinted form again.
-    for (const outcome of ['account_blocked', 'code_locked'] as const) {
+    // An authenticated refusal keeps the stored hint; an unauthenticated lockout uses only the
+    // submitting form's return_to so another browser's stored OAuth URL is never exposed.
+    for (const [outcome, body] of [
+      ['account_blocked', 'email=a%40acme.com&code=123456'],
+      ['code_locked', `email=a%40acme.com&code=123456&return_to=${encodeURIComponent(hinted)}`],
+    ] as const) {
       const refused = await handleEmailRequest(
-        post('/signin/email/code', 'email=a%40acme.com&code=123456'),
+        post('/signin/email/code', body),
         '/signin/email/code',
         methodsWith({ verifyEmailCode: async () => ({ outcome, returnTo: hinted }) }).methods
       );
@@ -3839,7 +3846,14 @@ describe('email routes', () => {
       expect(back.searchParams.get('sso')).toBe('true');
       expect(back.searchParams.get('domain')).toBe('acme.com');
     }
-
+    const unprovedLockout = await handleEmailRequest(
+      post('/signin/email/code', 'email=a%40acme.com&code=123456'),
+      '/signin/email/code',
+      methodsWith({ verifyEmailCode: async () => ({ outcome: 'code_locked', returnTo: hinted }) })
+        .methods
+    );
+    expect(unprovedLockout?.status).toBe(403);
+    expect((await unprovedLockout?.text()) ?? '').not.toContain('kilo-mobile');
     // A completed sign-in spends the hint: no old request asks for confirmation again.
     const byCode = await handleEmailRequest(
       post('/signin/email/code', 'email=a%40acme.com&code=123456'),
@@ -3914,7 +3928,11 @@ describe('email routes', () => {
     const malformed = await handleEmailRequest(
       post(
         '/signin/email/code',
-        new URLSearchParams({ email: 'a@example.com', code: '12-34', return_to: returnTo }).toString()
+        new URLSearchParams({
+          email: 'a@example.com',
+          code: '12-34',
+          return_to: returnTo,
+        }).toString()
       ),
       '/signin/email/code',
       methods
@@ -3933,7 +3951,7 @@ describe('email routes', () => {
       `<input type="hidden" name="return_to" value="${returnTo.replaceAll('&', '&amp;')}">`
     );
     expect(malformedHtml).toContain(
-      `<a href="${returnTo.replaceAll('&', '&amp;')}" class="back-link">Use another email or sign-in method</a>`
+      `<a href="${returnTo.replaceAll('&', '&amp;')}&amp;choose_method=1" class="back-link">Use another email or sign-in method</a>`
     );
     expect(seen).toEqual([]);
 

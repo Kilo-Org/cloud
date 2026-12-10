@@ -114,7 +114,11 @@ let mounted: { container: HTMLElement; root: Root; cleanup: () => void } | undef
 const onVerified = jest.fn();
 const onCancel = jest.fn();
 
-function mount() {
+function mount(
+  requirement: Parameters<typeof StepUpDialogComponent>[0]['requirement'] = {
+    code: 'MFA_REQUIRED',
+  }
+) {
   const dom = installDom();
   let root!: Root;
   act(() => {
@@ -122,7 +126,7 @@ function mount() {
     root.render(
       createElement(StepUpDialog, {
         open: true,
-        requirement: { code: 'MFA_REQUIRED' },
+        requirement,
         onVerified,
         onCancel,
       })
@@ -242,12 +246,21 @@ describe('StepUpDialog', () => {
     expect(onVerified).not.toHaveBeenCalled();
   });
 
-  it('passes revokeAllBrowsers=true for SESSION_UNBOUND security recovery', async () => {
-    mount({ requirement: { code: 'SESSION_UNBOUND' } });
+  it('passes revokeAllBrowsers=true for SESSION_UNBOUND security recovery and false for routine REAUTH_REQUIRED', async () => {
+    mount({ code: 'SESSION_UNBOUND' });
     await flush();
-
     expect(button('Sign out and sign in again')?.getAttribute('data-revoke-all-browsers')).toBe(
       'true'
+    );
+
+    act(() => mounted?.root.unmount());
+    mounted?.cleanup();
+    mounted = undefined;
+
+    mount({ code: 'REAUTH_REQUIRED' });
+    await flush();
+    expect(button('Sign out and sign in again')?.getAttribute('data-revoke-all-browsers')).toBe(
+      'false'
     );
   });
 

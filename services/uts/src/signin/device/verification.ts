@@ -525,12 +525,7 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
     // continuation handed a code over at all (a fragment link or a tab-kept code): the page
     // tells the script to discard both. The retry page ends the tab's kept code
     // (src/signin/script.ts), so nothing refills the field.
-    if (
-      approval !== null &&
-      session.recent &&
-      !approval.hasPasskey &&
-      !approval.hasFreshStepUp
-    ) {
+    if (approval !== null && session.recent && !approval.hasPasskey && !approval.hasFreshStepUp) {
       return ended(
         deviceCodeEntryPage(
           handoff !== null
@@ -619,7 +614,12 @@ async function renderDeviceLookup(
         // would only delay the same refusal.
         const organization = firstPartyOrganizationFor(deps, read);
         const noEligibleOrganization = organization !== undefined && !organization.eligible;
-        const ssoAvailable = await ssoAvailableFor(deps, effectiveSource, read, noEligibleOrganization);
+        const ssoAvailable = await ssoAvailableFor(
+          deps,
+          effectiveSource,
+          read,
+          noEligibleOrganization
+        );
         const sso = deps.methods.settings.sso;
         // The page would only say the session cannot approve: sign in through the organization
         // first. The entered code rides a continuation carrying its source to the return, where

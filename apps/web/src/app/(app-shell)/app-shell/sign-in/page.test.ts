@@ -115,11 +115,14 @@ test.each([
   ['purpose prefetch', { purpose: 'prefetch' }],
   ['sec-purpose prefetch', { 'sec-purpose': 'prefetch' }],
   ['sec-purpose prerender', { 'sec-purpose': 'prerender' }],
-])('keeps the button for a speculative %s arrival instead of auto-redirecting', async (_label, extra) => {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
-  mockHasNextAuthCookie.mockReturnValue(false);
-  mockHeaders.mockResolvedValue(new Headers({ 'sec-fetch-site': 'none', ...extra }));
-  const html = renderToStaticMarkup(await page());
-  expect(html).toContain('uts-entry');
-  expect(mockRedirect).not.toHaveBeenCalled();
-});
+])(
+  'keeps the button for a speculative %s arrival instead of auto-redirecting',
+  async (_label, extra) => {
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    mockHasNextAuthCookie.mockReturnValue(false);
+    mockHeaders.mockResolvedValue(new Headers({ 'sec-fetch-site': 'none', ...extra }));
+    const html = renderToStaticMarkup(await page());
+    expect(html).toContain('uts-entry');
+    expect(mockRedirect).not.toHaveBeenCalled();
+  }
+);

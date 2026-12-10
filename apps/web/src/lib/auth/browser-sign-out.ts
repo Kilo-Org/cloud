@@ -257,13 +257,15 @@ export async function signOutBrowser(
     // proven-local answer is marked, so a later page can tell it from a confirmed global sign-out.
     const outcome = revocationOutcome(body);
     if (outcome === null) throw new SignOutUnfinishedError(null);
-    // The route already expired this request's NextAuth cookies in the same response. A second
-    // NextAuth sign-out would be unbound: a tab that signed in since could have its cookie
-    // discarded, or the request could fail after the server session was already gone.
-    if (outcome && response.headers.get('x-kilo-session-cleared') === '1') {
+    const boundLocal = !revokeAllBrowsers && expectedUserId !== undefined;
+    // The route already confirmed this browser holds no live session for the bound account
+    // (either it expired this request's cookies or proved no live session existed on a bound
+    // local retry). A second NextAuth sign-out would be unbound and could clear a newer sign-in.
+    if (response.headers.get('x-kilo-session-cleared') === '1' && (outcome || boundLocal)) {
       finishConfirmedSignOut(callbackUrl);
       return;
     }
+    if (boundLocal) throw new SignOutUnfinishedError(null);
     await signOut({ callbackUrl: outcome ? callbackUrl : withLocalSignOutNotice(callbackUrl) });
     return;
   }

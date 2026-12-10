@@ -182,7 +182,11 @@ function queryLinkPage(nextHref: string | null = null): Response {
  * email's `returnTo`, whose `clientOrigin` the page's `form-action` names beside `'self'`.
  * The token travels in the form body only.
  */
-export function linkConfirmPage(token: string, email: string, clientOrigin: string | null): Response {
+export function linkConfirmPage(
+  token: string,
+  email: string,
+  clientOrigin: string | null
+): Response {
   const address = escapeHtml(maskedAddress(email));
   const text = `<p class="notice notice-warning">This sign-in link was requested in another browser. Sign in as ${address} only if you asked for it yourself; if you did not, close this page.</p>`;
   return page(
@@ -446,16 +450,28 @@ export async function handleEmailRequest(
       if (resolved instanceof Response) return resolved;
       result = resolved;
     }
+    const rawFormReturn = form.get('return_to');
+    const formReturn =
+      rawFormReturn === null || rawFormReturn === ''
+        ? null
+        : plainReturnPath(returnPathOf(rawFormReturn));
     if (result.outcome === 'signed_in') {
       const back = await openReturnPath(hashKey, result.returnTo);
       // The sign-in is complete, so the hinted request is spent: the old browser session's
       // confirmation must not follow this redirect.
-      return signedInRedirect(
-        sessionToken,
-        completedReturnPath(back.returnTo),
-        'email',
-        back.cookies
-      );
+      const completed = completedReturnPath(back.returnTo);
+      const targetOrigin = clientReturnOrigin(completed, environment);
+      // If the page's form-action did not name this cross-origin web return (e.g. a pre-deploy
+      // form without `return_to` after a typo), break the form-action redirect chain with the
+      // same CSP-safe continue page used for magic-link review.
+      if (targetOrigin !== null && clientReturnOrigin(formReturn, environment) !== targetOrigin) {
+        const response = continuePage('Signing you in.', completed);
+        response.headers.append('Set-Cookie', sessionCookie(sessionToken));
+        response.headers.append('Set-Cookie', lastMethodCookie('email'));
+        for (const cookie of back.cookies) response.headers.append('Set-Cookie', cookie);
+        return response;
+      }
+      return signedInRedirect(sessionToken, completed, 'email', back.cookies);
     }
     if (result.outcome === 'account_missing')
       return refusalPage('link_required', plainReturnPath(result.returnTo));
@@ -463,11 +479,6 @@ export async function handleEmailRequest(
     if (result.outcome === 'invalid_code') {
       // Use only the submitting form's own validated return path on a wrong guess so a bad code
       // can never leak another browser's stored OAuth authorization URL or state.
-      const rawFormReturn = form.get('return_to');
-      const formReturn =
-        rawFormReturn === null || rawFormReturn === ''
-          ? null
-          : plainReturnPath(returnPathOf(rawFormReturn));
       const message =
         result.entriesLeft > 0
           ? `That code is not right. ${result.entriesLeft} tries left.`
@@ -492,6 +503,10 @@ export async function handleEmailRequest(
       return refusalPage('codes_stopped', null, null, appSignInHref(environment));
     if (result.outcome === 'network_limited')
       return refusalPage('network_limited', null, null, appSignInHref(environment));
+    if (result.outcome === 'code_locked') {
+      // Exhausting attempts never proved mailbox ownership, so never echo the stored return path.
+      return refusalPage('code_locked', formReturn, null, appSignInHref(environment));
+    }
     return refusalPage(
       result.outcome,
       plainReturnPath(result.returnTo),

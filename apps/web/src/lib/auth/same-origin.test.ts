@@ -19,11 +19,10 @@ describe('isTrustedFirstPartyDocumentNavigation', () => {
     'https://app.kilo.ai/docs',
     'https://docs.kilo.ai/',
   ])('admits trusted first-party referer %s', referer => {
-    expect(
-        isTrustedFirstPartyDocumentNavigation(navigation({ ...trustedHeaders, referer }))
-      ).toBe(true);
-    }
-  );
+    expect(isTrustedFirstPartyDocumentNavigation(navigation({ ...trustedHeaders, referer }))).toBe(
+      true
+    );
+  });
 
   it('refuses a missing Referer', () => {
     const { referer: _referer, ...withoutReferer } = trustedHeaders;
@@ -44,14 +43,11 @@ describe('isTrustedFirstPartyDocumentNavigation', () => {
     'http://kilo.ai/',
     'https://evil-preview.kilo.ai/',
     'https://preview.kilo.ai/',
-  ])(
-    'refuses an untrusted Referer %s',
-    referer => {
-      expect(
-        isTrustedFirstPartyDocumentNavigation(navigation({ ...trustedHeaders, referer }))
-      ).toBe(false);
-    }
-  );
+  ])('refuses an untrusted Referer %s', referer => {
+    expect(isTrustedFirstPartyDocumentNavigation(navigation({ ...trustedHeaders, referer }))).toBe(
+      false
+    );
+  });
 
   it.each([
     ['sec-fetch-mode', 'cors'],

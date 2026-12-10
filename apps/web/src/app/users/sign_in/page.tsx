@@ -234,9 +234,7 @@ export default async function SignInPage({
           <h1 className="text-foreground mb-2 text-3xl font-bold tracking-tight">
             Sign in to Kilo.
           </h1>
-          <p className="text-muted-foreground mb-6 text-sm">
-            Continue to sign in again.
-          </p>
+          <p className="text-muted-foreground mb-6 text-sm">Continue to sign in again.</p>
           <div className="flex flex-col items-center gap-3">
             <Button asChild>
               <Link href={startPath}>Continue to Kilo</Link>

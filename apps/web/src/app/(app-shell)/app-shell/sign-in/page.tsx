@@ -7,6 +7,7 @@ import {
   hasNextAuthSessionCookie,
   hasUtsBrowserCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { isSpeculativeHeaders } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { SignInForm } from '@/components/auth/SignInForm';
@@ -100,12 +101,11 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
   // arrival, keeps showing the button.
   const fetchSite = headersList.get('sec-fetch-site');
   // A speculative prefetch must not auto-redirect: it never becomes the real navigation.
-  const isSpeculative =
-    headersList.get('next-router-prefetch') !== null ||
-    (headersList.get('purpose') ?? '').includes('prefetch') ||
-    (headersList.get('sec-purpose') ?? '').includes('prefetch') ||
-    (headersList.get('sec-purpose') ?? '').includes('prerender');
-  if (!isSpeculative && !reconnect && (fetchSite === 'none' || fetchSite === 'same-origin')) {
+  if (
+    !isSpeculativeHeaders(headersList) &&
+    !reconnect &&
+    (fetchSite === 'none' || fetchSite === 'same-origin')
+  ) {
     const startParams = new URLSearchParams({
       callbackPath: getSignInCallbackUrl({ ...params, callbackPath, signup: undefined }),
     });

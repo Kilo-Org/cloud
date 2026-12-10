@@ -836,13 +836,15 @@ const SCRIPT = `'use strict';
     }
   };
   // A page that drops a link code (data-drop-link-code, pages.ts) discards the fragment and any
-  // tab-kept code instead of keeping them: approving needs the code typed, and the page's notice
-  // already says so.
+  // tab-kept code instead of keeping them, and shows the notice when a code was actually dropped
+  // (unless the server already rendered \`#device-code-error\`).
   const dropLinkCode =
     document.getElementById('device-code-form')?.dataset.dropLinkCode === '1';
-  // A fragment with \`user_code\` leaves the address bar and the history entry once its code is kept.
   const LINK_DROP_NOTICE =
     'Approving a code from a link needs a passkey this account does not have. Type the code shown on your device instead.';
+  const notifyLinkDropped = () => {
+    if (!document.getElementById('device-code-error')) status(LINK_DROP_NOTICE);
+  };
   // A fragment with \`user_code\` leaves the address bar and the history entry once its code is kept.
   const takeDeviceFragment = () => {
     const code = new URLSearchParams(window.location.hash.slice(1)).get('user_code');
@@ -850,7 +852,7 @@ const SCRIPT = `'use strict';
     if (dropLinkCode) {
       keepDeviceCode(null);
       window.history.replaceState(null, '', DEVICE + window.location.search);
-      status(LINK_DROP_NOTICE);
+      notifyLinkDropped();
       return false;
     }
     keepDeviceCode(code);
@@ -861,7 +863,7 @@ const SCRIPT = `'use strict';
     if (dropLinkCode) {
       const hadKept = deviceCode() !== null;
       keepDeviceCode(null);
-      if (hadKept) status(LINK_DROP_NOTICE);
+      if (hadKept) notifyLinkDropped();
     }
     takeDeviceFragment();
     const handoff = document.getElementById('device-code-handoff');

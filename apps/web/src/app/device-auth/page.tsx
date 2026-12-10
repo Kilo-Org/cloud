@@ -34,13 +34,7 @@ const deviceAuthSearchParamsSchema = z.object({
  * The terminal answer for a code that can no longer be approved: unknown,
  * expired, or already settled.
  */
-function InvalidDeviceAuthCodeCard({
-  status,
-  isAppMode,
-}: {
-  status?: string;
-  isAppMode: boolean;
-}) {
+function InvalidDeviceAuthCodeCard({ status, isAppMode }: { status?: string; isAppMode: boolean }) {
   const alreadyApproved = status === 'approved';
   const alreadyDenied = status === 'denied';
   return (
@@ -90,7 +84,9 @@ export default async function DeviceAuthPage({ searchParams }: PageProps) {
 
   const request = await getDeviceAuthRequest(code);
   if (!request || isDeviceAuthRequestExpired(request) || request.status !== 'pending') {
-    return <InvalidDeviceAuthCodeCard status={request?.status} isAppMode={isAppMode} />;
+    const terminalStatus =
+      request && !isDeviceAuthRequestExpired(request) ? request.status : undefined;
+    return <InvalidDeviceAuthCodeCard status={terminalStatus} isAppMode={isAppMode} />;
   }
 
   const viewerToken = await createDeviceAuthViewerToken(code, user.id);

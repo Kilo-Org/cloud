@@ -44,9 +44,7 @@ const LegacyRevocationBodySchema = z.strictObject({
  */
 async function readExpectedUserId(
   request: Request
-): Promise<
-  { ok: true; expectedUserId: string | undefined; localOnly: boolean } | { ok: false }
-> {
+): Promise<{ ok: true; expectedUserId: string | undefined; localOnly: boolean } | { ok: false }> {
   const raw = await request.text();
   if (raw.length === 0) return { ok: true, expectedUserId: undefined, localOnly: false };
   let parsed: unknown;
@@ -57,7 +55,11 @@ async function readExpectedUserId(
   }
   const body = LegacyRevocationBodySchema.safeParse(parsed);
   return body.success
-    ? { ok: true, expectedUserId: body.data.expectedUserId, localOnly: body.data.localOnly === true }
+    ? {
+        ok: true,
+        expectedUserId: body.data.expectedUserId,
+        localOnly: body.data.localOnly === true,
+      }
     : { ok: false };
 }
 
@@ -239,9 +241,14 @@ export async function POST(request: Request) {
         return revokedBrowserSessionResponse(cookie);
       }
       // No live session existed to revoke; answer `revoked: false` so callers distinguish an empty
-      // revocation from a confirmed global sign-out.
+      // revocation from a confirmed global sign-out. For a bound local-only retry, also mark the
+      // session cleared without expiring cookies (a mismatching live user already got 409 above)
+      // so the client finishes cleanly without falling through to an unbound NextAuth sign-out.
       attempt.failureReason = 'no_session';
-      return NextResponse.json(successResult({ revoked: false }));
+      return NextResponse.json(
+        successResult({ revoked: false }),
+        localOnly ? { headers: { 'x-kilo-session-cleared': '1' } } : undefined
+      );
     }
   );
 }

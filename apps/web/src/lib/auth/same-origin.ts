@@ -118,7 +118,8 @@ export function isTrustedFirstPartyDocumentNavigation(request: Request): boolean
     return false;
   }
   const landing = landingOrigin();
-  if (TRUSTED_FIRST_PARTY_ORIGINS[refererOrigin] !== true && refererOrigin !== landing) return false;
+  if (TRUSTED_FIRST_PARTY_ORIGINS[refererOrigin] !== true && refererOrigin !== landing)
+    return false;
   const origin = request.headers.get('origin');
   if (origin !== null) {
     let originValue: string;

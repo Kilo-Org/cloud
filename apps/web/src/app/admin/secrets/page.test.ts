@@ -546,10 +546,20 @@ describe('AdminSecretsPage production creation guidance', () => {
   }
 
   function typeIntoTextarea(textarea: HTMLTextAreaElement, value: string) {
-    textarea.value = value;
+    let proto: object | null = Object.getPrototypeOf(textarea);
+    let setter: ((value: string) => void) | undefined;
+    while (proto !== null) {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (descriptor?.set) {
+        setter = descriptor.set.bind(textarea);
+        break;
+      }
+      proto = Object.getPrototypeOf(proto);
+    }
+    if (setter) setter(value);
+    else textarea.value = value;
     act(() => {
-      textarea.dispatchEvent(new Event('input', { bubbles: true }));
-      textarea.dispatchEvent(new Event('change', { bubbles: true }));
+      textarea.dispatchEvent(new window.Event('input', { bubbles: true }));
     });
   }
 
@@ -578,9 +588,11 @@ describe('AdminSecretsPage production creation guidance', () => {
   }
 
   function toggleCheckbox(box: HTMLInputElement) {
+    const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'checked');
+    if (descriptor?.set) descriptor.set.call(box, true);
+    else box.checked = true;
     act(() => {
-      box.checked = true;
-      box.dispatchEvent(new Event('click', { bubbles: true }));
+      box.dispatchEvent(new window.Event('click', { bubbles: true }));
     });
   }
 

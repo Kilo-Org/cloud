@@ -274,7 +274,7 @@ function MaskedSecretTextarea(props: {
     <div className="ph-no-capture flex flex-col gap-1" data-ph-no-capture>
       <textarea
         value={props.value}
-        onInput={e => props.onChange(e.currentTarget.value)}
+        onChange={e => props.onChange(e.target.value)}
         placeholder={props.placeholder}
         aria-label={props.label}
         rows={3}
@@ -285,7 +285,7 @@ function MaskedSecretTextarea(props: {
       />
       {props.allowReveal === true ? (
         <label className="flex gap-2 text-xs">
-          <input type="checkbox" checked={show} onClick={e => setShow(e.currentTarget.checked)} />
+          <input type="checkbox" checked={show} onChange={e => setShow(e.target.checked)} />
           Show while editing
         </label>
       ) : null}
@@ -313,7 +313,7 @@ function SecretValueWhitespaceNotice(props: {
         <input
           type="checkbox"
           checked={props.keepExactWhitespace}
-          onClick={e => props.onKeepExactWhitespaceChange(e.currentTarget.checked)}
+          onChange={e => props.onKeepExactWhitespaceChange(e.target.checked)}
         />
         Keep exact whitespace
       </label>

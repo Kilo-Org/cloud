@@ -178,6 +178,18 @@ describe('formatSecretCrudRefusal', () => {
     expect(message).toContain('/ci/minting');
   });
 
+  it('explains the per-requester active request limit', () => {
+    const message = formatSecretCrudRefusal('requester_limit_reached', '/workloads/web');
+    expect(message).toContain('5 active production change requests');
+    expect(message).toContain('settle');
+  });
+
+  it('explains the recent Axiom reads delete block', () => {
+    const message = formatSecretCrudRefusal('recent_reads_in_axiom', '/workloads/web');
+    expect(message).toContain('720 hours');
+    expect(message).toContain('still in use');
+  });
+
   it('explains duplicate and reference refusals', () => {
     expect(formatSecretCrudRefusal('duplicate_of_shared', '/workloads/web')).toContain('/shared');
     expect(formatSecretCrudRefusal('reference_not_allowed', '/workloads/web')).toContain(

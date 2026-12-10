@@ -219,6 +219,10 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
     'A requester cannot approve their own production change. Ask a different super-admin to approve it.',
   not_super_admin: 'This action needs a super-admin. Ask a super-admin to perform it.',
   not_staff: 'This action needs a staff session. Sign in through the staff path and try again.',
+  requester_limit_reached:
+    'You already have 5 active production change requests. Wait for an existing request to settle (approved and executed, rejected, or expired) before submitting another one.',
+  recent_reads_in_axiom:
+    'This delete was blocked because Axiom recorded a workload reading this key within the last 720 hours, so the key is still in use. Stop every workload from reading it, then wait until it has been unread for the full window before deleting it.',
 };
 
 /**

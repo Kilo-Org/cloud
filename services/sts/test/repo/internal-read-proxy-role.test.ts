@@ -75,9 +75,7 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
     const schemaText = readFileSync(join(repoRoot, 'packages/db/src/schema.ts'), 'utf8');
     const sqlText = readFileSync(join(serviceRoot, 'sql/setup-internal-read-proxy.sql'), 'utf8');
 
-    const excludedTables = new Set(
-      [...sqlText.matchAll(/\('([a-z0-9_]+)'\)/g)].map(m => m[1])
-    );
+    const excludedTables = new Set([...sqlText.matchAll(/\('([a-z0-9_]+)'\)/g)].map(m => m[1]));
     const excludedColumns = new Set(
       [...sqlText.matchAll(/\('([a-z0-9_]+)',\s*'([a-z0-9_]+)'\)/g)].map(m => `${m[1]}.${m[2]}`)
     );
@@ -294,9 +292,7 @@ function suiteFor(label: string, superUrl: string | undefined) {
           const usage = await proxy.query('SELECT request_count FROM public.usage_daily');
           expect(usage.rows).toEqual([{ request_count: 42 }]);
 
-          const user = await proxy.query(
-            'SELECT id, google_user_email FROM public.kilocode_users'
-          );
+          const user = await proxy.query('SELECT id, google_user_email FROM public.kilocode_users');
           expect(user.rows[0]?.google_user_email).toBe('dev@example.com');
 
           const org = await proxy.query('SELECT id, name, plan FROM public.organizations');

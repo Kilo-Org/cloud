@@ -118,6 +118,7 @@ const activeClient = (fresh: boolean): Extract<CachedClient, { status: 'active' 
   etag: '"v1"',
   fetchedAt: '2026-01-01 00:00:00+00',
   fresh,
+  withinStaleGrace: true,
 });
 
 const metadataDocument = {
@@ -320,6 +321,49 @@ describe('the third-party client resolver', () => {
     const other = await resolve('https://other.example.com/oauth/client.json', '198.51.100.99');
     expect(other).toEqual({ kind: 'rate_limited', retryAfterSeconds: 60 });
     expect(fetches).toBe(1);
+  });
+
+  it('reserves revalidation capacity and serves only recently stale active clients at the ceiling', async () => {
+    const newIds = ['one', 'two', 'three'].map(host => `https://${host}.example.com/client.json`);
+    const newClient = 'https://four.example.com/client.json';
+    const recentlyStale = activeClient(false);
+    const store = fakeStore({
+      readClient: async id => {
+        if (id === CLIENT_ID || id.includes('standby.')) return recentlyStale;
+        if (id.includes('old.')) return { ...recentlyStale, withinStaleGrace: false };
+        if (id.includes('blocked.')) return { status: 'blocked' };
+        return null;
+      },
+      extendClient: async () => activeClient(true),
+    });
+    const fetched: string[] = [];
+    const resolve = thirdPartyClients(
+      resolverDeps(
+        store.access,
+        async url => {
+          fetched.push(url);
+          return new Response(null, { status: url === CLIENT_ID ? 304 : 404 });
+        },
+        undefined,
+        undefined,
+        clientMetadataFetchBudget(4)
+      )
+    );
+    for (const id of newIds) {
+      expect((await resolve(id, ADDRESS)).kind).toBe('refused');
+    }
+    expect((await resolve(newClient, ADDRESS)).kind).toBe('rate_limited');
+    expect((await resolve(CLIENT_ID, ADDRESS)).kind).toBe('client');
+    expect(await resolve('https://standby.example.com/client.json', ADDRESS)).toEqual({
+      kind: 'client',
+      client: recentlyStale.record,
+    });
+    expect((await resolve('https://old.example.com/client.json', ADDRESS)).kind).toBe('rate_limited');
+    expect(await resolve('https://blocked.example.com/client.json', ADDRESS)).toEqual({
+      kind: 'refused',
+      reason: 'blocked',
+    });
+    expect(fetched).toEqual([...newIds, CLIENT_ID]);
   });
 
   it('a spent shared budget refuses before counting against the requesting network', async () => {

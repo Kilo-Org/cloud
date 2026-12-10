@@ -560,6 +560,13 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     })
   );
   if (result.outcome !== 'issued') {
+    if (result.outcome === 'grant_limit') {
+      return oauthError(
+        'access_denied',
+        400,
+        'too many grants; disconnect an existing sign-in and retry'
+      );
+    }
     await deps.publish(result.feedEntries);
     const audited = result.deniedAudited === true;
     return refuseStoredGrant(deps, 'authorization_code', client, result.outcome, audited);

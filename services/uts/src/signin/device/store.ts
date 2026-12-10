@@ -11,6 +11,7 @@ import {
   stepUps,
   thirdPartyClients,
 } from '../../db/schema';
+import { codeIssuanceAllowed, grantIssuanceAllowed } from '../../grants/limits';
 import { grantAuthority } from '../../grants/refresh-queries';
 import { createThirdPartyFamily } from '../../grants/third-party-family';
 import { identifyClient } from '../../oauth/clients';
@@ -365,6 +366,7 @@ export async function decideDeviceCode(
     );
     return 'gate_required';
   }
+  if (!(await codeIssuanceAllowed(tx, accountId, code.clientId))) return 'rate_limited';
   let consent: GrantConsentResult | undefined;
   let selectedSso: { connection: string; organization: string; activation: string } | null = null;
   if (thirdParty && input.thirdParty !== undefined) {
@@ -417,6 +419,7 @@ export async function decideDeviceCode(
         return 'org_denied';
       }
     }
+    if (!(await grantIssuanceAllowed(tx, accountId, code.clientId))) return 'grant_limit';
     // The device approval proved the organization above (its required SSO proof and the
     // redemption's own re-check), so the grant carries that decision.
     consent = await grantConsent(

@@ -49,6 +49,8 @@ export type CachedClient =
       fetchedAt: string;
       /** Whether the copy is inside its cache time; a stale copy is revalidated first. */
       fresh: boolean;
+      /** An active document within a five-minute grace period after its cache expired. */
+      withinStaleGrace: boolean;
     };
 
 export type SaveClientInput = {
@@ -201,6 +203,7 @@ const clientFields = {
   fetchedAt: thirdPartyClients.fetchedAt,
   authorizationCode: sql<boolean>`NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.authorizationCode] })}::jsonb`,
   deviceGrant: declaresDeviceGrant,
+  withinStaleGrace: sql<boolean>`${thirdPartyClients.cacheExpiresAt} > now() - interval '5 minutes'`,
 };
 
 const clientFresh = gt(thirdPartyClients.cacheExpiresAt, sql`now()`);
@@ -245,6 +248,7 @@ function cachedClient(
   > & {
     name: string;
     fresh: boolean;
+    withinStaleGrace: boolean;
     authorizationCode: boolean;
     deviceGrant: boolean;
   }
@@ -262,6 +266,7 @@ function cachedClient(
     etag: row.etag,
     fetchedAt: row.fetchedAt,
     fresh: row.fresh,
+    withinStaleGrace: row.withinStaleGrace,
   };
 }
 
@@ -339,6 +344,7 @@ export function identityStoreThirdParty(
             etag,
             fetchedAt: written.rows[0].fetched_at,
             fresh: true,
+            withinStaleGrace: true,
           });
         }
 

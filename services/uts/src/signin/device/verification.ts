@@ -653,6 +653,8 @@ const DECISION_STATUS = {
   no_session: 401,
   unknown_code: 404,
   too_many_attempts: 429,
+  rate_limited: 429,
+  grant_limit: 403,
   gate_required: 403,
   consent_required: 400,
   org_denied: 403,
@@ -734,7 +736,11 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
       })
     );
     const status = DECISION_STATUS[outcome];
-    return jsonResponse(status === 200 ? { outcome } : { error: outcome }, status);
+    return jsonResponse(
+      status === 200 ? { outcome } : { error: outcome },
+      status,
+      outcome === 'rate_limited' ? { 'Retry-After': '60' } : {}
+    );
   } catch (error) {
     const retryable = classifyFailure(error, 'device_decision') === 'retryable';
     return jsonResponse(

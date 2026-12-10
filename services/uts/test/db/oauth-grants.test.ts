@@ -237,6 +237,44 @@ function refreshThirdParty(clientId: string, presented: string, next = token()) 
 }
 
 describe('authorization codes', () => {
+  it('counts redeemed codes against the recent account and client allowance', async () => {
+    const accountId = await insertAccount(owner);
+    for (let count = 0; count < 10; count++) {
+      const fixture = await issueFirstPartyCode(accountId);
+      expect((await grants.exchangeCode(exchangeInput(fixture))).outcome).toBe('issued');
+    }
+    const issue: Omit<IssueCodeInput, 'client'> = {
+      environment,
+      accountId,
+      browserSessionId: null,
+      redirectUri: 'http://127.0.0.1:4100/callback',
+      codeHash: sha256(token()),
+      codeChallenge: token(),
+      audiences: ['gateway'],
+      scopes: ['gateway:models.read'],
+      orgId: null,
+      authTime: new Date(),
+      amr: ['passkey'],
+    };
+    const cli: IssueCodeInput['client'] = {
+      kind: 'first_party',
+      clientId: 'kilo-cli',
+      dpopJkt: randomBytes(32),
+    };
+    await expect(grants.issueCode({ ...issue, client: cli })).resolves.toEqual({
+      outcome: 'rate_limited',
+    });
+    await expect(
+      grants.issueCode({
+        ...issue,
+        client: { ...cli, clientId: 'kilo-mobile' },
+        redirectUri: 'com.kilocode.kiloapp:/oauth/callback',
+        audiences: ['kilo-api'],
+        scopes: [KILO_API_PROFILE_READ_SCOPE],
+      })
+    ).resolves.toMatchObject({ outcome: 'issued' });
+  });
+
   it('issues, exchanges and refreshes an open-organization extension grant without SSO', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
@@ -398,6 +436,35 @@ describe('authorization codes', () => {
 });
 
 describe('code exchange', () => {
+  it('caps concurrent live grants without removing the right to revoke one and free a slot', async () => {
+    const accountId = await insertAccount(owner);
+    const existing = await firstPartyGrant(accountId);
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (
+         account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+         allowed_scopes, idle_expires_at, expires_at
+       )
+       SELECT account_id, device_session_id, client_id, client_class,
+              sha256(uuid_send(gen_random_uuid())), dpop_jkt, allowed_scopes,
+              idle_expires_at, expires_at
+       FROM uts.refresh_grants CROSS JOIN generate_series(1, 29)
+       WHERE id = $1`,
+      [existing.grantId]
+    );
+    const fixture = await issueFirstPartyCode(accountId);
+    const input = exchangeInput(fixture);
+    expect(await grants.exchangeCode(input)).toEqual({ outcome: 'grant_limit', feedEntries: [] });
+    const revoked = await grants.revoke({
+      environment,
+      tokenHash: existing.refreshTokenHash,
+      clientId: input.clientId,
+    });
+    expect(revoked.feedEntries).toEqual([feedEntry('grant', existing.grantId)]);
+    expect(
+      (await grants.exchangeCode(exchangeInput(fixture, { grantId: input.grantId }))).outcome
+    ).toBe('issued');
+  });
+
   it('creates a device session and a DPoP-bound desktop grant, and lists every jti in one audit row', async () => {
     const accountId = await insertAccount(owner);
     const fixture = await issueFirstPartyCode(accountId);
@@ -1544,6 +1611,26 @@ describe('third-party refresh rotation', () => {
 });
 
 describe('revocation', () => {
+  it('revokes an old expired grant without recording a feed entry', async () => {
+    const accountId = await insertAccount(owner);
+    const grant = await firstPartyGrant(accountId);
+    await owner.query(
+      `UPDATE uts.refresh_grants SET idle_expires_at = now() - interval '21 minutes' WHERE id = $1`,
+      [grant.grantId]
+    );
+    expect(
+      await grants.revoke({
+        environment,
+        tokenHash: grant.refreshTokenHash,
+        clientId: grant.clientId,
+      })
+    ).toEqual({ outcome: 'revoked', feedEntries: [] });
+    const stored = await owner.query('SELECT status FROM uts.refresh_grants WHERE id = $1', [
+      grant.grantId,
+    ]);
+    expect(stored.rows).toEqual([{ status: 'revoked' }]);
+  });
+
   it('revokes a first-party grant and its device session once, with a feed entry and an audit row', async () => {
     const accountId = await insertAccount(owner);
     const grant = await firstPartyGrant(accountId);

@@ -1,7 +1,8 @@
-import { and, eq, notExists, sql } from 'drizzle-orm';
+import { and, eq, gt, notExists, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { deviceSessions, refreshGrants, revocations, thirdPartyGrantFamilies } from '../db/schema';
+import { grantFeedCutoff } from './limits';
 
 export async function endGrant(
   tx: UtsDb,
@@ -11,6 +12,7 @@ export async function endGrant(
 ): Promise<string | null> {
   const revoked = { status: sql`'revoked'`, revokedAt: sql`now()`, revokeReason: reason };
   let accountId: string;
+  let needsFeed: boolean;
   if (kind === 'first_party') {
     const [grant] = await tx
       .select({ parent: refreshGrants.parentGrantId })
@@ -27,9 +29,14 @@ export async function endGrant(
       .update(refreshGrants)
       .set(revoked)
       .where(and(eq(refreshGrants.id, grantId), eq(refreshGrants.status, 'active')))
-      .returning({ accountId: refreshGrants.accountId, sessionId: refreshGrants.deviceSessionId });
+      .returning({
+        accountId: refreshGrants.accountId,
+        sessionId: refreshGrants.deviceSessionId,
+        needsFeed: sql<boolean>`${gt(refreshGrants.idleExpiresAt, grantFeedCutoff)}`,
+      });
     if (!ended) return null;
     accountId = ended.accountId;
+    needsFeed = ended.needsFeed;
 
     const [widget] = await tx
       .select({
@@ -85,10 +92,15 @@ export async function endGrant(
       .where(
         and(eq(thirdPartyGrantFamilies.id, grantId), eq(thirdPartyGrantFamilies.status, 'active'))
       )
-      .returning({ accountId: thirdPartyGrantFamilies.accountId });
+      .returning({
+        accountId: thirdPartyGrantFamilies.accountId,
+        needsFeed: sql<boolean>`${gt(thirdPartyGrantFamilies.expiresAt, grantFeedCutoff)}`,
+      });
     if (!ended) return null;
     accountId = ended.accountId;
+    needsFeed = ended.needsFeed;
   }
+  if (!needsFeed) return accountId;
   const feedKind = kind === 'first_party' ? 'grant' : 'third_party_family';
   await tx.execute(sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
     VALUES (${feedKind}, ${grantId}, now() + interval '20 minutes') ON CONFLICT (kind, subject_id) DO NOTHING`);

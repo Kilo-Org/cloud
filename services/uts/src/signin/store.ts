@@ -314,6 +314,8 @@ export type DeviceDecision =
   | 'no_session'
   | 'unknown_code'
   | 'too_many_attempts'
+  | 'rate_limited'
+  | 'grant_limit'
   | 'consent_required'
   | 'org_denied'
   | 'client_denied'
@@ -358,6 +360,7 @@ export type DeviceExchangeResult =
         | 'authorization_pending'
         | 'slow_down'
         | 'access_denied'
+        | 'grant_limit'
         | 'expired_token'
         | 'invalid_grant'
         | 'invalid_scope'
@@ -390,10 +393,8 @@ export type SignInStore = {
    */
   countEmailNetworkStart(clientIp: string | null): Promise<EmailNetworkStartCount>;
   /**
-   * Counts one device-proof attempt of the unauthenticated native email start's network; refused
-   * once the network attempted 30 this hour already (migration
-   * `network_email_start_attestations`). Its own window, so a failed proof never spends a send a
-   * verified start or the browser sign-in shares.
+   * Reserves one of a network's six native email device proofs per hour. Its own window, so a failed
+   * proof never spends a send that a verified start or the browser sign-in shares.
    */
   countEmailStartAttestationAttempt(clientIp: string | null): Promise<EmailNetworkStartCount>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;

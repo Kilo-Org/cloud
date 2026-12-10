@@ -148,6 +148,12 @@ export function deviceCodeGrant(
       case 'access_denied':
       case 'expired_token':
         return oauthError(result.outcome, 400, PENDING_ERRORS[result.outcome]);
+      case 'grant_limit':
+        return oauthError(
+          'access_denied',
+          400,
+          'too many grants; disconnect an existing sign-in and retry'
+        );
       case 'dpop_replay':
         return replayedDpopProof();
       default:

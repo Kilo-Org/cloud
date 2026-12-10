@@ -11,6 +11,7 @@ import {
   thirdPartyRefreshTokens,
   thirdPartyRotatedTokens,
 } from '../db/schema';
+import { grantFeedCutoff } from './limits';
 
 const batch = 5000;
 
@@ -37,10 +38,11 @@ export async function maintainOAuthRows(tx: UtsDb) {
         JOIN ${thirdPartyGrantFamilies} AS live ON live.client_id = client.client_id AND live.status = 'active'
         WHERE client.status = 'blocked' LIMIT ${batch} FOR UPDATE OF live SKIP LOCKED
       ) AND family.status = 'active'
-      RETURNING family.id
+      RETURNING family.id, family.expires_at
     ), fed AS (
       INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
       SELECT 'third_party_family', ended.id::text, now() + interval '20 minutes' FROM ended
+      WHERE ended.expires_at > ${grantFeedCutoff}
       ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO NOTHING
     ) SELECT count(*)::integer AS deleted FROM ended
   `);

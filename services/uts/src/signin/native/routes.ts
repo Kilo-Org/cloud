@@ -437,6 +437,14 @@ async function settledCode(
     if (outcome.outcome === 'invalid_scope') {
       return refusal('invalid_scope', 'a requested scope needs another role in the organization');
     }
+    if (outcome.outcome === 'rate_limited') {
+      return refusal(
+        'rate_limited',
+        'too many recent authorizations; wait a minute and sign in again',
+        {},
+        { 'Retry-After': '60' }
+      );
+    }
     if (outcome.outcome === 'access_denied') {
       return refusal('invalid_grant', 'the account cannot authorize this organization');
     }
@@ -662,10 +670,8 @@ export async function handleNativeEmailStart(
     if (!consumed) {
       return refusal('invalid_grant', 'the challenge is unknown, used or expired');
     }
-    // The network's durable 30 device proofs an hour are counted before Play Integrity (migration
-    // `network_email_start_attestations`): a capped network spends no decode and no message, and
-    // this window is apart from the sends a verified start or the browser sign-in shares. A store
-    // failure here is retryable and left the proof unverified.
+    // Reserve the network's proof allowance before Play Integrity, across all isolates.
+    // Failed proofs spend no email send and a capped network spends no project-wide decode.
     if (attestation.kind === 'verified' && proof !== undefined) {
       let admitted: EmailNetworkStartCount;
       try {

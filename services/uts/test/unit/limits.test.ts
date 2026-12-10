@@ -206,15 +206,14 @@ describe('anonymous sign-in write limit', () => {
     expect(anonymousWriteRetryAfter(office, 'sso_sign_in_start', start + 30_000)).toBe(30);
   });
 
-  it('gives client metadata fetches their own 10 a minute, apart from the sign-in writes', () => {
+  it('limits metadata fetches to two per IPv4 /24, apart from sign-in writes', () => {
     const start = 4_000_000;
     const network = '198.51.10.10';
-    for (let lookup = 0; lookup < 10; lookup++) {
-      expect(anonymousWriteRetryAfter(network, 'client_metadata_fetch', start + lookup)).toBeNull();
-    }
-    expect(anonymousWriteRetryAfter(network, 'client_metadata_fetch', start + 15_000)).toBe(45);
-    // Client lookups never use up a sign-in of the same network.
-    expect(anonymousWriteRetryAfter(network, 'passkey_sign_in_challenge', start + 100)).toBeNull();
+    expect(anonymousWriteRetryAfter(network, 'client_metadata_fetch', start)).toBeNull();
+    expect(anonymousWriteRetryAfter('198.51.10.11', 'client_metadata_fetch', start)).toBeNull();
+    expect(anonymousWriteRetryAfter('198.51.10.12', 'client_metadata_fetch', start + 15_000)).toBe(45);
+    expect(anonymousWriteRetryAfter('198.51.11.10', 'client_metadata_fetch', start)).toBeNull();
+    expect(anonymousWriteRetryAfter(network, 'passkey_sign_in_challenge', start)).toBeNull();
   });
 
   it('gives passkey sign-in challenges their own 60 a minute, so page views leave the email starts', () => {

@@ -1733,6 +1733,36 @@ describe('authorization endpoint', () => {
   });
 });
 
+describe('anonymous token endpoint limits', () => {
+  it.each(['/revoke', '/introspect'])('limits %s before accessing the identity store', async path => {
+    const grants = fakeGrants({
+      revoke: async () => ({ outcome: 'unknown', feedEntries: [] }),
+      introspect: async () => ({ outcome: 'inactive' }),
+    });
+    const deps = oauthDeps(grants.access);
+    const address = path === '/revoke' ? '192.0.2.20' : '192.0.2.21';
+    const submit = (clientId: string, clientIp = address) =>
+      call(
+        formRequest(
+          path,
+          { token: randomCredential(), client_id: clientId },
+          { 'CF-Connecting-IP': clientIp }
+        ),
+        deps
+      );
+    for (let request = 0; request < 60; request++) {
+      expect((await submit(THIRD_PARTY)).status).toBe(200);
+    }
+
+    const limited = await submit('https://another.example.com/metadata.json');
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(grants.calls).toHaveLength(60);
+    expect((await submit(THIRD_PARTY, '192.0.2.22')).status).toBe(200);
+    expect(grants.calls).toHaveLength(61);
+  });
+});
+
 describe('revocation endpoint', () => {
   it('revokes a refresh token, publishes its feed entry, and answers 200 for unknown and malformed tokens', async () => {
     const entry = grantEntry();

@@ -2,6 +2,8 @@ import { type IntrospectionResponse, UTS_INTROSPECT_PATH } from '@kilocode/uts-c
 import type { UtsConfig } from '../env';
 import type { GrantsAccess, ProofBinding } from '../grants/store';
 import { jsonResponse } from '../responses';
+import { anonymousWriteRetryAfter } from '../signin/limits';
+import { requestNetwork } from '../signin/network';
 import { grantIdOfFirstPartyRefreshToken, isRandomCredential, sha256 } from '../token/credentials';
 import { requestClient } from './clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
@@ -56,6 +58,15 @@ export async function handleIntrospect(request: Request, deps: IntrospectDeps): 
     const refused = refuseThirdPartyProof(request);
     if (refused !== null) return refused;
     if (!isRandomCredential(token.value)) return answer(INACTIVE);
+    const retryAfter = anonymousWriteRetryAfter(
+      requestNetwork(request).clientIp,
+      'token_introspect'
+    );
+    if (retryAfter !== null) {
+      return oauthError('temporarily_unavailable', 429, undefined, {
+        'Retry-After': String(retryAfter),
+      });
+    }
   }
 
   try {

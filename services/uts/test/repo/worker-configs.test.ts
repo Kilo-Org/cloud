@@ -542,6 +542,14 @@ describe('the UTS configs themselves', () => {
   const productionWith = (vars: Record<string, unknown>) =>
     mintWith(raw => ({ ...raw, vars: { ...withoutClientIds(raw.vars), ...vars } }));
 
+  it('requires public-only fetches in both deployed mint Worker environments', () => {
+    const { compatibility_flags, env } = configAt(MINT_CONFIG).config;
+    expect(compatibility_flags).toContain('global_fetch_strictly_public');
+    expect(env?.staging?.compatibility_flags ?? compatibility_flags).toContain(
+      'global_fetch_strictly_public'
+    );
+  });
+
   it('fail traces enabled in any block', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({

@@ -63,7 +63,7 @@ export type IssueCodeInput = {
  */
 export type IssueCodeResult =
   | { outcome: 'issued'; orgRole: UtsOrgRole | null }
-  | { outcome: 'access_denied' | 'consent_required' | 'invalid_scope' };
+  | { outcome: 'access_denied' | 'consent_required' | 'invalid_scope' | 'rate_limited' };
 
 /** `scopes` and `resources` null mean "not named in the request". */
 type TokenSelection = { scopes: readonly string[] | null; resources: readonly string[] | null };
@@ -150,7 +150,7 @@ type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';
 export type ExchangeResult =
   | ({ outcome: 'issued'; refreshExpiresAt: Date | null } & Minted)
   | {
-      outcome: SelectionFailure | 'dpop_replay';
+      outcome: SelectionFailure | 'dpop_replay' | 'grant_limit';
       feedEntries: FeedEntry[];
       /** The statement already wrote a denied audit row for this refusal (a reused code). */
       deniedAudited?: true;

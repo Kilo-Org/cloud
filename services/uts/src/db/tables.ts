@@ -2269,10 +2269,10 @@ export const networkEmailSignInStarts = uts.table(
 );
 
 /**
- * The device-proof admission of the emails one client network starts an hour (migration
- * `network_email_start_attestations`): the unauthenticated native start verifies one platform
- * proof before mail, so each network may attempt at most 30 proofs an hour. It is separate from
- * `network_email_sign_in_starts` so a failed proof never spends a send the Turnstile-guarded
+ * The device-proof admission of the emails one client network starts (migration
+ * `network_email_start_attestations`). The app reserves an attempt before verifying the
+ * unauthenticated device proof. This counter is separate from `network_email_sign_in_starts`,
+ * so a failed proof never spends a send the Turnstile-guarded
  * browser sign-in shares.
  */
 export const networkEmailStartAttestations = uts.table(

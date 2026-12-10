@@ -34,6 +34,7 @@ import { allowsRefreshGrant } from '../third-party/store';
 import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
+import { codeIssuanceAllowed, grantIssuanceAllowed } from './limits';
 import {
   consumeProof,
   grantAuthority,
@@ -134,6 +135,9 @@ export async function issueCode(
     (firstParty || scopes.length !== 1 || audiences.length !== 1 || audiences[0] !== 'kilo-mcp')
   ) {
     return { outcome: 'invalid_scope' };
+  }
+  if (!(await codeIssuanceAllowed(tx, accountId, client.clientId))) {
+    return { outcome: 'rate_limited' };
   }
   let consentActivation: string | null = null;
   if (mcp) {
@@ -417,6 +421,9 @@ export async function exchangeCode(
   /** The SSO organization the interactive sign-in proved; null for any other grant. */
   let ssoOrganizationId: string | null = null;
   if (!retry) {
+    if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
+      return { outcome: 'grant_limit', feedEntries: [] };
+    }
     if (binding.kind === 'first_party') {
       const { clientClass, device } = binding;
       const idleDays = clientClass === 'desktop' ? 30 : 60;

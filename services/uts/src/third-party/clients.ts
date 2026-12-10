@@ -10,16 +10,15 @@ import type { CachedClient, ThirdPartyAccess, ThirdPartyClientRecord } from './s
 
 /**
  * The third-party client a request names (design 5.9). The identity store caches each Client ID
- * Metadata Document for its HTTP cache time; a missing or stale copy is fetched (a stale copy with
- * its `ETag`) before the client is served, and a blocked client is never fetched again or served.
+ * Metadata Document for its HTTP cache time; a stale copy is revalidated before the client is
+ * served unless fetch admission fails inside its short grace. A blocked client is never served.
  *
  * Each isolate fetches one document at a time per client id, and after a failed fetch it does not
  * fetch that id again for 60 seconds, doubling per consecutive failure up to an hour, so a client
  * id that keeps failing costs its host at most one fetch an hour per isolate, whatever the request
- * rate. Every fetch also draws on the isolate's outbound budget (`ClientMetadataFetchBudget`), so
- * a caller rotating source addresses cannot exceed it. A fetch happens before anyone signs in and
- * can store a row, so each fetch also counts against the requesting network's anonymous-write
- * allowance (`fetchRetryAfter`, src/signin/limits.ts); a cached client costs none of these.
+ * rate. Every fetch draws on the isolate's outbound budget, with a quarter reserved for
+ * revalidation. A fetch can store a row before sign-in, so it also counts against the
+ * requesting network's anonymous-write allowance (`fetchRetryAfter`, src/signin/limits.ts).
  */
 
 export type ClientResolution =
@@ -146,7 +145,8 @@ export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClient
     if (problem !== null) return { kind: 'refused', reason: `client id ${problem}` };
     try {
       const cached = await deps.store(store => store.readClient(clientId));
-      if (cached !== null && (cached.status === 'blocked' || cached.fresh)) return served(cached);
+      if (cached?.status === 'blocked') return served(cached);
+      if (cached?.fresh) return served(cached);
       const failed = deps.failures.get(clientId);
       if (failed !== undefined && failed.until > deps.now()) {
         if (failed.outcome.kind === 'unavailable') {
@@ -162,16 +162,19 @@ export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClient
       // allowance goes next — a network that spent it starts no fetch, so it never draws down
       // the shared budget other networks depend on — and the budget is taken last, once both
       // checks passed, in the same synchronous run so the peek cannot go stale in between.
-      const budgetCheck = deps.budget.peek(deps.now());
-      if (budgetCheck.status === 'spent') {
-        return { kind: 'rate_limited', retryAfterSeconds: budgetCheck.retryAfterSeconds };
+      const now = deps.now();
+      const known = cached !== null;
+      const budgetCheck = deps.budget.peek(now, known);
+      const retryAfter =
+        budgetCheck.status === 'spent'
+          ? budgetCheck.retryAfterSeconds
+          : deps.fetchRetryAfter(address);
+      if (retryAfter !== null) {
+        return cached?.withinStaleGrace
+          ? served(cached)
+          : { kind: 'rate_limited', retryAfterSeconds: retryAfter };
       }
-      const retryAfter = deps.fetchRetryAfter(address);
-      if (retryAfter !== null) return { kind: 'rate_limited', retryAfterSeconds: retryAfter };
-      const budget = deps.budget.take(deps.now());
-      if (budget.status === 'spent') {
-        return { kind: 'rate_limited', retryAfterSeconds: budget.retryAfterSeconds };
-      }
+      deps.budget.take(now, known);
       const started = refresh(deps, clientId, cached);
       deps.inFlight.set(clientId, started);
       try {

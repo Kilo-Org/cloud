@@ -22,6 +22,7 @@ import {
 } from '../../db/schema';
 import { deviceSessionSsoOrganization } from '../../grants/codes';
 import { endGrant } from '../../grants/end';
+import { grantIssuanceAllowed } from '../../grants/limits';
 import { consumeProof, grantAuthority, selectTokenScopes } from '../../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../../sso-authority/ports';
 import { createThirdPartyRefresh } from '../../grants/third-party-family';
@@ -275,6 +276,9 @@ export async function exchangeDeviceCode(
     ? await deviceSessionSsoOrganization(tx, grantId)
     : await gatePassSsoOrganization(tx, stored.gatePassId);
   if (!retry) {
+    if (!(await grantIssuanceAllowed(tx, accountId, clientId))) {
+      return { outcome: 'grant_limit', feedEntries: [] };
+    }
     await tx
       .update(code)
       .set({ status: 'consumed', consumedAt: now, grantId, dpopJkt: jkt })

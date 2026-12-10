@@ -3235,6 +3235,13 @@
       "when": 1796850462827,
       "tag": "0461_worktree_session_manifest",
       "breakpoints": true
+    },
+    {
+      "idx": 462,
+      "version": "7",
+      "when": 1796911654080,
+      "tag": "0462_microdollar_usage_production_indexes",
+      "breakpoints": true
     }
   ]
 }

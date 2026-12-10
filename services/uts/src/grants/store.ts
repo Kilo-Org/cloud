@@ -5,6 +5,7 @@ import {
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
 import type { CLIENT_KINDS } from '../db/enums';
+import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import {
   codeBinding,
@@ -68,12 +69,6 @@ export type IssueCodeResult =
 /** `scopes` and `resources` null mean "not named in the request". */
 type TokenSelection = { scopes: readonly string[] | null; resources: readonly string[] | null };
 
-/**
- * A verified DPoP proof: the RFC 7638 thumbprint of its key, as the raw 32 bytes a grant stores,
- * and its `jti`, which the statement records under that key so the proof is accepted once.
- */
-export type ProofBinding = { jkt: Uint8Array; jti: string };
-
 export type ExchangeCodeInput = TokenSelection & {
   environment: UtsEnvironment;
   codeHash: Uint8Array;
@@ -83,7 +78,7 @@ export type ExchangeCodeInput = TokenSelection & {
   binding:
     | {
         kind: 'first_party';
-        proof: ProofBinding;
+        proof: DpopProof;
         clientClass: 'desktop' | 'mobile';
         device: DeviceContext;
       }
@@ -98,7 +93,7 @@ export type FirstPartyRefreshInput = TokenSelection & {
   tokenHash: Uint8Array;
   grantId: string;
   clientId: string;
-  proof: ProofBinding;
+  proof: DpopProof;
 };
 
 export type ThirdPartyRefreshInput = TokenSelection & {
@@ -179,7 +174,7 @@ export type IntrospectInput = {
   tokenHash: Uint8Array;
   clientId: string;
   /** The verified DPoP proof of a first-party request; null for a third-party client. */
-  proof: ProofBinding | null;
+  proof: DpopProof | null;
 };
 export type ActiveRefreshToken = {
   kind: (typeof CLIENT_KINDS)[number];
@@ -233,7 +228,7 @@ export type HomeWidgetExchangeInput = {
   parentTokenHash: Uint8Array;
   parentGrantId: string;
   clientId: string;
-  proof: ProofBinding;
+  proof: DpopProof;
   widgetGrantId: string;
   widgetTokenHash: Uint8Array;
   scope: string;

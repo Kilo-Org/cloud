@@ -1284,6 +1284,20 @@ describe('browser-session API', () => {
     });
   });
 
+  it.each([
+    { outcome: 'temporarily_unavailable' as const, status: 503, error: 'account_held', retry: '2' },
+    { outcome: 'invalid_session' as const, status: 401, error: 'invalid_session', retry: null },
+  ])('refuses end-all with $error', async ({ outcome, status, error, retry }) => {
+    const sessions = fakeSessions({ endAll: async () => ({ outcome }) });
+    const response = await call(
+      formRequest(path('end-all'), await fields('end-all')),
+      webDeps(sessions)
+    );
+    expect(response.status).toBe(status);
+    expect(await errorOf(response)).toBe(error);
+    expect(response.headers.get('Retry-After')).toBe(retry);
+  });
+
   it('revokes one device by sid and refuses a malformed sid', async () => {
     const sessions = fakeSessions({
       revokeDevice: async () => ({ outcome: 'ended', feedEntries: [] }),

@@ -1589,11 +1589,26 @@ describe('end, end-all and device revoke', () => {
     expect(repeat).toMatchObject({ outcome: 'ended', ended: 0 });
     if (repeat.outcome !== 'ended') return;
     expect(repeat.feedEntries.map(entry => entry.id).sort()).toEqual([sessionId, second].sort());
-    expect(await sessions.endAll(handleInput(token()))).toEqual({
-      outcome: 'ended',
-      ended: 0,
-      feedEntries: [],
+    expect(await sessions.endAll(handleInput(token()))).toEqual({ outcome: 'invalid_session' });
+  });
+
+  it('refuses a prepared hold and an expired handle instead of claiming to end other sessions', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const other = await insertBrowserSession(owner, accountId);
+    const held = await prepareCredentialRemoval(accountId);
+
+    expect(await sessions.endAll(handleInput(handle))).toEqual({
+      outcome: 'temporarily_unavailable',
     });
+    expect((await sessionRow(other)).status).toBe('active');
+
+    await abortCredentialRemoval(accountId, held);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1`,
+      [sessionId]
+    );
+    expect(await sessions.endAll(handleInput(handle))).toEqual({ outcome: 'invalid_session' });
+    expect((await sessionRow(other)).status).toBe('active');
   });
 
   it('revokes one device grant by grant id or device session id, and nothing of another subject', async () => {

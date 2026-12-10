@@ -1,5 +1,5 @@
 import { reasonAllowed } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, sql, type SQLWrapper } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import {
   endBrowserSessionsOf,
@@ -10,9 +10,11 @@ import type { UtsDb } from '../db/client';
 import {
   accounts,
   authorizationCodes,
+  browserSessions,
   ciTrustPolicies,
   credentialRemovalFences,
-  deviceCodes,
+  deviceSessions,
+  gatePasses,
   orgBotKeys,
   personalAccessTokens,
   revocations,
@@ -37,6 +39,24 @@ import type { OperationInput, OperationRow } from './store';
 
 type Reason = NonNullable<typeof personalAccessTokens.$inferSelect.revokeReason>;
 const now = sql`now()`;
+const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
+
+function emailProvenPass(gatePassId: SQLWrapper) {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM ${gatePasses} AS gp
+    WHERE gp.id = ${gatePassId}
+      AND (
+        EXISTS (
+          SELECT 1 FROM ${browserSessions} AS bs
+          WHERE bs.id = gp.browser_session_id AND bs.amr && ${emailAmr}
+        )
+        OR EXISTS (
+          SELECT 1 FROM ${deviceSessions} AS ds
+          WHERE ds.id = gp.device_session_id AND ds.amr && ${emailAmr}
+        )
+      )
+  )`;
+}
 const operationNames = {
   revoke: 'revoke',
   unblock: 'unblock',
@@ -75,13 +95,20 @@ async function revokePats(
   tx: UtsDb,
   subject: string,
   reason: Reason,
-  auditContext?: { environment: string }
+  environment?: string,
+  proofScope?: 'email'
 ) {
   const p = personalAccessTokens;
   const ended = await tx
     .update(p)
     .set({ status: 'revoked', revokedAt: now, revokeReason: reason })
-    .where(and(eq(p.accountId, subject), eq(p.status, 'active')))
+    .where(
+      and(
+        eq(p.accountId, subject),
+        eq(p.status, 'active'),
+        proofScope === 'email' ? emailProvenPass(p.gatePassId) : undefined
+      )
+    )
     .returning({ id: p.id, hash: p.tokenHash });
   if (ended.length)
     await tx.execute(sql`
@@ -90,10 +117,10 @@ async function revokePats(
     FROM unnest(${sql.param(ended.map(row => row.id))}::text[]) AS ids(id)
     ON CONFLICT (kind, subject_id) DO NOTHING
   `);
-  if (auditContext) {
+  if (environment !== undefined) {
     for (const { id, hash } of ended) {
       await writeAuditEvent(tx, {
-        environment: auditContext.environment,
+        environment,
         accountId: subject,
         type: 'ai.kilo.uts.pat.revoked',
         classUid: 6003,
@@ -107,12 +134,24 @@ async function revokePats(
   return ended.length;
 }
 
-async function flagBotKeys(tx: UtsDb, input: OperationInput) {
+async function flagBotKeys(
+  tx: UtsDb,
+  subject: string,
+  environment: string,
+  reason: string,
+  proofScope?: 'email'
+) {
   const keys = orgBotKeys;
   const flagged = await tx
     .update(keys)
     .set({ status: 'flagged', flaggedAt: now })
-    .where(and(eq(keys.createdBy, input.subject), eq(keys.status, 'active')))
+    .where(
+      and(
+        eq(keys.createdBy, subject),
+        eq(keys.status, 'active'),
+        proofScope === 'email' ? emailProvenPass(keys.gatePassId) : undefined
+      )
+    )
     .returning({ id: keys.id, org: keys.orgId, tokenHash: keys.tokenHash });
   if (!flagged.length) return 0;
   const {
@@ -122,8 +161,8 @@ async function flagBotKeys(tx: UtsDb, input: OperationInput) {
   `);
   for (const { id, org, tokenHash } of flagged) {
     await writeAuditEvent(tx, {
-      environment: input.environment,
-      accountId: input.subject,
+      environment,
+      accountId: subject,
       type: 'ai.kilo.uts.bot_key.flagged',
       classUid: 6003,
       activityId: 3,
@@ -133,7 +172,7 @@ async function flagBotKeys(tx: UtsDb, input: OperationInput) {
         botKeyId: id,
         botKeyRef: base64url(tokenHash).slice(0, 8),
         org,
-        reason: input.reason,
+        reason,
         stopsAt,
       },
     });
@@ -141,12 +180,20 @@ async function flagBotKeys(tx: UtsDb, input: OperationInput) {
   return flagged.length;
 }
 
+export async function revokeEmailCredentials(tx: UtsDb, subject: string, environment: string) {
+  const reason = 'scim_mailbox_move';
+  return {
+    revokedEmailPats: await revokePats(tx, subject, reason, environment, 'email'),
+    flaggedEmailBotKeys: await flagBotKeys(tx, subject, environment, reason, 'email'),
+  };
+}
+
 export async function revokeEverything(
   tx: UtsDb,
   subject: string,
   reason: Reason,
   keepMinutes: number,
-  auditContext?: { environment: string }
+  context: { environment: string; auditPats?: boolean; botKeyReason?: string }
 ) {
   const r = revocations;
   const {
@@ -165,7 +212,7 @@ export async function revokeEverything(
     .set({ revokedBefore: cutoff, updatedAt: now })
     .where(eq(accounts.id, subject));
   const browserSessions = await endBrowserSessionsOf(tx, subject, reason);
-  const deviceGrants = await endDeviceGrantsOf(tx, subject, reason);
+  const devices = await endDeviceGrantsOf(tx, subject, reason, 'all');
   const f = thirdPartyGrantFamilies;
   const families = await tx
     .select({ id: f.id })
@@ -174,7 +221,9 @@ export async function revokeEverything(
   let thirdPartyFamilies = 0;
   for (const { id } of families)
     if ((await endGrant(tx, 'third_party', id, reason)) !== null) thirdPartyFamilies++;
-  const pats = await revokePats(tx, subject, reason, auditContext);
+  const { environment, auditPats, botKeyReason = reason } = context;
+  const pats = await revokePats(tx, subject, reason, auditPats ? environment : undefined);
+  const flaggedBotKeys = await flagBotKeys(tx, subject, environment, botKeyReason);
   const ci = ciTrustPolicies;
   const policies = await tx
     .update(ci)
@@ -185,21 +234,6 @@ export async function revokeEverything(
     .update(s)
     .set({ status: 'ended', endedAt: now })
     .where(and(eq(s.accountId, subject), eq(s.status, 'active')));
-  const d = deviceCodes;
-  const denied = await tx
-    .update(d)
-    .set({
-      status: 'denied',
-      deniedAt: now,
-      approvedAt: null,
-      gatePassId: null,
-      authTime: null,
-      amr: null,
-      selectedSsoConnection: null,
-      selectedSsoOrganization: null,
-      selectedSsoActivation: null,
-    })
-    .where(and(eq(d.accountId, subject), eq(d.status, 'approved')));
   const c = authorizationCodes;
   const removed = await tx.delete(c).where(and(eq(c.accountId, subject), eq(c.status, 'issued')));
   const consent = thirdPartyConsents;
@@ -209,12 +243,12 @@ export async function revokeEverything(
     .where(and(eq(consent.accountId, subject), eq(consent.status, 'active')));
   return {
     browserSessions,
-    deviceGrants,
+    ...devices,
     thirdPartyFamilies,
     pats,
+    flaggedBotKeys,
     ciTrustPolicies: policies.rowCount,
     sandboxGrants: sandboxes.rowCount,
-    deviceCodes: denied.rowCount,
     authorizationCodes: removed.rowCount,
     consents: consents.rowCount,
   };
@@ -226,7 +260,9 @@ export async function revokeForMirrorNarrowing(
   input: Omit<OperationInput, 'operation' | 'reason'>
 ) {
   const operation = { ...input, operation: 'revoke', reason: 'account_recovery' } as const;
-  const counts = await revokeEverything(tx, input.subject, operation.reason, 70);
+  const counts = await revokeEverything(tx, input.subject, operation.reason, 70, {
+    environment: input.environment,
+  });
   await audit(tx, operation, 'subject.revoked', 3001, 99, counts);
   const entries = await feedEntriesOfTransaction(tx);
   await recordOperation(
@@ -368,8 +404,10 @@ async function applyUnheld(
               ? 'account_deleted'
               : 'account_recovery';
         const keep = deleting ? 1440 : 70;
-        counts = await revokeEverything(tx, subject, revokeReason, keep);
-        if (!deleting) counts.flaggedBotKeys = await flagBotKeys(tx, input);
+        counts = await revokeEverything(tx, subject, revokeReason, keep, {
+          environment: input.environment,
+          botKeyReason: reason,
+        });
         if (block)
           await tx
             .update(a)
@@ -399,9 +437,9 @@ async function applyUnheld(
       event = 'device_sessions.ended';
       classUid = 3002;
       activityId = 2;
-      const count = await endDeviceGrantsOf(tx, subject, 'apple_consent_revoked');
-      counts = { deviceGrants: count };
-      changed = count > 0;
+      const ended = await endDeviceGrantsOf(tx, subject, 'apple_consent_revoked');
+      counts = ended;
+      changed = ended.deviceGrants > 0 || ended.deviceCodes > 0;
       break;
     }
     case 'revoke-api-credentials': {
@@ -428,7 +466,6 @@ async function applyUnheld(
     }
   }
   if (reason === 'account_deleted') {
-    counts.flaggedBotKeys = await flagBotKeys(tx, input);
     await tx.execute(tombstone);
     await tx.delete(a).where(target);
     await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));

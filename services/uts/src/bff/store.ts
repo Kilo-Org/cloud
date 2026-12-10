@@ -119,7 +119,7 @@ export type EndResult =
   | { outcome: 'invalid_session' | 'assertion_replay' };
 export type EndAllResult =
   | { outcome: 'ended'; ended: number; feedEntries: FeedEntry[] }
-  | { outcome: 'assertion_replay' };
+  | { outcome: 'assertion_replay' | 'invalid_session' | 'temporarily_unavailable' };
 export type DeviceRevokeResult =
   | { outcome: 'ended'; feedEntries: FeedEntry[] }
   | { outcome: 'invalid_session' | 'assertion_replay' };

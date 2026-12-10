@@ -400,10 +400,7 @@ export async function exchangeCode(
   ) {
     return { outcome: 'invalid_grant', feedEntries: [] };
   }
-  if (
-    binding.kind === 'first_party' &&
-    !(await consumeProof(tx, Buffer.from(binding.proof.jkt), binding.proof.jti))
-  ) {
+  if (binding.kind === 'first_party' && !(await consumeProof(tx, binding.proof))) {
     return { outcome: 'dpop_replay', feedEntries: [] };
   }
   const chosen = selectTokenScopes(code.scopes, input);

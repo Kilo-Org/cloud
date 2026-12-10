@@ -17,7 +17,8 @@ import {
 import { endIssuerBrowserSession } from '../bff/session-end';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import type { AUTH_METHODS, WEBAUTHN_CEREMONIES } from '../db/enums';
-import type { DeviceContext, ProofBinding } from '../grants/store';
+import type { DeviceContext } from '../grants/store';
+import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import type { ScopeRegistry } from '../scopes/policy';
 import type { SsoAuthority } from '../sso-authority/ports';
@@ -325,7 +326,7 @@ export type DeviceExchangeInput = {
   clientId: string;
   firstParty?: {
     clientClass: 'desktop' | 'mobile';
-    proof: ProofBinding;
+    proof: DpopProof;
     grantId: string;
     device: DeviceContext;
   };

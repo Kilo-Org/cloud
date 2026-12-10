@@ -6,7 +6,7 @@ import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { openBrowserSession, signInWithMethod } from '../../src/signin/identity-settlement';
 import { maintainSubjectOperationRows } from '../../src/subjects/maintenance-store';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
-import { TestDatabase } from './harness';
+import { TestDatabase, insertBotKey, insertBrowserSession, insertGatePass } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -163,6 +163,86 @@ it('leaves ordinary email sync outside pending mailbox policy', async () => {
     (await owner.query('SELECT 1 FROM uts.pending_mailbox_moves WHERE subject = $1', [subject]))
       .rowCount
   ).toBe(0);
+});
+
+it('ends credentials from the old mailbox without ending OAuth API credentials or server grants', async () => {
+  const original = snapshot();
+  const subject = original.app_user_id;
+  original.verified_identities.push({
+    provider: 'email',
+    provider_subject: original.primary_email,
+    verified_email: original.primary_email,
+    workos_connection_id: null,
+    linked_at: '2025-01-02T03:04:05Z',
+  });
+  expect(await receive(original)).toMatchObject({ outcome: 'imported' });
+  const emailSession = await openBrowserSession(
+    createUtsDb(owner),
+    {
+      environment: caller.environment,
+      network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+      sessionTokenHash: randomBytes(32),
+    },
+    subject,
+    'email_code',
+    {}
+  );
+  const oauthSession = await insertBrowserSession(owner, subject);
+  const credentials = async (session: string) => {
+    const { rows } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.personal_access_tokens
+        (account_id, name, token_hash, last_four, audience, scope, gate_pass_id, expires_at)
+       VALUES ($1, 'pat', $2, 'abcd', 'uts', 'uts:probe.read', $3, now() + interval '30 days')
+       RETURNING id`,
+      [subject, randomBytes(32), await insertGatePass(owner, subject, 'pat_create', session)]
+    );
+    return { pat: rows[0].id, botKey: await insertBotKey(owner, subject, session) };
+  };
+  const email = await credentials(emailSession.id);
+  const oauth = await credentials(oauthSession);
+  const workflow = randomUUID();
+  const migrated = randomUUID();
+  await owner.query(
+    `INSERT INTO uts.workflow_grants
+      (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, server_migration)
+     VALUES
+      ($1, $3, 'git-forge', 'web', 'kilo-web', '{uts:probe.read}', false),
+      ($2, $3, 'git-forge', 'web', 'kilo-web', '{uts:probe.read}', true)`,
+    [workflow, migrated, subject]
+  );
+
+  const result = await subjects.syncPrimaryEmail({
+    ...caller,
+    actor,
+    subject,
+    operationId: randomUUID(),
+    sourceVersion: 2,
+    primaryEmail: `new-${original.primary_email}`,
+  });
+  expect(result).toMatchObject({
+    outcome: 'applied',
+    feedEntries: expect.arrayContaining([
+      expect.objectContaining({ kind: 'pat', id: email.pat }),
+      expect.objectContaining({ kind: 'workflow_grant', id: workflow }),
+    ]),
+  });
+  const { rows } = await owner.query(
+    `SELECT id, status::text FROM uts.personal_access_tokens WHERE account_id = $1
+     UNION ALL SELECT id, status::text FROM uts.org_bot_keys WHERE created_by = $1
+     UNION ALL SELECT id, status::text FROM uts.workflow_grants WHERE account_id = $1`,
+    [subject]
+  );
+  expect(rows).toHaveLength(6);
+  expect(rows).toEqual(
+    expect.arrayContaining([
+      { id: email.pat, status: 'revoked' },
+      { id: email.botKey, status: 'flagged' },
+      { id: oauth.pat, status: 'active' },
+      { id: oauth.botKey, status: 'active' },
+      { id: workflow, status: 'revoked' },
+      { id: migrated, status: 'active' },
+    ])
+  );
 });
 
 it('reserves an unconfirmed moved address for the same account without enrolling it', async () => {

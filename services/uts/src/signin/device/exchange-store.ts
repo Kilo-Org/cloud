@@ -174,8 +174,7 @@ export async function exchangeDeviceCode(
       // replayed proof cannot advance the interval or the last-poll time. A third-party poll
       // carries no DPoP proof, and an unknown or refused code spends nothing.
       if (firstParty !== undefined) {
-        const jkt = bytes(firstParty.proof.jkt);
-        if (!(await consumeProof(tx, jkt, firstParty.proof.jti)))
+        if (!(await consumeProof(tx, firstParty.proof)))
           return { outcome: 'dpop_replay', feedEntries: [] };
       }
       await tx
@@ -226,7 +225,7 @@ export async function exchangeDeviceCode(
     };
   }
 
-  if (!(await consumeProof(tx, jkt, proof.jti))) return { outcome: 'dpop_replay', feedEntries: [] };
+  if (!(await consumeProof(tx, proof))) return { outcome: 'dpop_replay', feedEntries: [] };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
   // The approval must still stand as of its own sign-in: a reset that committed after it refuses
   // the exchange even where the reset's sweep of approved codes is not visible on this row.

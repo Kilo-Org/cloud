@@ -389,7 +389,7 @@ async function serve(
     }
     case UTS_BROWSER_SESSION_END_ALL_PATH: {
       const result = await deps.sessions(sessions => sessions.endAll(input));
-      if (result.outcome === 'assertion_replay') return invalidClient();
+      if (result.outcome !== 'ended') return refusal(result.outcome);
       return await afterPublish(deps, result.feedEntries, {
         status: 'ended',
         ended: result.ended,

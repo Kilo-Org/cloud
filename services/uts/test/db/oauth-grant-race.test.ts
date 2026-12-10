@@ -10,7 +10,7 @@ import type {
   ThirdPartyRefreshInput,
 } from '../../src/grants/store';
 import { identityStoreGrants } from '../../src/grants/store';
-import { insertAccount, insertGatePass, TestDatabase } from './harness';
+import { insertAccount, insertGatePass, proofOf, TestDatabase } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -114,7 +114,7 @@ async function capture() {
         resources: null,
         binding: {
           kind: 'first_party',
-          proof: { jkt, jti: label },
+          proof: proofOf(jkt, label),
           clientClass: 'desktop',
           device: {
             label: 'Fixture CLI',
@@ -153,7 +153,7 @@ async function capture() {
           resources: null,
           binding: {
             kind: 'first_party',
-            proof: { jkt, jti: 'exchange-proof-0002' },
+            proof: proofOf(jkt, 'exchange-proof-0002'),
             clientClass: 'desktop',
             device: {
               label: 'Fixture CLI',
@@ -178,7 +178,7 @@ async function capture() {
       tokenHash,
       clientId: 'kilo-cli',
       grantId: firstGrant,
-      proof: { jkt, jti: 'first-refresh-proof' },
+      proof: proofOf(jkt, 'first-refresh-proof'),
       scopes: null,
       resources: null,
     };

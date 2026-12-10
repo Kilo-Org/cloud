@@ -1,12 +1,17 @@
 import { and, eq, gt, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
-import { browserSessions, refreshGrants, revocations, workflowGrants } from '../db/schema';
+import { browserSessions, deviceCodes, refreshGrants, revocations, workflowGrants } from '../db/schema';
 import { endGrant } from '../grants/end';
 import { StoredFeedEntrySchema } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
-import { acceptClientAssertion, byteaParameter, liveWebSession } from './session-queries';
+import {
+  acceptClientAssertion,
+  byteaParameter,
+  liveWebSession,
+  webSessionState,
+} from './session-queries';
 import type { DeviceRevokeResult, EndAllResult, EndResult, HandleInput } from './store';
 
 const endedAt = {
@@ -74,16 +79,18 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
   const { jkt, jti, expiresAt } = input.assertion;
   if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt)))
     return { outcome: 'assertion_replay' };
-  const live = await liveWebSession(tx, input.handleHash);
-  if (live) {
+  const state = await webSessionState(tx, input.handleHash);
+  if (!state) return { outcome: 'invalid_session' };
+  const { session: named, sessionLive, accountActive, accountHeld } = state;
+  if (sessionLive && accountActive) {
     const rows = await tx
       .update(browserSessions)
       .set(endedAt)
       .where(
-        and(eq(browserSessions.accountId, live.accountId), eq(browserSessions.status, 'active'))
+        and(eq(browserSessions.accountId, named.accountId), eq(browserSessions.status, 'active'))
       )
       .returning({ id: browserSessions.id });
-    await auditEnd(tx, input.environment, live, 'all_browser_sessions', rows.length, true);
+    await auditEnd(tx, input.environment, named, 'all_browser_sessions', rows.length, true);
     return {
       outcome: 'ended',
       ended: rows.length,
@@ -94,16 +101,8 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
       ),
     };
   }
-  const [named] = await tx
-    .select({ accountId: browserSessions.accountId, revokedAt: browserSessions.revokedAt })
-    .from(browserSessions)
-    .where(
-      and(
-        eq(browserSessions.handleHash, byteaParameter(input.handleHash)),
-        eq(browserSessions.status, 'revoked')
-      )
-    );
-  if (!named) return { outcome: 'ended', ended: 0, feedEntries: [] };
+  if (sessionLive && accountHeld) return { outcome: 'temporarily_unavailable' };
+  if (named.status !== 'revoked') return { outcome: 'invalid_session' };
   const rows = await tx
     .select({ id: browserSessions.id })
     .from(revocations)
@@ -290,8 +289,34 @@ export async function liveBrowserSessionFeedEntries(tx: UtsDb, subject: string) 
   return rows.map(row => StoredFeedEntrySchema.parse(row));
 }
 
-export async function endDeviceGrantsOf(tx: UtsDb, subject: string, reason: RevokeReason) {
-  return endSubjectSessionGrants(tx, subject, reason, false);
+export async function endDeviceGrantsOf(
+  tx: UtsDb,
+  subject: string,
+  reason: RevokeReason,
+  codeScope: 'first_party' | 'all' = 'first_party'
+) {
+  const deviceGrants = await endSubjectSessionGrants(tx, subject, reason, false);
+  const { rowCount } = await tx
+    .update(deviceCodes)
+    .set({
+      status: 'denied',
+      deniedAt: sql`now()`,
+      approvedAt: null,
+      gatePassId: null,
+      authTime: null,
+      amr: null,
+      selectedSsoConnection: null,
+      selectedSsoOrganization: null,
+      selectedSsoActivation: null,
+    })
+    .where(
+      and(
+        eq(deviceCodes.accountId, subject),
+        eq(deviceCodes.status, 'approved'),
+        codeScope === 'first_party' ? sql`${deviceCodes.clientId} NOT LIKE 'https://%'` : undefined
+      )
+    );
+  return { deviceGrants, deviceCodes: rowCount ?? 0 };
 }
 
 async function endSubjectSessionGrants(

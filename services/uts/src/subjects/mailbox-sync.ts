@@ -15,6 +15,7 @@ import {
   subjectTombstones,
   thirdPartyGrantFamilies,
   unconfirmedMailboxReceipts,
+  workflowGrants,
 } from '../db/schema';
 import { endGrant } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
@@ -35,6 +36,7 @@ import {
   settleAuthorityEffect,
 } from './held-effects';
 import { recordOperation, repeatedOperation } from './operation-receipts';
+import { revokeEmailCredentials } from './revoke-store';
 import type { EmailSyncInput, SyncRow } from './store';
 
 const operation = 'email_sync';
@@ -52,7 +54,7 @@ const revoked = { status: sql`'revoked'`, revokedAt: now, revokeReason: sql`'sci
 
 type Settled = Exclude<SyncRow, { outcome: 'retry_later' }>;
 
-async function revokeMailboxAccess(tx: UtsDb, subject: string) {
+async function revokeMailboxAccess(tx: UtsDb, subject: string, environment: string) {
   const b = browserSessions;
   const browser = await tx
     .update(b)
@@ -104,12 +106,40 @@ async function revokeMailboxAccess(tx: UtsDb, subject: string) {
   const auth = await tx
     .delete(ac)
     .where(and(eq(ac.accountId, subject), eq(ac.status, 'issued'), sql`${ac.amr} && ${emailAmr}`));
+  const credentials = await revokeEmailCredentials(tx, subject, environment);
+  // Browser-created workflow grants have no durable session binding. End all of them, but
+  // keep server-migrated grants, which never derive from a mailbox session.
+  const workflows = await tx
+    .update(workflowGrants)
+    .set({ status: 'revoked', revokedAt: now })
+    .where(
+      and(
+        eq(workflowGrants.accountId, subject),
+        eq(workflowGrants.status, 'active'),
+        eq(workflowGrants.serverMigration, false)
+      )
+    )
+    .returning({ id: workflowGrants.id });
+  for (const { id } of workflows) {
+    await writeAuditEvent(tx, {
+      environment,
+      accountId: subject,
+      type: 'ai.kilo.uts.workflow_grant.revoked',
+      classUid: 3002,
+      activityId: 2,
+      outcome: 'success',
+      actor: { kind: 'system', id: 'uts' },
+      attributes: { grantId: id, reason: 'scim_mailbox_move' },
+    });
+  }
   return {
     endedEmailSessions: browser.rowCount,
     endedEmailDeviceGrants,
     endedEmailThirdPartyFamilies,
     deniedEmailDeviceCodes: codes.rowCount,
     removedEmailAuthorizationCodes: auth.rowCount,
+    ...credentials,
+    endedWorkflowGrants: workflows.length,
   };
 }
 
@@ -148,10 +178,13 @@ async function settleEmailRemoval(
     endedEmailThirdPartyFamilies: 0,
     deniedEmailDeviceCodes: 0 as number | null,
     removedEmailAuthorizationCodes: 0 as number | null,
+    revokedEmailPats: 0,
+    flaggedEmailBotKeys: 0,
+    endedWorkflowGrants: 0,
   };
   if (recoveryRequired)
     await containCredentialRecovery(tx, subject, 'scim_mailbox_move', input.environment);
-  else counts = await revokeMailboxAccess(tx, subject);
+  else counts = await revokeMailboxAccess(tx, subject, input.environment);
   const feedEntries = await feedEntriesOfTransaction(tx);
   await auditEmail(
     tx,

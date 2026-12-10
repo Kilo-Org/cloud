@@ -7,7 +7,13 @@ import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
 import { registerPasskey } from '../../src/signin/passkey/store';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { runWebMirrorImport } from '../../src/subjects/operations';
-import { insertBrowserSession, insertGatePass, sqlStateOf, TestDatabase } from './harness';
+import {
+  insertBotKey,
+  insertBrowserSession,
+  insertGatePass,
+  sqlStateOf,
+  TestDatabase,
+} from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -136,6 +142,36 @@ it('adds and removes exact keys, without treating an older or changed equal rece
   expect(
     (await owner.query('select status from uts.browser_sessions where id=$1', [sessionId])).rows
   ).toEqual([{ status: 'revoked' }]);
+});
+
+it('flags the bot keys of a subject whose mirrored method loses its verified email', async () => {
+  const initial = account();
+  const subject = initial.app_user_id;
+  expect(await write(initial)).toMatchObject({ outcome: 'imported' });
+  const key = await insertBotKey(owner, subject);
+
+  expect(
+    await write({
+      ...initial,
+      source_version: 101,
+      verified_identities: initial.verified_identities.map(method =>
+        method.provider === 'google' ? { ...method, verified_email: null } : method
+      ),
+    })
+  ).toMatchObject({ outcome: 'imported' });
+  expect(
+    (await owner.query('SELECT status FROM uts.org_bot_keys WHERE id = $1', [key])).rows
+  ).toEqual([{ status: 'flagged' }]);
+  expect(
+    (
+      await owner.query(
+        `SELECT event #>> '{data,attributes,reason}' AS reason FROM uts.audit_events
+         WHERE account_id = $1 AND event_type = 'ai.kilo.uts.bot_key.flagged'
+           AND event #>> '{data,attributes,botKeyId}' = $2`,
+        [subject, key]
+      )
+    ).rows
+  ).toEqual([{ reason: 'account_recovery' }]);
 });
 
 it('does not let a delayed mailbox move replace a newer unchanged snapshot', async () => {
@@ -403,7 +439,19 @@ it('unblocks and removes the last passkey in one snapshot, landing in credential
   // One snapshot both unblocks (status back to active) and omits the only passkey: the
   // unblock and the recovery containment land in one transaction, which must settle as
   // blocked-for-recovery in a single attempt, publishing no unblocked_account entry.
-  const result = await write({ ...first, source_version: 102, passkeys: [] });
+  const added = {
+    provider: 'github' as const,
+    provider_subject: randomUUID(),
+    linked_at: linkedAt,
+    verified_email: null,
+    workos_connection_id: null,
+  };
+  const result = await write({
+    ...first,
+    source_version: 102,
+    passkeys: [],
+    verified_identities: [...first.verified_identities, added],
+  });
   expect(result).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
   if (!('feedEntries' in result)) throw new Error('expected feed entries on the refusal');
   expect(result.feedEntries?.map(entry => entry.kind)).toContain('blocked_account');
@@ -416,6 +464,34 @@ it('unblocks and removes the last passkey in one snapshot, landing in credential
       )
     ).rows
   ).toEqual([{ status: 'blocked', credential_recovery_required: true }]);
+  expect(
+    (
+      await owner.query(
+        `SELECT id FROM uts.sign_in_methods WHERE account_id = $1 AND provider_subject = $2`,
+        [id, added.provider_subject]
+      )
+    ).rowCount
+  ).toBe(1);
+  expect(
+    (
+      await owner.query(
+        `SELECT event #> '{data,attributes}' AS attributes FROM uts.audit_events
+         WHERE account_id = $1 AND event_type = 'ai.kilo.uts.account.imported'
+           AND event #>> '{data,attributes,sourceVersion}' = '102'`,
+        [id]
+      )
+    ).rows
+  ).toEqual([
+    {
+      attributes: {
+        status: 'blocked',
+        sourceVersion: 102,
+        identities: 3,
+        passkeys: 0,
+        recoveryRequired: true,
+      },
+    },
+  ]);
   expect(
     (
       await owner.query(

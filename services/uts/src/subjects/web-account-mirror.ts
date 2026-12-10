@@ -617,6 +617,23 @@ export async function reconcileWebAccount(
       sql`, `
     )}
   `);
+  const auditImport = (recoveryRequired: boolean) =>
+    writeAuditEvent(tx, {
+      environment,
+      accountId: subject,
+      type: 'ai.kilo.uts.account.imported',
+      actor: { kind: 'workload', id: 'web' },
+      classUid: 3001,
+      activityId: 1,
+      outcome: 'success',
+      attributes: {
+        status: recoveryRequired ? 'blocked' : request.status,
+        identities: identities.length,
+        passkeys: passkeys.length,
+        sourceVersion,
+        ...(recoveryRequired ? { recoveryRequired } : {}),
+      },
+    });
   if (account && account.primaryEmail !== email) {
     // The hold drain delivers its own mailbox operation. A conflicting snapshot retries until then.
     const result = await syncPrimaryEmail(
@@ -631,6 +648,7 @@ export async function reconcileWebAccount(
     );
     if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
     if (result.outcome === 'refused') {
+      await auditImport(true);
       await mark(result.feedEntries);
       return { ...refuse('credential_recovery_required'), feedEntries: result.feedEntries };
     }
@@ -695,25 +713,11 @@ export async function reconcileWebAccount(
     if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
     if (result.outcome === 'refused') return conflict;
   }
+  await auditImport(recovery);
   if (recovery) {
     const feedEntries = await feedEntriesOfTransaction(tx);
     await mark(feedEntries);
     return { ...refuse('credential_recovery_required'), feedEntries };
   }
-  await writeAuditEvent(tx, {
-    environment,
-    accountId: subject,
-    type: 'ai.kilo.uts.account.imported',
-    actor: { kind: 'workload', id: 'web' },
-    classUid: 3001,
-    activityId: 1,
-    outcome: 'success',
-    attributes: {
-      status: request.status,
-      identities: identities.length,
-      passkeys: passkeys.length,
-      sourceVersion,
-    },
-  });
   return save();
 }

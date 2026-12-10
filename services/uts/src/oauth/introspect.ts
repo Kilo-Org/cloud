@@ -1,9 +1,10 @@
 import { type IntrospectionResponse, UTS_INTROSPECT_PATH } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
-import type { GrantsAccess, ProofBinding } from '../grants/store';
+import type { GrantsAccess } from '../grants/store';
 import { jsonResponse } from '../responses';
 import { grantIdOfFirstPartyRefreshToken, isRandomCredential, sha256 } from '../token/credentials';
 import { requestClient } from './clients';
+import type { DpopProof } from './dpop';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import { readForm } from './params';
 import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
@@ -40,7 +41,7 @@ export async function handleIntrospect(request: Request, deps: IntrospectDeps): 
     return oauthError('invalid_request', 400, 'token is required once');
   }
 
-  let proof: ProofBinding | null = null;
+  let proof: DpopProof | null = null;
   let clientId: string;
   if (identity.kind === 'first_party') {
     clientId = identity.client.clientId;

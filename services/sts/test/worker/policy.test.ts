@@ -1992,7 +1992,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'webhook-agent-ingest:execution.callback': ['cloud-agent-next'],
     'security-auto-analysis:analysis.callback': ['cloud-agent-next'],
     'security-auto-analysis:remediation.callback': ['cloud-agent-next'],
-    'session-sync:hosted-lifecycle.write': ['cloud-agent-next'],
+    'session-sync:hosted-lifecycle.write': ['cloud-agent-next', 'session-ingest'],
     'session-sync:summaries.read': ['cloud-agent-next', 'web'],
     'web:code-review.status-callback': ['kilo-code-review-worker'],
     'cloud-agent-next:session.prepare': [

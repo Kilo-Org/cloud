@@ -717,11 +717,16 @@ describe('scheduled session erase sweep', () => {
       worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
     ).resolves.toBeUndefined();
 
-    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledTimes(2);
     expect(log).toHaveBeenCalledWith('session_erase_pending', {
       route: 'scheduled_sweep',
       reason: 'pending_query_failed',
     });
+    // The hosted-delete sweep runs after the erase sweep and logs its own safe event.
+    expect(log).toHaveBeenCalledWith(
+      'hosted_delete_tombstone_pending',
+      expect.objectContaining({ route: 'scheduled_replay_hosted_deletes' })
+    );
     const logged = inspect(log.mock.calls, { depth: Infinity });
     expect(logged).not.toContain(ownerId);
     expect(logged).not.toContain(sessionId);
@@ -753,11 +758,16 @@ describe('scheduled session erase sweep', () => {
       worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
     ).resolves.toBeUndefined();
 
-    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledTimes(2);
     expect(log).toHaveBeenCalledWith('session_erase_pending', {
       route: 'scheduled_sweep',
       reason: 'local_state_failed',
     });
+    // The hosted-delete sweep runs after the erase sweep and logs its own safe event.
+    expect(log).toHaveBeenCalledWith(
+      'hosted_delete_tombstone_pending',
+      expect.objectContaining({ route: 'scheduled_replay_hosted_deletes' })
+    );
     const logged = inspect(log.mock.calls, { depth: Infinity });
     expect(logged).not.toContain(ownerId);
     expect(logged).not.toContain(sessionId);
@@ -799,11 +809,16 @@ describe('scheduled session erase sweep', () => {
       worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
     ).resolves.toBeUndefined();
 
-    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledTimes(2);
     expect(log).toHaveBeenCalledWith('session_erase_pending', {
       route: 'scheduled_sweep',
       reason: 'sweep_failed',
     });
+    // The hosted-delete sweep runs after the erase sweep and logs its own safe event.
+    expect(log).toHaveBeenCalledWith(
+      'hosted_delete_tombstone_pending',
+      expect.objectContaining({ route: 'scheduled_replay_hosted_deletes' })
+    );
     const logged = inspect(log.mock.calls, { depth: Infinity });
     expect(logged).not.toContain(ownerId);
     expect(logged).not.toContain(sessionId);

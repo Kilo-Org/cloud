@@ -12,6 +12,11 @@ export type ScopeGrantView = {
   scopeId: string;
   expectedOrganizationId: string | null;
   memberRootKiloSessionIds: string[];
+  /**
+   * The active member roots and their own Cloud Agent sessions, so an upload for a sibling
+   * chat's kilo session reads that chat's Session Sync lease instead of the handle owner's.
+   */
+  memberRoots: { kiloSessionId: string; cloudAgentSessionId: string }[];
 };
 
 /** A member still backed by a live (non-failed) route at the grant's directory. */
@@ -33,14 +38,20 @@ export function buildScopeGrantView(
   routes: readonly ScopeHandleRoute[]
 ): ScopeGrantView {
   const memberRootKiloSessionIds: string[] = [];
+  const memberRoots: ScopeGrantView['memberRoots'] = [];
   for (const member of grant.members) {
     const route = routes.find(candidate => candidate.sessionId === member.sessionId);
-    if (isActiveScopeMember(member, route, grant))
-      memberRootKiloSessionIds.push(member.kiloSessionId);
+    if (!isActiveScopeMember(member, route, grant)) continue;
+    memberRootKiloSessionIds.push(member.kiloSessionId);
+    memberRoots.push({
+      kiloSessionId: member.kiloSessionId,
+      cloudAgentSessionId: member.sessionId,
+    });
   }
   return {
     scopeId: grant.scopeId,
     expectedOrganizationId: grant.orgId ?? null,
     memberRootKiloSessionIds,
+    memberRoots,
   };
 }

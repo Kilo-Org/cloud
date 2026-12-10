@@ -1607,6 +1607,7 @@ describe('device grant', () => {
     });
     if (issued.outcome !== 'issued') throw new Error('expected tokens');
     expect(issued.tokenIds).toHaveLength(2);
+    if (issued.refreshExpiresAt === null) throw new Error('expected a refresh deadline');
     expect(Math.round((issued.refreshExpiresAt.getTime() - Date.now()) / 86_400_000)).toBe(30);
 
     const grant = await owner.query<{

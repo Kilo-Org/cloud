@@ -7,6 +7,14 @@ vi.mock('@kilocode/db/client', async importOriginal => {
   const actual = await importOriginal<typeof DbClient>();
   return { ...actual, getWorkerDb: vi.fn() };
 });
+import type * as WorkerUtils from '@kilocode/worker-utils';
+
+const membership = vi.hoisted(() => ({ allowed: true }));
+vi.mock('@kilocode/worker-utils', async importOriginal => {
+  const actual = await importOriginal<typeof WorkerUtils>();
+  return { ...actual, hasOrganizationAccess: async () => membership.allowed };
+});
+
 vi.mock('../../src/dos/SessionIngestDO', () => ({ getSessionIngestDO: vi.fn() }));
 vi.mock('../../src/dos/SessionAccessCacheDO', () => ({ getSessionAccessCacheDO: vi.fn() }));
 vi.mock('../../src/dos/UserConnectionDO', () => ({ getUserConnectionDO: vi.fn() }));
@@ -24,6 +32,7 @@ import type { Env } from '../../src/env';
 import {
   beginWorktreeDeletion,
   completeWorktreeDeletion,
+  WORKTREE_ACCESS_DENIED,
 } from '../../src/services/worktree-deletion';
 
 const userId = 'oauth/worktree-delete-owner';
@@ -68,7 +77,8 @@ beforeAll(async () => {
       deleted_session_ids text[] NOT NULL DEFAULT '{}',
       closed_session_ids text[] NOT NULL DEFAULT '{}',
       tab_order text[] NOT NULL DEFAULT '{}',
-      last_activity_at timestamptz
+      last_activity_at timestamptz,
+      session_manifest jsonb NOT NULL DEFAULT '[]'::jsonb
     );
     CREATE TEMP TABLE cli_sessions_v2 (
       session_id text NOT NULL,
@@ -240,5 +250,134 @@ describe('worktree deletion PostgreSQL membership boundary', () => {
     `);
     await expect(beginWorktreeDeletion(env, sole)).resolves.toMatchObject({ completed: true });
     await expect(beginWorktreeDeletion(env, scoped)).rejects.toThrow(WORKTREE_MEMBERSHIP_CHANGED);
+  });
+});
+
+function sessionSyncWrapper() {
+  const calls: { url: string; body: unknown }[] = [];
+  const envWithSync = {
+    ...env,
+    STS: {
+      mintTokens: async () => ({
+        status: 'ok' as const,
+        tokens: [
+          {
+            status: 'issued' as const,
+            audience: 'session-sync',
+            scope: 'session-sync:hosted-lifecycle.write',
+            token: 'sts-token',
+            jti: 'jti',
+            expiresAt: Math.floor(Date.now() / 1000) + 600,
+          },
+        ],
+      }),
+    },
+    SESSION_SYNC: {
+      fetch: async (input: RequestInfo, init?: RequestInit) => {
+        calls.push({
+          url: input instanceof Request ? input.url : String(input),
+          body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+        });
+        return new Response(
+          JSON.stringify({
+            session: {
+              sessionID: rootSessionId,
+              tenant: { type: 'user', id: userId },
+              creatorID: userId,
+              producerEpoch: 2,
+              hostedAllocationID: null,
+              sourceID: null,
+              retentionPolicy: 'hosted_explicit',
+              cloudAgentSessionId: rootCloudSessionId,
+              createdOnPlatform: null,
+              title: null,
+              deleted: true,
+              deletedAt: 1,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      },
+    },
+  } as unknown as Env;
+  return { envWithSync, calls };
+}
+
+describe('worktree deletion journal continuation after membership ends', () => {
+  const organizationId = '33333333-3333-4333-8333-333333333333';
+  const organizationParams = {
+    ...params,
+    organizationId,
+  } satisfies CloudAgentWorktreeDeletionParams;
+
+  function stubDoCalls() {
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      clearForWorktree: vi.fn(async () => undefined),
+    } as never);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      deleteSession: vi.fn(async () => undefined),
+    } as never);
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(async () => undefined),
+      notifySessionEvent: vi.fn(async () => undefined),
+    } as never);
+  }
+
+  beforeEach(async () => {
+    membership.allowed = true;
+    await client.db.execute(sql`
+      UPDATE pg_temp.cloud_agent_worktrees
+      SET organization_id = ${organizationId}
+      WHERE worktree_id = ${worktreeId}
+    `);
+    await client.db.execute(sql`
+      UPDATE pg_temp.cli_sessions_v2 SET organization_id = ${organizationId}
+      WHERE kilo_user_id = ${userId}
+    `);
+  });
+
+  it('tombstones a started journal after membership ends but refuses a new deletion', async () => {
+    stubDoCalls();
+    const { envWithSync, calls } = sessionSyncWrapper();
+
+    await expect(beginWorktreeDeletion(envWithSync, organizationParams)).resolves.toMatchObject({
+      completed: false,
+    });
+    // Membership ends between initiation and the continuation.
+    membership.allowed = false;
+
+    await expect(completeWorktreeDeletion(envWithSync, organizationParams)).resolves.toEqual({
+      success: true,
+      deletedSessionIds: [rootSessionId, registeredChildId],
+    });
+    const [row] = (
+      await client.db.execute<{ deletion_completed_at: string | null }>(sql`
+        SELECT deletion_completed_at FROM pg_temp.cloud_agent_worktrees WHERE worktree_id = ${worktreeId}
+      `)
+    ).rows;
+    expect(row?.deletion_completed_at).not.toBeNull();
+    // The hosted tombstone used the ownership-bound journal cleanup.
+    expect(calls).toContainEqual(
+      expect.objectContaining({
+        url: expect.stringContaining(`/internal/sessions/${rootSessionId}`),
+        body: expect.objectContaining({
+          cleanup: { mode: 'authorized_journal', cloudAgentSessionId: rootCloudSessionId },
+        }),
+      })
+    );
+
+    // A brand-new deletion of another workspace in the same organization is still denied.
+    const otherWorktreeId = 'worktree_22222222-2222-4222-8222-222222222222';
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.cloud_agent_worktrees (worktree_id, kilo_user_id, organization_id)
+      VALUES (${otherWorktreeId}, ${userId}, ${organizationId})
+    `);
+    await expect(
+      beginWorktreeDeletion(envWithSync, {
+        worktreeId: otherWorktreeId,
+        kiloUserId: userId,
+        organizationId,
+      })
+    ).rejects.toThrow(WORKTREE_ACCESS_DENIED);
   });
 });

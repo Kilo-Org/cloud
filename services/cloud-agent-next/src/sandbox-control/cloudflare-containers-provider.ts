@@ -240,17 +240,19 @@ export function createCloudflareContainersProviderAdapter(deps: {
       // Lease renewal only starts once the wrapper reports ready, which the
       // recovery admission gate can delay. Establish the initial lease here so
       // the container is not reaped by its inactivity timeout before then.
-      await container.ensureLeaseAtLeast(ref, leaseAtLeastMs()).catch(() => {
-        logControlDiagnostic(
-          'lease_renewal_failed',
-          {
-            allocationName: deps.allocationName,
-            provider: 'cloudflare-containers',
-            stage: 'launch',
-          },
-          'warn'
-        );
-      });
+      await container
+        .ensureLeaseAtLeast(ref, options?.leaseAtLeastMs ?? leaseAtLeastMs())
+        .catch(() => {
+          logControlDiagnostic(
+            'lease_renewal_failed',
+            {
+              allocationName: deps.allocationName,
+              provider: 'cloudflare-containers',
+              stage: 'launch',
+            },
+            'warn'
+          );
+        });
       return { startSource };
     },
     async observe(ref, intent) {

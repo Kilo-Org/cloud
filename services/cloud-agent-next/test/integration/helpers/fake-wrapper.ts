@@ -55,6 +55,10 @@ export type FakeWrapperHelloInput = {
   previewTunnel?: boolean;
   /** Negotiate personal commit signing (the pre-signing wrapper omits it). */
   supportsGitSigning?: boolean;
+  /** Advertise the workspace-first runtime. */
+  sandboxV1?: boolean;
+  /** Live-process inventory reported with the handshake. */
+  processes?: Array<{ processId: string; status: 'running' | 'exited' }>;
 };
 
 export type FakeNativeEvent = {
@@ -225,12 +229,23 @@ export class FakeWrapper {
       ...(input.worktreeGit ? { worktreeGit: true } : {}),
       ...(input.previewTunnel ? { previewTunnel: true } : {}),
       ...(input.supportsGitSigning ? { supportsGitSigning: true } : {}),
+      ...(input.sandboxV1 ? { sandboxV1: true } : {}),
+      ...(input.processes === undefined ? {} : { processes: input.processes }),
     });
     return this.next();
   }
 
-  heartbeat(active: boolean, degraded = false): void {
-    this.send({ type: 'heartbeat', active, degraded });
+  heartbeat(
+    active: boolean,
+    degraded = false,
+    processes?: Array<{ processId: string; status: 'running' | 'exited' }>
+  ): void {
+    this.send({
+      type: 'heartbeat',
+      active,
+      degraded,
+      ...(processes === undefined ? {} : { processes }),
+    });
   }
 
   waitForClose(timeoutMs = 2_000): Promise<number> {

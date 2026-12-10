@@ -98,7 +98,14 @@ async function browserSession(accountId: string, minutesAgo = 1): Promise<Buffer
   return hash;
 }
 
-async function client(deviceGrant = false): Promise<string> {
+async function client(
+  deviceGrant = false,
+  grantTypes?: Array<
+    | typeof UTS_GRANT_TYPES.authorizationCode
+    | typeof UTS_GRANT_TYPES.refreshToken
+    | typeof UTS_GRANT_TYPES.deviceCode
+  >
+): Promise<string> {
   const clientId = `https://client.example.com/${randomUUID()}/client.json`;
   await thirdParty.saveClient({
     clientId,
@@ -106,7 +113,9 @@ async function client(deviceGrant = false): Promise<string> {
       client_id: clientId,
       client_name: 'Example MCP client',
       redirect_uris: deviceGrant ? [] : ['https://client.example.com/callback'],
-      ...(deviceGrant && { grant_types: [UTS_GRANT_TYPES.deviceCode] }),
+      ...(grantTypes !== undefined
+        ? { grant_types: grantTypes }
+        : deviceGrant && { grant_types: [UTS_GRANT_TYPES.deviceCode] }),
     },
     etag: '"v1"',
     cacheSeconds: 600,
@@ -564,6 +573,73 @@ it('reads the latest consent for the same account and client as the organization
       { id: latest, name: expect.any(String), lastConsented: true },
     ])
   );
+});
+
+it('issues no refresh token when grant_types omits refresh_token, and refuses refresh after the metadata drops it', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const consentFor = async (clientId: string) => {
+    const granted = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId: null,
+      scopes: [SCOPE],
+    });
+    if (granted.outcome !== 'granted') throw new Error(`expected granted, got ${granted.outcome}`);
+    return granted.consentId;
+  };
+
+  const noRefreshId = await client(false, [UTS_GRANT_TYPES.authorizationCode]);
+  const noRefreshInput = await consentCode(accountId, noRefreshId, await consentFor(noRefreshId));
+  expect(await grants.exchangeCode(noRefreshInput)).toMatchObject({
+    outcome: 'issued',
+    refreshExpiresAt: null,
+  });
+  expect(
+    (
+      await owner.query('SELECT 1 FROM uts.third_party_refresh_tokens WHERE family_id = $1', [
+        noRefreshInput.grantId,
+      ])
+    ).rows
+  ).toEqual([]);
+
+  // An omitted grant_types keeps refresh eligibility, until the document drops it explicitly.
+  const plainId = await client();
+  const plainInput = await consentCode(accountId, plainId, await consentFor(plainId));
+  const issued = await grants.exchangeCode(plainInput);
+  if (issued.outcome !== 'issued') throw new Error(`expected issued, got ${issued.outcome}`);
+  expect(issued.refreshExpiresAt).not.toBeNull();
+  expect(
+    await grants.introspect({
+      tokenHash: plainInput.refreshTokenHash,
+      clientId: plainId,
+      proof: null,
+    })
+  ).toMatchObject({ outcome: 'active' });
+  await owner.query(
+    `UPDATE uts.third_party_clients
+     SET document = document || '{"grant_types":["authorization_code"]}'::jsonb WHERE client_id = $1`,
+    [plainId]
+  );
+  expect(
+    await grants.refreshThirdParty({
+      environment,
+      clientId: plainId,
+      tokenHash: plainInput.refreshTokenHash,
+      newTokenHash: sha256(token()),
+      scopes: null,
+      resources: null,
+    })
+  ).toMatchObject({ outcome: 'invalid_grant' });
+  // Introspection must agree with refresh redemption about the same eligibility.
+  expect(
+    await grants.introspect({
+      tokenHash: plainInput.refreshTokenHash,
+      clientId: plainId,
+      proof: null,
+    })
+  ).toMatchObject({ outcome: 'inactive' });
 });
 
 async function consentCode(
@@ -1057,6 +1133,7 @@ describe('consent', () => {
       accountId,
       primaryEmail: emailRows[0].primary_email,
       consents: [],
+      nextCursor: null,
     });
     const clientId = await client();
     const granted = await thirdParty.grantConsent({
@@ -1078,6 +1155,7 @@ describe('consent', () => {
           orgId: null,
         }),
       ],
+      nextCursor: null,
     });
     expect(await thirdParty.listConsents(sha256(token()))).toBeNull();
     // Another account's session sees none of them.
@@ -1086,6 +1164,45 @@ describe('consent', () => {
       accountId: otherAccountId,
       consents: [],
     });
+  });
+
+  it('keeps the session row on a stale cursor page and orders same-millisecond consents by microsecond', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const consentIds: string[] = [];
+    for (let index = 0; index < 2; index += 1) {
+      const granted = await thirdParty.grantConsent({
+        environment,
+        sessionTokenHash: session,
+        clientId: await client(),
+        orgId: null,
+        scopes: [SCOPE],
+      });
+      if (granted.outcome !== 'granted') throw new Error('expected a consent');
+      consentIds.push(granted.consentId);
+    }
+    // Same millisecond, one microsecond apart: a millisecond-truncated cursor would either
+    // repeat or skip the second consent.
+    await owner.query(
+      `UPDATE uts.third_party_consents SET granted_at = '2026-01-01 00:00:00.123456+00' WHERE id = $1`,
+      [consentIds[0]]
+    );
+    await owner.query(
+      `UPDATE uts.third_party_consents SET granted_at = '2026-01-01 00:00:00.123457+00' WHERE id = $1`,
+      [consentIds[1]]
+    );
+    const afterNewer = await thirdParty.listConsents(session, {
+      grantedAt: '2026-01-01 00:00:00.123457+00',
+      consentId: consentIds[1],
+    });
+    expect(afterNewer?.consents.map(consent => consent.consentId)).toEqual([consentIds[0]]);
+    // A cursor older than every consent is an empty page of a live session, never a sign-in.
+    expect(
+      await thirdParty.listConsents(session, {
+        grantedAt: '2020-01-01 00:00:00+00',
+        consentId: randomUUID(),
+      })
+    ).toMatchObject({ accountId, consents: [], nextCursor: null });
   });
 
   it('refuses a withdrawal bound to another account and leaves the consent and its families active', async () => {
@@ -1866,6 +1983,107 @@ describe('selected organization MCP delegation', () => {
         resources: null,
       })
     ).resolves.toMatchObject({ outcome: 'invalid_grant' });
+  });
+});
+
+describe('bearer-only selected organization MCP families', () => {
+  it('keeps a bearer-only family current: no refresh row, still live for the MCP exchange', async () => {
+    const accountId = await insertAccount(owner);
+    const clientId = await client(false, [UTS_GRANT_TYPES.authorizationCode]);
+    const orgId = randomUUID();
+    const browserSessionId = randomUUID();
+    const sessionTokenHash = sha256(token());
+    const authTime = new Date();
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    authorityFixture.policy(orgId, 'required');
+    await owner.query(
+      `INSERT INTO uts.browser_sessions
+       (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+       VALUES ($1, $2, $3, $4, '{sso}', now() + interval '1 day', now() + interval '2 days')`,
+      [browserSessionId, accountId, sessionTokenHash, authTime]
+    );
+    const seededProof = authorityFixture.connectionOf(orgId);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4
+       WHERE id = $1`,
+      [
+        browserSessionId,
+        seededProof.workosConnectionId,
+        seededProof.workosOrganizationId,
+        seededProof.selectedSsoActivation,
+      ]
+    );
+    const selectedScopes = [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE];
+    const granted = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId,
+      scopes: selectedScopes,
+    });
+    if (granted.outcome !== 'granted') throw new Error('expected consent from the SSO session');
+    const codeHash = sha256(token());
+    const codeChallenge = sha256(token()).toString('base64url');
+    const redirectUri = 'https://client.example.com/callback';
+    await expect(
+      grants.issueCode({
+        environment,
+        codeHash,
+        client: { kind: 'third_party', clientId, consentId: granted.consentId },
+        accountId,
+        browserSessionId,
+        redirectUri,
+        audiences: ['kilo-mcp'],
+        scopes: selectedScopes,
+        orgId,
+        codeChallenge,
+        authTime,
+        amr: ['sso'],
+      })
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    const grantId = randomUUID();
+    // The client declared no refresh_token grant, so the exchange creates no refresh row.
+    await expect(
+      grants.exchangeCode({
+        environment,
+        codeHash,
+        clientId,
+        redirectUri,
+        codeChallenge,
+        binding: { kind: 'third_party' },
+        grantId,
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued', orgId, refreshExpiresAt: null });
+    expect(
+      (
+        await owner.query('SELECT 1 FROM uts.third_party_refresh_tokens WHERE family_id = $1', [
+          grantId,
+        ])
+      ).rows
+    ).toEqual([]);
+    const currentPort = selectedOrganizationMcpCurrent(
+      { IDENTITY_STORE: { connectionString: db.url('uts_app_a') } },
+      { waitUntil: () => undefined },
+      authorityFixture.ports
+    );
+    if (!currentPort) throw new Error('Missing selected MCP current store');
+    await expect(
+      currentPort({
+        subject: accountId,
+        grantId,
+        clientId,
+        organizationId: orgId,
+        scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+      })
+    ).resolves.toMatchObject({ current: true });
   });
 });
 

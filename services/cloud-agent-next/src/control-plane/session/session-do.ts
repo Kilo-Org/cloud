@@ -89,6 +89,7 @@ import {
   type CreateSessionForCloudAgentParams,
   type CloudAgentChildSessionLineage,
   type CloudAgentWorktreeLocation,
+  type PublishCloudAgentSessionStatusParams,
 } from '@kilocode/session-ingest-contracts';
 import { asc, eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -108,6 +109,26 @@ import { getSandboxProviderBinding } from '../../persistence/session-metadata.js
 import { withStackedWorkspaceInstruction } from '../../session/stacked-workspace-instruction.js';
 import { sameSandboxProviderBinding } from '../../sandbox-provider-binding.js';
 import { logger } from '../../logger.js';
+import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
+import {
+  advanceHostedLease,
+  hostedLeaseTransitionId,
+  precreateHostedSession,
+  updateHostedSessionMetadata,
+} from '../../session-sync-hosted-lifecycle.js';
+import {
+  createHostedLeaseCoordinator,
+  HOSTED_LEASE_BIND_MS,
+  HostedLeaseUnavailableError,
+  SESSION_SYNC_LEASE_KEY,
+  uploadLeaseAction,
+  uploadLeaseFromBind,
+  uploadLeaseOwner,
+  type HostedLeaseDecision,
+  type HostedLeaseRead,
+  type SessionSyncLeaseBindResult,
+} from '../../session-sync-hosted-lease.js';
+import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import {
   botGrantDenied,
   registerDiscordRunStream,
@@ -473,7 +494,6 @@ const GENERATION = 2;
 const REGISTRATION_KEY = 'control_plane_session';
 const DELETE_GENERATION_KEY = 'personal_delete_generation';
 const DELETE_RECEIPT_PREFIX = 'personal_delete_receipt:';
-
 type PersonalSessionDeletionIdentity = {
   ownerId: string;
   cloudAgentSessionId: string;
@@ -489,6 +509,12 @@ type PersonalSessionDeletionTarget =
   | { kind: 'absent'; receipt: PersonalSessionDeletionReceipt }
   | { kind: 'live'; receipt: PersonalSessionDeletionReceipt };
 const SESSION_METADATA_KEY = 'session_metadata';
+/** A hosted root whose Session Sync precreate has not succeeded yet; retried by alarm and replay. */
+const HOSTED_PRECREATE_PENDING_KEY = 'hosted_precreate_pending';
+const HOSTED_PRECREATE_RETRY_AT_KEY = 'hosted_precreate_retry_at';
+const HOSTED_PRECREATE_FAILURES_KEY = 'hosted_precreate_failures';
+const HOSTED_PRECREATE_INITIAL_RETRY_MS = 5_000;
+const HOSTED_PRECREATE_MAX_RETRY_MS = 5 * 60_000;
 const ROUTE_KEY = 'control_plane_route';
 const TRANSPORT_RECOVERY_KEY = 'control_plane_transport_recovery_at';
 const CLOUD_STATUS_ENTITY_ID = 'cloud-status';
@@ -641,6 +667,7 @@ export const controlPlaneSessionRegistrationSchema = z
     sandboxSelection: controlPlaneSandboxSelectionSchema.optional(),
     /** The admitted repository environment; DO-private, for snapshot selection only. */
     environment: environmentReferenceSchema.optional(),
+    profileId: z.uuid().optional(),
   })
   .strict();
 export type ControlPlaneSessionRegistration = z.infer<typeof controlPlaneSessionRegistrationSchema>;
@@ -790,6 +817,12 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
     /** The service that receives the backing token. */
     destination?: RuntimeTokenDestination;
   }): Promise<ScopeHandleResolution>;
+  /**
+   * Binds one chat's Session Sync lease to the Sandbox DO's own current active incarnation and
+   * returns whether it did. The upload authorization asks for this when no lease is bound yet, so
+   * the caller never supplies the incarnation.
+   */
+  ensureSessionSyncLeaseForSession(sessionId: string): Promise<SessionSyncLeaseBindResult>;
   /** The locator a wiped issuer uses to keep resolving through a survivor. */
   getAcceptedHandleIssuerLocator(issuerSessionId: string): Promise<{
     scopeId: string;
@@ -815,6 +848,11 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
   getStatusSnapshot(identity?: WorkspaceSnapshotIdentity | null): Promise<SandboxStatusSnapshot>;
   /** Passive billing projection for the workspace that owns this sandbox. */
   getWorkspaceBillingProjection(): Promise<WorkspaceBillingProjection | null>;
+  /**
+   * Passive status for a workspace that may have no chat. A workspace placed
+   * before its first chat has no Session DO to read through.
+   */
+  getWorkspaceSandboxStatus(): Promise<{ runtime: WorkspaceRuntimeStatus }>;
   /**
    * Removes the workspace snapshot descriptor for this session's workspace on
    * explicit user action ("Start fresh"). The Sandbox DO only deletes on this
@@ -1112,6 +1150,22 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }) => Promise<OrganizationVisibilityFacts> = input =>
     readOrganizationVisibilityFacts(getPgDb(this.env), input);
 
+  /**
+   * The one writer of this session's Session Sync producer lease. Only the Sandbox DO's ordered
+   * `hello`/route bind may advance it; upload authorization only reads it.
+   */
+  private readonly hostedLease = createHostedLeaseCoordinator({
+    key: SESSION_SYNC_LEASE_KEY,
+    storage: this.ctx.storage.kv,
+    transitionId: hostedLeaseTransitionId,
+    advance: async call => {
+      const identity = this.hostedSessionIdentity();
+      if (identity === null) return { ok: false, kind: 'unavailable', code: 'unregistered' };
+      const outcome = await advanceHostedLease(this.env, this.ctx, { ...identity, ...call });
+      return outcome.ok ? outcome : { ok: false, kind: outcome.kind, code: outcome.code };
+    },
+  });
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sessionId = sessionIdFromDoName(ctx.id.name ?? ctx.id.toString()) as SessionId;
@@ -1143,6 +1197,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.listStatusOutbox = createSessionListStatusOutbox({
       storage: ctx.storage,
       publish: update => this.env.SESSION_INGEST.publishCloudAgentSessionStatus(update),
+      publishMetadata: update => this.mirrorHostedMetadata(update),
     });
     this.nativeLiveSummary = createNativeLiveSummary(ctx.storage);
     this.runtimeHarnessRecorder = createRuntimeHarnessRecorder({
@@ -1706,12 +1761,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           if (this.metadata.auth.botRuntime || metadata.auth.botRuntime) {
             return createFailure('BAD_REQUEST', 'Bot runtime reservation denied');
           }
-          return this.matchesExistingRegistration(metadata, message.messageId, sandboxSelection)
-            ? null
-            : createFailure(
-                'BAD_REQUEST',
-                'Registration does not match the existing session intent'
-              );
+          if (this.matchesExistingRegistration(metadata, message.messageId, sandboxSelection)) {
+            // A replay also retries a precreate the first registration could not finish.
+            this.announceHostedSession();
+            return null;
+          }
+          return createFailure(
+            'BAD_REQUEST',
+            'Registration does not match the existing session intent'
+          );
         }
         // A bot registers only through the split registration, which publishes its Session Ingest
         // ownership first; this create refuses it before it stores or sends anything.
@@ -1723,16 +1781,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         if (botRefusal !== null) return botRefusal;
         if (validated.data.clone === undefined) markHistoryHydrated(this.ctx.storage);
         this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
-        await this.ctx.storage.put(REGISTRATION_KEY, registration);
+        const hostedRoot = validated.data.parentCloudAgentSessionId === undefined;
+        // Arm the recovery before the durable commit: an eviction after the write must still find
+        // the pending precreate. The flag shares that one atomic write.
+        if (hostedRoot) await this.armHostedPrecreateRecovery();
+        await this.ctx.storage.put({
+          [REGISTRATION_KEY]: registration,
+          [SESSION_METADATA_KEY]: serializeSessionMetadata(validated.data),
+          ...(sidebarParent === undefined ? {} : { uts_sidebar_parent: sidebarParent }),
+          ...(sealed.authorization === undefined
+            ? {}
+            : { [RUNTIME_AUTHORIZATION_KEY]: sealed.authorization }),
+          ...(hostedRoot ? { [HOSTED_PRECREATE_PENDING_KEY]: true } : {}),
+        });
         this.registration = registration;
-        if (sidebarParent !== undefined)
-          await this.ctx.storage.put('uts_sidebar_parent', sidebarParent);
-        await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
         this.metadata = validated.data;
-        if (sealed.authorization !== undefined) {
-          await this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, sealed.authorization);
-          this.runtimeAuthorization = sealed.authorization;
-        }
+        this.runtimeAuthorization = sealed.authorization;
+        this.announceHostedSession();
         return null;
       }
     );
@@ -1989,6 +2054,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (sidebarAdmission !== undefined) {
         await this.assertRegisteredSidebarParent(sidebarAdmission);
       }
+      // A sibling registration replay retries a precreate the first attempt could not finish.
+      this.announceHostedSession();
       return { success: true };
     }
     // A missing key stays optional: the registration builder fails closed only when a route
@@ -2085,6 +2152,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           };
     }
     this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
+    const hostedRoot = metadata.parentCloudAgentSessionId === undefined;
+    if (hostedRoot) await this.armHostedPrecreateRecovery();
     await this.ctx.storage.put({
       [REGISTRATION_KEY]: registration,
       [SESSION_METADATA_KEY]: serialized,
@@ -2092,10 +2161,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       ...(sealed.authorization === undefined
         ? {}
         : { [RUNTIME_AUTHORIZATION_KEY]: sealed.authorization }),
+      ...(hostedRoot ? { [HOSTED_PRECREATE_PENDING_KEY]: true } : {}),
     });
     this.registration = registration;
     this.metadata = metadata;
     this.runtimeAuthorization = sealed.authorization;
+    this.announceHostedSession();
     return { success: true };
   }
 
@@ -2236,10 +2307,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       };
       if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
       this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
+      const hostedRoot = metadata.parentCloudAgentSessionId === undefined;
+      if (hostedRoot) await this.armHostedPrecreateRecovery();
       await this.ctx.storage.put({
         [RUNTIME_DELEGATION_KEY]: custody,
         [REGISTRATION_KEY]: registration,
         [SESSION_METADATA_KEY]: serializeSessionMetadata(metadata),
+        ...(hostedRoot ? { [HOSTED_PRECREATE_PENDING_KEY]: true } : {}),
       });
     } catch (error) {
       await this.revokeUtsRuntimeDelegation({ ...custody, revoked: true });
@@ -2247,6 +2321,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     this.registration = registration;
     this.metadata = metadata;
+    this.announceHostedSession();
     return true;
   }
 
@@ -2421,7 +2496,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     handle: string,
     originProof?: string,
     destination?: RuntimeTokenDestination | 'ingest-binding',
-    allowUtsInference = false
+    allowUtsInference = false,
+    /** The kilo session being uploaded, which may belong to a sibling root of the same scope. */
+    uploadSessionID?: string,
+    /** Set only by the Session Sync upload authorization; legacy ingest and export omit it. */
+    uploadIntent?: 'session-sync'
   ): Promise<RuntimeProxyGrantResolution> {
     // A receipt records the decision, never the handle, the origin proof or the credential.
     const startedAt = Date.now();
@@ -2444,7 +2523,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         handle,
         originProof,
         destination,
-        allowUtsInference
+        allowUtsInference,
+        undefined,
+        uploadSessionID,
+        uploadIntent
       );
       const denied = resolution === null || ('type' in resolution && resolution.type === 'denied');
       await receipt(denied ? 'denied' : 'allowed', denied ? 'grant_denied' : 'grant_returned');
@@ -2597,12 +2679,276 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
+  /**
+   * The Sandbox DO's ordered lease bind: the only writer of Session Sync's producer lease. The
+   * incoming `incarnationSeq` is strictly monotonic at the Sandbox DO, so a resumed caller from an
+   * older incarnation is refused without any Session Sync call.
+   */
+  async ensureHostedLease(input: unknown): Promise<HostedLeaseDecision> {
+    await this.initialized;
+    const parsed = z
+      .strictObject({
+        allocationID: z.string().min(1).max(256),
+        wrapperInstanceID: z.string().min(1).max(256),
+        incarnationSeq: z.number().int().nonnegative(),
+      })
+      .safeParse(input);
+    if (!parsed.success) return { kind: 'stale_incarnation' };
+    this.announceHostedSession();
+    return await this.hostedLease.bind(parsed.data);
+  }
+
+  /**
+   * A read-only view of this session's committed lease for one verified runtime incarnation. It
+   * never advances the lease; an upload authorization is not an ordering authority.
+   */
+  async readHostedProducer(input: unknown): Promise<HostedLeaseRead> {
+    await this.initialized;
+    const parsed = z
+      .strictObject({
+        allocationID: z.string().min(1).max(256),
+        wrapperInstanceID: z.string().min(1).max(256),
+      })
+      .safeParse(input);
+    if (!parsed.success) return { kind: 'none' };
+    this.announceHostedSession();
+    return this.hostedLease.readVerified(parsed.data);
+  }
+
+  /**
+   * The Session Sync identity of this session, or null before it is registered. A subagent child
+   * is not a workspace chat: it stays a native `idle_90d` session, is never precreated as hosted,
+   * and has no producer lease of its own.
+   */
+  private hostedSessionIdentity(): {
+    kiloSessionId: string;
+    cloudAgentSessionId: string;
+    userId: string;
+    organizationId: string | null;
+  } | null {
+    const metadata = this.metadata;
+    const registration = this.registration;
+    if (metadata === null || registration === null) return null;
+    if (metadata.parentCloudAgentSessionId !== undefined) return null;
+    return {
+      kiloSessionId: registration.spec.kiloSessionId,
+      cloudAgentSessionId: this.sessionId,
+      userId: metadata.identity.userId,
+      organizationId: metadata.identity.orgId ?? null,
+    };
+  }
+
+  /**
+   * Mirrors one committed list-status snapshot into the hosted summary. Status and activity only.
+   * The snapshot's `rename` is the CLI's generated title, which must never replace the user's.
+   */
+  private mirrorHostedMetadata(update: PublishCloudAgentSessionStatusParams): Promise<unknown> {
+    const identity = this.hostedSessionIdentity();
+    if (identity === null) return Promise.resolve();
+    const activityAt =
+      update.lastActivityAt === undefined ? undefined : Date.parse(update.lastActivityAt);
+    return updateHostedSessionMetadata(this.env, this.ctx, {
+      ...identity,
+      status: update.status,
+      ...(activityAt === undefined || !Number.isFinite(activityAt) ? {} : { activityAt }),
+    });
+  }
+
+  /**
+   * The hosted producer for one upload authorization. It is read-only: a stored lease bound to the
+   * verified incarnation attaches directly. Otherwise it asks the Sandbox DO to bind its own
+   * current incarnation, never the caller's possibly paused pair. That covers a first bind and a
+   * restart whose bind was skipped or failed: a matching answer attaches, an answer for another
+   * pair denies the stale caller, and an unreachable bind throws so Session Sync answers a
+   * retryable 503.
+   */
+  private async hostedProducerForUpload(input: {
+    uploadSessionID: string | undefined;
+    verified: { allocationID: string; wrapperInstanceID: string };
+    scopeView: ScopeGrantView | undefined;
+    userId: string;
+    peer: ControlPlaneSandboxPeer | null;
+  }): Promise<HostedProducer | 'deny' | undefined> {
+    const identity = this.hostedSessionIdentity();
+    // A wiped handle owner has no identity of its own, but a surviving sibling chat can still be
+    // resolved from the scope view. Without an explicit uploaded session there is nothing to map.
+    if (identity === null && input.uploadSessionID === undefined) return undefined;
+    const owner = uploadLeaseOwner({
+      kiloSessionId: input.uploadSessionID,
+      selfKiloSessionId: identity?.kiloSessionId ?? '',
+      selfCloudAgentSessionId: identity?.cloudAgentSessionId ?? '',
+      memberRoots: input.scopeView?.memberRoots ?? [],
+    });
+    // A subagent child is a native `idle_90d` session, never a precreated hosted session.
+    if (owner.kind === 'descendant') return undefined;
+    if (owner.kind === 'self' && identity === null) return undefined;
+    const ownerCloudAgentSessionId =
+      owner.kind === 'self' ? (identity?.cloudAgentSessionId ?? '') : owner.cloudAgentSessionId;
+    const read = async (): Promise<HostedLeaseRead> =>
+      owner.kind === 'self'
+        ? this.hostedLease.readVerified(input.verified)
+        : await this.readRemoteHostedProducer(
+            input.userId,
+            ownerCloudAgentSessionId,
+            input.verified
+          );
+    const lease = await read();
+    const action = uploadLeaseAction(lease);
+    if (action.kind === 'attach')
+      return { allocationID: input.verified.allocationID, producerEpoch: action.producerEpoch };
+    if (action.kind === 'omit') return undefined;
+    // Nothing bound for this incarnation, or a cached pair from an earlier one: the Sandbox DO
+    // checks with its own current incarnation. A confirmed non-hosted session uploads without a
+    // producer; a stale caller is denied; a configured deployment retries instead of answering a
+    // non-retryable 403.
+    const bind = await this.ensureHostedLeaseFromSandbox(input.peer, ownerCloudAgentSessionId);
+    const bound = uploadLeaseFromBind({
+      verified: input.verified,
+      result: bind,
+      leaseConfigured: this.env.SESSION_SYNC !== undefined && this.env.STS !== undefined,
+    });
+    if (bound.kind === 'attach')
+      return { allocationID: input.verified.allocationID, producerEpoch: bound.producerEpoch };
+    if (bound.kind === 'omit') return undefined;
+    if (bound.kind === 'deny') return 'deny';
+    throw new HostedLeaseUnavailableError('lease_unbound');
+  }
+
+  /**
+   * Adds the hosted producer to a resolved credential when the grant is for Session Sync uploads.
+   * A stale caller is denied; a missing committed lease asks the Sandbox DO to bind and then
+   * re-reads. A transient failure throws a retryable error instead of omitting the producer, so
+   * Session Sync answers 503 rather than a non-retryable 403.
+   */
+  private async attachHostedProducer(
+    credential: RuntimeProxyCredential,
+    input: {
+      ingestDestination: boolean;
+      uploadSessionID: string | undefined;
+      verified: { allocationID: string; wrapperInstanceID: string } | undefined;
+      scopeView: ScopeGrantView | undefined;
+    }
+  ): Promise<RuntimeProxyCredential | 'deny'> {
+    if (!input.ingestDestination) return credential;
+    if (input.verified === undefined) {
+      // A served grant always carries its verified fence. Without one the caller cannot be
+      // matched to a lease; a session that has a committed lease must retry with a fresh handle.
+      if (this.hostedLease.hasCommittedLease()) {
+        throw new HostedLeaseUnavailableError('lease_unverified');
+      }
+      return credential;
+    }
+    // A wiped handle owner has no metadata, but its scope locator still reaches the sandbox peer,
+    // so a surviving sibling's lease can be read and bound through the same fallback.
+    const sandboxId = this.metadata?.workspace?.sandboxId ?? null;
+    const peer = sandboxId === null ? this.scopeResolutionPeer() : this.sandboxPeerFor(sandboxId);
+    const producer = await this.hostedProducerForUpload({
+      uploadSessionID: input.uploadSessionID,
+      verified: input.verified,
+      scopeView: input.scopeView,
+      userId: credential.runtimeAuthorization.userId,
+      peer,
+    });
+    if (producer === 'deny') return 'deny';
+    return producer === undefined ? credential : { ...credential, hostedProducer: producer };
+  }
+
+  private async readRemoteHostedProducer(
+    userId: string,
+    cloudAgentSessionId: string,
+    verified: { allocationID: string; wrapperInstanceID: string }
+  ): Promise<HostedLeaseRead> {
+    const deadlineAt = Date.now() + HOSTED_LEASE_BIND_MS;
+    return await withCallScope<HostedLeaseRead>({ deadlineAt }, () =>
+      getSandboxSessionStub(this.env, userId, cloudAgentSessionId, {
+        retry: stubRetryForDeadline(deadlineAt),
+      }).readHostedProducer(verified)
+    );
+  }
+
+  private async ensureHostedLeaseFromSandbox(
+    peer: ControlPlaneSandboxPeer | null,
+    cloudAgentSessionId: string
+  ): Promise<SessionSyncLeaseBindResult> {
+    if (peer === null) return { kind: 'unavailable' };
+    try {
+      return await withTimeout(
+        peer.ensureSessionSyncLeaseForSession(cloudAgentSessionId),
+        HOSTED_LEASE_BIND_MS,
+        'Session Sync lease bind timed out'
+      );
+    } catch {
+      return { kind: 'unavailable' };
+    }
+  }
+
+  /** The one precreate call, replaceable in tests without a module mock. */
+  private hostedPrecreate = precreateHostedSession;
+
+  private hostedPrecreatePending(): boolean {
+    return this.ctx.storage.kv.get<boolean>(HOSTED_PRECREATE_PENDING_KEY) === true;
+  }
+
+  private clearHostedPrecreatePending(): void {
+    this.ctx.storage.kv.delete(HOSTED_PRECREATE_PENDING_KEY);
+    this.ctx.storage.kv.delete(HOSTED_PRECREATE_RETRY_AT_KEY);
+    this.ctx.storage.kv.delete(HOSTED_PRECREATE_FAILURES_KEY);
+  }
+
+  /** Arms the recovery without ever delaying an alarm another obligation already set earlier. */
+  private async armHostedPrecreateRecovery(
+    at = Date.now() + HOSTED_PRECREATE_INITIAL_RETRY_MS
+  ): Promise<void> {
+    const existing = await this.ctx.storage.getAlarm();
+    if (existing === null || existing > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  /**
+   * Runs the pending precreate. The flag is written atomically with the registration, so an
+   * eviction between the registration write and this call still recovers. A failure keeps the
+   * flag and backs off; success, an existing hosted row, a tombstone or an unconfigured
+   * deployment clears it.
+   */
+  private async retryHostedPrecreate(): Promise<void> {
+    if (!this.hostedPrecreatePending()) return;
+    const identity = this.hostedSessionIdentity();
+    if (identity === null) {
+      this.clearHostedPrecreatePending();
+      return;
+    }
+    const retryAt = this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY);
+    if (typeof retryAt === 'number' && retryAt > Date.now()) return;
+    const result = await this.hostedPrecreate(this.env, this.ctx, {
+      ...identity,
+      createdOnPlatform: this.metadata?.identity.createdOnPlatform ?? null,
+    });
+    if (result === 'failed') {
+      const failures = (this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_FAILURES_KEY) ?? 0) + 1;
+      const delay = Math.min(
+        HOSTED_PRECREATE_INITIAL_RETRY_MS * 2 ** (failures - 1),
+        HOSTED_PRECREATE_MAX_RETRY_MS
+      );
+      this.ctx.storage.kv.put(HOSTED_PRECREATE_FAILURES_KEY, failures);
+      this.ctx.storage.kv.put(HOSTED_PRECREATE_RETRY_AT_KEY, Date.now() + delay);
+      await this.armHostedPrecreateRecovery(Date.now() + delay);
+      return;
+    }
+    this.clearHostedPrecreatePending();
+  }
+
+  private announceHostedSession(): void {
+    if (!this.hostedPrecreatePending()) return;
+    this.ctx.waitUntil(this.retryHostedPrecreate().catch(() => undefined));
+  }
+
   private async resolveRuntimeProxyGrant(
     handle: string,
     originProof: string | undefined,
     destination: RuntimeTokenDestination | 'ingest-binding' | undefined,
     allowUtsInference: boolean,
-    purpose?: 'presence-runner'
+    purpose?: 'presence-runner',
+    uploadSessionID?: string,
+    uploadIntent?: 'session-sync'
   ): Promise<RuntimeProxyGrantResolution> {
     await this.initialized;
     const botRuntime = await this.isReservedBot();
@@ -2615,6 +2961,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     let local: RuntimeProxyCredential | null = null;
     let localScopeView: ScopeGrantView | undefined;
     let verifiedAllocationId: string | undefined;
+    let fenceAllocationID: string | undefined;
+    let fenceWrapperInstanceID: string | undefined;
     let localDenial: RuntimeProxyAuthorizationDenial | null = null;
     let admittedSandboxId: string | undefined;
     const readers = {
@@ -2651,6 +2999,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             correlation: { sessionId: metadata.identity.sessionId, kiloSessionId, sandboxId },
           });
           verifiedAllocationId = result?.verifiedAllocationId;
+          // The fence is the Sandbox DO's authenticated view of the live runtime incarnation: the
+          // presented handle must match it, so its allocation and wrapper ids are the verified pair
+          // the Session Sync lease is bound to.
+          fenceAllocationID = result?.fence.allocationId;
+          fenceWrapperInstanceID = result?.fence.wrapperInstanceId;
           if (purpose === 'presence-runner' && !verifiedAllocationId) return null;
           if (result) admittedSandboxId ??= sandboxId;
           localScopeView = result?.scopeView;
@@ -2672,9 +3025,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       localDenial = fenceOutcome;
     }
     if (local) {
-      if (!botRuntime && localScopeView === undefined && purpose === undefined) return local;
+      const withProducer = await this.attachHostedProducer(local, {
+        ingestDestination: uploadIntent === 'session-sync',
+        uploadSessionID,
+        verified:
+          fenceAllocationID !== undefined && fenceWrapperInstanceID !== undefined
+            ? { allocationID: fenceAllocationID, wrapperInstanceID: fenceWrapperInstanceID }
+            : undefined,
+        scopeView: localScopeView,
+      });
+      if (withProducer === 'deny') return null;
+      if (!botRuntime && localScopeView === undefined && purpose === undefined) return withProducer;
       return {
-        ...local,
+        ...withProducer,
         ...(botRuntime ? { botRuntime: true } : {}),
         ...(localScopeView === undefined ? {} : { scopeView: localScopeView }),
         ...(verifiedAllocationId === undefined ? {} : { verifiedAllocationId }),
@@ -2701,7 +3064,22 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (fromScope === undefined && localDenial !== null) {
         throw new Error('Runtime credential proxy scope resolution unavailable');
       }
-      if (fromScope) return fromScope;
+      if (fromScope) {
+        const withProducer = await this.attachHostedProducer(fromScope, {
+          ingestDestination: uploadIntent === 'session-sync',
+          uploadSessionID,
+          verified:
+            fromScope.verifiedAllocationId !== undefined &&
+            fromScope.verifiedWrapperInstanceId !== undefined
+              ? {
+                  allocationID: fromScope.verifiedAllocationId,
+                  wrapperInstanceID: fromScope.verifiedWrapperInstanceId,
+                }
+              : undefined,
+          scopeView: fromScope.scopeView,
+        });
+        return withProducer === 'deny' ? null : withProducer;
+      }
     }
     if (!localDenial) return null;
     return confirmRuntimeProxyAuthorizationDenial({
@@ -2785,6 +3163,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       ...(outcome.verifiedAllocationId === undefined
         ? {}
         : { verifiedAllocationId: outcome.verifiedAllocationId }),
+      ...(outcome.verifiedWrapperInstanceId === undefined
+        ? {}
+        : { verifiedWrapperInstanceId: outcome.verifiedWrapperInstanceId }),
     };
   }
 
@@ -4229,6 +4610,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           this.pruneEventRetention()
         );
         if (this.registration === null) return;
+        // A registration whose precreate failed keeps a pending flag; the alarm finishes it.
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.hostedPrecreate, () =>
+          this.retryHostedPrecreate()
+        );
         // Retry any report/callback obligation a previous attempt could not send.
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.repairOutboxes, () =>
           this.repairOutboxes()
@@ -4489,6 +4874,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const storedPruneNextAt = this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY);
     const eventPruneNextAt = typeof storedPruneNextAt === 'number' ? storedPruneNextAt : null;
     const candidates: AlarmCandidate<SessionAlarmObligation>[] = [
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.hostedPrecreate],
+        at: this.hostedPrecreatePending()
+          ? (this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY) ?? Date.now())
+          : null,
+      },
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.transportRecovery],
         at: this.transportRecovery?.dueAt ?? null,
@@ -6135,6 +6526,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             ? { sandboxSelection: registration.sandboxSelection }
             : {}),
           ...(registration.environment ? { environment: registration.environment } : {}),
+          ...(registration.profileId ? { profileId: registration.profileId } : {}),
           stopEpoch: this.workspaceStop.epoch,
           ...(intent === undefined ? {} : { intentAt: intent.createdAt }),
         })

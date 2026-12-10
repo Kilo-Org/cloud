@@ -5,6 +5,7 @@ import {
   STS_SESSION_SYNC_SUMMARIES_READ,
 } from '@kilocode/sts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   createInternalServiceReceiver,
   type InternalRouteContract,
@@ -59,13 +60,15 @@ const USER_ERASE_ROUTE: InternalRouteContract = {
 };
 
 /**
- * The Cloud Agent control plane alone owns hosted session creation, producer replacement, metadata
- * and deletion. The web app has no hosted lifecycle authority, so the scope admits one workload.
+ * The Cloud Agent control plane owns hosted session creation, producer replacement and metadata.
+ * The session-ingest Worker sends the deletion of a session it deletes through the durable
+ * worktree-deletion journal and the user rename of a chat; it never creates or advances a hosted
+ * session. The web app has no hosted lifecycle authority, so the scope admits two workloads.
  */
 const HOSTED_LIFECYCLE_ROUTE: InternalRouteContract = {
   label: 'session_sync_hosted_lifecycle',
   scope: STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.scope,
-  workloads: ['cloud-agent-next'],
+  workloads: ['cloud-agent-next', 'session-ingest'],
   legacyHeader: 'X-Internal-Secret',
 };
 
@@ -214,6 +217,41 @@ export function createInternalRoutes(
       waitUntil: promise => c.executionCtx.waitUntil(promise),
     });
 
+  /**
+   * The hosted lifecycle route also admits Session Ingest for the user rename and the journal
+   * delete it owns. Creating or advancing a hosted session would let a second workload replace
+   * the producer lease, so those two operations stay with the Cloud Agent control plane even
+   * though they share the route family.
+   */
+  const admitHostedLifecycleOperation = async (
+    c: C,
+    label: 'precreate' | 'advance_lease'
+  ): Promise<Response | null> => {
+    let workload: string | null = null;
+    const refusal = await internalReceiver.admitSts(c.req.raw, c.env, HOSTED_LIFECYCLE_ROUTE, {
+      waitUntil: promise => c.executionCtx.waitUntil(promise),
+      onStsVerified: verified => {
+        workload = verified;
+        // Supplying this callback replaces the receiver's default observation, so record the
+        // accepted admission here instead of losing it.
+        observeInternalAuth('session-sync', label, 'sts', verified);
+      },
+    });
+    if (refusal !== null) return refusal;
+    if (workload === 'cloud-agent-next') return null;
+    console.warn(
+      JSON.stringify({
+        event: 'session_sync_internal_refused',
+        route: label,
+        code: 'workload_not_allowed',
+      })
+    );
+    return Response.json(
+      { error: 'insufficient_scope', scope: HOSTED_LIFECYCLE_ROUTE.scope },
+      { status: 403, headers: { 'cache-control': 'no-store' } }
+    );
+  };
+
   routes.post('/users/:userID/erase', async c => {
     const refusal = await admit(c, USER_ERASE_ROUTE);
     if (refusal !== null) return refusal;
@@ -226,7 +264,7 @@ export function createInternalRoutes(
   });
 
   routes.post('/sessions/:id/precreate', async c => {
-    const refusal = await admit(c, HOSTED_LIFECYCLE_ROUTE);
+    const refusal = await admitHostedLifecycleOperation(c, 'precreate');
     if (refusal !== null) return refusal;
     const sessionID = sessionParam(c.req.param('id'));
     if (!sessionID.ok) return refuse('precreate', sessionID.error);
@@ -251,7 +289,7 @@ export function createInternalRoutes(
   });
 
   routes.post('/sessions/:id/advance-lease', async c => {
-    const refusal = await admit(c, HOSTED_LIFECYCLE_ROUTE);
+    const refusal = await admitHostedLifecycleOperation(c, 'advance_lease');
     if (refusal !== null) return refusal;
     const sessionID = sessionParam(c.req.param('id'));
     if (!sessionID.ok) return refuse('advance_lease', sessionID.error);

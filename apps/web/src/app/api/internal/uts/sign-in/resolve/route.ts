@@ -185,6 +185,21 @@ async function enrollMailbox(
       (await resolveSsoAuthorityForDomain(domain, tx)).status !== 'not_required'
     )
       return refused;
+    const existingMethod = () =>
+      tx.query.user_auth_provider.findFirst({
+        where: and(eq(methods.provider, 'email'), eq(methods.provider_account_id, email)),
+        columns: { kilo_user_id: true, email: true },
+      });
+    const matches = (method: { kilo_user_id: string; email: string } | undefined) =>
+      method?.kilo_user_id === id && getDeliveredEmailAddress(method.email) === email;
+    // An already-enrolled matching method needs no write, so a hold never blocks it; only a new
+    // method is a mailbox write, and the fence refuses it deterministically under a hold instead
+    // of the write failing inside the transaction as a retryable 503.
+    const existing = await existingMethod();
+    if (existing) return matches(existing) ? { id } : refused;
+    const fence = await mailboxWriteFence(tx, id);
+    if (fence === 'refused') return refused;
+    if (fence === 'retry') return retry;
     const inserted = await tx
       .insert(methods)
       .values({
@@ -200,13 +215,7 @@ async function enrollMailbox(
       await advanceUserAuthorityVersion(tx, id);
       return { id };
     }
-    const existing = await tx.query.user_auth_provider.findFirst({
-      where: and(eq(methods.provider, 'email'), eq(methods.provider_account_id, email)),
-      columns: { kilo_user_id: true, email: true },
-    });
-    return existing?.kilo_user_id === id && getDeliveredEmailAddress(existing.email) === email
-      ? { id }
-      : refused;
+    return matches(await existingMethod()) ? { id } : refused;
   });
 }
 

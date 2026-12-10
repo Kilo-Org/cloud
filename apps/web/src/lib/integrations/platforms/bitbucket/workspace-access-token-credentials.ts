@@ -47,6 +47,11 @@ import {
   type BitbucketOrganizationManagerAuthority,
   type BitbucketWorkspaceAccessTokenAuthorizedActor as AuthorizedActor,
 } from './workspace-access-token-organization-authorization';
+import {
+  recordBitbucketGrantRetirementIntentsInTx,
+  retireRecordedBitbucketAutoEnrollOrphan,
+  settleBitbucketAutoEnrollMint,
+} from './auto-enroll-orphans';
 
 const INITIAL_CREDENTIAL_VERSION = 1;
 
@@ -84,11 +89,6 @@ export type ConnectBitbucketWorkspaceAccessTokenInput = {
   actorUserId: string;
   accessToken: string;
   createWorkflowGrant?: (organizationId: string) => Promise<string>;
-  /**
-   * Ends a grant `createWorkflowGrant` returned when the connection transaction then fails, so a
-   * failed connect leaves no consent behind. Its failure never hides the transaction's own.
-   */
-  retireWorkflowGrant?: (grantId: string) => Promise<void>;
 };
 
 export type RotateBitbucketWorkspaceAccessTokenInput = {
@@ -98,8 +98,6 @@ export type RotateBitbucketWorkspaceAccessTokenInput = {
   accessToken: string;
   /** Fresh consent for the replacement token; the previous grant is ended after it commits. */
   createWorkflowGrant?: (organizationId: string) => Promise<string>;
-  /** Ends the previous grant once the replacement commits, or the new one when it fails. */
-  retireWorkflowGrant?: (grantId: string) => Promise<void>;
 };
 
 export type DisconnectBitbucketWorkspaceAccessTokenInput = {
@@ -564,6 +562,19 @@ export async function rotateBitbucketWorkspaceAccessToken(
         [updatedIntegration.id],
         removedWorkGrantRepositories(current.repositories, repositories)
       );
+      if (
+        previousWorkflowGrantId !== undefined &&
+        previousWorkflowGrantId !== createdWorkflowGrantId
+      ) {
+        await recordBitbucketGrantRetirementIntentsInTx(tx, [
+          {
+            platform: 'bitbucketWorkspace',
+            organizationId,
+            integrationId: observed.integrationId,
+            grantId: previousWorkflowGrantId,
+          },
+        ]);
+      }
 
       await writeAudit({
         tx,
@@ -587,18 +598,27 @@ export async function rotateBitbucketWorkspaceAccessToken(
       };
     });
   } catch (error) {
-    if (createdWorkflowGrantId !== undefined && input.retireWorkflowGrant !== undefined) {
-      await input.retireWorkflowGrant(createdWorkflowGrantId).catch(() => undefined);
+    // A transaction error does not prove rollback: settle checks for a committed binding
+    // before retiring, and records a durable intent when it cannot tell.
+    if (createdWorkflowGrantId !== undefined) {
+      await settleBitbucketAutoEnrollMint({
+        platform: 'bitbucketWorkspace',
+        organizationId,
+        integrationId: observed.integrationId,
+        grantId: createdWorkflowGrantId,
+      });
     }
     throw error;
   }
-  // The replacement committed: the previous consent no longer names this connection.
-  if (
-    previousWorkflowGrantId !== undefined &&
-    previousWorkflowGrantId !== createdWorkflowGrantId &&
-    input.retireWorkflowGrant !== undefined
-  ) {
-    await input.retireWorkflowGrant(previousWorkflowGrantId).catch(() => undefined);
+  // The replacement committed and its transaction recorded the previous grant's retirement
+  // intent: retire it now, leaving the intent queued when UTS does not confirm.
+  if (previousWorkflowGrantId !== undefined && previousWorkflowGrantId !== createdWorkflowGrantId) {
+    await retireRecordedBitbucketAutoEnrollOrphan({
+      platform: 'bitbucketWorkspace',
+      organizationId,
+      integrationId: observed.integrationId,
+      grantId: previousWorkflowGrantId,
+    });
   }
   return result;
 }
@@ -715,11 +735,14 @@ export async function connectBitbucketWorkspaceAccessToken(
   try {
     return await connection;
   } catch (error) {
-    if (createdWorkflowGrantId !== undefined && input.retireWorkflowGrant !== undefined) {
-      await input.retireWorkflowGrant(createdWorkflowGrantId).catch(() => {
-        console.error(
-          JSON.stringify({ event: 'bitbucket_workspace_grant.retirement_unavailable' })
-        );
+    // A transaction error does not prove rollback: settle checks for a committed binding
+    // before retiring, and records a durable intent when it cannot tell.
+    if (createdWorkflowGrantId !== undefined) {
+      await settleBitbucketAutoEnrollMint({
+        platform: 'bitbucketWorkspace',
+        organizationId,
+        integrationId,
+        grantId: createdWorkflowGrantId,
       });
     }
     throw error;

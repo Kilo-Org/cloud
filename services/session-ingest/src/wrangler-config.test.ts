@@ -165,6 +165,7 @@ describe('session-ingest wrangler.jsonc', () => {
         entrypoint: 'FeedReader',
         props: { caller: 'session-ingest' },
       },
+      { binding: 'SESSION_SYNC', service: 'session-sync' },
     ]);
     expect(production.secrets_store_secrets).toEqual([]);
   });

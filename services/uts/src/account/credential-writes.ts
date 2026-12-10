@@ -144,7 +144,11 @@ async function recordCreate(
   return { outcome: 'created', id: row.id, createdAt: new Date(row.createdAt), expiresAt };
 }
 
-export async function createPat(tx: UtsDb, input: CreatePatInput): Promise<CreatePatResult> {
+export async function createPat(
+  tx: UtsDb,
+  input: CreatePatInput,
+  authority: OrgAuthority | null
+): Promise<CreatePatResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
   const [holder] = await accountSession(tx, input).limit(1);
@@ -156,7 +160,16 @@ export async function createPat(tx: UtsDb, input: CreatePatInput): Promise<Creat
   const [account] = await lockAccount(tx, accountId, 'no key update');
   if (account?.status !== 'active') return { outcome: 'invalid_session' };
   await lockAccountSession(tx, input);
-  if (!(await accountSession(tx, input).limit(1))[0]) return { outcome: 'invalid_session' };
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return { outcome: 'invalid_session' };
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'org_sso_required' };
   if (checks.length === 0) {
     await auditGateRefusal(tx, input, holder, 'pat_create');
     return { outcome: 'gate_required' };

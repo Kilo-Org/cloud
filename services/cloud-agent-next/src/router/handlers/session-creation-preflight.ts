@@ -82,6 +82,10 @@ export type ProfileResolutionPolicy = {
 export function profileResolutionPolicyForSessionCreateOrigin(
   createdOnPlatform: string | undefined
 ): ProfileResolutionPolicy {
+  // A sandbox-v1 workspace names its profile explicitly; it never inherits the
+  // Web default layers.
+  if (createdOnPlatform === 'sandbox-v1')
+    return { defaultProfileResolution: 'explicit-profile-only' };
   return {
     defaultProfileResolution:
       createdOnPlatform !== undefined && IMPLICIT_PROFILE_RESOLUTION_ORIGINS.has(createdOnPlatform)

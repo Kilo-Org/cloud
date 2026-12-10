@@ -91,6 +91,14 @@ RUN set -eux; \
 
 RUN npm install -g pnpm@${PNPM_VERSION}
 
+# Workload commands run as this unprivileged identity. The wrapper starts as
+# root, hands the workspace tree to it, and refuses exec when the identity is
+# unavailable.
+RUN groupadd --gid 10001 kilo-workload \
+	&& useradd --uid 10001 --gid kilo-workload --no-create-home \
+		--home-dir /home/kilo-workload --shell /usr/sbin/nologin kilo-workload \
+	&& install -d -m 0700 -o kilo-workload -g kilo-workload /home/kilo-workload
+
 RUN printf '%s\n' \
 	'#!/bin/sh' \
 	'if [ "$#" -gt 0 ]; then exec "$@"; fi' \

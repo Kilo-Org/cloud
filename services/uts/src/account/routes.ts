@@ -198,7 +198,7 @@ async function createPat(request: Request, caller: AccountCaller, deps: AccountD
   if (body.status === 'invalid') return body.response;
   const { name, scope } = body.value;
   const orgId = body.value.org ?? null;
-  if (caller.orgId !== null && orgId !== caller.orgId) {
+  if (orgId !== caller.orgId) {
     return accountError('org_mismatch', 403, 'the token is bound to another organization');
   }
   const refusal = scopeRefusal(scope, orgId);
@@ -225,6 +225,10 @@ async function createPat(request: Request, caller: AccountCaller, deps: AccountD
       return gateRequiredResponse();
     case 'org_denied':
       return accountError('access_denied', 403, 'the account cannot act in this organization');
+    case 'org_sso_required':
+      return orgSsoRequired();
+    case 'unavailable':
+      return dependencyUnavailable(2);
     case 'limit_reached':
       return accountError('limit_reached', 409, 'the account holds 100 live PATs');
     case 'rate_limited':

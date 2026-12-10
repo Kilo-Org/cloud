@@ -109,6 +109,32 @@ describe('Session Sync binding-only authorization', () => {
       f.service.authorizeUpload({ handle: f.handle, sessionID: f.kiloSessionId })
     ).rejects.toThrow('storage unavailable');
   });
+  it('forwards the committed hosted producer allocation and epoch', async () => {
+    const f = await fixture();
+    await runInDurableObject(f.stub, instance => {
+      vi.spyOn(
+        Object.getPrototypeOf(instance),
+        'resolveRuntimeCredentialProxyGrant'
+      ).mockResolvedValue({
+        token: 'synthetic-backing-token-never-returned',
+        runtimeAuthorization: {
+          userId: f.userId,
+          authorizationId: 'synthetic-authorization',
+          resourceId: 'workspace_synthetic',
+        },
+        hostedProducer: { allocationID: 'alloc-a', producerEpoch: 7 },
+      });
+    });
+    expect(
+      await f.service.authorizeUpload({ handle: f.handle, sessionID: f.kiloSessionId })
+    ).toEqual({
+      userID: f.userId,
+      expiresAt: expect.any(Number),
+      allocationID: 'alloc-a',
+      producerEpoch: 7,
+    });
+  });
+
   it('rejects forged handles and caller-supplied identity fields', async () => {
     const f = await fixture();
     expect(await f.service.authorizeUpload({ handle: 'synthetic-invalid-handle' })).toBeNull();

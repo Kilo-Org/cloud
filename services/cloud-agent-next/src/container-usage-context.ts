@@ -177,6 +177,29 @@ export type SandboxBillingInput = Omit<UsageContext, 'service' | 'instanceId' | 
   /** Present for a placed key, whose prefix does not say which pool may bill it. */
   sandboxKind?: SandboxKind;
 };
+
+/**
+ * Billing attribution for a workspace that has no chat. Compute is billed to the
+ * workspace's payer and owner, never to a synthetic session identity.
+ */
+export function buildWorkspaceSandboxBillingInput(input: {
+  sandboxId: SandboxId;
+  workspaceId: string;
+  subject: { type: 'user' | 'org'; id: string };
+  actor: { type: 'user' | 'bot'; id: string };
+  origin: 'sandbox-v1';
+  sandboxKind?: SandboxKind;
+}): SandboxBillingInput {
+  return {
+    sandboxId: input.sandboxId,
+    ...(input.sandboxKind === undefined ? {} : { sandboxKind: input.sandboxKind }),
+    subject: input.subject,
+    actor: input.actor,
+    ...(input.actor.type === 'bot' ? { onBehalfOf: input.subject } : {}),
+    workspaceId: input.workspaceId,
+    metadata: { origin: input.origin },
+  };
+}
 export type SandboxBillingAdmissionResult =
   | { success: true }
   | {
@@ -204,6 +227,7 @@ export const sandboxBillingInputEnvelopeSchema = z
     actor: billingActorSchema,
     onBehalfOf: billingSubjectSchema.optional(),
     sessionId: z.string().min(1).max(256).optional(),
+    workspaceId: z.string().min(1).max(256).optional(),
     metadata: z
       .record(z.string().min(1).max(64), z.string().max(512))
       .refine(metadata => Object.keys(metadata).length <= 16, {
@@ -225,6 +249,7 @@ const KNOWN_ORIGINS = new Set([
   'github',
   'linear',
   'scheduled',
+  'sandbox-v1',
   'security-agent',
   'security-remediation',
   'slack',
@@ -274,7 +299,11 @@ export function buildSandboxBillingInput(
 export function parseSandboxBillingInput(input: unknown): SandboxBillingInput {
   const parsed = sandboxBillingInputEnvelopeSchema.parse(input);
   delete parsed.enforcementRequested;
-  const { sandboxId, sandboxKind, ...usageInput } = parsed;
+  // Validate the attribution fields together before either is stripped: the
+  // usage schema sees one of them only, so the mutual exclusion is enforced here.
+  if (parsed.sessionId !== undefined && parsed.workspaceId !== undefined)
+    throw new Error('Usage is attributed to a session or a workspace, never both');
+  const { sandboxId, sandboxKind, workspaceId, ...usageInput } = parsed;
   const validated = usageContextSchema.parse({
     service: USAGE_SERVICE_ROOT,
     instanceId: 'validation',
@@ -285,6 +314,7 @@ export function parseSandboxBillingInput(input: unknown): SandboxBillingInput {
   return {
     sandboxId,
     ...(sandboxKind ? { sandboxKind } : {}),
+    ...(workspaceId === undefined ? {} : { workspaceId }),
     ...billingInput,
   };
 }
@@ -324,8 +354,11 @@ export function assertSandboxBillingAllocation(
   if (!expectedIsolatedSandboxIdClasses(sandboxClassName).includes(sandboxIdClass)) {
     throw new Error(`${sandboxClassName} billing received an incompatible sandbox ID`);
   }
-  if (!input.sessionId) {
-    throw new Error('Isolated sandbox billing requires session attribution');
+  if (!input.sessionId && !input.workspaceId) {
+    throw new Error('Isolated sandbox billing requires session or workspace attribution');
+  }
+  if (input.sessionId && input.workspaceId) {
+    throw new Error('Isolated sandbox billing cannot carry both session and workspace attribution');
   }
   const metadata = input.metadata;
   if (!metadata) {

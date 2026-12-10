@@ -71,7 +71,7 @@
   },
   "session-ingest": {
     "secrets": ["NEXTAUTH_SECRET", "INTERNAL_API_SECRET", "SESSION_SHARE_JWT_SECRET"],
-    "scopes": []
+    "scopes": ["session-sync:hosted-lifecycle.write"]
   },
   "session-sync": {
     "secrets": ["SESSION_SYNC_SECRET", "NEXTAUTH_SECRET"],

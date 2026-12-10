@@ -14,6 +14,7 @@ import {
 } from '@simplewebauthn/server';
 import { decodeClientDataJSON, isoBase64URL } from '@simplewebauthn/server/helpers';
 import {
+  internal_read_proxy_revocations,
   kilocode_users,
   passkey_challenges,
   passkey_credentials,
@@ -22,7 +23,6 @@ import {
   type PasskeyCredential,
   type PasskeySignInTicket,
 } from '@kilocode/db/schema';
-
 import assetLinks from '../../../public/.well-known/assetlinks.json';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
@@ -823,15 +823,35 @@ export async function deletePasskey(
 ): Promise<{ id: string; name: string | null } | null> {
   async function remove(executor: DrizzleConnection) {
     const deleted = await deletePasskeyRow(executor, kiloUserId, credentialId);
-    if (deleted && 'rollback' in executor) {
-      await enqueueUserAuthority(
-        executor,
-        kiloUserId,
-        credentialRemovalAuthorityEvent(
-          { kind: 'passkey', credential_id: credentialId },
-          `user:${kiloUserId}`
-        )
-      );
+    if (deleted) {
+      const [bumped] = await executor
+        .update(kilocode_users)
+        .set({
+          internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
+        })
+        .where(eq(kilocode_users.id, kiloUserId))
+        .returning({
+          isAdmin: kilocode_users.is_admin,
+          canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
+          generation: kilocode_users.internal_read_proxy_generation,
+        });
+      if (bumped && (bumped.isAdmin || bumped.canUseReadProxy || bumped.generation > 2)) {
+        await executor.insert(internal_read_proxy_revocations).values({
+          user_id: kiloUserId,
+          target_generation: bumped.generation,
+          reason: 'permission_revoked',
+        });
+      }
+      if ('rollback' in executor) {
+        await enqueueUserAuthority(
+          executor,
+          kiloUserId,
+          credentialRemovalAuthorityEvent(
+            { kind: 'passkey', credential_id: credentialId },
+            `user:${kiloUserId}`
+          )
+        );
+      }
     }
     return deleted ?? null;
   }
@@ -886,6 +906,26 @@ export async function removeHeldPasskey(params: {
     async apply(tx) {
       if (!(await params.authorize(tx, true))) throw new WebAuthorityHoldUnavailable();
       const row = await deletePasskeyRow(tx, userId, credentialId);
+      if (row) {
+        const [bumped] = await tx
+          .update(kilocode_users)
+          .set({
+            internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
+          })
+          .where(eq(kilocode_users.id, userId))
+          .returning({
+            isAdmin: kilocode_users.is_admin,
+            canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
+            generation: kilocode_users.internal_read_proxy_generation,
+          });
+        if (bumped && (bumped.isAdmin || bumped.canUseReadProxy || bumped.generation > 2)) {
+          await tx.insert(internal_read_proxy_revocations).values({
+            user_id: userId,
+            target_generation: bumped.generation,
+            reason: 'permission_revoked',
+          });
+        }
+      }
       return { value: row, effects: row ? effects : [] };
     },
   });

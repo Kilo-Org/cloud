@@ -662,6 +662,7 @@ async function serveSecretCrudRoutes(
         requesterSub: staff.sub,
         now,
       };
+      let mutationOutcome: 'not_applied' | 'unknown' = 'not_applied';
       try {
         // Re-run every gate at write time: policy may have changed since approval.
         const gate = checkProductionWriteTarget(deps.policies, target.folder, target.key);
@@ -686,6 +687,7 @@ async function serveSecretCrudRoutes(
             duplicateOfShared: true,
           });
         }
+        mutationOutcome = 'unknown';
         const written = await client.writeSecretForCrud({
           environmentSlug: prodSlug,
           folder: target.folder,
@@ -694,6 +696,7 @@ async function serveSecretCrudRoutes(
           operation: target.operation === 'create' ? 'create' : 'update',
         });
         if (written.status === 'conflict' || written.status === 'not_found') {
+          mutationOutcome = 'not_applied';
           // Nothing was written, but the slot stays burned: a fresh request is the retry.
           return await settleFailed(
             settlement,
@@ -702,7 +705,12 @@ async function serveSecretCrudRoutes(
         }
         if (written.status !== 'ok') {
           // Outcome unknown: never retry blindly. The requester files a fresh request.
-          return await settleFailed(settlement, UNAVAILABLE, 'infisical_unavailable');
+          return await settleFailed(
+            settlement,
+            UNAVAILABLE,
+            'infisical_unavailable',
+            mutationOutcome
+          );
         }
         const settled = await settleExecuted(deps, {
           requestId: parsed.data.requestId,
@@ -724,7 +732,8 @@ async function serveSecretCrudRoutes(
         return settleFailed(
           { ...settlement, ledger: auditCtx.ledger },
           UNAVAILABLE,
-          'execution_error'
+          'execution_error',
+          mutationOutcome
         );
       }
     }
@@ -787,6 +796,7 @@ async function serveSecretCrudRoutes(
         requesterSub: staff.sub,
         now,
       };
+      let mutationOutcome: 'not_applied' | 'unknown' = 'not_applied';
       try {
         const target = claimed.request;
         const release = async (result: SecretCrudResult): Promise<SecretCrudResult> => {
@@ -924,6 +934,7 @@ async function serveSecretCrudRoutes(
             }
           }
         }
+        mutationOutcome = 'unknown';
         const deleted = await client.deleteSecretForCrud({
           environmentSlug: prodSlug,
           folder: target.folder,
@@ -933,7 +944,12 @@ async function serveSecretCrudRoutes(
         if (deleted.status === 'not_found') return release(refused('not_found'));
         if (deleted.status === 'conflict') return release(refused('already_exists'));
         if (deleted.status !== 'ok')
-          return await settleFailed(settlement, UNAVAILABLE, 'infisical_unavailable');
+          return await settleFailed(
+            settlement,
+            UNAVAILABLE,
+            'infisical_unavailable',
+            mutationOutcome
+          );
         const settled = await settleExecuted(deps, {
           requestId: parsed.data.requestId,
           requesterSub: staff.sub,
@@ -948,7 +964,8 @@ async function serveSecretCrudRoutes(
         return settleFailed(
           { ...settlement, ledger: auditCtx.ledger },
           UNAVAILABLE,
-          'execution_error'
+          'execution_error',
+          mutationOutcome
         );
       }
     }
@@ -1073,10 +1090,13 @@ async function settleFailed(
     now,
   }: { ledger: SecretCrudLedger; requestId: string; requesterSub: string; now: () => number },
   result: SecretCrudResult,
-  failureCode: string = result.status === 'refused' ? result.reason : result.status
+  failureCode: string = result.status === 'refused' ? result.reason : result.status,
+  mutationOutcome: 'not_applied' | 'unknown' = 'not_applied'
 ): Promise<SecretCrudResult> {
   const settled = await ledger.markFailed({ requestId, requesterSub, failureCode, now: now() });
-  return !settled.ok && (settled.reason === 'not_staff' || settled.reason === 'not_configured')
+  return mutationOutcome === 'not_applied' &&
+    !settled.ok &&
+    (settled.reason === 'not_staff' || settled.reason === 'not_configured')
     ? refused(settled.reason)
     : result;
 }

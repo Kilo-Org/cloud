@@ -95,8 +95,10 @@ function logInvalidSigningKey(reason: string): void {
 }
 
 /** Whether this account may generate or replace a signing key right now. */
-function requireSigningKeyFeature(kiloUserId: string): void {
-  if (!isGitHubUserSigningKeyEnabled(kiloUserId)) throw signingKeyDenied('feature_disabled');
+async function requireSigningKeyFeature(kiloUserId: string): Promise<void> {
+  if (!(await isGitHubUserSigningKeyEnabled(kiloUserId))) {
+    throw signingKeyDenied('feature_disabled');
+  }
 }
 
 /**
@@ -182,7 +184,7 @@ export async function generateGitHubUserSigningKey(
   publicKey: string;
   updatedAt: string;
 }> {
-  requireSigningKeyFeature(kiloUserId);
+  await requireSigningKeyFeature(kiloUserId);
   const generated = await generateOpenSshEd25519KeyPair();
   const updatedAt = new Date().toISOString();
   const updated = await updateUserSigningKey({ kiloUserId, expected: input.expected }, row => {
@@ -214,7 +216,7 @@ export async function setGitHubUserSigningKey(
   publicKey: string;
   updatedAt: string;
 }> {
-  requireSigningKeyFeature(kiloUserId);
+  await requireSigningKeyFeature(kiloUserId);
   let parsed: Awaited<ReturnType<typeof parseOpenSshEd25519PrivateKey>>;
   try {
     parsed = await parseOpenSshEd25519PrivateKey(input.privateKey.trim());

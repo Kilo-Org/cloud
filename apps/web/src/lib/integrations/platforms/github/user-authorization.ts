@@ -255,7 +255,7 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
     // signing grant until the user connects again.
     reconnectRequired: row.authorizationId !== null && row.connectionGeneration === null,
     signingKeyVersion: row.signingKeyVersion ?? 0,
-    signingKeyEnabled: isGitHubUserSigningKeyEnabled(kiloUserId),
+    signingKeyEnabled: await isGitHubUserSigningKeyEnabled(kiloUserId),
     signingKey: row.signingPublicKey
       ? {
           publicKey: row.signingPublicKey,

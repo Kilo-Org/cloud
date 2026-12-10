@@ -1,8 +1,14 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import {
+  kilocode_users,
+  organization_memberships,
+  organizations,
+  user_github_app_tokens,
+} from '@kilocode/db/schema';
 import { generateOpenSshEd25519KeyPair } from '@kilocode/encryption';
 import {
   generateGitHubUserSigningKey,
@@ -14,6 +20,7 @@ import { storeGitHubIdentity } from './identity-store';
 import { revokeStoredGitHubUserAuthorization } from './user-authorization';
 
 const mockEnabledUserIds = { value: '*' };
+const mockEnabledOrganizationIds = { value: '' };
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   IS_IN_AUTOMATED_TEST: true,
@@ -25,6 +32,9 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   },
   get GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS() {
     return mockEnabledUserIds.value;
+  },
+  get GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS() {
+    return mockEnabledOrganizationIds.value;
   },
 }));
 
@@ -68,8 +78,24 @@ async function readAuthorization(id: string) {
   return row;
 }
 
+const createdOrganizationIds: string[] = [];
+
+async function createOrganizationOwnedBy(ownerId: string): Promise<string> {
+  const organization = await createTestOrganization('Signing Rollout', ownerId, 0);
+  createdOrganizationIds.push(organization.id);
+  return organization.id;
+}
+
 afterEach(async () => {
   mockEnabledUserIds.value = '*';
+  mockEnabledOrganizationIds.value = '';
+  if (createdOrganizationIds.length > 0) {
+    await db
+      .delete(organization_memberships)
+      .where(inArray(organization_memberships.organization_id, [...createdOrganizationIds]));
+    await db.delete(organizations).where(inArray(organizations.id, [...createdOrganizationIds]));
+    createdOrganizationIds.length = 0;
+  }
   await db.delete(user_github_app_tokens);
   await db.delete(kilocode_users);
 });
@@ -361,6 +387,77 @@ describe('GitHub user signing key storage', () => {
         expected: { authorizationId: row.id, signingKeyVersion: 1 },
       })
     ).resolves.toEqual({ authorizationId: row.id, signingKeyVersion: 2 });
+  });
+
+  it('enables a member of an enrolled organization and stops when the membership goes away', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const outsider = await insertTestUser();
+    const organizationId = await createOrganizationOwnedBy(owner.id);
+    await db.insert(organization_memberships).values({
+      organization_id: organizationId,
+      kilo_user_id: member.id,
+      role: 'member',
+    });
+    mockEnabledUserIds.value = 'another-user';
+    mockEnabledOrganizationIds.value = organizationId;
+    const memberRow = await insertAuthorization(member.id);
+    const outsiderRow = await insertAuthorization(outsider.id, {
+      github_user_id: '43',
+      github_login: 'other-user',
+    });
+
+    await expect(getGitHubUserAuthorizationStatus(member.id)).resolves.toMatchObject({
+      signingKeyEnabled: true,
+    });
+    await expect(
+      generateGitHubUserSigningKey(member.id, {
+        expected: { authorizationId: memberRow.id, signingKeyVersion: 0 },
+      })
+    ).resolves.toMatchObject({ signingKeyVersion: 1 });
+    await expect(getGitHubUserAuthorizationStatus(outsider.id)).resolves.toMatchObject({
+      signingKeyEnabled: false,
+    });
+    await expect(
+      generateGitHubUserSigningKey(outsider.id, {
+        expected: { authorizationId: outsiderRow.id, signingKeyVersion: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'feature_disabled' });
+
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.kilo_user_id, member.id));
+    await expect(getGitHubUserAuthorizationStatus(member.id)).resolves.toMatchObject({
+      signingKeyEnabled: false,
+    });
+    await expect(
+      generateGitHubUserSigningKey(member.id, {
+        expected: { authorizationId: memberRow.id, signingKeyVersion: 1 },
+      })
+    ).rejects.toMatchObject({ reason: 'feature_disabled' });
+    await expect(
+      removeGitHubUserSigningKey(member.id, {
+        expected: { authorizationId: memberRow.id, signingKeyVersion: 1 },
+      })
+    ).resolves.toEqual({ authorizationId: memberRow.id, signingKeyVersion: 2 });
+  });
+
+  it('ignores malformed and wildcard organization ids without a query error', async () => {
+    const user = await insertTestUser();
+    const owner = await insertTestUser();
+    const organizationId = await createOrganizationOwnedBy(owner.id);
+    const row = await insertAuthorization(user.id);
+    mockEnabledUserIds.value = 'another-user';
+    mockEnabledOrganizationIds.value = `*, not-a-uuid, ${organizationId}0`;
+
+    await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
+      signingKeyEnabled: false,
+    });
+    await expect(
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'feature_disabled' });
   });
 
   it('enforces the all-null or complete-standard-key database constraint', async () => {

@@ -168,6 +168,41 @@ it('publishes an append with the mode its target already has', async () => {
   expect((await fs.stat(destination)).mode & 0o777).toBe(0o755);
 });
 
+it('keeps staging private and never widens a replaced append target', async () => {
+  const destination = path.join(workspace, 'run.sh');
+  await fs.writeFile(destination, '#!/bin/sh\n');
+  await fs.chmod(destination, 0o644);
+  const files = service();
+  expect(
+    files.beginWrite({
+      type: 'sandbox.file.write.begin',
+      requestId: 'append-private',
+      path: 'run.sh',
+      size: 7,
+      fileMode: 'append',
+    }).ok
+  ).toBe(true);
+  const staging = (await fs.readdir(workspace)).find(name => name.startsWith('.kilo-upload-'));
+  expect(staging).toBeDefined();
+  expect((await fs.stat(path.join(workspace, staging as string))).mode & 0o777).toBe(0o600);
+
+  // Another API write replaces the target with a restrictive file after the append started.
+  await fs.writeFile(destination, '#!/bin/sh\nset -e\n');
+  await fs.chmod(destination, 0o600);
+
+  files.writeChunk({
+    type: 'sandbox.file.write.chunk',
+    requestId: 'append-private',
+    seq: 0,
+    data: Buffer.from('echo 1\n').toString('base64'),
+  });
+  expect(
+    files.endWrite({ type: 'sandbox.file.write.end', requestId: 'append-private' })
+  ).toMatchObject({ ok: true, result: { size: 24 } });
+  expect(await fs.readFile(destination, 'utf8')).toBe('#!/bin/sh\nset -e\necho 1\n');
+  expect((await fs.stat(destination)).mode & 0o777).toBe(0o600);
+});
+
 it('lets an explicit mode win over the append target mode', async () => {
   const destination = path.join(workspace, 'run.sh');
   await fs.writeFile(destination, '#!/bin/sh\n');

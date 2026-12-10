@@ -96,6 +96,12 @@ describe('a /v1 interaction reply', () => {
       retryable: false,
     },
     {
+      outcome: { outcome: 'balance', status: 500, message: 'Failed to verify balance' },
+      status: 503,
+      code: 'balance_unavailable',
+      retryable: true,
+    },
+    {
       outcome: { outcome: 'unavailable' },
       status: 503,
       code: 'prompt_admission_unavailable',
@@ -126,7 +132,7 @@ describe('a /v1 interaction reply', () => {
 
   it('maps a settled question rejection through the same admission', async () => {
     vi.mocked(answerWithAdmission).mockResolvedValue({ outcome: 'invalid' });
-    const failure = await rejectInteraction(env, auth, chat('question'), 'i-1', null).catch(
+    const failure = await rejectInteraction(env, auth, chat('question'), 'i-1').catch(
       (error: unknown) => error
     );
     expect(failure).toMatchObject({ status: 400, code: 'interaction_not_accepted' });

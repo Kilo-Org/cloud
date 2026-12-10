@@ -29,15 +29,16 @@ import {
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from '../types.js';
-import { internalWorktreeProvider, type SandboxHandle } from './workspaces.js';
-import type {
-  WorkspaceSpecPayload,
-  WorkspaceSpecRecord,
-} from '../control-plane/sandbox/workspace-spec.js';
+import { internalWorktreeProvider, requireSandbox, type SandboxHandle } from './workspaces.js';
+import type { WorkspaceSpecPayload } from '../control-plane/sandbox/workspace-spec.js';
 import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import type { ControlPlaneAnswerReply } from '../shared/control-plane-protocol.js';
-import { assertWorkspaceEntitled } from './admission.js';
+import {
+  assertAccountHealthy,
+  assertSandboxV1Enabled,
+  assertWorkspaceEntitled,
+} from './admission.js';
 import { V1Failure, forbidden, invalid, notFound, unavailable } from './errors.js';
 import type { ChatInfo } from './schemas.js';
 import type { V1Auth } from './auth.js';
@@ -411,9 +412,9 @@ function interactionRefusal(
           'Insufficient credits: $1 minimum required'
         );
       if (outcome.status === 404) return notFound('No such chat');
-      if (outcome.status === 503)
-        return unavailable('balance_unavailable', 'The account balance is unavailable', 2);
-      return new V1Failure(500, 'internal_error', 'The reply could not be admitted');
+      // A balance read that failed is retryable, exactly like the /v1 balance gate; the
+      // interaction is still pending and the same reply can be sent again.
+      return unavailable('balance_unavailable', 'The account balance is unavailable', 2);
     case 'invalid':
       return invalid('interaction_invalid', 'The reply carries no answer text');
     case 'retryable':
@@ -491,15 +492,15 @@ export async function replyInteraction(
 /**
  * Rejects one pending interaction. A rejection of a live turn queues nothing, so it stays
  * available after entitlement loss. A rejection whose turn already settled queues a billable
- * continuation, so it requires the workspace's compute entitlement first; the shared answer
- * admission requires the payer balance before it admits that turn.
+ * continuation, so it requires the rollout, the live account and the workspace's compute
+ * entitlement first; the workspace lookup happens inside that gate too, so a live reject never
+ * depends on it. The shared answer admission requires the payer balance before that turn.
  */
 export async function rejectInteraction(
   env: Env,
   auth: V1Auth,
   chat: ChatHandle,
   id: string,
-  workspace: WorkspaceSpecRecord | null,
   executionCtx?: SecretsExecutionContext
 ): Promise<void> {
   const target = await pendingInteraction(chat, id);
@@ -511,7 +512,12 @@ export async function rejectInteraction(
       target.kind === 'permission'
         ? { action: 'permission', permissionId: id, response: 'reject' }
         : { action: 'reject', questionId: id },
-    beforeContinuation: () => assertWorkspaceEntitled(env, auth.principal, workspace),
+    beforeContinuation: async () => {
+      assertSandboxV1Enabled(env, auth.principal);
+      await assertAccountHealthy(env, auth.principal.userId);
+      const handle = await requireSandbox(env, auth, chat.worktreeId);
+      await assertWorkspaceEntitled(env, auth.principal, handle.runtime?.workspace ?? null);
+    },
     ...(executionCtx === undefined ? {} : { executionCtx }),
   });
   // A reject queues nothing by itself, so a settled turn refuses it as "nothing to send" while

@@ -10,9 +10,10 @@ import { fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
 import {
   ByocCredentialMissingError,
   ByocCredentialResolverError,
+  fetchByocVercelEnrollment,
   fetchByocVercelEnrollmentForUser,
 } from '../byoc/vercel-credential-resolver.js';
-import { admitWorkspaceCompute, assertWorkspaceEntitled } from './admission.js';
+import { admitWorkspaceCompute, assertWorkspaceEntitled, resolvePlacement } from './admission.js';
 
 vi.mock('../byoc/aws-credential-resolver.js', async importOriginal => ({
   ...(await importOriginal<typeof AwsResolverModule>()),
@@ -47,6 +48,9 @@ function workspace(providerBinding: unknown): WorkspaceSpecRecord {
 
 beforeEach(() => {
   vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  vi.mocked(fetchAwsByocConnection).mockReset();
+  vi.mocked(fetchByocVercelEnrollment).mockReset();
+  vi.mocked(fetchByocVercelEnrollmentForUser).mockReset();
 });
 
 describe('a transient BYOC entitlement lookup', () => {
@@ -134,5 +138,76 @@ describe('a transient BYOC entitlement lookup', () => {
         allocation: 'vercel-small',
       })
     ).resolves.toEqual({ ok: false, reason: 'byoc_not_ready' });
+  });
+});
+
+describe('the default provider of a new create', () => {
+  const managedEnv = {
+    ...env,
+    SANDBOX_V1_MANAGED_COMPUTE_IDS: '*',
+    CONTAINER_USAGE_METER: { getBillingMode: vi.fn(async () => 'paid') },
+  } as unknown as Env;
+  const unmanagedEnv = {
+    ...env,
+    CONTAINER_USAGE_METER: { getBillingMode: vi.fn(async () => 'shadow') },
+  } as unknown as Env;
+
+  it('falls through an unknown AWS lookup to a ready Vercel connection', async () => {
+    const owner = { userId: 'user-default-vercel', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+    vi.mocked(fetchByocVercelEnrollmentForUser).mockResolvedValueOnce({
+      credentialId,
+      setupStatus: 'ready',
+    } as Awaited<ReturnType<typeof fetchByocVercelEnrollmentForUser>>);
+
+    await expect(resolvePlacement(env, owner, {})).resolves.toMatchObject({
+      provider: 'vercel',
+      allocation: 'vercel-small',
+    });
+  });
+
+  it('falls through both unknown BYOC lookups to paid managed compute', async () => {
+    const owner = { userId: 'user-default-managed', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+    vi.mocked(fetchByocVercelEnrollmentForUser).mockRejectedValueOnce(
+      new ByocCredentialResolverError()
+    );
+
+    await expect(resolvePlacement(managedEnv, owner, {})).resolves.toMatchObject({
+      provider: 'kilo-managed',
+      binding: { kind: 'cloudflare-containers' },
+    });
+  });
+
+  it('answers a retryable refusal when no provider is confirmed', async () => {
+    const owner = { userId: 'user-default-unknown', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+    vi.mocked(fetchByocVercelEnrollmentForUser).mockRejectedValueOnce(
+      new ByocCredentialResolverError()
+    );
+
+    await expect(resolvePlacement(unmanagedEnv, owner, {})).rejects.toMatchObject({
+      status: 503,
+      code: 'byoc_entitlement_unavailable',
+      options: { retryable: true },
+    });
+  });
+
+  it('keeps an explicit provider strict instead of falling through', async () => {
+    const owner = { userId: 'user-explicit-aws', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+
+    await expect(
+      resolvePlacement(managedEnv, owner, { provider: 'aws-ec2' })
+    ).rejects.toMatchObject({ status: 503, code: 'byoc_entitlement_unavailable' });
+    expect(fetchByocVercelEnrollmentForUser).not.toHaveBeenCalled();
   });
 });

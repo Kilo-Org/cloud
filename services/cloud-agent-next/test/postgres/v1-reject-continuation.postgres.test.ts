@@ -53,6 +53,8 @@ type SessionStub = {
 let session: SessionStub;
 let workspace: WorkspaceSpecRecord;
 let recorded: string[] = [];
+let workspaceLookups = 0;
+let balanceResponse: 'ok' | 'error' = 'ok';
 
 function sessionMetadata() {
   return {
@@ -110,11 +112,11 @@ function workspaceRecord(providerBinding: unknown): WorkspaceSpecRecord {
   };
 }
 
-function env(): Env {
+function env(options: { rollout?: boolean } = {}): Env {
   return {
     HYPERDRIVE: { connectionString },
     KILOCODE_BACKEND_BASE_URL: 'https://backend.test',
-    SANDBOX_V1_ENABLED_IDS: userId,
+    SANDBOX_V1_ENABLED_IDS: options.rollout === false ? '' : userId,
     SANDBOX_V1_MANAGED_COMPUTE_IDS: userId,
     SANDBOX_SESSION: {
       idFromName: (name: string) => name,
@@ -122,7 +124,10 @@ function env(): Env {
     },
     SANDBOX_CONTROL: {
       getByName: () => ({
-        getV1WorkspaceSummary: async () => ({ workspace, status: 'active' }),
+        getV1WorkspaceSummary: async () => {
+          workspaceLookups += 1;
+          return { workspace, status: 'active' };
+        },
       }),
     },
   } as unknown as Env;
@@ -132,11 +137,11 @@ const app = new Hono<HonoContext>();
 registerV1Routes(app);
 const ctx = { waitUntil() {}, passThroughOnException() {}, props: {} };
 
-function reject() {
+function reject(options: { rollout?: boolean } = {}) {
   return app.request(
     `https://example.test/v1/chats/${cloudAgentSessionId}/interactions/q-1/reject`,
     { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
-    env(),
+    env(options),
     ctx
   );
 }
@@ -170,15 +175,25 @@ beforeAll(async () => {
     recorded.push(request.url);
     const pathname = new URL(request.url).pathname;
     if (pathname.endsWith('/models/validate')) return Response.json({ valid: true });
-    if (pathname.endsWith('/balance')) return Response.json({ balance: 12, isDepleted: false });
+    if (pathname.endsWith('/balance')) {
+      return balanceResponse === 'ok'
+        ? Response.json({ balance: 12, isDepleted: false })
+        : new Response('unavailable', { status: 500 });
+    }
     throw new Error(`Unexpected outbound request ${request.method} ${request.url}`);
   }) as typeof fetch);
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   resetSession();
   workspace = workspaceRecord({ kind: 'cloudflare-containers' });
   recorded = [];
+  workspaceLookups = 0;
+  balanceResponse = 'ok';
+  await client.db
+    .update(kilocode_users)
+    .set({ blocked_at: null, blocked_reason: null })
+    .where(eq(kilocode_users.id, userId));
 });
 
 afterAll(async () => {
@@ -191,14 +206,41 @@ afterAll(async () => {
   await client.pool.end();
 });
 
-it('keeps a live rejection available after the compute entitlement ends', async () => {
-  workspace = workspaceRecord({ kind: 'cloudflare' });
+it('keeps a live rejection available with no rollout, a blocked account, or a workspace lookup', async () => {
+  await client.db
+    .update(kilocode_users)
+    .set({ blocked_reason: 'fixture' })
+    .where(eq(kilocode_users.id, userId));
   session.answer.mockResolvedValueOnce('sent');
 
-  const response = await reject();
+  const response = await reject({ rollout: false });
 
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ rejected: true });
+  expect(session.admitAnswerContinuation).not.toHaveBeenCalled();
+  expect(balanceReads()).toHaveLength(0);
+  expect(workspaceLookups).toBe(0);
+});
+
+it('does not queue a continuation after the rollout access is withdrawn', async () => {
+  const response = await reject({ rollout: false });
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: { code: 'sandbox_v1_not_enabled' } });
+  expect(session.admitAnswerContinuation).not.toHaveBeenCalled();
+  expect(balanceReads()).toHaveLength(0);
+});
+
+it('does not queue a continuation for a blocked account', async () => {
+  await client.db
+    .update(kilocode_users)
+    .set({ blocked_reason: 'fixture' })
+    .where(eq(kilocode_users.id, userId));
+
+  const response = await reject();
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: { code: 'account_blocked' } });
   expect(session.admitAnswerContinuation).not.toHaveBeenCalled();
   expect(balanceReads()).toHaveLength(0);
 });
@@ -227,4 +269,17 @@ it('queues the continuation under the payer balance when the entitlement holds',
   expect(session.admitAnswerContinuation).toHaveBeenCalledOnce();
   expect(balanceReads()).toHaveLength(1);
   expect(recorded.some(url => new URL(url).pathname.endsWith('/models/validate'))).toBe(true);
+});
+
+it('answers a balance read failure as a retryable 503', async () => {
+  balanceResponse = 'error';
+
+  const response = await reject();
+
+  expect(response.status).toBe(503);
+  expect(response.headers.get('retry-after')).toBe('2');
+  expect(await response.json()).toMatchObject({
+    error: { code: 'balance_unavailable', retryable: true },
+  });
+  expect(session.admitAnswerContinuation).not.toHaveBeenCalled();
 });

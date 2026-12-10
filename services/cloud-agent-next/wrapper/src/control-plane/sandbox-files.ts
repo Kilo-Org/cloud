@@ -392,10 +392,14 @@ type WriteState = Pinned & {
   written: number;
   size: number;
   fileMode: ControlPlaneSandboxFileWriteBeginFrame['fileMode'];
+  /** The mode the caller named; absent means the publish decides it. */
+  mode: number | null;
   idleTimer: ReturnType<typeof setTimeout>;
 };
 
 const UPLOAD_IDLE_MS = 60_000;
+/** A staging file is private until the publish sets its final mode. */
+const STAGING_MODE = 0o600;
 const MAX_LIST_LIMIT = 1000;
 const MAX_TREE_ENTRIES = 10_000;
 
@@ -957,6 +961,7 @@ export class SandboxFiles {
         });
       }
       tempName = `.kilo-upload-${crypto.randomUUID()}`;
+      // Staging stays private while the upload is in flight; the publish sets the final mode.
       const fd = this.openLeafAt(
         pin.parentFd,
         tempName,
@@ -964,9 +969,7 @@ export class SandboxFiles {
           this.flags.O_CREAT |
           this.flags.O_EXCL |
           this.flags.O_NOFOLLOW,
-        frame.mode ??
-          (frame.fileMode === 'append' ? this.leafModeAt(pin.parentFd, leaf) : undefined) ??
-          0o644
+        STAGING_MODE
       );
       const idleTimer = setTimeout(
         () => this.abortWrite(requestId),
@@ -981,6 +984,7 @@ export class SandboxFiles {
         written: 0,
         size: frame.size,
         fileMode: frame.fileMode,
+        mode: frame.mode ?? null,
         idleTimer,
       });
       return ok(requestId, { size: 0 });
@@ -1010,29 +1014,11 @@ export class SandboxFiles {
   }
 
   /**
-   * The mode of an existing append target, so publishing the merged file keeps the mode the
-   * target had instead of resetting it to the upload default.
+   * Merges an append target into the staging file and returns the merged size with the mode of
+   * the exact descriptor the target bytes were read from, so the publish keeps the target's
+   * permissions instead of sampling them before the merge.
    */
-  private leafModeAt(parentFd: number, name: string): number | undefined {
-    let fd: number;
-    try {
-      fd = this.openLeafAt(
-        parentFd,
-        name,
-        O_RDONLY | this.flags.O_NOFOLLOW | this.flags.O_NONBLOCK
-      );
-    } catch {
-      return undefined;
-    }
-    try {
-      const stat = fs.fstatSync(fd);
-      return stat.isFile() ? stat.mode & 0o777 : undefined;
-    } finally {
-      fs.closeSync(fd);
-    }
-  }
-
-  private mergeAppend(state: WriteState): number | null {
+  private mergeAppend(state: WriteState): { size: number; mode: number } | null {
     const entry = this.entryTypeAt(state.parentFd, state.leaf);
     if (entry === null) return null;
     if (entry !== 'file') throw new SandboxFileError('ELOOP', 'The path is not a regular file');
@@ -1078,7 +1064,7 @@ export class SandboxFiles {
           written += count;
         }
       }
-      return size + state.size;
+      return { size: size + state.size, mode: stat.mode & 0o777 };
     } finally {
       fs.closeSync(fd);
     }
@@ -1098,13 +1084,16 @@ export class SandboxFiles {
         throw new SandboxFileError('EINVAL', 'The upload is incomplete');
       if (!fs.fstatSync(state.fd).isFile())
         throw new SandboxFileError('EINVAL', 'The upload target is not a file');
-      const appendedSize = state.fileMode === 'append' ? this.mergeAppend(state) : null;
+      const appended = state.fileMode === 'append' ? this.mergeAppend(state) : null;
+      // An explicit caller mode wins. Otherwise an append keeps the permissions of the exact
+      // file it extended, and every other write publishes the upload default.
+      fs.fchmodSync(state.fd, state.mode ?? appended?.mode ?? 0o644);
       fs.closeSync(state.fd);
       closed = true;
       const temp = cstring(state.tempName);
       const leaf = cstring(state.leaf);
       const exclusive =
-        state.fileMode === 'create' || (state.fileMode === 'append' && appendedSize === null);
+        state.fileMode === 'create' || (state.fileMode === 'append' && appended === null);
       if (exclusive) {
         if (this.libc().linkat(state.parentFd, temp, state.parentFd, leaf, 0) !== 0) {
           if (this.entryTypeAt(state.parentFd, state.leaf) !== null)
@@ -1115,7 +1104,7 @@ export class SandboxFiles {
       } else if (this.libc().renameat(state.parentFd, temp, state.parentFd, leaf) !== 0) {
         throw new SandboxFileError('EACCES', 'The file was not published');
       }
-      return ok(requestId, { size: appendedSize ?? state.size });
+      return ok(requestId, { size: appended?.size ?? state.size });
     } catch (error) {
       if (!closed) {
         try {

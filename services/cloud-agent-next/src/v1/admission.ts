@@ -195,16 +195,19 @@ async function byocEntitlement(
     return credentialId === null ? null : { credentialId, owner };
   } catch (error) {
     entitlementCache.delete(key);
-    if (byocLookupUnknown(error)) {
-      throw new V1Failure(
-        503,
-        'byoc_entitlement_unavailable',
-        'The compute connection state is unavailable',
-        { retryable: true, retryAfterSeconds: 2 }
-      );
-    }
+    if (byocLookupUnknown(error)) throw byocUnknownFailure();
     return null;
   }
+}
+
+/** The retryable refusal one BYOC lookup that cannot confirm its state answers. */
+function byocUnknownFailure(): V1Failure {
+  return new V1Failure(
+    503,
+    'byoc_entitlement_unavailable',
+    'The compute connection state is unavailable',
+    { retryable: true, retryAfterSeconds: 2 }
+  );
 }
 
 /** A lookup failure a retry can fix: the connection state is unknown, not absent. */
@@ -288,10 +291,23 @@ export async function resolvePlacement(
   };
 }
 
+/**
+ * The provider a new create picks when the caller names none. An unknown BYOC state does not
+ * hide another confirmed provider: the lookup continues to the next BYOC provider and then to
+ * paid managed compute, and only answers a retryable refusal when nothing at all is confirmed.
+ */
 async function defaultProvider(env: Env, principal: V1Principal): Promise<V1Provider | null> {
-  if (await byocEntitlement(env, principal, 'aws-ec2')) return 'aws-ec2';
-  if (await byocEntitlement(env, principal, 'vercel')) return 'vercel';
+  let unknown = false;
+  for (const provider of ['aws-ec2', 'vercel'] as const) {
+    try {
+      if (await byocEntitlement(env, principal, provider)) return provider;
+    } catch (error) {
+      if (!(error instanceof V1Failure)) throw error;
+      unknown = true;
+    }
+  }
   if (await managedComputePaid(env, principal)) return 'kilo-managed';
+  if (unknown) throw byocUnknownFailure();
   return null;
 }
 

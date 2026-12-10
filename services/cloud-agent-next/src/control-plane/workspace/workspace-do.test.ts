@@ -17,6 +17,7 @@ import type { WorkspaceAuthoritySeed } from '../../cloud-agent-authority.js';
 import type { Env } from '../../types.js';
 import { WorkspaceParentBindingSchema } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type * as WorkspaceUtsGrants from '../../workspace-uts-grants.js';
+import { logger } from '../../logger.js';
 
 const callWorkspaceUtsGrant = vi.hoisted(() =>
   vi.fn<typeof WorkspaceUtsGrants.callWorkspaceUtsGrant>()
@@ -289,6 +290,30 @@ describe('workspace sidebar authority', () => {
       '/internal/workspace-sidebar-grants',
       { action: 'derive', parent, operation }
     );
+  });
+
+  it('records the workspace of a sidebar refusal that has no sidebar parent', async () => {
+    const warn = vi.fn();
+    const withFields = vi
+      .spyOn(logger, 'withFields')
+      .mockReturnValue({ info: vi.fn(), warn } as never);
+    try {
+      const { workspace } = fixture();
+      const authority = CloudAgentAuthoritySchema.parse(
+        scopeOf((await workspace.issueMcpGrant(binding))?.token)
+      );
+      await expect(
+        workspace.authorizeSidebar({ authority, operation: { type: 'list' } })
+      ).rejects.toThrow('Cloud Agent parent authority denied');
+      expect(withFields).toHaveBeenCalledWith({
+        sessionId: workspaceSessionId,
+        stage: 'workspace_authority',
+        reason: 'sidebar_parent_missing',
+      });
+      expect(warn).toHaveBeenCalledWith('Runtime authorization diagnostic');
+    } finally {
+      withFields.mockRestore();
+    }
   });
 });
 

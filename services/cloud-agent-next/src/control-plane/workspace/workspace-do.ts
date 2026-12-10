@@ -219,7 +219,10 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   }): Promise<{ proof: string } | { verified: true }> {
     const { record } = await this.liveAuthority(input.authority, checkRuntimeAuthorization);
     const parent = record.sidebarParent;
-    if (parent === undefined) throw denied();
+    if (parent === undefined) {
+      this.diagnostic('workspace_authority', 'sidebar_parent_missing');
+      throw denied();
+    }
     const operation = SidebarOperationSchema.parse(input.operation);
     if (operation.type === 'move') {
       const child = await this.readChildMetadata(input.authority, operation.childSessionId);

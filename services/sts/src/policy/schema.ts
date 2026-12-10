@@ -1,5 +1,4 @@
 import {
-  AudienceSchema,
   CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS,
   CLOUDFLARE_DEPLOY_MIN_TTL_SECONDS,
   CloudflareDeployScriptSchema,
@@ -738,65 +737,70 @@ export function dbMigrationLeaseGrant(policy: Policy): DbMigrationLeaseGrant | u
 
 export type SecretAliases = Readonly<Record<string, string>>;
 
-/** Grants for one STS environment or one non-production Vercel target. */
-const EnvironmentGrantsSchema = z.strictObject({
-  audiences: z.array(AudienceSchema.max(63)).max(64).default([]),
-  scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-  secrets: z.array(SecretNameSchema).max(256).default([]),
-  /**
-   * Dynamic grants for this exact environment or Vercel target. Only an installation-token grant
-   * may sit here: the deploy-token capacity check reads the base policy, and a Vercel deployment
-   * holds no deploy or migration grant.
-   */
-  dynamic: z
-    .array(GithubAppTokenGrantSchema)
-    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
-    .default([]),
-  aliases: z.record(SecretNameSchema, SecretNameSchema).optional(),
-});
+/** The audiences a scope list grants: each scope's audience, once, in first-use order. */
+function audiencesOf(scopes: readonly string[]): string[] {
+  return [...new Set(scopes.map(scopeAudience))];
+}
 
-export const PolicySchema = z.strictObject({
-  workload: WorkloadNameSchema,
-  environments: z.array(StsEnvironmentSchema).min(1).max(2),
-  identity: PolicyIdentitySchema,
-  secrets: z.array(SecretNameSchema).max(256),
-  localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
-  /** Services this workload may mint a token for; empty mints nothing (default deny). */
-  audiences: z.array(AudienceSchema.max(63)).max(64).default([]),
-  /** Scopes it may hold, each from `STS_SCOPE_REGISTRY` and under one of `audiences`. */
-  scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-  /** CI deploy and migration-lease grants it may request, one entry per grant; empty requests none. */
-  dynamic: z
-    .array(DynamicGrantSchema)
-    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
-    .default([]),
-  environmentGrants: z
-    .partialRecord(
-      z.string().regex(/^(?:production|staging|preview|custom:[A-Za-z0-9_-]{1,64})$/),
-      EnvironmentGrantsSchema
-    )
-    .default({}),
-});
+/** Grants for one STS environment or one non-production Vercel target. */
+const EnvironmentGrantsSchema = z
+  .strictObject({
+    scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
+    secrets: z.array(SecretNameSchema).max(256).default([]),
+    /**
+     * Dynamic grants for this exact environment or Vercel target. Only an installation-token grant
+     * may sit here: the deploy-token capacity check reads the base policy, and a Vercel deployment
+     * holds no deploy or migration grant.
+     */
+    dynamic: z
+      .array(GithubAppTokenGrantSchema)
+      .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
+      .default([]),
+    aliases: z.record(SecretNameSchema, SecretNameSchema).optional(),
+  })
+  .transform(grants => ({
+    audiences: audiencesOf(grants.scopes),
+    scopes: grants.scopes,
+    secrets: grants.secrets,
+    dynamic: grants.dynamic,
+    aliases: grants.aliases,
+  }));
+
+export const PolicySchema = z
+  .strictObject({
+    workload: WorkloadNameSchema,
+    environments: z.array(StsEnvironmentSchema).min(1).max(2),
+    identity: PolicyIdentitySchema,
+    secrets: z.array(SecretNameSchema).max(256),
+    localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
+    /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
+    scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
+    /** CI deploy and migration-lease grants it may request, one entry per grant; empty requests none. */
+    dynamic: z
+      .array(DynamicGrantSchema)
+      .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
+      .default([]),
+    environmentGrants: z
+      .partialRecord(
+        z.string().regex(/^(?:production|staging|preview|custom:[A-Za-z0-9_-]{1,64})$/),
+        EnvironmentGrantsSchema
+      )
+      .default({}),
+  })
+  .transform(policy => ({
+    workload: policy.workload,
+    environments: policy.environments,
+    identity: policy.identity,
+    secrets: policy.secrets,
+    localOnlySecrets: policy.localOnlySecrets,
+    audiences: audiencesOf(policy.scopes),
+    scopes: policy.scopes,
+    dynamic: policy.dynamic,
+    environmentGrants: policy.environmentGrants,
+  }));
 
 export type Policy = z.infer<typeof PolicySchema> & { aliases?: SecretAliases };
 export type PolicyIdentity = z.infer<typeof PolicyIdentitySchema>;
-
-/**
- * A workload name reserved for a later policy: no environment, identity or grant, so STS serves,
- * admits, bundles, audits and hashes nothing for it, exactly as for a name with no file. The
- * workload's own change replaces `registered` and the empty `secrets` with a policy, which then
- * passes every policy and binding check.
- */
-export const RegistrationSchema = z.strictObject({
-  workload: WorkloadNameSchema,
-  registered: z.literal(true),
-  secrets: z.tuple([]),
-});
-
-/** A file that sets `registered` at all is read as a registration, never as a policy. */
-export function isRegistrationDocument(document: unknown): boolean {
-  return typeof document === 'object' && document !== null && Object.hasOwn(document, 'registered');
-}
 
 /** With no Vercel target, staging's refresher and snapshot see the union of its target grants. */
 export function effectivePolicy(
@@ -852,7 +856,7 @@ export function effectivePolicy(
   const extra = environmentGrants[environment];
   return {
     ...policy,
-    audiences: [...policy.audiences, ...(extra?.audiences ?? [])],
+    audiences: [...new Set([...policy.audiences, ...(extra?.audiences ?? [])])],
     scopes: [...policy.scopes, ...(extra?.scopes ?? [])],
     secrets: [...policy.secrets, ...(extra?.secrets ?? [])],
     dynamic: [...policy.dynamic, ...(extra?.dynamic ?? [])],
@@ -1369,13 +1373,13 @@ function cloudflareDeployProblems(
 }
 
 /**
- * Token grants: every scope registered and under a listed audience, every audience used. A
- * reserved scope (`STS_RESERVED_SCOPES`, today the canary's denied probe) and its audience are
- * refused whatever the registry says, so STS denies every request for one.
+ * Token grants: every scope registered. Audiences derive from the scopes at parse time, so no
+ * scope can sit outside a listed audience and no audience can lack a scope. A reserved scope
+ * (`STS_RESERVED_SCOPES`, today the canary's denied probe) and its audience are refused whatever
+ * the registry says, so STS denies every request for one.
  */
 function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
   const problems: string[] = [];
-  if (hasDuplicates(policy.audiences)) problems.push('audiences contains a duplicate');
   if (hasDuplicates(policy.scopes)) problems.push('scopes contains a duplicate');
   for (const scope of policy.scopes) {
     const audience = scopeAudience(scope);
@@ -1385,11 +1389,6 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
     if (!isRegisteredStsScope(audience, scope, registry)) {
       problems.push(`scope ${scope} is not in STS_SCOPE_REGISTRY`);
     }
-    if (!policy.audiences.includes(audience)) {
-      problems.push(
-        `scope ${scope} belongs to audience ${audience}, which audiences does not list`
-      );
-    }
   }
   for (const audience of policy.audiences) {
     if (STS_RESERVED_SCOPES.some(scope => scopeAudience(scope) === audience)) {
@@ -1397,9 +1396,6 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
     }
     if (audience === policy.workload) {
       problems.push(`audience ${audience} is the workload itself`);
-    }
-    if (!policy.scopes.some(scope => scopeAudience(scope) === audience)) {
-      problems.push(`audience ${audience} has no scope`);
     }
   }
   return problems;

@@ -1,5 +1,6 @@
 // Test-only STS stand-in: an Ed25519 key, its key set, and service tokens shaped as STS signs them
-// (services/sts/src/dos/TokenSignerDO.ts). Web Crypto only, so it runs in workerd.
+// (services/sts/src/dos/TokenSignerDO.ts). Web Crypto only, so it runs in workerd. Test suites
+// import this instead of copying the fixture; it is never imported by shipped code.
 
 export type TestSigner = {
   kid: string;
@@ -19,6 +20,9 @@ function encodeJson(value: unknown): string {
 
 export async function testSigner(kid = 'sts-test-kid'): Promise<TestSigner> {
   const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  if (!('publicKey' in pair) || !('privateKey' in pair)) {
+    throw new Error('expected an Ed25519 key pair');
+  }
   const exported = await crypto.subtle.exportKey('jwk', pair.publicKey);
   if (exported instanceof ArrayBuffer || typeof exported.x !== 'string') {
     throw new Error('expected an Ed25519 public JWK');

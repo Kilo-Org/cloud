@@ -157,7 +157,7 @@ describe('structured live and additional integrations', () => {
     const text = LIVE_INFISICAL_FEATURES.map(path => `${path.title} ${path.detail}`).join(' ');
     expect(text).toContain('Dynamic Secrets');
     expect(text).toContain('PostgreSQL');
-    expect(text).toContain('POST /v1/lease');
+    expect(text).toContain('POST /v1/ci/db-migration-lease');
     expect(text).toContain('Automated Secret Rotation');
     expect(text).toContain('GCP service account');
     expect(text).toContain('Secret Syncs');

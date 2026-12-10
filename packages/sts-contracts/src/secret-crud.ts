@@ -212,7 +212,8 @@ export const SecretCrudRejectRequestSchema = z.strictObject({
 export const SecretCrudOpenSlotRequestSchema = z.strictObject({ requestId: z.uuid() });
 export const SecretCrudExecuteWriteRequestSchema = z.strictObject({
   requestId: z.uuid(),
-  slotToken: z.string().min(32).max(128),
+  /** Optional for direct blind-write claim; older clients still open a slot and send its token. */
+  slotToken: z.string().min(32).max(128).optional(),
   /** In-memory only: forwarded to Infisical, never stored or logged by either service. */
   value: SecretValueSchema,
   acknowledgeDuplicateOfShared: z.boolean(),

@@ -51,17 +51,12 @@ function request(body?: string, headers: Record<string, string> = {}) {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  delete process.env.PERSONAL_RESOURCE_TOKEN_ISSUER;
   mockGetUserFromAuth.mockResolvedValue({ user, webSessionId: 'session-1' });
   jest.mocked(mintBrowserResourceToken).mockResolvedValue({
     kind: 'issued',
     token: 'uts-token',
     expiresAt: 'expiry',
   });
-});
-
-afterEach(() => {
-  delete process.env.PERSONAL_RESOURCE_TOKEN_ISSUER;
 });
 
 it('rejects personal attribution issuance because the reader requires organization claims', async () => {
@@ -71,10 +66,6 @@ it('rejects personal attribution issuance because the reader requires organizati
 });
 
 describe('UTS issuer', () => {
-  beforeEach(() => {
-    process.env.PERSONAL_RESOURCE_TOKEN_ISSUER = 'uts';
-  });
-
   it.each(['kilo-api:notifications.read', 'kilo-api:auto-routing.write', 'kilo-gateway:inference'])(
     'mints exactly %s with no organization and no legacy signer',
     async scope => {

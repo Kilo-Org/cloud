@@ -1,5 +1,5 @@
 import 'server-only';
-import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { isLocalStsIssuer } from '@kilocode/web-shared/lib/sts-deployment';
 import {
   KILO_WEB_CLIENT_ID,
   KILO_WEB_RECOVERY_REQUEST_TYP,
@@ -177,7 +177,7 @@ export function kiloWebSigningKeyProvider(
     if (
       environment === 'development' &&
       runtime.VERCEL === undefined &&
-      runtime.STS_URL !== LOCAL_STS_ISSUER
+      !isLocalStsIssuer(runtime.STS_URL)
     ) {
       const value = runtime[KILO_WEB_CLIENT_KEY_SECRET];
       return value ? await importKiloWebSigningKey(value) : { status: 'invalid' };

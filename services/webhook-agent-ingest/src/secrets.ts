@@ -1,5 +1,6 @@
 import {
   SecretUnavailableError,
+  secretsSource as sharedSecretsSource,
   workerSecretsFor,
   type BundleBinding,
   type SecretUnavailableReason,
@@ -76,9 +77,7 @@ let workerdModule: Promise<typeof WorkerdModule> | undefined;
 export function secretsSource(
   env: Pick<WebhookSecretsSelection, 'ENVIRONMENT'>
 ): WebhookSecretsSource | undefined {
-  if (env.ENVIRONMENT === 'production') return 'sts';
-  if (env.ENVIRONMENT === 'development') return 'secrets-store';
-  return undefined;
+  return sharedSecretsSource(env);
 }
 
 type StsReadResult = { ok: true; value: string } | { ok: false; reason: SecretRefusal };

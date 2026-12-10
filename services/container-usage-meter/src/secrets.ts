@@ -1,6 +1,9 @@
-import { SecretUnavailableError } from '@kilocode/secrets-client';
-
-type LegacySecretValue = string | { get(): Promise<string> };
+import {
+  SecretUnavailableError,
+  readLegacyBinding,
+  secretsSource as sharedSecretsSource,
+  type LegacySecretValue,
+} from '@kilocode/secrets-client';
 
 /**
  * `WORKER_ENV` fixes how the balance alert authorizes. Production sends a
@@ -20,9 +23,7 @@ export type SecretsSource = 'secrets-store' | 'sts';
 export function secretsSource(
   env: Pick<ContainerUsageMeterSecretsEnv, 'WORKER_ENV'>
 ): SecretsSource | undefined {
-  if (env.WORKER_ENV === 'production') return 'sts';
-  if (env.WORKER_ENV === 'development') return 'secrets-store';
-  return undefined;
+  return sharedSecretsSource(env);
 }
 
 /**
@@ -40,9 +41,5 @@ export async function readContainerUsageMeterSecret(
   if (source === 'sts') {
     throw new SecretUnavailableError('not_granted', { secretName: 'INTERNAL_API_SECRET' });
   }
-  const value = env.INTERNAL_API_SECRET_PROD;
-  if (value === undefined) {
-    throw new Error('INTERNAL_API_SECRET_PROD is not configured');
-  }
-  return typeof value === 'string' ? value : value.get();
+  return readLegacyBinding(env, 'INTERNAL_API_SECRET_PROD');
 }

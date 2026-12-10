@@ -506,9 +506,6 @@ describe('/api/trpc managed personal history', () => {
       ...process.env,
       CLOUD_AGENT_NEXT_API_URL: origin,
       CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH: 'legacy',
-      CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER: 'uts',
-      CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER: 'uts',
-      CLOUD_AGENT_SESSION_HISTORY_TOKEN_ISSUER: 'uts',
     });
     upstream = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const { pathname } = new URL(String(input));
@@ -605,8 +602,7 @@ describe('/api/trpc managed personal history', () => {
 
   test.each([['uts', 403, 'FORBIDDEN']] as const)(
     'refuses non-owner runtime reads with the %s selector before forwarding',
-    async (mode, status, code) => {
-      process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = mode;
+    async (_mode, status, code) => {
       const otherUser = await insertTestUser();
       const token = await historyToken(otherUser, readScope);
       const response = await trpcBatch(

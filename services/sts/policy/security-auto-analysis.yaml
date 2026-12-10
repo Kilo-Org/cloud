@@ -18,13 +18,6 @@ identity:
 secrets:
   - CALLBACK_TOKEN_SECRET
   - NEXTAUTH_SECRET
-audiences:
-  - web
-  - session-ingest
-  - cloud-agent-next
-  - uts
-  - github-egress-rest
-  - github-egress-git
 scopes:
   - web:security-notifications.lifecycle
   - session-ingest:security-analysis.result.read

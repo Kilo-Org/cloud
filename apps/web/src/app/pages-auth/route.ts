@@ -4,7 +4,6 @@ import {
   utsHtmlSecurityHeaders,
 } from '@kilocode/web-shared/lib/uts-bff/html-page';
 import { getUserFromSessionForCredentialIssuanceOrRedirect } from '@kilocode/web-shared/lib/user/server';
-import { pagesAuthAcceptMode } from '@/lib/pages-auth/pages-auth-accept';
 import { isPagesAuthAudience, pagesAuthCallbackUrl } from '@/lib/pages-auth/pages-auth-clients';
 import {
   createPagesAuthCode,
@@ -32,19 +31,6 @@ function invalidLink(): NextResponse {
   );
 }
 
-function unavailable(): NextResponse {
-  return new NextResponse(
-    renderUtsHtmlPage({
-      title: 'Sign-in not configured',
-      message: 'This deployment is not configured to accept sign-ins.',
-      tone: 'error',
-      detail: 'Contact the deployment owner to finish setup, or return to Kilo.',
-      primaryAction: { kind: 'link', label: 'Return to Kilo', href: '/' },
-    }),
-    { status: 503, headers: utsHtmlSecurityHeaders() }
-  );
-}
-
 /**
  * Signs a person in to a Pages deployment with their Kilo session.
  *
@@ -61,9 +47,6 @@ function unavailable(): NextResponse {
  * an unknown deployment, or missing its challenge, never starts a sign-in.
  */
 export async function GET(request: NextRequest): Promise<NextResponse> {
-  // An unknown acceptance mode is a configuration fault: 503 before the link is judged, so it can
-  // never fold into a 400 invalid link.
-  if (pagesAuthAcceptMode() === null) return unavailable();
   const params = request.nextUrl.searchParams;
   const audience = single(params, 'audience');
   const state = single(params, 'state');

@@ -44,13 +44,9 @@
     // The bearer families the user routes accept. `legacy-and-uts` keeps every
     // legacy assertion admitted and adds UTS access tokens for the dispatch and
     // download routes (src/uts-route.ts). The feed binding below verifies them.
-    // Inbound dispatch/download accept the shared key or an STS service token
+    // Inbound dispatch/download require an STS service token
     // (`user-data-export:internal.dispatch` and `.download`). `Authorization` always carries the
-    // independent export owner assertion. Production requires the STS token whatever this says
-    // (src/index.ts), and the Web app's USER_DATA_EXPORT_SENDER_AUTH is STS-only in production
-    // too. A shared-key rollback must restore the INTERNAL_API_SECRET grant in
-    // services/sts/policy/user-data-export.yaml and deploy it first, then change both deployments.
-    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
+    // independent export owner assertion.
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://user-data-export.kilosessions.ai",
   },
@@ -58,9 +54,7 @@
     // STS serves both entry points over the account-internal binding. `props.caller` is what STS
     // authorizes on and must equal this Worker's top-level name; services/sts/policy/
     // user-data-export.yaml grants NEXTAUTH_SECRET and the R2 key pair. The production
-    // ready-notification token is minted over this binding. Production reads every secret over
-    // this binding: a shared-key rollback must restore the revoked INTERNAL_API_SECRET grant in
-    // that policy and deploy it first.
+    // ready-notification token is minted over this binding. Every secret read goes over it.
     {
       "binding": "STS",
       "service": "sts",

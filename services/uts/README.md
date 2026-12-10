@@ -2344,11 +2344,11 @@ When enabling rotation, provision the initial login passwords as `UTS_DB_LOGIN_S
 `UTS_DB_LOGIN_SEED_APP_B`, `UTS_DB_LOGIN_SEED_PAT_A`, `UTS_DB_LOGIN_SEED_PAT_B`,
 `UTS_DB_LOGIN_SEED_READER_A` and `UTS_DB_LOGIN_SEED_READER_B`. Put those seeds and the dedicated
 `UTS_HYPERDRIVE_SWITCH_TOKEN` only in the environment's `/workloads/uts-login-rotation` bundle.
-`STS_ROTATION` is a Worker-wide binding: the UTS Worker can read the bundle as `uts-login-rotation`.
-Only the rotation object uses that binding in code; the `uts` runtime bundle does not grant these
-credentials. This separates the STS policies, not the rotation object from the rest of the Worker.
-Rotation remains off. The manager login only submits rotation copies and checks their approval
-without reading back a value.
+`STS_ROTATION` is not bound in a deployed config: add a Worker-wide binding that reads the bundle
+as `uts-login-rotation` when rotation is enabled. Only the rotation object uses that binding in
+code; the `uts` runtime bundle does not grant these credentials. This separates the STS policies,
+not the rotation object from the rest of the Worker. Rotation remains off. The manager login only
+submits rotation copies and checks their approval without reading back a value.
 
 The object reads a login's seed only when it holds no password for that login, or for a `lost`
 login. A secret admin deletes each seed once the job has rotated that login (the
@@ -2371,8 +2371,9 @@ rotated that login.
    config under load, with no failed query, must pass first (design trial check 4).
 3. **The switch token.** At provisioning, check the token with `GET /user/tokens/verify` and its
    policies: Hyperdrive edit only. The permission covers every Hyperdrive config in the account,
-   which is why the origins are pinned. Check that `STS_ROTATION` can read the provisioned names
-   and that the normal `uts` bundle cannot read them. Never log the returned values.
+   which is why the origins are pinned. Check that the `STS_ROTATION` binding you add can read the
+   provisioned names and that the normal `uts` bundle cannot read them. Never log the returned
+   values.
 4. **The origins.** Pin the environment's direct host, port and database for each pool in
    `ORIGIN_PINS`.
 

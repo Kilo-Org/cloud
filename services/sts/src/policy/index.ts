@@ -1,4 +1,3 @@
-import aiGatewaySecureProxyPolicy from '../../policy/ai-gateway-secure-proxy.yaml';
 import aiGatewayPolicy from '../../policy/ai-gateway.yaml';
 import auditRelayPolicy from '../../policy/audit-relay.yaml';
 import autoRoutingBenchmarkPolicy from '../../policy/auto-routing-benchmark.yaml';
@@ -81,15 +80,12 @@ import sessionIngestPolicy from '../../policy/session-ingest.yaml';
 import sessionSyncPolicy from '../../policy/session-sync.yaml';
 import usageIngestPolicy from '../../policy/usage-ingest.yaml';
 import userDataExportPolicy from '../../policy/user-data-export.yaml';
-import utsLoginRotationPolicy from '../../policy/uts-login-rotation.yaml';
 import utsPolicy from '../../policy/uts.yaml';
 import webPolicy from '../../policy/web.yaml';
 import { loadPolicies, type PolicyIndex } from './load';
-import type { PolicyFile } from './registry';
 
-const sources: Record<PolicyFile, string> = {
+export const POLICY_SOURCES: Record<string, string> = {
   'ai-gateway.yaml': aiGatewayPolicy,
-  'ai-gateway-secure-proxy.yaml': aiGatewaySecureProxyPolicy,
   'audit-relay.yaml': auditRelayPolicy,
   'auto-routing.yaml': autoRoutingPolicy,
   'auto-routing-benchmark.yaml': autoRoutingBenchmarkPolicy,
@@ -171,23 +167,23 @@ const sources: Record<PolicyFile, string> = {
   'session-sync.yaml': sessionSyncPolicy,
   'usage-ingest.yaml': usageIngestPolicy,
   'user-data-export.yaml': userDataExportPolicy,
-  'uts-login-rotation.yaml': utsLoginRotationPolicy,
   'uts.yaml': utsPolicy,
   'web.yaml': webPolicy,
 };
+export const POLICY_FILES = Object.keys(POLICY_SOURCES);
 
 let loaded: PolicyIndex | null = null;
 
 function load(): PolicyIndex {
-  loaded ??= loadPolicies(sources);
+  loaded ??= loadPolicies(POLICY_SOURCES);
   return loaded;
 }
 
 /**
  * Parsed and validated on first use, once per isolate, so a route that reads no policy (the key
- * sets) never parses YAML. An invalid policy or registration file fails every call that reads
- * one; the deploy refuses such a file before upload (`predeploy` in package.json runs
- * test/repo/policy-files.test.ts). A registration adds nothing STS serves (see `PolicyIndex`).
+ * sets) never parses YAML. An invalid policy file fails every call that reads one; the deploy
+ * refuses such a file before upload (`predeploy` in package.json runs
+ * test/repo/policy-files.test.ts).
  */
 export const policyIndex: PolicyIndex = {
   all: () => load().all(),
@@ -199,5 +195,4 @@ export const policyIndex: PolicyIndex = {
   hash: environment => load().hash(environment),
   workloadHash: (environment, workload, vercelTarget) =>
     load().workloadHash(environment, workload, vercelTarget),
-  registered: () => load().registered(),
 };

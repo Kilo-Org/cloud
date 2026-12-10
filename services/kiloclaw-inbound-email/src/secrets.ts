@@ -1,6 +1,9 @@
 import {
+  readLegacyBinding,
+  secretsSource as sharedSecretsSource,
   workerSecretsFor,
   type BundleBinding,
+  type LegacySecretValue,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -16,9 +19,6 @@ const BINDINGS = {
 export type KiloclawInboundEmailSecretName = keyof typeof BINDINGS;
 
 type BindingName = (typeof BINDINGS)[KiloclawInboundEmailSecretName];
-
-/** A Secrets Store binding, or the plain Worker secret, which arrives as its own string. */
-type LegacySecretValue = string | { get(): Promise<string> };
 
 type LegacyBindings = Partial<Record<BindingName, LegacySecretValue>>;
 
@@ -39,9 +39,7 @@ export type SecretsSource = 'secrets-store' | 'sts';
 export function secretsSource(
   env: Pick<KiloclawInboundEmailSecretsEnv, 'WORKER_ENV'>
 ): SecretsSource | undefined {
-  if (env.WORKER_ENV === 'production') return 'sts';
-  if (env.WORKER_ENV === 'development') return 'secrets-store';
-  return undefined;
+  return sharedSecretsSource(env);
 }
 
 /**
@@ -92,10 +90,5 @@ async function readLegacySecret(
   env: LegacyBindings,
   name: KiloclawInboundEmailSecretName
 ): Promise<string> {
-  const bindingName = BINDINGS[name];
-  const value = env[bindingName];
-  if (value === undefined) {
-    throw new Error(`${bindingName} is not configured`);
-  }
-  return typeof value === 'string' ? value : value.get();
+  return readLegacyBinding(env, BINDINGS[name]);
 }

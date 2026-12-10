@@ -1,5 +1,5 @@
-import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { SECURE_PROXY_EXPECTED_ORIGIN } from '@kilocode/web-shared/lib/config.server';
+import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment';
 import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 /**
@@ -83,14 +83,8 @@ export async function secureProxyCredential(
   // sets at build time (`web-internal-sts.ts` does the same).
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') return unavailable('not_ai_gateway');
   // Load the STS transport only when the gateway needs to forward through the proxy.
-  const { stsEnvironmentOfDeployment } =
-    await import('@kilocode/web-shared/lib/sts-secret-transport');
-  let environment: StsEnvironment;
-  try {
-    environment = stsEnvironmentOfDeployment(options.runtime ?? process.env);
-  } catch {
-    return unavailable('no_sts_environment');
-  }
+  const environment = stsEnvironmentOfRuntime(options.runtime ?? process.env);
+  if (environment === null) return unavailable('no_sts_environment');
   const { secureProxyToken } = await import('./secure-proxy-sts');
   const read = await secureProxyToken(environment, { signal: options.signal });
   switch (read.kind) {

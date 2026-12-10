@@ -278,6 +278,8 @@ export const adminSecretsRouter = createTRPCRouter({
       return result.request;
     }),
 
+  // Retained temporarily for browser tabs still running the two-step open-slot UI
+  // during rollout; new tabs write directly via `executeWrite` without a slot.
   openSlot: adminProcedure
     .meta({
       adminAudit: {
@@ -300,7 +302,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .input(
       z.strictObject({
         requestId: z.uuid(),
-        slotToken: z.string().min(32).max(128),
+        slotToken: z.string().min(32).max(128).optional(),
         value: SecretValueSchema.refine(v => v.trim().length > 0, {
           message: 'secret value cannot be only whitespace',
         }),
@@ -308,7 +310,11 @@ export const adminSecretsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const result = await call(STS_SECRET_CRUD_EXECUTE_WRITE_PATH, { ...input });
+      const { slotToken, ...writeInput } = input;
+      const result = await call(STS_SECRET_CRUD_EXECUTE_WRITE_PATH, {
+        ...writeInput,
+        ...(slotToken === undefined ? {} : { slotToken }),
+      });
       if (result.status !== 'ok' || result.request === undefined) {
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
       }

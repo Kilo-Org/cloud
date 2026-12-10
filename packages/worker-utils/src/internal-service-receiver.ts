@@ -113,8 +113,8 @@ export type InternalRouteContract = {
    * `workloads`.
    */
   localWorkloads?: readonly string[];
-  /** The header the legacy check reads, so a request carrying both is refused. */
-  legacyHeader: string;
+  /** The header the legacy check reads, so a request carrying both is refused. Required by `admit()`. */
+  legacyHeader?: string;
 };
 
 /** Metadata document overrides: advertise exactly `scopes` instead of the receiver's own. */
@@ -403,7 +403,11 @@ export function createInternalServiceReceiver(
     options: AdmitOptions
   ): Promise<Response | null> {
     const metadata = `resource_metadata="${sts.origin}${metadataPath}"`;
-    if (request.headers.has(authorizationHeader) && request.headers.has(route.legacyHeader)) {
+    if (
+      route.legacyHeader !== undefined &&
+      request.headers.has(authorizationHeader) &&
+      request.headers.has(route.legacyHeader)
+    ) {
       // Two credentials: answer neither, so no request is decided by the weaker one.
       return refused(
         route,
@@ -495,6 +499,11 @@ export function createInternalServiceReceiver(
     stsProtectedResourceMetadata,
 
     async admit(request, env, route, legacy, options) {
+      if (route.legacyHeader === undefined) {
+        throw new Error(
+          `Route ${route.label} has no legacyHeader: admit() requires one; use admitSts() for STS-only routes`
+        );
+      }
       const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
         production: config.production?.(env) ?? false,
       });

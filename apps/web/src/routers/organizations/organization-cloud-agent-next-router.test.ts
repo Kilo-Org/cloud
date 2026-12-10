@@ -1339,7 +1339,6 @@ describe('organizationCloudAgentNextRouter worktree changes access', () => {
       it('preserves authenticated bearer polling but never falls back for a refused browser', async () => {
         const env = jest.replaceProperty(process, 'env', {
           ...process.env,
-          CLOUD_AGENT_ORG_MESSAGE_RESULT_TOKEN_ISSUER: 'uts',
         });
         try {
           const headersList = new Headers({ authorization: 'Bearer synthetic' });

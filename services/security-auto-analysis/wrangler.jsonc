@@ -179,8 +179,6 @@
       "vars": {
         "ENVIRONMENT": "development",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
-        // The local app accepts only the secret.
-        "WEB_INTERNAL_AUTH": "legacy",
         "SESSION_INGEST_WORKER_URL": "http://localhost:8821",
         "SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE": "worker",
         "SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL": "http://localhost:3000",

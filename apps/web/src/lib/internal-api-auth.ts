@@ -17,7 +17,6 @@ import {
   STS_WEB_PAGES_AUTH_EXCHANGE,
   STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
-  STS_WEB_WATCH_BOT_TOKEN_MINT,
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
   STS_WEB_BYOC_CREDENTIALS_READ,
@@ -54,8 +53,12 @@ import {
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import {
+  isOutsideVercel,
+  stsEnvironmentOfRuntime,
+  stsIssuerOfDeployment,
+} from '@kilocode/web-shared/lib/sts-deployment';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { pagesAuthAcceptMode } from '@/lib/pages-auth/pages-auth-accept';
 
 // Both headers carry the same shared secret; the two spellings come from
 // different internal callers and must be accepted interchangeably.
@@ -109,24 +112,15 @@ const INTERNAL_RESOURCE_METADATA_PATH = `/.well-known/oauth-protected-resource${
 export type WebStsDeployment = { environment: StsEnvironment; issuer: string; origin: string };
 
 /**
- * This deployment's STS environment by the internal API secret's own rule
- * (`stsEnvironmentOfDeployment`), its issuer, which `STS_URL` must name (its environment's, or the
- * loopback `sts-local` issuer a local run serves), and the app's canonical origin from `APP_URL`:
- * the production or staging app origin, or an `http:` or `https:` loopback origin outside Vercel.
- * Never the request's Host. Null: no STS token can be accepted (503).
+ * This deployment's STS environment (`stsEnvironmentOfRuntime`), its issuer, which `STS_URL` must
+ * name (its environment's, or the loopback `sts-local` issuer a local run serves), and the app's
+ * canonical origin from `APP_URL`: the production or staging app origin, or an `http:` or `https:`
+ * loopback origin outside Vercel. Never the request's Host. Null: no STS token can be accepted
+ * (503).
  */
 export async function webStsDeployment(): Promise<WebStsDeployment | null> {
-  // Loaded on the first STS request only. Not a static import: that would load the transport's
-  // secrets client and Vercel OIDC exchange on every legacy request; `sts-secret-reader.ts` defers
-  // this module the same way.
-  const { stsEnvironmentOfDeployment, stsIssuerOfDeployment } =
-    await import('@kilocode/web-shared/lib/sts-secret-transport');
-  let environment: StsEnvironment;
-  try {
-    environment = stsEnvironmentOfDeployment(process.env);
-  } catch {
-    return null;
-  }
+  const environment = stsEnvironmentOfRuntime(process.env);
+  if (environment === null) return null;
   const issuer = stsIssuerOfDeployment(process.env, STS_URL);
   if (issuer === null) return null;
   // A bad local `PORT` leaves `APP_URL` unparsable: no STS deployment rather than a thrown request.
@@ -135,7 +129,7 @@ export async function webStsDeployment(): Promise<WebStsDeployment | null> {
   // Outside Vercel is the local deployment: it accepts a loopback origin. A Vercel deployment must
   // serve the canonical app origin of its STS environment, staging included, so a preview's own
   // origin never accepts a token.
-  const local = process.env.VERCEL_ENV === undefined && process.env.VERCEL_TARGET_ENV === undefined;
+  const local = isOutsideVercel(process.env);
   const canonical = local
     ? (app.protocol === 'http:' || app.protocol === 'https:') &&
       LOOPBACK_HOSTNAMES[app.hostname] === true
@@ -291,7 +285,7 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
  */
 type ReceiverEdge = {
   nonProductionSwitch?: string;
-  legacyHeaders: readonly string[];
+  legacyHeaders?: readonly string[];
   bearerSecret?: true;
   dualPhase?: true;
   grants: readonly [ServiceGrant, ...ServiceGrant[]];
@@ -356,16 +350,6 @@ const RECEIVER_EDGES = {
       { scope: STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope, ...CLOUD_AGENT_NEXT },
     ],
   },
-  bouncer_watch_bot_mint: {
-    legacyHeaders: [],
-    grants: [
-      {
-        scope: STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
-        workload: 'bouncer-watch',
-        caller: 'bouncer-watch',
-      },
-    ],
-  },
   mcp_catalog_token: {
     nonProductionSwitch: 'MCP_CATALOG_TOKEN_RECEIVER_AUTH',
     legacyHeaders: ['authorization'],
@@ -389,19 +373,12 @@ const RECEIVER_EDGES = {
     ],
   },
   auto_routing_pool_pins: {
-    nonProductionSwitch: 'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
-    legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE.scope, ...BENCHMARK }],
   },
   auto_routing_production_profile: {
-    nonProductionSwitch: 'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
-    legacyHeaders: ['authorization'],
-    bearerSecret: true,
     grants: [{ scope: STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ.scope, ...BENCHMARK }],
   },
   usage_receipts: {
-    nonProductionSwitch: 'USAGE_RECEIPTS_RECEIVER_AUTH',
-    legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: STS_WEB_USAGE_RECEIPTS_READ.scope, ...BENCHMARK }],
   },
   byoc_credentials_read: {
@@ -431,8 +408,6 @@ const RECEIVER_EDGES = {
     ],
   },
   compute_balance_alert: {
-    nonProductionSwitch: 'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
-    legacyHeaders: SECRET_HEADERS,
     grants: [
       {
         scope: STS_WEB_COMPUTE_BALANCE_ALERT.scope,
@@ -449,8 +424,6 @@ const RECEIVER_EDGES = {
     ],
   },
   user_data_exports_ready: {
-    nonProductionSwitch: 'USER_DATA_EXPORT_READY_RECEIVER_AUTH',
-    legacyHeaders: SECRET_HEADERS,
     grants: [
       {
         scope: STS_WEB_USER_DATA_EXPORT_READY.scope,
@@ -493,8 +466,6 @@ const RECEIVER_EDGES = {
     grants: [{ scope: STS_WEB_DISPATCH_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
   },
   security_notifications: {
-    nonProductionSwitch: 'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
-    legacyHeaders: SECRET_HEADERS,
     grants: [
       {
         scope: STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH.scope,
@@ -552,9 +523,6 @@ const STANDALONE_INTERNAL_SCOPES: readonly string[] = [
   UTS_SECURITY_PRINCIPAL_SCOPE,
 ];
 
-/** The Web bot mint's STS scope: the whole mint retires as one route, so it leaves with it. */
-const RETIRED_BOT_MINT_SCOPES: readonly string[] = [STS_WEB_WATCH_BOT_TOKEN_MINT.scope];
-
 function toNextResponse(response: Response): NextResponse {
   return new NextResponse(response.body, { status: response.status, headers: response.headers });
 }
@@ -608,7 +576,7 @@ export async function authorizeInternalServiceRequest(
   }
 
   const bearer = request.headers.has('authorization');
-  const legacyCredential = config.legacyHeaders.some(header => request.headers.has(header));
+  const legacyCredential = (config.legacyHeaders ?? []).some(header => request.headers.has(header));
 
   // Two credential families on one request: a bearer beside any legacy internal credential header.
   // (On the edge whose legacy secret is itself the bearer, those headers are never its credential.)
@@ -705,8 +673,8 @@ export function authorizeInternalRouteRequest(
 /**
  * The RFC 9728 metadata of `<origin>/api/internal`, the document every receiver edge's challenge
  * names: this deployment's STS issuer and the scopes the receiver admits. A plain 404 when
- * the deployment has no STS environment, issuer and canonical origin. A retired bot mint leaves
- * this document with its route. It reads configuration only: no request value, secret or key set.
+ * the deployment has no STS environment, issuer and canonical origin. It reads configuration
+ * only: no request value, secret or key set.
  */
 export async function internalServiceResourceMetadata(): Promise<Response> {
   const notFound = new Response(null, { status: 404 });
@@ -714,17 +682,12 @@ export async function internalServiceResourceMetadata(): Promise<Response> {
   for (const edge of Object.values<ReceiverEdge>(RECEIVER_EDGES)) {
     const mode = receiverMode(edge);
     if (mode !== 'dual' && mode !== 'sts') continue;
-    for (const grant of edge.grants) {
-      if (RETIRED_BOT_MINT_SCOPES.includes(grant.scope)) continue;
-      scopes.add(grant.scope);
-    }
+    for (const grant of edge.grants) scopes.add(grant.scope);
   }
   // The pages-auth routes live outside /api/internal but name this document as their challenge, so
-  // it advertises their scopes whenever the receiver knows its acceptance mode.
-  if (pagesAuthAcceptMode() !== null) {
-    scopes.add(STS_WEB_PAGES_AUTH_EXCHANGE.scope);
-    scopes.add(STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ.scope);
-  }
+  // it advertises their scopes.
+  scopes.add(STS_WEB_PAGES_AUTH_EXCHANGE.scope);
+  scopes.add(STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ.scope);
   for (const scope of STANDALONE_INTERNAL_SCOPES) scopes.add(scope);
   const deployment = await webStsDeployment();
   if (deployment === null) return notFound;

@@ -4370,11 +4370,9 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
  * its own configs declare. STS trusts `props.caller` because only a deploy in the account can set
  * it, so a config must never claim another Worker's name, here or in another repository. The STS
  * suite models every deployed config (services/sts/test/repo/worker-configs.ts); this scan holds
- * a config no suite reads yet, with the same STS deployments and reserved names. `uts` serves its
- * scheduled login rotation from the same Worker through `STS_ROTATION`, so that directory owns
- * the dedicated caller too (services/uts/README.md).
+ * a config no suite reads yet, with the same STS deployments and reserved names.
  */
-const STS_CALLER_ALLOWLIST = { 'services/uts': ['uts-login-rotation'] };
+const STS_CALLER_ALLOWLIST = {};
 
 /** The STS deployments (`STS_DEPLOYMENTS` in worker-configs.ts). Nothing else may be a target. */
 const STS_TARGETS = new Set(['sts', 'sts-staging', 'sts-local']);

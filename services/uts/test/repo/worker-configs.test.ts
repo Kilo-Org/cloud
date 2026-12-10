@@ -652,9 +652,6 @@ describe('the UTS configs themselves', () => {
       expect.stringContaining(
         '(top level): binds STS as sts-staging/SecretsBroker/uts; expected sts/SecretsBroker/uts'
       ),
-      expect.stringContaining(
-        '(top level): binds STS_ROTATION as nothing; expected sts/SecretsBroker/uts-login-rotation'
-      ),
     ]);
   });
 

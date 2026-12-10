@@ -4,19 +4,12 @@ import { clientGeoHashKey } from './secrets';
 import type { ExportEnv } from './worker';
 import type { ExportQueueMessage } from './contracts';
 import { dispatchExport } from './dispatch';
-import { timingSafeEqual } from '@kilocode/encryption';
 import { createR2Client } from '@kilocode/worker-utils/r2-client';
 import { verifyKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { extractBearerToken } from '@kilocode/worker-utils';
-import {
-  INTERNAL_CALLER_HEADER,
-  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   createInternalServiceReceiver,
-  internalCredentialAcceptance,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import {
@@ -49,20 +42,17 @@ import {
 const DOWNLOAD_EXPIRES_SECONDS = 300;
 const DOWNLOAD_CONTENT_DISPOSITION = 'attachment; filename="kilo-data-export.jsonl.gz"';
 const MAX_INTERNAL_REQUEST_BYTES = 16_384;
-const LEGACY_SERVICE_HEADER = 'x-internal-api-key';
 
 const SERVICE_ROUTES = {
   dispatch: {
     label: 'dispatch',
     scope: STS_USER_DATA_EXPORT_DISPATCH.scope,
     workloads: ['web'],
-    legacyHeader: LEGACY_SERVICE_HEADER,
   },
   download: {
     label: 'download',
     scope: STS_USER_DATA_EXPORT_DOWNLOAD.scope,
     workloads: ['web'],
-    legacyHeader: LEGACY_SERVICE_HEADER,
   },
 } satisfies Record<UserDataExportUtsRouteName, InternalRouteContract>;
 
@@ -72,11 +62,6 @@ const serviceReceiver = createInternalServiceReceiver({
   routes: [SERVICE_ROUTES.dispatch, SERVICE_ROUTES.download],
   resourcePath: '/internal/exports',
   authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
-  // Production requires the STS service token without a selector, so no deployment mode can
-  // admit the shared key there; the switch governs non-production deployments. A shared-key
-  // rollback must restore the INTERNAL_API_SECRET grant in
-  // services/sts/policy/user-data-export.yaml and deploy it first, because every read goes over STS.
-  production: env => env.WORKER_ENV === 'production',
 });
 
 /**
@@ -142,75 +127,36 @@ async function authenticatedUserId(
   gate: UtsUserGate<UserDataExportUtsRouteName> = userDataExportGate
 ): Promise<Authentication> {
   const route = userDataExportUtsRouteName(request.method, new URL(request.url).pathname);
-  let internalApiSecret: string | undefined;
-  let nextAuthSecret: string | undefined;
-  async function checkLegacy(): Promise<Response | null> {
-    // Read both secrets before judging the shared key; a user-assertion dependency failure must
-    // not distinguish a valid shared key from a wrong one.
-    internalApiSecret = await readUserDataExportSecret(env, 'INTERNAL_API_SECRET', ctx);
-    nextAuthSecret = await readUserDataExportSecret(env, 'NEXTAUTH_SECRET', ctx);
-    const provided = request.headers.get(LEGACY_SERVICE_HEADER);
-    return provided && timingSafeEqual(provided, internalApiSecret)
-      ? null
-      : Response.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
+  if (route === null) return { status: 'refused', response: new Response(null, { status: 404 }) };
   try {
-    if (route === null) {
-      const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
-        production: env.WORKER_ENV === 'production',
-      });
-      if (acceptance?.legacy !== true || acceptance.sts) {
-        return { status: 'refused', response: new Response(null, { status: 404 }) };
-      }
-      if ((await checkLegacy()) !== null) return { status: 'unauthorized' };
-    } else {
-      const refusal = await serviceReceiver.admit(
-        request,
-        env,
-        SERVICE_ROUTES[route],
-        checkLegacy,
-        {
-          waitUntil: promise => ctx?.waitUntil(promise),
-        }
-      );
-      if (refusal !== null) {
-        return internalApiSecret === undefined
-          ? { status: 'refused', response: refusal }
-          : { status: 'unauthorized' };
-      }
-    }
+    const refusal = await serviceReceiver.admitSts(request, env, SERVICE_ROUTES[route], {
+      waitUntil: promise => ctx?.waitUntil(promise),
+    });
+    if (refusal !== null) return { status: 'refused', response: refusal };
   } catch {
     return { status: 'unavailable' };
   }
   const token = extractBearerToken(request.headers.get('authorization'));
 
-  let userId: string | null;
-  const decision =
-    route === null
-      ? ({ kind: 'legacy' } as const)
-      : await gate.decide(token, userBearerEnv(env), route, promise => ctx?.waitUntil(promise));
+  const decision = await gate.decide(token, userBearerEnv(env), route, promise =>
+    ctx?.waitUntil(promise)
+  );
   if (decision.kind === 'refused') return { status: 'refused', response: decision.response };
+  let userId: string;
   if (decision.kind === 'uts') {
     if (!withinExportAssertionBounds(decision.claims)) return { status: 'unauthorized' };
     userId = decision.caller.userId;
   } else {
     if (!token) return { status: 'unauthorized' };
+    let nextAuthSecret: string;
     try {
-      nextAuthSecret ??= await readUserDataExportSecret(env, 'NEXTAUTH_SECRET', ctx);
+      nextAuthSecret = await readUserDataExportSecret(env, 'NEXTAUTH_SECRET', ctx);
     } catch {
       return { status: 'unavailable' };
     }
-    userId = await legacyUserId(token, nextAuthSecret);
-    if (userId === null) return { status: 'unauthorized' };
-  }
-  if (internalApiSecret !== undefined) {
-    observeInternalAuth(
-      'user-data-export',
-      'internal',
-      'legacy_shared_secret',
-      callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-    );
+    const legacyUserIdOfToken = await legacyUserId(token, nextAuthSecret);
+    if (legacyUserIdOfToken === null) return { status: 'unauthorized' };
+    userId = legacyUserIdOfToken;
   }
   return decision.kind === 'uts' && route === 'dispatch'
     ? { status: 'authenticated', userId, utsDispatchJti: decision.claims.jti }
@@ -287,7 +233,7 @@ export default {
     }
     if (request.method === 'GET' && url.pathname === serviceReceiver.metadataPath) {
       // The challenge every production 401 sends must resolve against the same pinned profile.
-      const metadata = serviceReceiver.protectedResourceMetadata(env);
+      const metadata = serviceReceiver.stsProtectedResourceMetadata(env);
       if (metadata !== null) return metadata;
     }
     const authentication = await authenticatedUserId(request, env, ctx);
@@ -303,10 +249,9 @@ export default {
     }
     if (authentication.status !== 'authenticated') {
       // The refusal is already decided. The line is scheduled, never awaited: a cold STS bundle
-      // must not delay it, and a request that presented the retired shared key must not read the
-      // bundle at all (its line then omits the network hash).
+      // must not delay it.
       const log = (async () => {
-        const hashKey = request.headers.has(LEGACY_SERVICE_HEADER)
+        const hashKey = request.headers.has('x-internal-api-key')
           ? undefined
           : await clientGeoHashKey(env, ctx);
         logExportEvent('warn', 'export_http_unauthorized', {

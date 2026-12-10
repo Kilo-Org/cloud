@@ -44,7 +44,6 @@ environments: [staging]
 identity:
   kind: worker-binding
 secrets: []
-audiences: [e2e-alpha, e2e-beta]
 scopes: ['e2e-alpha:probe.read', 'e2e-beta:probe.read']
 `,
     'ci-e2e-release.yaml': `

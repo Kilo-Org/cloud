@@ -35,8 +35,6 @@ jest.mock('./cloud-agent-client', () => ({
   createCloudAgentNextClient: () => ({ getSandboxSelectionOptions: mockLegacyOptions }),
 }));
 
-const flag = 'CLOUD_AGENT_ALLOCATION_OFFERS_TOKEN_ISSUER';
-const originalFlag = process.env[flag];
 const issuer = 'http://localhost:8800';
 const user = { id: 'synthetic-user' } as User;
 const sid = randomUUID();
@@ -75,7 +73,6 @@ async function tokenWith(overrides: Record<string, unknown> = {}) {
 
 beforeEach(async () => {
   jest.resetAllMocks();
-  process.env[flag] = 'uts';
   // A fresh Headers object per test stands in for a fresh request, so the request memo starts empty.
   ctx = {
     user,
@@ -101,8 +98,6 @@ beforeEach(async () => {
 
 afterEach(() => {
   jest.restoreAllMocks();
-  if (originalFlag === undefined) delete process.env[flag];
-  else process.env[flag] = originalFlag;
 });
 
 it('mints one tenant scope and sends exactly one unbatched GET without legacy credentials', async () => {
@@ -175,10 +170,8 @@ it('refuses a UTS access denial without falling back to the control token', asyn
 it.each([
   ['personal owner', 'uts', undefined, 'request'],
   ['legacy browser or bearer', 'uts', organizationId, 'legacy'],
-] as const)('keeps the existing control mint for %s', async (_name, value, orgId, kind) => {
+] as const)('keeps the existing control mint for %s', async (_name, _value, orgId, kind) => {
   const context = kind === 'request' ? ctx : { user, headersList: new Headers() };
-  if (value === undefined) delete process.env[flag];
-  else process.env[flag] = value;
   mockLegacyOptions.mockResolvedValue(capabilities);
   await expect(loadSandboxCapabilities(context, orgId, 'github')).resolves.toEqual(capabilities);
   expect(mockLegacyMint).toHaveBeenCalledWith(user, 'cloud-agent-next', {

@@ -6,6 +6,7 @@ import {
 } from '@kilocode/github-egress-client';
 import type { ServiceTokens } from '@kilocode/service-token-client';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import {
   resolveGitHubEgressInstallationRoute,
   type GitHubEgressInstallationDb,
@@ -106,13 +107,7 @@ export function createGitHubEgressWeb(options: GitHubEgressWebOptions = {}): Git
     if (serviceTokens !== null) return serviceTokens;
     const values = env();
     const runtime = options.runtime ?? process.env;
-    const { stsIssuerOfDeployment } = await import('@kilocode/web-shared/lib/sts-secret-transport');
-    let issuer: string | null;
-    try {
-      issuer = stsIssuerOfDeployment(runtime, values.STS_URL ?? '');
-    } catch {
-      issuer = null;
-    }
+    const issuer = stsIssuerOfDeployment(runtime, values.STS_URL ?? '');
     if (issuer === null) {
       logRouteFailure('egress_route_invalid_configuration');
       throw new Error(

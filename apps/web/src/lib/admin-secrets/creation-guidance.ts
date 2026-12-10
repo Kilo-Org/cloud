@@ -59,7 +59,7 @@ export const LIVE_INFISICAL_FEATURES: readonly LiveTokenlessPath[] = [
   {
     title: 'Dynamic Secrets — PostgreSQL',
     detail:
-      'STS POST /v1/lease issues short-lived PostgreSQL credentials on demand, so no durable database password needs to be stored.',
+      'STS POST /v1/ci/db-migration-lease issues short-lived CI/operator PostgreSQL leases on demand, so no durable database password needs to be stored.',
   },
   {
     title: 'Automated Secret Rotation — GCP service account keys',

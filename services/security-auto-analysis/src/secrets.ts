@@ -1,6 +1,9 @@
 import {
+  readLegacyBinding,
+  secretsSource as sharedSecretsSource,
   workerSecretsFor,
   type BundleBinding,
+  type LegacySecretValue,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -17,9 +20,6 @@ const BINDINGS = {
 export type SecurityAutoAnalysisSecretName = keyof typeof BINDINGS;
 
 type BindingName = (typeof BINDINGS)[SecurityAutoAnalysisSecretName];
-
-/** A Secrets Store binding, or the plain Worker secret, which arrives as its own string. */
-type LegacySecretValue = string | { get(): Promise<string> };
 
 /**
  * `ENVIRONMENT` fixes where every read goes. `production` reads the bundle over the `STS` service
@@ -40,14 +40,7 @@ export type SecretsSource = 'secrets-store' | 'sts';
 export function secretsSource(
   env: Pick<SecurityAutoAnalysisSecretsEnv, 'ENVIRONMENT'>
 ): SecretsSource | undefined {
-  switch (env.ENVIRONMENT) {
-    case 'production':
-      return 'sts';
-    case 'development':
-      return 'secrets-store';
-    default:
-      return undefined;
-  }
+  return sharedSecretsSource(env);
 }
 
 /**
@@ -72,12 +65,7 @@ export async function readSecurityAutoAnalysisSecret(
     }
     return readBundleSecret(binding, name, ctx);
   }
-  const bindingName = BINDINGS[name];
-  const value = env[bindingName];
-  if (value === undefined) {
-    throw new Error(`${bindingName} is not configured`);
-  }
-  return typeof value === 'string' ? value : value.get();
+  return readLegacyBinding(env, BINDINGS[name]);
 }
 
 function readBundleSecret(
@@ -99,7 +87,5 @@ export async function readSecurityAutoAnalysisInternalApiSecret(
   if (secretsSource(env) !== 'secrets-store') {
     throw new Error('INTERNAL_API_SECRET is only served by the development Secrets Store profile');
   }
-  const value = env.INTERNAL_API_SECRET;
-  if (value === undefined) throw new Error('INTERNAL_API_SECRET is not configured');
-  return typeof value === 'string' ? value : value.get();
+  return readLegacyBinding(env, 'INTERNAL_API_SECRET');
 }

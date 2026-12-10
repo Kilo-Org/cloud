@@ -5,12 +5,16 @@ import {
   type Secrets,
   type SecretsValues,
 } from '@kilocode/secrets-client';
-import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { type StsEnvironment } from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
 import { waitUntil } from '@vercel/functions';
 import { deploymentStsIdentity } from './sts-deployment-identity';
+import {
+  stsEnvironmentOfRuntime,
+  stsIssuerOfDeployment as stsIssuerOfDeploymentPure,
+} from './sts-deployment';
 
 /**
  * The STS transport of the internal API secret read of `apps/web` and `apps/ai-gateway`.
@@ -70,10 +74,8 @@ export function resetStsSecretClientsForTest(): void {
  * all read staging. Any other pair has no STS environment.
  */
 export function stsEnvironmentOfDeployment(runtime: VercelRuntime): StsEnvironment {
-  const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
-  if (environment === 'production' && target === 'production') return 'production';
-  if (environment === 'preview' && (target === 'staging' || target === 'preview')) return 'staging';
-  if (environment === undefined && target === undefined) return 'staging';
+  const environment = stsEnvironmentOfRuntime(runtime);
+  if (environment !== null) return environment;
   throw new StsSecretReadConfigError(
     'This deployment environment has no STS environment to read secrets from'
   );
@@ -87,11 +89,8 @@ export function stsEnvironmentOfDeployment(runtime: VercelRuntime): StsEnvironme
  * wrong STS.
  */
 export function stsIssuerOfDeployment(runtime: VercelRuntime, stsUrl: string): string | null {
-  const environment = stsEnvironmentOfDeployment(runtime);
-  if (stsUrl === STS_ISSUERS[environment]) return stsUrl;
-  const { VERCEL_ENV: vercel, VERCEL_TARGET_ENV: target } = runtime;
-  const local = vercel === undefined && target === undefined;
-  return local && stsUrl === LOCAL_STS_ISSUER ? LOCAL_STS_ISSUER : null;
+  stsEnvironmentOfDeployment(runtime);
+  return stsIssuerOfDeploymentPure(runtime, stsUrl);
 }
 
 /**

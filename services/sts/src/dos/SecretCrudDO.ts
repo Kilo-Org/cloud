@@ -870,7 +870,7 @@ export class SecretCrudDO extends DurableObject<Env> {
   async consumeSlot(params: {
     requestId: string;
     requesterSub: string;
-    slotTokenHash: string;
+    slotTokenHash?: string;
     protocolVersion?: 2;
     now: number;
   }): Promise<CrudDoResult> {

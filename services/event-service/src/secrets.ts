@@ -1,7 +1,10 @@
 import {
   SecretUnavailableError,
+  readLegacyBinding,
+  secretsSource as sharedSecretsSource,
   workerSecretsFor,
   type BundleBinding,
+  type LegacySecretValue,
   type SecretsExecutionContext,
   type SecretUnavailableReason,
 } from '@kilocode/secrets-client';
@@ -18,9 +21,6 @@ const BINDINGS = {
 export type EventServiceSecretName = keyof typeof BINDINGS;
 
 type BindingName = (typeof BINDINGS)[EventServiceSecretName];
-
-/** A Secrets Store binding, or the plain Worker secret, which arrives as its own string. */
-type LegacySecretValue = string | { get(): Promise<string> };
 
 type LegacyBindings = Partial<Record<BindingName, LegacySecretValue>>;
 
@@ -41,9 +41,7 @@ export type SecretsSource = 'secrets-store' | 'sts';
 export function secretsSource(
   env: Pick<EventServiceSecretsEnv, 'WORKER_ENV'>
 ): SecretsSource | undefined {
-  if (env.WORKER_ENV === 'production') return 'sts';
-  if (env.WORKER_ENV === 'development') return 'secrets-store';
-  return undefined;
+  return sharedSecretsSource(env);
 }
 
 /** The source as a fixed log label: an unsupported environment is `invalid`, never its text. */
@@ -96,12 +94,7 @@ async function readLegacySecret(
   env: LegacyBindings,
   name: EventServiceSecretName
 ): Promise<string> {
-  const bindingName = BINDINGS[name];
-  const value = env[bindingName];
-  if (value === undefined) {
-    throw new Error(`${bindingName} is not configured`);
-  }
-  return typeof value === 'string' ? value : value.get();
+  return readLegacyBinding(env, BINDINGS[name]);
 }
 
 /** The inbound credential checks, as fixed log labels. */

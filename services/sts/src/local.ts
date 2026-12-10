@@ -6,15 +6,18 @@ import {
   STS_BUNDLE_HTTP_PATH,
   STS_SCOPE_REGISTRY,
   STS_TOKEN_HTTP_PATH,
+  WorkloadNameSchema,
   scopeAudience,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import workloads from '../../../dev/local/auth/workloads.json';
+import overrides from '../../../dev/local/auth/workloads.json';
 import { SecretsBroker as Broker, serveWorkerCall, serveWorkerMint } from './broker';
 import { BundleDO as BrokerBundle } from './dos/BundleDO';
 import { RefresherDO as BrokerRefresher } from './dos/RefresherDO';
 import { MANAGER_JWKS_PATH, readConfig, type Env } from './env';
 import { bundleResponse, handleRequest, mintResponse, readCappedText } from './http';
+import { policyIndex } from './policy';
+import { localGrants, mergeLocalGrants, type LocalGrants } from './policy/local';
 import { loadPolicies } from './policy/load';
 
 export {
@@ -28,29 +31,45 @@ export {
   TokenSignerDO,
 } from './index';
 
+/** The local-only drivers and secret overrides; every other workload's grants come from policy. */
+const localOnly = z
+  .record(
+    z.string(),
+    z.strictObject({
+      secrets: z.array(z.string()).default([]),
+      scopes: z.array(z.string()).default([]),
+    })
+  )
+  .parse(overrides);
+
+const devStackScopes = localOnly['dev-stack']?.scopes ?? [];
 const scopes = {
   ...STS_SCOPE_REGISTRY,
   'fake-llm': {
-    scopes: workloads['dev-stack'].scopes.filter(scope => scopeAudience(scope) === 'fake-llm'),
+    scopes: devStackScopes.filter(scope => scopeAudience(scope) === 'fake-llm'),
   },
   'cloud-agent-e2e': {
-    scopes: workloads['dev-stack'].scopes.filter(
-      scope => scopeAudience(scope) === 'cloud-agent-e2e'
-    ),
+    scopes: devStackScopes.filter(scope => scopeAudience(scope) === 'cloud-agent-e2e'),
   },
 };
 
+const workloads = new Map<string, LocalGrants>();
+for (const policy of policyIndex.all()) workloads.set(policy.workload, localGrants(policy));
+for (const [workload, extra] of Object.entries(localOnly)) {
+  const current = workloads.get(workload) ?? { secrets: [], scopes: [] };
+  workloads.set(workload, mergeLocalGrants(current, extra));
+}
+
 const policies = loadPolicies(
   Object.fromEntries(
-    Object.entries(workloads).map(([workload, { secrets, scopes }]) => [
+    [...workloads].map(([workload, { secrets, scopes: workloadScopes }]) => [
       `${workload}.yaml`,
       JSON.stringify({
         workload,
         environments: ['staging'],
         identity: { kind: 'worker-binding' },
         secrets,
-        audiences: [...new Set(scopes.map(scopeAudience))],
-        scopes,
+        scopes: workloadScopes,
       }),
     ])
   ),
@@ -69,25 +88,21 @@ export class RefresherDO extends BrokerRefresher {
 }
 
 type LocalEnv = Env & { LOCAL_STS_IDENTITIES: string };
-const identitiesSchema = z.strictObject({
-  web: z.string().length(43),
-  'ai-gateway': z.string().length(43),
-  'dev-stack': z.string().length(43),
-  'cloud-agent-next': z.string().length(43),
-});
+const identitiesSchema = z.record(WorkloadNameSchema, z.string().length(43));
 
 function localCaller(request: Request, env: LocalEnv): string | null {
   const credentials = identitiesSchema.parse(JSON.parse(env.LOCAL_STS_IDENTITIES));
   // The scheme is case-insensitive (RFC 9110); the caller name and key stay case-sensitive.
-  const match = /^bearer\s+(web|ai-gateway|dev-stack|cloud-agent-next)\.([A-Za-z0-9_-]{43})$/i.exec(
+  const match = /^bearer\s+([a-z0-9-]+)\.([A-Za-z0-9_-]{43})$/i.exec(
     request.headers.get('authorization') ?? ''
   );
-  if (!match) return null;
-  for (const [caller, key] of Object.entries(credentials)) {
-    if (match[1] === caller && timingSafeEqual(Buffer.from(match[2]), Buffer.from(key)))
-      return caller;
-  }
-  return null;
+  if (!match || !Object.hasOwn(credentials, match[1])) return null;
+  const key = credentials[match[1]];
+  if (key === undefined) return null;
+  const expected = Buffer.from(key, 'utf8');
+  const presented = Buffer.from(match[2], 'utf8');
+  if (expected.length !== presented.length) return null;
+  return timingSafeEqual(expected, presented) ? match[1] : null;
 }
 
 export default {

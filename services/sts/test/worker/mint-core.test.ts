@@ -67,7 +67,6 @@ environments: [staging]
 identity:
   kind: worker-binding
 secrets: []
-audiences: [uts]
 scopes: ['uts:workflow-token.mint']
 `,
     }),

@@ -1763,15 +1763,6 @@ describe('a NextAuth sign-in where the browser holds a UTS cookie', () => {
 
 describe('organization resource mint with inherited membership', () => {
   const scope = 'kilo-api:organizations.write';
-  const originalIssuer = process.env.ORG_RESOURCE_TOKEN_ISSUER;
-
-  beforeEach(() => {
-    process.env.ORG_RESOURCE_TOKEN_ISSUER = 'uts';
-  });
-  afterEach(() => {
-    if (originalIssuer === undefined) delete process.env.ORG_RESOURCE_TOKEN_ISSUER;
-    else process.env.ORG_RESOURCE_TOKEN_ISSUER = originalIssuer;
-  });
 
   async function fixture(
     options: {

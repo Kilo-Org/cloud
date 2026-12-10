@@ -29,6 +29,9 @@ export type ProfileUsageScope =
   | { kind: 'all' }
   | { kind: 'organization'; organizationId: string };
 
+/** Which model a usage row is grouped by: the one requested, falling back to the one served, or the one served. */
+export type ProfileUsageModelSource = 'requested' | 'served';
+
 export type ProfileUsageRow = {
   date: string;
   model?: string | null;
@@ -173,10 +176,12 @@ function rawUsageSql(
   userId: string,
   scope: ProfileUsageScope,
   groupByModel: boolean,
+  modelSource: ProfileUsageModelSource,
   conditions: SQL[],
   { truncateModel = false }: { truncateModel?: boolean } = {}
 ): SQL {
-  const model = sql`COALESCE(mu.requested_model, mu.model)`;
+  const model =
+    modelSource === 'served' ? sql`mu.model` : sql`COALESCE(mu.requested_model, mu.model)`;
   const where = [sql`mu.kilo_user_id = ${userId}`, ...conditions];
   if (scope.kind === 'personal') where.push(sql`mu.organization_id IS NULL`);
   if (scope.kind === 'organization') where.push(sql`mu.organization_id = ${scope.organizationId}`);
@@ -203,8 +208,11 @@ function rollupUsageSql(
   segments: readonly RollupSegment[],
   scope: ProfileUsageScope,
   ids: RollupScope,
-  groupByModel: boolean
+  groupByModel: boolean,
+  modelSource: ProfileUsageModelSource
 ): SQL {
+  const modelId =
+    modelSource === 'served' ? sql`u.model_id` : sql`COALESCE(u.requested_model_id, u.model_id)`;
   const conditions = [sql`u.user_numeric_id = ${ids.userNumericId}`];
   if (scope.kind === 'personal') conditions.push(sql`u.organization_numeric_id IS NULL`);
   if (scope.kind === 'organization') {
@@ -224,7 +232,7 @@ function rollupUsageSql(
     FROM (
       SELECT
         (u.hour AT TIME ZONE 'UTC')::date AS date,
-        ${groupByModel ? sql`COALESCE(u.requested_model_id, u.model_id) AS model_id,` : sql``}
+        ${groupByModel ? sql`${modelId} AS model_id,` : sql``}
         SUM(u.cost_microdollars) AS total_cost,
         SUM(u.request_count) AS request_count,
         SUM(u.input_tokens) AS total_input_tokens,
@@ -299,6 +307,7 @@ export async function readProfileUsage(
     scope,
     since,
     groupByModel,
+    modelSource = 'requested',
     coverage,
     timeoutMs,
   }: {
@@ -306,6 +315,7 @@ export async function readProfileUsage(
     scope: ProfileUsageScope;
     since: string | null;
     groupByModel: boolean;
+    modelSource?: ProfileUsageModelSource;
     coverage: UsageCoverage | null;
     timeoutMs: number;
   }
@@ -315,15 +325,15 @@ export async function readProfileUsage(
   const plan = window && (await planRollupRead(tx, userId, scope, window, timeoutMs));
   let branches: SQL[];
   if (!window || !plan) {
-    branches = [rawUsageSql(userId, scope, groupByModel, sinceConditions)];
+    branches = [rawUsageSql(userId, scope, groupByModel, modelSource, sinceConditions)];
   } else {
     const start = sql`${window.start}::timestamptz`;
     const end = sql`${window.end}::timestamptz`;
     const raw = (conditions: SQL[]) =>
-      rawUsageSql(userId, scope, groupByModel, conditions, { truncateModel: true });
+      rawUsageSql(userId, scope, groupByModel, modelSource, conditions, { truncateModel: true });
     branches = [
       raw([...sinceConditions, sql`mu.created_at < ${start}`]),
-      rollupUsageSql(plan.segments, scope, plan.ids, groupByModel),
+      rollupUsageSql(plan.segments, scope, plan.ids, groupByModel, modelSource),
       raw([sql`mu.created_at >= ${end}`]),
     ];
     if (plan.ids.salesDemoOrganizationIds.length > 0) {

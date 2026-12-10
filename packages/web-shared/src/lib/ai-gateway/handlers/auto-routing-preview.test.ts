@@ -295,6 +295,7 @@ test('applies the org policy before selection and rechecks returned pairs for ta
     userId: 'account-1',
     organizationId,
     organizationBot: false,
+    apiKind: 'chat_completions',
     modelIds: ['fixture/prediction'],
   });
   expect(result).toMatchObject({
@@ -352,7 +353,7 @@ test('excludes operator-configured unavailable models from personal previews', a
 
   expect(fetchPreview).toHaveBeenCalledWith(
     expect.objectContaining({
-      deniedModelIds: expect.arrayContaining(['fixture/prediction']),
+      routingPolicy: { deniedModelIds: ['fixture/prediction'] },
     })
   );
   expect(result).toMatchObject({

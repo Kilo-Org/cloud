@@ -279,6 +279,87 @@ describe('Device Auth', () => {
       expect(request?.ip_address).toBe('127.0.0.1');
     });
 
+    describe('hash-only storage', () => {
+      const requestIds: string[] = [];
+
+      beforeEach(() => {
+        jest.replaceProperty(process, 'env', {
+          ...process.env,
+          DEVICE_AUTH_POLL_SECRET_STORAGE: 'hash_only',
+        });
+      });
+
+      afterEach(async () => {
+        jest.restoreAllMocks();
+        for (const id of requestIds.splice(0)) {
+          await db.delete(device_auth_requests).where(eq(device_auth_requests.id, id));
+        }
+      });
+
+      async function initiate() {
+        const request = await createDeviceAuthRequest({});
+        requestIds.push(request.requestId);
+        return request;
+      }
+
+      test('stores only the poll digest and lets the same client poll through approval', async () => {
+        const request = await initiate();
+        const digest = crypto.createHash('sha256').update(request.code).digest('hex');
+        expect(await getDeviceAuthRequest(request.userCode)).toMatchObject({
+          code: null,
+          device_code_hash: `v2:${digest}`,
+        });
+        await expect(pollDeviceAuthRequest(request.code)).resolves.toEqual({
+          status: 'pending',
+          requestId: request.requestId,
+        });
+        await approveDeviceAuthRequest(request.userCode, testUserId);
+        const poll = await pollDeviceAuthRequest(request.code);
+        expect(poll).toMatchObject({ status: 'approved', userId: testUserId });
+        expect(tokenLifetimeSeconds(poll.token)).toBe(THIRTY_DAYS_SECONDS);
+      });
+
+      test('cancels a hash-only request even after the writer switches back', async () => {
+        const request = await initiate();
+        delete process.env.DEVICE_AUTH_POLL_SECRET_STORAGE;
+        await expect(cancelDeviceAuthRequest(request.code)).resolves.toEqual({
+          requestId: request.requestId,
+          changed: true,
+        });
+        await expect(cancelDeviceAuthRequest(request.code)).resolves.toEqual({
+          requestId: request.requestId,
+          changed: false,
+        });
+        await expect(pollDeviceAuthRequest(request.code)).resolves.toMatchObject({
+          status: 'denied',
+          requestId: request.requestId,
+        });
+      });
+
+      test('keeps the GET and POST secrets separate and rejects a wrong secret', async () => {
+        const request = await initiate();
+        const wrongSecret = generateDeviceSecret();
+        for (const secret of [request.deviceCode, wrongSecret]) {
+          await expect(pollDeviceAuthRequest(secret)).resolves.toEqual({ status: 'expired' });
+          await expect(cancelDeviceAuthRequest(secret)).rejects.toMatchObject({
+            code: DEVICE_AUTH_REFUSAL_CODES.requestNotFound,
+          });
+        }
+
+        await approveDeviceAuthRequest(request.userCode, testUserId);
+        await expect(
+          consumeDeviceAuthByDeviceCode(request.code, { supportsRefresh: true })
+        ).resolves.toEqual({ status: 'expired' });
+        await expect(
+          consumeDeviceAuthByDeviceCode(request.deviceCode, { supportsRefresh: true })
+        ).resolves.toMatchObject({
+          status: 'approved',
+          userId: testUserId,
+          refreshToken: expect.any(String),
+        });
+      });
+    });
+
     test('enforces rate limiting per IP — live rows block, expired rows do not', async () => {
       const ipAddress = `192.168.1.${(Date.now() * 7) % 254}`;
 
@@ -1204,6 +1285,26 @@ describe('Device Auth', () => {
       expect(result.token).toBeUndefined();
     });
 
+    test('polls and cancels a live plaintext-only request during the drain', async () => {
+      const pollSecret = generateDeviceSecret();
+      const [request] = await db
+        .insert(device_auth_requests)
+        .values({
+          code: pollSecret,
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          kilo_user_id: testUserId,
+        })
+        .returning({ id: device_auth_requests.id });
+      await expect(pollDeviceAuthRequest(pollSecret)).resolves.toEqual({
+        status: 'pending',
+        requestId: request.id,
+      });
+      await expect(cancelDeviceAuthRequest(pollSecret)).resolves.toEqual({
+        requestId: request.id,
+        changed: true,
+      });
+    });
+
     test('redeems a request written with a raw poll secret before the digest cutover', async () => {
       const pollSecret = generateDeviceSecret();
       await db.insert(device_auth_requests).values({
@@ -1437,7 +1538,7 @@ describe('Device Auth', () => {
 
   describe('expiry boundary', () => {
     const deadline = '2026-03-01T00:00:00.000Z';
-    const createdCodes: string[] = [];
+    const createdIds: string[] = [];
 
     beforeEach(() => {
       // Fake only the clock, so equality with the deadline is exact and the
@@ -1461,22 +1562,22 @@ describe('Device Auth', () => {
 
     afterEach(async () => {
       jest.useRealTimers();
-      for (const code of createdCodes.splice(0)) {
-        await db.delete(device_auth_requests).where(eq(device_auth_requests.code, code));
+      for (const id of createdIds.splice(0)) {
+        await db.delete(device_auth_requests).where(eq(device_auth_requests.id, id));
       }
     });
 
     async function createRequest(params: { pendingLinkToken?: string } = {}) {
       const created = await createDeviceAuthRequest(params);
-      createdCodes.push(created.code);
+      createdIds.push(created.requestId);
       return created;
     }
 
-    async function setDeadline(code: string, expiresAt: string) {
+    async function setDeadline(id: string, expiresAt: string) {
       await db
         .update(device_auth_requests)
         .set({ expires_at: expiresAt })
-        .where(eq(device_auth_requests.code, code));
+        .where(eq(device_auth_requests.id, id));
     }
 
     test('a request expires at its deadline, not after it', () => {
@@ -1517,7 +1618,7 @@ describe('Device Auth', () => {
         .set({ expires_at: sql`NOW() + interval '15 minutes'` })
         .where(eq(pending_auth_links.secret_hash, hashPendingLinkSecret(secret)));
 
-      const { code, userCode } = await createRequest({ pendingLinkToken: secret });
+      const { requestId, userCode } = await createRequest({ pendingLinkToken: secret });
 
       // The approval page shows the live link while the request is live.
       await expect(getDeviceAuthPendingLink(userCode)).resolves.toEqual({
@@ -1527,7 +1628,7 @@ describe('Device Auth', () => {
         needsEmailedCode: true,
       });
 
-      await setDeadline(code, deadline);
+      await setDeadline(requestId, deadline);
 
       // The row is still pending and the link is still live, so only the
       // request deadline hides it.
@@ -1543,7 +1644,7 @@ describe('Device Auth', () => {
     test('both redeemers report a request past its deadline as expired', async () => {
       const device = await createRequest();
       await approveDeviceAuthRequest(device.userCode, testUserId);
-      await setDeadline(device.code, deadline);
+      await setDeadline(device.requestId, deadline);
 
       await expect(consumeDeviceAuthByDeviceCode(device.deviceCode)).resolves.toEqual({
         status: 'expired',
@@ -1554,7 +1655,7 @@ describe('Device Auth', () => {
 
       const legacy = await createRequest();
       await approveDeviceAuthRequest(legacy.userCode, testUserId);
-      await setDeadline(legacy.code, deadline);
+      await setDeadline(legacy.requestId, deadline);
 
       await expect(pollDeviceAuthRequest(legacy.code)).resolves.toEqual({
         status: 'expired',
@@ -1566,9 +1667,9 @@ describe('Device Auth', () => {
 
     test('cleanup deletes the request that expires at the deadline and keeps the later one', async () => {
       const expired = await createRequest();
-      await setDeadline(expired.code, deadline);
+      await setDeadline(expired.requestId, deadline);
       const live = await createRequest();
-      await setDeadline(live.code, '2026-03-01T00:01:00.000Z');
+      await setDeadline(live.requestId, '2026-03-01T00:01:00.000Z');
 
       const deletedCount = await cleanupExpiredDeviceAuthRequests();
       expect(deletedCount).toBeGreaterThanOrEqual(1);

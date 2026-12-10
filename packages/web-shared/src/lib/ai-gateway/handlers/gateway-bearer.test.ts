@@ -18,12 +18,27 @@ jest.mock('@kilocode/worker-utils/organization-membership', () => ({
 
 jest.mock('@kilocode/worker-utils/organization-sso', () => ({
   admitsInteractiveOrganizationCredential: jest.fn(),
+  findEffectiveOrganizationSsoStatus: jest.fn(),
 }));
 
-import { beforeEach, describe, expect, test } from '@jest/globals';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
+
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import { NextResponse } from 'next/server';
+import {
+  admitsInteractiveOrganizationCredential,
+  findEffectiveOrganizationSsoStatus,
+} from '@kilocode/worker-utils/organization-sso';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
-import { getGatewayUserFromAuth, type GatewayBearer } from './gateway-bearer';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { resolveGatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  getGatewayCatalogAuth,
+  getGatewayUserFromAuth,
+  type GatewayBearer,
+} from './gateway-bearer';
 
 const ORG = '11111111-1111-4111-8111-111111111111';
 const SUBJECT = 'gateway-sso-user';
@@ -114,6 +129,150 @@ describe('gateway interactive organization SSO', () => {
     expect(auth.user?.id).toBe(SUBJECT);
     expect(auth.authFailedResponse).toBeNull();
     expect(admits).not.toHaveBeenCalled();
+  });
+});
+
+describe('legacy gateway organization header policy', () => {
+  const legacyAuth = jest.mocked(getUserFromAuth);
+  const ssoStatus = jest.mocked(findEffectiveOrganizationSsoStatus);
+  const user = defineTestUser({ id: SUBJECT });
+  const orgAuth = { user, authFailedResponse: null, organizationId: ORG };
+  const personalAuth = { user, authFailedResponse: null };
+
+  function legacyHeaders(organizationId?: string) {
+    const token = 'legacy-token-fixture';
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+    if (organizationId !== undefined) headers.set(ORGANIZATION_ID_HEADER, organizationId);
+    return headers;
+  }
+
+  function setPolicy(value?: string) {
+    jest.replaceProperty(process, 'env', { ...process.env });
+    if (value === undefined) delete process.env.LEGACY_GATEWAY_ORG_HEADER_POLICY;
+    else process.env.LEGACY_GATEWAY_ORG_HEADER_POLICY = value;
+  }
+
+  beforeEach(() => {
+    legacyAuth.mockReset().mockResolvedValue(orgAuth);
+    ssoStatus.mockReset().mockResolvedValue('required');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test.each([undefined, 'allow'])(
+    'observes SSO traffic without changing the payer (%s)',
+    async policy => {
+      setPolicy(policy);
+      const log = jest.spyOn(console, 'info').mockImplementation(() => {});
+      const headers = legacyHeaders(ORG);
+
+      await expect(getGatewayUserFromAuth(headers)).resolves.toBe(orgAuth);
+      expect(legacyAuth).toHaveBeenCalledWith(expect.objectContaining({ requestHeaders: headers }));
+      expect(ssoStatus).toHaveBeenCalledWith(readDb, ORG);
+      expect(log.mock.calls).toEqual([
+        [
+          JSON.stringify({
+            event: 'legacy_gateway_org_header',
+            policy: 'allow',
+            ssoPolicy: 'required',
+          }),
+        ],
+      ]);
+    }
+  );
+
+  test.each(['required', 'misconfigured'] as const)(
+    'reject_sso_orgs refuses a %s policy without falling back on a free model',
+    async status => {
+      setPolicy('reject_sso_orgs');
+      ssoStatus.mockResolvedValue(status);
+      const auth = await getGatewayUserFromAuth(legacyHeaders(ORG));
+      const caller = resolveGatewayCaller(auth, { allowAnonymous: true, ipAddress: '127.0.0.1' });
+
+      expect(auth.user).toBeNull();
+      expect(caller.kind).toBe('rejected');
+      if (caller.kind !== 'rejected') throw new Error('Expected the org request to be refused');
+      expect(caller.response.status).toBe(403);
+      expect(caller.response.headers.get('cache-control')).toBe('no-store');
+      await expect(caller.response.json()).resolves.toEqual({
+        success: false,
+        error: 'access_denied',
+        message: 'Sign in again using your organization’s SSO.',
+      });
+    }
+  );
+
+  test('reject_sso_orgs allows an organization that does not require SSO', async () => {
+    setPolicy('reject_sso_orgs');
+    ssoStatus.mockResolvedValue('not_required');
+
+    await expect(getGatewayUserFromAuth(legacyHeaders(ORG))).resolves.toBe(orgAuth);
+  });
+
+  test('checks the signed payer if it takes precedence over the organization header', async () => {
+    setPolicy('reject_sso_orgs');
+    const headerOrg = '22222222-2222-4222-8222-222222222222';
+    ssoStatus.mockImplementation(async (_db, org) => (org === ORG ? 'required' : 'not_required'));
+
+    const auth = await getGatewayUserFromAuth(legacyHeaders(headerOrg));
+    expect(auth.authFailedResponse?.status).toBe(403);
+  });
+
+  test('reject_all refuses a non-SSO org on inference and public catalogs', async () => {
+    setPolicy('reject_all');
+    ssoStatus.mockResolvedValue('not_required');
+    for (const authenticate of [getGatewayUserFromAuth, getGatewayCatalogAuth]) {
+      const auth = await authenticate(legacyHeaders(ORG));
+
+      expect(auth?.user).toBeNull();
+      expect(auth?.authFailedResponse?.status).toBe(403);
+      await expect(auth?.authFailedResponse?.json()).resolves.toEqual({
+        success: false,
+        error: 'access_denied',
+        message: 'Sign in again to use this organization.',
+      });
+    }
+  });
+
+  test.each(['reject_sso_orgs', 'reject_all'])(
+    '%s leaves personal requests alone',
+    async policy => {
+      setPolicy(policy);
+      legacyAuth.mockResolvedValue(personalAuth);
+      const log = jest.spyOn(console, 'info').mockImplementation(() => {});
+
+      await expect(getGatewayUserFromAuth(legacyHeaders())).resolves.toBe(personalAuth);
+      expect(ssoStatus).not.toHaveBeenCalled();
+      expect(log).not.toHaveBeenCalled();
+    }
+  );
+
+  test('reject_all preserves public access without a bearer even with an organization header', async () => {
+    setPolicy('reject_all');
+    legacyAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'Unauthorized' },
+        { status: 401 }
+      ),
+    });
+
+    await expect(getGatewayCatalogAuth(organizationHeaders())).resolves.toBeNull();
+    expect(ssoStatus).not.toHaveBeenCalled();
+  });
+
+  test('an unavailable policy preserves access in allow mode and is retryable during SSO enforcement', async () => {
+    setPolicy('allow');
+    ssoStatus.mockRejectedValue(new Error('policy database is unavailable'));
+    await expect(getGatewayUserFromAuth(legacyHeaders(ORG))).resolves.toBe(orgAuth);
+
+    process.env.LEGACY_GATEWAY_ORG_HEADER_POLICY = 'reject_sso_orgs';
+    const auth = await getGatewayUserFromAuth(legacyHeaders(ORG));
+    expect(auth.user).toBeNull();
+    expect(auth.authFailedResponse?.status).toBe(503);
+    expect(auth.authFailedResponse?.headers.get('retry-after')).toBe('60');
   });
 });
 

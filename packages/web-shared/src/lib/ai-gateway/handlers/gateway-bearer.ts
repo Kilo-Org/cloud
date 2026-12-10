@@ -7,7 +7,10 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import { ORGANIZATION_BOT_ID } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  admitsInteractiveOrganizationCredential,
+  findEffectiveOrganizationSsoStatus,
+} from '@kilocode/worker-utils/organization-sso';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { ipAddress } from '@vercel/functions';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -94,6 +97,7 @@ function refuse({
   scope,
   retryAfter,
   message = error,
+  guidance,
 }: {
   status: number;
   error: string;
@@ -101,6 +105,7 @@ function refuse({
   scope?: string;
   retryAfter?: string;
   message?: string;
+  guidance?: string;
 }): RefusedAuth {
   console.warn(`AUTH-FAIL ${status} (?): gateway bearer ${reason}`);
   const headers = new Headers({ 'cache-control': 'no-store' });
@@ -114,7 +119,11 @@ function refuse({
   return {
     user: null,
     authFailedResponse: NextResponse.json(
-      { ...failureResult(message), ...(scope !== undefined && { scope }) },
+      {
+        ...failureResult(message),
+        ...(scope !== undefined && { scope }),
+        ...(guidance !== undefined && { message: guidance }),
+      },
       { status, headers }
     ),
     credentialsRejected: true,
@@ -433,9 +442,55 @@ async function authorizePresentedBearer(
   return auth;
 }
 
+async function getGatewayLegacyAuth(headers: Headers) {
+  const organizationHeader = requestedOrganizationId(headers);
+  const token =
+    organizationHeader === null ? null : extractBearerToken(headers.get('authorization'));
+  if (token === null || token === 'anonymous') return getUserFromAuth(LEGACY_AUTH);
+
+  const configuredPolicy = process.env.LEGACY_GATEWAY_ORG_HEADER_POLICY;
+  const policy =
+    configuredPolicy === 'reject_sso_orgs' || configuredPolicy === 'reject_all'
+      ? configuredPolicy
+      : 'allow';
+  const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
+  // Resolve SSO for the authorized payer: a signed organization takes precedence over the header.
+  const ssoPolicy =
+    auth.user && auth.organizationId !== undefined
+      ? await findEffectiveOrganizationSsoStatus(readDb, auth.organizationId).catch(
+          () => 'unavailable' as const
+        )
+      : 'not_checked';
+  console.info(JSON.stringify({ event: 'legacy_gateway_org_header', policy, ssoPolicy }));
+
+  if (policy === 'reject_sso_orgs' && ssoPolicy === 'unavailable') {
+    return refuse({
+      status: 503,
+      error: 'temporarily_unavailable',
+      reason: 'account_check_unavailable',
+      retryAfter: '60',
+    });
+  }
+  if (
+    policy === 'reject_all' ||
+    (policy === 'reject_sso_orgs' && (ssoPolicy === 'required' || ssoPolicy === 'misconfigured'))
+  ) {
+    return refuse({
+      status: 403,
+      error: 'access_denied',
+      reason: policy === 'reject_all' ? 'legacy_organization_bearer' : 'sso_required',
+      guidance:
+        policy === 'reject_all'
+          ? 'Sign in again to use this organization.'
+          : 'Sign in again using your organization’s SSO.',
+    });
+  }
+  return auth;
+}
+
 export async function getGatewayUserFromAuth(headers: Headers, bearer?: GatewayBearer) {
   const decision = bearer ?? (await resolveGatewayBearer(headers));
-  if (decision.kind === 'legacy') return getUserFromAuth(LEGACY_AUTH);
+  if (decision.kind === 'legacy') return getGatewayLegacyAuth(headers);
   return authorizePresentedBearer(decision, headers);
 }
 
@@ -445,8 +500,8 @@ export async function getGatewayCatalogAuth(headers: Headers, bearer?: GatewayBe
   const decision = bearer ?? (await resolveGatewayBearer(headers));
   if (decision.kind !== 'legacy') return authorizePresentedBearer(decision, headers);
   try {
-    const auth = await getUserFromAuth(LEGACY_AUTH);
-    return auth?.user ? auth : null;
+    const auth = await getGatewayLegacyAuth(headers);
+    return auth.user || auth.utsRefusal ? auth : null;
   } catch {
     console.error('Gateway catalog legacy account check failed');
     return null;

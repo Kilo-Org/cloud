@@ -662,15 +662,18 @@ function ProdTab({
       },
       onError: (error, variables) => {
         const message = errorMessage(error);
-        // `reference_not_allowed`, `slot_invalid` and `uts_step_up_required` refuse before the
-        // claim, and `not_requester` writes nothing, so the form stays usable for all four.
-        // Every other error settles the request and closes it.
+        // Pre-claim refusals and `not_requester` leave the approval row unchanged, so keep the
+        // form open (and preserve the typed draft) for retry or re-authentication.
         if (message === 'uts_step_up_required') setStepUpNeeded(true);
         const keepsForm =
           message === 'reference_not_allowed' ||
           message === 'slot_invalid' ||
           message === 'uts_step_up_required' ||
-          message === 'not_requester';
+          message === 'not_requester' ||
+          message === 'identity_rejected' ||
+          message === 'invalid_request' ||
+          message === 'approver_revoked' ||
+          message === 'operation_mismatch';
         onChanged();
         if (!keepsForm) {
           // A late error from an older form must not close the form another request opened.

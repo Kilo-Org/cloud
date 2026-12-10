@@ -248,7 +248,11 @@ describe('formatSecretCrudRefusal', () => {
   });
 
   it('distinguishes settled writes from released deletes on incomplete_visibility', () => {
-    const writeMessage = formatSecretCrudRefusal('incomplete_visibility', '/workloads/web', 'write');
+    const writeMessage = formatSecretCrudRefusal(
+      'incomplete_visibility',
+      '/workloads/web',
+      'write'
+    );
     expect(writeMessage).toContain('settled this approval as failed');
     expect(writeMessage).toContain('/shared visibility');
     expect(writeMessage).toContain('submit a new production change request');
@@ -267,6 +271,24 @@ describe('formatSecretCrudRefusal', () => {
     expect(formatSecretCrudRefusal('not_requester', '/workloads/web')).toContain(
       'Only the person who submitted this request can execute it'
     );
+  });
+
+  it('explains pre-claim refusals that keep the blind-write form open', () => {
+    expect(formatSecretCrudRefusal('identity_rejected', '/workloads/web').toLowerCase()).toContain(
+      'sign in again'
+    );
+    expect(formatSecretCrudRefusal('invalid_request', '/workloads/web').toLowerCase()).toContain(
+      'before touching the approval'
+    );
+    expect(formatSecretCrudRefusal('approver_revoked', '/workloads/web').toLowerCase()).toContain(
+      'super-admin'
+    );
+    expect(formatSecretCrudRefusal('operation_mismatch', '/workloads/web').toLowerCase()).toContain(
+      'matching action'
+    );
+    expect(
+      formatSecretCrudRefusal('uts_step_up_required', '/workloads/web').toLowerCase()
+    ).toContain('step-up');
   });
 
   it('passes unknown reasons through unchanged', () => {

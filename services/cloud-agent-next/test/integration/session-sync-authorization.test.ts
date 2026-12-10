@@ -54,6 +54,10 @@ function statementMatching(statements: Statement[], pattern: RegExp): Statement 
   return match;
 }
 
+function warnings(spy: { mock: { calls: unknown[][] } }) {
+  return spy.mock.calls.map(([line]) => line as Record<string, unknown>);
+}
+
 afterEach(async () => {
   vi.restoreAllMocks();
   await reset();
@@ -131,9 +135,34 @@ describe('Session Sync binding-only authorization', () => {
         'resolveRuntimeCredentialProxyGrant'
       ).mockRejectedValue(new Error('storage unavailable'));
     });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(
       f.service.authorizeUpload({ handle: f.handle, sessionID: f.kiloSessionId })
     ).rejects.toThrow('storage unavailable');
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_upload_authorization_failed',
+      step: 'grant_resolution',
+      errorName: 'Error',
+    });
+  });
+  it('names the owner lookup and its database code when that read fails', async () => {
+    const f = await fixture();
+    getPgDb.mockReturnValue(
+      drizzle(async () => {
+        throw Object.assign(new Error('synthetic database fault'), { code: '57P01' });
+      })
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // Drizzle wraps a driver fault and keeps the driver error as its cause.
+    await expect(
+      f.service.authorizeUpload({ handle: f.handle, sessionID: 'ses_syntheticchild' })
+    ).rejects.toThrow(/Failed query/);
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_upload_authorization_failed',
+      step: 'ownership_owner_lookup',
+      errorName: 'Error',
+      code: '57P01',
+    });
   });
   it('forwards the committed hosted producer allocation and epoch', async () => {
     const f = await fixture();
@@ -180,10 +209,6 @@ describe('Session Sync presence runner authorization', () => {
         error
       );
     });
-  }
-
-  function warnings(spy: { mock: { calls: unknown[][] } }) {
-    return spy.mock.calls.map(([line]) => line as Record<string, unknown>);
   }
 
   it('reports a receiver without the grant method as retryable skew, not a dependency failure', async () => {
@@ -409,5 +434,22 @@ describe('Session Sync descendant authorization', () => {
     await expect(
       f.service.authorizeUpload({ handle: f.handle, sessionID: childId })
     ).rejects.toThrow('Native session ownership is not available');
+  });
+
+  it('names the lineage step when a descendant has no stored ancestry yet', async () => {
+    const f = await fixture();
+    postgres({});
+    await spyDescendant(f, false);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(
+      f.service.authorizeUpload({ handle: f.handle, sessionID: childId })
+    ).rejects.toThrow('Native session ownership is not available');
+    // The rejection is the designed retry for a capture that arrives before the ancestry event;
+    // the line names it so the runtime's hung label on the same call is not mistaken for a hang.
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_upload_authorization_failed',
+      step: 'ownership_lineage',
+      errorName: 'Error',
+    });
   });
 });

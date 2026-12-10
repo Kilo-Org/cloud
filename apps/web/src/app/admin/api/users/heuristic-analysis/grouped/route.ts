@@ -1,10 +1,18 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { sql } from 'drizzle-orm';
-import type { GroupByDimension, GroupedData, HeuristicAnalysisResponse } from '../types';
-import { parseTimeWindow, timeWindowToInterval } from '../timeWindow';
+import { readProfileUsage } from '@/lib/profile-usage';
+import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
+import { timedUsageQuery } from '@/lib/usage-query';
+import type {
+  GroupByDimension,
+  GroupedData,
+  GroupedDataResponse,
+  HeuristicAnalysisResponse,
+} from '../types';
+import { parseTimeWindow, timeWindowSince, timeWindowToInterval } from '../timeWindow';
 
 // Grouping by user agent over a long window can yield many groups, so cap the result.
 const MAX_GROUPS = 500;
@@ -22,6 +30,107 @@ const DIMENSION_MAPPINGS = {
   userAgent: { sql: 'http_user_agent', select: (i: number) => `http_user_agent as group_${i}` },
   model: { sql: 'model', select: (i: number) => `model as group_${i}` },
 } as const;
+
+type TimeDimension = 'day' | 'week' | 'month';
+
+function isTimeDimension(dimension: GroupByDimension | undefined): dimension is TimeDimension {
+  return dimension === 'day' || dimension === 'week' || dimension === 'month';
+}
+
+function capGroups(groups: GroupedData[]): GroupedDataResponse {
+  const truncated = groups.length > MAX_GROUPS;
+  return { data: truncated ? groups.slice(0, MAX_GROUPS) : groups, truncated };
+}
+
+/** A `YYYY-MM-DD` UTC day, or a `DATE` the driver parsed as local midnight. */
+function dayString(value: string | Date): string {
+  if (typeof value === 'string') return value.slice(0, 10);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+}
+
+/** The start of the UTC day, ISO week (Monday) or month a day falls in, as an ISO timestamp. */
+function bucketStart(day: string, dimension: TimeDimension): string {
+  const date = new Date(`${day}T00:00:00.000Z`);
+  if (dimension === 'week') date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+  if (dimension === 'month') date.setUTCDate(1);
+  return date.toISOString();
+}
+
+function compareNullsLast(a: string | null, b: string | null): number {
+  if (a === b) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return a < b ? -1 : 1;
+}
+
+/**
+ * Time (and model) groups from the per-day sums of `readProfileUsage`, which reads built hours
+ * from the usage rollups instead of scanning every usage row. The rollups hold no user agent.
+ * Newest first, then by model, as the raw query orders them.
+ */
+async function readDailyGroups({
+  userId,
+  timeDimension,
+  groupByModel,
+  since,
+}: {
+  userId: string;
+  timeDimension: TimeDimension;
+  groupByModel: boolean;
+  since: string | null;
+}): Promise<GroupedData[]> {
+  // Without coverage the read sums raw usage only.
+  const coverage = await getUsageCoverage().catch(() => null);
+  const days = await timedUsageQuery(
+    {
+      db: readDb,
+      route: 'admin/users/heuristic-analysis/grouped',
+      queryLabel: 'admin_user_usage_grouped',
+      scope: 'admin',
+      period: null,
+      snapshot: true,
+    },
+    (tx, { timeoutMs }) =>
+      readProfileUsage(tx, {
+        userId,
+        scope: { kind: 'all' },
+        since,
+        groupByModel,
+        modelSource: 'served',
+        coverage,
+        timeoutMs,
+      })
+  );
+
+  const groups = new Map<string, GroupedData>();
+  for (const day of days) {
+    const time = bucketStart(dayString(day.date as string | Date), timeDimension);
+    const model = groupByModel ? (day.model ?? null) : undefined;
+    const key = JSON.stringify([time, model]);
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        groups: groupByModel ? { [timeDimension]: time, model } : { [timeDimension]: time },
+        count: 0,
+        costDollars: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+      };
+      groups.set(key, group);
+    }
+    group.count += day.request_count;
+    group.costDollars += day.total_cost / 1_000_000;
+    group.inputTokens += day.total_input_tokens;
+    group.outputTokens += day.total_output_tokens;
+  }
+
+  return [...groups.values()].sort(
+    (a, b) =>
+      compareNullsLast(b.groups[timeDimension] ?? null, a.groups[timeDimension] ?? null) ||
+      compareNullsLast(a.groups.model ?? null, b.groups.model ?? null)
+  );
+}
 
 export async function GET(request: NextRequest): Promise<NextResponse<HeuristicAnalysisResponse>> {
   try {
@@ -52,6 +161,24 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
           error: `Invalid groupBy dimensions: ${invalidDimensions.join(', ')}`,
         },
         { status: 400 }
+      );
+    }
+
+    const [timeDimension, ...otherDimensions] = groupByDimensions;
+    if (
+      isTimeDimension(timeDimension) &&
+      otherDimensions.length <= 1 &&
+      otherDimensions.every(dimension => dimension === 'model')
+    ) {
+      return NextResponse.json(
+        capGroups(
+          await readDailyGroups({
+            userId,
+            timeDimension,
+            groupByModel: otherDimensions.length === 1,
+            since: timeWindowSince(timeWindow, Date.now()),
+          })
+        )
       );
     }
 
@@ -88,10 +215,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
 
     const groupedResults = await db.execute(query);
 
-    const truncated = groupedResults.rows.length > MAX_GROUPS;
-    const rows = truncated ? groupedResults.rows.slice(0, MAX_GROUPS) : groupedResults.rows;
-
-    const transformedData: GroupedData[] = rows.map(row => {
+    const transformedData: GroupedData[] = groupedResults.rows.map(row => {
       const rowData = row as Record<string, string | number | boolean | Date | null>;
 
       const groups: GroupedData['groups'] = {};
@@ -110,7 +234,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
       };
     });
 
-    return NextResponse.json({ data: transformedData, truncated });
+    return NextResponse.json(capGroups(transformedData));
   } catch (error) {
     console.error('Error in grouped heuristic analysis:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });

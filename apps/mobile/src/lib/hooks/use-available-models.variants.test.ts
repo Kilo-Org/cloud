@@ -46,7 +46,7 @@ describe('toModelOptions variants', () => {
     expect(option?.variantEfforts).toEqual({ instant: 'none', thinking: 'high' });
   });
 
-  it('prefers reasoning_options over legacy variants', () => {
+  it('prefers explicit variants over reasoning_options', () => {
     const [option] = toModelOptions(
       {
         data: [
@@ -55,14 +55,15 @@ describe('toModelOptions variants', () => {
             name: 'A',
             opencode: {
               reasoning_options: [{ type: 'effort', values: ['medium'] }],
-              variants: { stale: { reasoning: { effort: 'low' } } },
+              variants: { deep: { reasoning: { effort: 'low' } } },
             },
           },
         ],
       },
       'en'
     );
-    expect(option?.variants).toEqual(['medium']);
+    expect(option?.variants).toEqual(['deep']);
+    expect(option?.variantEfforts).toEqual({ deep: 'low' });
   });
 
   it('keeps the efforts of explicit variants when a model has no reasoning_options', () => {

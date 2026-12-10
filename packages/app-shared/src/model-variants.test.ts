@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  findModelVariantKeys,
   getModelVariantKeys,
   getModelVariants,
   getReasoningOptionVariantEfforts,
@@ -76,28 +77,37 @@ describe('getReasoningOptionVariantEfforts', () => {
       { key: 'thinking', effort: 'high', isEffort: false },
     ]);
   });
+
+  it('returns fresh entries', () => {
+    const [entry] = getReasoningOptionVariantEfforts([]);
+    if (entry) entry.effort = 'low';
+    expect(getReasoningOptionVariantEfforts([])).toEqual([
+      { key: 'thinking', effort: 'high', isEffort: false },
+    ]);
+  });
 });
 
 describe('getModelVariants', () => {
-  it('prefers reasoning_options over legacy variants', () => {
-    expect(
-      getModelVariants({
-        reasoning_options: [{ type: 'toggle' }],
-        variants: { custom: { reasoning: { effort: 'low' } } },
-      })
-    ).toStrictEqual({
+  it('derives variants from reasoning_options without explicit variants', () => {
+    expect(getModelVariants({ reasoning_options: [{ type: 'toggle' }] })).toStrictEqual({
       instant: { reasoning: { enabled: false, effort: 'none' } },
       thinking: on('high'),
     });
   });
 
-  it('falls back to legacy variants without reasoning_options', () => {
-    const variants = { custom: { reasoning: { effort: 'low' } } };
-    expect(getModelVariants({ variants })).toBe(variants);
+  // What the gateway serves, and what Cloud Agent's and the benchmark's pinned Kilo CLIs use.
+  it('prefers explicit variants over reasoning_options', () => {
+    const variants = { deep: { reasoning: { effort: 'low' } } };
+    expect(getModelVariants({ reasoning_options: [{ type: 'toggle' }], variants })).toBe(variants);
+    expect(findModelVariantKeys({ reasoning_options: [{ type: 'toggle' }], variants })).toEqual([
+      'deep',
+    ]);
   });
 
   it('returns nothing without settings', () => {
     expect(getModelVariants(undefined)).toBeUndefined();
     expect(getModelVariantKeys({})).toEqual([]);
+    expect(findModelVariantKeys({})).toBeUndefined();
+    expect(findModelVariantKeys({ variants: {} })).toEqual([]);
   });
 });

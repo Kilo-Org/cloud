@@ -1,11 +1,10 @@
 /**
  * Reasoning variants of a Kilo catalog model, computed from its `opencode.reasoning_options`.
  *
- * The catalog still sends the OpenRouter-shaped `opencode.variants` that older Kilo CLI v1
- * clients use verbatim, but that field is legacy: current clients derive variants from
- * `reasoning_options` and fall back to `variants` only when a model has no options (for example
- * admin-authored custom LLM variants). Readers use these helpers so they keep working once the
- * catalog stops deriving `variants`. The derivation mirrors Kilo CLI v1's `legacyVariants`.
+ * The catalog's OpenRouter-shaped `opencode.variants` is legacy: the gateway derives it from
+ * `reasoning_options` for Kilo CLI v1 releases before v7.8.30, which send it verbatim, and keeps
+ * admin-authored variants as they are. Readers use these helpers so they keep working once the
+ * gateway stops deriving it. The derivation mirrors Kilo CLI v1's `legacyVariants`.
  */
 
 export const REASONING_EFFORTS = [
@@ -44,12 +43,8 @@ export type VariantEffort = {
   isEffort: boolean;
 };
 
-const THINKING_VARIANT: VariantEffort = { key: 'thinking', effort: 'high', isEffort: false };
-const ALWAYS_ON_VARIANTS: readonly VariantEffort[] = [THINKING_VARIANT];
-const TOGGLE_VARIANTS: readonly VariantEffort[] = [
-  { key: 'instant', effort: 'none', isEffort: false },
-  THINKING_VARIANT,
-];
+const thinkingVariant = (): VariantEffort => ({ key: 'thinking', effort: 'high', isEffort: false });
+const instantVariant = (): VariantEffort => ({ key: 'instant', effort: 'none', isEffort: false });
 
 function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return typeof value === 'string' && (REASONING_EFFORTS as readonly string[]).includes(value);
@@ -71,7 +66,7 @@ function isOptionObject(value: unknown): value is { type?: unknown; values?: unk
  */
 export function getReasoningOptionVariantEfforts(options: readonly unknown[]): VariantEffort[] {
   if (options.length === 0) {
-    return [...ALWAYS_ON_VARIANTS];
+    return [thinkingVariant()];
   }
   const toggle = options.some(option => isOptionObject(option) && option.type === 'toggle');
   const efforts = [
@@ -84,7 +79,7 @@ export function getReasoningOptionVariantEfforts(options: readonly unknown[]): V
     ),
   ];
   if (efforts.length === 0) {
-    return toggle ? [...TOGGLE_VARIANTS] : [];
+    return toggle ? [instantVariant(), thinkingVariant()] : [];
   }
   if (toggle && !efforts.includes('none')) {
     efforts.unshift('none');
@@ -119,8 +114,11 @@ export function reasoningOptionsToVariants(
 }
 
 /**
- * A catalog model's variants: derived from `reasoning_options` when the model has them,
- * otherwise its explicit legacy `variants`.
+ * A catalog model's variants: its explicit `variants` when it has them, otherwise derived from
+ * `reasoning_options`. This is exactly what the gateway serves in `variants` today, and what the
+ * Kilo CLI versions this repository runs (Cloud Agent, the auto-routing benchmark) use. Kilo CLI
+ * v1 since v7.8.30 prefers `reasoning_options` instead, which only differs for models declaring
+ * both, i.e. custom LLMs with admin-authored variants.
  */
 export function getModelVariants<V>(
   opencode: ModelVariantSource<V> | null | undefined
@@ -128,13 +126,21 @@ export function getModelVariants<V>(
   if (!opencode) {
     return undefined;
   }
-  if (opencode.reasoning_options) {
-    return reasoningOptionsToVariants(opencode.reasoning_options, opencode.ai_sdk_provider);
-  }
-  return opencode.variants ?? undefined;
+  return (
+    opencode.variants ??
+    reasoningOptionsToVariants(opencode.reasoning_options, opencode.ai_sdk_provider)
+  );
+}
+
+/** The keys of {@link getModelVariants}, in catalog order; undefined when it has none. */
+export function findModelVariantKeys(
+  opencode: ModelVariantSource | null | undefined
+): string[] | undefined {
+  const variants = getModelVariants(opencode);
+  return variants ? Object.keys(variants) : undefined;
 }
 
 /** The keys of {@link getModelVariants}, in catalog order. */
 export function getModelVariantKeys(opencode: ModelVariantSource | null | undefined): string[] {
-  return Object.keys(getModelVariants(opencode) ?? {});
+  return findModelVariantKeys(opencode) ?? [];
 }

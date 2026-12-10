@@ -162,12 +162,13 @@ upstream-native field that passes through can turn reasoning off for these upstr
 
 ### Reasoning options
 
-Both fields live under `opencode_settings`. Kilo clients (Kilo CLI v1 since v7.8.30 and v2) and
-this repository's readers build variants from `reasoning_options`
-(`@kilocode/app-shared/model-variants`) and use an explicit `variants` field only when a model
-has no `reasoning_options`. The catalog still sends `variants` derived by
-`providers/legacy-variants.ts` for older v1 clients. A `toggle` yields `instant`
-(`effort: none`) and `thinking` (`effort: high`); an effort list yields one variant per effort.
+Both fields live under `opencode_settings`. The catalog serves explicit `variants` as they are and
+otherwise derives them from `reasoning_options` (`providers/legacy-variants.ts`); this
+repository's readers use the same rule through `@kilocode/app-shared/model-variants`, as do the
+Kilo CLI versions Cloud Agent and the benchmark pin. Kilo CLI since v7.8.30 builds variants from
+`reasoning_options` and uses `variants` only without them, so set only one of the two. A `toggle`
+yields `instant` (`effort: none`) and `thinking` (`effort: high`); an effort list yields one
+variant per effort.
 
 - Upstream honors `reasoning_effort: "none"` and ignores other effort levels: use
   `[{ "type": "toggle" }]`.

@@ -136,6 +136,37 @@ describe('platform catalog expansion', () => {
     );
   });
 
+  // The pinned Kilo CLI sends the catalog's explicit variants, so admin-authored ones win.
+  it('prefers explicit variants over reasoning_options and ignores malformed options', () => {
+    const catalog = BenchmarkModelCatalogSchema.parse({
+      data: [
+        {
+          id: 'vendor/custom',
+          opencode: {
+            reasoning_options: [{ type: 'effort', values: ['low'] }],
+            variants: { deep: { reasoning: { effort: 'high' } } },
+          },
+        },
+        {
+          id: 'vendor/malformed',
+          opencode: {
+            reasoning_options: 'nope',
+            variants: { high: { reasoning: { effort: 'high' } } },
+          },
+        },
+      ],
+    });
+    expect(
+      platformRegistryEntries(
+        { deciderModels: [{ id: 'vendor/custom' }, { id: 'vendor/malformed' }] },
+        catalog
+      )
+    ).toEqual([
+      { model: 'vendor/custom', variant: 'deep' },
+      { model: 'vendor/malformed', variant: 'high' },
+    ]);
+  });
+
   it('requests a new concrete pair when an alias is retargeted', () => {
     const config = { deciderModels: [{ id: '~vendor/latest' }] };
     const entriesForTarget = (target: string) =>

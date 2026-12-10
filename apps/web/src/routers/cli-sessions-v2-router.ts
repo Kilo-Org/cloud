@@ -901,6 +901,20 @@ async function addOrganizationCondition(
 }
 
 /**
+ * The tenant a hosted (Session Sync) read uses, mirroring `addOrganizationCondition`: a
+ * personal-only UTS grant never widens, a signed organization is the caller's tenant when the
+ * input omits one, and an unbound caller keeps every accessible tenant.
+ */
+function hostedOrganizationScope(
+  ctx: CliSessionTenantContext,
+  organizationId: string | null | undefined
+): string | null | undefined {
+  if (ctx.utsPersonalScopeOnly === true) return null;
+  if (ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined) return null;
+  return organizationId === undefined ? ctx.signedOrganizationId : organizationId;
+}
+
+/**
  * Hide never-ingested placeholder rows from list/search.
  *
  * POST /api/session creates bare placeholders (title/status/cost NULL,
@@ -1680,11 +1694,10 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const whereConditions: SQL[] = [eq(cli_sessions_v2.kilo_user_id, ctx.user.id)];
 
-      // A UTS bearer is personal-only: an omitted organization must not widen the hosted arm to
-      // the organizations the SQL arm already refuses.
-      const scopedOrganizationId =
-        ctx.userBearerFamily === 'uts' && organizationId === undefined ? null : organizationId;
-      await addOrganizationCondition(whereConditions, ctx, scopedOrganizationId);
+      // A UTS bearer is personal-only when its grant names no organization; a signed organization
+      // is the tenant, and an unbound caller keeps every accessible tenant. `addOrganizationCondition`
+      // owns that rule for the SQL arm, and the hosted arm below mirrors it.
+      await addOrganizationCondition(whereConditions, ctx, organizationId);
       if (worktreeId) {
         whereConditions.push(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId));
       }
@@ -1725,7 +1738,10 @@ export const cliSessionsV2Router = createTRPCRouter({
       const effectiveLimit = updatedSince ? RECENT_DAYS_LIMIT : limit;
       // No organization filter reads every tenant the caller can reach, so an organization chat
       // is never dropped from the merged list.
-      const hostedScope = { userId: ctx.user.id, organizationId: scopedOrganizationId };
+      const hostedScope = {
+        userId: ctx.user.id,
+        organizationId: hostedOrganizationScope(ctx, organizationId),
+      };
       const hostedAvailable =
         hostedSummariesConfigured() &&
         !sharedOnly &&
@@ -1846,9 +1862,7 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const whereConditions: SQL[] = [eq(cli_sessions_v2.kilo_user_id, ctx.user.id)];
 
-      const scopedOrganizationId =
-        ctx.userBearerFamily === 'uts' && organizationId === undefined ? null : organizationId;
-      await addOrganizationCondition(whereConditions, ctx, scopedOrganizationId);
+      await addOrganizationCondition(whereConditions, ctx, organizationId);
       if (worktreeId) {
         whereConditions.push(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId));
       }
@@ -1912,7 +1926,10 @@ export const cliSessionsV2Router = createTRPCRouter({
         whereConditions.push(sql`(${sql.join(matchArms, sql` OR `)})`);
       }
 
-      const hostedScope = { userId: ctx.user.id, organizationId: scopedOrganizationId };
+      const hostedScope = {
+        userId: ctx.user.id,
+        organizationId: hostedOrganizationScope(ctx, organizationId),
+      };
       // `#` and blank input match nothing: the legacy arm already answers zero rows, so the
       // hosted read must not add recent matches for an empty needle.
       const hostedAvailable = hostedSummariesConfigured() && !sharedOnly && needle.length > 0;
@@ -2003,12 +2020,10 @@ export const cliSessionsV2Router = createTRPCRouter({
       ];
 
       // The same effective tenant as list and search: a UTS bearer that omits the organization
-      // reads personal only in both the legacy and workspace queries.
-      const scopedOrganizationId =
-        ctx.userBearerFamily === 'uts' && input.organizationId === undefined
-          ? null
-          : input.organizationId;
-      await addOrganizationCondition(whereConditions, ctx, scopedOrganizationId);
+      // with no signed organization reads personal only, a signed organization is the tenant, and
+      // an unbound caller keeps every accessible tenant.
+      const scopedOrganizationId = hostedOrganizationScope(ctx, input.organizationId);
+      await addOrganizationCondition(whereConditions, ctx, input.organizationId);
 
       const { rows } = await db.execute<{
         git_url: string;

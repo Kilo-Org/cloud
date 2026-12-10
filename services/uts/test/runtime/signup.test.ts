@@ -897,6 +897,37 @@ describe('create card follow-ups', () => {
     expect(await response?.text()).toContain(`href="/signin/create?id=${row.id}"`);
   });
 
+  it('links a transient card GET back to the card but a permanent one to a fresh sign-in', async () => {
+    const row = pending();
+    const transient = methodsWith({
+      readSignUp: async () => {
+        throw storeFailure('retryable');
+      },
+    }).methods;
+    const retry = await handleSignUpRequest(
+      cardRequest(`/signin/create?id=${row.id}`, cookieFor(row.id)),
+      '/signin/create',
+      transient
+    );
+    expect(retry?.status).toBe(503);
+    expect(await retry?.text()).toContain(`href="/signin/create?id=${row.id}"`);
+
+    const permanent = methodsWith({
+      readSignUp: async () => {
+        throw storeFailure('permanent');
+      },
+    }).methods;
+    const stopped = await handleSignUpRequest(
+      cardRequest(`/signin/create?id=${row.id}`, cookieFor(row.id)),
+      '/signin/create',
+      permanent
+    );
+    expect(stopped?.status).toBe(500);
+    const html = (await stopped?.text()) ?? '';
+    expect(html).toContain('/users/sign_in');
+    expect(html).not.toContain(`href="/signin/create?id=${row.id}"`);
+  });
+
   it('keeps a sealed device continuation through a step-up tile', async () => {
     const row = pending({
       provider: 'email',

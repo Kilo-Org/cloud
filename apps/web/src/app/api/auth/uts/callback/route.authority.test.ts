@@ -163,6 +163,14 @@ test('a retry sticks to its code and generation; terminal failure releases only 
   const retry = await callback();
   expect(retry.status).toBe(503);
   expect(retry.headers.get('retry-after')).toBe('7');
+  const retryHtml = await retry.text();
+  expect(retryHtml).toContain('The sign-in could not finish yet. Reload this page to try again.');
+  expect(retryHtml).toContain('Wait 7 seconds, then try again.');
+  expect(retryHtml).toContain(
+    `href="/api/auth/uts/callback?code=${encodeURIComponent(code)}&amp;state=${encodeURIComponent(state)}"`
+  );
+  expect(retryHtml).toContain('href="/users/sign_in"');
+  expect(retry.headers.get('content-security-policy')).toContain("default-src 'none'");
   expect(retry.headers.getSetCookie()).toEqual([]);
   expect(releaseBrowserAuthority).not.toHaveBeenCalled();
   // The retry page asks for a reload, so the consumed claim is claimable again for the row's
@@ -177,6 +185,7 @@ test('a retry sticks to its code and generation; terminal failure releases only 
   issuer = 'terminal';
   const terminal = await callback();
   expect(terminal.status).toBe(400);
+  expect(await terminal.text()).toContain('Start sign-in again');
   expect(terminal.headers.getSetCookie()).toHaveLength(1);
   const operation = createHash('sha256').update(state).update('\0').update(code).digest('hex');
   expect(releaseBrowserAuthority).toHaveBeenCalledWith(authority, operation);
@@ -437,4 +446,22 @@ test('a reauth callback uses only the reauth subject and the existing issue clai
   expect((await callback()).status).toBe(503);
   expect(lastReservation).toMatchObject({ kind: 'ready', reauthSubject: launchedSubject });
   expect(readBrowserContinuation).not.toHaveBeenCalled();
+});
+
+test('a reauth refusal that did not confirm the signed-in account returns to its settings page', async () => {
+  jest.mocked(completeBrowserSignIn).mockImplementationOnce(async () => ({
+    kind: 'failed',
+    reason: 'account_refused',
+    code: 'reauth_not_confirmed',
+    returnPath: '/organizations/org-123',
+    setCookies: [],
+  }));
+  const response = await callback();
+  expect(response.status).toBe(403);
+  const html = await response.text();
+  expect(html).toContain('Verify your current account');
+  expect(html).toContain('verify the currently signed-in account');
+  expect(html).toContain('href="/organizations/org-123"');
+  expect(html).toContain('Return to account page');
+  expect(html).not.toContain('Use another account');
 });

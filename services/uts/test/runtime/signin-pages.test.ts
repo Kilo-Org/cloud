@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { type SignInMethods, lazyImportRefusal, signInChoices } from '../../src/signin/flows';
 import { LAST_METHOD_COOKIE, lastMethodCookie, lastMethodOf } from '../../src/signin/last-method';
+import { codeEntryPage } from '../../src/signin/email/routes';
 import {
   confirmAppPage,
   consentPage,
   deviceApprovalPage,
   deviceCodeEntryPage,
+  deviceMessagePage,
   emailCheckPage,
   emailLinkLandingPage,
   messagePage,
+  passkeyStepUpPage,
   passkeysPage,
   signInPage,
   signUpCardPage,
@@ -1139,6 +1142,35 @@ describe('unavailable page', () => {
     );
     expect(await unavailablePage(false).text()).not.toContain('back-link');
   });
+
+  it('stops a permanent failure with restart copy and the safe exit, never the failing URL', async () => {
+    const page = unavailablePage(
+      false,
+      '/authorize?client_id=kilo-cli',
+      null,
+      'https://app.kilo.ai/users/sign_in'
+    );
+    expect(page.status).toBe(500);
+    expect(page.headers.get('Retry-After')).toBeNull();
+    const html = await page.text();
+    expect(html).toContain(
+      'Sign-in could not complete because of a server error. Start again to continue.'
+    );
+    expect(html).toContain(
+      '<a href="https://app.kilo.ai/users/sign_in" class="back-link">Return to Kilo</a>'
+    );
+    expect(html).not.toContain('href="/authorize?client_id=kilo-cli"');
+    const retryable = await unavailablePage(
+      true,
+      '/authorize?client_id=kilo-cli',
+      null,
+      'https://app.kilo.ai/users/sign_in'
+    ).text();
+    expect(retryable).toContain('Sign-in is not available right now. Try again in a moment.');
+    expect(retryable).toContain(
+      '<a href="/authorize?client_id=kilo-cli" class="back-link">Back</a>'
+    );
+  });
 });
 
 describe('terms line', () => {
@@ -1305,5 +1337,108 @@ describe('lazy import refusal', () => {
     );
     expect(response.status).toBe(403);
     expect(await response.text()).toContain('requires single sign-on');
+  });
+
+  describe('styled surfaces and next steps', () => {
+    it('hides the empty passkey step-up dataset marker', async () => {
+      const html = await passkeyStepUpPage(
+        'https://app.kilo.ai/admin',
+        RP_ID,
+        'https://app.kilo.ai/admin/secrets?reauth_required=1',
+        '11111111-1111-4111-8111-111111111111'
+      ).text();
+      expect(html).toContain(
+        '<div id="passkey-step-up" data-return-to="https://app.kilo.ai/admin" data-session-id="11111111-1111-4111-8111-111111111111" hidden></div>'
+      );
+    });
+
+    it('renders requested access in the details grid, not a bare list', async () => {
+      const html = await confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback', [
+        'chat:read',
+        'chat:write',
+      ]).text();
+      expect(html).toContain('<dl class="details"><dt>Access requested</dt><dd><ul>');
+      expect(html).toContain('<li><code>chat:read</code></li>');
+      expect(html).not.toContain('<p>Access requested by the app:</p><ul>');
+    });
+
+    it('hides the empty device-consent marker when the session cannot approve', async () => {
+      const html = await deviceApprovalPage(
+        'ABCD-EFGH',
+        'typed',
+        'App',
+        device,
+        RP_ID,
+        APPROVAL_SESSION,
+        false,
+        {
+          deviceCodeId: 'device-code-1',
+          page: 'page-binding',
+          deny: 'deny-binding',
+          personal: undefined,
+          organizations: new Map(),
+          lines: [{ scope: 'chat:read', text: 'Read chat' }],
+          picker: { organizations: [], selected: null, allowPersonal: false },
+        }
+      ).text();
+      expect(html).toContain('data-denial-binding="deny-binding" hidden></div>');
+    });
+
+    it('gives a device message a way back to entering a code', async () => {
+      const html = await deviceMessagePage('Open this page again.', 403).text();
+      expect(html).toContain('<a href="/device" class="back-link">Open device sign-in</a>');
+      const bare = await deviceMessagePage('Open this page again.', 403, null).text();
+      expect(bare).not.toContain('back-link');
+    });
+
+    it('gives an unavailable page without a retry target its fallback next step', async () => {
+      const fallback = await unavailablePage(
+        false,
+        null,
+        null,
+        'https://app.kilo.ai/users/sign_in'
+      ).text();
+      expect(fallback).toContain(
+        '<a href="https://app.kilo.ai/users/sign_in" class="back-link">Return to Kilo</a>'
+      );
+    });
+
+    it('links the add-a-passkey page back to account settings', async () => {
+      const html = await passkeysPage(RP_ID, 'https://app.kilo.ai/profile').text();
+      expect(html).toContain(
+        '<a href="https://app.kilo.ai/profile" class="back-link">Return to account settings</a>'
+      );
+      expect(await passkeysPage(RP_ID).text()).not.toContain('Return to account settings');
+    });
+
+    it('links an incomplete email link to a fresh sign-in', async () => {
+      const html = await emailLinkLandingPage('https://app.kilo.ai/users/sign_in').text();
+      expect(html).toContain('This link is incomplete or expired. Request a new link.');
+      expect(html).toContain(
+        '<a href="https://app.kilo.ai/users/sign_in" class="back-link">Start sign-in again</a>'
+      );
+    });
+
+    it('links an exhausted email code to a fresh sign-in', async () => {
+      const html = await codeEntryPage(
+        'user@example.test',
+        false,
+        null,
+        'No code is waiting for this address. Request a new email.',
+        400,
+        'https://app.kilo.ai/users/sign_in'
+      ).text();
+      expect(html).toContain('No code is waiting for this address.');
+      expect(html).toContain(
+        '<a href="https://app.kilo.ai/users/sign_in" class="back-link">Start sign-in again</a>'
+      );
+      const retryable = await codeEntryPage(
+        'user@example.test',
+        true,
+        null,
+        'That code is not right.'
+      ).text();
+      expect(retryable).not.toContain('Start sign-in again');
+    });
   });
 });

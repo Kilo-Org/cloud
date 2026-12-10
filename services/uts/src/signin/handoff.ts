@@ -4,6 +4,7 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_AUTHORIZE_PATH,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
   UTS_SIGNIN_MODE_PARAM,
@@ -21,6 +22,7 @@ import { beginConnectionFlow, returnPathOf, signInChoices } from './flows';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
 import {
+  appSignInHref,
   cliOrgSsoPage,
   confirmAppPage,
   idpSsoPage,
@@ -174,14 +176,17 @@ async function idpResponse(
  * The answer to a request whose return target the issuer must not round-trip: the page never
  * echoes it, so the user returns to the app and starts again.
  */
-function tooLongSignInRequest(): { status: 'interaction'; response: Response } {
+function tooLongSignInRequest(nextHref: string): {
+  status: 'interaction';
+  response: Response;
+} {
   return {
     status: 'interaction',
     response: messagePage(
       'Sign-in request too long',
       'Return to the app and start sign-in again.',
       400,
-      null
+      nextHref
     ),
   };
 }
@@ -216,7 +221,8 @@ async function cliOrgHandoff(
     const requested = `${url.pathname}${url.search}`;
     if (preflight.kind === 'anonymous') {
       const returnTo = returnPathOf(requested);
-      if (returnTo !== requested) return tooLongSignInRequest();
+      if (returnTo !== requested)
+        return tooLongSignInRequest(appSignInHref(deps.config.environment));
       return {
         status: 'interaction',
         response: signInPage(signInChoices(deps.methods, request, returnTo)),
@@ -266,7 +272,8 @@ async function cliOrgHandoff(
         };
       }
       const returnTo = returnPathOf(requested);
-      if (returnTo !== requested) return tooLongSignInRequest();
+      if (returnTo !== requested)
+        return tooLongSignInRequest(appSignInHref(deps.config.environment));
       const start = await beginConnectionFlow(
         request,
         deps.methods,
@@ -356,9 +363,23 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     try {
       session = await requestSession(request, deps, selectedOrganization);
     } catch (error) {
+      const retryable = classifyFailure(error, 'authorize') === 'retryable';
+      const u = new URL(request.url);
+      // A POST retry must review again (`prompt=consent`), never replay as a bare GET that could
+      // auto-approve an existing consent; a GET retries its own URL exactly.
+      if (retryable && request.method === 'POST') u.searchParams.set('prompt', 'consent');
+      const retryPath =
+        retryable && request.method === 'POST'
+          ? `${UTS_AUTHORIZE_PATH}${u.search}`
+          : `${u.pathname}${u.search}`;
       return {
         status: 'interaction',
-        response: unavailablePage(classifyFailure(error, 'authorize') === 'retryable'),
+        response: unavailablePage(
+          retryable,
+          retryPath,
+          null,
+          appSignInHref(deps.config.environment)
+        ),
       };
     }
     const freshAfter = pending.freshAfterMs;
@@ -374,6 +395,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     // connection's own authorization URL without the hint, and the picker must show even for a
     // browser that holds a live issuer session: the employee is switching away from that account.
     const explicitChoice = url.searchParams.has(UTS_SIGNIN_CHOICE_PARAM);
+    const forceConfirm = url.searchParams.get('prompt') === 'consent';
     const namedConnection = explicitChoice ? undefined : pending.ssoConnectionId;
     // A browser that already holds the named connection's live SSO session verifies its GET return
     // without an anonymous lookup window, so a shared egress address never blocks a completed
@@ -396,7 +418,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       const address = requestNetwork(request).clientIp;
       if (cardPost) return anonymousWriteRetryAfter(address, 'sso_connection_confirm') === null;
       return (
-        (request.method === 'GET' && matchingSession) ||
+        (request.method === 'GET' && matchingSession && !forceConfirm) ||
         anonymousWriteRetryAfter(address, 'sso_connection_lookup') === null
       );
     };
@@ -420,7 +442,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     const signUpMode = modes.length === 1 && modes[0] === UTS_SIGNIN_MODE_SIGNUP;
     if (!signUpMode) url.searchParams.delete(UTS_SIGNIN_MODE_PARAM);
     const reuse =
-      ordinaryOnly || (cardPost && choice !== null)
+      ordinaryOnly || ((cardPost || forceConfirm) && choice !== null)
         ? false
         : namedConnection === undefined
           ? true
@@ -444,7 +466,8 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       target.searchParams.delete('provider');
       const requested = `${target.pathname}${target.search}`;
       const returnTo = returnPathOf(requested);
-      if (returnTo !== requested) return tooLongSignInRequest();
+      if (returnTo !== requested)
+        return tooLongSignInRequest(appSignInHref(deps.config.environment));
       const start = `${utsProviderStartPath(hint.provider)}?return_to=${encodeURIComponent(returnTo)}`;
       return {
         status: 'interaction',
@@ -469,10 +492,12 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       (ssoFormHint !== null && pending.client.kind === 'first_party')
     ) {
       if (!ordinaryOnly && choice !== null && ssoOn !== null) {
-        // A provider, SSO or email sign-in returns to this authorization request.
+        // Keep `prompt=consent` in the stored flow so a cancelled or failed WorkOS attempt still
+        // re-opens the confirmation card; `completedReturnPath` drops it only once sign-in succeeds.
         const requested = `${url.pathname}${url.search}`;
         const returnTo = returnPathOf(requested);
-        if (returnTo !== requested) return tooLongSignInRequest();
+        if (returnTo !== requested)
+          return tooLongSignInRequest(appSignInHref(deps.config.environment));
         const response = await idpResponse(request, deps, ssoOn, choice, returnTo, session);
         if (response !== null) return { status: 'interaction', response };
       }
@@ -480,15 +505,17 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       // explicit choice or the consumed sign-in hint, so completing a sign-in lands on a request
       // that can be approved.
       url.searchParams.delete('connection_id');
+      if (pending.ssoConnectionId !== undefined) url.searchParams.delete('prompt');
       url.searchParams.delete(UTS_SIGNIN_CHOICE_PARAM);
       url.searchParams.delete('sso');
       url.searchParams.delete('domain');
       const requested = `${url.pathname}${url.search}`;
       const returnTo = returnPathOf(requested);
-      if (returnTo !== requested) return tooLongSignInRequest();
+      if (returnTo !== requested)
+        return tooLongSignInRequest(appSignInHref(deps.config.environment));
       const hintedReturnTo = hintedRequested === null ? undefined : returnPathOf(hintedRequested);
       if (hintedRequested !== null && hintedReturnTo !== hintedRequested) {
-        return tooLongSignInRequest();
+        return tooLongSignInRequest(appSignInHref(deps.config.environment));
       }
       const choices = signInChoices(
         deps.methods,

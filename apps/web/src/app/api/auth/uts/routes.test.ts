@@ -328,6 +328,8 @@ describe('UTS browser session routes', () => {
       expect(response.status).toBe(404);
       expect(response.headers.get('location')).toBeNull();
       expect(response.headers.getSetCookie()).toEqual([]);
+      expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(await response.text()).toContain('Sign-in is not available');
     } finally {
       if (prior === undefined) delete process.env.UTS_BROWSER_SESSIONS;
       else process.env.UTS_BROWSER_SESSIONS = prior;
@@ -424,6 +426,12 @@ describe('UTS browser session routes', () => {
       expect(response.status).toBe(200);
       expect(response.headers.get('Cache-Control')).toBe('no-store');
       expect(response.headers.get('Referrer-Policy')).toBe('same-origin');
+      expect(response.headers.get('Content-Security-Policy')).toContain(
+        `form-action 'self' ${APP};`
+      );
+      expect(response.headers.get('Content-Security-Policy')).not.toContain(
+        new URL(uts.issuer).origin
+      );
       expect(response.headers.getSetCookie()).toEqual([]);
       expect(response.headers.get('location')).toBeNull();
       const html = await response.text();
@@ -443,8 +451,14 @@ describe('UTS browser session routes', () => {
         headers: { origin: APP, host: 'localhost:3000', 'sec-fetch-site': 'same-origin' },
       })
     );
-    expect(response.status).toBe(303);
-    expect(response.headers.get('location')).toBe(url);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(response.headers.get('content-security-policy')).not.toContain('form-action');
+    const html = await response.text();
+    expect(html).toContain(`<meta http-equiv="refresh" content="0;url=${url}">`);
+    expect(html).toContain(`<a class="button" href="${url}">Continue</a>`);
     expect(response.headers.getSetCookie()).toHaveLength(1);
     expect(firstPair(response.headers.getSetCookie()[0])).toMatch(/^kilo-web-binding-/);
   });
@@ -723,6 +737,20 @@ describe('UTS browser session routes', () => {
         .getSetCookie()
         .some(value => firstPair(value).startsWith('kilo-web-authority-'))
     ).toBe(true);
+  });
+
+  test('a reauth refusal links back to the initiating settings page', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    const refused = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=/organizations/org-123&reauth=stale-ref`, {
+        cookie,
+      })
+    );
+    expect(refused.status).toBe(409);
+    const html = await refused.text();
+    expect(html).toContain('Your sign-in has changed. Reload the account page.');
+    expect(html).toContain('href="/organizations/org-123"');
   });
 
   test('a failed reauth publication keeps the old session usable', async () => {

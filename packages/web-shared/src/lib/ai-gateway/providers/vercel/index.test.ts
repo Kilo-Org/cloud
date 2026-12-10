@@ -739,7 +739,7 @@ describe('canRouteToVercel', () => {
 
   async function loadCanRouteToVercel(
     vercelInferenceProviders: string[] | null = ['anthropic'],
-    endpoints?: EndpointFixture[] | null
+    endpoints?: readonly EndpointFixture[] | null
   ) {
     const resolvedEndpoints =
       endpoints === undefined

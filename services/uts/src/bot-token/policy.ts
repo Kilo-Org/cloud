@@ -22,9 +22,11 @@ import {
 
 /**
  * Bot-token policies (design 5.3, 6.5): which STS workload may mint tokens for which internal bot
- * account, in which organization, with which scopes and for how long. They live in the Worker var
- * `BOT_TOKEN_POLICIES`, a JSON array per environment in `wrangler.jsonc`, so a change is a
- * reviewed config change. An absent var or an empty array turns the mint off, and a var that
+ * account, in which organization, with which scopes and for how long. They are selected by the
+ * Worker var `BOT_TOKEN_POLICIES` in `wrangler.jsonc` — either an inline JSON array or the exact
+ * selector `"bundled:production"` (admitted only when `UTS_ENVIRONMENT === 'production'`), which
+ * loads the reviewed list from `src/bot-token/production-policies.ts` to stay under Cloudflare's
+ * 5,120-byte text-binding cap. An absent var or an empty array turns the mint off, and a var that
  * fails any rule below also keeps it off and logs the problems by rule, never by value. The
  * workloads the policies name are the mint's whole caller allow-list.
  *
@@ -116,13 +118,19 @@ export type BotTokenPolicies =
 
 /** Validates `BOT_TOKEN_POLICIES` against the scope registry `scopes`. */
 export function botTokenPolicies(
-  env: Pick<Env, 'BOT_TOKEN_POLICIES'>,
+  env: Pick<Env, 'BOT_TOKEN_POLICIES'> & { UTS_ENVIRONMENT?: string },
   scopes: ScopeRegistry
 ): BotTokenPolicies {
   const raw = env.BOT_TOKEN_POLICIES;
   if (raw === undefined || raw.trim() === '') return { status: 'off' };
   let json: unknown;
   if (raw === BUNDLED_PRODUCTION_POLICIES_SELECTOR) {
+    if (env.UTS_ENVIRONMENT !== 'production') {
+      return {
+        status: 'misconfigured',
+        problems: ['bundled:production BOT_TOKEN_POLICIES requires UTS_ENVIRONMENT=production'],
+      };
+    }
     json = PRODUCTION_BOT_TOKEN_POLICIES;
   } else {
     try {

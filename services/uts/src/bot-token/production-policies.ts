@@ -7,7 +7,7 @@
  */
 export const BUNDLED_PRODUCTION_POLICIES_SELECTOR = 'bundled:production';
 
-export const PRODUCTION_BOT_TOKEN_POLICIES: readonly unknown[] = [
+export const PRODUCTION_BOT_TOKEN_POLICIES = [
   {
     workload: 'auto-routing-benchmark',
     account: 'bot-internal-benchmark',
@@ -244,4 +244,4 @@ export const PRODUCTION_BOT_TOKEN_POLICIES: readonly unknown[] = [
     scopes: ['kilo-gateway:inference'],
     lifetimeSeconds: 3600,
   },
-];
+] as const satisfies readonly unknown[];

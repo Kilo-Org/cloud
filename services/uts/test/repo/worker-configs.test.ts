@@ -934,6 +934,7 @@ describe('the UTS configs themselves', () => {
         vars: z
           .object({
             BOT_TOKEN_POLICIES: z.string().optional(),
+            UTS_ENVIRONMENT: z.string().optional(),
           })
           .optional(),
       })

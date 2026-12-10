@@ -179,6 +179,10 @@ describe('readHostedSessionCandidates', () => {
         organizationId: undefined,
         limit: 200,
       })
-    ).resolves.toEqual({ ok: false, candidates: [] });
+    ).resolves.toEqual({
+      ok: false,
+      failure: { reason: 'transport_error', status: null },
+      candidates: [],
+    });
   });
 });

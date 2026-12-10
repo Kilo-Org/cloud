@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
 import { MAX_STACK_ANCESTRY } from '@/components/cloud-agent-next/workspace-stacks';
 import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
+import { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts';
 import { WORKSPACE_STALE_STATUS_MS } from './workspace-activity';
 import { getHostedSessionSummaries, logHostedSummaryFallback } from './session-sync-summaries';
 import {
@@ -683,14 +684,33 @@ function chatWithRuntimeId(chat: ManifestChat, cloudAgentSessionId: string | nul
 }
 
 /**
- * A summary that Session Sync holds before it adopts the chat reports a null status or platform;
- * the scoped legacy row for the same session still has them. A value the summary reports always
- * wins, matching the router's `manifestChatStatus`.
+ * Prefers Session Sync's effective title when it carries a real title, falling back to the legacy
+ * `cli_sessions_v2` row for sessions whose generated title was written before Session Sync
+ * received generated titles.
+ */
+function preferredChatTitle(
+  summaryTitle: string | null,
+  legacyTitle: string | null
+): string | null {
+  if (summaryTitle !== null && summaryTitle.trim() !== '' && !isDefaultSessionTitle(summaryTitle)) {
+    return summaryTitle;
+  }
+  if (legacyTitle !== null && legacyTitle.trim() !== '' && !isDefaultSessionTitle(legacyTitle)) {
+    return legacyTitle;
+  }
+  return summaryTitle ?? legacyTitle;
+}
+
+/**
+ * A summary that Session Sync holds before it adopts the chat reports a null status, title, or
+ * platform; the scoped legacy row for the same session still has them. A real value the summary
+ * reports always wins, matching the router's `manifestChatStatus`.
  */
 function chatWithLegacyFields(chat: ManifestChat, legacy: LegacyChatRow | undefined): ManifestChat {
   if (legacy === undefined) return chat;
   return {
     ...chat,
+    title: preferredChatTitle(chat.title, legacy.title),
     sessionStatus: chat.sessionStatus ?? legacy.sessionStatus,
     sessionStatusUpdatedAt: chat.sessionStatusUpdatedAt ?? legacy.sessionStatusUpdatedAt,
     createdOnPlatform: chat.createdOnPlatform ?? legacy.createdOnPlatform,
@@ -733,9 +753,12 @@ function legacyEntryChat(
 ): ManifestChat {
   return summary === undefined
     ? legacyChatOf(legacy, run)
-    : chatWithRuntimeId(
-        manifestChatOf(legacy.sessionId, legacy.createdAt, summary, run),
-        legacy.cloudAgentSessionId
+    : chatWithLegacyFields(
+        chatWithRuntimeId(
+          manifestChatOf(legacy.sessionId, legacy.createdAt, summary, run),
+          legacy.cloudAgentSessionId
+        ),
+        legacy
       );
 }
 

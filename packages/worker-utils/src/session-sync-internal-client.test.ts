@@ -263,4 +263,38 @@ describe('Session Sync internal client', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(cancelled).toBe(true);
   });
+
+  it('forwards generatedTitle on metadata updates and rejects setting both title and generatedTitle', async () => {
+    let body: unknown;
+    const internal = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        body = JSON.parse(init?.body as string);
+        return Response.json({ session: { ...binding, title: 'Generated title' } });
+      }) as unknown as typeof fetch,
+    });
+
+    await expect(
+      internal.updateHostedMetadata('ses_1', {
+        version: 1,
+        principal,
+        generatedTitle: 'Generated title',
+      })
+    ).resolves.toMatchObject({ ok: true, value: { session: { title: 'Generated title' } } });
+    expect(body).toEqual({
+      version: 1,
+      principal,
+      generatedTitle: 'Generated title',
+    });
+
+    expect(() =>
+      internal.updateHostedMetadata('ses_1', {
+        version: 1,
+        principal,
+        title: 'Manual title',
+        generatedTitle: 'Generated title',
+      })
+    ).toThrow(/cannot both be set/);
+  });
 });

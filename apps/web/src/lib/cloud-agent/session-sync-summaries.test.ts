@@ -1,7 +1,27 @@
-import { describe, expect, it, jest } from '@jest/globals';
 import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
+import type * as ServiceSenderAuthModule from '@kilocode/web-shared/lib/service-sender-auth';
+
+const mockServiceSenderHeaders = jest.fn();
+
+jest.mock('@/lib/web-config.server', () => ({
+  SESSION_SYNC_WORKER_URL: 'http://127.0.0.1:11917',
+}));
+
+jest.mock('@kilocode/web-shared/lib/service-sender-auth', () => {
+  const actual = jest.requireActual<typeof ServiceSenderAuthModule>(
+    '@kilocode/web-shared/lib/service-sender-auth'
+  );
+  return {
+    ...actual,
+    serviceSenderHeaders: (...args: unknown[]) => mockServiceSenderHeaders(...args),
+  };
+});
+
+import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
 import {
   collectSessionSummaryPages,
+  listHostedSessionSummaries,
+  withTransientSummaryRetry,
   type HostedListPage,
   type HostedSummaryRead,
 } from './session-sync-summaries';
@@ -48,7 +68,7 @@ describe('collectSessionSummaryPages', () => {
   it('deduplicates a session the index answers on two pages', async () => {
     const duplicate = summary('ses_aaaaaaaaaaaaaaaaaaaaaaaaaa');
     const fetchPage = jest
-      .fn<(cursor: string | undefined) => Promise<HostedSummaryRead<HostedListPage>>>()
+      .fn<Promise<HostedSummaryRead<HostedListPage>>, [string | undefined]>()
       .mockResolvedValueOnce({ ok: true, value: { summaries: [duplicate], nextCursor: 'next' } })
       .mockResolvedValueOnce({ ok: true, value: { summaries: [duplicate], nextCursor: null } });
 
@@ -58,7 +78,7 @@ describe('collectSessionSummaryPages', () => {
 
   it('fails the read when a page fails instead of returning a partial list', async () => {
     const fetchPage = jest
-      .fn<(cursor: string | undefined) => Promise<HostedSummaryRead<HostedListPage>>>()
+      .fn<Promise<HostedSummaryRead<HostedListPage>>, [string | undefined]>()
       .mockResolvedValueOnce({
         ok: true,
         value: { summaries: [summary('ses_aaaaaaaaaaaaaaaaaaaaaaaaaa')], nextCursor: 'next' },
@@ -81,5 +101,132 @@ describe('collectSessionSummaryPages', () => {
     const result = await collectSessionSummaryPages(fetchPage, { maxPages: 3 });
     expect(result.ok && result.value).toHaveLength(3);
     expect(fetchPage).toHaveBeenCalledTimes(3);
+  });
+});
+
+type RetryExecuteResult =
+  | { ok: true; value: string }
+  | { ok: false; status: number | null; code: string; message: string };
+
+describe('withTransientSummaryRetry', () => {
+  it('retries once after a transient 500 or transport error and returns the recovered value', async () => {
+    const sleep = jest.fn(async (_ms: number) => undefined);
+    const execute = jest
+      .fn<Promise<RetryExecuteResult>, [number]>()
+      .mockResolvedValueOnce({ ok: false, status: 500, code: 'http_error', message: 'boom' })
+      .mockResolvedValueOnce({ ok: true, value: 'recovered' });
+
+    const result = await withTransientSummaryRetry(execute, { retryDelayMs: 50, sleep });
+
+    expect(result).toEqual({ ok: true, value: 'recovered' });
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(sleep).toHaveBeenCalledWith(50);
+  });
+
+  it('retries once after a transport error and surfaces the second failure when still broken', async () => {
+    const sleep = jest.fn(async (_ms: number) => undefined);
+    const execute = jest
+      .fn<Promise<RetryExecuteResult>, [number]>()
+      .mockResolvedValueOnce({ ok: false, status: null, code: 'transport_error', message: 'reset' })
+      .mockResolvedValueOnce({ ok: false, status: 503, code: 'http_error', message: 'busy' });
+
+    const result = await withTransientSummaryRetry(execute, { retryDelayMs: 25, sleep });
+
+    expect(result).toEqual({ ok: false, failure: { reason: 'http_error', status: 503 } });
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry a 4xx rejection', async () => {
+    const sleep = jest.fn(async (_ms: number) => undefined);
+    const execute = jest
+      .fn<Promise<RetryExecuteResult>, [number]>()
+      .mockResolvedValueOnce({ ok: false, status: 403, code: 'forbidden', message: 'denied' });
+
+    const result = await withTransientSummaryRetry(execute, { retryDelayMs: 50, sleep });
+
+    expect(result).toEqual({ ok: false, failure: { reason: 'rejected', status: 403 } });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('caps per-attempt timeout to deadlineAt and skips retry when budget is nearly exhausted', async () => {
+    let clock = 1_000;
+    const sleep = jest.fn(async (ms: number) => {
+      clock += ms;
+    });
+    const timeouts: number[] = [];
+    const execute = jest.fn(async (timeoutMs: number) => {
+      timeouts.push(timeoutMs);
+      clock += 750;
+      return { ok: false as const, status: 500, code: 'http_error', message: 'boom' };
+    });
+
+    const result = await withTransientSummaryRetry(execute, {
+      deadlineAt: 2_000,
+      maxTimeoutMs: 5_000,
+      retryDelayMs: 100,
+      sleep,
+      now: () => clock,
+    });
+
+    expect(result).toEqual({ ok: false, failure: { reason: 'http_error', status: 500 } });
+    expect(timeouts).toEqual([1_000]);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+});
+
+describe('listHostedSessionSummaries credential classification', () => {
+  const originalVercelEnv = process.env.VERCEL_ENV;
+  const originalVercelTargetEnv = process.env.VERCEL_TARGET_ENV;
+
+  beforeEach(() => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+  });
+
+  afterEach(() => {
+    if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = originalVercelEnv;
+    if (originalVercelTargetEnv === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = originalVercelTargetEnv;
+    mockServiceSenderHeaders.mockReset();
+    jest.restoreAllMocks();
+  });
+
+  it('classifies a refused STS policy error as sender_refused instead of credential_unavailable', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockServiceSenderHeaders.mockRejectedValueOnce(
+      new ServiceSenderCredentialError({ kind: 'refused', reason: 'scope_denied' })
+    );
+
+    const result = await listHostedSessionSummaries({
+      userId: 'user-1',
+      organizationId: null,
+    });
+
+    expect(mockServiceSenderHeaders).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      ok: false,
+      failure: { reason: 'sender_refused', status: null },
+    });
+  });
+
+  it('classifies a transient STS mint outage as credential_unavailable', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockServiceSenderHeaders.mockRejectedValueOnce(
+      new ServiceSenderCredentialError({ kind: 'unavailable', reason: 'mint_failed' })
+    );
+
+    const result = await listHostedSessionSummaries({
+      userId: 'user-1',
+      organizationId: null,
+    });
+
+    expect(mockServiceSenderHeaders).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      ok: false,
+      failure: { reason: 'credential_unavailable', status: null },
+    });
   });
 });

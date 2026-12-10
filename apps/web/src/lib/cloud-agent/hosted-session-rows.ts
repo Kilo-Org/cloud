@@ -10,6 +10,7 @@ import type { WorkerDb } from '@kilocode/db/client';
 import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
 import {
   CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
+  isDefaultSessionTitle,
   sessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { decodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
@@ -17,6 +18,7 @@ import {
   getHostedSessionSummaries,
   listHostedSessionSummaries,
   lookupHostedSessionSummary,
+  type HostedSummaryFailure,
 } from './session-sync-summaries';
 import {
   findManifestWorkspaceForCloudAgentSession,
@@ -56,6 +58,7 @@ export type HostedSessionCandidatesQuery = {
   search?: string;
   activeOrRecentSince?: number;
   limit: number;
+  deadlineAt?: number;
 };
 
 /** One tenant read per scope: personal first, then each live organization the caller can reach. */
@@ -115,7 +118,7 @@ async function readWorktreeSessionIdsMatching(
 export async function readHostedSessionCandidates(
   database: Database,
   query: HostedSessionCandidatesQuery
-): Promise<{ ok: boolean; candidates: HostedSessionCandidate[] }> {
+): Promise<{ ok: boolean; candidates: HostedSessionCandidate[]; failure?: HostedSummaryFailure }> {
   const scopes = await candidateScopes(database, query);
   const summaries = new Map<string, SessionSummary>();
   const addSummaries = (values: readonly SessionSummary[]) => {
@@ -135,8 +138,9 @@ export async function readHostedSessionCandidates(
       ...(query.activeOrRecentSince === undefined
         ? {}
         : { activeOrRecentSince: query.activeOrRecentSince }),
+      ...(query.deadlineAt === undefined ? {} : { deadlineAt: query.deadlineAt }),
     });
-    if (!read.ok) return { ok: false, candidates: [] };
+    if (!read.ok) return { ok: false, failure: read.failure, candidates: [] };
     addSummaries(read.value);
 
     if (query.search !== undefined) {
@@ -145,14 +149,18 @@ export async function readHostedSessionCandidates(
         await readWorktreeSessionIdsMatching(database, scope, query.search)
       ).filter(id => !known.has(id));
       if (workspaceIds.length > 0) {
-        const extra = await getHostedSessionSummaries(scope, workspaceIds);
-        if (!extra.ok) return { ok: false, candidates: [] };
+        const extra = await getHostedSessionSummaries(scope, workspaceIds, {
+          deadlineAt: query.deadlineAt,
+        });
+        if (!extra.ok) return { ok: false, failure: extra.failure, candidates: [] };
         addSummaries(extra.value);
       }
       // The index searches titles only, so a full session id is looked up directly.
       if (exactId !== null && exactId.success && !summaries.has(exactId.data)) {
-        const exact = await getHostedSessionSummaries(scope, [exactId.data]);
-        if (!exact.ok) return { ok: false, candidates: [] };
+        const exact = await getHostedSessionSummaries(scope, [exactId.data], {
+          deadlineAt: query.deadlineAt,
+        });
+        if (!exact.ok) return { ok: false, failure: exact.failure, candidates: [] };
         addSummaries(exact.value);
       }
     }
@@ -296,9 +304,13 @@ export async function readHostedSessionRow(
     .limit(1);
   const createdAt = new Date(summary.createdAt).toISOString();
   const updatedAt = new Date(summary.updatedAt).toISOString();
-  // The displayed cost keeps its dual-written source until a Session Sync replacement exists.
-  const [legacyCost] = await database
-    .select({ totalCostMicrodollars: cli_sessions_v2.total_cost_microdollars })
+  // Cost keeps its dual-written source until a Session Sync replacement exists, and sessions
+  // created before generated titles were mirrored to Session Sync keep their legacy title here.
+  const [legacy] = await database
+    .select({
+      totalCostMicrodollars: cli_sessions_v2.total_cost_microdollars,
+      title: cli_sessions_v2.title,
+    })
     .from(cli_sessions_v2)
     .where(
       and(
@@ -307,6 +319,15 @@ export async function readHostedSessionRow(
       )
     )
     .limit(1);
+  const resolvedTitle =
+    summary.title !== null && summary.title.trim() !== '' && !isDefaultSessionTitle(summary.title)
+      ? summary.title
+      : legacy?.title !== undefined &&
+          legacy.title !== null &&
+          legacy.title.trim() !== '' &&
+          !isDefaultSessionTitle(legacy.title)
+        ? legacy.title
+        : (summary.title ?? legacy?.title ?? null);
 
   return {
     organizationId,
@@ -314,7 +335,7 @@ export async function readHostedSessionRow(
       session_id: summary.sessionID,
       kilo_user_id: userId,
       version: CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2,
-      title: summary.title,
+      title: resolvedTitle,
       public_id: shared?.publicId ?? null,
       parent_session_id: null,
       organization_id: organizationId,
@@ -337,7 +358,7 @@ export async function readHostedSessionRow(
         summary.statusUpdatedAt === null ? null : new Date(summary.statusUpdatedAt).toISOString(),
       status_transition_id: null,
       last_activity_at: new Date(summary.lastActivityAt).toISOString(),
-      total_cost_microdollars: legacyCost?.totalCostMicrodollars ?? null,
+      total_cost_microdollars: legacy?.totalCostMicrodollars ?? null,
       live_summary: null,
       briefing_excerpt: null,
       briefing_excerpt_scope_changed_at: null,

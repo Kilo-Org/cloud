@@ -10,6 +10,7 @@ import type { SessionNotification } from '../../notifications/protocol';
 import type { Principal } from '../../protocol';
 import { snapshot, setHostedStatus } from './notifications';
 import {
+  effectiveTitle,
   isHosted,
   KEY,
   load,
@@ -26,6 +27,15 @@ export const HOSTED_RETENTION: SessionSyncRetentionPolicy = 'hosted_explicit';
 
 export function boundedTitle(title: string): string {
   return title.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, '');
+}
+
+const DEFAULT_SESSION_TITLE_PATTERN =
+  /^(New session - |Child session - )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+function isPlaceholderTitle(title: string | null): boolean {
+  if (title === null) return true;
+  const trimmed = title.trim();
+  return trimmed === '' || DEFAULT_SESSION_TITLE_PATTERN.test(trimmed);
 }
 
 /**
@@ -280,8 +290,17 @@ export function updateMetadata(
       values.title_override = next;
       titleChanged = true;
     }
+  } else if (request.generatedTitle !== undefined) {
+    const candidate = boundedTitle(request.generatedTitle.trim());
+    if (
+      candidate !== '' &&
+      !isPlaceholderTitle(candidate) &&
+      isPlaceholderTitle(effectiveTitle(db, meta))
+    ) {
+      values.title_override = candidate;
+      titleChanged = true;
+    }
   }
-
   const statusChanged =
     request.status === undefined ? false : setHostedStatus(db, meta, request.status, now).changed;
 

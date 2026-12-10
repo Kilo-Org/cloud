@@ -423,6 +423,50 @@ describe('manifest workspace hydration', () => {
       closedChatCount: 0,
     });
   });
+
+  it('falls back to legacy cli_sessions_v2.title when Session Sync summary has no real title', async () => {
+    await db.insert(cli_sessions_v2).values({
+      session_id: SESSION_1,
+      kilo_user_id: USER_ID,
+      version: 2,
+      title: 'Generated legacy title',
+      cloud_agent_session_id: CLOUD_1,
+      cloud_agent_worktree_id: WORKTREE,
+      created_on_platform: 'cloud-agent-web',
+      created_at: at(3 * DAY),
+      updated_at: at(60_000),
+    });
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        const found = summaries.get(id);
+        if (found === undefined) return [];
+        return [id === SESSION_1 ? { ...found, title: null } : found];
+      }),
+    }));
+
+    const [hydrated] = await hydrateWorkspaceSummaries(scope, [WORKTREE]);
+    expect(hydrated?.rootTitle).toBe('Generated legacy title');
+
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 10,
+      sessionId: SESSION_1,
+    });
+    expect(page.chats[0]?.title).toBe('Generated legacy title');
+
+    // Once Session Sync carries a real title, it takes precedence over the legacy row.
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        const found = summaries.get(id);
+        if (found === undefined) return [];
+        return [id === SESSION_1 ? { ...found, title: 'Renamed in Session Sync' } : found];
+      }),
+    }));
+    const [renamed] = await hydrateWorkspaceSummaries(scope, [WORKTREE]);
+    expect(renamed?.rootTitle).toBe('Renamed in Session Sync');
+  });
 });
 
 describe('manifest tab paging', () => {

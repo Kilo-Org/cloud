@@ -1405,6 +1405,117 @@ describe('hosted metadata', () => {
     expect(await title()).toBe('Renamed');
   });
 
+  it('applies generatedTitle only when no real title exists and never overwrites a user rename', async () => {
+    const principal = personal(`hosted-generated-title-${crypto.randomUUID()}`);
+    const { sessionID, stub, sourceID } = await precreated(principal);
+    const summary = () =>
+      getTenantStub(testEnv, { type: 'user', id: principal.userID }).lookupSession({
+        sessionID,
+      });
+
+    // Fresh session with null title accepts generatedTitle and updates the tenant summary index.
+    expect(
+      await stub.updateHostedMetadata({
+        sessionID,
+        request: { version: 1, principal, generatedTitle: 'Fix login form validation' },
+      })
+    ).toMatchObject({ ok: true, value: { session: { title: 'Fix login form validation' } } });
+    expect(await summary()).toMatchObject({
+      ok: true,
+      value: { title: 'Fix login form validation' },
+    });
+
+    // A second generatedTitle does not overwrite the existing title.
+    expect(
+      await stub.updateHostedMetadata({
+        sessionID,
+        request: { version: 1, principal, generatedTitle: 'Different generated title' },
+      })
+    ).toMatchObject({ ok: true, value: { session: { title: 'Fix login form validation' } } });
+
+    // A user rename still overrides a generatedTitle, and a late generatedTitle never clobbers it.
+    expect(
+      await stub.updateHostedMetadata({
+        sessionID,
+        request: { version: 1, principal, title: 'User rename' },
+      })
+    ).toMatchObject({ ok: true, value: { session: { title: 'User rename' } } });
+    expect(
+      await stub.updateHostedMetadata({
+        sessionID,
+        request: { version: 1, principal, generatedTitle: 'Late generated title' },
+      })
+    ).toMatchObject({ ok: true, value: { session: { title: 'User rename' } } });
+
+    // A session whose CLI entity only holds the creation placeholder still accepts generatedTitle.
+    const placeholderSession = await precreated(principal);
+    await placeholderSession.stub.register(
+      {
+        principal,
+        sessionID: placeholderSession.sessionID,
+        request: { version: 1, sourceID: placeholderSession.sourceID },
+      },
+      producer(ALLOCATION_A, 1)
+    );
+    await placeholderSession.stub.applyBatch(
+      {
+        principal,
+        sessionID: placeholderSession.sessionID,
+        body: JSON.stringify(
+          batch(placeholderSession.sourceID, 0, 1, [
+            {
+              op: 'put',
+              kind: 'session',
+              id: placeholderSession.sessionID,
+              value: { title: 'New session - 2026-12-10T18:00:00.000Z' },
+            },
+          ])
+        ),
+      },
+      producer(ALLOCATION_A, 1)
+    );
+    expect(
+      await placeholderSession.stub.updateHostedMetadata({
+        sessionID: placeholderSession.sessionID,
+        request: { version: 1, principal, generatedTitle: 'Replace placeholder title' },
+      })
+    ).toMatchObject({ ok: true, value: { session: { title: 'Replace placeholder title' } } });
+
+    // A session whose CLI entity already carries a real title is untouched by generatedTitle.
+    const cliTitled = await precreated(principal);
+    await cliTitled.stub.register(
+      {
+        principal,
+        sessionID: cliTitled.sessionID,
+        request: { version: 1, sourceID },
+      },
+      producer(ALLOCATION_A, 1)
+    );
+    await cliTitled.stub.applyBatch(
+      {
+        principal,
+        sessionID: cliTitled.sessionID,
+        body: JSON.stringify(
+          batch(sourceID, 0, 1, [
+            {
+              op: 'put',
+              kind: 'session',
+              id: cliTitled.sessionID,
+              value: { title: 'Existing CLI title' },
+            },
+          ])
+        ),
+      },
+      producer(ALLOCATION_A, 1)
+    );
+    expect(
+      await cliTitled.stub.updateHostedMetadata({
+        sessionID: cliTitled.sessionID,
+        request: { version: 1, principal, generatedTitle: 'Should not clobber CLI title' },
+      })
+    ).toMatchObject({ ok: true, value: { session: { title: 'Existing CLI title' } } });
+  });
+
   it('updates hosted status and coalesces activity summaries', async () => {
     const principal = personal(`hosted-activity-${crypto.randomUUID()}`);
     const { sessionID, stub } = await precreated(principal);

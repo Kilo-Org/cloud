@@ -1432,11 +1432,13 @@ export function consentPage(view: ConsentView): Response {
         ? '<p class="notice notice-warning" role="alert">Your account has no organization this app can use.</p>\n'
         : '';
   const requestedAccess =
-    view.lines.length === 0
-      ? ''
-      : `<ul class="details">${view.lines.map(line => `<li>${escapeHtml(line.text)}</li>`).join('')}</ul>\n`;
+    noEligibleOrganization && view.lines.length > 0
+      ? `\n<dt>Access requested</dt><dd><ul>${view.lines
+          .map(line => `<li>${escapeHtml(line.text)}</li>`)
+          .join('')}</ul></dd>`
+      : '';
   const formBody = noEligibleOrganization
-    ? `${confirmationField(view.confirmation)}${requestedAccess}<div class="actions">
+    ? `${confirmationField(view.confirmation)}<div class="actions">
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
 </div>`
     : `${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE, { required: requiresStepUp, consentedOrgs: view.consentedOrgs })}${consentBoxes(view.lines, view.checkedScopes)}
@@ -1451,7 +1453,7 @@ export function consentPage(view: ConsentView): Response {
 <dl class="details">
 <dt>App</dt><dd>${escapeHtml(view.clientName)}</dd>
 <dt>Registered at</dt><dd><code>${escapeHtml(view.clientId)}</code></dd>${org}
-<dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>
+<dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>${requestedAccess}
 </dl>
 <form method="post" id="consent-form" data-session-id="${escapeHtml(view.sessionId)}">
 ${formBody}

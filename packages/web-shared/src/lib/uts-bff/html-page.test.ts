@@ -259,13 +259,21 @@ describe('browserSessionResponse html', () => {
     );
   });
 
-  test('html retryAfterSeconds alone emits both the header and the wait guidance', async () => {
-    const response = browserSessionResponse({
+  test('retryAfterSeconds emits both header and wait guidance whether passed on html or top level', async () => {
+    const fromHtml = browserSessionResponse({
       status: 503,
       html: { title: 'T', message: 'Not yet.', retryAfterSeconds: 7 },
     });
-    expect(response.headers.get('Retry-After')).toBe('7');
-    expect(await response.text()).toContain('Wait 7 seconds, then try again.');
+    expect(fromHtml.headers.get('Retry-After')).toBe('7');
+    expect(await fromHtml.text()).toContain('Wait 7 seconds, then try again.');
+
+    const fromTopLevel = browserSessionResponse({
+      status: 503,
+      retryAfterSeconds: 30,
+      html: { title: 'T', message: 'Not yet.' },
+    });
+    expect(fromTopLevel.headers.get('Retry-After')).toBe('30');
+    expect(await fromTopLevel.text()).toContain('Wait 30 seconds, then try again.');
   });
 
   test('json and text bodies keep their content types', async () => {

@@ -2123,20 +2123,29 @@ describe('prompt=consent review-only retries', () => {
       hasFreshGateStepUp: async () => false,
       exactConsentedOrganizations: async () => new Set<string | null>(),
     });
+    const now = Date.now();
+    const staleSession = { ...session, authTime: new Date(now - 11 * 60_000) };
     const noOrgRetry = await consentStep(
       {
         config,
         thirdParty: emptyStore.access,
         scopes: orgOnlyRegistry,
         organizationPickerEnabled: true,
+        now: () => now,
       },
       noSignInMethods
-    )(new Request(`${authorizeUrl}&prompt=consent&retry_org=${orgB}`), orgOnlyPending, session);
+    )(
+      new Request(`${authorizeUrl}&prompt=consent&retry_org=${orgB}`),
+      orgOnlyPending,
+      staleSession
+    );
     if (noOrgRetry.status !== 'interaction') throw new Error('expected the consent page');
     const noOrgHtml = await noOrgRetry.response.text();
     expect(noOrgHtml).toContain('The requested organization is not available');
     expect(noOrgHtml).toContain('your account has no organization this app can use');
-    expect(noOrgHtml).toContain('Manage organization settings');
+    expect(noOrgHtml).toContain(
+      '<dt>Access requested</dt><dd><ul><li>Manage organization settings</li></ul></dd>'
+    );
     expect(noOrgHtml).not.toContain('Choose another option below');
     expect(noOrgHtml).not.toContain('needs a passkey check, which needs JavaScript');
     expect(noOrgHtml).not.toContain('id="consent-allow"');

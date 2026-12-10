@@ -7,6 +7,12 @@ import { cloudAgentSessionIdSchema } from './cloud-agent-session-scope';
  * read trigger, so a replayed or out-of-order frame converges with the
  * bootstrap read instead of duplicating rows.
  *
+ * The producer always sends the sandbox snapshot; session-ingest decides
+ * whether the frame may carry it. A personal session's frame keeps it; an
+ * organization session's frame is a routing-only read trigger, because the
+ * account-wide socket must not deliver the snapshot the organization read
+ * authorizes per recipient.
+ *
  * `sandbox` stays opaque here: session-ingest owns the transport and the web
  * client validates the snapshot with its own schema, so this package does not
  * duplicate the sandbox-status domain shape.
@@ -92,6 +98,11 @@ export const cloudSandboxStatusEventSchema = z.object({
   /** Shared worktree scope; an older producer omits it and the client keys by session. */
   worktreeId: z.string().nullable().optional(),
   organizationId: z.string().nullable(),
-  sandbox: z.unknown(),
+  /**
+   * Present on a personal frame only. An organization frame is a read trigger:
+   * the snapshot stays on the authorized `getSandboxStatus` read, so the
+   * account-wide socket never carries it.
+   */
+  sandbox: z.unknown().optional(),
 });
 export type CloudSandboxStatusEvent = z.infer<typeof cloudSandboxStatusEventSchema>;

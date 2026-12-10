@@ -8,14 +8,26 @@ import type { useLiveSessionPush as UseLiveSessionPush } from './useLiveSessionP
 
 type Listener = (event: { event: string; data?: unknown }) => void;
 
-const readSandboxStatus = jest.fn(async (_input: { cloudAgentSessionId: string }) => ({
+const personalSandboxSnapshot = {
   status: 'sleeping',
   provider: 'Cloudflare',
   observedAt: 1,
   detailCode: 'sandbox_stopped',
   inactivityTimeoutMs: 300_000,
   estimatedSleepAt: null,
-}));
+};
+
+const readPersonalSandboxStatus = jest.fn(
+  async (_input: { cloudAgentSessionId: string }, _options?: { signal?: AbortSignal }) =>
+    personalSandboxSnapshot
+);
+const readOrganizationSandboxStatus = jest.fn(
+  async (
+    _input: { cloudAgentSessionId: string; organizationId: string },
+    _options?: { signal?: AbortSignal }
+  ) => personalSandboxSnapshot
+);
+const readSandboxStatus = readPersonalSandboxStatus;
 const emitter: { system?: Listener; connection?: (connected: boolean) => void } = {};
 const manager = { refreshBackgroundActivity: jest.fn() };
 
@@ -26,11 +38,11 @@ jest.mock('@/lib/trpc/utils', () => ({
   }),
   useRawTRPCClient: () => ({
     cloudAgentNext: {
-      getSandboxStatus: { query: readSandboxStatus },
+      getSandboxStatus: { query: readPersonalSandboxStatus },
     },
     organizations: {
       cloudAgentNext: {
-        getSandboxStatus: { query: readSandboxStatus },
+        getSandboxStatus: { query: readOrganizationSandboxStatus },
       },
     },
   }),
@@ -113,7 +125,7 @@ function installDom() {
   };
 }
 
-describe('useLiveSessionPush on a workspace-only page', () => {
+describe('useLiveSessionPush', () => {
   let root: Root;
   let dom: ReturnType<typeof installDom>;
   let queryClient: QueryClient;
@@ -132,6 +144,28 @@ describe('useLiveSessionPush on a workspace-only page', () => {
     act(() =>
       root.render(
         createElement(QueryClientProvider, { client: queryClient }, createElement(Harness))
+      )
+    );
+  }
+
+  function OrganizationHarness() {
+    useLiveSessionPush({
+      cloudAgentSessionId: 'workspace_page',
+      sandboxSessionId: 'workspace_page',
+      sandboxScopeId: 'worktree_shared',
+      organizationId: 'org-1',
+    });
+    return null;
+  }
+
+  function renderOrganization() {
+    act(() =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(OrganizationHarness)
+        )
       )
     );
   }
@@ -171,7 +205,7 @@ describe('useLiveSessionPush on a workspace-only page', () => {
     await settle();
 
     expect(readSandboxStatus).toHaveBeenCalledTimes(1);
-    expect(readSandboxStatus).toHaveBeenCalledWith({
+    expect(readSandboxStatus.mock.calls[0]?.[0]).toEqual({
       cloudAgentSessionId: 'workspace_workspace-only',
     });
     expect(snapshots.at(-1)).toMatchObject({ status: 'sleeping', observedAt: 1 });
@@ -267,5 +301,126 @@ describe('useLiveSessionPush on a workspace-only page', () => {
     });
     await settle();
     expect(readSandboxStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it('reads the authorized organization status when a sibling worktree frame arrives', async () => {
+    const snapshots: unknown[] = [];
+    const off = subscribeSandboxStatus({
+      scopeId: 'worktree_shared',
+      onSnapshot: snapshot => snapshots.push(snapshot),
+      onDisconnected: () => undefined,
+    });
+    renderOrganization();
+    await settle();
+    expect(readOrganizationSandboxStatus).toHaveBeenCalledTimes(1);
+    expect(readOrganizationSandboxStatus.mock.calls[0]?.[0]).toEqual({
+      cloudAgentSessionId: 'workspace_page',
+      organizationId: 'org-1',
+    });
+
+    readOrganizationSandboxStatus.mockResolvedValueOnce({
+      status: 'active',
+      provider: 'Cloudflare',
+      observedAt: 2,
+      detailCode: 'sandbox_ready',
+      inactivityTimeoutMs: 300_000,
+      estimatedSleepAt: null,
+    });
+    await act(async () => {
+      emitter.system?.({
+        event: 'cloud.sandbox.status',
+        data: {
+          v: 1,
+          cloudAgentSessionId: 'workspace_sibling',
+          worktreeId: 'worktree_shared',
+          organizationId: 'org-1',
+        },
+      });
+    });
+    await settle();
+
+    expect(readOrganizationSandboxStatus).toHaveBeenCalledTimes(2);
+    expect(readOrganizationSandboxStatus.mock.calls[1]?.[0]).toEqual({
+      cloudAgentSessionId: 'workspace_page',
+      organizationId: 'org-1',
+    });
+    expect(readSandboxStatus).not.toHaveBeenCalled();
+    expect(snapshots.at(-1)).toMatchObject({ status: 'active', observedAt: 2 });
+    off();
+  });
+
+  it('publishes nothing and never reads personally when the organization read is refused', async () => {
+    const snapshots: unknown[] = [];
+    const off = subscribeSandboxStatus({
+      scopeId: 'worktree_shared',
+      onSnapshot: snapshot => snapshots.push(snapshot),
+      onDisconnected: () => undefined,
+    });
+    renderOrganization();
+    await settle();
+    const settledSnapshots = snapshots.length;
+
+    readOrganizationSandboxStatus.mockRejectedValueOnce(new Error('FORBIDDEN'));
+    await act(async () => {
+      emitter.system?.({
+        event: 'cloud.sandbox.status',
+        data: {
+          v: 1,
+          cloudAgentSessionId: 'workspace_page',
+          worktreeId: 'worktree_shared',
+          organizationId: 'org-1',
+        },
+      });
+    });
+    await settle();
+
+    expect(readOrganizationSandboxStatus).toHaveBeenCalledTimes(2);
+    expect(readSandboxStatus).not.toHaveBeenCalled();
+    expect(snapshots.length).toBe(settledSnapshots);
+    off();
+  });
+
+  it('cancels a delayed wakeup read before refetching it on a socket reconnect', async () => {
+    type WakeupRead = { resolve: (value: unknown) => void; reject: (error: Error) => void };
+    const wakeupReads: WakeupRead[] = [];
+    const aborted: boolean[] = [];
+    function ReconnectHarness() {
+      useLiveSessionPush({
+        cloudAgentSessionId: 'workspace_chat',
+        sandboxSessionId: 'workspace_chat',
+        sandboxScopeId: 'worktree_shared',
+        organizationId: undefined,
+      });
+      useQuery({
+        queryKey: ['wakeup', 'personal'],
+        queryFn: ({ signal }: { signal?: AbortSignal }) =>
+          new Promise<unknown>((resolve, reject) => {
+            wakeupReads.push({ resolve, reject });
+            signal?.addEventListener('abort', () => {
+              aborted.push(true);
+              reject(new DOMException('aborted', 'AbortError'));
+            });
+          }),
+      });
+      return null;
+    }
+    act(() =>
+      root.render(
+        createElement(QueryClientProvider, { client: queryClient }, createElement(ReconnectHarness))
+      )
+    );
+    await settle();
+    expect(wakeupReads).toHaveLength(1);
+
+    await act(async () => {
+      emitter.connection?.(false);
+      emitter.connection?.(true);
+    });
+    await settle();
+
+    expect(aborted).toContain(true);
+    expect(wakeupReads.length).toBeGreaterThanOrEqual(2);
+    wakeupReads.at(-1)?.resolve(null);
+    await settle();
   });
 });

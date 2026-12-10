@@ -913,16 +913,30 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
                 organizationId: accessible.organizationId,
               },
             }
-          : {
-              type: 'cloud.sandbox.status',
-              data: {
-                v: 1,
-                cloudAgentSessionId: update.cloudAgentSessionId,
-                worktreeId: update.worktreeId,
-                organizationId: accessible.organizationId,
-                sandbox: update.sandbox,
-              },
-            };
+          : accessible.organizationId === null
+            ? {
+                type: 'cloud.sandbox.status',
+                data: {
+                  v: 1,
+                  cloudAgentSessionId: update.cloudAgentSessionId,
+                  worktreeId: update.worktreeId,
+                  organizationId: null,
+                  sandbox: update.sandbox,
+                },
+              }
+            : {
+                // An organization frame is a read trigger: the account-wide
+                // socket delivers it to every non-subscription socket of the
+                // owner, but only the authorized organization read proves the
+                // shared worktree. Routing fields let a matching page read.
+                type: 'cloud.sandbox.status',
+                data: {
+                  v: 1,
+                  cloudAgentSessionId: update.cloudAgentSessionId,
+                  worktreeId: update.worktreeId,
+                  organizationId: accessible.organizationId,
+                },
+              };
     // A live-state publication is a replacement snapshot or a read trigger, so
     // a failed fan-out is recoverable by the caller's next publication and the
     // browser's connect/reconnect read. It must not fail the producer.

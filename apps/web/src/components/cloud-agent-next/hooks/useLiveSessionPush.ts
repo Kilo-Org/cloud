@@ -17,10 +17,12 @@ import { publishSandboxStatusDisconnected, publishSandboxStatusPush } from '../s
  *
  * The socket is the only transport: a wakeup frame invalidates the exact
  * `getWakeup` key so the authoritative snapshot is read, a background-activity
- * frame asks the SDK to read the wrapper inventory, and a sandbox-status frame
- * feeds every subscriber. The one read per mount and per socket reconnect is
- * the convergence fallback for frames missed while the socket was down; it is
- * not a timer.
+ * frame asks the SDK to read the wrapper inventory, and a personal
+ * sandbox-status frame feeds every subscriber. An organization sandbox-status
+ * frame is a routing-only read trigger: the authorized organization read
+ * produces the snapshot, and a refused read never falls back to a personal one.
+ * The one read per mount and per socket reconnect is the convergence fallback
+ * for frames missed while the socket was down; it is not a timer.
  */
 export function useLiveSessionPush({
   cloudAgentSessionId,
@@ -67,16 +69,24 @@ export function useLiveSessionPush({
     // A read that resolves after a disconnect (or after this effect was
     // replaced) describes a retired subscription; its snapshot is ignored.
     let readGeneration = 0;
+    let sandboxRead: AbortController | null = null;
+    let sandboxReadPending = false;
+    let lastSandboxReadTriggerAt = 0;
+
     const readSandboxStatus = () => {
-      const generation = readGeneration;
+      sandboxRead?.abort();
+      const controller = new AbortController();
+      sandboxRead = controller;
+      const generation = ++readGeneration;
       const read = organizationId
-        ? trpcClient.organizations.cloudAgentNext.getSandboxStatus.query({
-            cloudAgentSessionId: sessionId,
-            organizationId,
-          })
-        : trpcClient.cloudAgentNext.getSandboxStatus.query({
-            cloudAgentSessionId: sessionId,
-          });
+        ? trpcClient.organizations.cloudAgentNext.getSandboxStatus.query(
+            { cloudAgentSessionId: sessionId, organizationId },
+            { signal: controller.signal }
+          )
+        : trpcClient.cloudAgentNext.getSandboxStatus.query(
+            { cloudAgentSessionId: sessionId },
+            { signal: controller.signal }
+          );
       void read
         .then((snapshot: unknown) => {
           if (generation !== readGeneration) return;
@@ -88,7 +98,33 @@ export function useLiveSessionPush({
               snapshot: parsed.data,
             });
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          if (generation !== readGeneration) return;
+          sandboxRead = null;
+          if (sandboxReadPending) {
+            sandboxReadPending = false;
+            lastSandboxReadTriggerAt = Date.now();
+            readSandboxStatus();
+          }
+        });
+    };
+
+    /**
+     * An organization frame is a read trigger, not a snapshot. Reads are
+     * coalesced to one per short window, and a read still in flight makes the
+     * next trigger wait for it so a burst of frames cannot become a burst of
+     * requests. A refused read stays refused; there is no personal fallback.
+     */
+    const SANDBOX_READ_COALESCE_MS = 250;
+    const triggerSandboxStatusRead = () => {
+      const now = Date.now();
+      if (sandboxRead !== null || now - lastSandboxReadTriggerAt < SANDBOX_READ_COALESCE_MS) {
+        sandboxReadPending = true;
+        return;
+      }
+      lastSandboxReadTriggerAt = now;
+      readSandboxStatus();
     };
 
     // The mount read covers a page opened while the socket is still connecting.
@@ -97,6 +133,9 @@ export function useLiveSessionPush({
     const offConnection = connection.onConnectionChange(connected => {
       if (!connected) {
         readGeneration += 1;
+        sandboxRead?.abort();
+        sandboxRead = null;
+        sandboxReadPending = false;
         publishSandboxStatusDisconnected();
         return;
       }
@@ -109,7 +148,10 @@ export function useLiveSessionPush({
         // The user socket can drop at a job boundary while the chat socket stays
         // open, so the pushed activity change may never arrive.
         manager.refreshBackgroundActivity();
-        if (wakeupKey) void queryClient.invalidateQueries({ queryKey: wakeupKey, exact: true });
+        if (wakeupKey)
+          void queryClient
+            .cancelQueries({ queryKey: wakeupKey, exact: true })
+            .then(() => queryClient.invalidateQueries({ queryKey: wakeupKey, exact: true }));
       }
     });
 
@@ -147,13 +189,32 @@ export function useLiveSessionPush({
       if (event.event === 'cloud.sandbox.status') {
         const parsed = cloudSandboxStatusEventSchema.safeParse(event.data);
         if (!parsed.success) return;
-        const snapshot = baseGetSandboxStatusNextOutputSchema.safeParse(parsed.data.sandbox);
+        const frame = parsed.data;
+        if (frame.organizationId !== null) {
+          // Only a page in the same organization that shows this session or
+          // worktree reads, and the read is the organization procedure: the
+          // authorized answer is the only source of the snapshot here.
+          if (organizationId === undefined || frame.organizationId !== organizationId) return;
+          const matchesPage =
+            frame.cloudAgentSessionId === sessionId ||
+            (chatSessionId !== null && frame.cloudAgentSessionId === chatSessionId) ||
+            (frame.worktreeId !== null &&
+              frame.worktreeId !== undefined &&
+              frame.worktreeId === sandboxScope);
+          if (!matchesPage) return;
+          triggerSandboxStatusRead();
+          return;
+        }
+        // A personal frame carries the snapshot; an organization frame never
+        // reaches this branch, so no account-wide frame can feed shared status.
+        if (frame.sandbox === undefined) return;
+        const snapshot = baseGetSandboxStatusNextOutputSchema.safeParse(frame.sandbox);
         if (!snapshot.success) return;
         // Key by the frame's own worktree so every chat of that worktree follows
         // it, not only the chat the page happens to have open.
         publishSandboxStatusPush({
-          scopeId: parsed.data.worktreeId ?? parsed.data.cloudAgentSessionId,
-          sessionId: parsed.data.cloudAgentSessionId,
+          scopeId: frame.worktreeId ?? frame.cloudAgentSessionId,
+          sessionId: frame.cloudAgentSessionId,
           snapshot: snapshot.data,
         });
       }
@@ -166,6 +227,8 @@ export function useLiveSessionPush({
 
     return () => {
       readGeneration += 1;
+      sandboxRead?.abort();
+      sandboxRead = null;
       if (typeof window !== 'undefined') window.removeEventListener('focus', onFocus);
       offEvents();
       offConnection();

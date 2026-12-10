@@ -243,6 +243,60 @@ describe('publishCloudAgentSessionLiveState', () => {
     expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the sandbox snapshot on a personal frame', async () => {
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    await rpc.publishCloudAgentSessionLiveState({
+      kiloUserId,
+      update: {
+        kind: 'sandbox-status',
+        cloudAgentSessionId,
+        worktreeId: 'worktree-1',
+        sandbox: { status: 'active', observedAt: 2 },
+      },
+    });
+
+    expect(notifySessionEvent.mock.calls[0]?.[0]).toEqual({
+      type: 'cloud.sandbox.status',
+      data: {
+        v: 1,
+        cloudAgentSessionId,
+        worktreeId: 'worktree-1',
+        organizationId: null,
+        sandbox: { status: 'active', observedAt: 2 },
+      },
+    });
+  });
+
+  it('publishes an organization sandbox frame as routing fields without the snapshot', async () => {
+    access.mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org-1',
+    });
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    await rpc.publishCloudAgentSessionLiveState({
+      kiloUserId,
+      update: {
+        kind: 'sandbox-status',
+        cloudAgentSessionId,
+        worktreeId: 'worktree-1',
+        sandbox: { status: 'active', observedAt: 2 },
+      },
+    });
+
+    const event = notifySessionEvent.mock.calls[0]?.[0] as {
+      type: string;
+      data: Record<string, unknown>;
+    };
+    expect(event.type).toBe('cloud.sandbox.status');
+    expect(event.data).toEqual({
+      v: 1,
+      cloudAgentSessionId,
+      worktreeId: 'worktree-1',
+      organizationId: 'org-1',
+    });
+    expect('sandbox' in event.data).toBe(false);
+  });
+
   it('rejects a wakeup update that still carries a prompt', async () => {
     const rpc = new SessionIngestRPC(ctx, env as never);
     await expect(

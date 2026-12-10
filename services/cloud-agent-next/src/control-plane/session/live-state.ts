@@ -55,9 +55,11 @@ export function dueActivityPublication(
 /**
  * The live-state publication seam for one Session DO. A wakeup or
  * background-activity frame only tells the browser to read (the wakeup prompt
- * stays on `getWakeup`); a sandbox frame is the observed snapshot. Activity
- * frames are coalesced through a stored window so a burst of transcript events
- * cannot become a burst of reads.
+ * stays on `getWakeup`); a personal sandbox frame is the observed snapshot,
+ * while an organization sandbox frame is a routing-only read trigger because
+ * the authorized organization read is the only source of that snapshot.
+ * Activity frames are coalesced through a stored window so a burst of
+ * transcript events cannot become a burst of reads.
  */
 export function createSessionLiveStatePublisher(input: {
   storage: Pick<DurableObjectStorage, 'kv'>;

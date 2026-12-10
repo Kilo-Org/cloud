@@ -705,18 +705,18 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
   it('keeps a candidate when request provider.only excludes managed providers but an org Vercel BYOK key serves a non-training provider', async () => {
     jest.mocked(getModelNonTrainingProviderSlugsIndex).mockResolvedValue(
       nonTrainingIndexOf({
-        'vendor/together-only': ['together'],
+        'vendor/fireworks-only': ['fireworks'],
       })
     );
-    jest.mocked(getModelInferenceUserByokProviders).mockResolvedValueOnce(['togetherai']);
+    jest.mocked(getModelInferenceUserByokProviders).mockResolvedValueOnce(['fireworks']);
     jest.mocked(getStoredByokKeys).mockResolvedValue({
-      keys: [{ providerId: 'togetherai', isEnabled: true } as ByokKeyState],
+      keys: [{ providerId: 'fireworks', isEnabled: true } as ByokKeyState],
       decrypt: jest.fn(),
     } as unknown as StoredByokKeys);
     const orgPolicy = policy({ memberGrant: { mode: 'organization_baseline' } });
 
     await expect(
-      dataCollectionRequiredAutoRoutingCandidates(['vendor/together-only'], {
+      dataCollectionRequiredAutoRoutingCandidates(['vendor/fireworks-only'], {
         policy: orgPolicy,
         requestProvider: { only: ['anthropic'] },
         apiKind: 'chat_completions',
@@ -895,10 +895,9 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
         modelIds: ['synthetic/minimax-m4', 'anthropic/claude'],
       })
     ).resolves.toEqual(['synthetic/minimax-m4']);
-    expect(getStoredByokKeys).toHaveBeenCalledWith(readDb, {
-      type: 'organization',
-      id: member.organizationId,
-    });
+    expect(jest.mocked(getStoredByokKeys).mock.calls).toEqual([
+      [readDb, { type: 'organization', id: member.organizationId }],
+    ]);
     expect(createDirectByokReferenceResolver).toHaveBeenCalledWith([
       expect.objectContaining({ providerId: 'synthetic', serveCatalogModels: true }),
     ]);

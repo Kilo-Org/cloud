@@ -758,8 +758,9 @@ export async function prepareReviewPayload(
     }
 
     // 4. Check for previous completed review (incremental review optimization).
-    // Keep previousHeadSha for prompt diff context, but disable GitHub session
-    // continuation because sendMessageV2 does not refetch refs/pull/<n>/head.
+    // Keep previousHeadSha for prompt diff context, but disable session continuation
+    // for synthetic review refs: sendMessageV2 does not refetch refs/pull/<n>/head
+    // or refs/merge-requests/<iid>/head.
     let previousHeadSha: string | null = null;
     let previousCloudAgentSessionId: string | undefined;
     try {
@@ -801,7 +802,17 @@ export async function prepareReviewPayload(
             );
             break;
           case PLATFORM.GITLAB:
-            previousCloudAgentSessionId = previousReview.session_id;
+            // A merge-request ref is a synthetic ref with no tracking branch, so a
+            // reused session cannot refresh it. The prompt diffs the previous head
+            // against a fresh checkout instead.
+            logExceptInTest(
+              '[prepareReviewPayload] Disabling GitLab session continuation for merge-request-ref checkout safety',
+              {
+                reviewId,
+                previousCloudAgentSessionId: previousReview.session_id,
+                upstreamBranch: getGitLabMergeRequestCheckoutRef(review.pr_number),
+              }
+            );
             break;
         }
       }

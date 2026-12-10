@@ -1545,7 +1545,7 @@ describe('prepareReviewPayload', () => {
     });
   });
 
-  it.each(['unbound', 'bound'])('continues %s GitLab history', async delivery => {
+  it.each(['unbound', 'bound'])('does not continue %s GitLab sessions', async delivery => {
     const bound = delivery === 'bound';
     const verifiedRepositoryId = 'https://gitlab.example.com/-/projects/456';
     const prNumber = 1236;
@@ -1631,8 +1631,10 @@ describe('prepareReviewPayload', () => {
         previousHeadSha: bound ? 'verified-previous-sha' : 'gitlab-previous-sha',
       })
     );
-    expect(payload.previousCloudAgentSessionId).toBe(
-      bound ? 'verified-gitlab-cloud-agent-session' : 'previous-gitlab-cloud-agent-session'
+    expect(payload.previousCloudAgentSessionId).toBeUndefined();
+    expect(logExceptInTest).toHaveBeenCalledWith(
+      '[prepareReviewPayload] Disabling GitLab session continuation for merge-request-ref checkout safety',
+      expect.objectContaining({ reviewId: review.id })
     );
   });
 

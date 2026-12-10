@@ -83,6 +83,9 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/api/auth/callback/google/',
     '/api/auth/callback',
     '/api/auth/%63allback/google',
+    '/api/%61uth/callback/google',
+    '/api/%61uth/uts/start',
+    '/pages-%61uth',
   ])('skips generic CSP, X-Frame-Options and Referrer-Policy on %s', async pathname => {
     const response = await run(pathname);
     expect(response?.headers.get('content-security-policy')).toBeNull();
@@ -116,8 +119,11 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/api/auth/session',
     '/api/auth/csrf',
     '/api/auth/providers',
+    '/api/trpc/foo',
+    '/profile',
+    '/users/sign_in',
   ])(
-    'applies generic X-Frame-Options and Referrer-Policy on non-HTML auth route %s',
+    'applies generic X-Frame-Options and Referrer-Policy on non-HTML-auth route %s',
     async pathname => {
       const response = await run(pathname);
       expect(response?.headers.get('x-frame-options')).toBe('SAMEORIGIN');

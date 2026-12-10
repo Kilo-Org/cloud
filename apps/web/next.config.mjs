@@ -169,10 +169,10 @@ const nextConfig = {
         ],
       },
       {
-        // Apply to all routes. X-Frame-Options and Referrer-Policy live in the sibling rule
-        // below: the four self-contained UTS HTML documents own their exact DENY/no-referrer
-        // (or same-origin Continue) values, which Next's `sendResponse` would otherwise
-        // overwrite with these generic ones.
+        // Apply to all routes. Default `X-Frame-Options` and `Referrer-Policy` are set in
+        // `src/proxy.ts` on the decoded pathname so percent-encoded auth/UTS aliases
+        // (e.g. `/api/%61uth/callback/google`, `/pages-%61uth`) never inherit generic
+        // `SAMEORIGIN` / `strict-origin-when-cross-origin` over a route's own headers.
         source: '/(.*)',
         headers: [
           {
@@ -202,22 +202,6 @@ const nextConfig = {
           {
             key: 'Cross-Origin-Embedder-Policy-Report-Only',
             value: 'require-corp',
-          },
-        ],
-      },
-      {
-        // `/api/auth/*` (including dynamic `[...nextauth]` percent-encoded aliases) and `/pages-auth`
-        // are classified on the decoded pathname in `src/proxy.ts` so every auth HTML document owns
-        // its exact `X-Frame-Options` and `Referrer-Policy` without raw-path drift.
-        source: '/((?!api/auth(?:/.*)?$|pages-auth/?$).*)',
-        headers: [
-          {
-            key: 'X-Frame-Options',
-            value: 'SAMEORIGIN',
-          },
-          {
-            key: 'Referrer-Policy',
-            value: 'strict-origin-when-cross-origin',
           },
         ],
       },

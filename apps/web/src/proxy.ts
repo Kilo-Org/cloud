@@ -61,9 +61,7 @@ function baseProxy(request: NextRequestWithAuth) {
   const normalizedPath = decodedPath.replace(/\/+$/, '') || '/';
   const isUtsSelfContained = Boolean(UTS_SELF_CONTAINED_HTML_PATHS[normalizedPath]);
   const isCallbackPath = /^\/api\/auth\/callback(?:\/|$)/.test(normalizedPath);
-  const isAuthOwnedScope =
-    /^\/api\/auth(?:\/|$)/.test(normalizedPath) || normalizedPath === '/pages-auth';
-  if (isAuthOwnedScope && !isUtsSelfContained && !isCallbackPath) {
+  if (!isUtsSelfContained && !isCallbackPath) {
     response.headers.set('X-Frame-Options', 'SAMEORIGIN');
     response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   }

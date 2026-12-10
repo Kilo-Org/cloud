@@ -8,12 +8,11 @@ export const SESSION_TRANSCRIPT_TOKEN_SCHEME = 'SessionTranscript';
 export const SESSION_TRANSCRIPT_TOKEN_AUDIENCE = 'session-sync:transcript';
 export const SESSION_TRANSCRIPT_TOKEN_ISSUER = 'kilo-web';
 /**
- * Lifetime of a session transcript credential. It must cover one native snapshot read: the
- * reader's total deadline is 120 s, with per-request deadlines inside it, and the verifier also
- * accepts a small clock skew. The verifier rejects a token older or longer-lived than this value,
- * so mint and verification stay on this one bound.
+ * Lifetime of a session transcript credential. The verifier accepts a token no older and no
+ * longer-lived than this, so a reader must finish inside it: the hosted share read caps its
+ * snapshot at 45 s to leave room for clock skew and transit.
  */
-export const SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS = 180;
+export const SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS = 60;
 export const RUNTIME_PROXY_ORIGIN_HEADER = 'x-kilo-runtime-proxy-origin';
 
 export const SESSION_SYNC_LIVE_AUDIENCE = 'session-sync-live';

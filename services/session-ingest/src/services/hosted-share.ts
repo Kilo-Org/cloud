@@ -32,11 +32,12 @@ const SESSION_SYNC_ORIGIN = 'https://session-sync';
 const SESSION_SYNC_TRANSCRIPT_PATH = /^\/v1\/sessions\/[^/]+(?:\/entities|\/blobs\/[0-9a-f]{64})?$/;
 /**
  * A public transcript read is anonymous, so it is bounded: the entity response is buffered and
- * projected in one Worker request, and the attachments it names are bounded separately. The
- * retired ingest snapshot capped only the session info; a whole transcript needs a larger bound,
- * and this one keeps a single share from exhausting the request's memory.
+ * projected in one Worker request, and the attachments it names are bounded separately. The read
+ * also finishes inside the transcript credential's 60 s lifetime; aborting at 45 s leaves room for
+ * clock skew and leaves the failure a closed read instead of a 401 on a later page.
  */
 const MAX_TRANSCRIPT_RESPONSE_BYTES = 8 * 1024 * 1024;
+const TRANSCRIPT_SNAPSHOT_DEADLINE_MS = 45_000;
 
 export type HostedShareEnv = SessionIngestSecretsEnv & {
   SESSION_SYNC?: Fetcher;
@@ -236,10 +237,13 @@ export async function readHostedShareTranscript(
 
   try {
     const sessionSyncFetch = transcriptFetch(env.SESSION_SYNC, token);
+    // Finish inside the credential's lifetime: a read that outlives it fails on a later request.
+    const deadline = AbortSignal.timeout(TRANSCRIPT_SNAPSHOT_DEADLINE_MS);
+    const readSignal = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
     const snapshot = await fetchNativeSnapshot(
       transcriptRequest(sessionSyncFetch),
       share.sessionId,
-      signal,
+      readSignal,
       transcriptAssetReader(sessionSyncFetch),
       undefined,
       frozen ? { maxRevision: share.syncRevision ?? undefined } : {}

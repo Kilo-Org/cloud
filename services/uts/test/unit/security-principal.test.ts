@@ -13,7 +13,10 @@ import {
   workGrantLinkValidator,
   type PrincipalMintBinding,
 } from '../../src/workflow-grants/security-principal';
-import { handleWorkSourceDerive, handleWorkSourceRevoke } from '../../src/workflow-grants/work-source';
+import {
+  handleWorkSourceDerive,
+  handleWorkSourceRevoke,
+} from '../../src/workflow-grants/work-source';
 import type { WorkSources } from '../../src/workflow-grants/work-source-store';
 
 const config: UtsConfig = {
@@ -59,7 +62,10 @@ it.each([
   } satisfies Parameters<typeof handleWorkSourceDerive>[1] &
     Parameters<typeof handleWorkSourceRevoke>[1];
   const send = (payload: string) =>
-    handle(new Request(`${config.endpoints.issuer}${path}`, { method: 'POST', body: payload }), deps);
+    handle(
+      new Request(`${config.endpoints.issuer}${path}`, { method: 'POST', body: payload }),
+      deps
+    );
   const json = JSON.stringify({ grant_id: grantId, ...body });
   const atLimit = json.padEnd(4096, ' ');
   expect((await send(atLimit)).status).toBe(acceptedStatus);

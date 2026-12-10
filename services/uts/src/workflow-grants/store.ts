@@ -659,7 +659,10 @@ export function identityStoreWorkflowGrants(
                 .innerJoin(accounts, eq(accounts.id, workflowGrants.accountId))
                 .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
                 .where(
-                  and(eq(workflowGrants.id, grantId), eq(workflowGrants.accountId, binding.accountId))
+                  and(
+                    eq(workflowGrants.id, grantId),
+                    eq(workflowGrants.accountId, binding.accountId)
+                  )
                 );
         if (grant?.bound) return { outcome: 'grant_inactive' };
         if (

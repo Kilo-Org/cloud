@@ -255,7 +255,9 @@ function botTokenDeps(
             status: 'on',
             policies: policies.policies,
             store:
-              binding.kind === 'ready' ? botTokenAccess(binding.connectionString, ctx, ports) : null,
+              binding.kind === 'ready'
+                ? botTokenAccess(binding.connectionString, ctx, ports)
+                : null,
           }
         : policies,
     nowSeconds: () => Math.floor(Date.now() / 1000),

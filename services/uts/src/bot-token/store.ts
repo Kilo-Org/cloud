@@ -70,7 +70,9 @@ export function identityStoreBotTokens(store: IdentityStore, ports: AuthorityPor
         ciBot &&
         gatewayCiBotAccountId(input.workload) === input.accountId &&
         orgId === KILO_CI_BOT_PAYER_ORGANIZATION_ID;
-      const authority = ciBot ? null : await resolveOrgAuthorityOrNull(ports, input.accountId, orgId);
+      const authority = ciBot
+        ? null
+        : await resolveOrgAuthorityOrNull(ports, input.accountId, orgId);
       return store.transaction<BotTokenResult>(async tx => {
         if (ciBot) await lockSubject(tx, input.accountId);
         await lockSelectedOrgAuthority(tx, input.accountId, orgId);

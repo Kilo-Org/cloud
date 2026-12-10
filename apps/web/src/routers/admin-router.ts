@@ -3260,6 +3260,14 @@ export const adminRouter = createTRPCRouter({
             };
           }
 
+          if (read.incompleteMessageCount > 0) {
+            return {
+              messages: [],
+              incompleteMessageCount: read.incompleteMessageCount,
+              format: 'v2' as const,
+            };
+          }
+
           if (read.failures.length > 0) {
             throw new TRPCError({
               code: 'BAD_GATEWAY',
@@ -3271,9 +3279,6 @@ export const adminRouter = createTRPCRouter({
 
           return {
             messages: [],
-            ...(read.incompleteMessageCount > 0
-              ? { incompleteMessageCount: read.incompleteMessageCount }
-              : {}),
             format: 'v2' as const,
           };
         }

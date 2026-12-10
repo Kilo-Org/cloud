@@ -130,11 +130,11 @@ export type SessionTranscriptReadFailure = {
 };
 
 export type SessionTranscriptRead = {
-  /** Display messages in conversation order. Empty only when every mirror is empty. */
+  /** Display messages in conversation order. Empty only when no mirror has messages. */
   messages: SessionMessage[];
-  /** Messages a mirror reported as missing content; 0 when none. */
+  /** The largest missing-content count any mirror reported; 0 when none. */
   incompleteMessageCount: number;
-  /** Which mirror answered; `empty` when every readable mirror had no messages. */
+  /** Which mirror answered; `empty` when no readable mirror had messages. */
   source: 'sync' | 'ingest' | 'cloud-agent' | 'ingest-history' | 'empty';
   /** Mirrors that did not answer, in read order. A later mirror may still serve the rows. */
   failures: SessionTranscriptReadFailure[];
@@ -148,8 +148,10 @@ export type SessionTranscriptRead = {
  * are materialized, and a hosted workspace keeps them in its Cloud Agent DO.
  * Both the admin trace and the Code Review terminal therefore fall back to the
  * Cloud Agent DO (`workspace_` sessions) and then the bounded paged Session
- * Ingest history the web transcript uses. `null` is a Session Sync tombstone and
- * stays empty: a deleted session is never resurrected from another mirror.
+ * Ingest history the web transcript uses. An answer that reports omitted content
+ * without messages keeps its count and does not end the chain, because another
+ * mirror can still hold the rows. `null` is a Session Sync tombstone and stays
+ * empty: a deleted session is never resurrected from another mirror.
  */
 export async function readSessionTranscriptForDisplay(
   session: TranscriptSession & { cloudAgentSessionId: string | null }
@@ -166,6 +168,9 @@ export async function readSessionTranscriptForDisplay(
     return { messages: [], incompleteMessageCount: 0, source: 'empty', failures };
   }
 
+  let incompleteMessageCount =
+    transcript?.source === 'sync' ? transcript.incompleteMessageCount : 0;
+
   if (
     transcript !== undefined &&
     transcript.source !== 'missing' &&
@@ -176,7 +181,7 @@ export async function readSessionTranscriptForDisplay(
         transcript.source === 'ingest'
           ? sortSessionMessagesForDisplay(transcript.messages)
           : transcript.messages,
-      incompleteMessageCount: transcript.source === 'sync' ? transcript.incompleteMessageCount : 0,
+      incompleteMessageCount,
       source: transcript.source,
       failures,
     };
@@ -193,7 +198,7 @@ export async function readSessionTranscriptForDisplay(
         cloudAgentSessionId: workspaceSessionId,
         kiloSessionId: session.sessionId,
       });
-      if (history && (history.messages.length > 0 || history.omittedItemCount > 0)) {
+      if (history && history.messages.length > 0) {
         return {
           // The control-plane page carries the same `{ info, parts }` rows as the
           // ingest snapshot; its SDK types are narrower than the loose wire shape.
@@ -203,6 +208,7 @@ export async function readSessionTranscriptForDisplay(
           failures,
         };
       }
+      incompleteMessageCount = Math.max(incompleteMessageCount, history?.omittedItemCount ?? 0);
     } catch (error) {
       failures.push({ source: 'cloud-agent', error });
     }
@@ -210,7 +216,7 @@ export async function readSessionTranscriptForDisplay(
 
   try {
     const history = await fetchSessionIngestHistory(session.sessionId, session.userId);
-    if (history && (history.messages.length > 0 || history.omittedItemCount > 0)) {
+    if (history && history.messages.length > 0) {
       return {
         messages: sortSessionMessagesForDisplay(history.messages),
         incompleteMessageCount: history.omittedItemCount,
@@ -218,13 +224,14 @@ export async function readSessionTranscriptForDisplay(
         failures,
       };
     }
+    incompleteMessageCount = Math.max(incompleteMessageCount, history?.omittedItemCount ?? 0);
   } catch (error) {
     failures.push({ source: 'ingest-history', error });
   }
 
   return {
     messages: [],
-    incompleteMessageCount: transcript?.source === 'sync' ? transcript.incompleteMessageCount : 0,
+    incompleteMessageCount,
     source: 'empty',
     failures,
   };

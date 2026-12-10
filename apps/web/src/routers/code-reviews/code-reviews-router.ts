@@ -893,7 +893,11 @@ export const codeReviewRouter = createTRPCRouter({
           }
 
           const read = await readSessionTranscriptForDisplay(session);
-          if (read.messages.length === 0 && read.failures.length > 0) {
+          if (
+            read.messages.length === 0 &&
+            read.incompleteMessageCount === 0 &&
+            read.failures.length > 0
+          ) {
             logExceptInTest(
               JSON.stringify({
                 event: 'code_review_session_log_read',

@@ -3717,6 +3717,7 @@ describe('codeReviewRouter.getSessionMessages V2 authorization', () => {
     const { review } = await insertReviewWithSession({ status: 'completed' });
     mockFetchSessionSnapshot.mockRejectedValue(new Error('Snapshot worker down'));
     mockFetchSessionMessagesPage.mockRejectedValue(new Error('Session Ingest is unavailable'));
+    mockLogExceptInTest.mockClear();
     const caller = await createCallerForUser(memberUser.id);
 
     const result = await caller.codeReviews.getSessionMessages({ reviewId: review.id });
@@ -3726,6 +3727,34 @@ describe('codeReviewRouter.getSessionMessages V2 authorization', () => {
       'error',
       expect.stringContaining('Failed to load the session transcript')
     );
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      [
+        JSON.stringify({
+          event: 'code_review_session_log_read',
+          outcome: 'failed',
+          sources: ['transcript', 'ingest-history'],
+        }),
+      ],
+    ]);
+  });
+
+  it('shows the incomplete transcript when an earlier mirror failed but later ones report omissions', async () => {
+    const { review } = await insertReviewWithSession({ status: 'completed' });
+    mockFetchSessionSnapshot.mockRejectedValue(new Error('Snapshot worker down'));
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: 'ses_omitted_only',
+      history: { messages: [], nextCursor: null, omittedItemCount: 2 },
+    });
+    const caller = await createCallerForUser(memberUser.id);
+
+    const result = await caller.codeReviews.getSessionMessages({ reviewId: review.id });
+
+    expect(result).toMatchObject({
+      success: true,
+      entries: [
+        { eventType: 'status', message: 'Transcript incomplete: 2 messages have missing content.' },
+      ],
+    });
   });
 
   it('denies outsiders and rechecks viewer membership on every transcript read', async () => {

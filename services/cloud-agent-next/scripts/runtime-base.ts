@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
@@ -62,6 +62,62 @@ export function runRuntimeTool(
   if (result.error || result.status !== 0)
     throw new Error(command + ' runtime publication command failed');
   return result.stdout.trim();
+}
+
+/** Runs a command in its own process group and terminates the whole group on timeout. */
+async function runBoundedTool(
+  command: string,
+  args: string[],
+  cwd: string,
+  timeoutMs: number
+): Promise<string> {
+  const { promise, resolve, reject } = Promise.withResolvers<string>();
+  const child = spawn(command, args, {
+    cwd,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    detached: true,
+  });
+  let stdout = '';
+  let settled = false;
+  const finish = (error?: Error, output?: string) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    if (error) reject(error);
+    else resolve(output ?? '');
+  };
+  const killGroup = () => {
+    if (child.pid !== undefined) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) {
+          child.kill('SIGKILL');
+        }
+      }
+    }
+  };
+  const timer = setTimeout(() => {
+    killGroup();
+    finish(new Error(command + ' runtime publication command failed'));
+  }, timeoutMs);
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', chunk => {
+    if (stdout.length + chunk.length > 1024 * 1024) {
+      killGroup();
+      finish(new Error(command + ' runtime publication command failed'));
+      return;
+    }
+    stdout += chunk;
+  });
+  child.on('error', () => {
+    finish(new Error(command + ' runtime publication command failed'));
+  });
+  child.on('close', code => {
+    if (code === 0) finish(undefined, stdout.trim());
+    else finish(new Error(command + ' runtime publication command failed'));
+  });
+  return await promise;
 }
 
 /**
@@ -265,7 +321,7 @@ export async function withRuntimeRegistry<T>(
       const credTimeoutMs = Math.min(commandTimeoutMs, remainingMs);
       let credentials: { username: string; password: string } | undefined;
       try {
-        const raw = runRuntimeTool(
+        const raw = await runBoundedTool(
           'pnpm',
           ['exec', 'wrangler', 'containers', 'registries', 'credentials', '--pull', '--json'],
           packageRoot,

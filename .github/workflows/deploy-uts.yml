@@ -233,9 +233,11 @@ jobs:
       # ci-deploy-uts.yaml maps the `uts` script tag, so this token is scoped to that one script.
       - name: Get a deploy token from STS
         id: sts
+        timeout-minutes: 10
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
           STS_DEPLOY_SCRIPT: uts
+          STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS: '420'
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       - name: Deploy the pinned uts version

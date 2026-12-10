@@ -316,10 +316,19 @@ async function deploy() {
   ) => {
     const effectiveRetryUntil =
       retryUntil === undefined ? authDeadline() : Math.min(authDeadline(), retryUntil);
+    let retryAttempt = 0;
+    let lastAuthError;
     while (true) {
-      const attemptTimeoutMs =
-        hardDeadline === undefined ? timeoutMs : Math.min(timeoutMs, hardDeadline - Date.now());
-      if (attemptTimeoutMs <= 0) throw new DeploymentError('command_timeout');
+      let attemptTimeoutMs = timeoutMs;
+      if (hardDeadline !== undefined) {
+        attemptTimeoutMs = Math.min(attemptTimeoutMs, hardDeadline - Date.now());
+      }
+      if (retryAttempt > 0) {
+        attemptTimeoutMs = Math.min(attemptTimeoutMs, effectiveRetryUntil - Date.now());
+      }
+      if (attemptTimeoutMs <= 0) {
+        throw lastAuthError ?? new DeploymentError('command_timeout');
+      }
       try {
         const rows = await executeOnce(sql, attemptTimeoutMs, signal);
         d1Ready = true;
@@ -334,6 +343,8 @@ async function deploy() {
         ) {
           throw error;
         }
+        lastAuthError = error;
+        retryAttempt += 1;
         const waitMs = Math.min(pollMs, 2_000, remainingRetryMs);
         report('d1_auth_retry', { waitMs });
         await sleep(waitMs, undefined, { signal });

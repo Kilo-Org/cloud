@@ -167,6 +167,11 @@ try {
     if (process.env.BENCHMARK_DEPLOY_FIXTURE_BAD_JSON === kind) output = 'malformed';
     const d1AuthFailures = Number(process.env.BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAILURES ?? 0);
     const d1AuthFailKind = process.env.BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAIL_KIND;
+    const d1RetryDelayMs = Number(process.env.BENCHMARK_DEPLOY_FIXTURE_D1_RETRY_DELAY_MS ?? 0);
+    if (d1RetryDelayMs > 0 && count('d1_auth_10000') > 0 && count('d1_retry_delayed') === 0) {
+      event('d1_retry_delayed');
+      await sleep(d1RetryDelayMs);
+    }
     if (output === 'result' && d1AuthFailures > 0 && count('d1_auth_10000') < d1AuthFailures) {
       event('d1_auth_10000');
       output = 'd1_auth_10000';

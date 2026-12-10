@@ -18,11 +18,12 @@
 # requires it: without it the mint answers `denied` `script_not_allowed` and makes no token. A job
 # of a dedicated policy that maps no tags (o11y's `ci-deploy-o11y`) leaves it unset.
 # By default mint is one attempt, except that a rate-limited refusal (the hourly run-attempt cap)
-# with a retry time of at most 420 s is waited out once and retried once. Ambiguous 503
-# unavailable mint answers are never retried because a creation may have reached Cloudflare. Revoke
-# retries a transient 503 unavailable refusal (at most 60 s) up to twice because revoke is
-# idempotent. The runtime publisher uses STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT=1 to wait for a
-# confirmed active-slot refusal to clear. Needs bash, curl and jq.
+# with a retry time of at most 300 s (or STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS, 0..420 s, on
+# jobs with explicit headroom) is waited out once and retried once. Ambiguous 503 unavailable mint
+# answers are never retried because a creation may have reached Cloudflare. Revoke retries a
+# transient 503 unavailable refusal (at most 60 s) up to twice because revoke is idempotent. The
+# runtime publisher uses STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT=1 to wait for a confirmed
+# active-slot refusal to clear. Needs bash, curl and jq.
 #
 # Requests go over HTTPS. Only local tests can point STS and Cloudflare at the same HTTP stub;
 # the script refuses test mode inside GitHub Actions. The OIDC audience never changes.
@@ -50,7 +51,7 @@ readonly ACTIVE_SLOT_WAIT_SECONDS=600
 readonly ACTIVE_SLOT_POLL_SECONDS=30
 # The hourly run-attempt cap frees a slot when enough earlier creations leave the trailing hour.
 # A refusal within this retry time is waited out once; STS's own answer stays the source of truth.
-readonly RATE_LIMIT_RETRY_AFTER_SECONDS=420
+readonly MAX_RATE_LIMIT_RETRY_AFTER_SECONDS=420
 readonly RATE_LIMIT_RETRY_MARGIN_SECONDS=5
 readonly UNAVAILABLE_RETRY_AFTER_SECONDS=60
 readonly UNAVAILABLE_RETRY_MARGIN_SECONDS=2
@@ -67,6 +68,16 @@ fail() {
 usage() {
   fail "Usage: sts-deploy-token.sh mint | revoke <token id>"
 }
+
+if [[ -n ${STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS+x} ]]; then
+  if [[ ! $STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS =~ ^(0|[1-9][0-9]*)$ ]] ||
+    (( STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS > MAX_RATE_LIMIT_RETRY_AFTER_SECONDS )); then
+    fail "STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS must be an integer in 0..$MAX_RATE_LIMIT_RETRY_AFTER_SECONDS"
+  fi
+  readonly RATE_LIMIT_RETRY_AFTER_SECONDS=$STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS
+else
+  readonly RATE_LIMIT_RETRY_AFTER_SECONDS=300
+fi
 
 if [[ ${STS_DEPLOY_TOKEN_TEST:-} == 1 ]]; then
   [[ ${GITHUB_ACTIONS:-} != true ]] || fail "STS_DEPLOY_TOKEN_TEST is for local tests only"

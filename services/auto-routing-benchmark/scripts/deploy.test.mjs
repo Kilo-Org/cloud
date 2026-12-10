@@ -1407,3 +1407,20 @@ test('does not retry D1 authentication errors during cleanup after SIGTERM', asy
   assert.ok(elapsedMs < 3_000, `cleanup hung for ${elapsedMs}ms`);
   assert.equal(state.count('release'), 1);
 });
+
+test('caps stalled D1 authentication retries at the auth-ready deadline', async t => {
+  const state = fixture(t, {
+    BENCHMARK_DEPLOY_AUTH_READY_TIMEOUT_MS: '600',
+    BENCHMARK_DEPLOY_COMMAND_TIMEOUT_MS: '10000',
+    BENCHMARK_DEPLOY_LEASE_MS: '30000',
+    BENCHMARK_DEPLOY_POLL_INTERVAL_MS: '50',
+    BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAILURES: '1',
+    BENCHMARK_DEPLOY_FIXTURE_D1_RETRY_DELAY_MS: '4000',
+  });
+  const started = Date.now();
+  const result = await state.start();
+  const elapsedMs = Date.now() - started;
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(state.count('d1_retry_delayed'), 1);
+  assert.ok(elapsedMs < 3_000, `stalled D1 retry outlived auth-ready deadline (${elapsedMs}ms)`);
+});

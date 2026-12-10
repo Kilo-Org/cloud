@@ -232,6 +232,56 @@ it('rejects non-finite retry options and sanitizes malformed credential parse er
   }
 });
 
+it('terminates grandchild credential processes when a registry credential attempt times out', async () => {
+  // Exercises real process-group SIGKILL timeout behavior against the OS process table.
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-timeout-'));
+  const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+  try {
+    const bin = path.join(root, 'bin');
+    const pidFile = path.join(root, 'grandchild.pid');
+    await fs.mkdir(bin);
+    await fs.writeFile(
+      path.join(bin, 'pnpm'),
+      '#!' +
+        process.execPath +
+        `\nconst { spawn } = require("node:child_process");` +
+        `const fs = require("node:fs");` +
+        `const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });` +
+        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));` +
+        `setTimeout(() => {}, 60000);`,
+      { mode: 0o755 }
+    );
+    process.env.PATH = bin + path.delimiter + saved.PATH;
+    await expect(
+      withRuntimeRegistry(root, async () => 'unreachable', {
+        maxLoginAttempts: 1,
+        retryDelayMs: 0,
+        commandTimeoutMs: 250,
+        authDeadlineMs: 1_000,
+      })
+    ).rejects.toThrow('pnpm runtime publication command failed');
+    const grandchildPid = Number(await fs.readFile(pidFile, 'utf8'));
+    expect(Number.isSafeInteger(grandchildPid) && grandchildPid > 0).toBe(true);
+    let alive = true;
+    for (let i = 0; i < 20; i += 1) {
+      try {
+        process.kill(grandchildPid, 0);
+        await new Promise(resolve => setTimeout(resolve, 25));
+      } catch {
+        alive = false;
+        break;
+      }
+    }
+    expect(alive).toBe(false);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it('checks the published image for every required base command and no baked runtime', () => {
   const script = runtimeBaseCheckScript();
   expect(script).toContain(baseBinaryCheckScript());

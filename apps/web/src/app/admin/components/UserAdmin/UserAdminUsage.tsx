@@ -473,8 +473,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
           <div>
             {'truncated' in data && data.truncated && (
               <p className="text-muted-foreground mb-2 text-sm">
-                Showing the {data.data.length} most recent groups. Narrow the time window or remove
-                a grouping to see the rest.
+                Showing only the {data.data.length} most recent groups.
               </p>
             )}
             <table className="w-max text-sm">

@@ -3677,7 +3677,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (clearedTransportFailure) this.emitCloudStatus(null);
       for (const event of queuedEvents) this.broadcast(event);
       if (this.messages.length === 1 && this.metadata !== null) {
-        this.ctx.waitUntil(generateSessionTitle(this.env, this.metadata, parsed.turn));
+        this.ctx.waitUntil(generateSessionTitle(this.env, this.metadata, parsed.turn, this.ctx));
       }
     }
     await this.armAlarm();

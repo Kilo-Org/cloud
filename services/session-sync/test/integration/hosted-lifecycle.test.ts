@@ -1405,6 +1405,215 @@ describe('hosted metadata', () => {
     expect(await title()).toBe('Renamed');
   });
 
+  it('applies generatedTitle as a fallback below user renames and real CLI titles', async () => {
+    const principal = personal(`hosted-generated-title-${crypto.randomUUID()}`);
+    const { sessionID, stub, sourceID } = await precreated(principal);
+    const summary = () =>
+      getTenantStub(testEnv, { type: 'user', id: principal.userID }).lookupSession({
+        sessionID,
+      });
+
+    // Fresh session with null title accepts generatedTitle and updates the tenant summary index.
+    expect(
+      await stub.updateHostedMetadata({
+        sessionID,
+        request: { version: 1, principal, generatedTitle: 'Fix login form validation' },
+      })
+    ).toMatchObject({ ok: true, value: { session: { title: 'Fix login form validation' } } });
+    expect(await summary()).toMatchObject({
+      ok: true,
+      value: { title: 'Fix login form validation' },
+    });
+
+    // A second generatedTitle does not overwrite the existing generated title.
+    expect(
+      await stub.updateHostedMetadata({
+        sessionID,
+        request: { version: 1, principal, generatedTitle: 'Different generated title' },
+      })
+    ).toMatchObject({ ok: true, value: { session: { title: 'Fix login form validation' } } });
+
+    // A later CLI batch carrying only a creation placeholder does not clobber generatedTitle.
+    await stub.register(
+      { principal, sessionID, request: { version: 1, sourceID } },
+      producer(ALLOCATION_A, 1)
+    );
+    await stub.applyBatch(
+      {
+        principal,
+        sessionID,
+        body: JSON.stringify(
+          batch(sourceID, 0, 1, [
+            {
+              op: 'put',
+              kind: 'session',
+              id: sessionID,
+              value: { title: 'New session - 2026-12-10T18:00:00.000Z' },
+            },
+          ])
+        ),
+      },
+      producer(ALLOCATION_A, 1)
+    );
+    expect(await summary()).toMatchObject({
+      ok: true,
+      value: { title: 'Fix login form validation' },
+    });
+
+    // A later native CLI rename takes precedence over generatedTitle (unlike a user rename).
+    await stub.applyBatch(
+      {
+        principal,
+        sessionID,
+        body: JSON.stringify(
+          batch(sourceID, 1, 2, [
+            {
+              op: 'put',
+              kind: 'session',
+              id: sessionID,
+              value: { title: 'Native CLI rename' },
+            },
+          ])
+        ),
+      },
+      producer(ALLOCATION_A, 1)
+    );
+    expect(await summary()).toMatchObject({
+      ok: true,
+      value: { title: 'Native CLI rename' },
+    });
+
+    // A user rename still overrides both generatedTitle and the native CLI title, and a late
+    // generatedTitle never overwrites stored state.
+    expect(
+      await stub.updateHostedMetadata({
+        sessionID,
+        request: { version: 1, principal, title: 'User rename' },
+      })
+    ).toMatchObject({ ok: true, value: { session: { title: 'User rename' } } });
+    expect(
+      await stub.updateHostedMetadata({
+        sessionID,
+        request: { version: 1, principal, generatedTitle: 'Late generated title' },
+      })
+    ).toMatchObject({ ok: true, value: { session: { title: 'User rename' } } });
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(drizzle(state.storage).select().from(session).get()?.generated_title).toBe(
+        'Fix login form validation'
+      );
+    });
+
+    // A user rename set before any generatedTitle also prevents generated_title from being stored.
+    const renamedFirst = await precreated(principal);
+    expect(
+      await renamedFirst.stub.updateHostedMetadata({
+        sessionID: renamedFirst.sessionID,
+        request: { version: 1, principal, title: 'Early user rename' },
+      })
+    ).toMatchObject({ ok: true, value: { session: { title: 'Early user rename' } } });
+    expect(
+      await renamedFirst.stub.updateHostedMetadata({
+        sessionID: renamedFirst.sessionID,
+        request: { version: 1, principal, generatedTitle: 'Should never store' },
+      })
+    ).toMatchObject({ ok: true, value: { session: { title: 'Early user rename' } } });
+    await runInDurableObject(renamedFirst.stub, (_instance, state) => {
+      expect(drizzle(state.storage).select().from(session).get()?.generated_title).toBeNull();
+    });
+
+    // A session whose CLI entity already holds a creation placeholder accepts generatedTitle,
+    // and deleting the session scrubs generated_title cleanly.
+    const placeholderSession = await precreated(principal);
+    const placeholderTitle = 'New session - 2026-12-10T18:00:00.000Z';
+    expect(
+      await placeholderSession.stub.register(
+        {
+          principal,
+          sessionID: placeholderSession.sessionID,
+          request: { version: 1, sourceID: placeholderSession.sourceID },
+        },
+        producer(ALLOCATION_A, 1)
+      )
+    ).toMatchObject({ ok: true });
+    expect(
+      await placeholderSession.stub.applyBatch(
+        {
+          principal,
+          sessionID: placeholderSession.sessionID,
+          body: JSON.stringify(
+            batch(placeholderSession.sourceID, 0, 1, [
+              {
+                op: 'put',
+                kind: 'session',
+                id: placeholderSession.sessionID,
+                value: { title: placeholderTitle },
+              },
+            ])
+          ),
+        },
+        producer(ALLOCATION_A, 1)
+      )
+    ).toMatchObject({ ok: true });
+    expect(
+      await getTenantStub(testEnv, { type: 'user', id: principal.userID }).lookupSession({
+        sessionID: placeholderSession.sessionID,
+      })
+    ).toMatchObject({ ok: true, value: { title: placeholderTitle } });
+    expect(
+      await placeholderSession.stub.updateHostedMetadata({
+        sessionID: placeholderSession.sessionID,
+        request: { version: 1, principal, generatedTitle: 'Replace placeholder title' },
+      })
+    ).toMatchObject({ ok: true, value: { session: { title: 'Replace placeholder title' } } });
+    expect(
+      await placeholderSession.stub.deleteHostedSession({
+        sessionID: placeholderSession.sessionID,
+        request: { version: 1, principal },
+      })
+    ).toMatchObject({ ok: true, value: { session: { deleted: true, title: null } } });
+    await runInDurableObject(placeholderSession.stub, (_instance, state) => {
+      expect(drizzle(state.storage).select().from(session).get()?.generated_title).toBeNull();
+    });
+
+    // A session whose CLI entity already carries a real title is untouched by generatedTitle.
+    const cliTitled = await precreated(principal);
+    expect(
+      await cliTitled.stub.register(
+        {
+          principal,
+          sessionID: cliTitled.sessionID,
+          request: { version: 1, sourceID: cliTitled.sourceID },
+        },
+        producer(ALLOCATION_A, 1)
+      )
+    ).toMatchObject({ ok: true });
+    expect(
+      await cliTitled.stub.applyBatch(
+        {
+          principal,
+          sessionID: cliTitled.sessionID,
+          body: JSON.stringify(
+            batch(cliTitled.sourceID, 0, 1, [
+              {
+                op: 'put',
+                kind: 'session',
+                id: cliTitled.sessionID,
+                value: { title: 'Existing CLI title' },
+              },
+            ])
+          ),
+        },
+        producer(ALLOCATION_A, 1)
+      )
+    ).toMatchObject({ ok: true });
+    expect(
+      await cliTitled.stub.updateHostedMetadata({
+        sessionID: cliTitled.sessionID,
+        request: { version: 1, principal, generatedTitle: 'Should not clobber CLI title' },
+      })
+    ).toMatchObject({ ok: true, value: { session: { title: 'Existing CLI title' } } });
+  });
+
   it('updates hosted status and coalesces activity summaries', async () => {
     const principal = personal(`hosted-activity-${crypto.randomUUID()}`);
     const { sessionID, stub } = await precreated(principal);

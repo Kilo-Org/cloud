@@ -1,4 +1,3 @@
-Finished in 3ms on 1 files using 8 threads.
 'use client';
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';

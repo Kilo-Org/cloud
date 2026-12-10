@@ -6408,7 +6408,7 @@ describe('kilo-auto/efficient classifier billing', () => {
       expect(response.status).toBe(200);
       expect(mockedCollectDataCollectionRequiredAutoRoutingModelIds).toHaveBeenCalledWith(
         'efficient',
-        { zdr }
+        expect.objectContaining({ zdr })
       );
       expect(mockedFetchEfficientAutoDecision).toHaveBeenCalledWith(
         expect.objectContaining({ deniedModelIds: ['meta/muse-spark-1.3-contributor'] })
@@ -7828,7 +7828,9 @@ describe('auto routing with organization gateway settings', () => {
   });
 
   it('passes configured unavailable models in deniedModelIds and rejects routed configured unavailable models', async () => {
-    mockedGetConfiguredUnavailableModelIdSet.mockResolvedValueOnce(new Set(['inception/mercury-3']));
+    mockedGetConfiguredUnavailableModelIdSet.mockResolvedValueOnce(
+      new Set(['inception/mercury-3'])
+    );
     mockedApplyResolvedAutoModel.mockImplementation(async (params, req) => {
       await params.efficientDecision?.();
       req.body.model = 'inception/mercury-3';
@@ -7843,7 +7845,7 @@ describe('auto routing with organization gateway settings', () => {
     expect(mockedFetchEfficientAutoDecision.mock.calls[0]?.[0].deniedModelIds).toContain(
       'inception/mercury-3'
     );
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(404);
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
 

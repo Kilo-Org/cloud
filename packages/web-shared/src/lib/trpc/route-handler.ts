@@ -34,14 +34,12 @@ export function createTRPCRouteHandler<TCaller>(
    * @param handler - A function that receives the tRPC caller and returns the result
    * @param uts - The UTS route scope this REST route accepts, from route code only; absent, the
    *   route takes the legacy bearer only
-   * @param authorize - An optional REST-specific check after authentication, before the procedure
    * @returns A NextResponse with either the result or an error
    */
   return async function handleTRPCRequest<TResult>(
     request: NextRequest,
     handler: (caller: TCaller) => Promise<TResult>,
-    uts?: KiloApiUtsRoute,
-    authorize?: (ctx: TRPCContext) => Promise<NextResponse<ErrorResponse> | undefined>
+    uts?: KiloApiUtsRoute
   ): Promise<NextResponse<ErrorResponse | TResult>> {
     try {
       const ctx = await createTRPCContext({
@@ -49,10 +47,6 @@ export function createTRPCRouteHandler<TCaller>(
         fromDb: options?.fromDb,
         ...(uts !== undefined && { uts }),
       });
-      if (authorize) {
-        const refusal = await authorize(ctx);
-        if (refusal) return refusal;
-      }
       const caller = createCaller(ctx);
 
       const result = await handler(caller);

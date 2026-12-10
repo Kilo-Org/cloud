@@ -577,7 +577,7 @@ describe('gateway models audience authentication', () => {
     await expect(response.json()).resolves.toMatchObject({ error: { code: 'INVALID_TOKEN' } });
   });
 
-  test('applies the legacy org-header policy to the organization models route', async () => {
+  test('enforces the legacy org-header policy after the app minimum version and membership', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       LEGACY_GATEWAY_ORG_HEADER_POLICY: 'reject_all',
@@ -609,6 +609,18 @@ describe('gateway models audience authentication', () => {
     getAvailableModelsForOrganization.mockClear();
 
     headers.set(ORGANIZATION_ID_HEADER, organizationId);
+    headers.set('x-kilo-client', 'mobile');
+    headers.set('x-kilo-app-platform', 'ios');
+    headers.set('x-kilo-app-version', '0.9.9');
+    const outdated = await loadCatalog();
+    expect(outdated.status).toBe(403);
+    await expect(outdated.json()).resolves.toEqual({
+      error: 'App update required',
+      message: 'App update required',
+    });
+    expect(jest.mocked(after)).not.toHaveBeenCalled();
+
+    headers.set('x-kilo-app-version', '2.0.0');
     const refused = await loadCatalog();
     expect(refused.status).toBe(403);
     expect(refused.headers.get('cache-control')).toBe('no-store');

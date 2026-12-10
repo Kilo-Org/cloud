@@ -14,7 +14,7 @@ import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { decodeJwt } from 'jose';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
-import { handleTRPCRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
+import { handleOrganizationCatalogRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
 import { addAutoRoutingModels } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
@@ -24,16 +24,7 @@ import { CATALOG_CACHE_HEADERS } from './catalog-cache-headers';
 import { authorizeBotCatalog } from './bot-catalog-auth';
 import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
-import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
-import {
-  OrganizationIdInputSchema,
-  resolveOrganizationMemberAccess,
-} from '@kilocode/web-shared/routers/organizations/utils';
-import {
-  getGatewayUserFromAuth,
-  refuseVerifiedLegacyGatewayOrganization,
-  resolveGatewayBearer,
-} from './gateway-bearer';
+import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 
 const AudienceSchema = z.enum(ORGANIZATION_MODEL_AUDIENCES).optional();
 
@@ -270,7 +261,7 @@ export async function handleOrganizationModelsRequest(
       );
     }
   }
-  return handleTRPCRequest<OpenRouterModelsResponse>(
+  return handleOrganizationCatalogRequest<OpenRouterModelsResponse>(
     request,
     async caller => {
       const result = await caller.organizations.settings.listAvailableModels({
@@ -289,18 +280,6 @@ export async function handleOrganizationModelsRequest(
     {
       scope: KILO_API_UTS_SCOPES.organizationsRead,
       ...(namesSignedOrganization(request.headers.get('authorization')) && { organizationId }),
-    },
-    async ctx => {
-      if (!ctx.authViaToken || ctx.userBearerFamily === 'uts') return;
-      if (!request.headers.get(ORGANIZATION_ID_HEADER)?.trim()) return;
-      const target = OrganizationIdInputSchema.safeParse({ organizationId });
-      if (!target.success) return;
-      // Context auth checked its selected payer, which need not be the catalog target.
-      if (ctx.organizationId?.toLowerCase() !== target.data.organizationId) {
-        await resolveOrganizationMemberAccess(ctx, target.data.organizationId);
-      }
-      const refusal = await refuseVerifiedLegacyGatewayOrganization(target.data.organizationId);
-      return refusal?.authFailedResponse;
     }
   );
 }

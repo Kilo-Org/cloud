@@ -30,6 +30,7 @@ import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/gi
 import { GitHubEgressError, type GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
+import { getGitLabMergeRequestCheckoutRef } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
 import { fetchGitLabMergeRequest } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
   buildGitLabPlatformRepositoryId,
@@ -756,7 +757,7 @@ function buildGitLabSource(params: {
     prTitle: params.mergeRequest.title,
     prAuthor: params.mergeRequest.author.username,
     baseRef: params.mergeRequest.target_branch,
-    headRef: `refs/merge-requests/${params.mergeRequest.iid}/head`,
+    headRef: getGitLabMergeRequestCheckoutRef(params.mergeRequest.iid),
     headSha: params.mergeRequest.sha,
     platformProjectId: params.platformProjectId,
     gitLabInstanceUrl: params.gitLabInstanceUrl,

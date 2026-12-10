@@ -1507,6 +1507,44 @@ describe('prepareReviewPayload', () => {
     });
   });
 
+  it('uses the stable merge-request ref for GitLab agent checkout when the stored head_ref is a source branch', async () => {
+    const prNumber = 1238;
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, gitlabIntegration.id, {
+          platform: 'gitlab',
+          platform_project_id: 456,
+          pr_number: prNumber,
+          pr_url: `https://gitlab.example.com/${REPO}/-/merge_requests/${prNumber}`,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    if (!review) {
+      throw new Error('Expected inserted review');
+    }
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: {
+        type: 'user',
+        id: testUser.id,
+        userId: testUser.id,
+      },
+      agentConfig: {
+        config: baseAgentConfig,
+      },
+      platform: 'gitlab',
+    });
+
+    expect(payload.sessionInput).toMatchObject({
+      platform: 'gitlab',
+      upstreamBranch: 'refs/merge-requests/1238/head',
+      gitlabMergeRequestIid: prNumber,
+    });
+  });
+
   it.each(['unbound', 'bound'])('continues %s GitLab history', async delivery => {
     const bound = delivery === 'bound';
     const verifiedRepositoryId = 'https://gitlab.example.com/-/projects/456';

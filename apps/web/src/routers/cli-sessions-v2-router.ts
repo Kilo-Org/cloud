@@ -1305,7 +1305,29 @@ export const cliSessionsV2Router = createTRPCRouter({
           .where(scopeCondition)
           .for('update');
         let [worktree] = await readWorktree;
+        let materialized = false;
         if (!worktree) {
+          const inserted = await tx.execute(sql`
+            INSERT INTO ${cloud_agent_worktrees} (worktree_id, kilo_user_id, organization_id)
+            SELECT ${input.worktreeId}, ${ctx.user.id}, ${input.organizationId}::uuid
+            WHERE ${membershipCondition ?? sql`true`}
+            ON CONFLICT (worktree_id) DO NOTHING RETURNING worktree_id
+          `);
+          materialized = inserted.rows.length > 0;
+          [worktree] = await readWorktree;
+        }
+        if (!worktree) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
+        }
+        if (worktree.deletionStartedAt !== null || worktree.deletionCompletedAt !== null) {
+          throw new TRPCError({ code: 'CONFLICT', message: 'Worktree is being deleted' });
+        }
+
+        const changes: Pick<
+          typeof cloud_agent_worktrees.$inferInsert,
+          'created_at' | 'session_manifest'
+        > = {};
+        if (materialized) {
           const roots = await tx
             .select({
               sessionId: cli_sessions_v2.session_id,
@@ -1324,33 +1346,20 @@ export const cliSessionsV2Router = createTRPCRouter({
                 membershipCondition
               )
             )
-            .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id));
-          const oldestRoot = roots[0];
-          if (oldestRoot) {
-            await tx
-              .insert(cloud_agent_worktrees)
-              .values({
-                worktree_id: input.worktreeId,
-                kilo_user_id: ctx.user.id,
-                organization_id: input.organizationId,
-                created_at: oldestRoot.createdAt,
-                session_manifest: validatedRootManifestEntries(roots),
-              })
-              .onConflictDoNothing({ target: cloud_agent_worktrees.worktree_id });
-            [worktree] = await readWorktree;
+            .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id))
+            .for('share');
+          const sessionManifest = validatedRootManifestEntries(roots);
+          const oldestRoot = sessionManifest[0];
+          if (!oldestRoot) {
+            throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
           }
-        }
-
-        if (!worktree) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
-        }
-        if (worktree.deletionStartedAt !== null || worktree.deletionCompletedAt !== null) {
-          throw new TRPCError({ code: 'CONFLICT', message: 'Worktree is being deleted' });
+          changes.created_at = oldestRoot.createdAt;
+          changes.session_manifest = sessionManifest;
         }
 
         const [updated] = await tx
           .update(cloud_agent_worktrees)
-          .set({ name: input.name, updated_at: sql`now()` })
+          .set({ ...changes, name: input.name, updated_at: sql`now()` })
           .where(scopeCondition)
           .returning({ worktreeId: cloud_agent_worktrees.worktree_id });
         if (!updated) {

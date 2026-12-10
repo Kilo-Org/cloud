@@ -1274,11 +1274,12 @@ describe('workspaceFolders session moves', () => {
     });
   });
 
-  it('files a standalone root even when the stored manifest is not an array', async () => {
+  it('rebuilds a malformed manifest with both existing and newly linked roots', async () => {
     const folder = await createFolder();
     const workspaceId = newWorkspaceId();
     const worktreeId = 'worktree_' + workspaceId.slice('workspace_'.length);
     await insertWorktree({ worktree_id: worktreeId });
+    const existing = await insertSession({ cloud_agent_worktree_id: worktreeId });
     await db.execute(sql`
       UPDATE ${cloud_agent_worktrees} SET session_manifest = '{"not":"an array"}'::jsonb
       WHERE worktree_id = ${worktreeId}
@@ -1286,6 +1287,7 @@ describe('workspaceFolders session moves', () => {
     const root = await insertSession({
       cloud_agent_session_id: workspaceId,
       cloud_agent_worktree_id: null,
+      created_at: LATER_TIME,
     });
 
     await callerFor().moveSession({
@@ -1297,7 +1299,12 @@ describe('workspaceFolders session moves', () => {
     expect(await readWorktree(worktreeId)).toMatchObject({
       folder_id: folder.id,
       session_manifest: [
-        { sessionId: root.session_id, cloudAgentSessionId: workspaceId, createdAt: INITIAL_TIME },
+        {
+          sessionId: existing.session_id,
+          cloudAgentSessionId: existing.cloud_agent_session_id,
+          createdAt: INITIAL_TIME,
+        },
+        { sessionId: root.session_id, cloudAgentSessionId: workspaceId, createdAt: LATER_TIME },
       ],
     });
   });

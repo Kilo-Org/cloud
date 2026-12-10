@@ -8,6 +8,7 @@ import {
   cloudAgentWorktreeLocationSchema,
   cloudAgentChildSessionLineageSchema,
   sessionIdSchema,
+  WORKTREE_RUNTIME_HISTORY_UNAVAILABLE,
   WORKTREE_UNREGISTERED_CHILD_SESSIONS,
   WORKTREE_CHILD_LINEAGE_CONFLICT,
   WORKTREE_MEMBERSHIP_CHANGED,
@@ -219,6 +220,15 @@ async function deleteWorktreeResourcesForOwner(
         deletedSessionIds: state.manifest.sessions.map(session => session.sessionId),
         cleanup: 'complete',
       };
+    }
+    if (
+      locationCount === 0 &&
+      state.manifest.sessions.some(
+        ({ cloudAgentSessionId }) =>
+          cloudAgentSessionId !== null && !isControlSession(cloudAgentSessionId)
+      )
+    ) {
+      throw new Error(WORKTREE_RUNTIME_HISTORY_UNAVAILABLE);
     }
     const runtimeLocations = [...state.runtimeLocations];
     const childSessions: NonNullable<RecordCloudAgentWorktreeCleanupParams['childSessions']> = [];
@@ -495,6 +505,16 @@ async function deleteWorktreeResourcesForOwner(
       throw new TRPCError({
         code: 'PRECONDITION_FAILED',
         message: 'Worktree child session ownership or lineage conflicts with persisted state',
+        cause: { error: errorCode, retryable: false },
+      });
+    }
+    if (error instanceof Error && error.message === WORKTREE_RUNTIME_HISTORY_UNAVAILABLE) {
+      outcome = 'rejected';
+      errorCode = WORKTREE_RUNTIME_HISTORY_UNAVAILABLE;
+      retryable = false;
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: WORKTREE_RUNTIME_HISTORY_UNAVAILABLE,
         cause: { error: errorCode, retryable: false },
       });
     }

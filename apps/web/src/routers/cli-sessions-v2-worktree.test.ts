@@ -18,7 +18,7 @@ import {
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import { TRPCClientError } from '@trpc/client';
 import type * as TrpcServerModule from '@trpc/server';
-import { and, eq, inArray, isNotNull, or } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type { cliSessionsV2Router } from './cli-sessions-v2-router';
 import type {
@@ -1369,6 +1369,41 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
     expect((await readSessions())[0].title).toBe(ownershipRow.title);
   });
 
+  it('rolls back a first rename when the last root is concurrently deleted', async () => {
+    const locked = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    const deletion = db.transaction(async tx => {
+      await tx.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, SESSION_ID));
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      locked.resolve(rows[0].pid);
+      await release.promise;
+    });
+    const pid = await locked.promise;
+    const rename = createCaller({ user }).renameWorktree({
+      worktreeId: WORKTREE_ID,
+      organizationId: null,
+      name: 'Disappearing worktree',
+    });
+    const result = Promise.allSettled([rename]);
+    try {
+      let blocked = false;
+      for (let attempt = 0; attempt < 2_000 && !blocked; attempt++) {
+        const { rows } = await db.execute(sql`
+          SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+          AND wait_event_type = 'Lock' AND ${pid} = ANY(pg_blocking_pids(pid))
+        `);
+        blocked = rows.length > 0;
+      }
+      expect(blocked).toBe(true);
+    } finally {
+      release.resolve();
+      await deletion;
+      await result;
+    }
+    await expect(rename).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await readWorktree()).toBeUndefined();
+  });
+
   it('requires an existing owned worktree and never inserts metadata for a foreign or missing group', async () => {
     const missingId = newWorktreeId();
     await expect(
@@ -1383,6 +1418,13 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
         worktreeId: missingId,
         organizationId: null,
         name: 'Missing name',
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      createCaller({ user }).renameWorktree({
+        worktreeId: missingId,
+        organizationId: crypto.randomUUID(),
+        name: 'Missing organization',
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(

@@ -636,12 +636,20 @@ export const workspaceFoldersRouter = createTRPCRouter({
             message: 'Session moved. Refresh and try again.',
           });
         }
-        const storedManifest =
-          storedWorktreeSessionManifestSchema.safeParse(worktree.sessionManifest).data ?? [];
-        const entries = validatedRootManifestEntries(linked).filter(
-          entry => !storedManifest.some(existing => existing.sessionId === entry.sessionId)
+        const storedManifest = storedWorktreeSessionManifestSchema.safeParse(
+          worktree.sessionManifest
         );
-        if (entries.length > 0) sessionManifest = [...storedManifest, ...entries];
+        if (storedManifest.success) {
+          const entries = validatedRootManifestEntries(linked).filter(
+            entry => !storedManifest.data.some(existing => existing.sessionId === entry.sessionId)
+          );
+          if (entries.length > 0) sessionManifest = [...storedManifest.data, ...entries];
+        } else {
+          const roots = await ownedRootSessions(ctx.sidebarDb, ctx.sidebarScope, worktreeId).for(
+            'share'
+          );
+          sessionManifest = validatedRootManifestEntries(roots);
+        }
         // A standalone root's descendants carry a null worktree id. Link them
         // in the same transaction so worktree deletion, which discovers
         // members by worktree id and refuses roots with unregistered children,

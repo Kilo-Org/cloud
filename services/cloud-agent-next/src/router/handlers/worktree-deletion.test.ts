@@ -4,6 +4,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import {
   WORKTREE_MEMBERSHIP_CHANGED,
+  WORKTREE_RUNTIME_HISTORY_UNAVAILABLE,
   type CloudAgentWorktreeDeletionState,
   type CloudAgentWorktreeDeletionParams,
   type CloudAgentChildSessionLineage,
@@ -217,6 +218,21 @@ describe('deleteWorktree authorization and completion', () => {
       expect(f.cleanup).toHaveBeenCalledWith(expect.objectContaining({ location, sessionIds }));
     }
   );
+
+  it('preserves legacy content and ownership when runtime history cannot be resolved', async () => {
+    const f = fixture(0);
+    f.getState().manifest.sessions.push({
+      sessionId: kiloId(0),
+      cloudAgentSessionId: 'agent_legacy_session',
+    });
+
+    await expect(f.caller.deleteWorktree({ worktreeId })).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      cause: { error: WORKTREE_RUNTIME_HISTORY_UNAVAILABLE, retryable: false },
+    });
+    expect(f.deleteContent).not.toHaveBeenCalled();
+    expect(f.complete).not.toHaveBeenCalled();
+  });
 
   it('keeps deletion retryable when the workspace authority cannot be ended', async () => {
     const f = fixture(1);

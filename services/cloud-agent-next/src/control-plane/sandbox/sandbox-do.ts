@@ -716,6 +716,7 @@ type WorkspaceReconnectRetry = {
   nextAt: number;
 };
 const RETAINED_WORKSPACE_DELETION_KEY = 'retained_workspace_deletion';
+const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
 const retainedWorkspaceDeletionSchema = z.object({
   generation: z.string(),
   allocationId: z.string().nullable(),
@@ -4338,6 +4339,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
             this.expireWorkspacePrepareGrant()
           );
         } finally {
+          const retryAt = this.ctx.storage.kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY);
+          if (retryAt !== undefined && retryAt <= Date.now()) {
+            this.ctx.storage.kv.put(
+              WORKSPACE_DELETION_RETRY_AT_KEY,
+              Date.now() + ALARM_FAILURE_BACKOFF_MS
+            );
+          }
           await this.armAlarm(await this.readAllocation());
         }
       });
@@ -4509,13 +4517,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async armAlarmOnColdStart(state: AllocationState): Promise<void> {
     const maintenanceAt = await this.maintenanceAlarmAt(state);
     const existing = await this.ctx.storage.getAlarm();
+    const at = firstAlarmAt(maintenanceAt, this.utsSocketAlarmAt());
     const previous = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-    const earliestMaintenance = firstAlarmAt(
-      previous === undefined ? existing : previous,
-      maintenanceAt
+    const keepEarlier = existing !== null && (at === null || existing <= at);
+    saveMaintenanceAlarmAt(
+      this.ctx.storage,
+      keepEarlier
+        ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
+        : maintenanceAt
     );
-    saveMaintenanceAlarmAt(this.ctx.storage, earliestMaintenance);
-    const at = firstAlarmAt(earliestMaintenance, this.utsSocketAlarmAt());
     if (at === null) return;
     if (existing === null || at < existing) {
       await this.ctx.storage.setAlarm(at);
@@ -11078,7 +11088,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceDeletion],
         at: (await this.workspaceDeletionPending(this.workspaceSpec()))
-          ? Date.now() + ALARM_FAILURE_BACKOFF_MS
+          ? (this.ctx.storage.kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY) ??
+            Date.now() + ALARM_FAILURE_BACKOFF_MS)
           : null,
       },
       {
@@ -13093,10 +13104,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (this.workspaceSpec()?.desiredState === 'deleted') return;
       // The tombstone is also the durable cleanup intent. Arm recovery before
       // publishing it so interruption before the provider journal is retryable.
-      const alarm = await this.ctx.storage.getAlarm();
-      const retryAt = Date.now() + ALARM_FAILURE_BACKOFF_MS;
-      if (alarm === null || alarm > retryAt) await this.ctx.storage.setAlarm(retryAt);
+      const retryAt = await this.armWorkspaceDeletionRecovery();
       this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.kv.put(WORKSPACE_DELETION_RETRY_AT_KEY, retryAt);
         markWorkspaceDeleted(this.db);
         abandonSandboxProcesses(this.db);
         revokeWorkspacePrepareGrant(this.db);
@@ -13109,6 +13119,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
       });
     });
     return { deleted: true, cleanup: await this.finishWorkspaceDeletion(workspace) };
+  }
+
+  private async armWorkspaceDeletionRecovery(): Promise<number> {
+    const alarm = await this.ctx.storage.getAlarm();
+    const retryAt = Date.now() + ALARM_FAILURE_BACKOFF_MS;
+    const previous = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+    saveMaintenanceAlarmAt(
+      this.ctx.storage,
+      firstAlarmAt(previous === undefined ? alarm : previous, retryAt)
+    );
+    if (alarm === null || alarm > retryAt) await this.ctx.storage.setAlarm(retryAt);
+    return retryAt;
   }
 
   private async workspaceDeletionPending(workspace: WorkspaceSpecRecord | null): Promise<boolean> {
@@ -13129,7 +13151,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       sessionIds: [],
     })
       .then(
-        () => 'complete' as const,
+        () => {
+          this.ctx.storage.kv.delete(WORKSPACE_DELETION_RETRY_AT_KEY);
+          return 'complete' as const;
+        },
         error => {
           logControlDiagnostic(
             'sandbox_v1_workspace_delete_pending',

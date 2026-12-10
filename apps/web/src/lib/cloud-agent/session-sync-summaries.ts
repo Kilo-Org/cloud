@@ -4,6 +4,7 @@ import { STS_SESSION_SYNC_SUMMARIES_READ } from '@kilocode/sts-contracts';
 import {
   createSessionSyncInternalClient,
   type SessionSyncInternalClient,
+  type SessionSyncInternalResult,
 } from '@kilocode/worker-utils/session-sync-internal-client';
 import {
   SESSION_SYNC_SUMMARY_IDS_MAX,
@@ -12,6 +13,7 @@ import {
 } from '@kilocode/worker-utils/session-sync-internal-contract';
 import {
   resolveServiceSenderAuth,
+  ServiceSenderCredentialError,
   serviceSenderHeaders,
   type ServiceSenderAuth,
 } from '@kilocode/web-shared/lib/service-sender-auth';
@@ -30,6 +32,9 @@ import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
 
 const SESSION_SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
 const DEFAULT_READ_TIMEOUT_MS = 5_000;
+const TRANSIENT_RETRY_DELAY_MS = 100;
+/** Only spend a retry when enough caller budget remains for an actual round-trip. */
+const MIN_RETRY_TIMEOUT_MS = 250;
 /** A bound on one complete list read: the index caps a page, so callers follow `nextCursor`. */
 export const HOSTED_SUMMARY_LIST_MAX_ROWS = 2_000;
 export const HOSTED_SUMMARY_LIST_MAX_PAGES = 20;
@@ -121,7 +126,7 @@ export function logHostedSummaryFallback(
 }
 
 type ClientResolution =
-  | { kind: 'client'; client: SessionSyncInternalClient }
+  | { kind: 'client'; createClient: (timeoutMs: number) => SessionSyncInternalClient }
   | { kind: 'failed'; failure: HostedSummaryFailure };
 
 async function resolveClient(): Promise<ClientResolution> {
@@ -157,26 +162,100 @@ async function resolveClient(): Promise<ClientResolution> {
       return { kind: 'failed', failure: { reason: 'credential_unavailable', status: null } };
     }
     token = authorization.slice('Bearer '.length);
-  } catch {
+  } catch (error) {
+    if (error instanceof ServiceSenderCredentialError && error.failure.kind === 'refused') {
+      return { kind: 'failed', failure: { reason: 'sender_refused', status: null } };
+    }
     return { kind: 'failed', failure: { reason: 'credential_unavailable', status: null } };
   }
   return {
     kind: 'client',
-    client: createSessionSyncInternalClient({
-      origin: SESSION_SYNC_WORKER_URL,
-      token,
-      timeoutMs: DEFAULT_READ_TIMEOUT_MS,
-    }),
+    createClient: timeoutMs =>
+      createSessionSyncInternalClient({
+        origin: SESSION_SYNC_WORKER_URL,
+        token,
+        timeoutMs,
+      }),
   };
 }
 
 function failureOf(failure: { status: number | null; code: string }): HostedSummaryFailure {
   const status = failure.status;
-  if (status === null) return { reason: 'transport_error', status: null };
   if (failure.code === 'timeout') return { reason: 'timeout', status };
+  if (status === null) return { reason: 'transport_error', status: null };
+  if (status >= 500) return { reason: 'http_error', status };
+  if (failure.code === 'invalid_response') return { reason: 'invalid_response', status };
   // A refusal from a receiver is the same outcome for every 4xx: the read did not answer.
-  if (status < 500) return { reason: 'rejected', status };
-  return { reason: 'http_error', status };
+  return { reason: 'rejected', status };
+}
+
+function isRetryableSummaryFailure(failure: HostedSummaryFailure): boolean {
+  return (
+    failure.reason === 'transport_error' ||
+    failure.reason === 'timeout' ||
+    failure.reason === 'http_error'
+  );
+}
+
+function delayMs(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  return promise;
+}
+
+export type SummaryRetryOptions = {
+  /** Optional caller deadline epoch (ms); caps each attempt and skips retry if too little remains. */
+  deadlineAt?: number;
+  maxTimeoutMs?: number;
+  retryDelayMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+};
+
+/**
+ * Executes one idempotent Session Sync summary read with at most one bounded retry on transient
+ * upstream 5xx, timeout, or transport failures. Refusals (4xx) and configuration errors never retry.
+ */
+export async function withTransientSummaryRetry<T>(
+  execute: (timeoutMs: number) => Promise<SessionSyncInternalResult<T>>,
+  options: SummaryRetryOptions = {}
+): Promise<HostedSummaryRead<T>> {
+  const now = options.now ?? Date.now;
+  const maxTimeoutMs = options.maxTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
+  const retryDelayMs = options.retryDelayMs ?? TRANSIENT_RETRY_DELAY_MS;
+  const sleep = options.sleep ?? delayMs;
+  // Always bound both attempts to a single total deadline so omitting `deadlineAt` still recovers
+  // from fast transient errors without doubling hang latency before fallback.
+  const deadlineAt = options.deadlineAt ?? now() + maxTimeoutMs;
+
+  const remainingTimeout = (): number | null => {
+    const remaining = deadlineAt - now();
+    return remaining > 0 ? Math.min(maxTimeoutMs, remaining) : null;
+  };
+
+  const firstTimeout = remainingTimeout();
+  if (firstTimeout === null) {
+    return { ok: false, failure: { reason: 'timeout', status: null } };
+  }
+  const first = await execute(firstTimeout);
+  if (first.ok) return { ok: true, value: first.value };
+
+  const firstFailure = failureOf(first);
+  if (!isRetryableSummaryFailure(firstFailure)) {
+    return { ok: false, failure: firstFailure };
+  }
+  if (deadlineAt - now() <= retryDelayMs + MIN_RETRY_TIMEOUT_MS) {
+    return { ok: false, failure: firstFailure };
+  }
+  if (retryDelayMs > 0) await sleep(retryDelayMs);
+
+  const retryTimeout = remainingTimeout();
+  if (retryTimeout === null) {
+    return { ok: false, failure: firstFailure };
+  }
+  const second = await execute(retryTimeout);
+  if (second.ok) return { ok: true, value: second.value };
+  return { ok: false, failure: failureOf(second) };
 }
 
 export type ListHostedSessionsQuery = HostedSummaryScope & {
@@ -187,6 +266,8 @@ export type ListHostedSessionsQuery = HostedSummaryScope & {
   /** Only sessions created by the Cloud Agent control plane. */
   cloudAgentOnly?: boolean;
   limit?: number;
+  /** Optional caller deadline epoch (ms) capping per-attempt timeouts and retries. */
+  deadlineAt?: number;
 };
 
 export type HostedListPage = { summaries: SessionSummary[]; nextCursor: string | null };
@@ -249,24 +330,30 @@ export async function listHostedSessionSummaries(
     logDegraded('list', resolved.failure, scope);
     return { ok: false, failure: resolved.failure };
   }
+  // One cumulative deadline bounds every page and any retry so sequential pagination never
+  // compounds timeouts on a slow upstream.
+  const deadlineAt = query.deadlineAt ?? Date.now() + DEFAULT_READ_TIMEOUT_MS;
   return collectSessionSummaryPages(async cursor => {
-    const result = await resolved.client.listSessionSummaries(query.userId, {
-      version: 1,
-      tenant: hostedSummaryTenant(scope),
-      ...(query.activeOrRecentSince === undefined
-        ? {}
-        : { activeOrRecentSince: query.activeOrRecentSince }),
-      ...(query.search === undefined ? {} : { search: query.search }),
-      ...(query.cloudAgentOnly === undefined ? {} : { cloudAgentOnly: query.cloudAgentOnly }),
-      ...(query.limit === undefined ? {} : { limit: query.limit }),
-      ...(cursor === undefined ? {} : { cursor }),
-    });
-    if (!result.ok) {
-      const failure = failureOf(result);
-      logDegraded('list', failure, scope);
-      return { ok: false, failure };
+    const read = await withTransientSummaryRetry(
+      timeoutMs =>
+        resolved.createClient(timeoutMs).listSessionSummaries(query.userId, {
+          version: 1,
+          tenant: hostedSummaryTenant(scope),
+          ...(query.activeOrRecentSince === undefined
+            ? {}
+            : { activeOrRecentSince: query.activeOrRecentSince }),
+          ...(query.search === undefined ? {} : { search: query.search }),
+          ...(query.cloudAgentOnly === undefined ? {} : { cloudAgentOnly: query.cloudAgentOnly }),
+          ...(query.limit === undefined ? {} : { limit: query.limit }),
+          ...(cursor === undefined ? {} : { cursor }),
+        }),
+      { deadlineAt }
+    );
+    if (!read.ok) {
+      logDegraded('list', read.failure, scope);
+      return read;
     }
-    return { ok: true, value: result.value };
+    return read;
   });
 }
 
@@ -277,7 +364,8 @@ export async function listHostedSessionSummaries(
  */
 export async function getHostedSessionSummaries(
   scope: HostedSummaryScope,
-  sessionIds: readonly string[]
+  sessionIds: readonly string[],
+  options: { deadlineAt?: number } = {}
 ): Promise<HostedSummaryRead<SessionSummary[]>> {
   const ids = [...new Set(sessionIds)];
   if (ids.length === 0) return { ok: true, value: [] };
@@ -292,25 +380,30 @@ export async function getHostedSessionSummaries(
     chunks.push(ids.slice(index, index + SESSION_SYNC_SUMMARY_IDS_MAX));
   }
   const summaries: SessionSummary[] = [];
+  // One cumulative deadline bounds every sequential batch and any retry.
+  const deadlineAt = options.deadlineAt ?? Date.now() + DEFAULT_READ_TIMEOUT_MS;
   // A workspace read passes every chat id the account owns, so the chunks run a few at a time:
   // one tenant Durable Object must not receive dozens of simultaneous five-second reads.
   for (let index = 0; index < chunks.length; index += CONCURRENT_SUMMARY_BATCHES) {
     const batch = await Promise.all(
       chunks.slice(index, index + CONCURRENT_SUMMARY_BATCHES).map(chunk =>
-        resolved.client.getSessionSummaries(scope.userId, {
-          version: 1,
-          tenant,
-          sessionIds: chunk,
-        })
+        withTransientSummaryRetry(
+          timeoutMs =>
+            resolved.createClient(timeoutMs).getSessionSummaries(scope.userId, {
+              version: 1,
+              tenant,
+              sessionIds: chunk,
+            }),
+          { deadlineAt }
+        )
       )
     );
-    for (const result of batch) {
-      if (!result.ok) {
-        const failure = failureOf(result);
-        logDegraded('get', failure, scope);
-        return { ok: false, failure };
+    for (const read of batch) {
+      if (!read.ok) {
+        logDegraded('get', read.failure, scope);
+        return read;
       }
-      summaries.push(...result.value.summaries);
+      summaries.push(...read.value.summaries);
     }
   }
   return { ok: true, value: summaries };
@@ -322,7 +415,8 @@ export async function getHostedSessionSummaries(
  */
 export async function lookupHostedSessionSummary(
   scope: HostedSummaryScope,
-  identity: { sessionId?: string; cloudAgentSessionId?: string }
+  identity: { sessionId?: string; cloudAgentSessionId?: string },
+  options: { deadlineAt?: number } = {}
 ): Promise<HostedSummaryRead<SessionSummary | null>> {
   if (identity.sessionId === undefined && identity.cloudAgentSessionId === undefined) {
     return { ok: true, value: null };
@@ -332,17 +426,20 @@ export async function lookupHostedSessionSummary(
     logDegraded('lookup', resolved.failure, scope);
     return { ok: false, failure: resolved.failure };
   }
-  const result = await resolved.client.lookupSession(scope.userId, {
-    version: 1,
-    ...(identity.sessionId === undefined ? {} : { sessionID: identity.sessionId }),
-    ...(identity.cloudAgentSessionId === undefined
-      ? {}
-      : { cloudAgentSessionId: identity.cloudAgentSessionId }),
-  });
-  if (!result.ok) {
-    const failure = failureOf(result);
-    logDegraded('lookup', failure, scope);
-    return { ok: false, failure };
+  const read = await withTransientSummaryRetry(
+    timeoutMs =>
+      resolved.createClient(timeoutMs).lookupSession(scope.userId, {
+        version: 1,
+        ...(identity.sessionId === undefined ? {} : { sessionID: identity.sessionId }),
+        ...(identity.cloudAgentSessionId === undefined
+          ? {}
+          : { cloudAgentSessionId: identity.cloudAgentSessionId }),
+      }),
+    { deadlineAt: options.deadlineAt }
+  );
+  if (!read.ok) {
+    logDegraded('lookup', read.failure, scope);
+    return read;
   }
-  return { ok: true, value: result.value };
+  return read;
 }

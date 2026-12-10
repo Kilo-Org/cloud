@@ -108,7 +108,7 @@ export type TokenCreation =
   /** Cloudflare made the token `tokenId` but its answer cannot be read otherwise: delete it. */
   | { status: 'unverified'; tokenId: string }
   /** A timeout, a transport error, a 5xx or a 200 that names no token: a token may exist. */
-  | { status: 'unknown'; detail: string; retryAfterMs: number | null };
+  | { status: 'unknown'; detail: string; retryAfterMs: number | null; httpStatus: number | null };
 
 /** A call that could not reach Cloudflare, or that Cloudflare refused. */
 export type CloudflareUnreachable = {
@@ -141,10 +141,30 @@ export type RouteList = { status: 'ok'; routes: ListedRoute[] } | CloudflareUnre
 /** A 429 without a readable `Retry-After` still asks STS to wait this long. */
 const RATE_LIMITED_DEFAULT_WAIT_MS = 60_000;
 
+/** Upper bound on an upstream `Retry-After` hint parsed on token creation 503 responses. */
+const CREATE_RETRY_AFTER_CAP_MS = 3_600_000;
+
 function retryAfterMs(response: Response): number | null {
   if (response.status !== 429) return null;
   const seconds = Number(response.headers.get('retry-after'));
   return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : RATE_LIMITED_DEFAULT_WAIT_MS;
+}
+
+/** Parses a bounded `Retry-After` header on a 503 create response without affecting other calls. */
+function createRetryAfterMs(response: Response): number | null {
+  if (response.status !== 503) return null;
+  const header = response.headers.get('retry-after');
+  if (header === null) return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(CREATE_RETRY_AFTER_CAP_MS, seconds * 1000);
+  }
+  const at = Date.parse(header);
+  if (Number.isFinite(at)) {
+    const wait = at - Date.now();
+    return wait > 0 ? Math.min(CREATE_RETRY_AFTER_CAP_MS, wait) : null;
+  }
+  return null;
 }
 
 function isCredentialRefused(status: number): boolean {
@@ -198,7 +218,7 @@ export function cloudflareTime(epochMs: number): string {
 export class CloudflareTokens {
   constructor(private readonly accountId: string) {}
 
-  /** `POST /accounts/{account_id}/tokens`. Never retried: a create that timed out may have made one. */
+  /** `POST /accounts/{account_id}/tokens`, one attempt (`DeployTokenDO` owns slot-tracked retries). */
   async create(
     credential: string,
     request: {
@@ -221,7 +241,7 @@ export class CloudflareTokens {
       });
     } catch (error) {
       if (error instanceof CloudflareTransportError) {
-        return { status: 'unknown', detail: error.detail, retryAfterMs: null };
+        return { status: 'unknown', detail: error.detail, retryAfterMs: null, httpStatus: null };
       }
       throw error;
     }
@@ -235,11 +255,13 @@ export class CloudflareTokens {
       };
     }
     if (!response.ok) {
+      const retry = createRetryAfterMs(response);
       await response.body?.cancel();
       return {
         status: 'unknown',
         detail: `cloudflare token create failed with status ${response.status}`,
-        retryAfterMs: null,
+        retryAfterMs: retry,
+        httpStatus: response.status,
       };
     }
     const body: unknown = await response.json().catch(() => null);
@@ -251,6 +273,7 @@ export class CloudflareTokens {
         status: 'unknown',
         detail: 'cloudflare token create response did not match',
         retryAfterMs: null,
+        httpStatus: null,
       };
     }
     const { result } = parsed.data;

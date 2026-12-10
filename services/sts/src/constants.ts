@@ -402,6 +402,18 @@ export const DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES = 1024;
  */
 export const DEPLOY_TOKEN_MINT_BUDGET_MS = 30_000;
 
+/**
+ * At most one server-side retry inside `DeployTokenDO.mint` when Cloudflare answers 5xx to token
+ * creation: the failed slot stays recorded as `outcomeUnknown` (counted against limits and swept),
+ * and the retry runs in a fresh slot only if limits and remaining mint budget reserve enough time
+ * for one Cloudflare create call (assuming a warm credential cache; `#create` re-checks `deadline`
+ * after `#credential.get()` and releases the slot without calling Cloudflare if an uncached
+ * credential refresh exhausts the budget).
+ */
+export const DEPLOY_TOKEN_CREATE_MAX_RETRIES = 1;
+export const DEPLOY_TOKEN_CREATE_RETRY_DELAY_MS = 500;
+export const DEPLOY_TOKEN_CREATE_RETRY_MIN_BUDGET_MS = CLOUDFLARE_FETCH_TIMEOUT_MS + 2_000;
+
 /** STS stops waiting for the deploy-token object after this long, past the object's own budget. */
 export const DEPLOY_TOKEN_OBJECT_DEADLINE_MS = 35_000;
 

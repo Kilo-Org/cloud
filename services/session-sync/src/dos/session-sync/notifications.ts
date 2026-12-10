@@ -5,7 +5,17 @@ import { z } from 'zod';
 import { entities, sessionStatus } from '../../db/sqlite-schema';
 import type { SessionNotification } from '../../notifications/protocol';
 import type { statusRequestSchema, Principal, SessionStatus } from '../../protocol';
-import { KEY, load, raise, readStatus, update, writable, type Db, type Meta } from './session';
+import {
+  isPlaceholderTitle,
+  KEY,
+  load,
+  raise,
+  readStatus,
+  update,
+  writable,
+  type Db,
+  type Meta,
+} from './session';
 
 export function setStatus(
   db: Db,
@@ -89,9 +99,10 @@ function boundedTitle(title: string): string {
 }
 
 /**
- * The notification title: a deleted session reports null, a user rename wins, and the CLI's
- * auto-generated title applies only when no override is stored. An absent or blob-stored session
- * entity omits the field so the consumer fetches the canonical snapshot.
+ * The notification title: a deleted session reports null, a user rename wins, a real CLI entity
+ * title beats a generated fallback, and a generated fallback fills in when the CLI title is
+ * absent or still a creation placeholder. An absent or blob-stored session entity without a
+ * generated fallback omits the field so the consumer fetches the canonical snapshot.
  */
 function notificationTitle(db: Db, meta: Meta): string | null | undefined {
   if (meta.deleted_at !== null) return null;
@@ -101,12 +112,25 @@ function notificationTitle(db: Db, meta: Meta): string | null | undefined {
     .from(entities)
     .where(and(eq(entities.kind, 'session'), eq(entities.id, meta.session_id)))
     .get();
-  if (entity?.value === null || entity?.value === undefined) return undefined;
-  const parsed = titleSchema.safeParse(JSON.parse(entity.value));
-  if (!parsed.success) return undefined;
-  return parsed.data.title === undefined || parsed.data.title === null
-    ? null
-    : boundedTitle(parsed.data.title);
+  if (entity?.value === null || entity?.value === undefined) {
+    return meta.generated_title !== null ? boundedTitle(meta.generated_title) : undefined;
+  }
+  let entityTitle: string | null;
+  try {
+    const parsed = titleSchema.safeParse(JSON.parse(entity.value));
+    if (!parsed.success) {
+      return meta.generated_title !== null ? boundedTitle(meta.generated_title) : undefined;
+    }
+    entityTitle =
+      parsed.data.title === undefined || parsed.data.title === null
+        ? null
+        : boundedTitle(parsed.data.title);
+  } catch {
+    return meta.generated_title !== null ? boundedTitle(meta.generated_title) : undefined;
+  }
+  if (entityTitle !== null && !isPlaceholderTitle(entityTitle)) return entityTitle;
+  if (meta.generated_title !== null) return boundedTitle(meta.generated_title);
+  return entityTitle;
 }
 
 export function snapshot(

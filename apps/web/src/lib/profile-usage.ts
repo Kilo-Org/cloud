@@ -29,6 +29,9 @@ export type ProfileUsageScope =
   | { kind: 'all' }
   | { kind: 'organization'; organizationId: string };
 
+/** Which model a usage row is grouped by: the one requested, falling back to the one served, or the one served. */
+export type ProfileUsageModelSource = 'requested' | 'served';
+
 export type ProfileUsageRow = {
   date: string;
   model?: string | null;
@@ -87,8 +90,11 @@ export function profileUsageRollupWindow(
 type RollupScope = {
   userNumericId: number;
   organizationNumericId: number | null;
-  /** The user's sales demo organizations, whose usage the rollups leave out. Only for `all`. */
-  salesDemoOrganizationIds: string[];
+  /**
+   * The user's organizations whose usage the rollups leave out, so it is read raw: sales demo
+   * organizations, and ids with no mapped `organizations` row. Only for `all`.
+   */
+  rawOrganizationIds: string[];
 };
 
 /**
@@ -106,7 +112,7 @@ async function resolveRollupScope(
 ): Promise<RollupScope | null> {
   const organizationId = scope.kind === 'organization' ? scope.organizationId : null;
   const salesDemo = isSalesDemoSettings(sql.raw('o.settings'));
-  const salesDemoOrganizationIds =
+  const rawOrganizationIds =
     scope.kind === 'all'
       ? // The user's sales demo organizations. The `all` view includes usage in organizations
         // the user has left, which `microdollar_usage_daily` still lists. Naming every sales demo
@@ -123,13 +129,23 @@ async function resolveRollupScope(
                 WHERE kilo_user_id = ${userId} AND organization_id IS NOT NULL
               )
             )
+        ) || ARRAY(
+          -- Usage of an organization without a mapped row, which the hourly rollup skips.
+          SELECT DISTINCT d.organization_id::text
+          FROM microdollar_usage_daily d
+          WHERE d.kilo_user_id = ${userId}
+            AND d.organization_id IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM organizations o
+              WHERE o.id = d.organization_id AND o.organization_numeric_id IS NOT NULL
+            )
         )`
       : sql`ARRAY[]::text[]`;
   const result = await tx.execute<{
     time_zone: string;
     user_numeric_id: number | null;
     organization_numeric_id: number | null;
-    sales_demo_organization_ids: string[];
+    raw_organization_ids: string[];
     built_hours: number;
   }>(sql`
     SELECT
@@ -140,7 +156,7 @@ async function resolveRollupScope(
         FROM organizations o
         WHERE o.id = ${organizationId}::uuid AND NOT ${salesDemo}
       ) AS organization_numeric_id,
-      ${salesDemoOrganizationIds} AS sales_demo_organization_ids,
+      ${rawOrganizationIds} AS raw_organization_ids,
       (
         SELECT count(*)::int
         FROM usage_hourly_hours
@@ -156,7 +172,7 @@ async function resolveRollupScope(
   return {
     userNumericId: row.user_numeric_id,
     organizationNumericId: row.organization_numeric_id,
-    salesDemoOrganizationIds: row.sales_demo_organization_ids,
+    rawOrganizationIds: row.raw_organization_ids,
   };
 }
 
@@ -173,10 +189,12 @@ function rawUsageSql(
   userId: string,
   scope: ProfileUsageScope,
   groupByModel: boolean,
+  modelSource: ProfileUsageModelSource,
   conditions: SQL[],
   { truncateModel = false }: { truncateModel?: boolean } = {}
 ): SQL {
-  const model = sql`COALESCE(mu.requested_model, mu.model)`;
+  const model =
+    modelSource === 'served' ? sql`mu.model` : sql`COALESCE(mu.requested_model, mu.model)`;
   const where = [sql`mu.kilo_user_id = ${userId}`, ...conditions];
   if (scope.kind === 'personal') where.push(sql`mu.organization_id IS NULL`);
   if (scope.kind === 'organization') where.push(sql`mu.organization_id = ${scope.organizationId}`);
@@ -203,8 +221,11 @@ function rollupUsageSql(
   segments: readonly RollupSegment[],
   scope: ProfileUsageScope,
   ids: RollupScope,
-  groupByModel: boolean
+  groupByModel: boolean,
+  modelSource: ProfileUsageModelSource
 ): SQL {
+  const modelId =
+    modelSource === 'served' ? sql`u.model_id` : sql`COALESCE(u.requested_model_id, u.model_id)`;
   const conditions = [sql`u.user_numeric_id = ${ids.userNumericId}`];
   if (scope.kind === 'personal') conditions.push(sql`u.organization_numeric_id IS NULL`);
   if (scope.kind === 'organization') {
@@ -224,7 +245,7 @@ function rollupUsageSql(
     FROM (
       SELECT
         (u.hour AT TIME ZONE 'UTC')::date AS date,
-        ${groupByModel ? sql`COALESCE(u.requested_model_id, u.model_id) AS model_id,` : sql``}
+        ${groupByModel ? sql`${modelId} AS model_id,` : sql``}
         SUM(u.cost_microdollars) AS total_cost,
         SUM(u.request_count) AS request_count,
         SUM(u.input_tokens) AS total_input_tokens,
@@ -288,7 +309,8 @@ async function planRollupRead(
  * after it, history before built coverage, and every row from where built
  * coverage ends, so the newest usage counts without the rollup's build lag.
  * The rollup window is split from the raw ranges at whole hours, so no row is
- * read twice. Sales demo usage, which the rollups leave out, is read raw.
+ * read twice. Usage the rollups leave out, of sales demo organizations and of
+ * organizations without a mapped row, is read raw.
  *
  * Run it in one snapshot, so the hours, days and rows read agree.
  */
@@ -299,6 +321,7 @@ export async function readProfileUsage(
     scope,
     since,
     groupByModel,
+    modelSource = 'requested',
     coverage,
     timeoutMs,
   }: {
@@ -306,6 +329,7 @@ export async function readProfileUsage(
     scope: ProfileUsageScope;
     since: string | null;
     groupByModel: boolean;
+    modelSource?: ProfileUsageModelSource;
     coverage: UsageCoverage | null;
     timeoutMs: number;
   }
@@ -315,21 +339,21 @@ export async function readProfileUsage(
   const plan = window && (await planRollupRead(tx, userId, scope, window, timeoutMs));
   let branches: SQL[];
   if (!window || !plan) {
-    branches = [rawUsageSql(userId, scope, groupByModel, sinceConditions)];
+    branches = [rawUsageSql(userId, scope, groupByModel, modelSource, sinceConditions)];
   } else {
     const start = sql`${window.start}::timestamptz`;
     const end = sql`${window.end}::timestamptz`;
     const raw = (conditions: SQL[]) =>
-      rawUsageSql(userId, scope, groupByModel, conditions, { truncateModel: true });
+      rawUsageSql(userId, scope, groupByModel, modelSource, conditions, { truncateModel: true });
     branches = [
       raw([...sinceConditions, sql`mu.created_at < ${start}`]),
-      rollupUsageSql(plan.segments, scope, plan.ids, groupByModel),
+      rollupUsageSql(plan.segments, scope, plan.ids, groupByModel, modelSource),
       raw([sql`mu.created_at >= ${end}`]),
     ];
-    if (plan.ids.salesDemoOrganizationIds.length > 0) {
+    if (plan.ids.rawOrganizationIds.length > 0) {
       branches.push(
         raw([
-          sql`mu.organization_id = ANY(${sql.param(plan.ids.salesDemoOrganizationIds)}::uuid[])`,
+          sql`mu.organization_id = ANY(${sql.param(plan.ids.rawOrganizationIds)}::uuid[])`,
           sql`mu.created_at >= ${start}`,
           sql`mu.created_at < ${end}`,
         ])

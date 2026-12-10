@@ -87,16 +87,25 @@ export const hostedLeaseAdvanceRequestSchema = z.strictObject({
 });
 export type HostedLeaseAdvanceRequest = z.infer<typeof hostedLeaseAdvanceRequestSchema>;
 
-export const hostedMetadataRequestSchema = z.strictObject({
-  version: z.literal(1),
-  principal: sessionSyncPrincipalSchema,
-  /** A user rename; `null` or `''` clears it and the CLI title applies again. */
-  title: z.string().max(1024).nullable().optional(),
-  /** Hosted execution status; `null` clears it. */
-  status: statusValueSchema.nullable().optional(),
-  /** Marks activity at this instant; the object coalesces the summary write. */
-  activityAt: z.number().int().nonnegative().optional(),
-});
+export const hostedMetadataRequestSchema = z
+  .strictObject({
+    version: z.literal(1),
+    principal: sessionSyncPrincipalSchema,
+    /** A user rename; `null` or `''` clears it and the CLI title applies again. */
+    title: z.string().max(1024).nullable().optional(),
+    /**
+     * A generated title applied atomically only when the session has no real effective title yet
+     * (missing, blank, or creation placeholder). Never overwrites a user rename or real title.
+     */
+    generatedTitle: z.string().min(1).max(1024).optional(),
+    /** Hosted execution status; `null` clears it. */
+    status: statusValueSchema.nullable().optional(),
+    /** Marks activity at this instant; the object coalesces the summary write. */
+    activityAt: z.number().int().nonnegative().optional(),
+  })
+  .refine(value => !(value.title !== undefined && value.generatedTitle !== undefined), {
+    message: 'title and generatedTitle cannot both be set',
+  });
 export type HostedMetadataRequest = z.infer<typeof hostedMetadataRequestSchema>;
 
 /**

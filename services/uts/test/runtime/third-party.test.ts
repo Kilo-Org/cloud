@@ -651,6 +651,12 @@ it('allows device authorization only for declared clients when enabled and discl
       sign: async () => ({ status: 'unavailable' }),
       scopes: testScopes,
       publish: recordingPublisher().publish,
+      refusals: {
+        write: async () => undefined,
+        background: () => undefined,
+        windows: new Map(),
+        now: Date.now,
+      },
     },
     signIn.deps.signIn,
     deps.thirdParty.clients
@@ -668,6 +674,12 @@ it('allows device authorization only for declared clients when enabled and discl
       sign: signerAccess(env, config),
       scopes: testScopes,
       publish: recordingPublisher().publish,
+      refusals: {
+        write: async () => undefined,
+        background: () => undefined,
+        windows: new Map(),
+        now: Date.now,
+      },
     },
     signIn.deps.signIn,
     deps.thirdParty.clients

@@ -249,7 +249,7 @@ describe('describeStep for the ChatGPT connection', () => {
     ['unavailable', 'No ChatGPT connection is available.'],
   ])('describes a skipped step with reason %s', (reason, detail) => {
     expect(describeStep({ step: 'chatgpt', outcome: 'skipped', reason })).toEqual({
-      title: 'ChatGPT subscription',
+      title: 'ChatGPT connection',
       detail,
       tone: 'skipped',
     });
@@ -486,13 +486,13 @@ describe('describeStep for a first route that failed upstream', () => {
       'chatgpt',
       'openai-chatgpt',
       'kilo-credits',
-      'Tried the connected ChatGPT subscription first. It failed, so the request moved on to Kilo credits.',
+      'Tried the ChatGPT connection first. It failed, so the request moved on to Kilo credits.',
     ],
     [
       'chatgpt',
       'openai-chatgpt',
       'byok-key',
-      'Tried the connected ChatGPT subscription first. It failed, so the request moved on to the next BYOK key.',
+      'Tried the ChatGPT connection first. It failed, so the request moved on to the next BYOK key.',
     ],
     [
       'claude-billing',
@@ -519,7 +519,7 @@ describe('describeStep for a first route that failed upstream', () => {
         { step: 'chatgpt', outcome: 'selected' },
         { firstRouteFailure: { providerType: 'claude-billing', next: 'kilo-credits' } }
       ).detail
-    ).toBe('Served by the connected ChatGPT subscription.');
+    ).toBe('Served by the ChatGPT connection.');
   });
 });
 

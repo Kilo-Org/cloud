@@ -63,7 +63,7 @@ async function postStreamTicketHandler(request: Request) {
   try {
     // A personal grant may act for the session's organization: its ownership check also reads
     // current membership. A signed organization is the only organization context the gate can
-    // verify, and it must equal the ticket's target. Legacy callers keep their own path.
+    // verify, and any verified bound credential must match the ticket's target.
     const signedOrganizationId = await utsSignedOrganizationId(
       request.headers.get('authorization')
     );
@@ -75,7 +75,7 @@ async function postStreamTicketHandler(request: Request) {
         ...(signedOrganizationId === undefined ? {} : { organizationId: signedOrganizationId }),
       },
     });
-    const { user, authFailedResponse, userBearerFamily } = auth;
+    const { user, authFailedResponse, signedOrganizationId: verifiedOrganizationId } = auth;
 
     if (authFailedResponse) {
       return authFailedResponse;
@@ -103,11 +103,7 @@ async function postStreamTicketHandler(request: Request) {
     }
 
     const { cloudAgentSessionId, organizationId } = validation.data;
-    if (
-      userBearerFamily === 'uts' &&
-      signedOrganizationId !== undefined &&
-      signedOrganizationId !== organizationId
-    ) {
+    if (verifiedOrganizationId !== undefined && verifiedOrganizationId !== organizationId) {
       return NextResponse.json(
         { error: 'Organization does not match the ticket target' },
         { status: 403 }
@@ -139,10 +135,14 @@ async function postStreamTicketHandler(request: Request) {
         await assertOrganizationSso(auth, organizationId);
       } catch (error) {
         if (!(error instanceof TRPCError)) throw error;
+        const forbidden = error.code === 'FORBIDDEN';
         return NextResponse.json(
-          { error: error.message },
+          // A 403 here is the organization's SSO policy, not a missing
+          // session: name it distinctly so clients never treat a
+          // still-waiting ask as answered or gone.
+          forbidden ? { error: 'sso_required', message: error.message } : { error: error.message },
           {
-            status: error.code === 'FORBIDDEN' ? 403 : 503,
+            status: forbidden ? 403 : 503,
             headers: { 'Cache-Control': 'no-store' },
           }
         );
@@ -172,6 +172,13 @@ async function postStreamTicketHandler(request: Request) {
             kiloSessionId: sessionOwnership.kiloSessionId,
             cloudAgentSessionId,
             ...(organizationId === undefined ? {} : { organizationId }),
+            ...(auth.utsGrant === undefined
+              ? {}
+              : {
+                  utsGrantId: auth.utsGrant.sid,
+                  utsGrantIssuedAt: auth.utsGrant.issuedAt,
+                  utsGrantExpiresAt: auth.utsGrant.expiresAt,
+                }),
           })
         );
       }

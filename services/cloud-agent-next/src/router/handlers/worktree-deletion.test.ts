@@ -203,6 +203,18 @@ describe('deleteWorktree authorization and completion', () => {
     expect(f.deleteContent).not.toHaveBeenCalled();
   });
 
+  it('refuses a personal worktree delete from an organization-bound legacy token', async () => {
+    const f = fixture(1);
+    const legacyCaller = router({ deleteWorktree }).createCaller({
+      ...f.ctx,
+      legacyTokenOrganizationId: '11111111-1111-4111-8111-111111111111',
+    });
+    await expect(legacyCaller.deleteWorktree({ worktreeId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(f.begin).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     'reports aggregate phase timings and pending cleanup when runtime cleanup fails=%s',
     async fail => {

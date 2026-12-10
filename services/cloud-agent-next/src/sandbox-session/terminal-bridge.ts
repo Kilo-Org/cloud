@@ -15,6 +15,11 @@ import {
 } from '../sandbox-control/credential.js';
 import { getSessionWorkspacePath } from '../workspace.js';
 import { logger } from '../logger.js';
+import {
+  gateUtsSocketFrame,
+  utsSocketRecordFromHeaders,
+  type UtsSocketRevocationChecker,
+} from '../uts-socket-revocation.js';
 
 const TERMINAL_TAG = 'terminal';
 const TERMINAL_CAPABILITY_LIFETIME_MS = 45_000;
@@ -67,6 +72,7 @@ type SandboxTerminalBridgeOptions = {
    * Session DO `<ownerId>:<sessionId>`; the default compares the full name.
    */
   matchesDurableObjectName?: (record: SandboxTerminalRecord, durableObjectName: string) => boolean;
+  checkUtsRevoked?: UtsSocketRevocationChecker;
 };
 
 const terminalSocketAttachmentSchema = z
@@ -82,6 +88,12 @@ const terminalSocketAttachmentSchema = z
       .optional(),
     capabilityExpiresAt: z.number().int().nonnegative().optional(),
     lastActivityReportedAt: z.number().int().nonnegative().optional(),
+    utsSid: z.string().uuid().optional(),
+    utsSub: z.string().min(1).max(256).optional(),
+    utsIssuedAt: z.number().int().positive().optional(),
+    utsAuthorizedAt: z.number().int().nonnegative().optional(),
+    utsRevocationCheckedAt: z.number().int().nonnegative().optional(),
+    utsUncertainSince: z.number().int().nonnegative().optional(),
   })
   .strict();
 
@@ -190,6 +202,7 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
     markEnded,
     resolveDirectory = defaultResolveDirectory,
     matchesDurableObjectName = defaultMatchesDurableObjectName,
+    checkUtsRevoked,
   } = options;
 
   function currentSocket(
@@ -365,6 +378,7 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
     }
 
     const bridgeGeneration = crypto.randomUUID();
+    const utsSocket = utsSocketRecordFromHeaders(request.headers);
     const attachment: TerminalSocketAttachment = {
       role: 'browser',
       ptyId,
@@ -372,6 +386,15 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
       wrapperInstanceId: latestRecord.wrapperId,
       capabilityHash,
       capabilityExpiresAt: Date.now() + TERMINAL_CAPABILITY_LIFETIME_MS,
+      ...(utsSocket === null
+        ? {}
+        : {
+            utsSid: utsSocket.sid,
+            utsSub: utsSocket.sub,
+            utsIssuedAt: utsSocket.issuedAt,
+            utsAuthorizedAt: Date.now(),
+            utsRevocationCheckedAt: Date.now(),
+          }),
     };
     const pair = new WebSocketPair();
     closeTerminal(ptyId, 4000, 'Terminal connection replaced');
@@ -467,14 +490,38 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
   async function handleMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const attachment = readAttachment(socket);
     if (!attachment) return;
-
+    const browser =
+      attachment.role === 'browser'
+        ? { socket, attachment }
+        : currentSocket('browser', attachment.ptyId);
+    if (browser !== null && checkUtsRevoked !== undefined) {
+      const gate = await gateUtsSocketFrame(browser.attachment, () =>
+        browser.attachment.utsSid === undefined ||
+        browser.attachment.utsSub === undefined ||
+        browser.attachment.utsIssuedAt === undefined
+          ? Promise.resolve('live' as const)
+          : checkUtsRevoked({
+              sub: browser.attachment.utsSub,
+              sid: browser.attachment.utsSid,
+              issuedAt: browser.attachment.utsIssuedAt,
+            })
+      );
+      if (Object.keys(gate.patch).length > 0) {
+        const latest = readAttachment(browser.socket);
+        if (!latest || !sameGeneration(latest, browser.attachment)) return;
+        browser.socket.serializeAttachment({ ...latest, ...gate.patch });
+      }
+      if (gate.action === 'close') {
+        closeGeneration(attachment, gate.closeCode ?? 1008, gate.reason ?? 'Session revoked');
+        return;
+      }
+    }
     const current = currentSocket(attachment.role, attachment.ptyId);
     if (current?.socket !== socket) {
       if (current !== null || socket.readyState !== SOCKET_CLOSING) return;
     } else if (!sameGeneration(current.attachment, attachment)) {
       return;
     }
-
     const size =
       typeof message === 'string' ? encoder.encode(message).byteLength : message.byteLength;
     if (size > MAX_TERMINAL_FRAME_BYTES) {
@@ -498,7 +545,10 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
       return;
     }
 
-    if (socket.readyState === SOCKET_OPEN) reportSocketActivity(socket, attachment);
+    const latest = readAttachment(socket);
+    if (socket.readyState === SOCKET_OPEN && latest && sameGeneration(latest, attachment)) {
+      reportSocketActivity(socket, latest);
+    }
   }
 
   async function handleClose(

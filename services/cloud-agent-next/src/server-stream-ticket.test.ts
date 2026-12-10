@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
+import {
+  createUtsFixture,
+  FIXTURE_REVOKED_SUBJECT,
+  FIXTURE_SESSION,
+} from '@kilocode/worker-uts-auth/testing';
+import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import type { Env } from './types.js';
 import { StreamTicketNonceDO } from './persistence/StreamTicketNonceDO.js';
 
@@ -106,6 +112,8 @@ type MockEnv = {
   SandboxContainment: unknown;
   SandboxSmallContainment: unknown;
   WS_ALLOWED_ORIGINS?: string;
+  ENVIRONMENT?: string;
+  UTS_FEED?: UtsFeedBinding;
   HYPERDRIVE: { connectionString: string };
   STREAM_TICKET_NONCE_DO: {
     idFromName: ReturnType<typeof vi.fn>;
@@ -159,7 +167,11 @@ function installNonceStore(env: MockEnv): Set<string> {
 }
 
 function fetchWorker(request: Request, env: MockEnv): Promise<Response> | Response {
-  return worker.fetch(request, env as unknown as Env, {} as ExecutionContext);
+  return worker.fetch(
+    request,
+    env as unknown as Env,
+    { waitUntil: vi.fn() } as unknown as ExecutionContext
+  );
 }
 
 /**
@@ -262,6 +274,31 @@ beforeEach(() => {
 });
 
 describe('server /stream ticket nonce consume', () => {
+  it('refuses an expired mobile grant even while the stream ticket itself is live', async () => {
+    const env = createEnv();
+    const ticket = signStreamTicket({
+      utsGrantId: FIXTURE_SESSION,
+      utsGrantExpiresAt: Math.floor(Date.now() / 1000) - 1,
+    });
+    expect((await fetchWorker(streamRequest(ticket), env)).status).toBe(401);
+    expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+  });
+
+  it('refuses an otherwise live mobile grant when its subject was revoked after issuance', async () => {
+    const fixture = await createUtsFixture();
+    const env = { ...createEnv(), ENVIRONMENT: 'development', UTS_FEED: fixture.feed };
+    const now = Math.floor(Date.now() / 1000);
+    const ticket = signStreamTicket({
+      userId: FIXTURE_REVOKED_SUBJECT,
+      utsGrantId: FIXTURE_SESSION,
+      utsGrantIssuedAt: now - 60,
+      utsGrantExpiresAt: now + 60,
+    });
+    expect((await fetchWorker(streamRequest(ticket), env)).status).toBe(401);
+    expect(fixture.calls.bootstrap).toBeGreaterThan(0);
+    expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+  });
+
   it('preserves current organization authorization and one-use tickets for status subscriptions', async () => {
     const sessionId = 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
     const env = createEnv();

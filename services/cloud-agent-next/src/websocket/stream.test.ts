@@ -7,6 +7,7 @@ import type { SessionId, EventId } from '../types/ids.js';
 import type { EventQueries, EventQueryFilters } from '../session/queries/index.js';
 import { DEFAULT_SLASH_COMMANDS } from '../shared/default-slash-commands.generated';
 import { logger } from '../logger.js';
+import { setUtsSocketHeaders } from '../uts-socket-revocation.js';
 import { normalize, isChatEvent } from '../../../../packages/cloud-agent-sdk/src/normalizer';
 import { createServiceState } from '../../../../packages/cloud-agent-sdk/src/service-state';
 
@@ -129,6 +130,35 @@ function parseSentMessages(webSocket: { sentMessages: string[] }): SentStreamMes
 }
 
 describe('stream handler replayEvents', () => {
+  it('stops historical replay between batches when the grant expires', async () => {
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue((expiresAt - 1) * 1000);
+    try {
+      const queries = makeFakeEventQueries([makeEvent(1, makePayload(1024 * 1024)), makeEvent(2)]);
+      const handler = createStreamHandler(makeFakeState(), queries, SESSION_ID);
+      const ws = makeFakeWebSocket();
+      const send = ws.send.bind(ws);
+      vi.spyOn(ws, 'send').mockImplementation(message => {
+        send(message);
+        clock.mockReturnValue(expiresAt * 1000);
+      });
+      const filters = { sessionId: SESSION_ID };
+      await expect(
+        handler.replayEvents(ws, filters, undefined, undefined, {
+          filters,
+          connectedAt: Date.now(),
+          utsSid: 'abcdefab-0000-4000-8000-000000000001',
+          utsExpiresAt: expiresAt,
+          utsAuthorizedAt: Date.now(),
+        })
+      ).resolves.toBe(false);
+      expect(parseSentMessages(ws).map(message => message.eventId)).toEqual([1]);
+      expect(ws.close).toHaveBeenCalledWith(1008, 'Session expired');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('preserves legacy fromId replay on cursor-enabled sessions', async () => {
     const rows = [
       { ...makeEvent(9), mutation_cursor: 20 },
@@ -379,7 +409,7 @@ describe('worktree changes ready streaming', () => {
         deserializeAttachment: () => ({ filters, connectedAt: 0 }),
       });
       vi.spyOn(state, 'getWebSockets').mockReturnValue([liveSocket]);
-      handler.broadcastEvent(readyEvents[1]);
+      await handler.broadcastEvent(readyEvents[1]);
       expect(parseSentMessages(liveSocket)).toEqual(
         live ? [formatStreamEvent(readyEvents[1], SESSION_ID)] : []
       );
@@ -419,6 +449,53 @@ describe('broadcastEvent closed sockets', () => {
       fields.mockRestore();
     }
   });
+
+  it('closes a UTS socket whose grant the feed revoked without sending the frame', async () => {
+    const open = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({
+        filters: { sessionId: SESSION_ID },
+        connectedAt: 0,
+        utsSid: 'abcdefab-0000-4000-8000-000000000001',
+        utsSub: 'user-1',
+        utsIssuedAt: 1_700_000_000,
+        utsAuthorizedAt: Date.now(),
+        utsRevocationCheckedAt: 0,
+      }),
+    });
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([open]);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      checkUtsRevoked: async () => 'revoked',
+    });
+
+    await handler.broadcastEvent(makeEvent(7));
+    expect(open.close).toHaveBeenCalledWith(1008, 'Session revoked');
+    expect(parseSentMessages(open)).toEqual([]);
+  });
+
+  it('closes a UTS socket with a retryable code while the feed is unavailable', async () => {
+    const open = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({
+        filters: { sessionId: SESSION_ID },
+        connectedAt: 0,
+        utsSid: 'abcdefab-0000-4000-8000-000000000001',
+        utsSub: 'user-1',
+        utsIssuedAt: 1_700_000_000,
+        utsAuthorizedAt: Date.now(),
+        utsRevocationCheckedAt: 0,
+      }),
+      serializeAttachment: vi.fn(),
+    });
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([open]);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      checkUtsRevoked: async () => 'unavailable',
+    });
+
+    await handler.broadcastEvent(makeEvent(7));
+    expect(open.close).toHaveBeenCalledWith(1013, 'Session check unavailable');
+    expect(parseSentMessages(open)).toEqual([]);
+  });
 });
 
 describe('stream handler handleStreamRequest', () => {
@@ -448,6 +525,73 @@ describe('stream handler handleStreamRequest', () => {
       return [{}, serverWs];
     });
   }
+
+  it('rejects a grant that is already expired when history hydration hands over the upgrade', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    const handler = createStreamHandler(state, makeFakeEventQueries([makeEvent(1)]), SESSION_ID);
+    const expiresAt = Math.floor(Date.now() / 1000);
+    const headers = new Headers({ Upgrade: 'websocket' });
+    setUtsSocketHeaders(headers, {
+      sid: 'abcdefab-0000-4000-8000-000000000001',
+      sub: 'user-1',
+      issuedAt: expiresAt - 60,
+      expiresAt,
+    });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream', { headers })
+    );
+
+    expect(response.status).toBe(401);
+    expect(state.acceptWebSocket).not.toHaveBeenCalled();
+    expect(serverWs.sentMessages).toEqual([]);
+  });
+
+  it('does not send ancillary events or bootstrap status after the grant expires during a read', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue((expiresAt - 1) * 1000);
+    try {
+      const headers = new Headers({ Upgrade: 'websocket' });
+      setUtsSocketHeaders(headers, {
+        sid: 'abcdefab-0000-4000-8000-000000000001',
+        sub: 'user-1',
+        issuedAt: expiresAt - 60,
+        expiresAt,
+      });
+      const ancillary = Promise.withResolvers<{
+        events: StoredEvent[];
+        omittedItemCount: number;
+      }>();
+      const readStarted = Promise.withResolvers<void>();
+      const handler = createStreamHandler(
+        makeFakeState(),
+        makeFakeEventQueries([makeEvent(1)]),
+        SESSION_ID,
+        {
+          getAncillaryBootstrap: async () => {
+            readStarted.resolve();
+            return ancillary.promise;
+          },
+        }
+      );
+      const connecting = handler.handleStreamRequest(
+        new Request('https://example.com/stream?bootstrap=true', { headers })
+      );
+      await readStarted.promise;
+      clock.mockReturnValue(expiresAt * 1000);
+      ancillary.resolve({ events: [makeEvent(2)], omittedItemCount: 0 });
+      await connecting;
+
+      expect(parseSentMessages(serverWs).map(frame => frame.eventId)).toEqual([1]);
+      expect(serverWs.close).toHaveBeenCalledExactlyOnceWith(1008, 'Session expired');
+    } finally {
+      clock.mockRestore();
+    }
+  });
 
   it('rejects invalid filter values before accepting the socket', async () => {
     const serverWs = makeFakeWebSocket();

@@ -336,6 +336,22 @@ describe('todos session links', () => {
     expect(await caller.items.forSession({ sessionId: session.session_id })).toBeNull();
   });
 
+  it('hides a pre-existing cross-tenant link from item reads and forSession', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Personal' });
+    const item = await caller.items.create({ listId: list.id, title: 'Personal item' });
+    const organizationSession = await insertSession({ organization_id: ORGANIZATION_ID });
+    await db.insert(todo_item_sessions).values({
+      kilo_user_id: USER_ID,
+      todo_item_id: item.id,
+      session_id: organizationSession.session_id,
+      origin: 'linked',
+    });
+
+    expect((await caller.items.get({ id: item.id })).sessions).toEqual([]);
+    expect(await caller.items.forSession({ sessionId: organizationSession.session_id })).toBeNull();
+  });
+
   it('ranks open to-dos from same-repository lists first', async () => {
     const caller = callerFor();
     const general = await caller.lists.create({ name: 'General' });

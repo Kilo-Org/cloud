@@ -995,6 +995,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
             }
             c.set('userId', userId);
             c.set('utsSessionReaderUserId', userId);
+            if (kiloApiRoute === null) c.set('utsPersonalSessionReader', true);
           } else {
             // The handlers act for this user. The UTS token is never ctx.authToken: it is not a
             // Kilo credential, and code that verifies one must not receive it.
@@ -1004,6 +1005,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
             // no other header or claim may become its tenant.
             if (ssoOrganizationId !== null) {
               c.set('utsSessionReaderOrganizationId', ssoOrganizationId);
+            } else if (kiloApiRoute === null) {
+              c.set('utsPersonalSessionReader', true);
             }
             if (kiloApiBaseRoute === 'sessions.prepare' && token !== null) {
               c.set('utsPrepareBearer', token);

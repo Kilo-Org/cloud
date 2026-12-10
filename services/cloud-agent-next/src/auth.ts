@@ -10,6 +10,7 @@ import { AGENT_SANDBOX_PROVIDERS } from './shared/sandbox-provider.js';
 const streamTicketPayloadSchema = z.object({
   type: z.literal('stream_ticket'),
   exp: z.number(),
+  iat: z.number().int().positive().optional(),
   aud: z.string().optional(),
   purpose: z.enum(['stream', 'terminal', 'preview']).optional(),
   userId: z.string().optional(),
@@ -21,6 +22,9 @@ const streamTicketPayloadSchema = z.object({
   ptyId: z.string().optional(),
   port: z.number().optional(),
   nonce: z.string().optional(),
+  utsGrantId: z.uuid().optional(),
+  utsGrantIssuedAt: z.number().int().positive().optional(),
+  utsGrantExpiresAt: z.number().int().positive().optional(),
 });
 
 type StreamTicketPayload = z.infer<typeof streamTicketPayloadSchema>;

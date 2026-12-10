@@ -20,6 +20,17 @@ const ENCRYPTED_VALUE_PREFIX = 'enc:v1:';
 /** Prefixes reserved for internal use. User env vars must not use these. */
 export const RESERVED_PREFIXES = ['KILOCLAW_'] as const;
 
+/**
+ * Exact platform env var names a user value must never replace: the API
+ * base URL and API key the claw runs with.
+ */
+export const RESERVED_ENV_VAR_NAMES = [
+  'KILOCODE_API_BASE_URL',
+  'KILO_API_URL',
+  'KILOCODE_API_KEY',
+  'KILO_API_KEY',
+] as const;
+
 /** Valid shell identifier: letters, digits, underscores. Must start with letter or underscore. */
 const SHELL_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -76,6 +87,9 @@ export function isValidShellIdentifier(name: string): boolean {
  * Throws if validation fails.
  */
 export function validateUserEnvVarName(name: string): void {
+  if ((RESERVED_ENV_VAR_NAMES as readonly string[]).includes(name)) {
+    throw new Error(`Env var name '${name}' is reserved for platform use`);
+  }
   for (const prefix of RESERVED_PREFIXES) {
     if (name.startsWith(prefix)) {
       throw new Error(`Env var name '${name}' uses reserved prefix '${prefix}'`);

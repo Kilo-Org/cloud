@@ -1,5 +1,5 @@
 import 'server-only';
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
 import {
   GitHubIdentityConflictError,
@@ -236,6 +236,58 @@ async function requireReviewAssignmentAuthority(
   return { integration, holderOrganizationId, family };
 }
 
+/**
+ * The organization a delegated assignment call is confined to: its signed
+ * organization, or null for a personal delegated grant (no organization).
+ * Undefined for an ordinary first-party caller, whose family view stands.
+ */
+function delegatedAssignmentOrganization(ctx: {
+  signedOrganizationId?: string;
+  utsSignedOrganizationId?: string;
+  utsPersonalScopeOnly?: true;
+  utsVerifiedScope?: string;
+}): string | null | undefined {
+  const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const delegated =
+    signed !== undefined ||
+    ctx.utsPersonalScopeOnly === true ||
+    ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE;
+  return delegated ? (signed ?? null) : undefined;
+}
+
+/**
+ * A delegated caller may only move an assignment its own tenant owns: the
+ * stored assignment's organization decides beside the destination.
+ */
+async function assertExistingAssignmentTenant(
+  ctx: Parameters<typeof assertSignedOrganizationTarget>[0] & {
+    utsPersonalScopeOnly?: true;
+    utsVerifiedScope?: string;
+  },
+  githubInstallationId: string,
+  repositoryId: number
+): Promise<{ organizationId: string; exists: boolean } | undefined> {
+  const scope = delegatedAssignmentOrganization(ctx);
+  if (scope === undefined) return undefined;
+  if (scope === null) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
+  const assignments = await listGitHubReviewRepositoryAssignments(githubInstallationId);
+  const existing = assignments.find(assignment => assignment.repository_id === repositoryId);
+  if (existing === undefined) return { organizationId: scope, exists: false };
+  assertSignedOrganizationTarget(ctx, existing.organization_id);
+  if (existing.organization_id !== scope) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
+  return { organizationId: scope, exists: true };
+}
+
 export const githubAppsRouter = createTRPCRouter({
   disconnectConnection: baseProcedure
     .input(z.object({ organizationId: z.string().uuid(), integrationId: z.string().uuid() }))
@@ -323,6 +375,14 @@ export const githubAppsRouter = createTRPCRouter({
           code: 'FORBIDDEN',
           message: 'GitHub connection management is not available yet',
         });
+      const existing = await getGitHubConnectionAttempt(input.attemptId, ctx.user.id);
+      if (existing?.ownerType === 'org') {
+        assertSignedOrganizationTarget(ctx, existing.ownerId);
+        await assertOrganizationSso(ctx, existing.ownerId);
+        await ensureOrganizationAccess(ctx, existing.ownerId, ORGANIZATION_MANAGE_ROLES);
+      } else {
+        assertSignedOrganizationScope(ctx, undefined);
+      }
       const attempt = await selectGitHubConnectionInstallation({ ...input, userId: ctx.user.id });
       if (!attempt)
         throw new TRPCError({
@@ -1020,20 +1080,31 @@ export const githubAppsRouter = createTRPCRouter({
         ctx,
         input
       );
+      const delegatedOrganization = delegatedAssignmentOrganization(ctx);
+      const visibleOrganizationIds =
+        delegatedOrganization === undefined
+          ? family.organizationIds
+          : family.organizationIds.filter(
+              organizationId => organizationId === delegatedOrganization
+            );
       const familyOrganizations = await db
         .select({ id: organizations.id, name: organizations.name })
         .from(organizations)
-        .where(inArray(organizations.id, [...family.organizationIds]));
+        .where(inArray(organizations.id, [...visibleOrganizationIds]));
       const byId = new Map(
         familyOrganizations.map(organization => [organization.id, organization])
       );
-      const assignments = await listGitHubReviewRepositoryAssignments(
-        integration.github_installation_id as string
+      const assignments = (
+        await listGitHubReviewRepositoryAssignments(integration.github_installation_id as string)
+      ).filter(
+        assignment =>
+          delegatedOrganization === undefined ||
+          assignment.organization_id === delegatedOrganization
       );
       return {
         installationId: integration.github_installation_id as string,
         holderOrganizationId,
-        organizations: family.organizationIds.flatMap(organizationId => {
+        organizations: visibleOrganizationIds.flatMap(organizationId => {
           const organization = byId.get(organizationId);
           return organization
             ? [{ ...organization, isInstallationOwner: organizationId === holderOrganizationId }]
@@ -1068,6 +1139,15 @@ export const githubAppsRouter = createTRPCRouter({
         ctx,
         input
       );
+      if (input.targetOrganizationId !== input.organizationId) {
+        assertSignedOrganizationTarget(ctx, input.targetOrganizationId);
+        await ensureOrganizationAccess(ctx, input.targetOrganizationId, ORGANIZATION_MANAGE_ROLES);
+      }
+      const admission = await assertExistingAssignmentTenant(
+        ctx,
+        integration.github_installation_id as string,
+        input.repositoryId
+      );
       if (!family.organizationIds.includes(input.targetOrganizationId)) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -1098,12 +1178,19 @@ export const githubAppsRouter = createTRPCRouter({
         });
       }
 
-      await assignGitHubReviewRepository({
+      const assigned = await assignGitHubReviewRepository({
         githubInstallationId: integration.github_installation_id as string,
         repositoryId: input.repositoryId,
         organizationId: input.targetOrganizationId,
         createdBy: ctx.user.id,
+        ...(admission === undefined ? {} : { expectedOrganizationId: admission.organizationId }),
       });
+      if (assigned === null) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'Repository assignment changed; retry',
+        });
+      }
       await createAuditLog({
         organization_id: holderOrganizationId,
         action: 'organization.settings.change',
@@ -1128,10 +1215,20 @@ export const githubAppsRouter = createTRPCRouter({
         ctx,
         input
       );
-      const removed = await unassignGitHubReviewRepository(
+      const admission = await assertExistingAssignmentTenant(
+        ctx,
         integration.github_installation_id as string,
         input.repositoryId
       );
+      if (admission?.exists === false) return { success: true };
+      const removed = await unassignGitHubReviewRepository(
+        integration.github_installation_id as string,
+        input.repositoryId,
+        admission?.organizationId
+      );
+      if (!removed && admission?.exists) {
+        throw new TRPCError({ code: 'CONFLICT', message: 'Repository assignment changed; retry' });
+      }
       if (removed) {
         await createAuditLog({
           organization_id: holderOrganizationId,

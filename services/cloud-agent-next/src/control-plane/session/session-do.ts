@@ -386,6 +386,12 @@ import {
   type WorkspaceArtifactsChanged,
 } from '../sandbox/notifications.js';
 import { createControlPlaneTerminals, type ControlPlaneTerminals } from './terminals.js';
+import {
+  checkUtsSocketRevocation,
+  setUtsSocketHeaders,
+  utsSocketRecordFromHeaders,
+  type UtsSocketRevocationChecker,
+} from '../../uts-socket-revocation.js';
 import { createControlPlanePreview, type ControlPlanePreview } from './preview.js';
 import type {
   PreviewSandboxScope,
@@ -1240,6 +1246,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       isRouteReady: () => this.route.state === 'ready',
       getSandboxStatus: () => this.getSandboxStatus(),
       request: (sandboxId, input) => this.terminalRequest(sandboxId, input),
+      checkUtsRevoked: this.utsSocketRevocationChecker(),
     });
     this.preview = createControlPlanePreview({
       getMetadata: () => this.metadata,
@@ -6114,7 +6121,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       try {
         const sandboxPeer = this.sandboxPeerFor(sandboxId);
         if (sandboxPeer === null) throw new Error('Sandbox unavailable');
-        return await sandboxPeer.fetch(new Request(url, { headers: { Upgrade: 'websocket' } }));
+        const headers = new Headers({ Upgrade: 'websocket' });
+        const utsSocket = utsSocketRecordFromHeaders(request.headers);
+        if (utsSocket !== null) setUtsSocketHeaders(headers, utsSocket);
+        return await sandboxPeer.fetch(new Request(url, { headers }));
       } catch {
         return new Response('Sandbox unavailable', { status: 503 });
       }
@@ -6160,6 +6170,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.terminals.handleError(ws, error);
   }
 
+  private utsSocketRevocationChecker(): UtsSocketRevocationChecker {
+    return record =>
+      checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record);
+  }
+
   private streamHandler() {
     return createStreamHandler(this.ctx, this.eventQueries, this.sessionId, {
       deriveCloudStatus: async () => this.deriveCloudStatus(),
@@ -6170,6 +6185,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getPreparationSnapshots: async () => getPreparationSnapshots(this.eventQueries),
       getUpdateCursor: () => this.eventQueries.getUpdateCursor(),
       getAncillaryBootstrap: async () => this.eventQueries.readAncillaryBootstrap(),
+      checkUtsRevoked: this.utsSocketRevocationChecker(),
     });
   }
 
@@ -7279,8 +7295,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       event.id > 0 && event.mutation_cursor === undefined
         ? this.eventQueries.findById(event.id)
         : null;
-    this.streamHandler().broadcastEvent(
-      stored === null ? event : { ...event, mutation_cursor: stored.mutation_cursor }
+    this.ctx.waitUntil(
+      this.streamHandler()
+        .broadcastEvent(
+          stored === null ? event : { ...event, mutation_cursor: stored.mutation_cursor }
+        )
+        .catch((error: unknown) => {
+          logger
+            .withFields({
+              sessionId: this.sessionId,
+              eventId: event.id,
+              error: error instanceof Error ? error.name : 'UnknownError',
+            })
+            .error('Stream broadcast failed');
+        })
     );
   }
 

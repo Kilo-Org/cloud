@@ -126,6 +126,14 @@ const mockListBranches =
   >();
 const mockLogExceptInTest = jest.fn();
 const mockGetWorkflowGitHubIntegrationById = jest.fn<(integrationId: string) => Promise<unknown>>();
+const mockGetGitHubReviewOrganizationFamily =
+  jest.fn<(...args: unknown[]) => Promise<{ organizationIds: string[] }>>();
+const mockListGitHubReviewRepositoryAssignments =
+  jest.fn<
+    (...args: unknown[]) => Promise<Array<{ repository_id: number; organization_id: string }>>
+  >();
+const mockAssignGitHubReviewRepository = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockUnassignGitHubReviewRepository = jest.fn<(...args: unknown[]) => Promise<boolean>>();
 const mockCreateInstallState =
   jest.fn<
     (input: {
@@ -142,10 +150,14 @@ const mockBindGitHubIntegrationToCanonicalInstallation = jest.fn();
 jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
   getWorkflowGitHubIntegrationById: (integrationId: string) =>
     mockGetWorkflowGitHubIntegrationById(integrationId),
-  getGitHubReviewOrganizationFamily: jest.fn(),
-  listGitHubReviewRepositoryAssignments: jest.fn(),
-  assignGitHubReviewRepository: jest.fn(),
-  unassignGitHubReviewRepository: jest.fn(),
+  getGitHubReviewOrganizationFamily: (...args: unknown[]) =>
+    mockGetGitHubReviewOrganizationFamily(...args),
+  listGitHubReviewRepositoryAssignments: (...args: unknown[]) =>
+    mockListGitHubReviewRepositoryAssignments(...args),
+  assignGitHubReviewRepository: (...args: unknown[]) => mockAssignGitHubReviewRepository(...args),
+  unassignGitHubReviewRepository: (...args: unknown[]) =>
+    mockUnassignGitHubReviewRepository(...args),
+  getHealthyOrganizationLinkForInstallation: jest.fn(),
 }));
 
 jest.mock('@/lib/integrations/github-apps-service', () => ({
@@ -604,10 +616,6 @@ function organizationIntegration(): PlatformIntegration {
 
 describe('githubAppsRouter review repository assignments', () => {
   it('denies repository assignment to a caller who cannot manage the installation organization', async () => {
-    mockGetWorkflowGitHubIntegrationById.mockResolvedValueOnce({
-      ...organizationIntegration(),
-      github_installation_id: '00000000-0000-4000-8000-000000000003',
-    });
     mockEnsureOrganizationAccess.mockRejectedValueOnce(
       new TRPCError({
         code: 'UNAUTHORIZED',
@@ -631,6 +639,71 @@ describe('githubAppsRouter review repository assignments', () => {
       organizationManageRoles
     );
   });
+
+  it('refuses with CONFLICT when the assignment moved tenants concurrently', async () => {
+    mockGetWorkflowGitHubIntegrationById.mockResolvedValue({
+      ...organizationIntegration(),
+      github_installation_id: '98765',
+      repositories: [{ id: 123, name: 'widgets', full_name: 'acme/widgets', private: false }],
+    });
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    mockGetGitHubReviewOrganizationFamily.mockResolvedValue({
+      organizationIds: [organizationId],
+    });
+    mockListGitHubReviewRepositoryAssignments.mockResolvedValue([
+      { repository_id: 123, organization_id: organizationId },
+    ]);
+    mockAssignGitHubReviewRepository.mockResolvedValue(null);
+    const caller = createCaller({
+      user: { id: 'owner-user', is_admin: false } as User,
+      signedOrganizationId: organizationId,
+    });
+
+    await expect(
+      caller.assignReviewRepository({
+        organizationId,
+        integrationId,
+        repositoryId: 123,
+        targetOrganizationId: organizationId,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(mockAssignGitHubReviewRepository).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedOrganizationId: organizationId })
+    );
+  });
+
+  it.each([false, true])(
+    'handles an absent guarded delete (assignment existed: %s)',
+    async exists => {
+      mockGetWorkflowGitHubIntegrationById.mockResolvedValue({
+        ...organizationIntegration(),
+        github_installation_id: '98765',
+      });
+      mockEnsureOrganizationAccess.mockResolvedValue('owner');
+      mockGetGitHubReviewOrganizationFamily.mockResolvedValue({
+        organizationIds: [organizationId],
+      });
+      mockListGitHubReviewRepositoryAssignments.mockResolvedValue(
+        exists ? [{ repository_id: 123, organization_id: organizationId }] : []
+      );
+      mockUnassignGitHubReviewRepository.mockClear().mockResolvedValue(false);
+      const caller = createCaller({
+        user: { id: 'owner-user', is_admin: false } as User,
+        signedOrganizationId: organizationId,
+      });
+      const result = caller.unassignReviewRepository({
+        organizationId,
+        integrationId,
+        repositoryId: 123,
+      });
+      if (exists) {
+        await expect(result).rejects.toMatchObject({ code: 'CONFLICT' });
+      } else {
+        await expect(result).resolves.toEqual({ success: true });
+        expect(mockUnassignGitHubReviewRepository).not.toHaveBeenCalled();
+      }
+    }
+  );
 });
 
 describe('githubAppsRouter organization install capability', () => {

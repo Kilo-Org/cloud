@@ -29,6 +29,7 @@ import type {
   ControlPlaneTerminalInput,
 } from '../../shared/control-plane-protocol.js';
 import { isTerminalSessionEligible } from '../../terminal/access.js';
+import type { UtsSocketRevocationChecker } from '../../uts-socket-revocation.js';
 
 const TERMINAL_PREFIX = 'control_terminal:';
 const TERMINAL_OPERATION_PREFIX = 'control_terminal_operation:';
@@ -88,6 +89,8 @@ export type ControlPlaneTerminalsDeps = {
     sandboxId: string,
     input: ControlPlaneTerminalInput
   ) => Promise<ControlPlaneControlResult>;
+  /** Rechecks a UTS-opened terminal socket's grant against the revocation feed. */
+  checkUtsRevoked?: UtsSocketRevocationChecker;
 };
 
 function denied<T>(reason: string): OperationResult<T> {
@@ -566,6 +569,7 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     reportActivity: async () => undefined,
     markEnded,
     resolveDirectory: () => deps.getDirectory(),
+    ...(deps.checkUtsRevoked === undefined ? {} : { checkUtsRevoked: deps.checkUtsRevoked }),
   });
 
   return {

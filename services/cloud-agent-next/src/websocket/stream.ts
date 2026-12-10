@@ -28,6 +28,13 @@ import type {
 import { logger } from '../logger.js';
 import { projectKilocodeEventForDisplay } from '../shared/tool-display-projection.js';
 import type { CloudMessageFailedPayload } from '../session/message-settlement-outbox.js';
+import {
+  gateUtsSocketFrame,
+  utsSocketAuthorizationExpired,
+  utsSocketRecordFromHeaders,
+  type UtsSocketRevocationChecker,
+  type UtsSocketRevocationOutcome,
+} from '../uts-socket-revocation.js';
 
 /**
  * Approximate byte budget per replay round.
@@ -42,6 +49,31 @@ import type { CloudMessageFailedPayload } from '../session/message-settlement-ou
  * At least one event is always sent per round to guarantee forward progress.
  */
 const REPLAY_BATCH_BYTES = 1_048_576; // 1 MiB
+
+/**
+ * One in-flight revocation check per socket, shared across the handler
+ * instances a broadcast creates, so concurrent broadcasts await the same
+ * feed answer instead of racing their own.
+ */
+const inFlightUtsRevocationChecks = new WeakMap<WebSocket, Promise<UtsSocketRevocationOutcome>>();
+
+function sharedUtsRevocationCheck(
+  ws: WebSocket,
+  attachment: StreamAttachment,
+  checkUtsRevoked: UtsSocketRevocationChecker
+): Promise<UtsSocketRevocationOutcome> {
+  const pending = inFlightUtsRevocationChecks.get(ws);
+  if (pending !== undefined) return pending;
+  const check = checkUtsRevoked({
+    sub: attachment.utsSub ?? '',
+    sid: attachment.utsSid ?? '',
+    issuedAt: attachment.utsIssuedAt ?? 0,
+  }).finally(() => {
+    inFlightUtsRevocationChecks.delete(ws);
+  });
+  inFlightUtsRevocationChecks.set(ws, check);
+  return check;
+}
 
 /**
  * Format a stored event for sending to client.
@@ -107,7 +139,20 @@ export type StreamHandlerOptions = {
   reconcileMaterializedEvents?: boolean;
   getUpdateCursor?: () => number;
   getAncillaryBootstrap?: () => Promise<{ events: StoredEvent[]; omittedItemCount: number }>;
+  checkUtsRevoked?: UtsSocketRevocationChecker;
 };
+
+function socketMaySend(ws: WebSocket, authorization?: StreamAttachment): boolean {
+  if (ws.readyState !== WebSocket.OPEN) return false;
+  if (
+    authorization?.utsSid !== undefined &&
+    utsSocketAuthorizationExpired(authorization, Date.now())
+  ) {
+    closeWebSocketQuietly(ws, 1008, 'Session expired');
+    return false;
+  }
+  return true;
+}
 
 /**
  * Create a stream handler for the /stream WebSocket endpoint.
@@ -185,22 +230,47 @@ export function createStreamHandler(
         const skipReplay = url.searchParams.get('replay') === 'false';
         const bootstrap = url.searchParams.get('bootstrap') === 'true';
 
-        // Store filters in attachment for hibernation-safe access
+        const utsSocket = utsSocketRecordFromHeaders(request.headers);
         const attachment: StreamAttachment = {
           filters,
           connectedAt: Date.now(),
+          ...(utsSocket === null
+            ? {}
+            : {
+                utsSid: utsSocket.sid,
+                utsSub: utsSocket.sub,
+                utsIssuedAt: utsSocket.issuedAt,
+                utsExpiresAt: utsSocket.expiresAt,
+                utsAuthorizedAt: Date.now(),
+                utsRevocationCheckedAt: Date.now(),
+              }),
         };
+        if (utsSocketAuthorizationExpired(attachment, Date.now())) {
+          return new Response('Session expired', { status: 401 });
+        }
 
         // Accept the WebSocket with hibernation support
         // Use a single 'stream' tag since tags are capped at 10
         state.acceptWebSocket(server, ['stream']);
         server.serializeAttachment(attachment);
+        const sendIfAuthorized = (message: string) => {
+          if (socketMaySend(server, attachment)) server.send(message);
+        };
         logger
           .withFields({ sessionId, connectedClientCount: state.getWebSockets('stream').length })
           .info('Client stream WebSocket registered');
 
         if (!skipReplay) {
-          const replayed = await this.replayEvents(server, filters, undefined, updateCursor);
+          const replayed = await this.replayEvents(
+            server,
+            filters,
+            undefined,
+            updateCursor,
+            attachment
+          );
+          if (server.readyState !== WebSocket.OPEN) {
+            return new Response(null, { status: 101, webSocket: client });
+          }
           if (!replayed && updateCursor !== undefined) {
             server.close(1011, 'Historical replay failed');
             return new Response(null, { status: 101, webSocket: client });
@@ -208,8 +278,11 @@ export function createStreamHandler(
         }
 
         if (options?.reconcileMaterializedEvents) {
-          await this.replayEvents(server, filters, 'updates');
-          await this.replayEvents(server, filters, 'removals');
+          await this.replayEvents(server, filters, 'updates', undefined, attachment);
+          await this.replayEvents(server, filters, 'removals', undefined, attachment);
+          if (server.readyState !== WebSocket.OPEN) {
+            return new Response(null, { status: 101, webSocket: client });
+          }
         }
 
         const sendPreparationSnapshots = async () => {
@@ -217,7 +290,7 @@ export function createStreamHandler(
           const snapshots = await options.getPreparationSnapshots();
           for (const snapshot of snapshots) {
             if (!matchesFilters({ ...snapshot, id: 0 }, filters)) continue;
-            server.send(
+            sendIfAuthorized(
               JSON.stringify({
                 ...formatStreamEvent({ ...snapshot, id: 0 }, sessionId),
                 eventId: updateCursor === undefined ? 0 : snapshot.id,
@@ -228,9 +301,12 @@ export function createStreamHandler(
         if (options?.reconcileMaterializedEvents) await sendPreparationSnapshots();
 
         const ancillary = await options?.getAncillaryBootstrap?.();
+        if (!socketMaySend(server, attachment)) {
+          return new Response(null, { status: 101, webSocket: client });
+        }
         for (const event of ancillary?.events ?? []) {
           if (!matchesFilters({ ...event, id: 0 }, filters)) continue;
-          server.send(JSON.stringify(formatStreamEvent(event, sessionId)));
+          sendIfAuthorized(JSON.stringify(formatStreamEvent(event, sessionId)));
         }
 
         const derivedPendingInteractions = options?.readPendingInteractions
@@ -241,6 +317,9 @@ export function createStreamHandler(
           options?.deriveSessionStatus?.(),
           options?.deriveQueuedMessages?.() ?? [],
         ]);
+        if (!socketMaySend(server, attachment)) {
+          return new Response(null, { status: 101, webSocket: client });
+        }
         const pendingInteractions = options?.readPendingInteractions
           ? options.readPendingInteractions()
           : derivedPendingInteractions;
@@ -268,7 +347,7 @@ export function createStreamHandler(
             )
           )
             return;
-          server.send(
+          sendIfAuthorized(
             JSON.stringify({
               eventId: 0,
               sessionId,
@@ -303,7 +382,7 @@ export function createStreamHandler(
           connectedData.activeMessageId =
             queued.find(message => message.delivery === 'sent')?.messageId ?? null;
         }
-        server.send(
+        sendIfAuthorized(
           JSON.stringify({
             eventId: 0,
             sessionId,
@@ -364,7 +443,7 @@ export function createStreamHandler(
 
           if (shouldSendCatalog) {
             const data = await options.getAvailableCommands();
-            server.send(
+            sendIfAuthorized(
               JSON.stringify({
                 // eventId: 0 — synthetic, non-persisted (same sentinel as the connected event above)
                 eventId: 0,
@@ -379,7 +458,7 @@ export function createStreamHandler(
         }
 
         if (bootstrap) {
-          server.send(
+          sendIfAuthorized(
             JSON.stringify({
               eventId: 0,
               sessionId,
@@ -424,7 +503,8 @@ export function createStreamHandler(
       ws: WebSocket,
       filters: StreamFilters,
       materialized?: 'updates' | 'removals',
-      throughCursor = options?.getUpdateCursor?.()
+      throughCursor = options?.getUpdateCursor?.(),
+      authorization?: StreamAttachment
     ): Promise<boolean> {
       const startedAt = Date.now();
       let totalBytesSent = 0;
@@ -436,6 +516,7 @@ export function createStreamHandler(
 
         for (;;) {
           if (ws.readyState !== WebSocket.OPEN) break;
+          if (!socketMaySend(ws, authorization)) return false;
 
           let bytesSent = 0;
           let eventsRead = 0;
@@ -475,6 +556,7 @@ export function createStreamHandler(
                 event.mutation_cursor
               );
             const message = JSON.stringify(materialized ? { ...formatted, eventId: 0 } : formatted);
+            if (!socketMaySend(ws, authorization)) return false;
             ws.send(message);
             bytesSent += message.length;
             totalBytesSent += message.length;
@@ -507,6 +589,7 @@ export function createStreamHandler(
             error: error instanceof Error ? error.message : String(error),
           })
           .error('Error replaying client stream events');
+        if (!socketMaySend(ws, authorization)) return false;
         ws.send(
           JSON.stringify(
             createErrorMessage('WS_INTERNAL_ERROR', 'Failed to replay historical events')
@@ -528,7 +611,7 @@ export function createStreamHandler(
      *
      * @param event - The stored event to broadcast
      */
-    broadcastEvent(event: StoredEvent): void {
+    async broadcastEvent(event: StoredEvent): Promise<void> {
       const allWs = state.getWebSockets('stream');
 
       for (const ws of allWs) {
@@ -540,11 +623,21 @@ export function createStreamHandler(
         }
         try {
           const attachment = ws.deserializeAttachment() as StreamAttachment | null;
-
           if (!attachment) continue;
-
+          if (attachment.utsSid !== undefined && options?.checkUtsRevoked !== undefined) {
+            const checkUtsRevoked = options.checkUtsRevoked;
+            const gate = await gateUtsSocketFrame(attachment, () =>
+              sharedUtsRevocationCheck(ws, attachment, checkUtsRevoked)
+            );
+            if (Object.keys(gate.patch).length > 0) {
+              ws.serializeAttachment({ ...attachment, ...gate.patch });
+            }
+            if (gate.action === 'close') {
+              closeWebSocketQuietly(ws, gate.closeCode ?? 1008, gate.reason ?? 'Session revoked');
+              continue;
+            }
+          }
           const { filters } = attachment;
-
           if (!matchesFilters(event, filters)) continue;
 
           const formatted = formatStreamEvent(event, sessionId);
@@ -558,7 +651,6 @@ export function createStreamHandler(
               error: error instanceof Error ? error.message : String(error),
             })
             .error('Error broadcasting event to client stream WebSocket');
-          // Don't close the WebSocket on broadcast error - let the client handle reconnection
         }
       }
     },

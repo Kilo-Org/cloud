@@ -41,6 +41,8 @@ let mockContext: OrganizationGroupPolicyContext;
 let mockCatalog: OpenRouterModelsResponse;
 let mockFeatures: OrganizationFeatures = NO_FEATURES;
 let mockAutoEnabled = false;
+let mockColdDefault = false;
+let mockRefreshFailed = false;
 let mockVercelList: ListedGatewayModel[] | null = null;
 let mockVercelOverrides: unknown = null;
 let mockCustomLlms: CustomLlmFixture[] = [];
@@ -117,6 +119,8 @@ jest.mock('@kilocode/web-shared/lib/organizations/non-trial-enterprise', () => (
 jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/organization-features'),
   getRuntimeOrganizationFeatures: async () => mockFeatures,
+  organizationFeaturesServedColdDefault: () => mockColdDefault,
+  organizationFeaturesRefreshFailed: () => mockRefreshFailed,
 }));
 jest.mock(
   '@kilocode/web-shared/lib/ai-gateway/byok/organization-inference-provider-user-byok',
@@ -248,6 +252,8 @@ let producer: typeof Producer;
 
 beforeEach(async () => {
   jest.resetModules();
+  mockColdDefault = false;
+  mockRefreshFailed = false;
   mockFeatures = IN_FEATURE;
   mockAutoEnabled = true;
   mockContext = {
@@ -400,5 +406,15 @@ describe('getAvailableModelsForOrganization with the real gateway settings eligi
 
   it('drops nothing when the organization leaves OpenRouter on and sets no region', async () => {
     expect(await listedModelIds()).toEqual(UNFILTERED_IDS);
+  });
+
+  it('fails closed when features served the cold default for a restricted organization', async () => {
+    mockContext.organization.settings = { data_region: 'eu' };
+    mockFeatures = NO_FEATURES;
+    mockColdDefault = true;
+
+    await expect(listedModelIds()).rejects.toMatchObject({
+      name: 'OrganizationFeaturesUnavailableError',
+    });
   });
 });

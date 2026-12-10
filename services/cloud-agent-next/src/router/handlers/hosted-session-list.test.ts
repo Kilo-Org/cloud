@@ -11,7 +11,7 @@ const cursor = encodeCloudAgentRootSessionsCursor({
   sessionId,
 });
 
-function fixture() {
+function fixture(legacyTokenOrganizationId?: string) {
   const listCloudAgentRootSessions = vi.fn(async () => ({
     items: [
       {
@@ -31,22 +31,25 @@ function fixture() {
     ],
     nextCursor: cursor,
   }));
+  const listTenantCloudAgentRootSessions = vi.fn(async () => ({ items: [], nextCursor: null }));
   const durableObjectAccess = vi.fn(() => {
     throw new Error('Hosted session discovery must not access Durable Objects');
   });
   const ctx = {
     env: {
-      SESSION_INGEST: { listCloudAgentRootSessions },
+      SESSION_INGEST: { listCloudAgentRootSessions, listTenantCloudAgentRootSessions },
       CLOUD_AGENT_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
       SANDBOX_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
     } as unknown as Env,
     userId,
     authToken: 'authenticated-user-token',
     request: new Request('https://worker.test/trpc/listHostedSessions'),
+    ...(legacyTokenOrganizationId === undefined ? {} : { legacyTokenOrganizationId }),
   } satisfies TRPCContext;
   return {
     caller: router({ listHostedSessions }).createCaller(ctx),
     listCloudAgentRootSessions,
+    listTenantCloudAgentRootSessions,
     durableObjectAccess,
   };
 }
@@ -81,5 +84,20 @@ describe('listHostedSessions', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(test.listCloudAgentRootSessions).not.toHaveBeenCalled();
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
+  });
+
+  it('paginates the organization roots directly instead of filtering an unscoped page', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const test = fixture(organizationId);
+    await expect(test.caller.listHostedSessions({ limit: 25, cursor })).resolves.toEqual({
+      items: [],
+      nextCursor: null,
+    });
+    expect(test.listCloudAgentRootSessions).not.toHaveBeenCalled();
+    expect(test.listTenantCloudAgentRootSessions).toHaveBeenCalledWith(organizationId, {
+      kiloUserId: userId,
+      limit: 25,
+      cursor,
+    });
   });
 });

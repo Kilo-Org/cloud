@@ -330,7 +330,8 @@ export async function assignGitHubReviewRepository(input: {
   repositoryId: number;
   organizationId: string;
   createdBy: string;
-}): Promise<GitHubReviewRepositoryAssignmentRow> {
+  expectedOrganizationId?: string;
+}): Promise<GitHubReviewRepositoryAssignmentRow | null> {
   const [assignment] = await db
     .insert(github_review_repository_assignments)
     .values({
@@ -348,6 +349,14 @@ export async function assignGitHubReviewRepository(input: {
         organization_id: input.organizationId,
         created_by: input.createdBy,
       },
+      ...(input.expectedOrganizationId === undefined
+        ? {}
+        : {
+            setWhere: eq(
+              github_review_repository_assignments.organization_id,
+              input.expectedOrganizationId
+            ),
+          }),
     })
     .returning({
       id: github_review_repository_assignments.id,
@@ -357,19 +366,23 @@ export async function assignGitHubReviewRepository(input: {
       created_by: github_review_repository_assignments.created_by,
       created_at: github_review_repository_assignments.created_at,
     });
-  return assignment;
+  return assignment ?? null;
 }
 
 export async function unassignGitHubReviewRepository(
   githubInstallationId: string,
-  repositoryId: number
+  repositoryId: number,
+  expectedOrganizationId?: string
 ): Promise<boolean> {
   const deleted = await db
     .delete(github_review_repository_assignments)
     .where(
       and(
         eq(github_review_repository_assignments.github_installation_id, githubInstallationId),
-        eq(github_review_repository_assignments.repository_id, repositoryId)
+        eq(github_review_repository_assignments.repository_id, repositoryId),
+        ...(expectedOrganizationId === undefined
+          ? []
+          : [eq(github_review_repository_assignments.organization_id, expectedOrganizationId)])
       )
     )
     .returning({ id: github_review_repository_assignments.id });

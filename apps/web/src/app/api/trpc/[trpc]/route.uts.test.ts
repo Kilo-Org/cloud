@@ -1245,6 +1245,8 @@ describe('/api/trpc with an MCP invoke token', () => {
     'kiloclaw.getCustomerPortalUrl',
     'organizations.subscription.getCustomerPortalUrl',
     'kiloclaw.writeFile',
+    'kiloclaw.destroy',
+    'kiloPass.cancelSubscription',
     'organizations.kiloclaw.writeFile',
   ])('a matching target cannot authorize guarded %s', async path => {
     const user = await insertTestUser();
@@ -1361,7 +1363,7 @@ describe('/api/trpc with an MCP invoke token', () => {
     }
   );
 
-  test.each(['kiloclaw.destroy', 'kiloPass.cancelSubscription', 'organizations.create'])(
+  test.each(['user.updateProfile', 'user.markWelcomeFormCompleted', 'organizations.create'])(
     'an organization grant cannot dispatch personal %s',
     async path => {
       const user = await insertTestUser();

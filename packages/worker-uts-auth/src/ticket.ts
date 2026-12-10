@@ -22,7 +22,13 @@ export type UtsTicketRedeemerBinding = {
  * `unavailable`: a failure a retry may fix, or a misconfigured binding.
  */
 export type UtsTicketRedemption =
-  | { kind: 'redeemed'; accountId: string; organizationId: string | null }
+  | {
+      kind: 'redeemed';
+      accountId: string;
+      organizationId: string | null;
+      /** The source grant/session (`sid`) the ticket was minted from, for socket liveness. */
+      sid: string;
+    }
   | { kind: 'invalid' }
   | { kind: 'unavailable' };
 
@@ -60,5 +66,6 @@ export async function redeemUtsTicket(
     kind: 'redeemed',
     accountId: redemption.data.sub,
     organizationId: redemption.data.org ?? null,
+    sid: redemption.data.sid,
   };
 }

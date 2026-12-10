@@ -7,7 +7,11 @@ import {
   resolveOrganizationDefaultModelDecision,
   resolveOrganizationMemberModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
-import { providerOptionsNotSupportedResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import {
+  providerOptionsNotSupportedResponse,
+  temporarilyUnavailableResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { inferenceProvidersNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   credentialUnreadableResponse,
@@ -226,11 +230,19 @@ export async function handleSystemOneRequest(request: NextRequest) {
     organizationBot
   );
   const { balance, settings, plan, payer } = account;
-  const gatewaySettings = await resolveOrganizationGatewaySettings({
-    organizationId,
-    plan,
-    settings,
-  });
+  let gatewaySettings;
+  try {
+    gatewaySettings = await resolveOrganizationGatewaySettings({
+      organizationId,
+      plan,
+      settings,
+    });
+  } catch (error) {
+    if (error instanceof OrganizationFeaturesUnavailableError) {
+      return temporarilyUnavailableResponse();
+    }
+    throw error;
+  }
   // The member's provider routes decide which of the owner's keys may serve the request.
   const organizationDecision = organizationId
     ? organizationBot

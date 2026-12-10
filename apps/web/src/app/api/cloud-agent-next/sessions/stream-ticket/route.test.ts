@@ -91,6 +91,26 @@ function ticketRequest(body: unknown, token: string | null): NextRequest {
 }
 
 describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
+  it('rejects an organization-bound legacy bearer before looking up a personal session', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`legacy-${randomUUID()}`, user.id, 0);
+    const token = await generateApiToken(
+      user,
+      { organizationId: organization.id },
+      { expiresIn: TOKEN_EXPIRY.thirtyDays }
+    );
+
+    const response = await POST(ticketRequest({ cloudAgentSessionId }, token));
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: 'Organization does not match the ticket target',
+    });
+    expect(mockedVerifyUser).not.toHaveBeenCalled();
+    expect(mockedVerifyOrg).not.toHaveBeenCalled();
+    expect(mockedSign).not.toHaveBeenCalled();
+  });
+
   it('mints a personal ticket for a personal read token on the caller-owned session', async () => {
     const user = await insertTestUser();
     const token = await fixture.token({
@@ -183,7 +203,10 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
     );
 
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'This organization requires SSO sign-in' });
+    expect(await response.json()).toEqual({
+      error: 'sso_required',
+      message: 'This organization requires SSO sign-in',
+    });
     expect(mockedVerifyOrg).toHaveBeenCalledWith(
       expect.anything(),
       organization.id,
@@ -211,7 +234,10 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
     );
 
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'This organization requires SSO sign-in' });
+    expect(await response.json()).toEqual({
+      error: 'sso_required',
+      message: 'This organization requires SSO sign-in',
+    });
     expect(mockedVerifyOrg).toHaveBeenCalledWith(
       expect.anything(),
       organization.id,

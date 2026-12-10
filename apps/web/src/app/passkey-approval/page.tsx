@@ -234,7 +234,13 @@ export default async function PasskeyManagementApprovePage({ searchParams }: Pag
     );
   }
 
-  if (errorHeading && state.status !== 'ready') {
+  // A stale or SSO-required bounce lands back here with its error param: the
+  // freshly evaluated state below renders its own recovery sign-in link for
+  // either status, so neither must stop at this generic dead end.
+  const recoverableStale =
+    (errorParam === 'stale' || errorParam === 'sso_required') &&
+    (state.status === 'stale' || state.status === 'sso_required');
+  if (errorHeading && state.status !== 'ready' && !recoverableStale) {
     return (
       <Frame>
         <Heading>{errorHeading}</Heading>

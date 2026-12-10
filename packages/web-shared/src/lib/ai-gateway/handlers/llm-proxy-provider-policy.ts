@@ -15,6 +15,8 @@ import {
   paidUsageRejection,
   resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { remainingOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
@@ -219,11 +221,19 @@ export async function resolveProviderAndPolicy(
           ? { kind: 'organization', settings: organizationAccount?.settings }
           : { kind: 'user', user }
       );
-  const organizationGatewaySettings = await resolveOrganizationGatewaySettings({
-    organizationId: input.organizationId,
-    plan: organizationAccount?.plan,
-    settings: organizationAccount?.settings,
-  });
+  let organizationGatewaySettings;
+  try {
+    organizationGatewaySettings = await resolveOrganizationGatewaySettings({
+      organizationId: input.organizationId,
+      plan: organizationAccount?.plan,
+      settings: organizationAccount?.settings,
+    });
+  } catch (error) {
+    if (error instanceof OrganizationFeaturesUnavailableError) {
+      return reject(temporarilyUnavailableResponse());
+    }
+    throw error;
+  }
   const getProviderResult = await getProvider({
     requestedModel: model,
     request,

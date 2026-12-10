@@ -933,6 +933,7 @@ type GetAuthResponse =
       /** Never set on a refusal: both are facts of a verified credential. */
       utsInteractiveSso?: undefined;
       signedOrganizationId?: undefined;
+      utsPersonalScopeOnly?: undefined;
       orgPendingInteractionsGrant?: undefined;
       userBearerSid?: undefined;
       userBearerClientId?: undefined;
@@ -1000,6 +1001,13 @@ type GetAuthResponse =
       utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
       /** The organization the credential itself signs, in canonical spelling. */
       signedOrganizationId?: string;
+      /**
+       * Set only for a delegated MCP call token (`kilo-api:mcp.call`) whose signed tenant is
+       * personal (`org: null`): the grant consented to the caller's personal namespace only, so
+       * every organization target must fail closed even where a procedure derives its tenant
+       * from a stored row instead of its input.
+       */
+      utsPersonalScopeOnly?: true;
       orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
       /** That bearer's signed `sid` (its UTS grant), when it carries one. */
       userBearerSid?: string;
@@ -1868,6 +1876,7 @@ async function resolveKiloApiBearer(
         },
       }),
     ...(organizationId !== null && { signedOrganizationId: organizationId }),
+    ...(mcpCall && organizationId === null && { utsPersonalScopeOnly: true as const }),
     ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
     ...(sessionId !== null && { userBearerSid: sessionId }),
     ...(typeof claims.client_id === 'string' && { userBearerClientId: claims.client_id }),

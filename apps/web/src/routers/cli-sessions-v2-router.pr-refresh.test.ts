@@ -85,9 +85,15 @@ jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
 });
 
 const mockEnsureOrganizationAccess = jest.fn();
-jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: (...args: unknown[]) => mockEnsureOrganizationAccess(...args),
-}));
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/routers/organizations/utils') as {
+    assertSignedOrganizationScope: unknown;
+  };
+  return {
+    ensureOrganizationAccess: (...args: unknown[]) => mockEnsureOrganizationAccess(...args),
+    assertSignedOrganizationScope: actual.assertSignedOrganizationScope,
+  };
+});
 
 const mockGetIntegrationForOwner = jest.fn();
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({

@@ -175,8 +175,13 @@ export type StoredEvent = {
  * This data persists across hibernation cycles.
  */
 export type StreamAttachment = {
-  /** Client's filter preferences */
   filters: StreamFilters;
-  /** Unix timestamp when connection was established */
   connectedAt: number;
+  utsSid?: string;
+  utsSub?: string;
+  utsIssuedAt?: number;
+  utsExpiresAt?: number;
+  utsAuthorizedAt?: number;
+  utsRevocationCheckedAt?: number;
+  utsUncertainSince?: number;
 };

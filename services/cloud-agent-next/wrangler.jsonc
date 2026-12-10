@@ -525,6 +525,12 @@
           "entrypoint": "TicketRedeemer",
           "props": { "caller": "cloud-agent-next" },
         },
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-local",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "cloud-agent-next-dev" },
+        },
       ],
       "secrets_store_secrets": [
         {

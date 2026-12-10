@@ -32,6 +32,7 @@ import { getPgDb } from '../../db/pg.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import {
   assertSessionOperationIdentity,
   createSessionWithLedger,
@@ -754,11 +755,13 @@ const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProce
     const scopedUserId = ctx.utsHostedWorkspaceDeleteUserId;
     const userId = scopedUserId ?? ctx.userId;
     const personalOnly = scopedUserId !== undefined;
+    const tenant = effectiveHostedTenant(ctx);
     if (personalOnly && input.kiloSessionId === undefined) {
       throw new TRPCError({ code: 'BAD_REQUEST' });
     }
     const db = getPgDb(ctx.env);
     if (personalOnly) {
+      assertHostedTenant(tenant, null);
       const existing = await getOperation(db, {
         userId,
         domain: 'session',
@@ -806,6 +809,7 @@ const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProce
     if (!workspace) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'workspace_not_found' });
     }
+    assertHostedTenant(tenant, workspace.organizationId);
     if (workspace.deletionStartedAt !== null) {
       throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_DELETING });
     }

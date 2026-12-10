@@ -16,7 +16,7 @@ import { SendMessageInput, ExecutionResponse } from '../schemas.js';
 import { preflightAndQueuePromptMessage } from '../../session/queue-message.js';
 import type { SessionId } from '../../types/ids.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
-import { assertHostedTenant } from '../../hosted-tenant.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
 
 type SessionSendHandlers = {
@@ -73,15 +73,13 @@ const sendMessageHandler = protectedProcedure
       if (ctx.hostedTenant === undefined) logger.setTags({ userId: ctx.userId, sessionId });
       logger.info('Sending message via unified send endpoint');
       try {
-        const session = await requireCurrentSessionAccess({
+        await requireCurrentSessionAccess({
           env: ctx.env,
           kiloUserId: ctx.userId,
           cloudAgentSessionId: input.cloudAgentSessionId,
+          expectedOrganizationId: expectedSessionOrganizationId(ctx),
           validatedSessionAccess: ctx.validatedSessionAccess,
         });
-        // Personal hosted CLI write: another owner or a same-owner organization session is
-        // refused before any preflight or queue admission.
-        assertHostedTenant(ctx.hostedTenant, session.organizationId);
       } catch (error) {
         if (ctx.hostedTenant !== undefined) logHostedSendNotAdmitted(error);
         throw error;

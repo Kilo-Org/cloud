@@ -581,3 +581,47 @@ describe('SandboxControlV2 snapshot start diagnostics', () => {
     );
   });
 });
+
+describe('SandboxControlV2 status socket UTS recheck', () => {
+  it('resends the current status snapshot after a live recheck verdict', async () => {
+    vi.setSystemTime(100_000);
+    type StatusUnit = {
+      env: Record<string, unknown>;
+      ctx: { waitUntil: (promise: Promise<unknown>) => void };
+      readAllocation: () => Promise<{ kind: string; allocationId: string }>;
+      sendStatusSnapshot: ReturnType<typeof vi.fn>;
+      statusSocketMayReceive: (socket: WebSocket, attachment: Record<string, unknown>) => boolean;
+    };
+    const sandbox = Object.create(SandboxControlV2.prototype) as StatusUnit;
+    const allocation = { kind: 'ready', allocationId: ALLOCATION_ID };
+    sandbox.env = {};
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    sandbox.ctx = { waitUntil };
+    sandbox.readAllocation = async () => allocation;
+    sandbox.sendStatusSnapshot = vi.fn();
+    const attachment = {
+      sessionId: 'session-test',
+      identity: null,
+      utsSid: 'abcdefab-0000-4000-8000-000000000001',
+      utsAuthorizedAt: 100_000,
+      utsRevocationCheckedAt: 0,
+    };
+    const socket = {
+      deserializeAttachment: () => attachment,
+      serializeAttachment: vi.fn(),
+      close: vi.fn(),
+    } as unknown as WebSocket;
+
+    expect(sandbox.statusSocketMayReceive(socket, attachment)).toBe(false);
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(sandbox.sendStatusSnapshot).not.toHaveBeenCalled();
+    await waitUntil.mock.calls[0]?.[0];
+
+    expect(sandbox.sendStatusSnapshot).toHaveBeenCalledWith(
+      socket,
+      'session-test',
+      allocation,
+      null
+    );
+  });
+});

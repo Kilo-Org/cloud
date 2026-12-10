@@ -1,6 +1,7 @@
 import { it, expect, vi } from 'vitest';
 import type * as RuntimeReleaseModule from '../src/sandbox-control/runtime-release.js';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { localDirectoryArtifactStore } from './publish-runtime.js';
@@ -232,48 +233,66 @@ it('rejects non-finite retry options and sanitizes malformed credential parse er
   }
 });
 
+async function createGrandchildSentinel(): Promise<{
+  port: number;
+  connected: Promise<void>;
+  closed: Promise<void>;
+  closeServer: () => Promise<void>;
+}> {
+  const connected = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  const server = net.createServer(socket => {
+    connected.resolve();
+    socket.on('close', () => closed.resolve());
+    socket.on('error', () => {});
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected TCP server address');
+  return {
+    port: address.port,
+    connected: connected.promise,
+    closed: closed.promise,
+    closeServer: async () => {
+      const done = Promise.withResolvers<void>();
+      server.close(() => done.resolve());
+      await done.promise;
+    },
+  };
+}
+
+function fakePnpmWithGrandchild(port: number): string {
+  return (
+    '#!' +
+    process.execPath +
+    `\nconst { spawn } = require("node:child_process");` +
+    `spawn(process.execPath, ["-e", "const net=require('node:net');const s=net.connect(${port},'127.0.0.1');s.on('error',()=>{});setInterval(()=>{},60000);"], { stdio: "ignore" });` +
+    `setInterval(() => {}, 60000);`
+  );
+}
+
 it('terminates grandchild credential processes when a registry credential attempt times out', async () => {
-  // Exercises real process-group SIGKILL timeout behavior against the OS process table.
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-timeout-'));
   const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+  const sentinel = await createGrandchildSentinel();
   try {
     const bin = path.join(root, 'bin');
-    const pidFile = path.join(root, 'grandchild.pid');
     await fs.mkdir(bin);
-    await fs.writeFile(
-      path.join(bin, 'pnpm'),
-      '#!' +
-        process.execPath +
-        `\nconst { spawn } = require("node:child_process");` +
-        `const fs = require("node:fs");` +
-        `const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });` +
-        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));` +
-        `setTimeout(() => {}, 60000);`,
-      { mode: 0o755 }
-    );
+    await fs.writeFile(path.join(bin, 'pnpm'), fakePnpmWithGrandchild(sentinel.port), {
+      mode: 0o755,
+    });
     process.env.PATH = bin + path.delimiter + saved.PATH;
-    await expect(
-      withRuntimeRegistry(root, async () => 'unreachable', {
-        maxLoginAttempts: 1,
-        retryDelayMs: 0,
-        commandTimeoutMs: 250,
-        authDeadlineMs: 1_000,
-      })
-    ).rejects.toThrow('pnpm runtime publication command failed');
-    const grandchildPid = Number(await fs.readFile(pidFile, 'utf8'));
-    expect(Number.isSafeInteger(grandchildPid) && grandchildPid > 0).toBe(true);
-    let alive = true;
-    for (let i = 0; i < 20; i += 1) {
-      try {
-        process.kill(grandchildPid, 0);
-        await new Promise(resolve => setTimeout(resolve, 25));
-      } catch {
-        alive = false;
-        break;
-      }
-    }
-    expect(alive).toBe(false);
+    const pending = withRuntimeRegistry(root, async () => 'unreachable', {
+      maxLoginAttempts: 1,
+      retryDelayMs: 0,
+      commandTimeoutMs: 400,
+      authDeadlineMs: 2_000,
+    });
+    await sentinel.connected;
+    await expect(pending).rejects.toThrow('pnpm runtime publication command failed');
+    await sentinel.closed;
   } finally {
+    await sentinel.closeServer();
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -285,21 +304,13 @@ it('terminates grandchild credential processes when a registry credential attemp
 it('terminates detached credential children and cleans up DOCKER_CONFIG when interrupted by SIGTERM', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-sigterm-'));
   const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+  const sentinel = await createGrandchildSentinel();
   try {
     const bin = path.join(root, 'bin');
-    const pidFile = path.join(root, 'grandchild.pid');
     await fs.mkdir(bin);
-    await fs.writeFile(
-      path.join(bin, 'pnpm'),
-      '#!' +
-        process.execPath +
-        `\nconst { spawn } = require("node:child_process");` +
-        `const fs = require("node:fs");` +
-        `const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });` +
-        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));` +
-        `setTimeout(() => {}, 60000);`,
-      { mode: 0o755 }
-    );
+    await fs.writeFile(path.join(bin, 'pnpm'), fakePnpmWithGrandchild(sentinel.port), {
+      mode: 0o755,
+    });
     process.env.PATH = bin + path.delimiter + saved.PATH;
     const pending = withRuntimeRegistry(root, async () => 'unreachable', {
       maxLoginAttempts: 3,
@@ -307,39 +318,20 @@ it('terminates detached credential children and cleans up DOCKER_CONFIG when int
       commandTimeoutMs: 10_000,
       authDeadlineMs: 30_000,
     });
-    let grandchildPid = 0;
-    for (let i = 0; i < 40; i += 1) {
-      try {
-        grandchildPid = Number(await fs.readFile(pidFile, 'utf8'));
-        if (grandchildPid > 0) break;
-      } catch {
-        // Wait until the fake pnpm writes the grandchild PID file.
-      }
-      await new Promise(resolve => setTimeout(resolve, 25));
-    }
-    expect(grandchildPid).toBeGreaterThan(0);
+    await sentinel.connected;
     const isolatedDir = process.env.DOCKER_CONFIG;
     expect(isolatedDir).toBeDefined();
     process.emit('SIGTERM', 'SIGTERM');
     await expect(pending).rejects.toThrow(
       'Runtime registry credential command interrupted by SIGTERM'
     );
+    await sentinel.closed;
     expect(process.env.DOCKER_CONFIG).toBe(saved.DOCKER_CONFIG);
     if (isolatedDir) {
       await expect(fs.stat(isolatedDir)).rejects.toHaveProperty('code', 'ENOENT');
     }
-    let alive = true;
-    for (let i = 0; i < 20; i += 1) {
-      try {
-        process.kill(grandchildPid, 0);
-        await new Promise(resolve => setTimeout(resolve, 25));
-      } catch {
-        alive = false;
-        break;
-      }
-    }
-    expect(alive).toBe(false);
   } finally {
+    await sentinel.closeServer();
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

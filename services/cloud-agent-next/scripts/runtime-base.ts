@@ -115,6 +115,19 @@ async function runBoundedTool(
     killGroup();
     finish(new Error(command + ' runtime publication command failed'));
   }, timeoutMs);
+  child.on('error', () => {
+    killGroup();
+    finish(new Error(command + ' runtime publication command failed'));
+  });
+  child.on('close', code => {
+    if (code === 0) finish(undefined, stdout.trim());
+    else finish(new Error(command + ' runtime publication command failed'));
+  });
+  if (!child.stdout) {
+    killGroup();
+    finish(new Error(command + ' runtime publication command failed'));
+    return await promise;
+  }
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk: string) => {
     if (stdout.length + chunk.length > 1024 * 1024) {
@@ -123,13 +136,6 @@ async function runBoundedTool(
       return;
     }
     stdout += chunk;
-  });
-  child.on('error', () => {
-    finish(new Error(command + ' runtime publication command failed'));
-  });
-  child.on('close', code => {
-    if (code === 0) finish(undefined, stdout.trim());
-    else finish(new Error(command + ' runtime publication command failed'));
   });
   return await promise;
 }

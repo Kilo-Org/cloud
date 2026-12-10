@@ -255,6 +255,7 @@ it('exchanges a Google attestation using the shipped policy, audits it, and fail
       entries: [{ status: 'denied', audience, scope, reason: 'attestation_expiring' }],
     },
     badSignature: { status: 401, result: 'identity_rejected', entries: [] },
+    expiredDuringRead: { status: 401, result: 'identity_rejected', entries: [], bodyRead: true },
     urls: Array(2).fill('https://www.googleapis.com/oauth2/v3/certs'),
   });
   const proof = z

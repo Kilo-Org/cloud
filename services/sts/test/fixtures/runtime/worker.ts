@@ -523,18 +523,37 @@ async function probeGcpMint(env: ProbeEnv, ctx: ExecutionContext): Promise<Respo
     }
     return outage ? new Response(null, { status: 503 }) : Response.json(provider.jwks);
   };
-  const mint = async (source: typeof provider, ttl: number) => {
+  const mint = async (source: typeof provider, ttl: number, expireDuringRead = false) => {
     const attestationExp = Math.floor(Date.now() / 1000) + ttl;
     const token = await signToken(source, claims, { expiresAt: attestationExp });
+    const originalNow = Date.now;
+    const json = JSON.stringify({ tokens: [requested] });
+    let bodyRead = false;
+    const body = expireDuringRead
+      ? new ReadableStream(
+          {
+            pull(controller) {
+              // Advance at the first read, after the route has verified the attestation.
+              bodyRead = true;
+              Date.now = () => attestationExp * 1000;
+              controller.enqueue(new TextEncoder().encode(json));
+              controller.close();
+            },
+          },
+          { highWaterMark: 0 }
+        )
+      : json;
     const response = await handleRequest(
       new Request(`${config.issuer}/v1/token`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}` },
-        body: JSON.stringify({ tokens: [requested] }),
+        body,
       }),
       env,
       ctx
-    );
+    ).finally(() => {
+      Date.now = originalNow;
+    });
     const result: MintResult = await response.json();
     const entries =
       result.status === 'ok'
@@ -546,6 +565,7 @@ async function probeGcpMint(env: ProbeEnv, ctx: ExecutionContext): Promise<Respo
         : [];
     return {
       attestationExp,
+      bodyRead,
       status: response.status,
       retryAfter: response.headers.get('retry-after'),
       result: result.status,
@@ -558,6 +578,7 @@ async function probeGcpMint(env: ProbeEnv, ctx: ExecutionContext): Promise<Respo
     const issued = await mint(provider, 120);
     const expiring = await mint(provider, 59);
     const badSignature = await mint(otherKey, 120);
+    const expiredDuringRead = await mint(provider, 120, true);
     const audit = (
       await Promise.all(
         Array.from({ length: TOKEN_SIGNER_SHARDS }, (_, shard) =>
@@ -565,7 +586,15 @@ async function probeGcpMint(env: ProbeEnv, ctx: ExecutionContext): Promise<Respo
         )
       )
     ).flat();
-    return Response.json({ unavailable, issued, expiring, badSignature, urls, audit });
+    return Response.json({
+      unavailable,
+      issued,
+      expiring,
+      badSignature,
+      expiredDuringRead,
+      urls,
+      audit,
+    });
   } finally {
     globalThis.fetch = originalFetch;
   }

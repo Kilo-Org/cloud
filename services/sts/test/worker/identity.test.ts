@@ -202,7 +202,7 @@ async function googleFixture(
       .setProtectedHeader(header)
       .sign(privateKey);
   };
-  return { fetcher, verify: (token: string) => verifier.verify(token), sign, kid };
+  return { fetcher, verify: (token: string) => verifier.verify(token), sign, kid, provider };
 }
 
 describe('Google service-account identity', () => {
@@ -386,8 +386,28 @@ describe('Google service-account identity', () => {
     ['non-JSON', () => new Response('unavailable')],
     ['an invalid key set', () => Response.json({ keys: [null] })],
     [
+      'a key missing kty',
+      (provider: TestProvider) =>
+        Response.json({ keys: provider.jwks.keys.map(key => ({ ...key, kty: undefined })) }),
+    ],
+    [
+      'a private key in the set',
+      async (provider: TestProvider) =>
+        Response.json({
+          keys: [
+            {
+              ...(await exportJWK(provider.privateKey)),
+              kid: `${provider.issuer}-key`,
+              alg: 'RS256',
+              use: 'sig',
+            },
+          ],
+        }),
+    ],
+    [
       'a malformed matching key',
-      (kid: string) => Response.json({ keys: [{ kty: 'RSA', kid, alg: 'RS256', use: 'sig' }] }),
+      (provider: TestProvider) =>
+        Response.json({ keys: provider.jwks.keys.map(key => ({ ...key, n: undefined })) }),
     ],
     [
       'a network failure',
@@ -395,11 +415,11 @@ describe('Google service-account identity', () => {
         throw new Error('fixture connection failed');
       },
     ],
-  ] satisfies Array<[string, (kid: string) => Response]>)(
+  ] satisfies Array<[string, (provider: TestProvider) => Response | Promise<Response>]>)(
     'treats %s as a JWKS outage and recovers on the next key fetch',
     async (_, response) => {
-      const { fetcher, verify, sign, kid } = await googleFixture();
-      fetcher.mockImplementationOnce(async () => response(kid));
+      const { fetcher, verify, sign, provider } = await googleFixture();
+      fetcher.mockImplementationOnce(async () => response(provider));
       const token = await sign();
       expect(await verify(token)).toEqual({
         status: 'unavailable',

@@ -93,7 +93,7 @@ describe('policy files', () => {
     ['nondecimal text', `"${KWF_SUBJECT}z"`],
     ['overlong decimal text', `"${'1'.repeat(33)}"`],
   ])('refuses a Google subject with %s', (_, replacement) => {
-    const source = KWF_SOURCE.replace(`"${KWF_SUBJECT}"`, replacement);
+    const source = KWF_SOURCE.replace(`'${KWF_SUBJECT}'`, replacement);
     expect(() => loadPolicies({ [KWF_FILE]: source })).toThrow(/does not match the policy schema/);
   });
 

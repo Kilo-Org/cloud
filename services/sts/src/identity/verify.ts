@@ -33,6 +33,32 @@ const DiscoverySchema = z.object({
   jwks_uri: z.url(),
 });
 
+const RsaPublicParameterSchema = z.string().regex(/^[A-Za-z0-9_-]+$/);
+// Check every RSA entry before JOSE caches the response or looks up a caller's kid.
+const GoogleJwksSchema = z.object({
+  keys: z
+    .array(
+      z.object({
+        kty: z.literal('RSA'),
+        kid: z.string().min(1),
+        n: RsaPublicParameterSchema,
+        e: RsaPublicParameterSchema,
+        alg: z.string().min(1).optional(),
+        use: z.literal('sig').optional(),
+        key_ops: z.tuple([z.literal('verify')]).optional(),
+        ext: z.literal(true).optional(),
+        d: z.never().optional(),
+        p: z.never().optional(),
+        q: z.never().optional(),
+        dp: z.never().optional(),
+        dq: z.never().optional(),
+        qi: z.never().optional(),
+        oth: z.never().optional(),
+      })
+    )
+    .min(1),
+});
+
 export type IdentityProvider = 'fly' | 'github' | 'vercel' | 'gcp';
 export type DeniedReason = 'identity_rejected' | 'unknown_workload' | 'environment_mismatch';
 
@@ -70,13 +96,13 @@ const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const ALGORITHMS = ['RS256'];
 const CLOCK_TOLERANCE_SECONDS = 60;
 
-/**
- * Whether an attestation's `exp` has reached the clock tolerance `jwtVerify` allows: `jose` refuses
- * a claim when `exp <= now - tolerance`, so `now === exp + tolerance` is already expired. A route
- * that rechecks a verified token after an await refuses exactly when a new verification would fail.
- */
-export function attestationExpired(attestationExp: number, nowSeconds: number): boolean {
-  return nowSeconds >= attestationExp + CLOCK_TOLERANCE_SECONDS;
+/** Google requires `exp > now`; the other providers keep the verifier's clock tolerance. */
+export function attestationExpired(
+  provider: IdentityProvider,
+  attestationExp: number,
+  nowSeconds: number
+): boolean {
+  return nowSeconds >= attestationExp + (provider === 'gcp' ? 0 : CLOCK_TOLERANCE_SECONDS);
 }
 /** A Fly org slug or a Vercel team slug; Vercel's team id issuer form (`team_...`) is refused. */
 const ISSUER_SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -96,10 +122,14 @@ class ProviderUnavailableError extends Error {
   }
 }
 
-function providerJsonResponse(text: string): Response {
+function providerJsonResponse(text: string, schema?: z.ZodType): Response {
+  let body: unknown;
   try {
-    JSON.parse(text);
+    body = JSON.parse(text);
   } catch {
+    throw new ProviderUnavailableError();
+  }
+  if (schema !== undefined && !schema.safeParse(body).success) {
     throw new ProviderUnavailableError();
   }
   return new Response(text, { status: 200, headers: { 'content-type': 'application/json' } });
@@ -342,7 +372,11 @@ export class IdentityVerifier {
     }
   ) {}
 
-  private async providerFetch(url: string, init?: RequestInit): Promise<Response> {
+  private async providerFetch(
+    url: string,
+    init?: RequestInit,
+    schema?: z.ZodType
+  ): Promise<Response> {
     const timeout = AbortSignal.timeout(PROVIDER_FETCH_TIMEOUT_MS);
     const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
     let response: Response;
@@ -364,7 +398,7 @@ export class IdentityVerifier {
       // A body-stream failure after 200 headers is a provider fault, not a caller rejection.
       throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
     }
-    return providerJsonResponse(text);
+    return providerJsonResponse(text, schema);
   }
 
   private async vercelJwksResponse(url: string, init: RequestInit): Promise<Response> {
@@ -447,7 +481,9 @@ export class IdentityVerifier {
     const remote = createRemoteJWKSet(new URL(url), {
       timeoutDuration: PROVIDER_FETCH_TIMEOUT_MS,
       [customFetch]: (url, init) =>
-        vercel ? this.vercelJwksFetch(url, init) : this.providerFetch(url, init),
+        vercel
+          ? this.vercelJwksFetch(url, init)
+          : this.providerFetch(url, init, provider === 'gcp' ? GoogleJwksSchema : undefined),
     });
     // Only the resolver (not signature verification) sees key-import failures from the JWKS.
     const created: JWTVerifyGetKey =
@@ -457,7 +493,8 @@ export class IdentityVerifier {
               return await remote(header, token);
             } catch (error) {
               if (
-                isDependencyFailure(error) ||
+                error instanceof ProviderUnavailableError ||
+                error instanceof errors.JWKSTimeout ||
                 error instanceof errors.JWKSNoMatchingKey ||
                 error instanceof errors.JWKSMultipleMatchingKeys
               ) {
@@ -539,7 +576,7 @@ export class IdentityVerifier {
       provider === 'gcp' &&
       (!Number.isInteger(iat) ||
         !Number.isInteger(exp) ||
-        exp <= now ||
+        attestationExpired(provider, exp, now) ||
         exp <= iat ||
         exp - iat > GCP_OIDC_MAX_LIFETIME_SECONDS)
     ) {

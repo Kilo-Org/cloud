@@ -79,7 +79,6 @@ export async function listWebDevices(tx: UtsDb, input: HandleInput): Promise<Dev
       INNER JOIN ${deviceSessions} AS ds ON ds.id = rg.device_session_id
       WHERE s.session_live
         AND s.account_active
-        AND rg.client_kind = 'first_party'
         AND rg.status = 'active'
         AND rg.parent_grant_id IS NULL
         AND rg.idle_expires_at > now()

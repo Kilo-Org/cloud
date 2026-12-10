@@ -19,7 +19,12 @@ import {
   REVIEW_ROUTES,
   type ReviewRouteName,
 } from '../../src/backend-auth';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 function getReviewStub(name = `review-${crypto.randomUUID()}`) {
   const id = env.CODE_REVIEW_ORCHESTRATOR.idFromName(name);

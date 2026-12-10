@@ -29,16 +29,12 @@ secrets:
   - CLIENT_GEO_HASH_KEY
 environmentGrants:
   staging:
-    audiences:
-      - web
     scopes:
       - web:uts-sign-in.resolve
       - web:uts-sign-in.create
       - web:uts-sso.resolve
       - web:uts-orgs.list
   production:
-    audiences:
-      - web
     scopes:
       - web:security-analysis.principal.resolve
       - web:work-grant-link.validate

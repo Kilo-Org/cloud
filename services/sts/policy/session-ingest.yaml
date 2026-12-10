@@ -18,8 +18,6 @@ secrets:
 # user rename reaches the hosted summary through the same broker. The Cloud Agent control plane
 # remains the only workload that precreates or advances a hosted session. A public hosted share
 # reads the effective title from the same summary index.
-audiences:
-  - session-sync
 scopes:
   - session-sync:hosted-lifecycle.write
   - session-sync:summaries.read

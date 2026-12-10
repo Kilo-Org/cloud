@@ -13,7 +13,6 @@ import {
 } from '@/lib/auth/resource-delegation';
 import { POST } from './route';
 
-const ENV_KEY = 'CLOUD_AGENT_CONTROL_TOKEN_ISSUER';
 const WEB_SESSION_ID = '0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f';
 const SESSION_EXPIRES_AT = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 const originalEnv = process.env;
@@ -85,15 +84,10 @@ function authenticated(overrides: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
-  process.env = { ...originalEnv, [ENV_KEY]: 'uts' };
   jest.clearAllMocks();
   authenticated();
   jest.mocked(browserSessionSetup).mockReturnValue(setup() as unknown as BrowserSessionSetup);
   mint.mockResolvedValue({ kind: 'ok', value: token() });
-});
-
-afterEach(() => {
-  process.env = originalEnv;
 });
 
 it('mints exactly the read scope for a personal browser session and never the legacy token', async () => {

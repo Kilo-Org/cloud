@@ -128,18 +128,9 @@ describe('personal runtime control transport', () => {
   const output = z.object({ dropped: z.boolean() });
   const legacy = jest.fn(async () => ({ dropped: false }));
   const browser = { ...ctx, scopedUtsBrowserSession: true as const };
-  let original: string | undefined;
 
   beforeEach(() => {
-    original = process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
-    process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = 'uts';
     legacy.mockResolvedValue({ dropped: false });
-  });
-
-  afterEach(() => {
-    if (original === undefined)
-      delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
-    else process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = original;
   });
 
   it.each([

@@ -33,8 +33,6 @@ jest.mock('./cloud-agent-client', () => ({
   }),
 }));
 
-const flag = 'CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER';
-const originalFlag = process.env[flag];
 const issuer = 'http://localhost:8800';
 const user = { id: 'synthetic-user' } as User;
 const sid = randomUUID();
@@ -90,7 +88,6 @@ async function tokenWith(overrides: Record<string, unknown> = {}) {
 
 beforeEach(async () => {
   jest.resetAllMocks();
-  process.env[flag] = 'uts';
   mockSetup.mockReturnValue({
     issuer,
     environment: 'development',
@@ -109,8 +106,6 @@ beforeEach(async () => {
 
 afterEach(() => {
   jest.restoreAllMocks();
-  if (originalFlag === undefined) delete process.env[flag];
-  else process.env[flag] = originalFlag;
 });
 
 it('sends one scope mint and exactly two unbatched GETs without legacy or internal credentials', async () => {
@@ -167,9 +162,7 @@ it.each([
     },
   ],
   ['legacy browser or bearer', 'uts', null, { user, headersList: new Headers() }],
-] as const)('keeps the existing control mint for %s', async (_name, value, orgId, context) => {
-  if (value === undefined) delete process.env[flag];
-  else process.env[flag] = value;
+] as const)('keeps the existing control mint for %s', async (_name, _value, orgId, context) => {
   await expect(readFirstPageStreamState(context, orgId, sessionId)).resolves.toEqual(result);
   expect(mockLegacyMint).toHaveBeenCalledWith(user, 'cloud-agent-next', {
     headers: context.headersList,

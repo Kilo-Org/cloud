@@ -42,7 +42,10 @@ const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 beforeEach(() => {
   jest.resetAllMocks();
   process.env = { ...originalEnv, NODE_ENV: 'development' };
-  delete process.env.VERCEL;
+  // The test env file sets VERCEL_ENV=development; a local run has neither Vercel label, which is
+  // how the sender reads "outside Vercel" and mints from the loopback STS.
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
   globalThis.fetch = fetchMock;
   jest
     .mocked(stsCallerToken)

@@ -32,12 +32,12 @@ let mockRequests: MockRequest[] = [];
 let mockRequestsLoading = false;
 let mockRequestsError: string | null = null;
 let mockExecuteDeleteError = 'recent_reads_in_axiom';
-let mockOpenSlotCount = 0;
 let mockDeferredWriteError: Error | null = null;
 let mockPendingWriteOnError: ((error: Error, variables: unknown) => void) | null = null;
 let mockPendingWriteOnSuccess: ((data: unknown, variables: unknown) => void) | null = null;
 let mockPendingWriteVariables: unknown = null;
 let mockActors: Record<string, { name: string; email: string }> = {};
+let mockViewerSub = 'sub-requester';
 let mockDevSecrets: Array<{
   folder: string;
   key: string;
@@ -68,7 +68,6 @@ const mockSecretsProcedure = {
   approvalChallenge: procedure('approvalChallenge'),
   approve: procedure('approve'),
   reject: procedure('reject'),
-  openSlot: procedure('openSlot'),
   executeWrite: procedure('executeWrite'),
   executeDelete: procedure('executeDelete'),
   devWrite: procedure('devWrite'),
@@ -115,6 +114,7 @@ jest.mock('@tanstack/react-query', () => ({
           actors: mockActors,
           activeHasMore: false,
           activeCursor: null,
+          viewerSub: mockViewerSub,
         },
         isLoading: mockRequestsLoading,
         isError: mockRequestsError !== null,
@@ -136,18 +136,6 @@ jest.mock('@tanstack/react-query', () => ({
     isPending: false,
     mutate: (variables: unknown) => {
       mockMutateCalls.push({ kind: options.__mockKind ?? 'unknown', variables });
-      if (options.__mockKind === 'openSlot') {
-        const onSuccess = options.onSuccess as
-          | ((data: unknown, variables: unknown) => void)
-          | undefined;
-        onSuccess?.(
-          {
-            slotToken: `slot-token-${(mockOpenSlotCount += 1)}-`.padEnd(40, 'x'),
-            request: { slotExpiresAt: new Date(Date.now() + 3_600_000).toISOString() },
-          },
-          variables
-        );
-      }
       if (options.__mockKind === 'executeDelete') {
         const onError = options.onError as ((error: Error, variables: unknown) => void) | undefined;
         onError?.(new Error(mockExecuteDeleteError), variables);
@@ -254,7 +242,6 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockValidateCalls.length = 0;
     mockMutateCalls.length = 0;
     mockExecuteDeleteError = 'recent_reads_in_axiom';
-    mockOpenSlotCount = 0;
     mockDeferredWriteError = null;
     mockPendingWriteOnError = null;
     mockPendingWriteOnSuccess = null;
@@ -263,6 +250,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockRequestsLoading = false;
     mockRequestsError = null;
     mockActors = {};
+    mockViewerSub = 'sub-requester';
     mockDevSecrets = [];
     mockProdSecrets = [];
     const { parseHTML } = createRequire(__filename)('linkedom') as {
@@ -762,25 +750,25 @@ describe('AdminSecretsPage production creation guidance', () => {
     return pendingRequest({ id, key, status: 'approved_awaiting_write', approvals: 1 });
   }
 
-  function openSlotForKey(key: string) {
+  function enterSecretValueForKey(key: string) {
     const section = sectionByHeading('Pending approvals');
     const button = Array.from(section.querySelectorAll('button')).find(
       candidate =>
-        candidate.textContent?.startsWith('Open ') &&
+        candidate.textContent?.startsWith('Enter secret value') &&
         candidate.closest('div')?.textContent?.includes(`/${key}`)
     );
-    if (!button) throw new Error(`Open-slot button missing for: ${key}`);
+    if (!button) throw new Error(`Enter-secret-value button missing for: ${key}`);
     act(() => (button as HTMLButtonElement).click());
   }
 
-  it('prod blind write starts masked, Show while editing unmasks, and switching slots resets to masked', () => {
+  it('prod blind write starts masked, Show while editing unmasks, and switching requests resets to masked', () => {
     mockRequests = [
       approvedRequest('33333333-3333-4333-8333-333333333333', 'FIRST_KEY'),
       approvedRequest('44444444-4444-4444-8444-444444444444', 'SECOND_KEY'),
     ];
     renderPage();
     goProduction();
-    openSlotForKey('FIRST_KEY');
+    enterSecretValueForKey('FIRST_KEY');
     typeIntoTextarea(textareaByLabel('Secret value'), '  padded value\n');
 
     const textarea = textareaByLabel('Secret value');
@@ -790,7 +778,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     toggleCheckbox(checkboxInLabel('Keep leading/trailing whitespace'));
     expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(true);
 
-    openSlotForKey('SECOND_KEY');
+    enterSecretValueForKey('SECOND_KEY');
     const reset = textareaByLabel('Secret value');
     expect(reset.value).toBe('');
     expect(textSecurity(reset)).toBe('disc');
@@ -868,7 +856,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockRequests = [approvedRequest('55555555-5555-4555-8555-555555555555', 'BLIND_KEY')];
     renderPage();
     goProduction();
-    openSlotForKey('BLIND_KEY');
+    enterSecretValueForKey('BLIND_KEY');
     typeIntoTextarea(textareaByLabel('Secret value'), 'blindsecret');
 
     expect(container.textContent).not.toContain('will be trimmed on save');
@@ -884,7 +872,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockRequests = [approvedRequest('66666666-6666-4666-8666-666666666666', 'BLIND_KEY')];
     renderPage();
     goProduction();
-    openSlotForKey('BLIND_KEY');
+    enterSecretValueForKey('BLIND_KEY');
     typeIntoTextarea(textareaByLabel('Secret value'), '  blind secret\r\n');
 
     expect(container.textContent).toContain(
@@ -898,7 +886,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockRequests = [approvedRequest('77777777-7777-4777-8777-777777777777', 'BLIND_KEY')];
     renderPage();
     goProduction();
-    openSlotForKey('BLIND_KEY');
+    enterSecretValueForKey('BLIND_KEY');
     typeIntoTextarea(textareaByLabel('Secret value'), '  exact blind\n');
     toggleCheckbox(checkboxInLabel('Keep leading/trailing whitespace'));
     expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(true);
@@ -911,7 +899,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockRequests = [approvedRequest('88888888-8888-4888-8888-888888888888', 'BLIND_KEY')];
     renderPage();
     goProduction();
-    openSlotForKey('BLIND_KEY');
+    enterSecretValueForKey('BLIND_KEY');
     typeIntoTextarea(textareaByLabel('Secret value'), ' \n\t');
 
     expect(container.textContent).toContain('only whitespace and cannot be saved');
@@ -1052,11 +1040,14 @@ describe('AdminSecretsPage production creation guidance', () => {
     );
   });
 
-  it('reopening the same request with a fresh slot token after discard resets the draft', () => {
-    mockRequests = [approvedRequest('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'REOPEN_KEY')];
+  it('switching away and back to the same request resets the draft', () => {
+    mockRequests = [
+      approvedRequest('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'REOPEN_KEY'),
+      approvedRequest('abababab-abab-4aba-8aba-abababababab', 'OTHER_KEY'),
+    ];
     renderPage();
     goProduction();
-    openSlotForKey('REOPEN_KEY');
+    enterSecretValueForKey('REOPEN_KEY');
     typeIntoTextarea(textareaByLabel('Secret value'), '  draft value\n');
     toggleCheckbox(checkboxInLabel('Show while editing'));
     expect(textSecurity(textareaByLabel('Secret value'))).toBe('none');
@@ -1069,8 +1060,8 @@ describe('AdminSecretsPage production creation guidance', () => {
       checkboxInLabel('Proceed even if a /shared secret already holds the same value').checked
     ).toBe(true);
 
-    act(() => buttonByText('Discard open slot').click());
-    openSlotForKey('REOPEN_KEY');
+    enterSecretValueForKey('OTHER_KEY');
+    enterSecretValueForKey('REOPEN_KEY');
 
     const reset = textareaByLabel('Secret value');
     expect(reset.value).toBe('');
@@ -1081,7 +1072,10 @@ describe('AdminSecretsPage production creation guidance', () => {
     typeIntoTextarea(reset, '  fresh draft\n');
     expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(false);
     submitFormContaining('Submit blind write (single use)');
-    expect(lastMutateVariables('executeWrite')).toMatchObject({ value: 'fresh draft' });
+    const variables = lastMutateVariables('executeWrite');
+    expect(variables).toMatchObject({ value: 'fresh draft' });
+    expect(variables).not.toHaveProperty('slotToken');
+    expect(mockMutateCalls.some(call => call.kind === 'openSlot')).toBe(false);
   });
 
   it('surfaces the re-authenticate banner when executeDelete needs step-up', () => {
@@ -1102,24 +1096,26 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(container.textContent).toContain('Re-authenticate with UTS Passkey');
   });
 
-  it('keeps the replacement slot and draft when an old executeWrite refusal arrives late', () => {
-    mockDeferredWriteError = new Error('slot_consumed');
-    mockRequests = [approvedRequest('12121212-1212-4212-8212-121212121212', 'DEFERRED_KEY')];
+  it('keeps the replacement draft when an old executeWrite refusal arrives late', () => {
+    mockDeferredWriteError = new Error('write_failed');
+    mockRequests = [
+      approvedRequest('12121212-1212-4212-8212-121212121212', 'DEFERRED_KEY'),
+      approvedRequest('23232323-2323-4232-8232-232323232323', 'REPLACEMENT_KEY'),
+    ];
     renderPage();
     goProduction();
-    openSlotForKey('DEFERRED_KEY');
+    enterSecretValueForKey('DEFERRED_KEY');
     typeIntoTextarea(textareaByLabel('Secret value'), 'old draft');
     submitFormContaining('Submit blind write (single use)');
     expect(mockPendingWriteOnError).not.toBeNull();
     const firstVariables = mockPendingWriteVariables as Record<string, unknown>;
 
-    act(() => buttonByText('Discard open slot').click());
-    openSlotForKey('DEFERRED_KEY');
+    enterSecretValueForKey('REPLACEMENT_KEY');
     typeIntoTextarea(textareaByLabel('Secret value'), '  replacement draft\n');
     toggleCheckbox(checkboxInLabel('Show while editing'));
     expect(textSecurity(textareaByLabel('Secret value'))).toBe('none');
 
-    act(() => mockPendingWriteOnError?.(new Error('slot_consumed'), firstVariables));
+    act(() => mockPendingWriteOnError?.(new Error('write_failed'), firstVariables));
 
     const replacement = textareaByLabel('Secret value');
     expect(replacement.value).toBe('  replacement draft\n');
@@ -1127,33 +1123,33 @@ describe('AdminSecretsPage production creation guidance', () => {
     submitFormContaining('Submit blind write (single use)');
     const secondVariables = lastMutateVariables('executeWrite');
     expect(secondVariables).toMatchObject({ value: 'replacement draft' });
-    expect(secondVariables['slotToken']).not.toBe(firstVariables['slotToken']);
+    expect(secondVariables).not.toHaveProperty('slotToken');
   });
 
-  it('keeps the newly opened slot when opening B and a deferred A refusal land in one batch', () => {
-    mockDeferredWriteError = new Error('slot_consumed');
+  it('keeps the newly selected draft when selecting B and a deferred A refusal land in one batch', () => {
+    mockDeferredWriteError = new Error('write_failed');
     mockRequests = [
       approvedRequest('13131313-1313-4313-8313-131313131313', 'ALPHA_KEY'),
       approvedRequest('14141414-1414-4414-8414-141414141414', 'BETA_KEY'),
     ];
     renderPage();
     goProduction();
-    openSlotForKey('ALPHA_KEY');
+    enterSecretValueForKey('ALPHA_KEY');
     typeIntoTextarea(textareaByLabel('Secret value'), 'alpha draft');
     submitFormContaining('Submit blind write (single use)');
     expect(mockPendingWriteOnError).not.toBeNull();
     const firstVariables = mockPendingWriteVariables as Record<string, unknown>;
 
     const section = sectionByHeading('Pending approvals');
-    const openBeta = Array.from(section.querySelectorAll('button')).find(
+    const enterBeta = Array.from(section.querySelectorAll('button')).find(
       candidate =>
-        candidate.textContent?.startsWith('Open ') &&
+        candidate.textContent?.startsWith('Enter secret value') &&
         candidate.closest('div')?.textContent?.includes('/BETA_KEY')
     );
-    if (!openBeta) throw new Error('Open-slot button missing for BETA_KEY');
+    if (!enterBeta) throw new Error('Enter-secret-value button missing for BETA_KEY');
     act(() => {
-      (openBeta as HTMLButtonElement).click();
-      mockPendingWriteOnError?.(new Error('slot_consumed'), firstVariables);
+      (enterBeta as HTMLButtonElement).click();
+      mockPendingWriteOnError?.(new Error('write_failed'), firstVariables);
     });
 
     const betaForm = textareaByLabel('Secret value');
@@ -1165,22 +1161,24 @@ describe('AdminSecretsPage production creation guidance', () => {
       requestId: '14141414-1414-4414-8414-141414141414',
       value: 'beta draft',
     });
-    expect(secondVariables['slotToken']).not.toBe(firstVariables['slotToken']);
+    expect(secondVariables).not.toHaveProperty('slotToken');
   });
 
-  it('keeps the replacement slot and draft when a deferred executeWrite success for the old token arrives late', () => {
-    mockDeferredWriteError = new Error('slot_consumed');
-    mockRequests = [approvedRequest('15151515-1515-4515-8515-151515151515', 'STALE_SUCCESS_KEY')];
+  it('keeps the replacement draft when a deferred executeWrite success for the old request arrives late', () => {
+    mockDeferredWriteError = new Error('write_failed');
+    mockRequests = [
+      approvedRequest('15151515-1515-4515-8515-151515151515', 'STALE_SUCCESS_KEY'),
+      approvedRequest('16161616-1616-4616-8616-161616161616', 'REPLACEMENT_KEY'),
+    ];
     renderPage();
     goProduction();
-    openSlotForKey('STALE_SUCCESS_KEY');
+    enterSecretValueForKey('STALE_SUCCESS_KEY');
     typeIntoTextarea(textareaByLabel('Secret value'), 'old draft');
     submitFormContaining('Submit blind write (single use)');
     expect(mockPendingWriteOnSuccess).not.toBeNull();
     const firstVariables = mockPendingWriteVariables as Record<string, unknown>;
 
-    act(() => buttonByText('Discard open slot').click());
-    openSlotForKey('STALE_SUCCESS_KEY');
+    enterSecretValueForKey('REPLACEMENT_KEY');
     typeIntoTextarea(textareaByLabel('Secret value'), '  replacement draft\n');
     toggleCheckbox(checkboxInLabel('Show while editing'));
     expect(textSecurity(textareaByLabel('Secret value'))).toBe('none');
@@ -1193,6 +1191,126 @@ describe('AdminSecretsPage production creation guidance', () => {
     submitFormContaining('Submit blind write (single use)');
     const secondVariables = lastMutateVariables('executeWrite');
     expect(secondVariables).toMatchObject({ value: 'replacement draft' });
-    expect(secondVariables['slotToken']).not.toBe(firstVariables['slotToken']);
+    expect(secondVariables).not.toHaveProperty('slotToken');
+  });
+
+  it('does not offer the blind write to a staff member who did not submit the request', () => {
+    mockViewerSub = 'sub-other-staff';
+    mockRequests = [approvedRequest('24242424-2424-4424-8424-242424242424', 'SOMEONE_ELSES_KEY')];
+    renderPage();
+    goProduction();
+
+    const section = sectionByHeading('Pending approvals');
+    expect(section.textContent).toContain('/SOMEONE_ELSES_KEY');
+    expect(
+      Array.from(section.querySelectorAll('button')).some(candidate =>
+        candidate.textContent?.startsWith('Enter secret value')
+      )
+    ).toBe(false);
+    expect(container.textContent).not.toContain('Blind write — value is sent once');
+  });
+
+  it('keeps the blind-write form and explains a not_requester refusal', () => {
+    mockDeferredWriteError = new Error('write_failed');
+    mockRequests = [approvedRequest('25252525-2525-4525-8525-252525252525', 'REQUESTER_KEY')];
+    renderPage();
+    goProduction();
+    enterSecretValueForKey('REQUESTER_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'requester draft');
+    submitFormContaining('Submit blind write (single use)');
+    const variables = mockPendingWriteVariables as Record<string, unknown>;
+
+    act(() => mockPendingWriteOnError?.(new Error('not_requester'), variables));
+
+    expect(textareaByLabel('Secret value').value).toBe('requester draft');
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('Only the person who submitted this request can execute it')
+    );
+    expect(mockToastError).not.toHaveBeenCalledWith(
+      expect.stringContaining('do not retry blindly')
+    );
+  });
+
+  it('does not offer the delete to a staff member who did not submit the request', () => {
+    mockViewerSub = 'sub-other-staff';
+    mockRequests = [
+      pendingRequest({
+        id: '28282828-2828-4828-8828-282828282828',
+        key: 'FOREIGN_DELETE_KEY',
+        status: 'approved_awaiting_write',
+        operation: 'delete',
+        approvals: 1,
+      }),
+    ];
+    renderPage();
+    goProduction();
+
+    const section = sectionByHeading('Pending approvals');
+    expect(section.textContent).toContain('/FOREIGN_DELETE_KEY');
+    expect(
+      Array.from(section.querySelectorAll('button')).some(
+        candidate => candidate.textContent?.trim() === 'Execute delete'
+      )
+    ).toBe(false);
+  });
+
+  it('asks for re-authentication and keeps the draft when executeWrite needs step-up', () => {
+    mockDeferredWriteError = new Error('write_failed');
+    mockRequests = [approvedRequest('29292929-2929-4929-8929-292929292929', 'STEP_UP_KEY')];
+    renderPage();
+    goProduction();
+    enterSecretValueForKey('STEP_UP_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'step-up draft');
+    submitFormContaining('Submit blind write (single use)');
+    const variables = mockPendingWriteVariables as Record<string, unknown>;
+
+    act(() => mockPendingWriteOnError?.(new Error('uts_step_up_required'), variables));
+
+    expect(container.textContent).toContain('Re-authenticate with UTS Passkey');
+    expect(textareaByLabel('Secret value').value).toBe('step-up draft');
+    expect(container.textContent).toContain('Blind write — value is sent once');
+    expect(mockToastError).not.toHaveBeenCalledWith(
+      expect.stringContaining('do not retry blindly')
+    );
+  });
+
+  it('keeps the blind-write draft when the approval slot is invalid', () => {
+    mockDeferredWriteError = new Error('write_failed');
+    mockRequests = [approvedRequest('31313131-3131-4131-8131-313131313131', 'INVALID_SLOT_KEY')];
+    renderPage();
+    goProduction();
+    enterSecretValueForKey('INVALID_SLOT_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'invalid slot draft');
+    submitFormContaining('Submit blind write (single use)');
+    const variables = mockPendingWriteVariables as Record<string, unknown>;
+
+    act(() => mockPendingWriteOnError?.(new Error('slot_invalid'), variables));
+
+    expect(textareaByLabel('Secret value').value).toBe('invalid slot draft');
+    expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('still-active approval'));
+    expect(mockToastError).not.toHaveBeenCalledWith(
+      expect.stringContaining('do not retry blindly')
+    );
+  });
+
+  it('explains a consumed approval instead of asking for a new slot', () => {
+    mockDeferredWriteError = new Error('write_failed');
+    mockRequests = [approvedRequest('26262626-2626-4626-8626-262626262626', 'SETTLED_KEY')];
+    renderPage();
+    goProduction();
+    enterSecretValueForKey('SETTLED_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'settled draft');
+    submitFormContaining('Submit blind write (single use)');
+    const variables = mockPendingWriteVariables as Record<string, unknown>;
+
+    act(() => mockPendingWriteOnError?.(new Error('slot_consumed'), variables));
+
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('submit a new production change request')
+    );
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('request state refreshed; do not retry blindly')
+    );
+    expect(container.textContent).not.toContain('Blind write — value is sent once');
   });
 });

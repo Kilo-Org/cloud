@@ -54,6 +54,36 @@ import {
  * Audit rows carry structured codes and ids only, never values or slot tokens.
  */
 
+/** Maps one STS client failure to the tRPC refusal the admin page renders. */
+function toTrpcError(error: unknown): never {
+  if (error instanceof StsStaffStepUpRequiredError) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
+  }
+  if (error instanceof StsConfirmationExpiredError) {
+    throw new TRPCError({ code: 'CONFLICT', message: 'approval_confirmation_expired' });
+  }
+  if (error instanceof StsSecretCrudError) {
+    const { result } = error;
+    if (result.status === 'refused') {
+      // Only approve and reject answer step_up_stale: the confirmation's passkey proof aged
+      // past its window, and restarting the approval ceremony refreshes it.
+      throw new TRPCError({
+        code: secretCrudResultHttpStatus(result) === 403 ? 'FORBIDDEN' : 'CONFLICT',
+        message:
+          result.reason === 'step_up_stale' ? 'approval_confirmation_expired' : result.reason,
+      });
+    }
+    if (result.status === 'identity_rejected') {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'identity_rejected' });
+    }
+    if (result.status === 'invalid_request') {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: 'invalid_request' });
+    }
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: result.status });
+  }
+  throw error;
+}
+
 async function call(
   path: SecretCrudPath,
   body: Record<string, unknown>,
@@ -62,32 +92,46 @@ async function call(
   try {
     return await callStsSecretCrud(path, body, options);
   } catch (error) {
-    if (error instanceof StsStaffStepUpRequiredError) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
+    throw toTrpcError(error);
+  }
+}
+
+/**
+ * The direct blind-write claim, with the rolling-deploy arm for an STS deployed before it: that
+ * STS requires `slotToken` and refuses a body without one with `invalid_request` while validating
+ * the request, before it claims anything. Opening the slot it expects and retrying once therefore
+ * cannot double-claim a write. A slot the current UI never opens is only this arm's own.
+ */
+async function executeWriteWithSlotFallback(
+  body: Record<string, unknown>,
+  slotToken: string | undefined,
+  requestId: string
+): Promise<SecretCrudResult> {
+  try {
+    return await callStsSecretCrud(STS_SECRET_CRUD_EXECUTE_WRITE_PATH, {
+      ...body,
+      ...(slotToken === undefined ? {} : { slotToken }),
+    });
+  } catch (error) {
+    if (
+      slotToken !== undefined ||
+      !(error instanceof StsSecretCrudError) ||
+      error.result.status !== 'invalid_request'
+    ) {
+      throw toTrpcError(error);
     }
-    if (error instanceof StsConfirmationExpiredError) {
-      throw new TRPCError({ code: 'CONFLICT', message: 'approval_confirmation_expired' });
-    }
-    if (error instanceof StsSecretCrudError) {
-      const { result } = error;
-      if (result.status === 'refused') {
-        // Only approve and reject answer step_up_stale: the confirmation's passkey proof aged
-        // past its window, and restarting the approval ceremony refreshes it.
-        throw new TRPCError({
-          code: secretCrudResultHttpStatus(result) === 403 ? 'FORBIDDEN' : 'CONFLICT',
-          message:
-            result.reason === 'step_up_stale' ? 'approval_confirmation_expired' : result.reason,
-        });
-      }
-      if (result.status === 'identity_rejected') {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'identity_rejected' });
-      }
-      if (result.status === 'invalid_request') {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'invalid_request' });
-      }
-      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: result.status });
-    }
-    throw error;
+  }
+  const opened = await call(STS_SECRET_CRUD_OPEN_SLOT_PATH, { requestId });
+  if (opened.status !== 'ok' || opened.slotToken === undefined) {
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
+  }
+  try {
+    return await callStsSecretCrud(STS_SECRET_CRUD_EXECUTE_WRITE_PATH, {
+      ...body,
+      slotToken: opened.slotToken,
+    });
+  } catch (error) {
+    throw toTrpcError(error);
   }
 }
 
@@ -158,10 +202,14 @@ export const adminSecretsRouter = createTRPCRouter({
 
   listRequests: adminProcedure
     .input(z.strictObject({ activeCursor: z.string().min(1).max(200).optional() }))
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
+      // The viewer is the staff subject STS files a request under: this row's id is the UTS
+      // subject (`request-actors.ts` resolves the same subs), so the page can tell the requester
+      // of a request from everyone else before offering the blind-write form.
+      const viewerSub = ctx.user.id;
       const result = await call(STS_SECRET_CRUD_LIST_REQUESTS_PATH, { ...input });
       if (result.status !== 'ok') {
-        return { requests: [], actors: {}, activeHasMore: false, activeCursor: null };
+        return { requests: [], actors: {}, activeHasMore: false, activeCursor: null, viewerSub };
       }
       const requests = result.requests ?? [];
       const uniqueSubs = collectRequestActorSubs(requests);
@@ -189,6 +237,7 @@ export const adminSecretsRouter = createTRPCRouter({
         actors,
         activeHasMore: result.activeHasMore ?? false,
         activeCursor: result.activeCursor ?? null,
+        viewerSub,
       };
     }),
 
@@ -278,6 +327,8 @@ export const adminSecretsRouter = createTRPCRouter({
       return result.request;
     }),
 
+  // Retained temporarily for browser tabs still running the two-step open-slot UI
+  // during rollout; new tabs write directly via `executeWrite` without a slot.
   openSlot: adminProcedure
     .meta({
       adminAudit: {
@@ -300,7 +351,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .input(
       z.strictObject({
         requestId: z.uuid(),
-        slotToken: z.string().min(32).max(128),
+        slotToken: z.string().min(32).max(128).optional(),
         value: SecretValueSchema.refine(v => v.trim().length > 0, {
           message: 'secret value cannot be only whitespace',
         }),
@@ -308,7 +359,8 @@ export const adminSecretsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const result = await call(STS_SECRET_CRUD_EXECUTE_WRITE_PATH, { ...input });
+      const { slotToken, ...writeInput } = input;
+      const result = await executeWriteWithSlotFallback(writeInput, slotToken, input.requestId);
       if (result.status !== 'ok' || result.request === undefined) {
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
       }

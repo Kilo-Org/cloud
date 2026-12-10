@@ -11,7 +11,8 @@ jest.mock('@kilocode/github-egress-client', () => ({
   createGitHubEgressFetch: jest.fn(),
 }));
 
-jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
+jest.mock('@kilocode/web-shared/lib/sts-deployment', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-deployment'),
   stsIssuerOfDeployment: () => 'https://sts.example.test',
 }));
 

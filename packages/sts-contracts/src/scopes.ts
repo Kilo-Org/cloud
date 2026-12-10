@@ -325,25 +325,6 @@ export const STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK = {
   scope: 'webhook-agent-ingest:execution.callback',
 } as const;
 
-/**
- * Cloud Agent calls back Security Auto Analysis with an analysis result
- * (`/internal/security-analysis-callback/{id}`). Only the `cloud-agent-next` workload may send it.
- */
-export const STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK = {
-  audience: 'security-auto-analysis',
-  scope: 'security-auto-analysis:analysis.callback',
-} as const;
-
-/**
- * Cloud Agent calls back Security Auto Analysis with a remediation result
- * (`/internal/security-remediation-callback/{attemptId}`). Only the `cloud-agent-next` workload
- * may send it.
- */
-export const STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK = {
-  audience: 'security-auto-analysis',
-  scope: 'security-auto-analysis:remediation.callback',
-} as const;
-
 /** The web app dispatches a review to the Code Review Worker. Only the `web` workload may send it. */
 export const STS_CODE_REVIEW_DISPATCH = {
   audience: 'code-review',
@@ -478,10 +459,9 @@ export const EVENT_SERVICE_PRODUCTION_ORIGIN = 'https://events.kiloapps.io';
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 
 /**
- * The web app calls Security Auto Analysis's web-called `/internal/*` routes, except the Cloud
- * Agent callbacks (`/internal/security-analysis-callback/*` and
- * `/internal/security-remediation-callback/*`), which accept only their own callback scopes. Only
- * the `web` workload may send it.
+ * The web app calls Security Auto Analysis's web-called `/internal/*` routes. The Cloud Agent
+ * callbacks go over the service binding instead, so no callback scope is granted. Only the `web`
+ * workload may send it.
  */
 export const STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL = {
   audience: 'security-auto-analysis',
@@ -862,18 +842,6 @@ export const WEB_HEALTH_OUTCOME_HEADER = 'x-kilo-health-outcome';
 
 export type WebHealthOutcome = 'healthy' | 'unhealthy' | 'indeterminate';
 
-/** Lets Bouncer Watch request its own short-lived CLI credential from the web app. */
-export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
-  audience: 'web',
-  scope: 'web:bot-token.watch.mint',
-} as const;
-
-/** Lets Auto Routing Benchmark request its approved bot's existing token from Web. */
-export const STS_WEB_BENCHMARK_BOT_TOKEN_MINT = {
-  audience: 'web',
-  scope: 'web:bot-token.benchmark.mint',
-} as const;
-
 /**
  * The web app imports one explicitly approved app account into UTS
  * (`POST /internal/accounts/import`, `packages/uts-contracts` `UTS_ACCOUNT_IMPORT_SCOPE`). Only
@@ -1041,237 +1009,177 @@ export const STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ = {
  * and procedures, one scope per action.
  * STS mints each one only where a policy grants it (default deny).
  */
-export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
-  web: {
-    scopes: [
-      'web:sts.canary',
-      STS_USAGE_RECORD.scope,
-      STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH.scope,
-      STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE.scope,
-      STS_WEB_COMPUTE_BALANCE_ALERT.scope,
-      STS_WEB_SCIM_SYNC.scope,
-      STS_WEB_USER_DATA_EXPORT_READY.scope,
-      STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE.scope,
-      STS_WEB_USAGE_RECEIPTS_READ.scope,
-      STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ.scope,
-      STS_WEB_USAGE_RECORD_BENCHMARK_GRADER.scope,
-      STS_WEB_USAGE_RECORD_CLASSIFIER.scope,
-      STS_WEB_USAGE_RECORD_REGION_HANDOFF.scope,
-      STS_WEB_GLANCEABLE_SNAPSHOT_READ.scope,
-      STS_WEB_BYOC_CREDENTIALS_READ.scope,
-      STS_WEB_BYOC_CREDENTIALS_WRITE.scope,
-      STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH.scope,
-      STS_WEB_BOT_SESSION_CALLBACK.scope,
-      STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE.scope,
-      STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope,
-      'web:security-analysis.principal.resolve',
-      'web:work-grant-link.validate',
-      'web:cloud-agent-automation.authorize',
-      STS_WEB_BOT_LINK_VALIDATE.scope,
-      'web:uts-sign-in.resolve',
-      'web:uts-sign-in.create',
-      'web:uts-sso.resolve',
-      'web:uts-orgs.list',
-      STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
-      STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
-      STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
-      STS_WEB_MODELS_HEALTH_READ.scope,
-      STS_WEB_UPTIME_READ.scope,
-      STS_WEB_CODE_REVIEWS_HEALTH_READ.scope,
-      STS_WEB_DISPATCH_HEALTH_READ.scope,
-      STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
-      STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
-      STS_WEB_PAGES_AUTH_EXCHANGE.scope,
-      STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ.scope,
-    ],
-  },
-  'usage-ingest': { scopes: ['usage-ingest:sts.canary', STS_USAGE_PUBLISH.scope] },
-  [STS_CREDENTIAL_ISSUANCE_PUBLISH.audience]: { scopes: [STS_CREDENTIAL_ISSUANCE_PUBLISH.scope] },
-  [STS_DENIED_PROBE.audience]: { scopes: [STS_DENIED_PROBE.scope] },
-  'uts-feed': { scopes: ['uts-feed:revocation.read'] },
-  uts: {
-    scopes: [
-      'uts:authority.sync',
-      'uts:subjects.revoke',
-      'uts:browser-sessions.end',
-      'uts:device-sessions.end',
-      'uts:api-credentials.revoke',
-      'uts:token-exchange',
-      'uts:delegation-renew',
-      'uts:bot-token.mint',
-      'uts:ci-bot-account.provision',
-      'uts:workflow-token.mint',
-      'uts:workflow-grant.migrate-git-forge',
-      STS_UTS_KEYS_REVOKE_KID.scope,
-      STS_UTS_RECOVERY_CLEAR.scope,
-      'uts:work-grant.revoke',
-      'uts:work-grant.derive',
-      'uts:work-grant.runtime',
-      'uts:discord-stream.register',
-      'uts:discord-stream.issue',
-      'uts:discord-stream.redeem',
-      STS_UTS_ACCOUNTS_IMPORT.scope,
-      STS_UTS_ACCOUNTS_READ.scope,
-      STS_UTS_GRANTS_LIVE_READ.scope,
-      STS_UTS_SANDBOX_GRANT_ISSUE.scope,
-      STS_UTS_SANDBOX_TOKEN_MINT.scope,
-      STS_UTS_RUNTIME_HANDLE_ISSUE.scope,
-      STS_UTS_RUNTIME_HANDLE_VERIFY.scope,
-      STS_UTS_PREVIEW_SESSION_ISSUE.scope,
-      STS_UTS_PREVIEW_SESSION_VERIFY.scope,
-      STS_UTS_PAT_LOOKUP.scope,
-      STS_UTS_BOT_KEY_LOOKUP.scope,
-      STS_UTS_SANDBOX_PAT_LOOKUP.scope,
-      STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT.scope,
-      STS_UTS_SIGNUP_JA4_WRITE.scope,
-    ],
-  },
-  [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },
-  [STS_BYOK_KMS_CREATE.audience]: {
-    scopes: [STS_BYOK_KMS_CREATE.scope, STS_BYOK_KMS_DECRYPT.scope],
-  },
-  o11y: {
-    scopes: [
-      STS_O11Y_API_METRICS_WRITE.scope,
-      STS_O11Y_ALERTING_READ.scope,
-      STS_O11Y_ALERTING_WRITE.scope,
-    ],
-  },
-  'ai-attribution': {
-    scopes: [STS_AI_ATTRIBUTION_ADMIN_READ.scope, STS_AI_ATTRIBUTION_ADMIN_WRITE.scope],
-  },
-  'security-sync': {
-    scopes: [STS_SECURITY_SYNC_MANUAL_SYNC.scope, STS_SECURITY_SYNC_DISMISS_FINDING.scope],
-  },
-  [STS_GITHUB_APP_RELAY_STS_MINT.audience]: {
-    scopes: [STS_GITHUB_APP_RELAY_STS_MINT.scope],
-  },
+/**
+ * Every registered scope, listed once: the named `STS_*` pairs above, plus the scopes with no
+ * named export as audience/scope literals. Adding a scope is one entry here (and its named
+ * export above, when callers need one); `STS_SCOPE_REGISTRY` groups this list by audience in
+ * first-use order, listing each scope once (two git-token-service routes share a read scope).
+ */
+const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
+  { audience: 'web', scope: 'web:sts.canary' },
+  STS_USAGE_RECORD,
+  STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
+  STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
+  STS_WEB_COMPUTE_BALANCE_ALERT,
+  STS_WEB_SCIM_SYNC,
+  STS_WEB_USER_DATA_EXPORT_READY,
+  STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
+  STS_WEB_USAGE_RECEIPTS_READ,
+  STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
+  STS_WEB_USAGE_RECORD_BENCHMARK_GRADER,
+  STS_WEB_USAGE_RECORD_CLASSIFIER,
+  STS_WEB_USAGE_RECORD_REGION_HANDOFF,
+  STS_WEB_GLANCEABLE_SNAPSHOT_READ,
+  STS_WEB_BYOC_CREDENTIALS_READ,
+  STS_WEB_BYOC_CREDENTIALS_WRITE,
+  STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
+  STS_WEB_BOT_SESSION_CALLBACK,
+  STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE,
+  STS_WEB_SECURITY_ANALYSIS_CALLBACK,
+  { audience: 'web', scope: 'web:security-analysis.principal.resolve' },
+  { audience: 'web', scope: 'web:work-grant-link.validate' },
+  { audience: 'web', scope: 'web:cloud-agent-automation.authorize' },
+  STS_WEB_BOT_LINK_VALIDATE,
+  { audience: 'web', scope: 'web:uts-sign-in.resolve' },
+  { audience: 'web', scope: 'web:uts-sign-in.create' },
+  { audience: 'web', scope: 'web:uts-sso.resolve' },
+  { audience: 'web', scope: 'web:uts-orgs.list' },
+  STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
+  STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
+  STS_WEB_MCP_CATALOG_TOKEN_MINT,
+  STS_WEB_MODELS_HEALTH_READ,
+  STS_WEB_UPTIME_READ,
+  STS_WEB_CODE_REVIEWS_HEALTH_READ,
+  STS_WEB_DISPATCH_HEALTH_READ,
+  STS_WEB_PAGES_AUTH_EXCHANGE,
+  STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
+  { audience: 'usage-ingest', scope: 'usage-ingest:sts.canary' },
+  STS_USAGE_PUBLISH,
+  STS_CREDENTIAL_ISSUANCE_PUBLISH,
+  STS_DENIED_PROBE,
+  { audience: 'uts-feed', scope: 'uts-feed:revocation.read' },
+  { audience: 'uts', scope: 'uts:authority.sync' },
+  { audience: 'uts', scope: 'uts:subjects.revoke' },
+  { audience: 'uts', scope: 'uts:browser-sessions.end' },
+  { audience: 'uts', scope: 'uts:device-sessions.end' },
+  { audience: 'uts', scope: 'uts:api-credentials.revoke' },
+  { audience: 'uts', scope: 'uts:token-exchange' },
+  { audience: 'uts', scope: 'uts:delegation-renew' },
+  { audience: 'uts', scope: 'uts:bot-token.mint' },
+  { audience: 'uts', scope: 'uts:ci-bot-account.provision' },
+  { audience: 'uts', scope: 'uts:workflow-token.mint' },
+  { audience: 'uts', scope: 'uts:workflow-grant.migrate-git-forge' },
+  STS_UTS_KEYS_REVOKE_KID,
+  STS_UTS_RECOVERY_CLEAR,
+  { audience: 'uts', scope: 'uts:work-grant.revoke' },
+  { audience: 'uts', scope: 'uts:work-grant.derive' },
+  { audience: 'uts', scope: 'uts:work-grant.runtime' },
+  { audience: 'uts', scope: 'uts:discord-stream.register' },
+  { audience: 'uts', scope: 'uts:discord-stream.issue' },
+  { audience: 'uts', scope: 'uts:discord-stream.redeem' },
+  STS_UTS_ACCOUNTS_IMPORT,
+  STS_UTS_ACCOUNTS_READ,
+  STS_UTS_GRANTS_LIVE_READ,
+  STS_UTS_SANDBOX_GRANT_ISSUE,
+  STS_UTS_SANDBOX_TOKEN_MINT,
+  STS_UTS_RUNTIME_HANDLE_ISSUE,
+  STS_UTS_RUNTIME_HANDLE_VERIFY,
+  STS_UTS_PREVIEW_SESSION_ISSUE,
+  STS_UTS_PREVIEW_SESSION_VERIFY,
+  STS_UTS_PAT_LOOKUP,
+  STS_UTS_BOT_KEY_LOOKUP,
+  STS_UTS_SANDBOX_PAT_LOOKUP,
+  STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT,
+  STS_UTS_SIGNUP_JA4_WRITE,
+  STS_SECURE_PROXY_FORWARD,
+  STS_BYOK_KMS_CREATE,
+  STS_BYOK_KMS_DECRYPT,
+  STS_O11Y_API_METRICS_WRITE,
+  STS_O11Y_ALERTING_READ,
+  STS_O11Y_ALERTING_WRITE,
+  STS_AI_ATTRIBUTION_ADMIN_READ,
+  STS_AI_ATTRIBUTION_ADMIN_WRITE,
+  STS_SECURITY_SYNC_MANUAL_SYNC,
+  STS_SECURITY_SYNC_DISMISS_FINDING,
+  STS_GITHUB_APP_RELAY_STS_MINT,
   // One scope per caller of the GitHub egress, `<audience>:<caller>`. These are the v1
   // installation-token callers; a workload may mint one only after its STS policy grants it.
-  'github-egress-rest': {
-    scopes: [
-      'github-egress-rest:git-token-service',
-      'github-egress-rest:cloud-agent-next',
-      'github-egress-rest:web',
-      'github-egress-rest:cloudflare-security-sync',
-      'github-egress-rest:security-auto-analysis',
-    ],
-  },
-  'github-egress-git': {
-    scopes: [
-      'github-egress-git:git-token-service',
-      'github-egress-git:cloud-agent-next',
-      'github-egress-git:web',
-      'github-egress-git:cloudflare-security-sync',
-      'github-egress-git:security-auto-analysis',
-    ],
-  },
-  [STS_BOUNCER_DECIDE.audience]: {
-    scopes: [
-      STS_BOUNCER_DECIDE.scope,
-      STS_BOUNCER_USAGE_WRITE.scope,
-      STS_BOUNCER_SIGNUP_DECIDE.scope,
-    ],
-  },
-  'webhook-agent-ingest': {
-    scopes: [
-      STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK.scope,
-      STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL.scope,
-    ],
-  },
-  'security-auto-analysis': {
-    scopes: [
-      STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK.scope,
-      STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK.scope,
-      STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL.scope,
-    ],
-  },
-  'code-review': {
-    scopes: [
-      STS_CODE_REVIEW_DISPATCH.scope,
-      STS_CODE_REVIEW_STATUS_READ.scope,
-      STS_CODE_REVIEW_CANCEL.scope,
-      STS_CODE_REVIEW_RETRY_FRESH.scope,
-    ],
-  },
-  'user-data-export': {
-    scopes: [STS_USER_DATA_EXPORT_DISPATCH.scope, STS_USER_DATA_EXPORT_DOWNLOAD.scope],
-  },
-  [STS_GIT_TOKEN_SERVICE_AUDIENCE]: {
-    // Two routes can share one purpose-bound read scope (the pull-request read
-    // and its summary read), so the registry lists each scope once.
-    scopes: [...new Set(Object.values(STS_GIT_TOKEN_SERVICE_ROUTES).map(route => route.scope))],
-  },
-  'event-service': { scopes: [STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE.scope] },
-  'session-ingest': {
-    scopes: [
-      STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope,
-      STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.scope,
-      STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
-      STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
-      STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
-      STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY.scope,
-      STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.scope,
-    ],
-  },
-  'model-eval-ingest': {
-    scopes: [STS_MODEL_EVAL_INGEST_INTERNAL_CALL.scope],
-  },
-  'session-sync': {
-    scopes: [
-      STS_SESSION_SYNC_INTERNAL_CALL.scope,
-      STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.scope,
-      STS_SESSION_SYNC_SUMMARIES_READ.scope,
-    ],
-  },
-  notifications: {
-    scopes: [STS_NOTIFICATIONS_INTERNAL_CALL.scope, STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH.scope],
-  },
-  'kilo-chat': { scopes: [STS_KILO_CHAT_MESSAGES_POST_AS_USER.scope] },
-  'auto-routing': {
-    scopes: [
-      STS_AUTO_ROUTING_ADMIN_READ.scope,
-      STS_AUTO_ROUTING_ADMIN_WRITE.scope,
-      STS_AUTO_ROUTING_DECIDE.scope,
-    ],
-  },
-  'ai-gateway': {
-    scopes: [
-      STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope,
-      STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope,
-    ],
-  },
-  'auto-routing-benchmark': {
-    scopes: [
-      STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,
-      STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope,
-      STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope,
-      STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope,
-      STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope,
-    ],
-  },
-  'cloud-agent-next': {
-    scopes: [
-      STS_CLOUD_AGENT_NEXT_SESSION_PREPARE.scope,
-      STS_CLOUD_AGENT_NEXT_SESSION_UPDATE.scope,
-      STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP.scope,
-      STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS.scope,
-      STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ.scope,
-      STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ.scope,
-      STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ.scope,
-      STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ.scope,
-      STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START.scope,
-      STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP.scope,
-      STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP.scope,
-      STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope,
-      STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ.scope,
-      STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,
-    ],
-  },
+  { audience: 'github-egress-rest', scope: 'github-egress-rest:git-token-service' },
+  { audience: 'github-egress-rest', scope: 'github-egress-rest:cloud-agent-next' },
+  { audience: 'github-egress-rest', scope: 'github-egress-rest:web' },
+  { audience: 'github-egress-rest', scope: 'github-egress-rest:cloudflare-security-sync' },
+  { audience: 'github-egress-rest', scope: 'github-egress-rest:security-auto-analysis' },
+  { audience: 'github-egress-git', scope: 'github-egress-git:git-token-service' },
+  { audience: 'github-egress-git', scope: 'github-egress-git:web' },
+  { audience: 'github-egress-git', scope: 'github-egress-git:cloudflare-security-sync' },
+  { audience: 'github-egress-git', scope: 'github-egress-git:security-auto-analysis' },
+  STS_BOUNCER_DECIDE,
+  STS_BOUNCER_USAGE_WRITE,
+  STS_BOUNCER_SIGNUP_DECIDE,
+  STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
+  STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
+  STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
+  STS_CODE_REVIEW_DISPATCH,
+  STS_CODE_REVIEW_STATUS_READ,
+  STS_CODE_REVIEW_CANCEL,
+  STS_CODE_REVIEW_RETRY_FRESH,
+  STS_USER_DATA_EXPORT_DISPATCH,
+  STS_USER_DATA_EXPORT_DOWNLOAD,
+  ...Object.values(STS_GIT_TOKEN_SERVICE_ROUTES),
+  STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE,
+  STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+  STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE,
+  STS_SESSION_INGEST_ACCOUNT_ERASURE,
+  STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
+  STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+  STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
+  STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+  STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
+  STS_SESSION_SYNC_INTERNAL_CALL,
+  STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
+  STS_SESSION_SYNC_SUMMARIES_READ,
+  STS_NOTIFICATIONS_INTERNAL_CALL,
+  STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
+  STS_KILO_CHAT_MESSAGES_POST_AS_USER,
+  STS_AUTO_ROUTING_ADMIN_READ,
+  STS_AUTO_ROUTING_ADMIN_WRITE,
+  STS_AUTO_ROUTING_DECIDE,
+  STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+  STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
+  STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
+  STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
+  STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
+  STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
+  STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
+  STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
+  STS_CLOUD_AGENT_NEXT_SESSION_UPDATE,
+  STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP,
+  STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
+  STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ,
+  STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ,
+  STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
+  STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ,
+  STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START,
+  STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
+  STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP,
+  STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
+  STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
+  STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD,
   // STS's own internal secret-CRUD routes (`secret-crud.ts`); only the `web` workload's
   // production grant may mint it, and STS verifies the token on those routes itself.
-  sts: { scopes: ['sts:secret-crud'] },
-};
+  { audience: 'sts', scope: 'sts:secret-crud' },
+];
+
+export const STS_SCOPE_REGISTRY: StsScopeRegistry = Object.fromEntries(
+  [
+    ...REGISTERED_SCOPES.reduce<Map<string, string[]>>((byAudience, { audience, scope }) => {
+      const scopes = byAudience.get(audience) ?? [];
+      if (!scopes.includes(scope)) scopes.push(scope);
+      byAudience.set(audience, scopes);
+      return byAudience;
+    }, new Map()).entries(),
+  ].map(([audience, scopes]) => [audience, { scopes }])
+);
 
 /** Whether `scope` is registered under `audience`. Inherited object keys never match. */
 export function isRegisteredStsScope(

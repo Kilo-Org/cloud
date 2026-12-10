@@ -6,7 +6,12 @@ import * as dbClient from '@kilocode/db/client';
 
 import { NotificationsService } from '../index';
 import { okBundle, stsBinding } from './sts-bundle';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 const TEST_INTERNAL_SECRET = 'test-internal-api-secret';
 const DB_REQUESTED = 'database client requested';

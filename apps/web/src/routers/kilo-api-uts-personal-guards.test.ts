@@ -234,12 +234,7 @@ describe('native UTS runtime reads at the procedure boundary', () => {
       .where(eq(cli_sessions_v2.session_id, 'ses_native_uts_runtime_proc'));
   });
 
-  afterEach(() => {
-    delete process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER;
-  });
-
   it('returns runtime state while forwarding the exact inbound Authorization', async () => {
-    process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = 'uts';
     const runtime = baseGetSessionNextOutputSchema.parse({
       sessionId: 'workspace_00000000-0000-4000-8000-000000000001',
       userId: user.id,
@@ -265,7 +260,6 @@ describe('native UTS runtime reads at the procedure boundary', () => {
   });
 
   it('returns first-page enrichment while forwarding the exact inbound Authorization', async () => {
-    process.env.CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER = 'uts';
     createCloudAgentNextClient.mockReset();
     createCloudAgentNextClient.mockImplementation(() => ({
       getSession: async () => ({
@@ -294,7 +288,6 @@ describe('native UTS runtime reads at the procedure boundary', () => {
   });
 
   it('fails closed when the native request has no bearer', async () => {
-    process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = 'uts';
     const uts = await createUtsBearerCallerForUser(user.id, { headers: {} });
     await expect(
       uts.cliSessionsV2.getWithRuntimeState({ session_id: 'ses_native_uts_runtime_proc' })

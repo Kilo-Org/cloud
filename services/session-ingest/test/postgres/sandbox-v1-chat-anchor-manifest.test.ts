@@ -124,11 +124,11 @@ async function registerSandbox() {
   });
 }
 
-async function createWithAnchor() {
+async function createWithAnchor(cloudAgentSessionId: string = proposedId) {
   return rpc.createSessionForCloudAgent({
     sessionId,
     kiloUserId: userId,
-    cloudAgentSessionId: proposedId,
+    cloudAgentSessionId,
     preferWorkspaceAnchor: true,
     cloudAgentWorktreeId: worktreeId,
     cloudAgentWorktreeLocation: {
@@ -190,5 +190,23 @@ describe('a sandbox v1 first chat with a preferred workspace anchor', () => {
 
     await deleteWorktreeContent(env, { worktreeId, kiloUserId: userId });
     expect(tombstones.calls).toEqual([{ kiloSessionId: sessionId, cloudAgentSessionId: anchor }]);
+  });
+
+  it('keeps the anchored manifest entry when a replay proposes another id', async () => {
+    const anchor = firstWorktreeSessionId(worktreeId);
+    await registerSandbox();
+    await createWithAnchor();
+    // A manifest without this anchor can only be repaired by the replay's own append.
+    await client.db.execute(sql`
+      UPDATE pg_temp.cloud_agent_worktrees SET session_manifest = '[]'::jsonb
+      WHERE worktree_id = ${worktreeId}
+    `);
+
+    await expect(
+      createWithAnchor('workspace_00000000-0000-4000-8000-0000000000c3')
+    ).resolves.toMatchObject({ status: 'ready' });
+    expect(await readManifest()).toEqual([
+      { sessionId, cloudAgentSessionId: anchor, createdAt: expect.any(String) },
+    ]);
   });
 });

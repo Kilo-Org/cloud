@@ -1,14 +1,26 @@
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
+import type * as WorktreeDeletionModule from '../router/handlers/worktree-deletion.js';
+import type * as AdmissionModule from './admission.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import type { V1WorkspaceSummary } from './workspace-peer.js';
 import { deleteSandbox, startOutcome, type SandboxHandle } from './workspaces.js';
-import { deleteWorktreeResources } from '../router/handlers/worktree-deletion.js';
+import {
+  deleteWorktreeResources,
+  WORKTREE_DELETION_PENDING,
+} from '../router/handlers/worktree-deletion.js';
+import { loadWorkspaceForOwner } from './admission.js';
 
-vi.mock('../router/handlers/worktree-deletion.js', () => ({
+vi.mock('../router/handlers/worktree-deletion.js', async importOriginal => ({
+  ...(await importOriginal<typeof WorktreeDeletionModule>()),
   deleteWorktreeResources: vi.fn(),
+}));
+
+vi.mock('./admission.js', async importOriginal => ({
+  ...(await importOriginal<typeof AdmissionModule>()),
+  loadWorkspaceForOwner: vi.fn(),
 }));
 
 const workspaceId = 'worktree_00000000-0000-4000-8000-000000000001';
@@ -68,30 +80,43 @@ function refusal(current: SandboxHandle): unknown {
   throw new Error('Expected a refusal');
 }
 
-function deletingHandle(deletionStartedAt: string | null): SandboxHandle {
+function deletingHandle(deletionStartedAt: string | null) {
   const base = handle('stopped');
-  const deleteWorkspaceSandbox = vi.fn(async () => ({ deleted: true, cleanup: 'complete' }));
+  const deleteWorkspaceSandbox = vi.fn(async () => ({
+    deleted: true as const,
+    cleanup: 'complete' as const,
+  }));
   return {
-    ...base,
-    row: { ...base.row, deletionStartedAt },
-    control: { deleteWorkspaceSandbox } as unknown as SandboxHandle['control'],
+    handle: {
+      ...base,
+      row: { ...base.row, deletionStartedAt },
+      control: { deleteWorkspaceSandbox } as unknown as SandboxHandle['control'],
+    },
+    deleteWorkspaceSandbox,
   };
 }
 
-function pendingDeletion(): TRPCError {
+function pendingJournal(): TRPCError {
   return new TRPCError({
     code: 'INTERNAL_SERVER_ERROR',
     message: 'Worktree deletion is incomplete; retry the same worktree',
     cause: {
-      error: 'WORKTREE_DELETION_PENDING',
+      error: WORKTREE_DELETION_PENDING,
       message: 'Worktree deletion is incomplete; retry the same worktree',
       retryable: true,
     },
   });
 }
 
+function intentRow(deletionStartedAt: string | null) {
+  return { deletionStartedAt } as unknown as Awaited<ReturnType<typeof loadWorkspaceForOwner>>;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(loadWorkspaceForOwner).mockResolvedValue(
+    null as unknown as Awaited<ReturnType<typeof loadWorkspaceForOwner>>
+  );
 });
 
 describe('the one readiness outcome of a start attempt', () => {
@@ -125,27 +150,56 @@ describe('the one readiness outcome of a start attempt', () => {
 });
 
 describe('the deferred sandbox delete', () => {
-  it('re-drives a pending journal and answers the deleting state', async () => {
-    const deleting = deletingHandle('2026-12-10T00:00:00.000Z');
-    vi.mocked(deleteWorktreeResources).mockRejectedValueOnce(pendingDeletion());
+  it('answers a transient Durable Object failure as retryable on a first delete', async () => {
+    const { handle: deleting, deleteWorkspaceSandbox } = deletingHandle(null);
+    deleteWorkspaceSandbox.mockRejectedValueOnce(
+      new Error('Durable Object is overloaded. Too many requests queued.')
+    );
+
+    await expect(deleteSandbox(env, auth, deleting)).rejects.toMatchObject({
+      status: 503,
+      code: 'sandbox_deletion_pending',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+    expect(deleteWorktreeResources).not.toHaveBeenCalled();
+  });
+
+  it('answers the same transient Durable Object failure as retryable on a resumed delete', async () => {
+    const { handle: deleting, deleteWorkspaceSandbox } = deletingHandle('2026-12-10T00:00:00.000Z');
+    deleteWorkspaceSandbox.mockRejectedValueOnce(new Error('Network connection lost.'));
+
+    await expect(deleteSandbox(env, auth, deleting)).rejects.toMatchObject({
+      status: 503,
+      code: 'sandbox_deletion_pending',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+    expect(deleteWorktreeResources).not.toHaveBeenCalled();
+  });
+
+  it('keeps an owner or workspace mismatch terminal and never runs the journal', async () => {
+    const { handle: deleting, deleteWorkspaceSandbox } = deletingHandle('2026-12-10T00:00:00.000Z');
+    const mismatch = new Error('Sandbox owner mismatch');
+    deleteWorkspaceSandbox.mockRejectedValueOnce(mismatch);
+
+    await expect(deleteSandbox(env, auth, deleting)).rejects.toBe(mismatch);
+    expect(deleteWorktreeResources).not.toHaveBeenCalled();
+  });
+
+  it('answers the deleting state for a pending journal with durable intent', async () => {
+    const { handle: deleting, deleteWorkspaceSandbox } = deletingHandle('2026-12-10T00:00:00.000Z');
+    vi.mocked(loadWorkspaceForOwner).mockResolvedValueOnce(intentRow('2026-12-10T00:00:00.000Z'));
+    vi.mocked(deleteWorktreeResources).mockRejectedValueOnce(pendingJournal());
 
     await expect(deleteSandbox(env, auth, deleting)).resolves.toBeUndefined();
-    expect(deleteWorktreeResources).toHaveBeenCalledExactlyOnceWith(
-      { worktreeId: workspaceId },
-      expect.objectContaining({ userId: 'user-1' })
+    expect(deleteWorkspaceSandbox.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(deleteWorktreeResources).mock.invocationCallOrder[0] ?? 0
     );
   });
 
-  it('accepts a first delete whose journal starts but stays pending', async () => {
-    const deleting = deletingHandle(null);
-    vi.mocked(deleteWorktreeResources).mockRejectedValueOnce(pendingDeletion());
-
-    await expect(deleteSandbox(env, auth, deleting)).resolves.toBeUndefined();
-  });
-
-  it('answers a transient failure of a resumed delete as retryable', async () => {
-    const deleting = deletingHandle('2026-12-10T00:00:00.000Z');
-    vi.mocked(deleteWorktreeResources).mockRejectedValueOnce(new Error('RPC unavailable'));
+  it('answers a retryable refusal when the pending acceptance is unconfirmed', async () => {
+    const { handle: deleting } = deletingHandle(null);
+    vi.mocked(loadWorkspaceForOwner).mockResolvedValueOnce(intentRow(null));
+    vi.mocked(deleteWorktreeResources).mockRejectedValueOnce(pendingJournal());
 
     await expect(deleteSandbox(env, auth, deleting)).rejects.toMatchObject({
       status: 503,
@@ -154,11 +208,15 @@ describe('the deferred sandbox delete', () => {
     });
   });
 
-  it('keeps a permanent refusal of a resumed delete visible', async () => {
-    const deleting = deletingHandle('2026-12-10T00:00:00.000Z');
-    const forbidden = new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
-    vi.mocked(deleteWorktreeResources).mockRejectedValueOnce(forbidden);
+  it('answers a journal precondition refusal as a workspace conflict', async () => {
+    const { handle: deleting } = deletingHandle(null);
+    vi.mocked(deleteWorktreeResources).mockRejectedValueOnce(
+      new TRPCError({ code: 'PRECONDITION_FAILED', message: 'worktree_membership_changed' })
+    );
 
-    await expect(deleteSandbox(env, auth, deleting)).rejects.toBe(forbidden);
+    await expect(deleteSandbox(env, auth, deleting)).rejects.toMatchObject({
+      status: 409,
+      code: 'workspace_conflict',
+    });
   });
 });

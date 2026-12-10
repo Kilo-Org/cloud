@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import { cloud_agent_worktrees, cli_sessions_v2 } from '@kilocode/db/schema';
 import { hashToSandboxId } from '../sandbox-id.js';
@@ -760,10 +761,10 @@ export async function stopSandbox(
 }
 
 /**
- * Applies the shared deletion journal. A journal that remains pending is not a failure: the
- * sandbox already answers `deleting` and the next request resumes the same journal. A transient
- * infrastructure failure of a resumed delete is retryable, so a retried DELETE never answers a
- * terminal internal error.
+ * Applies the workspace teardown first and then the shared deletion journal. A transient Durable
+ * Object failure is retryable on a first and a resumed delete, while a binding, owner or workspace
+ * mismatch is terminal and never advances the journal. A pending journal answers the deleting
+ * state only when its durable intent is recorded; an unconfirmed acceptance is retryable.
  */
 export async function deleteSandbox(env: Env, auth: V1Auth, handle: SandboxHandle): Promise<void> {
   // An unreadable summary cannot prove whether the workspace adopted a spec. Running the
@@ -776,16 +777,22 @@ export async function deleteSandbox(env: Env, auth: V1Auth, handle: SandboxHandl
       { retryable: true, retryAfterSeconds: 2 }
     );
   }
-  const resuming = handle.row.deletionStartedAt !== null;
-  try {
-    if (handle.runtime?.workspace != null) {
+  if (handle.runtime?.workspace != null) {
+    try {
       await handle.control.deleteWorkspaceSandbox({
         workspaceId: handle.row.worktreeId,
         kiloUserId: auth.principal.userId,
       });
+    } catch (error) {
+      if (isTransientDurableObjectFailure(error)) throw deletionPending();
+      // A binding, owner or workspace mismatch is terminal: the journal must not run after it.
+      throw error;
     }
-    // The content and tombstone phase is owned by Session Ingest; it also proves the tenant.
-    const { deleteWorktreeResources } = await import('../router/handlers/worktree-deletion.js');
+  }
+  // The content and tombstone phase is owned by Session Ingest; it also proves the tenant.
+  const { deleteWorktreeResources, WORKTREE_DELETION_PENDING } =
+    await import('../router/handlers/worktree-deletion.js');
+  try {
     await deleteWorktreeResources(
       {
         worktreeId: cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId),
@@ -802,27 +809,55 @@ export async function deleteSandbox(env: Env, auth: V1Auth, handle: SandboxHandl
       }
     );
   } catch (error) {
-    if (isPendingDeletion(error)) return;
-    if (resuming && !(error instanceof TRPCError)) {
-      throw new V1Failure(503, 'sandbox_deletion_pending', 'The deletion is still in progress', {
-        retryable: true,
-        retryAfterSeconds: 2,
-      });
+    if (isJournalPending(error, WORKTREE_DELETION_PENDING)) {
+      // A pending outcome is accepted only once the journal row records the deletion intent.
+      if (!(await deletionIntentRecorded(env, auth, handle.row.worktreeId)))
+        throw deletionPending();
+      return;
+    }
+    if (error instanceof TRPCError && error.code === 'PRECONDITION_FAILED') {
+      throw new V1Failure(409, 'workspace_conflict', error.message);
     }
     throw error;
   }
 }
 
-/** The shared journal's pending outcome: the deletion is resumable, not refused. */
-function isPendingDeletion(error: unknown): boolean {
+function deletionPending(): V1Failure {
+  return new V1Failure(
+    503,
+    'sandbox_deletion_pending',
+    'The deletion is not yet durably accepted; retry the delete',
+    { retryable: true, retryAfterSeconds: 2 }
+  );
+}
+
+/** The journal's explicit pending outcome, which is resumable and not a refusal. */
+function isJournalPending(error: unknown, pendingCode: string): boolean {
   if (!(error instanceof TRPCError)) return false;
   const cause: unknown = error.cause;
   return (
     typeof cause === 'object' &&
     cause !== null &&
-    'retryable' in cause &&
-    (cause as { retryable?: unknown }).retryable === true
+    'error' in cause &&
+    (cause as { error?: unknown }).error === pendingCode
   );
+}
+
+/**
+ * The worktree row is the durable deletion intent. Without it a pending journal outcome is an
+ * unconfirmed acceptance, so the caller retries instead of reading `deleting` as committed.
+ */
+async function deletionIntentRecorded(
+  env: Env,
+  auth: V1Auth,
+  worktreeId: string
+): Promise<boolean> {
+  try {
+    const row = await loadWorkspaceForOwner(env, auth.principal, worktreeId);
+    return row !== null && row.deletionStartedAt !== null;
+  } catch {
+    return false;
+  }
 }
 
 /** The chats of one workspace, oldest first, read from the ownership table. */

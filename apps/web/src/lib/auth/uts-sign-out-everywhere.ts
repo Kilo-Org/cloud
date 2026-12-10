@@ -46,6 +46,7 @@ export function utsSignOutEnvironment(): UtsEnvironment | null {
 export function requiresUtsSignOutConfirmation(): boolean {
   const environment = utsSignOutEnvironment();
   return (
+    (process.env.VERCEL_TARGET_ENV === 'staging' && process.env.UTS_BROWSER_SESSIONS === 'on') ||
     webAccountCopyEnabled() ||
     webAuthorityEnabled() ||
     (environment !== null && utsInternalConnection(environment) !== null)

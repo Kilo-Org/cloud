@@ -91,13 +91,15 @@ describe('secureProxyCredential', () => {
     expect(mintedToken).toHaveBeenCalledWith('production', STS_SECURE_PROXY_FORWARD);
   });
 
-  it('mints from the staging STS for the staging custom environment', async () => {
+  it('refuses the retired staging custom environment without minting', async () => {
     mintedToken.mockResolvedValue('sts-token');
-    await secureProxyCredential({
-      proxyUrl: PROXY_URL,
-      runtime: { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' },
-    });
-    expect(mintedToken).toHaveBeenCalledWith('staging', STS_SECURE_PROXY_FORWARD);
+    await expect(
+      secureProxyCredential({
+        proxyUrl: PROXY_URL,
+        runtime: { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' },
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'no_sts_environment' });
+    expect(mintedToken).not.toHaveBeenCalled();
   });
 
   it('lets a cold instance read the token its mint answers in 100 ms', async () => {

@@ -3,6 +3,10 @@ import { resolve } from 'path';
 
 const monorepoRoot = resolve(import.meta.dirname, '../..');
 
+if (process.env.VERCEL_TARGET_ENV === 'staging') {
+  throw new Error('The staging Vercel target is retired and cannot be built.');
+}
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,

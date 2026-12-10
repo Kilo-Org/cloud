@@ -16,17 +16,19 @@ const LOCAL = {} as const;
 describe('stsEnvironmentOfRuntime', () => {
   it.each([
     ['confirmed production', PRODUCTION, 'production'],
-    ['staging custom environment', STAGING, 'staging'],
-    ['preview', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, 'staging'],
     ['outside Vercel', LOCAL, 'staging'],
   ])('%s', (_label, runtime, expected) => {
     expect(stsEnvironmentOfRuntime(runtime)).toBe(expected);
   });
 
-  it('refuses a mismatched production label instead of defaulting', () => {
+  it('refuses previews, retired staging, and mismatched production labels instead of defaulting', () => {
     expect(stsEnvironmentOfRuntime({ VERCEL_ENV: 'production' })).toBeNull();
     expect(
       stsEnvironmentOfRuntime({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'production' })
+    ).toBeNull();
+    expect(stsEnvironmentOfRuntime(STAGING)).toBeNull();
+    expect(
+      stsEnvironmentOfRuntime({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' })
     ).toBeNull();
   });
 });

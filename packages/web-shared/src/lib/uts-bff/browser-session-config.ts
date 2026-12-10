@@ -9,14 +9,13 @@ import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-b
  * sessions, and whether the request carries their cookie, without loading the UTS client.
  *
  * `UTS_BROWSER_SESSIONS=on` selects UTS browser sign-in, and only in the deployments UTS registers a
- * `kilo-web` callback for: Vercel production, the `staging` custom environment, and a process
- * outside Vercel (local development and tests: `VERCEL` unset, and `VERCEL_ENV` and
- * `VERCEL_TARGET_ENV` each unset or `development`, the value the tracked `apps/web/.env.test`
- * carries; `adminNetworkDecision` reads it the same way). A deployment is `production` or
- * `preview`, so a Vercel build with a missing variable never gets cookies without the `__Host-`
- * prefix. Any other value, and every other deployment (a preview), keeps the NextAuth sign-in and
- * session exactly as before. The UTS issuer reads the same switch name for its `kilo-web`
- * authorization. Scoped read and end still use their registered deployment.
+ * `kilo-web` callback for: Vercel production and a process outside Vercel (local development and
+ * tests: `VERCEL` unset, and `VERCEL_ENV` and `VERCEL_TARGET_ENV` each unset or `development`, the
+ * value the tracked `apps/web/.env.test` carries; `adminNetworkDecision` reads it the same way). A
+ * deployment is `production` or `preview`, so a Vercel build with a missing variable never gets
+ * cookies without the `__Host-` prefix. Any other value, and every other deployment (a preview),
+ * keeps the NextAuth sign-in and session exactly as before. The UTS issuer reads the same switch
+ * name for its `kilo-web` authorization. Scoped read and end still use their registered deployment.
  */
 export function utsBrowserSessionEnvironment(
   runtime: Readonly<Record<string, string | undefined>> = process.env
@@ -31,7 +30,6 @@ export function utsBrowserSessionServingEnvironment(
 ): UtsEnvironment | null {
   const { VERCEL: vercel, VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
   if (environment === 'production' && target === 'production') return 'production';
-  if (environment === 'preview' && target === 'staging') return 'staging';
   const local = (value: string | undefined) => value === undefined || value === 'development';
   if (vercel === undefined && local(environment) && local(target)) return 'development';
   return null;

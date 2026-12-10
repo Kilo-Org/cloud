@@ -5,7 +5,7 @@ import { utsBrowserSessionServingEnvironment } from './browser-session-config';
 
 export function webAuthorityEnvironment() {
   const environment = utsBrowserSessionServingEnvironment();
-  return environment === 'production' || environment === 'staging' ? environment : null;
+  return environment === 'production' ? environment : null;
 }
 
 export function webAuthorityTransportConfig() {

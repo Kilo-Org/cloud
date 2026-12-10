@@ -109,7 +109,7 @@ it('reconstructs ordered sync-only messages and reports incomplete messages', as
 });
 
 it.each([
-  ['staging', 'production', 'staging'],
+  ['staging', 'production', 'production'],
   ['production', 'production', 'production'],
   [undefined, 'development', 'development'],
 ] as const)(

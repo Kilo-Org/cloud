@@ -5,6 +5,7 @@ import {
   user_deletion_audit_events,
   user_deletion_requests,
   user_deletion_steps,
+  webhook_events,
   webhook_events_v2,
   type UserDeletionRequest,
   type UserDeletionStep,
@@ -167,7 +168,15 @@ describe('handleAnonymize', () => {
     const { user, request, step, claimToken } = await prepareRunningAnonymize(
       `anon-drain-${crypto.randomUUID()}@example.com`
     );
-    await insertWebhookEvents(user.id, 3);
+    await insertWebhookEvents(user.id, 2);
+    await db.insert(webhook_events_v2).values({
+      owned_by_user_id: user.id,
+      platform: 'github',
+      event_type: 'push',
+      payload: {},
+      headers: {},
+      event_signature: `sig-v2-${crypto.randomUUID()}`,
+    });
     await insertCodeReviews(user.id, 1);
 
     const outcome = await handleAnonymize({
@@ -178,6 +187,11 @@ describe('handleAnonymize', () => {
 
     expect(outcome).toEqual({ kind: 'succeeded', progress: { processed_count: 4 } });
     expect(await countOwnedWebhookEvents(user.id)).toBe(0);
+    const remainingPartitioned = await db
+      .select({ id: webhook_events_v2.id })
+      .from(webhook_events_v2)
+      .where(eq(webhook_events_v2.owned_by_user_id, user.id));
+    expect(remainingPartitioned).toHaveLength(0);
     expect(await countOwnedCodeReviews(user.id)).toBe(0);
   });
 
@@ -453,7 +467,7 @@ async function prepareRunningAnonymize(userEmail: string) {
 }
 
 async function insertWebhookEvents(userId: string, count: number): Promise<void> {
-  await db.insert(webhook_events_v2).values(
+  await db.insert(webhook_events).values(
     Array.from({ length: count }, (_, index) => ({
       owned_by_user_id: userId,
       platform: 'github',
@@ -490,9 +504,9 @@ async function insertCodeReviews(userId: string, count: number): Promise<void> {
 
 async function countOwnedWebhookEvents(userId: string): Promise<number> {
   const rows = await db
-    .select({ id: webhook_events_v2.id })
-    .from(webhook_events_v2)
-    .where(eq(webhook_events_v2.owned_by_user_id, userId));
+    .select({ id: webhook_events.id })
+    .from(webhook_events)
+    .where(eq(webhook_events.owned_by_user_id, userId));
   return rows.length;
 }
 

@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { cloud_agent_code_reviews, webhook_events_v2 } from '@kilocode/db/schema';
+import { cloud_agent_code_reviews, webhook_events, webhook_events_v2 } from '@kilocode/db/schema';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   deleteAllOwnedByUserIdPages,
@@ -19,16 +19,16 @@ describe('owned-by-user batch delete', () => {
     const other = await insertTestUser({
       google_user_email: `batch-other-${crypto.randomUUID()}@example.com`,
     });
-    await insertPartitionedWebhookEvents(user.id, 3);
-    await insertPartitionedWebhookEvents(other.id, 1);
+    await insertWebhookEvents(user.id, 3);
+    await insertWebhookEvents(other.id, 1);
 
     const deleted = await db.transaction(tx =>
-      deleteOwnedByUserIdPage(tx, 'webhook_events_v2', user.id, 2)
+      deleteOwnedByUserIdPage(tx, 'webhook_events', user.id, 2)
     );
 
     expect(deleted).toBe(2);
-    expect(await countOwnedPartitionedWebhookEvents(user.id)).toBe(1);
-    expect(await countOwnedPartitionedWebhookEvents(other.id)).toBe(1);
+    expect(await countOwnedWebhookEvents(user.id)).toBe(1);
+    expect(await countOwnedWebhookEvents(other.id)).toBe(1);
   });
 
   it('drains every page of partitioned webhook events and leaves other users untouched', async () => {
@@ -60,6 +60,20 @@ describe('owned-by-user batch delete', () => {
     expect(await countOwnedCodeReviews(user.id)).toBe(0);
   });
 });
+
+async function insertWebhookEvents(userId: string, count: number): Promise<void> {
+  await db.insert(webhook_events).values(
+    Array.from({ length: count }, (_, index) => ({
+      owned_by_user_id: userId,
+      platform: 'github',
+      event_type: 'push',
+      event_action: 'created',
+      payload: { index },
+      headers: {},
+      event_signature: `sig-${userId}-${index}-${crypto.randomUUID()}`,
+    }))
+  );
+}
 
 async function insertPartitionedWebhookEvents(userId: string, count: number): Promise<void> {
   await db.insert(webhook_events_v2).values(
@@ -103,6 +117,14 @@ async function insertCodeReviews(userId: string, count: number): Promise<void> {
       };
     })
   );
+}
+
+async function countOwnedWebhookEvents(userId: string): Promise<number> {
+  const rows = await db
+    .select({ id: webhook_events.id })
+    .from(webhook_events)
+    .where(eq(webhook_events.owned_by_user_id, userId));
+  return rows.length;
 }
 
 async function countOwnedCodeReviews(userId: string): Promise<number> {

@@ -4,7 +4,10 @@ beforeEach(() => {
   process.env.CRON_SECRET = 'cron-secret';
 });
 
-jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+const mockCaptureException = jest.fn();
+jest.mock('@sentry/nextjs', () => ({
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+}));
 
 jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   createScheduledJobRun: jest.fn(() => ({ runId: 'run-id' })),
@@ -121,6 +124,31 @@ describe('GET /api/cron/cleanup-webhook-events', () => {
     } finally {
       await db.execute(sql.raw(`DROP TABLE IF EXISTS ${blocked}`));
       await provisionWebhookEventPartitions(db);
+    }
+  });
+
+  it('fails the run when a maintenance step throws', async () => {
+    await db.execute(
+      sql`ALTER TABLE webhook_event_signatures RENAME TO webhook_event_signatures_moved`
+    );
+
+    try {
+      const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+      const body = await response.json();
+
+      expect(response.status).toBe(500);
+      expect(body.partitionErrors).toEqual([expect.stringContaining('prune all')]);
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ tags: expect.objectContaining({ step: 'prune' }) })
+      );
+      expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ outcome: 'failed' })
+      );
+    } finally {
+      await db.execute(
+        sql`ALTER TABLE webhook_event_signatures_moved RENAME TO webhook_event_signatures`
+      );
     }
   });
 });

@@ -368,7 +368,7 @@ describe('Session Sync descendant authorization', () => {
       workspace: {
         userId: 'synthetic-other-owner',
         organizationId: null,
-        manifest: [{ sessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
+        manifest: [{ sessionId: childId, cloudAgentSessionId: memberCloudSessionId }],
       },
     });
     const calls = await spyDescendant(f, true);
@@ -377,6 +377,29 @@ describe('Session Sync descendant authorization', () => {
       expiresAt: expect.any(Number),
     });
     expect(calls).toEqual([[f.kiloSessionId, childId]]);
+  });
+
+  it('retries a pending lineage while another user manifest entry claims the session', async () => {
+    const f = await fixture();
+    postgres({
+      workspace: {
+        userId: 'synthetic-other-owner',
+        organizationId: null,
+        manifest: [{ sessionId: childId, cloudAgentSessionId: memberCloudSessionId }],
+      },
+    });
+    await spyDescendant(f, false);
+    // A foreign claim neither authorizes nor denies: with no stored lineage the uploader gets the
+    // retryable answer, so a later retry can still prove the session.
+    await expect(
+      f.service.authorizeUpload({ handle: f.handle, sessionID: childId })
+    ).rejects.toThrow('Native session ownership is not available');
+
+    await spyDescendant(f, true);
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
+      userID: f.userId,
+      expiresAt: expect.any(Number),
+    });
   });
 
   it('asks the uploader to retry while descendant lineage is not stored yet', async () => {

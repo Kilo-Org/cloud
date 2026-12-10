@@ -260,13 +260,22 @@ describe('SignedInDevicesCard', () => {
       });
       expect(container.textContent).toContain('Try again');
 
-      // Simulate a list refresh that omits the already-committed grant while publication was 503.
-      mockQueryResult.data = { status: 'empty' };
+      // Simulate a list refresh that omits the already-committed grant while a sibling remains.
+      const otherDevice = {
+        ...DEVICE,
+        sid: '22222222-2222-4222-8222-222222222222',
+        deviceLabel: 'Other Mac',
+      };
+      mockQueryResult.data = { status: 'ready', devices: [otherDevice] };
       await act(async () => {
         root.render(createElement(SignedInDevicesCard, BASE));
       });
-      expect(container.textContent).toContain('No apps or devices are signed in.');
+      expect(container.textContent).toContain('Other Mac');
       expect(container.textContent).toContain('Couldn’t disconnect this sign-in right now.');
+      const siblingDisconnectBtn = [...container.querySelectorAll('button')].find(
+        btn => btn.textContent?.trim() === 'Disconnect'
+      );
+      expect(siblingDisconnectBtn?.hasAttribute('disabled')).toBe(true);
       const retryBtn = [...container.querySelectorAll('button')].find(
         btn => btn.textContent?.trim() === 'Try again'
       );
@@ -277,6 +286,7 @@ describe('SignedInDevicesCard', () => {
       expect(mockFetch).toHaveBeenCalledTimes(2);
       expect(mockRefetch).toHaveBeenCalledTimes(1);
       expect(container.textContent).not.toContain('Couldn’t disconnect');
+      expect(siblingDisconnectBtn?.hasAttribute('disabled')).toBe(false);
     });
   });
 });

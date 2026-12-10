@@ -1853,20 +1853,16 @@ describe('end, end-all and device revoke', () => {
     // A subject revocation fence (both feed row and durable accounts.revoked_before cutoff) rejects an active row.
     await owner.query(
       `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
-       VALUES ('subject', $1, now() + interval '1 second', now() + interval '5 minutes')`,
+       VALUES ('subject', $1, now(), now() + interval '20 minutes')`,
       [accountId]
     );
     expect(await sessions.listDevices(handleInput(handle))).toEqual({ outcome: 'invalid_session' });
     await owner.query(`DELETE FROM uts.revocations WHERE kind = 'subject' AND subject_id = $1`, [
       accountId,
     ]);
-    await owner.query(
-      `UPDATE uts.accounts SET revoked_before = now() + interval '1 second' WHERE id = $1`,
-      [accountId]
-    );
+    await owner.query(`UPDATE uts.accounts SET revoked_before = now() WHERE id = $1`, [accountId]);
     expect(await sessions.listDevices(handleInput(handle))).toEqual({ outcome: 'invalid_session' });
     await owner.query(`UPDATE uts.accounts SET revoked_before = NULL WHERE id = $1`, [accountId]);
-
     // Revoking a listed grant omits it from the next list without affecting siblings or foreign grants.
     expect(await sessions.revokeDevice({ ...handleInput(handle), sid: cli.grantId })).toMatchObject(
       { outcome: 'ended' }

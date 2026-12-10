@@ -198,6 +198,113 @@ describe('injectVercelModels under OpenRouter providers', () => {
     );
     expect(providerModelData[1]?.models[0]?.slug).toBe(MODEL_SLUG);
   });
+
+  function minimaxProviderModelData(models: OpenRouterModel[]) {
+    return [
+      {
+        provider: provider('minimax', 'MiniMax', {
+          training: false,
+          retainsPrompts: true,
+          canPublish: false,
+        }),
+        models,
+      },
+    ];
+  }
+
+  function minimaxModel(endpoint: Partial<NonNullable<OpenRouterModel['endpoint']>> = {}) {
+    return {
+      ...nvidiaModel(),
+      endpoint: {
+        provider_display_name: 'MiniMax',
+        is_free: false,
+        pricing: { prompt: '0.0000003', completion: '0.0000012' },
+        ...endpoint,
+      },
+    };
+  }
+
+  test('marks a listed model as training when Vercel says the provider trains on it', async () => {
+    const model = minimaxModel();
+    const providerModelData = minimaxProviderModelData([model]);
+    const vercelModels: Record<string, GatewayModelWithEndpoints> = {
+      [MODEL_SLUG]: {
+        id: MODEL_SLUG,
+        name: model.name,
+        endpoints: [{ provider_name: 'minimax', has_no_training: false, has_zdr: false }],
+      },
+    };
+
+    await injectSnapshotModels(vercelModels, providerModelData);
+
+    expect(model.endpoint.data_policy).toEqual({ training: true, retainsPrompts: false });
+    const normalized = withWorstProviderDataPolicy(model, providerModelData[0].provider.dataPolicy);
+    expect(modelTrains(normalized, false)).toBe(true);
+    expect(modelRetainsPrompts(normalized, false)).toBe(true);
+  });
+
+  test('marks a model newly listed under a provider as training when Vercel says so', async () => {
+    const model = minimaxModel();
+    const providerModelData = [
+      {
+        provider: provider('other', 'Other', {
+          training: false,
+          retainsPrompts: false,
+          canPublish: false,
+        }),
+        models: [model],
+      },
+      ...minimaxProviderModelData([]),
+    ];
+    const vercelModels: Record<string, GatewayModelWithEndpoints> = {
+      [MODEL_SLUG]: {
+        id: MODEL_SLUG,
+        name: model.name,
+        endpoints: [{ provider_name: 'minimax', has_no_training: false }],
+      },
+    };
+
+    await injectSnapshotModels(vercelModels, providerModelData);
+
+    const injected = providerModelData[1]?.models[0];
+    expect(injected && modelTrains(injected, false)).toBe(true);
+    expect(model.endpoint.data_policy).toBeUndefined();
+  });
+
+  test.each([
+    ['a no-training guarantee', { has_no_training: true }],
+    ['no training information', {}],
+  ])('keeps the OpenRouter policy when Vercel gives %s', async (_, policy) => {
+    const model = minimaxModel();
+    const providerModelData = minimaxProviderModelData([model]);
+    const vercelModels: Record<string, GatewayModelWithEndpoints> = {
+      [MODEL_SLUG]: {
+        id: MODEL_SLUG,
+        name: model.name,
+        endpoints: [{ provider_name: 'minimax', ...policy }],
+      },
+    };
+
+    await injectSnapshotModels(vercelModels, providerModelData);
+
+    expect(modelTrains(model, false)).toBe(false);
+  });
+
+  test('keeps the policy of variants Vercel does not serve', async () => {
+    const model = minimaxModel({ variant: 'free' });
+    const providerModelData = minimaxProviderModelData([model]);
+    const vercelModels: Record<string, GatewayModelWithEndpoints> = {
+      [MODEL_SLUG]: {
+        id: MODEL_SLUG,
+        name: model.name,
+        endpoints: [{ provider_name: 'minimax', has_no_training: false }],
+      },
+    };
+
+    await injectSnapshotModels(vercelModels, providerModelData);
+
+    expect(modelTrains(model, false)).toBe(false);
+  });
 });
 
 describe('injectVercelModels with providers only Vercel lists', () => {
@@ -828,7 +935,7 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
     expect(buildDataCollectionRequiredModelIds(toSnapshot(data))).toEqual(new Set());
   });
 
-  test('keeps snapshot models on the provider data policy', async () => {
+  test('keeps snapshot models on the provider retention policy but takes Vercel training', async () => {
     const data = [tencentProviderData()];
     const vercelModels: Record<string, GatewayModelWithEndpoints> = {
       [MODEL_SLUG]: {
@@ -853,7 +960,10 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
     ]);
 
     expect(data[0]?.models[0]?.slug).toBe(MODEL_SLUG);
-    expect(data[0]?.models[0]?.endpoint?.data_policy).toBeUndefined();
+    expect(data[0]?.models[0]?.endpoint?.data_policy).toEqual({
+      training: true,
+      retainsPrompts: false,
+    });
   });
 });
 

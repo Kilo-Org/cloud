@@ -182,11 +182,27 @@ function raiseToVercelPricing(model: OpenRouterModel, endpoint: Endpoint) {
 }
 
 /**
+ * Marks a snapshot model as training when its Vercel endpoint says so. Variants keep their own
+ * policy, since Vercel serves the standard variant.
+ */
+function markVercelTraining(model: OpenRouterModel, endpoint: Endpoint) {
+  const listed = model.endpoint;
+  if (!listed || endpoint.has_no_training !== false) return;
+  if (listed.variant && listed.variant !== 'standard') return;
+  listed.data_policy = {
+    training: true,
+    retainsPrompts: listed.data_policy?.retainsPrompts === true,
+  };
+}
+
+/**
  * Lists `model` under a provider OpenRouter knows. When OpenRouter already lists it there, the
- * listing keeps OpenRouter's entry with the higher of both gateways' prices.
- * Snapshot models keep the provider's own data policy. A model only Vercel serves takes the worst
- * of the provider's policy and the Vercel endpoint's guarantees, so that every endpoint of the model
- * under the provider must offer a guarantee before it is reported. A model Kilo serves for free is
+ * listing keeps OpenRouter's entry with the higher of both gateways' prices. Snapshot models keep
+ * the provider's own data policy, except that they train on prompts when either OpenRouter or the
+ * Vercel endpoint says so. Vercel leaving out a guarantee is not taken as a claim here, since
+ * OpenRouter's policy already covers the model. A model only Vercel serves takes the worst of the
+ * provider's policy and the Vercel endpoint's guarantees, so that every endpoint of the model under
+ * the provider must offer a guarantee before it is reported. A model Kilo serves for free is
  * assumed to train on and retain prompts.
  */
 function addToOpenRouterProvider(
@@ -197,12 +213,19 @@ function addToOpenRouterProvider(
   if (!offering.isVercelOnly) {
     const listed = providerData.models.filter(m => m.slug === offering.model.slug);
     if (listed.length > 0) {
-      for (const model of listed) raiseToVercelPricing(model, endpoint);
+      for (const model of listed) {
+        raiseToVercelPricing(model, endpoint);
+        markVercelTraining(model, endpoint);
+      }
       return;
     }
-    providerData.models.push(
-      toVercelEndpointModel(offering.model, endpoint, providerData.provider.displayName)
+    const model = toVercelEndpointModel(
+      offering.model,
+      endpoint,
+      providerData.provider.displayName
     );
+    markVercelTraining(model, endpoint);
+    providerData.models.push(model);
     return;
   }
 

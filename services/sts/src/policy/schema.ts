@@ -531,6 +531,14 @@ const CloudflarePermissionGroupSchema = z.strictObject({
   scope: z.enum(['account', 'zone']),
 });
 
+// https://developers.cloudflare.com/workers/configuration/routing/routes/#validity
+const CloudflareRoutePatternSchema = z
+  .string()
+  .max(256)
+  .regex(
+    /^(?:https?:\/\/)?(?:\*\.?)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?:\/[^\s*?#<>\\]*\*?)?$/i
+  );
+
 /**
  * One Cloudflare deploy-token grant (design 4.5, 6.3 `dynamic`): the permission set a GitHub
  * deploy job's token carries, its lifetime, and the workload's limits. `intendedScripts` names the
@@ -553,7 +561,7 @@ export const CloudflareDeployGrantSchema = z.strictObject({
     .default([]),
   scriptTags: z.record(CloudflareDeployScriptSchema, CloudflareIdSchema).optional(),
   allowAllScripts: z.literal(true).optional(),
-  intendedRoutes: z.array(z.string().min(1).max(256)).max(16).default([]),
+  intendedRoutes: z.array(CloudflareRoutePatternSchema).max(16).default([]),
   ttlSeconds: z
     .number()
     .int()
@@ -1135,6 +1143,12 @@ function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant):
         sameList(identity.jobWorkflowRefs ?? [], [
           'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main',
         ]) &&
+        sameList(identity.callerWorkflowRefs ?? [], [
+          'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+          'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+          'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
+        ]) &&
+        sameList(identity.events, ['workflow_run', 'schedule', 'workflow_dispatch']) &&
         sameList(entry.intendedScripts, ['o11y'])
       );
     case 'ci-deploy-kilo-bench':
@@ -1151,6 +1165,16 @@ function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant):
       return false;
   }
 }
+
+// These jobs reconcile Custom Domains in the kiloapps.io zone, not zone route patterns.
+const CUSTOM_DOMAIN_WORKLOADS = {
+  'ci-deploy-bouncer': true,
+  'ci-deploy-o11y': true,
+  'ci-deploy-sts': true,
+  'ci-deploy-uts': true,
+  'ci-deploy-uts-feed': true,
+};
+const KILOAPPS_IO_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
 
 /**
  * A Cloudflare deploy-token grant serves only a GitHub job bound to a protected GitHub environment.
@@ -1271,10 +1295,14 @@ function cloudflareDeployProblems(
   for (const group of entry.permissionGroups) {
     if (
       group.id === CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID &&
-      entry.intendedRoutes.length === 0
+      entry.intendedRoutes.length === 0 &&
+      !(
+        Object.hasOwn(CUSTOM_DOMAIN_WORKLOADS, policy.workload) &&
+        sameList(entry.zones, [KILOAPPS_IO_ZONE_ID])
+      )
     ) {
       problems.push(
-        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: Workers Routes Write requires zone patterns in intendedRoutes`
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: Workers Routes Write requires zone patterns in intendedRoutes or a pinned Custom Domain workload and zone`
       );
     }
     if (FORBIDDEN_PERMISSION_GROUP_NAME.test(group.name)) {

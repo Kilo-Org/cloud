@@ -38,6 +38,7 @@ import {
   MINTING_FOLDER,
   type CloudflareDeployPins,
 } from '../../src/constants';
+import { serveDeployToken } from '../../src/deploy-tokens/serve';
 import {
   DeployTokenDO,
   deployTokenPolicies,
@@ -1000,6 +1001,50 @@ describe('mint', () => {
         },
       ];
     }
+  });
+
+  it('sends the Bouncer opt-in to a stale mint object without changing the legacy RPC grant', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const oldMint = vi
+      .spyOn(DeployTokenDO.prototype, 'mint')
+      .mockImplementation(async ({ grant }) => {
+        if (Object.hasOwn(grant, 'allowAllScripts')) {
+          throw new Error('unknown field in strict RPC schema');
+        }
+        return {
+          status: 'minted',
+          token: 'fixture-token',
+          tokenId: 'e'.repeat(32),
+          expiresAt: Date.now() + 900_000,
+          ttlSeconds: 900,
+        };
+      });
+    const issue = (workload: string, jobWorkflowRef: string) =>
+      serveDeployToken(
+        env,
+        { ...config, environment: 'production' },
+        {
+          caller: { workload, identity: 'github', run: { jobWorkflowRef, runId: '1' }, claims: {} },
+          request: {},
+          policies: policyIndex,
+          waitUntil: promise => pending.push(promise),
+        }
+      );
+
+    expect(
+      await issue(
+        'ci-deploy-bouncer',
+        'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main'
+      )
+    ).toMatchObject({ status: 'unavailable' });
+    expect(
+      await issue(
+        'ci-deploy-kilo-bench',
+        'Kilo-Org/kilo-bench/.github/workflows/deploy-prod.yml@refs/heads/main'
+      )
+    ).toMatchObject({ status: 'ok' });
+    expect(oldMint.mock.calls[0]?.[0].grant.allowAllScripts).toBe(true);
+    expect(oldMint.mock.calls[1]?.[0].grant).not.toHaveProperty('allowAllScripts');
   });
 
   it('refuses an unscoped mint on a policy that maps scripts, with no Cloudflare call', async () => {

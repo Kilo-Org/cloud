@@ -2276,6 +2276,8 @@ dynamic:
     permissionSet: bouncer-deploy
     permissionGroups: # ids from GET /accounts/<account>/tokens/permission_groups (setup step 3)
       - { id: 'bdbcd690c763475a985e8641dddc09f7', name: Workers Containers Write, scope: account }
+      - { id: '28f4b596e7d643029c524985477ae49a', name: Workers Routes Write, scope: zone }
+    zones: ['9f7103cbcadbe93a052c120f231e8507'] # kiloapps.io
     intendedScripts: [bouncer, bouncer-watch]
     scriptTags:
       bouncer: '<32-hex script tag from GET /accounts/<account>/workers/scripts>'
@@ -2378,7 +2380,7 @@ workflow; changing a credential selector does not affect them.
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|
 | `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor; Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on the listed zones | 1 h, 2 runs, 12 runs/h, 40 per run |
-| `ci-deploy-o11y` | production | `production` | `deploy-o11y.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts Write; Zone Read on `kiloapps.io` | 1 h, 1 active, 6/h, 2 per run |
+| `ci-deploy-o11y` | production | `production` | `deploy-o11y.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 6/h, 2 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
 
@@ -2414,12 +2416,14 @@ workflow; changing a credential selector does not affect them.
   new groups and the zone to `sts-minting-production` (17:40-17:42Z). The bootstrap
   groups in setup step 2 do not include these additional grants. A STS deploy rides the sts path
   too: if a broken STS cannot mint, set the variable to `secret`.
-- **Production Worker routes and domains.** Wrangler 4.170.0 partitions `custom_domain: true`
-  from zone patterns before its zone route preflight and publish. Only `ci-deploy-cloud` and
-  `ci-deploy-kilo-bench` deploy zone patterns and retain Workers Routes Write. Custom Domains use
-  the account's Worker domain endpoints, so those deploys need neither Workers Routes Read nor
-  Workers Routes Write. A direct dispatch of `deploy-workers.yml` off `main`, or a redeploy of a
-  commit without `scripts/ci/`, needs the legacy `secret` source.
+- **Production Worker routes and domains.** Cloudflare [requires Workers Routes Write on each
+  affected zone](https://developers.cloudflare.com/workers/authorization/#use-granular-permissions-with-wrangler)
+  for `wrangler deploy` to change Routes or Custom Domains. Wrangler uses a separate API for
+  Custom Domains, but that does not remove its zone permission requirement. Bouncer, o11y, STS,
+  UTS, and UTS Feed keep the grant on `kiloapps.io` alone until domain reconciliation runs
+  separately from code deploys. Other grants with Workers Routes Write must list zone patterns in
+  `intendedRoutes`. A direct dispatch of `deploy-workers.yml` off `main`, or a redeploy of a commit
+  without `scripts/ci/`, needs the legacy `secret` source.
 - **cloud-agent-next's two tokens.** Its runtime preparation can wait up to 45 minutes for the
   runtime handoff, so it gets a token of its own (revoked right after it) and read-only R2
   credentials, and the job mints its deploy token after the wait. Only the runtime publisher's

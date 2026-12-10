@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { CLOUDFLARE_DEPLOY_PINS } from '../../src/constants';
+import {
+  CLOUDFLARE_DEPLOY_PINS,
+  CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
+} from '../../src/constants';
 import { deployTokenPolicies } from '../../src/dos/DeployTokenDO';
 import { IdentityVerifier } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
-import { Q71_CLOUDFLARE_DEPLOY_CARVE_OUT } from '../../src/policy/schema';
+import { policyFileProblems, Q71_CLOUDFLARE_DEPLOY_CARVE_OUT } from '../../src/policy/schema';
 import { createProvider, providerFetch, signToken } from './support';
 
 const DEPLOY_WORKERS = 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main';
@@ -217,9 +220,10 @@ describe('Kilo-Org/cloud deploy policies', () => {
       maxPerRun: 2,
     });
     if (grant?.grant !== 'cloudflare-deploy') throw new Error('no o11y grant');
-    // Pipelines needs Workers Scripts Write; the Custom Domain needs no zone route permission.
+    // Pipelines needs Workers Scripts Write; reconciling its Custom Domain needs zone route write.
     expect(grant.permissionGroups.map(group => [group.name, group.scope])).toEqual([
       ['Workers Scripts Write', 'account'],
+      ['Workers Routes Write', 'zone'],
       ['Zone Read', 'zone'],
     ]);
     // No `scriptTags`: the token is account-wide, which only this identity may mint.
@@ -234,7 +238,10 @@ describe('Kilo-Org/cloud deploy policies', () => {
       },
       {
         effect: 'allow',
-        permission_groups: [{ id: 'c8fed203ed3043cba015a93ad1616f1f' }],
+        permission_groups: [
+          { id: CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID },
+          { id: 'c8fed203ed3043cba015a93ad1616f1f' },
+        ],
         resources: {
           [`com.cloudflare.api.account.zone.9f7103cbcadbe93a052c120f231e8507`]: '*',
         },
@@ -242,6 +249,30 @@ describe('Kilo-Org/cloud deploy policies', () => {
     ]);
     expect(JSON.stringify(policies)).not.toContain(CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id);
   });
+
+  it.each(['caller workflows', 'accepted events'])(
+    'refuses o11y account-wide script write when its %s change',
+    changed => {
+      const policy = policyIndex.get('production', 'ci-deploy-o11y');
+      if (policy?.identity.kind !== 'github-oidc') throw new Error('missing o11y deploy policy');
+      const identity =
+        changed === 'caller workflows'
+          ? {
+              ...policy.identity,
+              callerWorkflowRefs: [
+                ...(policy.identity.callerWorkflowRefs ?? []),
+                'Kilo-Org/cloud/.github/workflows/other.yml@refs/heads/main',
+              ],
+            }
+          : {
+              ...policy.identity,
+              events: policy.identity.events.filter(event => event !== 'schedule'),
+            };
+      expect(policyFileProblems({ ...policy, identity }).join('\n')).toContain(
+        'Workers Scripts Write requires scriptTags'
+      );
+    }
+  );
 
   it('registers sts, uts and uts-feed dedicated identities, one script tag each', () => {
     // uts and uts-feed deploy from these policies today; ci-deploy-sts is staged for the Phase 2
@@ -314,11 +345,13 @@ describe('Kilo-Org/cloud deploy policies', () => {
         queues
           ? [
               ['Workers Scripts Write', 'account'],
+              ['Workers Routes Write', 'zone'],
               ['Zone Read', 'zone'],
               ['Queues Write', 'account'],
             ]
           : [
               ['Workers Scripts Write', 'account'],
+              ['Workers Routes Write', 'zone'],
               ['Zone Read', 'zone'],
             ]
       );
@@ -436,7 +469,7 @@ dynamic:
     );
   });
 
-  it('ships Bouncer with exactly two script tags and no account-wide script or zone grants', () => {
+  it('ships Bouncer with exactly two script tags and route write only on the Custom Domain zone', () => {
     const grant = policyIndex.get('production', 'ci-deploy-bouncer')?.dynamic[0];
     expect(grant).toMatchObject({
       allowAllScripts: true,
@@ -447,12 +480,59 @@ dynamic:
           name: 'Workers Containers Write',
           scope: 'account',
         },
+        {
+          id: CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
+          name: 'Workers Routes Write',
+          scope: 'zone',
+        },
       ],
       scriptTags: {
         bouncer: 'a542c210332645b7bad8e8424ef5cedb',
         'bouncer-watch': 'd844de0c3b4b4606bf2bc5ce8f3c381b',
       },
-      zones: [],
+      zones: [KILOAPPS_ZONE],
+      intendedRoutes: [],
+    });
+  });
+
+  it('refuses route write for a Custom Domain workload that adds another zone', () => {
+    const policy = policyIndex.get('production', 'ci-deploy-bouncer');
+    const grant = policy?.dynamic[0];
+    if (policy === null || grant?.grant !== 'cloudflare-deploy') {
+      throw new Error('missing Bouncer deploy policy');
+    }
+    const extraZone = '1417bcc629d528e478b1da6615ea3799'; // a permitted production zone
+    const widened = { ...policy, dynamic: [{ ...grant, zones: [KILOAPPS_ZONE, extraZone] }] };
+    expect(policyFileProblems(widened).join('\n')).toContain(
+      'Workers Routes Write requires zone patterns'
+    );
+  });
+
+  it.each([
+    '',
+    ' ',
+    'placeholder',
+    '<route>',
+    'example.com/<placeholder>',
+    'https://example.com/?q=*',
+    'example.com/*.jpg',
+    'example.com/*\n',
+  ])('refuses invalid intendedRoutes entries: %j', route => {
+    const source = deployPolicy().replace(
+      '    intendedScripts: [x]',
+      `    intendedScripts: [x]\n    intendedRoutes: [${JSON.stringify(route)}]`
+    );
+    expect(() => load(source)).toThrow('does not match the policy schema');
+  });
+
+  it('accepts Cloudflare hostname and wildcard route forms', () => {
+    const source = deployPolicy().replace(
+      '    intendedScripts: [x]',
+      `    intendedScripts: [x]
+    intendedRoutes: ['example.com', '*example.com/*', 'https://*.example.com/path*']`
+    );
+    expect(load(source).get('production', 'ci-deploy-x')?.dynamic[0]).toMatchObject({
+      intendedRoutes: ['example.com', '*example.com/*', 'https://*.example.com/path*'],
     });
   });
 

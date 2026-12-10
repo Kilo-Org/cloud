@@ -86,13 +86,8 @@ export async function serveDeployToken(
     return { status: 'denied', reason: 'script_not_allowed' };
   }
 
-  // The object resolves scope from its own policy. Keep the legacy RPC grant shape so an older
-  // object can still serve existing callers during a rolling deploy.
-  let wireGrant = grant;
-  if (grant.allowAllScripts === true) {
-    const { allowAllScripts: _allowAllScripts, ...legacyGrant } = grant;
-    wireGrant = legacyGrant;
-  }
+  // An older deploy-token object must reject the new opt-in field rather than mint from its
+  // stale account-wide Bouncer policy. Grants that do not opt in have no such field.
   const requestedAt = Date.now();
   const result = await callCiObject({
     label: 'deploy-token',
@@ -101,7 +96,7 @@ export async function serveDeployToken(
       await getDeployTokenStub(env, config).mint({
         environment: config.environment,
         caller: auditCaller,
-        grant: wireGrant,
+        grant,
         ...(parsed.data.script === undefined ? {} : { script: parsed.data.script }),
         requestedAt,
       }),

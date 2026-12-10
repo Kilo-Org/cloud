@@ -528,7 +528,7 @@ function ProdTab({
         const expiresAt =
           data.request?.slotExpiresAt != null
             ? new Date(data.request.slotExpiresAt).getTime()
-            : Date.now() + 15 * 60 * 1000;
+            : Date.now() + 8 * 60 * 60 * 1000;
         setSlots(previous => ({
           ...previous,
           [variables.requestId]: { slotToken: data.slotToken, expiresAt },
@@ -772,7 +772,7 @@ function ProdTab({
                   disabled={openSlot.isPending}
                   onClick={() => openSlot.mutate({ requestId: request.id })}
                 >
-                  Open 15-min blind-write slot
+                  Open 8-hour blind-write slot
                 </Button>
               )
             ) : null}

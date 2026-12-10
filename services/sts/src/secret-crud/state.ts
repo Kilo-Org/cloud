@@ -13,7 +13,7 @@ import {
  * `pending_approvals` -> `approved_awaiting_write` -> `executing` -> `executed`, with
  * `expired`, `rejected` and `failed` terminals. Pure transitions over one stored row;
  * `SecretCrudDO` persists them. One super-admin approval (never from the requester) gates
- * every production mutation and opens a single-use 15-minute blind-write slot bound to
+ * every production mutation and opens a single-use 8-hour blind-write slot bound to
  * the requester; only its SHA-256 hash is stored, and
  * claiming it (or claiming a delete) moves the row to `executing` atomically BEFORE any
  * Infisical call, so no second execution can start while one is in flight. A release back
@@ -163,7 +163,7 @@ export function applyOpenSlot(
   // Still one consumption per approval: a slot whose token was already claimed can never
   // reopen. An unconsumed slot may be reopened, because a lost open-slot reply would
   // otherwise strand the approval; the newest hash replaces the old one atomically, so
-  // only the newest token ever works and the original 15-minute window is unchanged.
+  // only the newest token ever works and the original 8-hour window is unchanged.
   if (row.slotConsumedAt !== null) return refused('slot_consumed');
   if (row.status === 'expired') return refused('slot_expired');
   if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');

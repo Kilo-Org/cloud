@@ -456,7 +456,7 @@ describe('secret-crud approval state machine', () => {
       approver2At: null,
     });
     expect(first.row.status).toBe('approved_awaiting_write');
-    expect(first.row.slotExpiresAt).toBe(now + 15 * 60 * 1000);
+    expect(first.row.slotExpiresAt).toBe(now + 8 * 60 * 60 * 1000);
     // A second approval lands on a settled row, not a duplicate vote.
     expect(applyApproval(first.row, 'admin-2', now, ADMINS)).toEqual({
       ok: false,
@@ -477,7 +477,7 @@ describe('secret-crud approval state machine', () => {
       approver2Sub: null,
       approver2At: null,
     });
-    expect(completed.row.slotExpiresAt).toBe(now + 15 * 60 * 1000);
+    expect(completed.row.slotExpiresAt).toBe(now + 8 * 60 * 60 * 1000);
   });
 
   it('refuses every execution path once a recorded approver leaves the allowlist', () => {
@@ -485,7 +485,7 @@ describe('secret-crud approval state machine', () => {
       status: 'approved_awaiting_write',
       approver1Sub: 'admin-1',
       approver2Sub: 'admin-2',
-      slotExpiresAt: now + 15 * 60 * 1000,
+      slotExpiresAt: now + 8 * 60 * 60 * 1000,
     });
     const onlyAdmin2 = ['admin-2', 'admin-3'];
     expect(applyOpenSlot(approved, 'requester', 'hash', now, onlyAdmin2)).toEqual({
@@ -503,7 +503,7 @@ describe('secret-crud approval state machine', () => {
       status: 'approved_awaiting_write',
       approver1Sub: 'admin-1',
       approver2Sub: 'admin-2',
-      slotExpiresAt: now + 15 * 60 * 1000,
+      slotExpiresAt: now + 8 * 60 * 60 * 1000,
     });
     expect(applyClaimDelete(deleteApproved, 'requester', now, 'attempt-1', onlyAdmin2)).toEqual({
       ok: false,
@@ -515,7 +515,7 @@ describe('secret-crud approval state machine', () => {
       status: 'approved_awaiting_write',
       approver1Sub: 'admin-1',
       approver2Sub: null,
-      slotExpiresAt: now + 15 * 60 * 1000,
+      slotExpiresAt: now + 8 * 60 * 60 * 1000,
     });
     expect(applyOpenSlot(soleApproved, 'requester', 'hash', now, onlyAdmin2)).toEqual({
       ok: false,
@@ -526,7 +526,7 @@ describe('secret-crud approval state machine', () => {
       status: 'approved_awaiting_write',
       approver1Sub: 'admin-1',
       approver2Sub: null,
-      slotExpiresAt: now + 15 * 60 * 1000,
+      slotExpiresAt: now + 8 * 60 * 60 * 1000,
     });
     expect(applyClaimDelete(soleDelete, 'requester', now, 'attempt-1', onlyAdmin2)).toEqual({
       ok: false,
@@ -539,7 +539,7 @@ describe('secret-crud approval state machine', () => {
       status: 'approved_awaiting_write',
       approver1Sub: 'admin-1',
       approver2Sub: 'admin-2',
-      slotExpiresAt: now + 15 * 60 * 1000,
+      slotExpiresAt: now + 8 * 60 * 60 * 1000,
     });
     const first = applyOpenSlot(approved, 'requester', 'hash-1', now, ADMINS);
     if (!first.ok) throw new Error('first open refused');
@@ -563,12 +563,12 @@ describe('secret-crud approval state machine', () => {
     });
   });
 
-  it('slot is requester-bound, single-use, claims executing, and expires after 15 minutes', () => {
+  it('slot is requester-bound, single-use, claims executing, and expires after 8 hours', () => {
     const approved = baseRow({
       status: 'approved_awaiting_write',
       approver1Sub: 'admin-1',
       approver2Sub: 'admin-2',
-      slotExpiresAt: now + 15 * 60 * 1000,
+      slotExpiresAt: now + 8 * 60 * 60 * 1000,
     });
     expect(applyOpenSlot(approved, 'someone-else', 'hash', now, ADMINS)).toEqual({
       ok: false,
@@ -593,7 +593,10 @@ describe('secret-crud approval state machine', () => {
     if (!released.ok) throw new Error('release refused');
     expect(released.row.status).toBe('approved_awaiting_write');
     expect(released.row.slotTokenHash).toBeNull();
-    expect(applyOpenSlot(approved, 'requester', 'hash-2', now + 16 * 60 * 1000, ADMINS)).toEqual({
+    // The slot stays open until the last millisecond of the 8-hour window, then expires.
+    const slotEnd = now + 8 * 60 * 60 * 1000;
+    expect(applyOpenSlot(approved, 'requester', 'hash-2', slotEnd - 1, ADMINS).ok).toBe(true);
+    expect(applyOpenSlot(approved, 'requester', 'hash-2', slotEnd, ADMINS)).toEqual({
       ok: false,
       reason: 'slot_expired',
     });
@@ -605,7 +608,7 @@ describe('secret-crud approval state machine', () => {
       status: 'approved_awaiting_write',
       approver1Sub: 'admin-1',
       approver2Sub: 'admin-2',
-      slotExpiresAt: now + 15 * 60 * 1000,
+      slotExpiresAt: now + 8 * 60 * 60 * 1000,
       slotTokenHash: 'hash-1',
     });
     expect(applyOpenSlot(deleteApproved, 'requester', 'hash', now, ADMINS)).toEqual({
@@ -618,7 +621,7 @@ describe('secret-crud approval state machine', () => {
     });
     const writeApproved = baseRow({
       status: 'approved_awaiting_write',
-      slotExpiresAt: now + 15 * 60 * 1000,
+      slotExpiresAt: now + 8 * 60 * 60 * 1000,
     });
     expect(applyClaimDelete(writeApproved, 'requester', now, 'attempt-1', ADMINS)).toEqual({
       ok: false,
@@ -633,7 +636,7 @@ describe('secret-crud approval state machine', () => {
     if (!claimed.ok) throw new Error('delete claim refused');
     expect(claimed.row.status).toBe('executing');
     expect(
-      applyClaimDelete(deleteApproved, 'requester', now + 16 * 60 * 1000, 'attempt-1', ADMINS)
+      applyClaimDelete(deleteApproved, 'requester', now + 8 * 60 * 60 * 1000, 'attempt-1', ADMINS)
     ).toEqual({
       ok: false,
       reason: 'slot_expired',
@@ -2320,7 +2323,7 @@ describe('secret-crud serve flow', () => {
 
   it('a stale caller clock cannot claim an approval the ledger clock sees as expired', async () => {
     const d = deps([entry('/workloads/fly-app', 'CLOCK_KEY', 'stale-value')]);
-    const currentNow = Date.now() - 20 * 60 * 1000;
+    const currentNow = Date.now() - 8 * 60 * 60 * 1000 - 20 * 60 * 1000;
     d.now = () => currentNow;
     const submitted = await serveSecretCrud(
       STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,

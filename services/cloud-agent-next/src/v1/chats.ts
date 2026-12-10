@@ -237,15 +237,11 @@ export async function createChat(
       cloudAgentSessionId,
       turn: { type: 'prompt', prompt: input.prompt, id: initialMessageId },
       ...(input.unattendedMode === undefined ? {} : { unattendedMode: input.unattendedMode }),
-      ...(input.agent === undefined && input.model === undefined && input.effort === undefined
-        ? {}
-        : {
-            agent: {
-              ...(input.agent === undefined ? {} : { mode: input.agent }),
-              model: input.model,
-              ...(input.effort === undefined ? {} : { variant: input.effort }),
-            },
-          }),
+      agent: {
+        ...(input.agent === undefined ? {} : { mode: input.agent }),
+        model: input.model,
+        ...(input.effort === undefined ? {} : { variant: input.effort }),
+      },
     },
     queueContext(env, auth, executionCtx),
     'v1.chats.create'

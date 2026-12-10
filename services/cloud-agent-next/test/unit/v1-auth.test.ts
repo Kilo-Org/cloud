@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   findWorkspace: vi.fn(),
   requireChat: vi.fn(),
   loadChat: vi.fn(),
+  listWorkspaceChats: vi.fn(),
   interrupt: vi.fn(),
   stop: vi.fn(),
   reject: vi.fn(),
@@ -67,6 +68,7 @@ vi.mock('../../src/v1/workspaces.js', async importOriginal => ({
   requireSandbox: mocks.requireSandbox,
   deleteSandbox: mocks.deleteSandbox,
   loadChat: mocks.loadChat,
+  listWorkspaceChats: mocks.listWorkspaceChats,
 }));
 vi.mock('../../src/router/handlers/hosted-workspace-mutations.js', () => ({
   deleteSandboxV1Chat: mocks.purgeChat,
@@ -90,7 +92,6 @@ vi.mock('../../src/balance-validation.js', async importOriginal => ({
 vi.mock('../../src/v1/admission.js', async importOriginal => ({
   ...(await importOriginal<object>()),
   loadWorkspaceForOwner: mocks.findWorkspace,
-  assertWorkspaceInputOwnership: async () => {},
 }));
 vi.mock('../../src/v1/idempotency.js', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -103,6 +104,12 @@ registerV1Routes(app);
 const ORG_ID = crypto.randomUUID();
 const USER = 'user-1';
 const fixture = await createUtsFixture();
+const CHAT_SESSION = `workspace_${crypto.randomUUID()}`;
+type ChangesSessionStub = {
+  getWorktreeChangeStates: ReturnType<typeof vi.fn>;
+  getWorktreeFile: ReturnType<typeof vi.fn>;
+};
+let changesSession: ChangesSessionStub;
 const env = {
   ENVIRONMENT: 'development',
   SANDBOX_V1_ENABLED_IDS: USER,
@@ -110,6 +117,10 @@ const env = {
   HYPERDRIVE: { connectionString: 'postgres://fixture' },
   UTS_FEED: fixture.feed,
   STS: {},
+  SANDBOX_SESSION: {
+    idFromName: (name: string) => name,
+    get: () => changesSession,
+  },
 } as Env;
 const ctx = { waitUntil: vi.fn(), passThroughOnException() {}, props: {} };
 type UtsPatRecord = Extract<UtsPatLookupResult, { status: 'found' }>['record'];
@@ -369,6 +380,25 @@ function http(
 }
 
 function installWorkspace() {
+  mocks.listWorkspaceChats.mockResolvedValue([
+    { sessionId: 'ses_1', cloudAgentSessionId: CHAT_SESSION },
+  ]);
+  changesSession = {
+    getWorktreeChangeStates: vi.fn(async () => ({
+      snapshot: { revision: 7, files: [{ path: 'note.txt' }], truncated: false },
+      states: [],
+    })),
+    getWorktreeFile: vi.fn(async () => ({
+      status: 'available',
+      file: {
+        revision: 7,
+        content: { status: 'available', source: 'current', text: 'fixture file contents' },
+        diff: { status: 'available', patch: 'fixture patch' },
+      },
+      capturedAt: '2026-01-01T00:00:00.000Z',
+      comparison: { status: 'available' },
+    })),
+  };
   const control = {
     getWorkspaceChanges: vi.fn().mockResolvedValue({
       ok: true,
@@ -411,6 +441,8 @@ function installWorkspace() {
       worktreeId: WORKTREE,
       userId: USER,
       orgId: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
     },
     status: 'running',
     control,
@@ -885,11 +917,113 @@ it('allows passive change metadata with read scope and refuses access to file co
   const { token } = await personalAccessToken({ scope: SANDBOX_V1_SCOPES.read });
   const response = await http(token, 'GET', `${SANDBOX}/changes`);
   expect(response.status).toBe(200);
-  const changes = await response.json();
-  expect(changes).toMatchObject({ files: 1, truncated: false });
-  expect(changes).not.toHaveProperty('diff');
+  expect(await response.json()).toEqual({ revision: 7, files: 1, truncated: false });
   expect(
-    (await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=${'a'.repeat(64)}`))
-      .status
+    (await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`)).status
   ).toBe(403);
+});
+
+it('binds change-file bytes and the ETag to the captured revision', async () => {
+  installWorkspace();
+  const { token } = await personalAccessToken();
+  const first = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`);
+  expect(first.status).toBe(200);
+  expect(first.headers.get('etag')).toBe('"7"');
+  expect(await first.text()).toBe('fixture file contents');
+
+  changesSession.getWorktreeChangeStates.mockResolvedValue({
+    snapshot: { revision: 8, files: [{ path: 'note.txt' }], truncated: false },
+    states: [],
+  });
+  changesSession.getWorktreeFile.mockImplementation(async (query: { expectedRevision: number }) =>
+    query.expectedRevision === 8
+      ? {
+          status: 'available',
+          file: {
+            revision: 8,
+            content: { status: 'available', source: 'current', text: 'second revision' },
+            diff: { status: 'available', patch: 'second patch' },
+          },
+          capturedAt: '2026-01-01T00:00:00.000Z',
+          comparison: { status: 'available' },
+        }
+      : { status: 'stale', currentRevision: 8 }
+  );
+
+  const second = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=8`);
+  expect(second.status).toBe(200);
+  expect(second.headers.get('etag')).toBe('"8"');
+  expect(await second.text()).toBe('second revision');
+  const stale = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`);
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({ error: { code: 'revision_mismatch' } });
+});
+
+it('reads change files from the capture after compute stops', async () => {
+  const { handle } = installWorkspace();
+  handle.status = 'stopped';
+  const { token } = await personalAccessToken();
+  const response = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`);
+  expect(response.status).toBe(200);
+  expect(await response.text()).toBe('fixture file contents');
+});
+
+it('refuses a command the wrapper would reject before reserving a process', async () => {
+  const { control } = installWorkspace();
+  const { token } = await personalAccessToken();
+  for (const body of [
+    { argv: ['echo', 'ok'], stdin: 'a'.repeat(65_537) },
+    { argv: ['echo', 'ok'], env: { FIXTURE: 'a'.repeat(8_193) } },
+    { argv: ['echo', ''] },
+  ]) {
+    expect((await http(token, 'POST', `${SANDBOX}/processes`, body)).status).toBe(400);
+  }
+  expect((await http(token, 'PUT', `${SANDBOX}/files?path=note.txt&mode=1777`, 'x')).status).toBe(
+    400
+  );
+  expect(mocks.claim).not.toHaveBeenCalled();
+  expect(control.startWorkspaceProcess).not.toHaveBeenCalled();
+});
+
+it('answers 409 when the workspace has no captured changes', async () => {
+  installWorkspace();
+  mocks.listWorkspaceChats.mockResolvedValue([]);
+  const { token } = await personalAccessToken();
+  const metadata = await http(token, 'GET', `${SANDBOX}/changes`);
+  expect(metadata.status).toBe(409);
+  expect(await metadata.json()).toMatchObject({ error: { code: 'changes_not_captured' } });
+  const file = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`);
+  expect(file.status).toBe(409);
+});
+
+it('answers the terminal failure observed during Prefer: wait', async () => {
+  const { handle } = installWorkspace();
+  mocks.requireSandbox
+    .mockResolvedValueOnce({ ...handle, status: 'starting' })
+    .mockResolvedValueOnce({
+      ...handle,
+      status: 'failed',
+      runtime: {
+        status: 'error',
+        workspace: {
+          ...handle.runtime.workspace,
+          spec: { ...handle.runtime.workspace.spec, repositories: [] },
+          lastError: 'workspace_setup_failed',
+        },
+      },
+    });
+  const { token } = await personalAccessToken();
+  const response = await http(token, 'POST', `${SANDBOX}/exec`, COMMAND, { prefer: 'wait=1' });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ error: { code: 'sandbox_not_running' } });
+});
+
+it('advertises only the provider sizes that select a distinct allocation', async () => {
+  installWorkspace();
+  const { token } = await personalAccessToken();
+  const response = await http(token, 'GET', '/v1/sandboxes/options');
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    providers: [{ provider: 'kilo-managed', sizes: ['small', 'large'] }],
+  });
 });

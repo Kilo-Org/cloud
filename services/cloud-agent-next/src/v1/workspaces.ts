@@ -1,7 +1,7 @@
 import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import { cloud_agent_worktrees, cli_sessions_v2 } from '@kilocode/db/schema';
 import { hashToSandboxId } from '../sandbox-id.js';
-import { getSandboxControlStub } from '../sandbox-control/stub.js';
+import { getV1WorkspaceControl } from './workspace-peer.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { getPgDb } from '../db/pg.js';
 import { getWorktreeWorkspacePath } from '../workspace.js';
@@ -21,12 +21,12 @@ import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import type { V1Provider, V1Size, V1WorkspaceRow } from './admission.js';
 import {
-  assertAccountHealthy,
   assertWorkspaceEntitled,
   loadWorkspaceForOwner,
   sandboxWorkspaceFields,
   sandboxOwnerScope,
   resolvePlacement,
+  sizeOf,
 } from './admission.js';
 import { V1Failure, forbidden, invalid, notFound, unavailable } from './errors.js';
 import type { SandboxInfo } from './schemas.js';
@@ -50,24 +50,6 @@ function worktreeIdOf(id: string): string | null {
 
 export function sandboxIdForWorktree(worktreeId: string) {
   return hashToSandboxId(worktreeId, 'ses');
-}
-
-export function sizeOf(allocation: string | null): V1Size | null {
-  switch (allocation) {
-    case 'aws-ec2-4g':
-    case 'vercel-small':
-      return 'small';
-    case 'aws-ec2-8g':
-    case 'cloudflare-containers-standard-3':
-      return 'medium';
-    case 'aws-ec2-16g':
-    case 'aws-ec2-8g-4vcpu':
-    case 'vercel-large':
-    case 'cloudflare-containers-standard-4':
-      return 'large';
-    default:
-      return null;
-  }
 }
 
 function deletionStateOf(row: V1WorkspaceRow): 'active' | 'deleting' | 'deleted' {
@@ -153,7 +135,7 @@ export async function requireSandbox(
     throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
   }
   const sandboxId = await sandboxIdForWorktree(worktreeId);
-  const control = getSandboxControlStub(env, sandboxId) as unknown as V1WorkspaceControl;
+  const control = getV1WorkspaceControl(env, sandboxId);
   const summary = await readSummary(control, row);
   return {
     row,
@@ -288,6 +270,70 @@ function repositoryUrl(platform: 'github' | 'gitlab' | 'bitbucket', fullName: st
  * Git token service for the exact owner and tenant. Bitbucket needs workspace and repository
  * UUIDs that the public `fullName` does not carry, so `/v1` refuses it until a later PR.
  */
+const DEFAULT_BRANCH_TIMEOUT_MS = 5_000;
+
+/**
+ * The repository's default branch, read once with the credential the create already obtained.
+ * A transient lookup failure is retryable; there is no `main` fallback.
+ */
+async function repositoryDefaultBranch(
+  repository: { platform: 'github' | 'gitlab' | 'bitbucket'; fullName: string },
+  credential: string
+): Promise<string> {
+  if (repository.platform === 'bitbucket') {
+    throw invalid(
+      'unsupported_repository_platform',
+      'Bitbucket repositories are not supported by the sandbox API yet'
+    );
+  }
+  const github = repository.platform === 'github';
+  const url = github
+    ? `https://api.github.com/repos/${repository.fullName}`
+    : `https://gitlab.com/api/v4/projects/${encodeURIComponent(repository.fullName)}`;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      headers: {
+        authorization: `Bearer ${credential}`,
+        accept: github ? 'application/vnd.github+json' : 'application/json',
+        ...(github ? { 'x-github-api-version': '2022-11-28' } : {}),
+      },
+      redirect: 'manual',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(DEFAULT_BRANCH_TIMEOUT_MS),
+    });
+  } catch {
+    throw unavailable(
+      'repository_default_branch_unavailable',
+      'The repository default branch is unavailable',
+      2
+    );
+  }
+  if (!response.ok) {
+    if (response.status >= 500 || response.status === 429) {
+      throw unavailable(
+        'repository_default_branch_unavailable',
+        'The repository default branch is unavailable',
+        2
+      );
+    }
+    throw forbidden(
+      'repository_default_branch_unavailable',
+      'The repository default branch is unavailable'
+    );
+  }
+  const body = (await response.json().catch(() => null)) as { default_branch?: unknown } | null;
+  const branch = body?.default_branch;
+  if (typeof branch !== 'string' || branch.length === 0 || branch.length > 256) {
+    throw unavailable(
+      'repository_default_branch_unavailable',
+      'The repository default branch is unavailable',
+      2
+    );
+  }
+  return branch;
+}
+
 async function gitCredential(
   env: Env,
   auth: V1Auth,
@@ -349,13 +395,7 @@ export async function createSandbox(
   );
   const sandboxId = await sandboxIdForWorktree(worktreeId);
   const owner = auth.principal;
-  // One branch for the catalog row, the adopted spec and the checkout: the first chat must
-  // prepare the same branch the workspace prepared.
-  const repository =
-    input.repository === undefined
-      ? undefined
-      : { ...input.repository, branch: input.repository.branch ?? 'main' };
-  const control = getSandboxControlStub(env, sandboxId) as unknown as V1WorkspaceControl;
+  const control = getV1WorkspaceControl(env, sandboxId);
   const prior = await loadWorkspaceForOwner(env, owner, worktreeId);
   if (prior?.deletionStartedAt != null) throw notFound('No such sandbox');
 
@@ -379,9 +419,31 @@ export async function createSandbox(
   const alreadyPreparing =
     adopted?.desiredState === 'preparing' || adopted?.desiredState === 'ready';
   const repositoryCredential =
-    alreadyPreparing || repository === undefined
+    alreadyPreparing || input.repository === undefined
       ? null
-      : await gitCredential(env, auth, repository);
+      : await gitCredential(env, auth, input.repository);
+  // One branch for the catalog row, the adopted spec and the checkout: an explicit branch wins,
+  // an adopted workspace keeps the branch it was prepared with, and a new create resolves the
+  // repository's default. It never silently substitutes `main`.
+  const repositoryBranch =
+    input.repository === undefined
+      ? undefined
+      : (input.repository.branch ??
+        adopted?.spec.repositories[0]?.branch ??
+        (repositoryCredential === null
+          ? undefined
+          : await repositoryDefaultBranch(input.repository, repositoryCredential)));
+  if (input.repository !== undefined && repositoryBranch === undefined) {
+    throw unavailable(
+      'repository_default_branch_unavailable',
+      'The repository default branch is unavailable',
+      2
+    );
+  }
+  const repository =
+    input.repository === undefined || repositoryBranch === undefined
+      ? undefined
+      : { ...input.repository, branch: repositoryBranch };
 
   let revision: number;
   let spec: WorkspaceSpecPayload;
@@ -580,7 +642,7 @@ export async function listSandboxes(
     items: await Promise.all(
       page.map(async row => {
         const sandboxId = await sandboxIdForWorktree(row.worktreeId);
-        const control = getSandboxControlStub(env, sandboxId) as unknown as V1WorkspaceControl;
+        const control = getV1WorkspaceControl(env, sandboxId);
         return sandboxInfo(row, (await readSummary(control, row)).runtime);
       })
     ),
@@ -792,23 +854,3 @@ export async function loadChat(
     orgId: row.orgId,
   };
 }
-
-/** A cheap count of the workspace rows a caller can see, for the options endpoint. */
-export async function countSandboxes(env: Env, auth: V1Auth): Promise<number> {
-  const db = getPgDb(env);
-  const [row] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(cloud_agent_worktrees)
-    .where(
-      and(
-        eq(cloud_agent_worktrees.kilo_user_id, auth.principal.userId),
-        auth.principal.orgId === null
-          ? isNull(cloud_agent_worktrees.organization_id)
-          : eq(cloud_agent_worktrees.organization_id, auth.principal.orgId),
-        eq(cloud_agent_worktrees.version, 2)
-      )
-    );
-  return row?.count ?? 0;
-}
-
-export { assertAccountHealthy };

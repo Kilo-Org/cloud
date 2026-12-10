@@ -10,7 +10,6 @@ import {
   BOT_KEY_PREFIX,
   PAT_PREFIX,
   createVerifier,
-  failureResponse,
   inspectBearerScope,
   type PatLookup,
   type Verifier,
@@ -413,6 +412,8 @@ async function verifyInteractive(
       issuedAt: record.issuedAt,
       exp: claims.exp,
       amr: claims.amr,
+      ...(claims.org === undefined ? {} : { org: claims.org }),
+      ...(claims.sso_org === undefined ? {} : { sso_org: claims.sso_org }),
     },
     scope: candidate as SandboxV1Scope,
     token: workerToken,
@@ -564,23 +565,6 @@ export async function authenticateV1(
   );
 }
 
-/** The public failure answer for a thrown `V1Failure`, with one structured event for a 5xx. */
-export function v1FailureResponse(routeId: V1RouteId, failure: V1Failure): Response {
-  if (failure.status >= 500) {
-    logControlDiagnostic(
-      failure.options.event ?? 'cloud_agent_sandbox_v1_failure',
-      { route: routeId, code: failure.code, ...failure.options.fields },
-      'error'
-    );
-  }
-  return failure.response();
-}
-
-/** One credential's failure answer, keeping the RFC 6750 challenge the verifier built. */
-export function verifierFailureResponse(failure: VerifyFailure): Response {
-  return failureResponse(failure);
-}
-
 /** Recheck the verified credential that issued a single-use preview ticket. */
 export async function revalidatePreviewCredential(
   env: Env,
@@ -607,7 +591,13 @@ export async function revalidatePreviewCredential(
       'POST /v1/sandboxes/:id/previews',
       principal.userId,
       principal.orgId,
-      credential.kind === 'access_token' ? { amr: credential.amr } : undefined
+      credential.kind === 'access_token'
+        ? {
+            amr: credential.amr,
+            ...(credential.org === undefined ? {} : { org: credential.org }),
+            ...(credential.sso_org === undefined ? {} : { sso_org: credential.sso_org }),
+          }
+        : undefined
     );
   }
   return true;

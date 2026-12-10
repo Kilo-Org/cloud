@@ -5,9 +5,8 @@ import {
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { readSandboxV1Allowlist, sandboxV1AllowlistAdmits } from '@kilocode/uts-contracts';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
-import { readEnvironmentReference, verifyProfileOwnership } from '@kilocode/cloud-agent-profile';
-import { TRPCError } from '@trpc/server';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import { getPgDb } from '../db/pg.js';
 import { validateBalanceOnly } from '../balance-validation.js';
@@ -24,8 +23,7 @@ import {
   fetchByocVercelEnrollmentForUser,
 } from '../byoc/vercel-credential-resolver.js';
 import type { Env } from '../types.js';
-import { allowlistAdmits, readAllowlist } from './config.js';
-import { V1Failure, forbidden } from './errors.js';
+import { V1Failure, forbidden, invalid } from './errors.js';
 
 /** The caller of one `/v1` request, after both auth ports agree on it. */
 export type V1Principal = { userId: string; orgId: string | null };
@@ -40,8 +38,13 @@ export type V1ResolvedPlacement = {
   binding: SandboxProviderBinding;
 };
 
-const ALLOCATION_BY_PROVIDER_SIZE: Readonly<
-  Record<V1Provider, Readonly<Record<V1Size, SandboxAllocation>>>
+/**
+ * The one provider table: each provider lists only the sizes that select a distinct allocation.
+ * A size absent here is refused instead of silently sharing another size's allocation, so an
+ * accepted size always reads back as itself.
+ */
+export const PROVIDER_SIZES: Readonly<
+  Record<V1Provider, Readonly<Partial<Record<V1Size, SandboxAllocation>>>>
 > = {
   'aws-ec2': {
     small: 'aws-ec2-4g',
@@ -50,15 +53,24 @@ const ALLOCATION_BY_PROVIDER_SIZE: Readonly<
   },
   vercel: {
     small: 'vercel-small',
-    medium: 'vercel-large',
     large: 'vercel-large',
   },
   'kilo-managed': {
     small: 'cloudflare-containers-standard-3',
-    medium: 'cloudflare-containers-standard-3',
     large: 'cloudflare-containers-standard-4',
   },
 };
+
+const SIZE_BY_ALLOCATION: ReadonlyMap<string, V1Size> = new Map(
+  Object.values(PROVIDER_SIZES).flatMap(bySize =>
+    Object.entries(bySize).map(([size, allocation]) => [allocation, size as V1Size] as const)
+  )
+);
+
+/** The public size one allocation selects, for a sandbox read. */
+export function sizeOf(allocation: string | null): V1Size | null {
+  return allocation === null ? null : (SIZE_BY_ALLOCATION.get(allocation) ?? null);
+}
 
 /** How long one payer's entitlement reads stay cached in the isolate. */
 const ENTITLEMENT_TTL_MS = 60_000;
@@ -73,8 +85,8 @@ function logRefusal(
 }
 
 export function sandboxV1Enabled(env: Env, principal: V1Principal): boolean {
-  return allowlistAdmits(
-    readAllowlist(env.SANDBOX_V1_ENABLED_IDS),
+  return sandboxV1AllowlistAdmits(
+    readSandboxV1Allowlist(env.SANDBOX_V1_ENABLED_IDS),
     principal.userId,
     principal.orgId
   );
@@ -123,8 +135,8 @@ async function managedComputePaid(
   principal: V1Principal,
   allocation?: SandboxAllocation
 ): Promise<boolean> {
-  const managed = readAllowlist(env.SANDBOX_V1_MANAGED_COMPUTE_IDS);
-  if (allowlistAdmits(managed, principal.userId, principal.orgId)) return true;
+  const managed = readSandboxV1Allowlist(env.SANDBOX_V1_MANAGED_COMPUTE_IDS);
+  if (sandboxV1AllowlistAdmits(managed, principal.userId, principal.orgId)) return true;
   const service = managedComputeService(allocation);
   if (service === null) return false;
   try {
@@ -231,8 +243,11 @@ async function byocReady(
   }
 }
 
-function resolveAllocation(provider: V1Provider, size: V1Size | undefined): SandboxAllocation {
-  return ALLOCATION_BY_PROVIDER_SIZE[provider][size ?? 'small'];
+function resolveAllocation(
+  provider: V1Provider,
+  size: V1Size | undefined
+): SandboxAllocation | null {
+  return PROVIDER_SIZES[provider][size ?? 'small'] ?? null;
 }
 
 /**
@@ -256,6 +271,17 @@ export async function resolvePlacement(
     );
   }
   const allocation = resolveAllocation(provider, requested.size);
+  if (allocation === null) {
+    logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+      reason: 'unsupported_size',
+      provider,
+      hasOrganization: principal.orgId !== null,
+    });
+    throw invalid(
+      'unsupported_size',
+      `The ${provider} provider supports sizes ${Object.keys(PROVIDER_SIZES[provider]).join(', ')}`
+    );
+  }
   if (provider === 'kilo-managed') {
     if (!(await managedComputePaid(env, principal, allocation))) {
       logRefusal('cloud_agent_sandbox_v1_admission_refused', {
@@ -359,42 +385,6 @@ export async function loadWorkspaceForOwner(env: Env, principal: V1Principal, wo
     .where(and(sandboxOwnerScope(principal), eq(cloud_agent_worktrees.worktree_id, worktreeId)))
     .limit(1);
   return row ?? null;
-}
-
-export async function assertWorkspaceInputOwnership(
-  env: Env,
-  principal: V1Principal,
-  input: { environmentId?: string; profileId?: string }
-): Promise<void> {
-  if (input.environmentId === undefined && input.profileId === undefined) return;
-  const db = getPgDb(env);
-  const owner =
-    principal.orgId === null
-      ? { type: 'user' as const, id: principal.userId }
-      : { type: 'organization' as const, id: principal.orgId };
-  if (input.environmentId !== undefined) {
-    const environment = await readEnvironmentReference(db, input.environmentId);
-    if (
-      environment === null ||
-      environment.owner.type !== owner.type ||
-      environment.owner.id !== owner.id
-    ) {
-      throw forbidden(
-        'environment_access_denied',
-        'The environment is unavailable to this account'
-      );
-    }
-  }
-  if (input.profileId !== undefined) {
-    try {
-      await verifyProfileOwnership(db, input.profileId, owner);
-    } catch (error) {
-      if (error instanceof TRPCError && error.code === 'NOT_FOUND') {
-        throw forbidden('profile_access_denied', 'The profile is unavailable to this account');
-      }
-      throw error;
-    }
-  }
 }
 
 /** Rechecks the adopted placement before a request uses compute. */

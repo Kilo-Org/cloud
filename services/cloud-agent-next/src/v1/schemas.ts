@@ -1,5 +1,10 @@
 import { z } from 'zod';
 import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
+import {
+  SANDBOX_COMMAND_LIMITS,
+  SANDBOX_FILE_MODE_MAX,
+  sandboxCommandFields,
+} from '../shared/control-plane-protocol.js';
 
 /** The clean public vocabulary of the `/v1` API. No internal provider or harness names leak. */
 export const sandboxProviderSchema = z.enum(['aws-ec2', 'vercel', 'kilo-managed']);
@@ -48,14 +53,12 @@ export const patchSandboxSchema = z
   .describe('Update the sandbox label');
 
 const commandSchema = z.strictObject({
-  argv: z.array(z.string().max(4096)).min(1).max(64),
-  cwd: z.string().max(1024).optional(),
-  env: z.record(z.string().max(128), z.string().max(10000)).optional(),
-  stdin: z
-    .string()
-    .max(1024 * 1024)
+  ...sandboxCommandFields,
+  timeoutSeconds: z
+    .int()
+    .min(1)
+    .max(SANDBOX_COMMAND_LIMITS.timeoutMs / 1000)
     .optional(),
-  timeoutSeconds: z.int().min(1).max(86_400).optional(),
 });
 
 export const processCreateSchema = commandSchema
@@ -78,6 +81,10 @@ export const fileQuerySchema = z
     mode: z
       .string()
       .regex(/^[0-7]{3,4}$/)
+      .refine(
+        value => Number.parseInt(value, 8) <= SANDBOX_FILE_MODE_MAX,
+        'mode must be at most 0777'
+      )
       .optional(),
   })
   .describe('One workspace file path');
@@ -97,9 +104,17 @@ export const fileListQuerySchema = z
 export const changesFileQuerySchema = z
   .strictObject({
     path: z.string().min(1).max(1024),
-    revision: z.string().regex(/^[a-f0-9]{64}$/),
+    revision: z.coerce.number().int().positive(),
   })
-  .describe('One changed file at a change revision');
+  .describe('One changed file at a captured change revision');
+
+export const changesCaptureSchema = z
+  .strictObject({
+    revision: z.number().int().positive(),
+    files: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+  })
+  .describe('The workspace changes at one captured revision');
 
 export const paginationQuerySchema = z
   .strictObject({
@@ -291,23 +306,6 @@ export const interactionSchema = z
 export const interactionsResponse = z
   .strictObject({ items: z.array(interactionSchema) })
   .describe('The pending interactions of one chat');
-
-export const changeSchema = z
-  .strictObject({
-    path: z.string(),
-    status: z.string(),
-    additions: z.int().nullable(),
-    deletions: z.int().nullable(),
-  })
-  .describe('One changed workspace file');
-
-export const auditEventSchema = z
-  .strictObject({
-    at: z.int(),
-    event: z.string(),
-    detail: z.record(z.string(), z.unknown()).nullable(),
-  })
-  .describe('One workspace audit event');
 
 export const errorEnvelopeSchema = z
   .strictObject({

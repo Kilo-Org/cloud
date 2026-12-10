@@ -6,9 +6,7 @@ import type { DeleteHostedWorkspaceSessionParams } from '@kilocode/session-inges
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { createDrizzleClient } from '@kilocode/db/client';
 import {
-  agent_environment_profiles,
   cli_sessions_v2,
-  cloud_agent_environments,
   cloud_agent_worktrees,
   kilocode_users,
   operation_ledgers,
@@ -205,6 +203,10 @@ function http(method: string, path: string, body?: unknown, key?: string, option
   );
 }
 
+let defaultBranchAnswer: { status: number; branch?: string } = { status: 200, branch: 'main' };
+let branchLookupUrls: string[] = [];
+const originalFetch = globalThis.fetch;
+
 const ledgers = () =>
   and(eq(operation_ledgers.kilo_user_id, userId), eq(operation_ledgers.domain, 'sandbox_v1'));
 const worktrees = () => eq(cloud_agent_worktrees.kilo_user_id, userId);
@@ -215,6 +217,18 @@ async function clearRows() {
 }
 
 beforeAll(async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    );
+    if (url.hostname !== 'api.github.com' && url.hostname !== 'gitlab.com') {
+      throw new Error(`Unexpected outbound request ${url.toString()}`);
+    }
+    branchLookupUrls.push(url.toString());
+    return defaultBranchAnswer.status === 200
+      ? Response.json({ default_branch: defaultBranchAnswer.branch ?? 'main' })
+      : new Response('unavailable', { status: defaultBranchAnswer.status });
+  }) as typeof fetch;
   await client.db.insert(kilocode_users).values({
     id: userId,
     google_user_email: `${randomUUID()}@example.test`,
@@ -233,9 +247,12 @@ beforeEach(async () => {
   readSummary.mockReset();
   wake.mockReset();
   vi.mocked(resolvePlacement).mockResolvedValue(managed);
+  defaultBranchAnswer = { status: 200, branch: 'main' };
+  branchLookupUrls = [];
 });
 
 afterAll(async () => {
+  globalThis.fetch = originalFetch;
   await clearRows();
   await client.db
     .delete(organization_memberships)
@@ -318,7 +335,7 @@ it('resumes POST create from the adopted placement when a default changes within
   expect(info).toMatchObject({
     id: publicSandboxId(row.worktree_id),
     provider: managed.provider,
-    size: 'medium',
+    size: 'small',
   });
   expect(summaries.get(sandboxId)?.workspace?.spec.allocation).toBe(managed.allocation);
   expect(resolvePlacement).toHaveBeenCalledOnce();
@@ -330,23 +347,37 @@ it('resumes POST create from the adopted placement when a default changes within
   expect(await replayed.json()).toEqual(info);
 });
 
-it('registers the default branch it prepares for a repository create without a branch', async () => {
+it('resolves the repository default branch for a create without a branch', async () => {
+  defaultBranchAnswer = { status: 200, branch: 'trunk' };
   const created = await http('POST', '/v1/sandboxes', {
     repositories: [{ platform: 'github', fullName: 'o/r' }],
   });
   expect(created.status).toBe(201);
+  expect(branchLookupUrls).toEqual(['https://api.github.com/repos/o/r']);
   const [row] = await client.db.select().from(cloud_agent_worktrees).where(worktrees());
   const sandboxId = await sandboxIdForWorktree(row.worktree_id);
   // The first chat carries the catalog branch, and the Sandbox DO refuses a chat whose branch
   // differs from the prepared checkout.
-  expect(row.git_branch).toBe('main');
+  expect(row.git_branch).toBe('trunk');
   expect(prepare).toHaveBeenCalledExactlyOnceWith(
     sandboxId,
-    expect.objectContaining({ spec: expect.objectContaining({ branch: 'main' }) })
+    expect.objectContaining({ spec: expect.objectContaining({ branch: 'trunk' }) })
   );
   expect(summaries.get(sandboxId)?.workspace?.spec.repositories).toEqual([
-    { fullName: 'o/r', branch: 'main' },
+    { fullName: 'o/r', branch: 'trunk' },
   ]);
+});
+
+it('answers a retryable 503 when the default branch lookup fails', async () => {
+  defaultBranchAnswer = { status: 503 };
+  const response = await http('POST', '/v1/sandboxes', {
+    repositories: [{ platform: 'github', fullName: 'o/r' }],
+  });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({
+    error: { code: 'repository_default_branch_unavailable', retryable: true },
+  });
+  expect(register).not.toHaveBeenCalled();
 });
 
 it('refuses a managed container quota failure and lets the same key retry', async () => {
@@ -545,75 +576,16 @@ it('answers a retryable 503 when the sandbox summary cannot be read on delete', 
   expect(deleteSandboxControl).not.toHaveBeenCalled();
 });
 
-it('checks environment and profile ownership before claiming an operation', async () => {
-  const [environment] = await client.db
-    .insert(cloud_agent_environments)
-    .values({
-      owned_by_organization_id: orgId,
-      name: 'Example environment',
-      platform: 'github',
-      repo_full_name: 'o/r',
-    })
-    .returning({ id: cloud_agent_environments.id });
-  const [profile] = await client.db
-    .insert(agent_environment_profiles)
-    .values({
-      owned_by_user_id: userId,
-      name: 'Example profile',
-    })
-    .returning({ id: agent_environment_profiles.id });
-  try {
-    const foreignEnvironment = await http(
-      'POST',
-      '/v1/sandboxes',
-      { environmentId: environment.id },
-      'references'
-    );
-    expect(foreignEnvironment.status).toBe(403);
-    expect(await foreignEnvironment.json()).toMatchObject({
-      error: { code: 'environment_access_denied' },
-    });
-    const ownedProfile = await http(
-      'POST',
-      '/v1/sandboxes',
-      { profileId: profile.id },
-      'references'
-    );
-    expect(ownedProfile.status).toBe(400);
-    expect(await ownedProfile.json()).toMatchObject({
+it('refuses unsupported environment and profile references before any lookup or claim', async () => {
+  for (const body of [{ environmentId: randomUUID() }, { profileId: randomUUID() }]) {
+    const response = await http('POST', '/v1/sandboxes', body, 'references');
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
       error: { code: 'unsupported_workspace_mode' },
     });
-
-    auth.principal.orgId = orgId;
-    const ownedEnvironment = await http(
-      'POST',
-      '/v1/sandboxes',
-      { environmentId: environment.id },
-      'references'
-    );
-    expect(ownedEnvironment.status).toBe(400);
-    expect(await ownedEnvironment.json()).toMatchObject({
-      error: { code: 'unsupported_workspace_mode' },
-    });
-    const foreignProfile = await http(
-      'POST',
-      '/v1/sandboxes',
-      { profileId: profile.id },
-      'references'
-    );
-    expect(foreignProfile.status).toBe(403);
-    expect(await foreignProfile.json()).toMatchObject({ error: { code: 'profile_access_denied' } });
-    expect(await client.db.select().from(operation_ledgers).where(ledgers())).toEqual([]);
-    expect(register).not.toHaveBeenCalled();
-  } finally {
-    auth.principal.orgId = null;
-    await client.db
-      .delete(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profile.id));
-    await client.db
-      .delete(cloud_agent_environments)
-      .where(eq(cloud_agent_environments.id, environment.id));
   }
+  expect(await client.db.select().from(operation_ledgers).where(ledgers())).toEqual([]);
+  expect(register).not.toHaveBeenCalled();
 });
 
 it('reads live effective organization membership and refuses a soft-deleted organization', async () => {

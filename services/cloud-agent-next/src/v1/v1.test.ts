@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
-import { allowlistAdmits, readAllowlist } from './config.js';
+import { readSandboxV1Allowlist, sandboxV1AllowlistAdmits } from '@kilocode/uts-contracts';
 import {
   assertSandboxV1Enabled,
   assertWorkspaceEntitled,
   managedComputeService,
 } from './admission.js';
-import { sizeOf } from './workspaces.js';
+import { PROVIDER_SIZES, sizeOf } from './admission.js';
 import { V1Failure, v1Error } from './errors.js';
 import { canonicalJson, readIdempotencyKey, requestHash } from './idempotency.js';
 import { authenticateV1 } from './auth.js';
@@ -26,17 +26,19 @@ function workspace(providerBinding: unknown): WorkspaceSpecRecord {
 
 describe('the /v1 rollout allowlist', () => {
   it('admits nobody when unset or empty', () => {
-    expect(readAllowlist(undefined)).toEqual({ any: false, ids: new Set() });
-    expect(readAllowlist('')).toEqual({ any: false, ids: new Set() });
-    expect(allowlistAdmits(readAllowlist(''), 'user-1', null)).toBe(false);
+    expect(readSandboxV1Allowlist(undefined)).toEqual({ any: false, ids: new Set() });
+    expect(readSandboxV1Allowlist('')).toEqual({ any: false, ids: new Set() });
+    expect(sandboxV1AllowlistAdmits(readSandboxV1Allowlist(''), 'user-1', null)).toBe(false);
   });
 
   it('admits a named user or organization, and everyone with *', () => {
-    const list = readAllowlist('user-1, 00000000-0000-4000-8000-000000000001');
-    expect(allowlistAdmits(list, 'user-1', null)).toBe(true);
-    expect(allowlistAdmits(list, 'user-2', '00000000-0000-4000-8000-000000000001')).toBe(true);
-    expect(allowlistAdmits(list, 'user-2', null)).toBe(false);
-    expect(allowlistAdmits(readAllowlist('*'), 'anyone', null)).toBe(true);
+    const list = readSandboxV1Allowlist('user-1, 00000000-0000-4000-8000-000000000001');
+    expect(sandboxV1AllowlistAdmits(list, 'user-1', null)).toBe(true);
+    expect(sandboxV1AllowlistAdmits(list, 'user-2', '00000000-0000-4000-8000-000000000001')).toBe(
+      true
+    );
+    expect(sandboxV1AllowlistAdmits(list, 'user-2', null)).toBe(false);
+    expect(sandboxV1AllowlistAdmits(readSandboxV1Allowlist('*'), 'anyone', null)).toBe(true);
   });
 
   it('refuses every sandbox route until the rollout names the caller', () => {
@@ -86,15 +88,14 @@ describe('the /v1 workspace placement gate', () => {
 });
 
 describe('the /v1 size projection', () => {
-  it('reports the size class each allocation provisions', () => {
-    expect(sizeOf('aws-ec2-4g')).toBe('small');
-    expect(sizeOf('aws-ec2-8g')).toBe('medium');
-    expect(sizeOf('aws-ec2-16g')).toBe('large');
-    expect(sizeOf('vercel-small')).toBe('small');
-    expect(sizeOf('vercel-large')).toBe('large');
-    expect(sizeOf('cloudflare-containers-standard-3')).toBe('medium');
-    expect(sizeOf('cloudflare-containers-standard-4')).toBe('large');
+  it('round-trips every advertised provider and size pair', () => {
+    for (const [provider, bySize] of Object.entries(PROVIDER_SIZES)) {
+      for (const [size, allocation] of Object.entries(bySize)) {
+        expect(sizeOf(allocation), `${provider} ${size}`).toBe(size);
+      }
+    }
     expect(sizeOf('unknown')).toBeNull();
+    expect(sizeOf(null)).toBeNull();
   });
 });
 

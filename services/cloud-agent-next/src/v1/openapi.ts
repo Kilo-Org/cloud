@@ -3,6 +3,7 @@ import { V1_ROUTES, type V1RouteId } from './scopes.js';
 import {
   auditQuerySchema,
   changesFileQuerySchema,
+  changesCaptureSchema,
   chatInfoSchema,
   createChatResponseSchema,
   createChatSchema,
@@ -79,11 +80,13 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     success: { status: 200, schema: meSchema },
   },
   'GET /v1/sandboxes/options': {
-    summary: 'The providers and sizes this caller may create',
+    summary:
+      'The providers and sizes this caller may create. Each provider lists only the sizes that select a distinct allocation',
     success: { status: 200, schema: optionsSchema },
   },
   'POST /v1/sandboxes': {
-    summary: 'Create a blank or repository-backed sandbox',
+    summary:
+      'Create a blank or repository-backed sandbox. A size the provider does not list in options is refused with 400 unsupported_size',
     input: createSandboxSchema.omit({ environmentId: true, profileId: true }).extend({
       repositories: z
         .array(repositorySchema.extend({ platform: z.enum(['github', 'gitlab']) }))
@@ -107,14 +110,18 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'DELETE /v1/sandboxes/:id': { summary: 'Delete a sandbox asynchronously', success: ACCEPTED },
   'POST /v1/sandboxes/:id/start': { summary: 'Start a stopped sandbox', success: ACCEPTED },
   'POST /v1/sandboxes/:id/stop': { summary: 'Stop a running sandbox', success: ACCEPTED },
-  'GET /v1/sandboxes/:id/changes': { summary: 'Read the workspace diff' },
+  'GET /v1/sandboxes/:id/changes': {
+    summary: 'Read the captured workspace change summary (revision, file count and truncation)',
+    success: { status: 200, schema: changesCaptureSchema },
+  },
   'GET /v1/sandboxes/:id/changes/file': {
-    summary: 'Read one changed workspace file',
+    summary: 'Read one changed workspace file from the captured revision the caller names',
     query: changesFileQuerySchema,
     success: BINARY,
   },
   'GET /v1/sandboxes/:id/audit': {
-    summary: 'Read the workspace audit page',
+    summary:
+      'Read the workspace audit page. The durable audit store is deferred, so this returns an empty page until it ships; an empty page is not evidence of no activity',
     query: auditQuerySchema,
   },
   'POST /v1/sandboxes/:id/previews': {

@@ -12,6 +12,10 @@ const previewCredentialSchema = z.discriminatedUnion('kind', [
       kid: z.string().min(1),
       exp: z.number().int().positive(),
       amr: z.array(z.string()).optional(),
+      /** The Kilo organization the credential binds, when it binds one. */
+      org: z.string().min(1).max(128).optional(),
+      /** The WorkOS organization the credential signed through (`sso_org`). */
+      sso_org: z.string().min(1).max(255).optional(),
     })
     .strict(),
   z

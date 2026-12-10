@@ -1,4 +1,3 @@
-import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
 import { createMessageId } from '../session/message-id.js';
 import type { Context, Hono } from 'hono';
 import { TRPCError } from '@trpc/server';
@@ -12,12 +11,13 @@ import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 import { requestContext } from '../request-context.js';
 import { authenticateV1, type V1Auth } from './auth.js';
+import { readChangeFile, readChangesCapture } from './changes.js';
+import type { V1Size } from './admission.js';
 import {
-  assertAccountHealthy,
   assertSandboxV1Enabled,
   assertWorkspaceEntitled,
-  assertWorkspaceInputOwnership,
   entitledProviders,
+  PROVIDER_SIZES,
   sandboxV1Enabled,
 } from './admission.js';
 import { createPreview } from './previews.js';
@@ -39,6 +39,7 @@ import {
 } from './errors.js';
 import {
   auditQuerySchema,
+  changesCaptureSchema,
   changesFileQuerySchema,
   createChatSchema,
   createSandboxSchema,
@@ -97,7 +98,6 @@ import { v1OpenApiDocument } from './openapi.js';
 const SANDBOX_BODY_BYTES = 64 * 1024;
 const EXEC_BODY_BYTES = 128 * 1024;
 const FILE_BYTES = 10 * 1024 * 1024;
-const ME_PATH = '/v1/me';
 
 function json(value: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return Response.json(value, {
@@ -153,24 +153,31 @@ async function sleep(ms: number): Promise<void> {
 async function requireReady(
   env: Env,
   auth: V1Auth,
-  id: string,
+  ready: SandboxHandle,
   request: Request
 ): Promise<SandboxHandle> {
-  let handle = await requireSandbox(env, auth, id);
+  // The caller already resolved and checked this workspace; do not repeat the ownership read and
+  // summary just to learn it is running. A wake or a wait reloads it as the state changes.
+  let handle = ready;
   if (handle.status === 'running') return handle;
   if (handle.status !== 'stopped' && handle.status !== 'starting') {
     requireRunning(handle);
   }
-  if (handle.status === 'stopped') await startSandbox(env, auth, handle);
+  if (handle.status === 'stopped') {
+    await startSandbox(env, auth, handle);
+    handle = await requireSandbox(env, auth, handle.row.worktreeId);
+  }
   const wait = preferWaitSeconds(request);
   if (wait > 0) {
     const deadline = Date.now() + wait * 1000;
     while (Date.now() < deadline) {
       await sleep(400);
-      handle = await requireSandbox(env, auth, id);
+      handle = await requireSandbox(env, auth, handle.row.worktreeId);
       if (handle.status === 'running') return handle;
       if (handle.runtime?.workspace?.lastError === 'quota_exceeded') requireRunning(handle);
-      if (handle.status === 'failed' || handle.status === 'stopped') break;
+      // A workspace that failed or stopped during the wait cannot still be starting, so its
+      // terminal refusal answers now instead of another retryable sandbox_starting.
+      if (handle.status === 'failed' || handle.status === 'stopped') requireRunning(handle);
     }
   }
   throw new V1Failure(503, 'sandbox_starting', 'The sandbox is starting', {
@@ -246,7 +253,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
           providers: providers.map(provider => ({
             provider: provider.provider,
             persistence: provider.persistence,
-            sizes: ['small', 'medium', 'large'],
+            sizes: Object.keys(PROVIDER_SIZES[provider.provider]) as V1Size[],
           })),
           defaultProvider: providers[0]?.provider ?? null,
           idleTimeoutSeconds: { min: 60, max: 1800, default: 600 },
@@ -260,7 +267,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         createSandboxSchema,
         await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES)
       );
-      await assertWorkspaceInputOwnership(c.env, auth.principal, body);
       if (body.environmentId !== undefined || body.profileId !== undefined) {
         throw invalid(
           'unsupported_workspace_mode',
@@ -399,15 +405,9 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const auth = requireAuth(c);
       const handle = await requireSandbox(c.env, auth, id);
       await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-      const changes = await handle.control.getWorkspaceChanges();
-      if (!changes.ok) throw controlError(changes.error);
-      const revision = await requestHash(changes.diff);
-      return json({
-        revision,
-        files: changes.files,
-        truncated: changes.truncated,
-        ...(auth.scope === SANDBOX_V1_SCOPES.use ? { diff: changes.diff } : {}),
-      });
+      return json(
+        changesCaptureSchema.parse(await readChangesCapture(c.env, auth, handle.row.worktreeId))
+      );
     },
 
     'GET /v1/sandboxes/:id/changes/file': async c => {
@@ -417,23 +417,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const query = parseQuery(changesFileQuerySchema, url);
       const handle = await requireSandbox(c.env, auth, id);
       await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-      requireRunning(handle);
-      const changes = await handle.control.getWorkspaceChanges();
-      if (!changes.ok) throw controlError(changes.error);
-      if ((await requestHash(changes.diff)) !== query.revision) {
-        throw new V1Failure(409, 'revision_mismatch', 'The workspace changes revision has changed');
-      }
-      const file = await handle.control.readWorkspaceFile(query.path);
-      if (!file.ok) throw controlError(file.error);
-      return new Response(file.value, {
-        status: 200,
-        headers: {
-          'content-type': 'application/octet-stream',
-          'content-length': String(file.value.byteLength),
-          'cache-control': 'no-store',
-          etag: `"${query.revision}"`,
-        },
-      });
+      return await readChangeFile(c.env, auth, handle.row.worktreeId, query.path, query.revision);
     },
 
     'GET /v1/sandboxes/:id/audit': async c => {
@@ -475,7 +459,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       if (claim?.kind === 'replay') return replayResponse(claim);
       try {
         await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-        const ready = await requireReady(c.env, auth, id, c.req.raw);
+        const ready = await requireReady(c.env, auth, handle, c.req.raw);
         const started = await ready.control.startWorkspaceProcess({
           ...processInput(body, claim?.resourceId),
           ...(claim === null
@@ -584,7 +568,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       }
       try {
         await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-        const ready = await requireReady(c.env, auth, id, c.req.raw);
+        const ready = await requireReady(c.env, auth, handle, c.req.raw);
         const input = {
           ...processInput(body, claim?.resourceId),
           ...(claim === null
@@ -663,7 +647,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const query = parseQuery(fileQuerySchema, new URL(c.req.url));
       const handle = await requireSandbox(c.env, auth, id);
       await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-      const ready = await requireReady(c.env, auth, id, c.req.raw);
+      const ready = await requireReady(c.env, auth, handle, c.req.raw);
       const declared = Number(c.req.header('content-length') ?? '0');
       if (Number.isFinite(declared) && declared > FILE_BYTES) {
         throw new V1Failure(413, 'payload_too_large', 'Files are at most 10 MiB');
@@ -693,7 +677,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const query = parseQuery(fileReadQuerySchema, new URL(c.req.url));
       const handle = await requireSandbox(c.env, auth, id);
       await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-      const ready = await requireReady(c.env, auth, id, c.req.raw);
+      const ready = await requireReady(c.env, auth, handle, c.req.raw);
       const removed = await ready.control.removeWorkspacePath(query.path);
       if (!removed.ok) throw controlError(removed.error);
       return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
@@ -741,7 +725,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       }
       try {
         await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-        await assertAccountHealthy(c.env, auth.principal.userId);
         await assertBalance(c.env, auth);
         const created = await createChat(
           c.env,
@@ -957,7 +940,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
           v1Auths.set(c.req.raw, auth);
           if (auth !== null && !V1_ENTITLEMENT_EXEMPT_ROUTES.has(route.id)) {
             assertSandboxV1Enabled(c.env, auth.principal);
-            await assertAccountHealthy(c.env, auth.principal.userId);
           }
         }
         return await handler(c);
@@ -1132,4 +1114,4 @@ async function listChats(
     }));
 }
 
-export { ME_PATH, V1_PUBLIC_ROUTE_IDS };
+export { V1_PUBLIC_ROUTE_IDS };

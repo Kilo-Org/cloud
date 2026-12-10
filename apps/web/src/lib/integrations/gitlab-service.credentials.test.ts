@@ -3725,6 +3725,60 @@ describe('GitLab encrypted credential persistence', () => {
     });
   });
 
+  it('reports a credential rejected by the create-path access-level check as a reconnect error', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      created_by: user.id,
+      is_enabled: true,
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42] },
+    });
+    const grantId = randomUUID();
+    mockCreateGitForgeGrant.mockResolvedValueOnce({ kind: 'created', grantId });
+    mockFetchGitLabProjectAccessLevel.mockRejectedValueOnce(
+      new GitLabAuthenticationError(
+        42,
+        401,
+        'GitLab rejected the credential while reading the access level of project 42 (HTTP 401).'
+      )
+    );
+
+    await expect(
+      enrollSelectedGitLabProjects({ type: 'user', id: user.id }, user.id)
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message:
+        'GitLab rejected the connected credential. Reconnect the GitLab integration and try again.',
+    });
+
+    expect(mockFetchGitLabProjectAccessLevel).toHaveBeenCalledTimes(1);
+    expect(mockCreateProjectAccessToken).not.toHaveBeenCalled();
+    expect(
+      await db
+        .select()
+        .from(platform_access_token_credentials)
+        .where(
+          and(
+            eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+            isNotNull(platform_access_token_credentials.provider_resource_id)
+          )
+        )
+    ).toEqual([]);
+    const [after] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    expect(readGitLabForgeGrantBinding(after?.metadata)).toBeNull();
+  });
+
   it('reports a refused project token role as a permission error', async () => {
     const user = await insertTestUser();
     const connected = await connectWithPAT(

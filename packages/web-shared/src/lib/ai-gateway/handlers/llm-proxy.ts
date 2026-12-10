@@ -615,6 +615,7 @@ export async function handleLlmProxyRequest(
     has_tools: (requestBodyParsed.body.tools?.length ?? 0) > 0,
     feature,
     auto_model: autoModel,
+    custom_router_id: modelResolution.kind === 'routed' ? modelResolution.customRouterId : null,
     routing_usage: modelResolution.kind === 'routed' ? modelResolution.routingUsage : null,
     clientRequestId: headers.clientRequestId,
     usageId,

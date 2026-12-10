@@ -50,6 +50,7 @@ export const usage: UsageRecordRequest = {
     client_request_id: null,
     mode: null,
     auto_model: null,
+    custom_router_id: null,
     reasoning_setting: null,
     inference_region: null,
     market_cost: null,

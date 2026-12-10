@@ -448,6 +448,82 @@ describe('migration 0455 makes the webhook event bodies nullable', () => {
   });
 });
 
+describe('migration 0471 adds the custom router id to usage metadata', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0471_custom_router_usage_id.sql'),
+    'utf8'
+  );
+  const chunks = migration
+    .split('--> statement-breakpoint')
+    .map(chunk => chunk.replace(/^\s*--.*$/gm, '').trim())
+    .filter(Boolean);
+  const doBlock = chunks.find(chunk => chunk.includes('DO $$'));
+
+  it('retries the lock in its own short transaction', () => {
+    // Replay the transaction boundaries the migrator executes, as in the 0370 test.
+    const transactions: string[][] = [[]];
+    let open = true;
+    for (const chunk of chunks) {
+      if (chunk === 'COMMIT;') {
+        open = false;
+        continue;
+      }
+      if (chunk === 'BEGIN;') {
+        transactions.push([]);
+        open = true;
+        continue;
+      }
+      if (open) transactions.at(-1)!.push(chunk);
+      else transactions.push([chunk]);
+    }
+
+    // The migrator inserts the recording row inside the transaction this last BEGIN opens.
+    expect(chunks.at(-1)).toBe('BEGIN;');
+    expect(chunks.slice(0, 2)).toEqual(['COMMIT;', 'BEGIN;']);
+
+    const altering = transactions.filter(statements =>
+      statements.some(statement => statement.includes('ALTER TABLE "microdollar_usage_metadata"'))
+    );
+    expect(altering).toHaveLength(1);
+    const statements = altering[0]!;
+    const lockTimeout = statements.findIndex(statement =>
+      statement.startsWith('SET LOCAL lock_timeout')
+    );
+    const alter = statements.findIndex(statement => statement.includes('ALTER TABLE'));
+    expect(lockTimeout).toBeGreaterThan(-1);
+    expect(lockTimeout).toBeLessThan(alter);
+
+    expect(doBlock).toBeDefined();
+    expect(statements.filter(statement => statement.includes('ALTER TABLE'))).toEqual([doBlock]);
+    expect(doBlock).toContain(
+      'ALTER TABLE "microdollar_usage_metadata" ADD COLUMN "custom_router_id" uuid;'
+    );
+    // A guard on the column itself skips a retry without taking a lock on the table.
+    expect(doBlock).toContain('pg_attribute');
+    expect(doBlock).toContain('lock_not_available');
+    expect(doBlock).toMatch(/END \$\$;$/);
+  });
+
+  it('takes no lock on a retry', async () => {
+    const rollback = new Error('rollback microdollar_usage_metadata migration retry');
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        await tx.execute(sql.raw(doBlock!));
+
+        const locks = await tx.execute<{ mode: string }>(sql`
+          SELECT mode FROM pg_locks
+          WHERE pid = pg_backend_pid()
+            AND locktype = 'relation'
+            AND relation = 'public.microdollar_usage_metadata'::regclass
+            AND mode = 'AccessExclusiveLock'
+        `);
+        expect(locks.rows).toEqual([]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+});
+
 it('migration 0384 keeps insert-triggered autovacuum frequent on microdollar_usage', async () => {
   const result = await schemaTestDb.db.execute<{ reloptions: string[] | null }>(sql`
     SELECT reloptions FROM pg_class WHERE oid = to_regclass('public.microdollar_usage')

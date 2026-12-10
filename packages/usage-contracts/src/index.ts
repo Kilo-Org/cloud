@@ -71,6 +71,10 @@ const CoreUsageSchema = z.object({
   project_id: z.string().nullable(),
 });
 
+// The saved pool selected at dispatch, on gateway answer rows only; classifier rows and answers
+// from older tokens leave it unknown. A UUID, because a deleted pool's slug can be reused.
+export const CustomRouterUsageIdSchema = z.uuid().nullable().default(null).catch(null);
+
 const UsageMetadataSchema = z.object({
   ...RoutingUsageMetadataSchema.shape,
   id: z.string(),
@@ -101,6 +105,7 @@ const UsageMetadataSchema = z.object({
   client_request_id: z.string().nullable().default(null),
   mode: z.string().nullable(),
   auto_model: z.string().nullable(),
+  custom_router_id: CustomRouterUsageIdSchema,
   // Like bouncer_usage_event, older gateway senders omit this additive field.
   // Default it to null so parsed metadata still satisfies UsageMetaData.
   reasoning_setting: z.string().nullable().default(null),

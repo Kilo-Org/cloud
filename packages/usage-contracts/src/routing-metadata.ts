@@ -51,6 +51,7 @@ export const CLASSIFICATION_SOURCE_CODES = { fresh: 1, cache: 2, sticky: 3 } as 
 export const SWITCH_REASON_CODES = { threshold: 1, cost: 2, capability: 3 } as const;
 
 export const ROUTING_MODE_CODES = { cost_per_accuracy: 1, best_accuracy: 2, cheapest: 3 } as const;
+// A custom pool's owner scope (org or user); for a built-in tier, where its mode setting came from.
 export const ROUTING_MODE_SOURCE_CODES = { org: 1, user: 2, default: 3 } as const;
 export const ROUTING_MODE_OVERRIDE_CODES = {
   low_confidence: 1,
@@ -94,6 +95,7 @@ export const RoutingCandidatesSchema = z
 
 // Optional analytics codes must not reject a billing record during a rolling deploy.
 // Output types still contain only known codes or null; malformed/future values become unknown.
+// Gateway-observed answers only: a CLI-only selection never reaches usage and is not counted.
 export const RoutingUsageMetadataSchema = z.object({
   fresh_pick_mode: z
     .union(Object.values(ROUTING_MODE_CODES).map(code => z.literal(code)))
@@ -180,3 +182,10 @@ export const RoutingUsageMetadataSchema = z.object({
 });
 
 export type RoutingUsageMetadata = z.infer<typeof RoutingUsageMetadataSchema>;
+
+export const AnswerRoutingUsageSchema = RoutingUsageMetadataSchema.omit({
+  parent_session_id: true,
+});
+export type AnswerRoutingUsage = z.infer<typeof AnswerRoutingUsageSchema>;
+export const DecisionRoutingUsageSchema = AnswerRoutingUsageSchema.omit({ routing_outcome: true });
+export type DecisionRoutingUsage = z.infer<typeof DecisionRoutingUsageSchema>;

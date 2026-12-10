@@ -23,6 +23,7 @@ import {
   type MirrorPayload,
 } from '@kilocode/auto-routing-contracts';
 import type { OrganizationRole } from '@kilocode/db';
+import { projectCustomRouterRoutingUsage } from '@kilocode/usage-contracts/routing-usage-projection';
 import { formatError } from '@kilocode/worker-utils';
 import { canSpendPaidUsage } from '@kilocode/worker-utils/account-access';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
@@ -291,7 +292,8 @@ export const publicDecideHandler = publicHandler(async c => {
       requestContext(c)
     )
   );
-  const decision = publicCustomRouterDecision(customRouterDecision(routing, run));
+  const selected = customRouterDecision(routing, run);
+  const decision = publicCustomRouterDecision(selected);
   // The verifier re-reads this pool on the primary and compares the signed dispatch with the
   // saved entry. A gateway dispatch signs the entry it names; a retirement fallback is only
   // meaningful with the saved pin it was proven against, so an unproven marker is never signed.
@@ -333,11 +335,16 @@ export const publicDecideHandler = publicHandler(async c => {
       DEPENDENCY_RETRY_AFTER_SECONDS
     );
   }
+  const routingUsage = projectCustomRouterRoutingUsage({
+    decision: selected,
+    classifierResult: run.response.classifierResult,
+  });
   const decisionId = await signAutoDecision(
     {
       userId: caller.userId,
       organizationId: caller.organizationId,
       routerModelId: request.model,
+      ...(decision.entry.kind === 'gateway' ? { customRouterId: router.id } : {}),
       model: decision.model,
       variant: decision.variant,
       expiresAt: Date.now() + AUTO_DECISION_TTL_MS,
@@ -352,8 +359,25 @@ export const publicDecideHandler = publicHandler(async c => {
           }
         : {}),
     },
-    await readAutoRoutingSecret(c.env, 'AUTO_ROUTING_DECISION_SECRET', requestContext(c))
+    await readAutoRoutingSecret(c.env, 'AUTO_ROUTING_DECISION_SECRET', requestContext(c)),
+    // The header-carried record omits the candidate list; its count stays.
+    routingUsage === null
+      ? undefined
+      : JSON.stringify({ ...routingUsage, routing_candidates: null })
   );
+  if (decision.entry.kind === 'client') {
+    console.log(
+      JSON.stringify({
+        event: 'auto_routing_client_selection',
+        customRouterId: router.id,
+        routerModelId: request.model,
+        organizationId: caller.organizationId,
+        entry: decision.entry,
+        variant: decision.variant,
+        fallback: decision.fallback,
+      })
+    );
+  }
   return c.json({ decision, decisionId } satisfies CustomRouterDecideResponse);
 });
 

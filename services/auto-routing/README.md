@@ -2,7 +2,7 @@
 
 ## Decision candidate reporting
 
-Auto Efficient and Frontier attach decision-time context in `routing`. `candidates` reports the
+Auto Efficient, Frontier and custom pools attach decision-time context in private `routing`. `candidates` reports the
 first 10 candidates in engine order after eligibility filters, variant mapping and any request
 repricing. `candidateCount` is that full set's size after those steps, before the reporting cap.
 The cap is owned by `MAX_ROUTING_RECORD_CANDIDATES` in `@kilocode/auto-routing-contracts` and used
@@ -90,6 +90,26 @@ RPC currently requires a selection. Candidate comparisons are covered by T26.
 If the private route is missing on an older worker, the gateway returns 503. A missing
 comparison leaves the prediction available. A successful classification without an eligible
 pick returns `model: null`, which the client displays as unavailable.
+
+## Custom pool usage (Phase 2)
+
+The internal `/decide` and CLI-facing `/v1/decide` routes share the pool's classifier cache. Both
+paths project the selected decision onto the same usage fields. The direct path returns the
+private decision to the gateway. A CLI gateway pick carries the projected fields, without the
+candidate list, in the signed `v1` token as an optional AES-GCM record. Its plaintext is capped at
+`MAX_AUTO_DECISION_RECORD_BYTES` (2 KiB); a larger record is omitted and the token still signs. The encryption key is derived from the decision secret
+with its own HKDF context. The gateway opens the record after it verifies the caller, model and
+saved pool. Older tokens still authorize a dispatch with unknown reporting fields. Older gateways
+accept the signed dispatch and ignore the optional encrypted record.
+
+New CLI gateway decisions also sign the immutable saved pool UUID. The gateway checks it at
+redemption and carries it into observed usage. A token predating that field can still dispatch
+under its existing checks, with unknown pool identity in usage.
+
+CLI-only picks emit `auto_routing_client_selection` after the final selection, including pool
+fallbacks. This event records the selection and its pool. The worker bills classification
+separately when charged. The gateway observes no client inference, so selection events carry
+no answer spend, tokens or serving result.
 
 ## Internal route authentication
 

@@ -409,17 +409,17 @@ export async function resolveSessionShareToken(
     includeNewMessages,
     syncRevision:
       payload.version === SESSION_SHARE_TOKEN_VERSION ? (payload.sync_revision ?? null) : null,
-    nativePublication:
-      payload.version === SESSION_SHARE_TOKEN_VERSION && payload.native_publication === true,
+    nativePublication,
   };
 
   if (cloudAgentSessionId === null) return resolved;
 
   // A hosted share shows the effective hosted title and repository, never the stale legacy copy.
-  // A frozen share uses only the title signed when it was published: a later rename must never
-  // reach it, and a publication without a title stays untitled. A live share reads the summary.
-  const frozenTitle =
-    payload.version === SESSION_SHARE_TOKEN_VERSION ? (payload.frozen_title ?? null) : null;
+  // A native frozen share uses only the title signed when it was published: a later rename must
+  // never reach it, and a publication without a title stays untitled. A pre-cutover frozen token
+  // predates that claim, so it keeps the title its own legacy row resolves. A live share reads
+  // the summary.
+  const frozenTitle = nativePublication ? (payload.frozen_title ?? null) : null;
   const [title, repository] = await Promise.all([
     includeNewMessages
       ? readHostedShareTitle(
@@ -431,7 +431,7 @@ export async function resolveSessionShareToken(
           },
           ctx
         )
-      : Promise.resolve(frozenTitle),
+      : Promise.resolve(nativePublication ? frozenTitle : resolved.title),
     shareLookupRead(() =>
       findHostedSessionRepository(db, {
         kiloUserId: resolved.kiloUserId,

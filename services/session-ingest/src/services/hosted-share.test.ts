@@ -78,12 +78,15 @@ function sessionSyncBinding(options: {
 }): {
   binding: Fetcher;
   paths: string[];
+  signals: Array<AbortSignal | null | undefined>;
 } {
   const paths: string[] = [];
+  const signals: Array<AbortSignal | null | undefined> = [];
   const binding = {
-    fetch: async (input: RequestInfo | URL) => {
+    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input instanceof Request ? input.url : input));
       paths.push(url.pathname);
+      signals.push(init?.signal);
       if (url.pathname === `/v1/sessions/${SESSION_ID}`) {
         return Response.json(state(6, 2));
       }
@@ -105,7 +108,7 @@ function sessionSyncBinding(options: {
       return Response.json({ error: { code: 'not_found', message: 'not found' } }, { status: 404 });
     },
   } as unknown as Fetcher;
-  return { binding, paths };
+  return { binding, paths, signals };
 }
 
 const identity = { sessionId: SESSION_ID, userId: USER_ID, organizationId: null };
@@ -194,6 +197,51 @@ describe('hosted share transcript', () => {
     if (read.kind !== 'snapshot') throw new Error('expected a snapshot');
     const body = JSON.parse(read.body) as { messages: { info: { id: string } }[] };
     expect(body.messages.map(message => message.info.id)).toEqual(['msg_published', 'msg_late']);
+  });
+
+  it('fails a public read closed when the entity response exceeds its bound', async () => {
+    const { binding } = sessionSyncBinding({
+      withLateBatch: false,
+      extraEntities: [
+        entity('message', 'msg_oversized', 4, {
+          id: 'msg_oversized',
+          type: 'user',
+          time: { created: 3 },
+          text: 'x'.repeat(9 * 1024 * 1024),
+        }),
+      ],
+    });
+
+    await expect(
+      readHostedShareTranscript(envWith(binding), {
+        ...identity,
+        ...publication,
+        includeNewMessages: true,
+        syncRevision: null,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
+  });
+
+  it('cancels a public read when the viewer disconnects before it starts', async () => {
+    const { binding, paths } = sessionSyncBinding({ withLateBatch: true });
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      readHostedShareTranscript(
+        envWith(binding),
+        {
+          ...identity,
+          ...publication,
+          includeNewMessages: true,
+          syncRevision: null,
+        },
+        undefined,
+        controller.signal
+      )
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
+    // The native reader rejects on the aborted signal before it sends any request.
+    expect(paths).toEqual([]);
   });
 
   it('reads published attachments through the bounded asset reader', async () => {

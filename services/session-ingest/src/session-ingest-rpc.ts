@@ -24,6 +24,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import {
+  activeOrganizationAccessSql,
   activeOrganizationJoinCondition,
   hasOrganizationAccess,
   organizationMembershipJoinCondition,
@@ -1766,7 +1767,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
             WHERE entry->>'sessionId' = ${params.kiloSessionId}
           )`,
           params.organizationId === undefined
-            ? undefined
+            ? activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, params.kiloUserId)
             : params.organizationId === null
               ? isNull(cloud_agent_worktrees.organization_id)
               : eq(cloud_agent_worktrees.organization_id, params.organizationId)

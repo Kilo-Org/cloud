@@ -10,7 +10,7 @@ import {
   organization_memberships,
   organizations,
 } from '@kilocode/db/schema';
-import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
 import {
   activeOrganizationAccessSql,
   activeOrganizationJoinCondition,
@@ -439,25 +439,31 @@ export async function checkWorkspaceChatTarget(
 ): Promise<keyof typeof workspaceChatTargetErrors | null> {
   const [workspace] = await db
     .select({
-      worktreeId: cloud_agent_worktrees.worktree_id,
-      userId: cloud_agent_worktrees.kilo_user_id,
-      organizationId: cloud_agent_worktrees.organization_id,
       deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
       sessionManifest: cloud_agent_worktrees.session_manifest,
     })
     .from(cloud_agent_worktrees)
     .where(
-      manifestContains(
-        cloud_agent_worktrees.session_manifest,
-        'cloudAgentSessionId',
-        cloudAgentSessionId
+      and(
+        // A manifest entry's runtime id is client-supplied when its chat is created, so another
+        // owner's entry is a claim, not ownership evidence: only the caller's own workspace can
+        // answer for this caller. The deterministic order keeps the answer stable when a runtime id
+        // appears in more than one of the caller's manifests.
+        eq(cloud_agent_worktrees.kilo_user_id, userId),
+        organizationId === null
+          ? isNull(cloud_agent_worktrees.organization_id)
+          : eq(cloud_agent_worktrees.organization_id, organizationId),
+        manifestContains(
+          cloud_agent_worktrees.session_manifest,
+          'cloudAgentSessionId',
+          cloudAgentSessionId
+        )
       )
     )
+    .orderBy(asc(cloud_agent_worktrees.worktree_id))
     .limit(1);
 
   if (workspace !== undefined) {
-    if (workspace.userId !== userId) return 'not_owner';
-    if (workspace.organizationId !== organizationId) return 'scope_mismatch';
     const member = manifestMembers(workspace.sessionManifest).find(
       entry => entry.cloudAgentSessionId === cloudAgentSessionId
     );

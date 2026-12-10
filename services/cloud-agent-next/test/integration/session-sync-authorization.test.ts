@@ -270,7 +270,8 @@ describe('Session Sync descendant authorization', () => {
       userID: f.userId,
       expiresAt: expect.any(Number),
     });
-    expect(statement).toHaveLength(2);
+    // Only the owner lookup runs: the native lineage proves the member root.
+    expect(statement).toHaveLength(1);
     expect(calls).toEqual([
       [f.kiloSessionId, childId],
       [memberRoot, childId],
@@ -285,7 +286,7 @@ describe('Session Sync descendant authorization', () => {
       userID: f.userId,
       expiresAt: expect.any(Number),
     });
-    expect(statements).toHaveLength(2);
+    expect(statements).toHaveLength(1);
     expect(calls).toEqual([[f.kiloSessionId, childId]]);
   });
 
@@ -348,17 +349,21 @@ describe('Session Sync descendant authorization', () => {
       userID: f.userId,
       expiresAt: expect.any(Number),
     });
-    expect(statements).toHaveLength(2);
+    // The caller's own manifest entry is membership, not an ownership proof: the owner lookup and
+    // the native lineage decide, so no manifest statement runs.
+    expect(statements).toHaveLength(1);
     expect(calls).toEqual([[f.kiloSessionId, childId]]);
   });
 
-  it('rejects a manifest that belongs to another user before reading lineage', async () => {
+  it('does not let another user manifest entry veto the owner upload', async () => {
     const f = await fixture({
       scopeId: 'synthetic-scope',
       expectedOrganizationId: null,
       memberRootKiloSessionIds: [memberRoot],
       memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
     });
+    // The runtime id in a manifest entry is client-supplied when its chat is created, so another
+    // owner's entry names the session without owning it.
     postgres({
       workspace: {
         userId: 'synthetic-other-owner',
@@ -367,8 +372,11 @@ describe('Session Sync descendant authorization', () => {
       },
     });
     const calls = await spyDescendant(f, true);
-    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toBeNull();
-    expect(calls).toEqual([]);
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
+      userID: f.userId,
+      expiresAt: expect.any(Number),
+    });
+    expect(calls).toEqual([[f.kiloSessionId, childId]]);
   });
 
   it('asks the uploader to retry while descendant lineage is not stored yet', async () => {

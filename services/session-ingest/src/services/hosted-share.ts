@@ -30,6 +30,13 @@ import { readSessionIngestSecret, type SessionIngestSecretsEnv } from '../secret
 
 const SESSION_SYNC_ORIGIN = 'https://session-sync';
 const SESSION_SYNC_TRANSCRIPT_PATH = /^\/v1\/sessions\/[^/]+(?:\/entities|\/blobs\/[0-9a-f]{64})?$/;
+/**
+ * A public transcript read is anonymous, so it is bounded: the entity response is buffered and
+ * projected in one Worker request, and the attachments it names are bounded separately. The
+ * retired ingest snapshot capped only the session info; a whole transcript needs a larger bound,
+ * and this one keeps a single share from exhausting the request's memory.
+ */
+const MAX_TRANSCRIPT_RESPONSE_BYTES = 8 * 1024 * 1024;
 
 export type HostedShareEnv = SessionIngestSecretsEnv & {
   SESSION_SYNC?: Fetcher;
@@ -112,7 +119,18 @@ function transcriptFetch(binding: Fetcher, token: string): TranscriptFetch {
 function transcriptRequest(fetch: TranscriptFetch): TranscriptRequest {
   return async <T>(path: string, init?: RequestInit): Promise<T> => {
     const response = await fetch(path, init);
-    const text = await response.text();
+    let text: string;
+    if (response.body === null) {
+      text = '';
+    } else {
+      const read = await readBoundedStream(response.body, MAX_TRANSCRIPT_RESPONSE_BYTES);
+      if (!read.ok) {
+        throw Object.assign(new Error('The Session Sync transcript response is too large'), {
+          code: 'response_too_large',
+        });
+      }
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes);
+    }
     const body: unknown = text === '' ? null : JSON.parse(text);
     if (!response.ok) {
       const rawCode =
@@ -202,7 +220,9 @@ export async function readHostedShareTranscript(
     /** The signed publication time in epoch milliseconds; null for a live legacy link. */
     sharedAtMs: number | null;
   },
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  /** The viewer's request: a disconnect cancels the entity pages and attachment reads. */
+  signal?: AbortSignal
 ): Promise<HostedShareTranscript> {
   const frozen = !share.includeNewMessages;
   if (frozen && share.syncRevision === null) {
@@ -219,7 +239,7 @@ export async function readHostedShareTranscript(
     const snapshot = await fetchNativeSnapshot(
       transcriptRequest(sessionSyncFetch),
       share.sessionId,
-      undefined,
+      signal,
       transcriptAssetReader(sessionSyncFetch),
       undefined,
       frozen ? { maxRevision: share.syncRevision ?? undefined } : {}

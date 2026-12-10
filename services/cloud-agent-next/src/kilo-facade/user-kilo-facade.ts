@@ -5,6 +5,7 @@ import {
   cloudAgentWorktreeIdSchema,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
   validateKiloSdkMessagesCursor,
+  type CloudAgentRootSessionsPage,
 } from '@kilocode/session-ingest-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { TRPCError } from '@trpc/server';
@@ -1764,6 +1765,38 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
   /** Per subscriber, one live-only tail for every owned control root. */
   private readonly globalNativeTails = new Map<string, Map<string, { close(): void }>>();
   private readonly globalRefreshes = new Map<string, Promise<void>>();
+  /**
+   * One successful global root page for this facade's user, reused for one refresh window.
+   * Subscribers refresh every `GLOBAL_NATIVE_REFRESH_INTERVAL_MS`, and the page spans the personal
+   * index plus every accessible organization, so the fans-out read is shared instead of repeated
+   * per subscriber. A failed read is not cached, so the next refresh retries it.
+   */
+  private globalRootPage: {
+    userId: string;
+    readAt: number;
+    page: CloudAgentRootSessionsPage;
+  } | null = null;
+
+  private async readGlobalRootPage(userId: string): Promise<CloudAgentRootSessionsPage | null> {
+    const now = Date.now();
+    const cached = this.globalRootPage;
+    if (
+      cached !== null &&
+      cached.userId === userId &&
+      now - cached.readAt < GLOBAL_NATIVE_REFRESH_INTERVAL_MS
+    ) {
+      return cached.page;
+    }
+    const page = await listHostedRootSessions(this.env, undefined, {
+      userId,
+      // An unbound subscriber tails every root it can reach, as the retired reader did. Each
+      // bound request stays scoped to its tenant.
+      organizationId: undefined,
+      limit: 100,
+    });
+    if (page !== null) this.globalRootPage = { userId, readAt: now, page };
+    return page;
+  }
 
   async fetch(request: Request): Promise<Response> {
     const userId = request.headers.get(KILO_FACADE_USER_ID_HEADER);
@@ -2061,13 +2094,7 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     openNativeTail: KiloFacadeNativeTailOpener
   ): Promise<void> {
     if (!this.subscribers.has(subscriberId)) return;
-    const page = await listHostedRootSessions(this.env, undefined, {
-      userId,
-      // An unbound subscriber tails every root it can reach, as the retired reader did. Each
-      // bound request stays scoped to its tenant.
-      organizationId: undefined,
-      limit: 100,
-    });
+    const page = await this.readGlobalRootPage(userId);
     // An unavailable list must not close a live tail: keep what the subscriber already has.
     if (page === null) return;
     const roots = page.items;

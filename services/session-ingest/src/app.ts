@@ -293,7 +293,8 @@ app.get('/session/:shareToken', async c => {
         createdAt: sharedSession.createdAt,
         sharedAtMs: sharedSession.sharedAtMs,
       },
-      requestContext(c)
+      requestContext(c),
+      c.req.raw.signal
     );
     if (transcript.kind === 'snapshot') {
       return c.body(transcript.body, 200, {

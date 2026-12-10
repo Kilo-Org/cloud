@@ -6,8 +6,8 @@ import {
   type CloudAgentRunnerAuthorization,
   type CloudAgentSyncAuthorization,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
-import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from './db/pg.js';
 import { readRuntimeCredentialProxyGrant } from './sandbox-session/session-rpc.js';
@@ -155,28 +155,10 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
     ];
     if (sessionID !== undefined && !roots.includes(sessionID)) {
       const db = getPgDb(this.env);
-      // Foreign-owner proof first: a workspace or legacy row that names the uploaded session for
-      // another user denies before any runtime lineage runs.
-      const [workspace] = await db
-        .select({
-          userId: cloud_agent_worktrees.kilo_user_id,
-          organizationId: cloud_agent_worktrees.organization_id,
-        })
-        .from(cloud_agent_worktrees)
-        .where(
-          sql`EXISTS (
-            SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-            WHERE entry->>'sessionId' = ${sessionID}
-          )`
-        )
-        .limit(1);
-      if (
-        workspace !== undefined &&
-        (workspace.userId !== claims.userId ||
-          workspace.organizationId !== (credential.organizationId ?? null))
-      ) {
-        return null;
-      }
+      // Foreign-owner proof: only the retired session row carries ownership evidence. A workspace
+      // manifest entry's runtime id is client-supplied when its chat is created, so another
+      // owner's entry is a claim, not proof, and must not deny this caller's upload; the row's
+      // owner does.
       const [owner] = await db
         .select({ userId: cli_sessions_v2.kilo_user_id })
         .from(cli_sessions_v2)

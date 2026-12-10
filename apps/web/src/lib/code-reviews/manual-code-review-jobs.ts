@@ -299,7 +299,12 @@ export async function createManualCodeReviewJob(params: {
               ? {
                   platformIntegrationId: source.integrationId,
                   platformProjectId: source.platformProjectId,
-                  prUrl: source.prUrl,
+                  // Rows without an instance use the connection URL for identity.
+                  prUrl: buildGitLabMergeRequestUrl(
+                    source.gitLabInstanceUrl,
+                    source.repoFullName,
+                    source.prNumber
+                  ),
                 }
               : undefined,
         }
@@ -686,16 +691,22 @@ async function resolveConnectedGitLabSource(
     const access = await authorizeProject(reviewOwner, parsed.projectPath, parsed.origin);
     const rawMergeRequest = await fetchGitLabMergeRequest({
       accessToken: access.accessToken,
-      projectId: access.projectPath,
+      projectId: access.repositoryId,
       mrIid: parsed.mrIid,
       instanceUrl: access.instanceUrl,
     });
     const mergeRequest = GitLabMergeRequestApiSchema.parse(rawMergeRequest);
     validateOpenGitLabMergeRequest(mergeRequest);
+    const expectedUrl = buildGitLabMergeRequestUrl(
+      access.instanceUrl,
+      access.projectPath,
+      parsed.mrIid
+    );
     if (
       mergeRequest.iid !== parsed.mrIid ||
-      mergeRequest.web_url !==
-        buildGitLabMergeRequestUrl(access.instanceUrl, access.projectPath, parsed.mrIid)
+      (mergeRequest.web_url !== expectedUrl &&
+        (mergeRequest.target_project_id !== access.repositoryId ||
+          !hasMatchingGitLabMergeRequestPath(mergeRequest.web_url, expectedUrl)))
     ) {
       throw new TRPCError({
         code: 'BAD_GATEWAY',
@@ -717,6 +728,24 @@ async function resolveConnectedGitLabSource(
     });
   } catch (error) {
     throw gitlabReviewErrorToTrpcError(error, reviewOwner);
+  }
+}
+
+// The authenticated API may return a browser URL on a different host. The
+// caller verifies the numeric target before accepting that URL.
+function hasMatchingGitLabMergeRequestPath(webUrl: string, expectedUrl: string): boolean {
+  const url = new URL(webUrl);
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    return false;
+  }
+
+  try {
+    return (
+      decodeURI(url.pathname).toLowerCase() ===
+      decodeURI(new URL(expectedUrl).pathname).toLowerCase()
+    );
+  } catch {
+    return false;
   }
 }
 

@@ -10,6 +10,7 @@ const mockGetAgentConfigForOwner = jest.fn();
 const mockAssertCouncilCreationAllowed = jest.fn();
 const mockCreateCodeReview = jest.fn();
 const mockFindManualReviewByOperationKey = jest.fn();
+const mockFindActiveProviderPublishingReview = jest.fn();
 const mockTryDispatchPendingReviews = jest.fn();
 const mockGetAllIntegrationsForOwner = jest.fn();
 const mockGetIntegrationForOwner = jest.fn();
@@ -59,7 +60,8 @@ jest.mock('./core/council-entitlement', () => ({
 
 jest.mock('./db/code-reviews', () => ({
   createCodeReview: (...args: unknown[]) => mockCreateCodeReview(...args),
-  findActiveProviderPublishingReview: jest.fn(),
+  findActiveProviderPublishingReview: (...args: unknown[]) =>
+    mockFindActiveProviderPublishingReview(...args),
   findManualReviewByOperationKey: (...args: unknown[]) =>
     mockFindManualReviewByOperationKey(...args),
 }));
@@ -401,7 +403,7 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
     });
     expect(mockFetchGitLabMergeRequest).toHaveBeenCalledWith({
       accessToken: 'glpat-token',
-      projectId: PROJECT_PATH,
+      projectId: 501,
       mrIid: 7,
       instanceUrl: INSTANCE_URL,
     });
@@ -421,6 +423,70 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
       })
     );
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(OWNER);
+  });
+
+  it.each([
+    ['a different web host', 'https://browser.example.com/group/project/-/merge_requests/7'],
+    ['different path casing', `${INSTANCE_URL}/Group/Project/-/merge_requests/7`],
+    ['equivalent path encoding', `${INSTANCE_URL}/%67roup/project/-/merge_requests/7`],
+  ])(
+    'starts a review when GitLab returns %s for the authorized merge request',
+    async (_case, webUrl) => {
+      mockFetchGitLabMergeRequest.mockResolvedValueOnce(mergeRequest({ web_url: webUrl }));
+
+      await expect(
+        createManualCodeReviewJob({ owner: OWNER, input: gitlabJob(MR_URL) })
+      ).resolves.toEqual({ reviewId: 'review-gitlab', outputMode: 'provider' });
+
+      expect(mockFindActiveProviderPublishingReview).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gitLabLegacyReview: expect.objectContaining({ prUrl: MR_URL }),
+        })
+      );
+      expect(mockCreateCodeReview).toHaveBeenCalledWith(
+        expect.objectContaining({
+          prUrl: webUrl,
+          platformProjectId: 501,
+          gitLabInstanceUrl: INSTANCE_URL,
+          providerRepositoryId: `${INSTANCE_URL}/-/projects/501`,
+        })
+      );
+    }
+  );
+
+  it.each([
+    ['a different IID', { iid: 8 }],
+    [
+      'an encoded path separator',
+      { web_url: `${INSTANCE_URL}/group%2Fproject/-/merge_requests/7` },
+    ],
+    [
+      'a non-HTTPS browser URL',
+      { web_url: 'http://browser.example.com/group/project/-/merge_requests/7' },
+    ],
+    [
+      'a wrong target on a different web host',
+      {
+        target_project_id: 999,
+        web_url: 'https://browser.example.com/group/project/-/merge_requests/7',
+      },
+    ],
+    [
+      'no verified target on a different web host',
+      {
+        target_project_id: undefined,
+        web_url: 'https://browser.example.com/group/project/-/merge_requests/7',
+      },
+    ],
+  ])('rejects %s before creating a review', async (_case, overrides) => {
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce(mergeRequest(overrides));
+
+    await expect(
+      createManualCodeReviewJob({ owner: OWNER, input: gitlabJob(MR_URL) })
+    ).rejects.toMatchObject({ code: 'BAD_GATEWAY' });
+
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 
   it('persists the provider target for a same-project merge request', async () => {
@@ -491,7 +557,7 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
     expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 
-  it('matches the cached project path case-insensitively and reads only the canonical path', async () => {
+  it('matches the cached project path case-insensitively and reads the authorized project ID', async () => {
     const shoutyUrl = `${INSTANCE_URL}/GROUP/Project/-/merge_requests/7`;
 
     await expect(
@@ -499,7 +565,7 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
     ).resolves.toEqual({ reviewId: 'review-gitlab', outputMode: 'provider' });
 
     expect(mockFetchGitLabMergeRequest).toHaveBeenCalledWith(
-      expect.objectContaining({ projectId: PROJECT_PATH })
+      expect.objectContaining({ projectId: 501 })
     );
     expect(mockCreateCodeReview).toHaveBeenCalledWith(
       expect.objectContaining({ repoFullName: PROJECT_PATH })

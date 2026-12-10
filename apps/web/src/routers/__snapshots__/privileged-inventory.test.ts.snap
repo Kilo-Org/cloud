@@ -56,7 +56,6 @@ exports[`privileged inventory covers discovered route handlers the privileged ro
   "/admin/api/users/credit-transactions read -> rest.admin.users",
   "/admin/api/users/gdpr-removal read -> rest.admin.users",
   "/admin/api/users/gdpr-removal write -> rest.admin.users",
-  "/admin/api/users/heuristic-analysis/grouped read -> rest.admin.users",
   "/admin/api/users/heuristic-analysis/raw read -> rest.admin.users",
   "/admin/api/users/payment-methods read -> rest.admin.users",
   "/api/auto-routing/mode read -> rest.autoRouting",

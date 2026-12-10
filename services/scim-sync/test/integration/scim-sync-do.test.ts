@@ -593,29 +593,6 @@ describe('response classes', () => {
     expect(io.calls[0]?.protectionBypass).toBeNull();
   });
 
-  it('sends the Vercel bypass header when one is configured', async () => {
-    const target = stub('with-bypass');
-    const io = harness({ pages: [[directoryEvent('evt_1')]] });
-
-    // Staging's origin sits behind Deployment Protection: without this header
-    // Vercel's edge answers every call before the app runs, so no
-    // `x-internal-api-key` can authenticate. The binding is read per poll, so
-    // setting it on the test env is what the deployed secret does.
-    const configured = env as Env;
-    configured.SCIM_PROTECTION_BYPASS = 'bypass-token';
-    try {
-      await runInDurableObject(target, instance => instance.poll());
-
-      expect(io.calls).toHaveLength(1);
-      expect(io.calls[0]?.protectionBypass).toBe('bypass-token');
-      // The internal secret still travels with it; the bypass only gets past
-      // the edge, it does not authenticate.
-      expect(io.calls[0]?.apiKey).not.toBeNull();
-    } finally {
-      delete configured.SCIM_PROTECTION_BYPASS;
-    }
-  });
-
   describe('WEB_INTERNAL_AUTH=sts', () => {
     // No config sets `sts`, so the generated `Env` types the flag as `legacy` alone.
     type StsEnv = Omit<Env, 'WEB_INTERNAL_AUTH' | 'STS'> & {
@@ -648,7 +625,7 @@ describe('response classes', () => {
     it('sends a web:scim.sync STS token and never the internal secret', async () => {
       const target = stub('sts-credential');
       const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
-      const configured = env as StsEnv;
+      const configured = env as unknown as StsEnv;
       const originalSts = configured.STS;
       configured.WEB_INTERNAL_AUTH = 'sts';
       configured.STS = fakeSts;
@@ -670,7 +647,7 @@ describe('response classes', () => {
     it('sends a web:scim.sync STS token in production whatever WEB_INTERNAL_AUTH says', async () => {
       const target = stub('sts-production-pin');
       const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
-      const configured = env as StsEnv;
+      const configured = env as unknown as StsEnv;
       const originalSts = configured.STS;
       const originalEnvironment = configured.ENVIRONMENT;
       configured.ENVIRONMENT = 'production';
@@ -693,7 +670,7 @@ describe('response classes', () => {
     it('holds the cursor without calling the app when STS cannot mint', async () => {
       const target = stub('sts-no-binding');
       const io = harness({ pages: [[directoryEvent('evt_1')]] });
-      const configured = env as StsEnv;
+      const configured = env as unknown as StsEnv;
       const originalSts = configured.STS;
       configured.STS = { getBundle: fakeSts.getBundle };
       configured.WEB_INTERNAL_AUTH = 'sts';

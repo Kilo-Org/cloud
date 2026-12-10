@@ -1,7 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { retryable } from 'cloudflare:durable-objects';
 import { WorkOS } from '@workos-inc/node';
-import { getCachedSecret } from '@kilocode/worker-utils';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import {
@@ -59,10 +58,6 @@ export class ScimSyncDO extends DurableObject<Env> {
   }
 
   private async secret(name: ScimSyncSecretName): Promise<string> {
-    if (this.env.ENVIRONMENT === 'staging') {
-      return getCachedSecret({ get: () => readScimSyncSecret(this.env, name, this.ctx) }, name);
-    }
-
     const secret = await readScimSyncSecret(this.env, name, this.ctx);
     if (!secret) throw new Error(`Secret '${name}' is not configured`);
     return secret;
@@ -167,13 +162,8 @@ export class ScimSyncDO extends DurableObject<Env> {
       cursorSource = resolved.source;
 
       const apiKey = await this.secret('WORKOS_API_KEY');
-      // A public identifier, not a credential: production pins it in `vars`, and the staging
-      // deployment binds its own value from the Secrets Store, read once per isolate.
-      const clientIdBinding = this.env.WORKOS_CLIENT_ID;
-      const clientId =
-        typeof clientIdBinding === 'string'
-          ? clientIdBinding
-          : await getCachedSecret({ get: () => clientIdBinding.get() }, 'WORKOS_CLIENT_ID');
+      // A public identifier, not a credential: production pins it in `vars`.
+      const clientId = this.env.WORKOS_CLIENT_ID;
       const workos = new WorkOS(apiKey, {
         clientId,
         // The SDK retries 4xx-adjacent and 5xx responses internally. Leaving
@@ -184,7 +174,7 @@ export class ScimSyncDO extends DurableObject<Env> {
       const app: AppCallContext = {
         origin: this.env.BACKEND_API_URL,
         credential: () =>
-          // Production pins `sts`; staging keeps its legacy secret (it binds no STS).
+          // Production pins `sts`.
           webInternalCredential(
             productionWebInternalAuth(this.env, this.env.ENVIRONMENT === 'production'),
             STS_WEB_SCIM_SYNC,
@@ -194,12 +184,6 @@ export class ScimSyncDO extends DurableObject<Env> {
             },
             this.env.BACKEND_API_URL
           ),
-        // A plain Worker secret rather than a Secrets Store binding, because
-        // only the protected origin needs one: a `secrets_store_secrets` entry
-        // for a secret that does not exist fails the deploy, so production
-        // could not simply omit it. `usage-ingest` holds its equivalent the
-        // same way. Undefined when unset, which omits the header.
-        protectionBypass: this.env.SCIM_PROTECTION_BYPASS,
       };
 
       const deadline = Date.now() + DRAIN_BUDGET_MS;

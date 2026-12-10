@@ -34,7 +34,7 @@ it('clamps large safe attempts before exponentiation and never resets count when
   expect(usageRetryDelaySeconds(10, true, () => 0)).toBe(300);
 });
 
-it.each([undefined, 'staging'])(
+it.each([undefined])(
   'commits20 native retries without changing capacity/default delay (%s)',
   env => {
     const config = unstable_readConfig({

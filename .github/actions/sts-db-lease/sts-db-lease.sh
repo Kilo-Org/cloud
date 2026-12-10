@@ -72,8 +72,8 @@ case $mode in
 esac
 
 case $sts_url in
-  https://sts.kiloapps.io | https://sts-staging.kiloapps.io) ;;
-  *) fail "input sts-url must be https://sts.kiloapps.io or https://sts-staging.kiloapps.io" ;;
+  https://sts.kiloapps.io) ;;
+  *) fail "input sts-url must be https://sts.kiloapps.io" ;;
 esac
 
 if [[ $mode == issue ]]; then

@@ -1100,23 +1100,16 @@ To deploy directly from the repository root with Wrangler authenticated to the
 account in `wrangler.jsonc`:
 
 ```bash
-# Staging: use the same preparation entrypoint as CI, then existing deploy commands.
-pnpm --filter cloudflare-usage-ingest queues:prepare
-pnpm --filter cloudflare-usage-ingest exec wrangler deploy --env staging --experimental-provision=false
-
-# Production: same preparation entrypoint with explicit environment.
-pnpm --filter cloudflare-usage-ingest exec node scripts/provision-queues.mjs production
+# Production: prepare EU queues with explicit environment, then deploy.
+pnpm --filter cloudflare-usage-ingest queues:prepare:production
 pnpm --filter cloudflare-usage-ingest exec wrangler deploy --experimental-provision=false
 ```
 
-Production and staging enable their public `workers.dev` URLs. After an authorized
-deployment, append `/usage` to the hostname shown for `usage-ingest` or
-`usage-ingest-staging` and configure that environment's gateway `USAGE_INGEST_URL`.
-`POST /usage` requires `Authorization: Bearer <USAGE_INGEST_PUBLISH_SECRET>`; configure
-the same dedicated publisher secret in the Worker and gateway. Set the gateway URL
-and secret before gateway startup; redeploy the gateway after changing either.
-Provision and verify the Worker-side publisher secret before enabling staging
-or production traffic; a missing Worker secret returns 503.
+Production enables its public `workers.dev` URL. After an authorized
+deployment, append `/usage` to the hostname shown for `usage-ingest`
+and configure the gateway `USAGE_INGEST_URL`.
+`POST /usage` requires `Authorization: Bearer <USAGE_INGEST_PUBLISH_SECRET>` in non-STS local mode;
+production requires STS.
 The HTTP address alone selects no traffic: production selection requires both
 production environment labels, in any function region the
 gateway runs. There is no per-region, per-payer or exposure control.

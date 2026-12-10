@@ -1514,20 +1514,6 @@ describe('tagged Exa usage messages', () => {
 });
 
 describe('writer destination pin', () => {
-  it('accepts the exact staging origin and derives the sibling writers from it', async () => {
-    const { fetch } = setup();
-    fetch.mockResolvedValue(acknowledgement());
-    const staging = {
-      ...env,
-      STS_ENVIRONMENT: 'staging',
-      USAGE_WRITER_URL: 'https://staging-app.kilo.ai/api/internal/usage/record',
-    } as Env;
-    const msg = message();
-    await worker.queue(batch([msg]), staging);
-    expect(msg.ack).toHaveBeenCalledOnce();
-    expect(fetch.mock.calls[0]?.[0]).toBe(staging.USAGE_WRITER_URL);
-  });
-
   it.each([
     ['a foreign origin', 'https://writer.test/api/internal/usage/record'],
     ['the staging origin in production', 'https://staging-app.kilo.ai/api/internal/usage/record'],

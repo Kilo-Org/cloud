@@ -50,13 +50,11 @@ function withoutHedge(queues) {
   };
 }
 
-function writeConfig(path, environment, { hedged, enkrypt, mutate }) {
+function writeConfig(path, _environment, { hedged, enkrypt, mutate }) {
   const config = structuredClone(experimental_readRawConfig({ config: configPath }).rawConfig);
-  for (const selected of [config, config.env.staging]) {
-    if (!enkrypt) selected.queues = withoutEnkrypt(selected.queues);
-    if (!hedged) selected.queues = withoutHedge(selected.queues);
-  }
-  mutate?.(environment === 'staging' ? config.env.staging : config);
+  if (!enkrypt) config.queues = withoutEnkrypt(config.queues);
+  if (!hedged) config.queues = withoutHedge(config.queues);
+  mutate?.(config);
   const text = JSON.stringify(config, null, 2);
   writeFileSync(path, text);
   return text;
@@ -68,7 +66,7 @@ async function createFixture(
   environment,
   { hedged = false, enkrypt = true, seedTagged = true } = {}
 ) {
-  const suffix = environment === 'staging' ? '-staging' : '';
+  const suffix = '';
   const globalSource = `usage-ingest-processing${suffix}`;
   const globalDlq = `usage-ingest-processing-dlq${suffix}`;
   const source = `${globalSource}-eu`;
@@ -296,9 +294,9 @@ async function createFixture(
   return f;
 }
 
-for (const environment of ['staging', 'production'])
+for (const environment of ['production'])
   describe(environment, { concurrency: 2 }, () => {
-    const suffix = environment === 'staging' ? '-staging' : '';
+    const suffix = '';
     const globalSource = `usage-ingest-processing${suffix}`;
     const globalDlq = `usage-ingest-processing-dlq${suffix}`;
     const source = `${globalSource}-eu`;
@@ -507,11 +505,15 @@ for (const environment of ['staging', 'production'])
       };
       await assert.rejects(
         prepareQueues('preview', { token: 'synthetic-token', request }),
-        /staging or production/
+        /requires production/
+      );
+      await assert.rejects(
+        prepareQueues('staging', { token: 'synthetic-token', request }),
+        /requires production/
       );
       await assert.rejects(
         prepareQueues(undefined, { token: 'synthetic-token', request }),
-        /staging or production/
+        /requires production/
       );
       await assert.rejects(prepareQueues(environment, { token: '', request }), /TOKEN is required/);
       assert.equal(calls, 0);
@@ -702,10 +704,7 @@ for (const environment of ['staging', 'production'])
     });
 
     test('only the selected environment namespace can be changed', async t => {
-      const otherSource =
-        environment === 'production'
-          ? 'usage-ingest-processing-staging'
-          : 'usage-ingest-processing';
+      const otherSource = 'usage-ingest-processing-other';
       const f = await fixture(t, [globalSource, otherSource]);
       f.queues.get(globalSource).consumers = [{ ...owned }];
       f.queues.get(otherSource).consumers = [{ ...owned, script: 'other-environment-worker' }];
@@ -941,10 +940,7 @@ for (const environment of ['staging', 'production'])
 
       const hedgeProducer = selected =>
         selected.queues.producers.find(p => p.binding === 'USAGE_INGEST_HEDGE_QUEUE');
-      const otherGlobal =
-        environment === 'production'
-          ? 'usage-ingest-processing-staging'
-          : 'usage-ingest-processing';
+      const otherGlobal = 'usage-ingest-processing-other';
       for (const [name, mutate] of [
         ['hedge producer without its consumer', s => s.queues.consumers.pop()],
         [
@@ -1012,7 +1008,7 @@ for (const environment of ['staging', 'production'])
 
       test('the committed config declares the Enkrypt pair beside the EU and hedge pairs', () => {
         const raw = experimental_readRawConfig({ config: configPath }).rawConfig;
-        const selected = environment === 'staging' ? raw.env.staging : raw;
+        const selected = raw;
         assert.deepEqual(
           selected.queues.producers.filter(p => p.binding.startsWith('USAGE_INGEST_ENKRYPT_')),
           [

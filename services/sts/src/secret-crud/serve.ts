@@ -41,7 +41,7 @@ import type { SecretCrudDO } from '../dos/SecretCrudDO';
 import type { ManagerConfig } from '../env';
 import type { InfisicalClient } from '../infisical/client';
 import type { Policy } from '../policy/schema';
-import { checkAxiomZeroReads } from './axiom';
+import { checkAxiomZeroReads, DELETE_EVIDENCE_WINDOW_HOURS } from './axiom';
 import {
   checkProductionValue,
   checkProductionWriteTarget,
@@ -155,6 +155,8 @@ const DELETE_TAIL_CONCURRENCY = 8;
  * index must have covered at least this window before a `/shared` delete trusts it.
  */
 const LOCAL_DELIVERY_TAIL_WINDOW_MS = 24 * 60 * 60 * 1000;
+const DELETE_EVIDENCE_WINDOW_MS = DELETE_EVIDENCE_WINDOW_HOURS * 60 * 60 * 1000;
+const ISOLATE_DRAIN_MARGIN_MS = 60 * 60 * 1000;
 const UNAVAILABLE: SecretCrudResult = { status: 'unavailable', retryAfterSeconds: 30 };
 const INVALID: SecretCrudResult = { status: 'invalid_request' };
 
@@ -839,7 +841,7 @@ async function serveSecretCrudRoutes(
         });
         if (!axiom.ok) return release(refused(axiom.reason));
         if (scan.imported) return release(refused('imported_by_folder'));
-        // Per-workload local tail: Axiom proves the relayed 720 h history; each reader
+        // Per-workload local tail: Axiom proves the relayed 744 h history; each reader
         // workload's own BundleDO audit stream re-proves everything unrelayed plus the
         // last 24 h of relayed rows, because queue acceptance is not Axiom ingestion and
         // the aggregate Axiom watermark says nothing about this workload's rows. A
@@ -868,10 +870,10 @@ async function serveSecretCrudRoutes(
               // A retired workload proves itself when nothing is left unrelayed and
               // either its producer stamp (never pruned with the audit rows, backfilled
               // from the newest retained row for pre-rollout producers) is older than
-              // the whole 720 h proof window, or — no stamp and no retained row at
+              // the whole 744 h proof window, or — no stamp and no retained row at
               // all — the one shared deploy-time index clock (same Worker, same
               // deploy; starts for every legacy producer at once, overlapping the
-              // relay registry's 720 h baseline) plus a 1 h isolate-drain margin has
+              // relay registry's 744 h baseline) plus a 1 h isolate-drain margin has
               // elapsed: any delivery since deploy would have stamped the producer.
               // No in-window delivery can exist either way, so Axiom's in-window
               // max(seq) being 0 is exactly what silence looks like, not a dropped
@@ -879,10 +881,10 @@ async function serveSecretCrudRoutes(
               const producerIdle =
                 tail.unrelayedCount === 0 &&
                 ((tail.producerLastEventAt !== null &&
-                  tail.producerLastEventAt < now() - 720 * 60 * 60 * 1000) ||
+                  tail.producerLastEventAt < now() - DELETE_EVIDENCE_WINDOW_MS) ||
                   (tail.producerLastEventAt === null &&
                     indexedSinceMs !== null &&
-                    now() - indexedSinceMs >= 721 * 60 * 60 * 1000));
+                    now() - indexedSinceMs >= DELETE_EVIDENCE_WINDOW_MS + ISOLATE_DRAIN_MARGIN_MS));
               if (!producerIdle) {
                 const axiomMaxSeq = axiom.axiomMaxSeqByWorkload[wave[index]] ?? 0;
                 const covered =

@@ -881,6 +881,7 @@ describe('error responses', () => {
     expect(result).toMatchObject({
       ok: true,
       issuerKind: 'uts',
+      kid: h.uts.kid,
       caller: {
         kind: 'user',
         subject: 'user-1',

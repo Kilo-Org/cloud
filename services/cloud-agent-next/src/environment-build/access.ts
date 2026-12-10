@@ -107,6 +107,12 @@ export async function resolveBuilderGitSource(
               : 'repository_unauthorized',
         };
       }
+      if (
+        orgId !== undefined &&
+        (resolved.value.source !== 'installation' || resolved.value.ownedByOrganizationId !== orgId)
+      ) {
+        return { ok: false, reason: 'repository_unauthorized' };
+      }
       return {
         ok: true,
         git: {

@@ -1,7 +1,8 @@
 import { stripPreviewMarkerHeaders } from '../shared/preview-headers.js';
 import { isValidPreviewPort } from './host.js';
 import { previewUpstreamHost, previewUpstreamUrl } from './upstream.js';
-import { bridgeSockets } from './websocket-bridge.js';
+import { bridgeSockets, type PreviewSocketAuthorization } from './websocket-bridge.js';
+import { closeWebSocketQuietly } from '../shared/websocket-close.js';
 
 // Time to response headers. A dev server can compile a page on its first request.
 export const PREVIEW_UPSTREAM_TIMEOUT_MS = 60_000;
@@ -72,13 +73,22 @@ function buildUpstreamRequest(
   return new Request(url, init);
 }
 
-function bridgeWebSocket(response: Response, expiresAtMs?: number): Response {
+function bridgeWebSocket(
+  response: Response,
+  expiresAtMs?: number,
+  authorization?: PreviewSocketAuthorization
+): Response {
   const containerSocket = response.webSocket;
   if (containerSocket === null || containerSocket === undefined) {
     return new Response(null, { status: response.status, headers: response.headers });
   }
+  if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+    containerSocket.accept();
+    closeWebSocketQuietly(containerSocket, 1008, 'Preview session expired');
+    return new Response('Preview session expired', { status: 401 });
+  }
   const pair = new WebSocketPair();
-  bridgeSockets(pair[1], containerSocket, expiresAtMs);
+  bridgeSockets(pair[1], containerSocket, expiresAtMs, authorization);
   return new Response(null, {
     status: response.status,
     webSocket: pair[0],
@@ -91,7 +101,8 @@ export async function fetchPreviewPort(
   port: number,
   request: Request,
   isReserved: (port: number) => boolean,
-  expiresAtMs?: number
+  expiresAtMs?: number,
+  authorization?: PreviewSocketAuthorization
 ): Promise<Response> {
   if (!isValidPreviewPort(port) || isReserved(port)) {
     return fixedResponse(403, PREVIEW_RESERVED_PORT_TEXT);
@@ -119,7 +130,7 @@ export async function fetchPreviewPort(
   clearTimeout(timer);
 
   if (response.webSocket !== null && response.webSocket !== undefined) {
-    return bridgeWebSocket(response, expiresAtMs);
+    return bridgeWebSocket(response, expiresAtMs, authorization);
   }
   return new Response(response.body, { status: response.status, headers: response.headers });
 }

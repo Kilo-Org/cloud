@@ -19,7 +19,7 @@ import {
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
-import { RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
+import { kiloTokenPayload, RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
 import { userBearerFamily } from '@kilocode/worker-uts-auth';
 import {
@@ -57,7 +57,13 @@ import { webRouteCredentialMetadata } from '../web-route-auth';
 import type { RuntimeIngestSession } from '../runtime-ingest';
 
 /** The verified grant a relay ticket was minted for, as the ticket and its socket keep it. */
-export type TicketSession = { sub: string; sid: string; issuedAt: number; expiresAt: number };
+export type TicketSession = {
+  sub: string;
+  sid: string;
+  issuedAt: number;
+  expiresAt: number;
+  kid?: string;
+};
 
 export type KiloJwtAuthVariables = {
   user_id: string;
@@ -67,7 +73,7 @@ export type KiloJwtAuthVariables = {
   userBearer?: 'uts';
   webSubscriptionOnly?: true;
   /** The verified browser grant behind a relay or scoped command ticket (UTC seconds). */
-  utsSession?: { sid: string; issuedAt: number; expiresAt: number };
+  utsSession?: Omit<TicketSession, 'sub'>;
   /** The grant a redeemed relay ticket names, after the redemption re-check. */
   ticketSession?: TicketSession & { confirmedAt: number };
   utsUploadOrganizationId?: string | null;
@@ -357,11 +363,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       const ctx = requestContext(c);
       const check = await checkUtsSession(
         c.env,
-        {
-          sub: consumed.session.sub,
-          sid: consumed.session.sid,
-          issuedAt: consumed.session.issuedAt,
-        },
+        consumed.session,
         promise => ctx?.waitUntil(promise),
         'refresh'
       );
@@ -535,6 +537,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
           sid,
           issuedAt: decision.claims.iat,
           expiresAt: decision.claims.exp,
+          ...(decision.kid !== undefined && { kid: decision.kid }),
         });
       }
       if (route === 'ingest') c.set('utsUploadOrganizationId', decision.caller.org);
@@ -554,7 +557,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         c.set('utsUploadOrganizationId', decision.caller.org);
       }
       if (cliWebsocketUpgrade && (route === 'connect' || route === 'dev-cli')) {
-        const kid = token === null ? undefined : decodeProtectedHeader(token).kid;
+        const kid = decision.kid;
         if (kid === undefined) return rejectCliWebsocket('invalid-token');
         c.set('cliRelayGrant', {
           sid: decision.caller.sessionId,
@@ -722,9 +725,11 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   ) {
     const claims = decodeJwt(token);
     const relayGrant = RelayGrantClaimSchema.safeParse(claims.relayGrant);
+    const kid = kiloTokenPayload.shape.relayGrantKid.safeParse(claims.relayGrantKid);
     if (claims.tokenPurpose === 'internal-service' && relayGrant.success) {
-      c.set('utsSession', relayGrant.data);
-    } else if (claims.relayGrant !== undefined) {
+      if (!kid.success) return c.json({ success: false, error: 'Invalid or expired token' }, 401);
+      c.set('utsSession', { ...relayGrant.data, ...(kid.data !== undefined && { kid: kid.data }) });
+    } else if (claims.relayGrant !== undefined || claims.relayGrantKid !== undefined) {
       return c.json({ success: false, error: 'Invalid or expired token' }, 401);
     }
   }

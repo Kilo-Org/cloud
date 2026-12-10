@@ -10,7 +10,7 @@ import {
   FIXTURE_SESSION,
   type UtsFixture,
 } from '@kilocode/worker-uts-auth/testing';
-import { decodeProtectedHeader } from 'jose';
+import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import type { RecordCheckResult } from '@kilocode/verify';
 import { drizzle } from 'drizzle-orm/pg-proxy';
@@ -305,9 +305,14 @@ describe('UTS CLI relay authorization', () => {
     const fixture = await createUtsFixture();
     const issuedAt = Math.floor(Date.now() / 1000);
     const clock = vi.spyOn(Date, 'now').mockReturnValue(issuedAt * 1000);
-    const { kid } = decodeProtectedHeader(
-      await fixture.mint({ aud: 'session-ingest', scope: 'session-ingest:live.connect' })
-    );
+    const token = await fixture.mint({
+      aud: 'session-ingest',
+      scope: 'session-ingest:live.connect',
+      exp: issuedAt + 5,
+    });
+    const { kid } = decodeProtectedHeader(token);
+    const { exp } = decodeJwt(token);
+    if (exp === undefined) throw new Error('Missing fixture expiry');
     const { doInstance, mockCtx } = setup({
       ...databaseEnv(),
       WORKER_ENV: 'development',
@@ -329,7 +334,7 @@ describe('UTS CLI relay authorization', () => {
         kid,
         sid: FIXTURE_SESSION,
         issuedAt,
-        expiresAt: (issuedAt + 5) * 1000,
+        expiresAt: exp * 1000,
         personal: true,
       },
     });
@@ -357,7 +362,7 @@ describe('UTS CLI relay authorization', () => {
         confirmedSessionIds: ['personal'],
       });
 
-      clock.mockReturnValue((issuedAt + 5) * 1000);
+      clock.mockReturnValue(exp * 1000);
       cli.send.mockClear();
       await doInstance.webSocketMessage(cli as never, heartbeat);
       expect(cli.send).not.toHaveBeenCalled();
@@ -1100,7 +1105,7 @@ describe('UserConnectionDO', () => {
         const issuedAt = Math.floor(start / 1000);
         const expiresAt = issuedAt + expiresIn;
         const socket = setup({
-          WORKER_ENV: 'production',
+          WORKER_ENV: fixture.environment,
           UTS_FEED: fixture.feed,
         });
         const sid = crypto.randomUUID();
@@ -1228,6 +1233,25 @@ describe('UserConnectionDO', () => {
       it('refuses a command during refresh backoff after another viewer loads its revocation', async () => {
         const { doInstance, mockCtx, viewer, fixture, start, sid, clock } = await openViewer(90);
         const cli = addCliSocket(mockCtx, 'cli-1');
+        const { kid } = decodeProtectedHeader(
+          await fixture.mint({ aud: 'session-ingest', scope: 'session-ingest:live.connect' })
+        );
+        if (!kid) throw new Error('Missing fixture signing key');
+        const keyedViewer = createMockWs(['web'], {
+          role: 'web',
+          connectionId: 'keyed-viewer',
+          subscribedSessions: [],
+          kiloUserId: 'usr_1',
+          grant: {
+            sub: 'usr_1',
+            sid: crypto.randomUUID(),
+            issuedAt: start / 1000,
+            expiresAt: start / 1000 + 90,
+            kid,
+          },
+          grantCheckBy: start + 26_000,
+        });
+        mockCtx.addSocket(keyedViewer);
         clock.mockReturnValue(start + 20_000);
         fixture.setHeadAgeSeconds(20);
         try {
@@ -1237,6 +1261,7 @@ describe('UserConnectionDO', () => {
           clock.mockReturnValue(start + 21_000);
           fixture.setHeadAgeSeconds(0);
           await fixture.setRevokedSessions([sid]);
+          await fixture.setRevokedKids([kid]);
           const other = createMockWs(['web'], {
             role: 'web',
             connectionId: 'other-viewer',
@@ -1262,9 +1287,12 @@ describe('UserConnectionDO', () => {
           expect(viewer.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
           expect(allSent(cli).some(frame => frame.type === 'command')).toBe(false);
           expect(fixture.calls.head).toBe(calls);
+          await doInstance.alarm();
+          expect(keyedViewer.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
         } finally {
           fixture.setHeadAgeSeconds(0);
           await fixture.setRevokedSessions([]);
+          await fixture.setRevokedKids([]);
         }
       });
 

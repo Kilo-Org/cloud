@@ -112,7 +112,7 @@ export async function generateBoundedInternalServiceToken(
      * The verified UTS grant behind the caller, for Session Ingest's relay ticket mint only: it
      * records the grant on the ticket so redemption and the open socket recheck its revocation.
      */
-    relayGrant?: { sid: string; issuedAt: number; expiresAt: number };
+    relayGrant?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
     deviceSessionId?: string;
   }
 ): Promise<string> {
@@ -126,6 +126,12 @@ export async function generateBoundedInternalServiceToken(
   }
 
   const issuedAt = Math.floor(Date.now() / 1000);
+  const relay = options.relayGrant;
+  // Keep the nested claim unchanged so an older Session Ingest deployment still accepts it.
+  const relayClaims = relay && {
+    relayGrant: { sid: relay.sid, issuedAt: relay.issuedAt, expiresAt: relay.expiresAt },
+    ...(relay.kid !== undefined && { relayGrantKid: relay.kid }),
+  };
   const payload = buildModernKiloTokenPayload({
     userId,
     audience: options.audience,
@@ -135,7 +141,7 @@ export async function generateBoundedInternalServiceToken(
     credentialExchange: false,
     extra: {
       ...(options.organizationId ? { organizationId: options.organizationId } : {}),
-      ...(options.relayGrant ? { relayGrant: options.relayGrant } : {}),
+      ...relayClaims,
       ...(options.deviceSessionId ? { deviceSessionId: options.deviceSessionId } : {}),
     },
   });

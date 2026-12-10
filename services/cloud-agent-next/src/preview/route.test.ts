@@ -14,6 +14,7 @@ import type {
 } from '../control-plane/sandbox/preview-target.js';
 import { PREVIEW_COOKIE_NAME, PREVIEW_HOST_COOKIE_NAME } from '../shared/preview-headers.js';
 import type { Env } from '../types.js';
+import * as utsLocalCredentials from '../uts-local-credentials.js';
 import { PREVIEW_SESSION_MISSING_TEXT } from './container-port-fetch.js';
 import * as utsSession from './uts-session.js';
 import {
@@ -189,6 +190,63 @@ it('refuses selected preview entry and cookies over non-loopback HTTP', async ()
     (await handlePreviewRequest(proxyRequest(`kilo_pvs_${'a'.repeat(43)}`), selected, deps)).status
   ).toBe(401);
   expect(resolvePreviewTarget).not.toHaveBeenCalled();
+});
+
+it('forwards only the verified preview parent on WebSocket upgrades', async () => {
+  const { deps } = fixture();
+  const now = Math.floor(Date.now() / 1000);
+  const parentSession = {
+    sub: 'fixture-owner',
+    sid: '22222222-2222-4222-8222-222222222222',
+    issuedAt: now - 60,
+  };
+  const verify = vi.spyOn(utsLocalCredentials, 'requestUtsLocalCredential').mockResolvedValue({
+    status: 'ok',
+    body: {
+      provider: FENCE.provider,
+      logicalSandboxId: FENCE.logicalSandboxId,
+      allocationRef: FENCE.allocationRef,
+      userId: parentSession.sub,
+      targetId: SESSION_ID,
+      host: HOST,
+      port: PORT,
+      expiresAt: now + 60,
+    },
+    headers: new Headers({
+      'x-kilo-preview-parent-sid': parentSession.sid,
+      'x-kilo-preview-parent-issued-at': String(parentSession.issuedAt),
+    }),
+  });
+  const upstream = vi.mocked(deps.fetchUpstream);
+  const origin = `https://${HOST}`;
+  const selected = { ...env, ENVIRONMENT: 'development' };
+  const headers = {
+    Cookie: `${PREVIEW_HOST_COOKIE_NAME}=kilo_pvs_${'a'.repeat(43)}`,
+    'x-kilo-preview-parent-sid': 'untrusted',
+  };
+  try {
+    expect(
+      (
+        await handlePreviewRequest(
+          new Request(origin, { headers: { ...headers, Upgrade: 'websocket', Origin: origin } }),
+          selected,
+          deps
+        )
+      ).status
+    ).toBe(200);
+    const upgrade = upstream.mock.calls[0]?.[2];
+    expect(upgrade?.headers.get('x-kilo-preview-parent-sid')).toBe(parentSession.sid);
+    expect(upgrade?.headers.get('x-kilo-preview-parent-sub')).toBe(parentSession.sub);
+    expect(upgrade?.headers.get('x-kilo-preview-parent-issued-at')).toBe(
+      String(parentSession.issuedAt)
+    );
+    expect(
+      (await handlePreviewRequest(new Request(origin, { headers }), selected, deps)).status
+    ).toBe(200);
+    expect(upstream.mock.calls[1]?.[2].headers.has('x-kilo-preview-parent-sid')).toBe(false);
+  } finally {
+    verify.mockRestore();
+  }
 });
 
 function entryRequest(ticket: string | null, init: RequestInit = {}): Request {

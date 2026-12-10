@@ -234,6 +234,7 @@ export type VerifySuccess =
       ok: true;
       credential: 'access_token';
       issuerKind: IssuerKind;
+      kid?: string;
       claims: VerifiedAccessTokenClaims;
       caller: Caller;
     }
@@ -315,7 +316,7 @@ export type Verifier<RequireAddress extends boolean = true> = {
    */
   checkUtsTokenRecord(
     record: UtsTokenRecord,
-    ctx: { waitUntil: WaitUntil }
+    ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult>;
 };
 
@@ -673,6 +674,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       ok: true,
       credential: 'access_token',
       issuerKind: 'uts',
+      kid: signed.kid,
       claims,
       caller: {
         kind: 'user',

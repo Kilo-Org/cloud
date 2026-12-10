@@ -116,6 +116,20 @@ describe('buildInstallationLookupQuery', () => {
     expect(query.params).not.toContain('agent_only');
   });
 
+  it('excludes personal installations from unpinned managed org lookups and login repairs', () => {
+    const db = getWorkerDb('postgres://unused:unused@localhost:0/unused');
+    for (const query of [
+      buildManagedInstallationLookupQuery(db, params),
+      buildInstallationRefreshCandidatesQuery(db, params, 'managed'),
+    ]) {
+      const { sql, params: values } = query.toSQL();
+      expect(sql).toContain('"platform_integrations"."owned_by_organization_id" =');
+      expect(sql).toContain('"platform_integrations"."owned_by_user_id" is null');
+      expect(sql).not.toContain('"platform_integrations"."owned_by_user_id" =');
+      expect(values).toContain(params.orgId);
+    }
+  });
+
   it('only admits agent-only associations for an exact, trusted managed purpose', () => {
     const db = getWorkerDb('postgres://unused:unused@localhost:0/unused');
     const agent = {

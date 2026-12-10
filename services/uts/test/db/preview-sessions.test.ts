@@ -13,6 +13,7 @@ import {
   issuePreviewSession,
   verifyPreviewSession,
 } from '../../src/local-credentials/preview-session-store';
+import { redeemTicket } from '../../src/tickets/redeem';
 import { insertAccount, randomHash, TestDatabase } from './harness';
 
 let db: TestDatabase;
@@ -31,14 +32,14 @@ async function entry() {
   const handle = randomHash();
   const {
     rows: [browser],
-  } = await owner.query<{ id: string }>(
+  } = await owner.query<{ id: string; parent_issued_at: number }>(
     `
     INSERT INTO uts.browser_sessions
       (account_id, auth_time, amr, handle_hash, handle_issued_at, handle_auth_time, handle_amr,
        expires_at, idle_expires_at)
     VALUES ($1, now(), '{passkey}', $2, now(), now(), '{passkey}', now() + interval '20 minutes',
       now() + interval '20 minutes')
-    RETURNING id
+    RETURNING id, floor(extract(epoch FROM handle_issued_at))::double precision AS parent_issued_at
   `,
     [userId, handle]
   );
@@ -74,11 +75,41 @@ async function entry() {
     )
   );
   expect(issued.outcome).toBe('issued');
-  return { userId, browserId: browser.id, binding, ticket, resource };
+  return {
+    userId,
+    browserId: browser.id,
+    parentIssuedAt: browser.parent_issued_at,
+    binding,
+    ticket,
+    resource,
+  };
 }
 
+it('returns the earlier browser deadline rather than the one-use ticket expiry', async () => {
+  const { browserId, ticket, resource } = await entry();
+  const idleExpiry = Math.floor(Date.now() / 1000) + 300;
+  await owner.query(
+    'UPDATE uts.browser_sessions SET idle_expires_at = to_timestamp($2) WHERE id = $1',
+    [browserId, idleExpiry]
+  );
+  const store = new IdentityStore(app);
+  await expect(
+    store.transaction(tx =>
+      redeemTicket(
+        tx,
+        'development',
+        ticket,
+        UTS_PREVIEW_TICKET_AUDIENCE,
+        'preview',
+        resource,
+        null
+      )
+    )
+  ).resolves.toMatchObject({ outcome: 'redeemed', sourceExpiresAt: idleExpiry });
+});
+
 it('inspects without consuming and issues only once', async () => {
-  const { userId, browserId, ticket, resource, binding } = await entry();
+  const { userId, browserId, parentIssuedAt, ticket, resource, binding } = await entry();
   const cookieHash = randomHash();
   const store = new IdentityStore(app);
   const inspect = () => store.drizzle(db => inspectPreviewEntry(db, ticket, resource, null));
@@ -107,6 +138,8 @@ it('inspects without consuming and issues only once', async () => {
     ...binding,
     userId,
     expiresAt: deadline,
+    parentSid: browserId,
+    parentIssuedAt,
   });
   expect(await read('app.preview.example')).toBeNull();
   expect(await read('other.preview.example:8443')).toBeNull();

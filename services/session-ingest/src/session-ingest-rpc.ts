@@ -130,6 +130,7 @@ import {
 
 import {
   beginWorktreeDeletion,
+  inspectWorktreeDeletion,
   recordWorktreeCleanup,
   completeWorktreeDeletion,
   deleteWorktreeContent,
@@ -370,6 +371,16 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     if (mode !== 'binding-only' || !cloudAgentBindingCaller.safeParse(this.ctx.props).success) {
       throw new Error('Session Ingest RPC caller refused');
     }
+  }
+
+  async inspectCloudAgentWorktreeDeletion(params: BeginCloudAgentWorktreeDeletionParams) {
+    this.#authorize();
+    const parsed = beginCloudAgentWorktreeDeletionSchema.parse(params);
+    return withWorktreeDeletionDiagnostic(
+      'inspectCloudAgentWorktreeDeletion',
+      parsed.worktreeId,
+      () => inspectWorktreeDeletion(this.env, parsed)
+    );
   }
 
   async beginCloudAgentWorktreeDeletion(params: BeginCloudAgentWorktreeDeletionParams) {

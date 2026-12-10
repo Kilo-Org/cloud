@@ -40,7 +40,7 @@ export async function requestUtsLocalCredential(
   ctx?: SecretsExecutionContext,
   method: 'POST' | 'DELETE' = 'POST'
 ): Promise<
-  | { status: 'ok'; body: unknown }
+  | { status: 'ok'; body: unknown; headers?: Headers }
   | { status: 'denied'; error: string | null; description: string | null }
   | { status: 'unavailable'; dispatched?: true }
 > {
@@ -84,7 +84,11 @@ export async function requestUtsLocalCredential(
     if (!response.ok || !response.body) return { status: 'unavailable', dispatched: true };
     const result = await readBoundedStream(response.body, 8192);
     return result.ok
-      ? { status: 'ok', body: JSON.parse(new TextDecoder().decode(result.bytes)) }
+      ? {
+          status: 'ok',
+          body: JSON.parse(new TextDecoder().decode(result.bytes)),
+          headers: response.headers,
+        }
       : { status: 'unavailable', dispatched: true };
   } catch {
     return { status: 'unavailable', dispatched: true };

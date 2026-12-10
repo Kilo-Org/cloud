@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { bridgeSockets } from './websocket-bridge.js';
+import { UTS_SOCKET_RECHECK_INTERVAL_MS } from '../uts-socket-revocation.js';
 
 type Listener = (event: unknown) => void;
 
@@ -116,6 +117,64 @@ describe('bridgeSockets', () => {
       vi.advanceTimersByTime(1);
       expect(browser.closes).toEqual([{ code: 1008, reason: 'Preview session expired' }]);
       expect(container.closes).toEqual([{ code: 1008, reason: 'Preview session expired' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['revoked', 1008],
+    ['unavailable', 1013],
+  ] as const)('closes both idle sockets when the parent check is %s', async (outcome, code) => {
+    vi.useFakeTimers();
+    try {
+      const browser = new FakeSocket();
+      const container = new FakeSocket();
+      const record = {
+        sub: 'user-1',
+        sid: 'abcdefab-0000-4000-8000-000000000001',
+        issuedAt: Math.floor(Date.now() / 1000),
+      };
+      const check = vi.fn().mockResolvedValueOnce('live').mockResolvedValueOnce(outcome);
+      bridgeSockets(browser as unknown as WebSocket, container as unknown as WebSocket, undefined, {
+        record,
+        check,
+      });
+
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      expect(browser.closes).toEqual([]);
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      expect(check).toHaveBeenLastCalledWith(expect.objectContaining(record));
+      expect(browser.closes).toEqual([expect.objectContaining({ code })]);
+      expect(container.closes).toEqual(browser.closes);
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      expect(check).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not relay a frame after missing the revocation window', async () => {
+    vi.useFakeTimers();
+    try {
+      const browser = new FakeSocket();
+      const container = new FakeSocket();
+      const now = Date.now();
+      const check = vi.fn(async () => 'live' as const);
+      bridgeSockets(browser as unknown as WebSocket, container as unknown as WebSocket, undefined, {
+        record: {
+          sub: 'user-1',
+          sid: 'abcdefab-0000-4000-8000-000000000001',
+          issuedAt: Math.floor(now / 1000),
+        },
+        check,
+      });
+      vi.setSystemTime(now + 21 * 60_000);
+      container.emit('message', { data: 'must not relay' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(browser.sent).toEqual([]);
+      expect(browser.closes).toEqual([{ code: 1013, reason: 'Session revalidation required' }]);
+      expect(check).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

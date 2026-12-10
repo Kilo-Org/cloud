@@ -1031,7 +1031,7 @@ export class SessionSyncDO extends DurableObject<Env> {
         status: null,
         statusUpdatedAt: null,
         updatedAt: now,
-        lastActivityAt: now,
+        lastActivityAt: request.lastActivityAt ?? now,
         cloudAgentSessionId: request.cloudAgentSessionId ?? null,
         createdOnPlatform: request.createdOnPlatform ?? null,
       };

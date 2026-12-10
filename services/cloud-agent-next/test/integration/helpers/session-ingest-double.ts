@@ -235,6 +235,9 @@ export function createTestSessionIngestDouble(storage: StorageLike): SessionInge
     async beginCloudAgentWorktreeDeletion(): Promise<never> {
       throw new Error(UNSUPPORTED_METHOD);
     },
+    async inspectCloudAgentWorktreeDeletion(): Promise<never> {
+      throw new Error(UNSUPPORTED_METHOD);
+    },
     async retireCloudAgentWorktreeIfSoleMember(): Promise<never> {
       throw new Error(UNSUPPORTED_METHOD);
     },

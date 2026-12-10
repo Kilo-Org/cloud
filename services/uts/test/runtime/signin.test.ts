@@ -2427,6 +2427,7 @@ describe('one-time tickets', () => {
         orgId: null,
         grantId,
         clientId: 'kilo-cli',
+        sourceExpiresAt: 2_000_000_000,
       }),
     });
 
@@ -2453,6 +2454,23 @@ describe('one-time tickets', () => {
     expect(store.calls.map(call => call.input.slice(2))).toEqual([
       ['kilo-chat', 'stream', 'session-1'],
     ]);
+  });
+
+  it('returns the source deadline only to a caller that requests it', async () => {
+    const store = redeemedStore();
+    const result = await redeemTicket(
+      store.deps,
+      'uts-ticket-test',
+      randomCredential(),
+      'kilo-chat',
+      'stream',
+      'session-1',
+      true
+    );
+    expect(result).toMatchObject({
+      status: 'redeemed',
+      redemption: { sourceExpiresAt: 2_000_000_000 },
+    });
   });
 
   it('refuse an unlisted caller, a binding without props and an audience not the caller’s, before any statement', async () => {

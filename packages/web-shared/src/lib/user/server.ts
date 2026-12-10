@@ -1013,8 +1013,14 @@ type GetAuthResponse =
       userBearerSid?: string;
       /** That bearer's verified OAuth `client_id`, when it carries one. */
       userBearerClientId?: string;
-      /** The verified grant behind that UTS user bearer (`sid`, and its token's UTC seconds). */
-      utsGrant?: { sid: string; issuedAt: number; expiresAt: number; authenticatedAt?: number };
+      /** The verified UTS grant and the token metadata needed to recheck it. */
+      utsGrant?: {
+        sid: string;
+        issuedAt: number;
+        expiresAt: number;
+        authenticatedAt?: number;
+        kid?: string;
+      };
     };
 
 export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAuthResponse> {
@@ -1708,6 +1714,15 @@ async function resolveKiloApiBearer(
   }
   const { subject, org, sessionId, clientId, actor } = verified.caller;
   const { claims } = verified;
+  // A runtime-lease token must not outlive its lease, even within verifier clock skew.
+  if (uts.runtimeActor !== undefined && claims.exp <= Math.floor(Date.now() / 1000)) {
+    return bearerGateRefusal(
+      401,
+      'expired',
+      { error: 'invalid_token' },
+      { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
+    );
+  }
   const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
   const mcpRead = uts.scope === KILO_API_MCP_READ_SCOPE;
   const mcpDelegation = mcpCall || mcpRead;
@@ -1886,6 +1901,7 @@ async function resolveKiloApiBearer(
         issuedAt: claims.iat,
         expiresAt: claims.exp,
         ...(claims.auth_time !== undefined && { authenticatedAt: claims.auth_time }),
+        ...(verified.kid !== undefined && { kid: verified.kid }),
       },
     }),
   };

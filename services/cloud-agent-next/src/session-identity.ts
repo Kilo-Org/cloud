@@ -1,10 +1,10 @@
+import { CONTROL_PLANE_SESSION_PREFIX } from '@kilocode/session-ingest-contracts';
 import type { SessionId } from './types.js';
 
-export const CONTROL_PLANE_SESSION_PREFIX = 'workspace_';
-
-export function isControlSession(sessionId: string): sessionId is SessionId {
-  return sessionId.startsWith(CONTROL_PLANE_SESSION_PREFIX);
-}
+export {
+  CONTROL_PLANE_SESSION_PREFIX,
+  isControlPlaneSessionId as isControlSession,
+} from '@kilocode/session-ingest-contracts';
 
 export function generateSessionId(): SessionId {
   return `${CONTROL_PLANE_SESSION_PREFIX}${crypto.randomUUID()}`;

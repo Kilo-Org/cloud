@@ -164,6 +164,9 @@ export type RegisterCloudAgentWorkspaceResult =
   | { status: 'ready'; created: boolean }
   | { status: 'rejected'; code: RegisterCloudAgentWorkspaceRejection };
 
+// Persist the caller's original ID, including IDs that predate the workspace_<uuid> shape.
+const persistedCloudAgentSessionIdSchema = z.string().min(1);
+
 /**
  * One member chat of a workspace, as persisted in
  * `cloud_agent_worktrees.session_manifest`. An entry is immutable once written: a chat is
@@ -174,7 +177,7 @@ export type RegisterCloudAgentWorkspaceResult =
 export const worktreeSessionManifestEntrySchema = z
   .object({
     sessionId: sessionIdSchema,
-    cloudAgentSessionId: cloudAgentSessionIdSchema,
+    cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
     createdAt: z.iso.datetime(),
   })
   .strict();
@@ -198,7 +201,7 @@ export const cloudAgentWorktreeDeletionManifestSchema = z
       z
         .object({
           sessionId: sessionIdSchema,
-          cloudAgentSessionId: cloudAgentSessionIdSchema.nullable(),
+          cloudAgentSessionId: persistedCloudAgentSessionIdSchema.nullable(),
         })
         .strict()
     ),
@@ -226,6 +229,16 @@ export const beginCloudAgentWorktreeDeletionSchema = cloudAgentWorktreeDeletionS
     // Set only by the server-derived scoped delete. A completed tombstone must
     // prove it belongs to this sole root before replaying success.
     requireSoleRootProof: z.boolean().optional(),
+    // Controller-supplied locations must still match a current member under the journal lock.
+    inspectedRuntimeLocations: z
+      .array(
+        z.object({
+          sessionId: sessionIdSchema,
+          cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
+          location: cloudAgentWorktreeLocationSchema,
+        })
+      )
+      .optional(),
   })
   .strict();
 export type BeginCloudAgentWorktreeDeletionParams = z.infer<
@@ -248,7 +261,7 @@ export type CloudAgentWorktreeDeletionResult = {
 
 export const retireCloudAgentWorktreeIfSoleMemberSchema = cloudAgentWorktreeDeletionSchema
   .extend({
-    cloudAgentSessionId: cloudAgentSessionIdSchema,
+    cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
   })
   .strict();
 export type RetireCloudAgentWorktreeIfSoleMemberParams = z.infer<
@@ -273,7 +286,7 @@ export const recordCloudAgentWorktreeCleanupSchema = cloudAgentWorktreeDeletionS
     childSessions: z
       .array(
         cloudAgentChildSessionLineageSchema.extend({
-          cloudAgentSessionId: cloudAgentSessionIdSchema,
+          cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
         })
       )
       .optional(),
@@ -354,10 +367,7 @@ const sdkMetadataSchema = z.record(z.string(), z.unknown());
 export const createSessionForCloudAgentSchema = z.object({
   sessionId: sessionIdSchema,
   kiloUserId: z.string().min(1),
-  // Any non-empty id: this live create input records the caller's session
-  // identity, and requiring the `workspace_` shape here would reject callers
-  // that predate it.
-  cloudAgentSessionId: z.string().min(1),
+  cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
   cloudAgentWorktreeId: cloudAgentWorktreeIdSchema.optional(),
   cloudAgentWorktreeLocation: cloudAgentWorktreeLocationSchema.optional(),
   /**
@@ -1676,6 +1686,9 @@ export type SessionIngestRpcMethods = {
     params: RecordCloudAgentSessionHarnessParams
   ) => Promise<boolean>;
   beginCloudAgentWorktreeDeletion: (
+    params: BeginCloudAgentWorktreeDeletionParams
+  ) => Promise<CloudAgentWorktreeDeletionState>;
+  inspectCloudAgentWorktreeDeletion: (
     params: BeginCloudAgentWorktreeDeletionParams
   ) => Promise<CloudAgentWorktreeDeletionState>;
   retireCloudAgentWorktreeIfSoleMember: (

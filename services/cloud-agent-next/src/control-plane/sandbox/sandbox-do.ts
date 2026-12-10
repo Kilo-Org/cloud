@@ -1,11 +1,14 @@
 import jwt from 'jsonwebtoken';
 import {
   checkUtsSocketRevocation,
-  gateUtsSocketFrame,
+  nextUtsSocketAlarm,
+  recheckUtsSockets,
+  revalidateUtsSocket,
   utsSocketAuthorizationExpired,
+  utsSocketLiveness,
+  utsSocketLivenessSchema,
   utsSocketRecheckDue,
   utsSocketRecordFromHeaders,
-  type UtsSocketLivenessState,
 } from '../../uts-socket-revocation.js';
 import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
 import type { AwsEgressProof } from '../../egress/aws-egress-identity.js';
@@ -89,6 +92,12 @@ import {
   type AlarmCandidate,
   type SandboxAlarmObligation,
 } from '../alarm-failure-backoff.js';
+import {
+  firstAlarmAt,
+  MAINTENANCE_ALARM_AT_KEY,
+  runSocketOnlyAlarm,
+  saveMaintenanceAlarmAt,
+} from '../socket-alarm.js';
 import {
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
@@ -707,6 +716,7 @@ type WorkspaceReconnectRetry = {
   nextAt: number;
 };
 const RETAINED_WORKSPACE_DELETION_KEY = 'retained_workspace_deletion';
+const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
 const retainedWorkspaceDeletionSchema = z.object({
   generation: z.string(),
   allocationId: z.string().nullable(),
@@ -1313,20 +1323,6 @@ type RouteRenewal =
   | { kind: 'failed' };
 
 const statusUtsRechecks = new WeakMap<WebSocket, Promise<unknown>>();
-
-function utsLivenessFromAttachment(attachment: Record<string, unknown>): UtsSocketLivenessState {
-  const num = (value: unknown): number | undefined =>
-    typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-  return {
-    utsSid: typeof attachment.utsSid === 'string' ? attachment.utsSid : undefined,
-    utsSub: typeof attachment.utsSub === 'string' ? attachment.utsSub : undefined,
-    utsIssuedAt: num(attachment.utsIssuedAt),
-    utsExpiresAt: num(attachment.utsExpiresAt),
-    utsAuthorizedAt: num(attachment.utsAuthorizedAt),
-    utsRevocationCheckedAt: num(attachment.utsRevocationCheckedAt),
-    utsUncertainSince: num(attachment.utsUncertainSince),
-  };
-}
 
 function safeGitHost(url: string | undefined): string | null {
   if (url === undefined) return null;
@@ -4054,16 +4050,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           kind: 'sandbox-status',
           sessionId,
           identity,
-          ...(utsSocket === null
-            ? {}
-            : {
-                utsSid: utsSocket.sid,
-                utsSub: utsSocket.sub,
-                utsIssuedAt: utsSocket.issuedAt,
-                utsExpiresAt: utsSocket.expiresAt,
-                utsAuthorizedAt: Date.now(),
-                utsRevocationCheckedAt: Date.now(),
-              }),
+          ...utsSocketLiveness(utsSocket),
         };
         if (utsSocketAuthorizationExpired(attachment, Date.now())) {
           return new Response('Session expired', { status: 401 });
@@ -4071,7 +4058,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
         const pair = new WebSocketPair();
         this.ctx.acceptWebSocket(pair[1], ['sandbox-status']);
         pair[1].serializeAttachment(attachment);
-        this.sendStatusSnapshot(pair[1], sessionId, allocation, identity);
+        if (utsSocket !== null) {
+          try {
+            await this.armAlarm(allocation);
+          } catch (error) {
+            closeWebSocketQuietly(pair[1], 1011, 'Sandbox status connection failed');
+            throw error;
+          }
+        }
+        if (
+          pair[1].readyState === WebSocket.OPEN &&
+          this.statusSocketMayReceive(pair[1], attachment)
+        ) {
+          this.sendStatusSnapshot(pair[1], sessionId, allocation, identity);
+        }
         return new Response(null, { status: 101, webSocket: pair[0] });
       });
     }
@@ -4205,12 +4205,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
+    const recheck = () =>
+      recheckUtsSockets(this.ctx.getWebSockets('sandbox-status'), record =>
+        checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record)
+      );
+    if (await runSocketOnlyAlarm(this.ctx.storage, () => this.utsSocketAlarmAt(), recheck)) {
+      return;
+    }
     try {
       await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.reconcileProviderLaunch, () =>
         this.reconcileProviderLaunch()
       );
       await this.enqueue(async () => {
         try {
+          await recheck();
           await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.expireUnboundSockets, async () =>
             this.expireUnboundSockets(Date.now())
           );
@@ -4331,6 +4339,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
             this.expireWorkspacePrepareGrant()
           );
         } finally {
+          const retryAt = this.ctx.storage.kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY);
+          if (retryAt !== undefined && retryAt <= Date.now()) {
+            this.ctx.storage.kv.put(
+              WORKSPACE_DELETION_RETRY_AT_KEY,
+              Date.now() + ALARM_FAILURE_BACKOFF_MS
+            );
+          }
           await this.armAlarm(await this.readAllocation());
         }
       });
@@ -4500,9 +4515,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * retires legacy credential grants must not wait for a later alarm.
    */
   private async armAlarmOnColdStart(state: AllocationState): Promise<void> {
-    const at = await this.alarmInstant(state);
-    if (at === null) return;
+    const maintenanceAt = await this.maintenanceAlarmAt(state);
     const existing = await this.ctx.storage.getAlarm();
+    const at = firstAlarmAt(maintenanceAt, this.utsSocketAlarmAt());
+    const previous = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+    const keepEarlier = existing !== null && (at === null || existing <= at);
+    saveMaintenanceAlarmAt(
+      this.ctx.storage,
+      keepEarlier
+        ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
+        : maintenanceAt
+    );
+    if (at === null) return;
     if (existing === null || at < existing) {
       await this.ctx.storage.setAlarm(at);
       logAlarmSchedule({
@@ -10685,42 +10709,25 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * periodic); a revoked or expired authorization closes the socket.
    */
   private statusSocketMayReceive(socket: WebSocket, attachment: Record<string, unknown>): boolean {
-    const state = utsLivenessFromAttachment(attachment);
+    if (!('utsSid' in attachment)) return true;
+    const parsedState = utsSocketLivenessSchema.safeParse(attachment);
+    if (!parsedState.success) {
+      closeWebSocketQuietly(socket, 1008, 'Invalid session');
+      return false;
+    }
+    const state = parsedState.data;
     if (state.utsSid === undefined) return true;
     const now = Date.now();
     if (utsSocketAuthorizationExpired(state, now)) {
-      try {
-        socket.close(1008, 'Session expired');
-      } catch {
-        // The socket is already closing.
-      }
+      closeWebSocketQuietly(socket, 1008, 'Session expired');
       return false;
     }
     if (!utsSocketRecheckDue(state, now)) return true;
     if (statusUtsRechecks.has(socket)) return false;
-    const { utsIssuedAt, utsSid, utsSub } = state;
-    const pending = gateUtsSocketFrame(
-      state,
-      () =>
-        utsSub === undefined || utsIssuedAt === undefined || utsSid === undefined
-          ? Promise.resolve('live' as const)
-          : checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), {
-              issuedAt: utsIssuedAt,
-              sid: utsSid,
-              sub: utsSub,
-            }),
-      now
-    ).then(async gate => {
-      if (Object.keys(gate.patch).length > 0) {
-        const current: unknown = socket.deserializeAttachment();
-        if (typeof current === 'object' && current !== null) {
-          socket.serializeAttachment({ ...current, ...gate.patch });
-        }
-      }
-      if (gate.action === 'close') {
-        closeWebSocketQuietly(socket, gate.closeCode ?? 1008, gate.reason ?? 'Session revoked');
-        return;
-      }
+    const pending = revalidateUtsSocket(socket, state, record =>
+      checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record)
+    ).then(async allowed => {
+      if (!allowed) return;
       const sessionId = typeof attachment.sessionId === 'string' ? attachment.sessionId : undefined;
       if (sessionId !== undefined) {
         const parsed = workspaceSnapshotIdentitySchema.safeParse(
@@ -10731,7 +10738,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
           closeWebSocketQuietly(socket, 1008, 'Session expired');
           return;
         }
-        this.sendStatusSnapshot(socket, sessionId, allocation, parsed.success ? parsed.data : null);
+        if (socket.readyState === WebSocket.OPEN) {
+          this.sendStatusSnapshot(
+            socket,
+            sessionId,
+            allocation,
+            parsed.success ? parsed.data : null
+          );
+        }
       }
     });
     statusUtsRechecks.set(socket, pending);
@@ -11074,7 +11088,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceDeletion],
         at: (await this.workspaceDeletionPending(this.workspaceSpec()))
-          ? Date.now() + ALARM_FAILURE_BACKOFF_MS
+          ? (this.ctx.storage.kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY) ??
+            Date.now() + ALARM_FAILURE_BACKOFF_MS)
           : null,
       },
       {
@@ -11109,28 +11124,41 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ];
   }
 
-  private async alarmInstant(state: AllocationState): Promise<number | null> {
-    return nextAlarmAfterFailure(await this.alarmCandidates(state), this.alarmBackoffUntil);
+  private utsSocketAlarmAt(): number | null {
+    return nextUtsSocketAlarm(this.ctx.getWebSockets('sandbox-status'));
+  }
+
+  private async maintenanceAlarmAt(
+    state: AllocationState,
+    now = Date.now()
+  ): Promise<number | null> {
+    return nextAlarmAfterFailure(await this.alarmCandidates(state), this.alarmBackoffUntil, now);
   }
 
   private async armAlarm(state: AllocationState): Promise<void> {
     const now = Date.now();
     pruneExpiredBackoff(this.alarmBackoffUntil, now);
-    const at = nextAlarmAfterFailure(
-      await this.alarmCandidates(state),
-      this.alarmBackoffUntil,
-      now
-    );
+    const maintenanceAt = await this.maintenanceAlarmAt(state, now);
+    const at = firstAlarmAt(maintenanceAt, this.utsSocketAlarmAt());
     // Each write replaces the pending alarm, and a replacement that lands while
     // that alarm is due cancels its delivery. Keep an instant that is due or
     // earlier than the computed one, and advance only to an earlier urgent
     // instant. `getAlarm` is null inside the handler, so its re-arm still runs.
     const existing = await this.ctx.storage.getAlarm();
+    const previous = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+    const keepEarlier =
+      existing !== null && at !== null && (existing <= at || existing <= Date.now());
+    saveMaintenanceAlarmAt(
+      this.ctx.storage,
+      keepEarlier
+        ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
+        : maintenanceAt
+    );
     if (at === null) {
       if (existing !== null) await this.ctx.storage.deleteAlarm();
       return;
     }
-    if (existing !== null && (existing <= at || existing <= Date.now())) return;
+    if (keepEarlier) return;
     await this.ctx.storage.setAlarm(at);
     logAlarmSchedule({
       entrypoint: 'SandboxControl',
@@ -13076,10 +13104,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (this.workspaceSpec()?.desiredState === 'deleted') return;
       // The tombstone is also the durable cleanup intent. Arm recovery before
       // publishing it so interruption before the provider journal is retryable.
-      const alarm = await this.ctx.storage.getAlarm();
-      const retryAt = Date.now() + ALARM_FAILURE_BACKOFF_MS;
-      if (alarm === null || alarm > retryAt) await this.ctx.storage.setAlarm(retryAt);
+      const retryAt = await this.armWorkspaceDeletionRecovery();
       this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.kv.put(WORKSPACE_DELETION_RETRY_AT_KEY, retryAt);
         markWorkspaceDeleted(this.db);
         abandonSandboxProcesses(this.db);
         revokeWorkspacePrepareGrant(this.db);
@@ -13092,6 +13119,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
       });
     });
     return { deleted: true, cleanup: await this.finishWorkspaceDeletion(workspace) };
+  }
+
+  private async armWorkspaceDeletionRecovery(): Promise<number> {
+    const alarm = await this.ctx.storage.getAlarm();
+    const retryAt = Date.now() + ALARM_FAILURE_BACKOFF_MS;
+    const previous = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+    saveMaintenanceAlarmAt(
+      this.ctx.storage,
+      firstAlarmAt(previous === undefined ? alarm : previous, retryAt)
+    );
+    if (alarm === null || alarm > retryAt) await this.ctx.storage.setAlarm(retryAt);
+    return retryAt;
   }
 
   private async workspaceDeletionPending(workspace: WorkspaceSpecRecord | null): Promise<boolean> {
@@ -13112,7 +13151,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       sessionIds: [],
     })
       .then(
-        () => 'complete' as const,
+        () => {
+          this.ctx.storage.kv.delete(WORKSPACE_DELETION_RETRY_AT_KEY);
+          return 'complete' as const;
+        },
         error => {
           logControlDiagnostic(
             'sandbox_v1_workspace_delete_pending',

@@ -22,6 +22,7 @@ const request = (headers: Record<string, string> = {}): Request =>
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe('fetchPreviewPort refusals', () => {
@@ -58,7 +59,13 @@ describe('fetchPreviewPort upstream', () => {
     const response = await fetchPreviewPort(
       container,
       5173,
-      request({ 'x-kilo-preview-port': '5173', 'x-kilo-preview-allocation': 'ref' }),
+      request({
+        'x-kilo-preview-port': '5173',
+        'x-kilo-preview-allocation': 'ref',
+        'x-kilo-preview-parent-sub': 'fixture-user',
+        'x-kilo-preview-parent-sid': '22222222-2222-4222-8222-222222222222',
+        'x-kilo-preview-parent-issued-at': '1700000000',
+      }),
       () => false
     );
     expect(response.status).toBe(201);
@@ -67,6 +74,9 @@ describe('fetchPreviewPort upstream', () => {
     expect(url).toBe('http://localhost:5173/page?q=1');
     expect(forwarded?.headers.get('x-kilo-preview-port')).toBeNull();
     expect(forwarded?.headers.get('x-kilo-preview-allocation')).toBeNull();
+    expect(forwarded?.headers.get('x-kilo-preview-parent-sub')).toBeNull();
+    expect(forwarded?.headers.get('x-kilo-preview-parent-sid')).toBeNull();
+    expect(forwarded?.headers.get('x-kilo-preview-parent-issued-at')).toBeNull();
     expect(forwarded?.headers.get('Host')).toBe('localhost:5173');
   });
 
@@ -81,6 +91,39 @@ describe('fetchPreviewPort upstream', () => {
     const response = await fetchPreviewPort(container, 5173, request(), () => false);
     expect(response.status).toBe(502);
     await expect(response.text()).resolves.toBe('Nothing is listening on that port');
+  });
+
+  it('closes the upstream socket when the credential expires during the upgrade', async () => {
+    vi.useFakeTimers();
+    const expiresAtMs = Date.now() + 100;
+    const fakeSocket = () => Object.assign(new EventTarget(), { accept: vi.fn(), close: vi.fn() });
+    const upstream = fakeSocket();
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        readonly 0 = fakeSocket();
+        readonly 1 = fakeSocket();
+      }
+    );
+    const container = fakeContainer({
+      tcp: {
+        fetch: async () => {
+          vi.setSystemTime(expiresAtMs);
+          return Object.assign(new Response(), { webSocket: upstream });
+        },
+      },
+    });
+    const response = await fetchPreviewPort(
+      container,
+      5173,
+      request({ Upgrade: 'websocket' }),
+      () => false,
+      expiresAtMs
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.webSocket).toBeUndefined();
+    expect(upstream.close).toHaveBeenCalledWith(1008, 'Preview session expired');
   });
 
   it('maps a time-to-headers abort to a fixed 504', async () => {

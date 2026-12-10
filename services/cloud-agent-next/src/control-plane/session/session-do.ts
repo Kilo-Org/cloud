@@ -37,6 +37,12 @@ import {
   type AlarmCandidate,
   type SessionAlarmObligation,
 } from '../alarm-failure-backoff.js';
+import {
+  firstAlarmAt,
+  MAINTENANCE_ALARM_AT_KEY,
+  runSocketOnlyAlarm,
+  saveMaintenanceAlarmAt,
+} from '../socket-alarm.js';
 import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
 import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
 import { logRuntimeProxyReceipt } from '../../runtime-credential-proxy-receipt.js';
@@ -388,6 +394,8 @@ import {
 import { createControlPlaneTerminals, type ControlPlaneTerminals } from './terminals.js';
 import {
   checkUtsSocketRevocation,
+  nextUtsSocketAlarm,
+  recheckUtsSockets,
   setUtsSocketHeaders,
   utsSocketRecordFromHeaders,
   type UtsSocketRevocationChecker,
@@ -1247,6 +1255,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getSandboxStatus: () => this.getSandboxStatus(),
       request: (sandboxId, input) => this.terminalRequest(sandboxId, input),
       checkUtsRevoked: this.utsSocketRevocationChecker(),
+      armUtsSocketAlarm: () => this.armUtsSocketAlarm(),
     });
     this.preview = createControlPlanePreview({
       getMetadata: () => this.metadata,
@@ -2900,6 +2909,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     at = Date.now() + HOSTED_PRECREATE_INITIAL_RETRY_MS
   ): Promise<void> {
     const existing = await this.ctx.storage.getAlarm();
+    const maintenanceAt = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+    saveMaintenanceAlarmAt(
+      this.ctx.storage,
+      firstAlarmAt(maintenanceAt === undefined ? existing : maintenanceAt, at)
+    );
     if (existing === null || existing > at) await this.ctx.storage.setAlarm(at);
   }
 
@@ -4598,8 +4612,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
+    if (
+      await runSocketOnlyAlarm(
+        this.ctx.storage,
+        () => this.utsSocketAlarmAt(),
+        () => this.recheckUtsSocketLiveness()
+      )
+    ) {
+      return;
+    }
     await this.enqueue('alarm', async () => {
       try {
+        await this.recheckUtsSocketLiveness();
         // The alarm can wake an evicted instance; storage is authoritative.
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.loadMessages, async () => {
           this.messages = await this.loadMessages();
@@ -4916,7 +4940,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // requestScheduledAlarm"). Write only when the instant changes; `getAlarm`
     // is null inside the handler, so its re-arm still runs.
     const existing = await this.ctx.storage.getAlarm();
-    const nextAt = nextAlarmAfterFailure(candidates, this.alarmBackoffUntil, now);
+    const maintenanceAt = nextAlarmAfterFailure(candidates, this.alarmBackoffUntil, now);
+    saveMaintenanceAlarmAt(this.ctx.storage, maintenanceAt);
+    const nextAt = firstAlarmAt(maintenanceAt, this.utsSocketAlarmAt());
     if (nextAt === null) {
       if (existing !== null) await this.ctx.storage.deleteAlarm();
       return;
@@ -6170,6 +6196,32 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.terminals.handleError(ws, error);
   }
 
+  private utsSocketAlarmAt(): number | null {
+    const at = Math.min(
+      nextUtsSocketAlarm(this.ctx.getWebSockets('stream')) ?? Infinity,
+      nextUtsSocketAlarm(this.ctx.getWebSockets('terminal')) ?? Infinity
+    );
+    return Number.isFinite(at) ? at : null;
+  }
+
+  private async armUtsSocketAlarm(): Promise<void> {
+    const at = this.utsSocketAlarmAt();
+    if (at === null) return;
+    const existing = await this.ctx.storage.getAlarm();
+    if (this.ctx.storage.kv.get(MAINTENANCE_ALARM_AT_KEY) === undefined) {
+      saveMaintenanceAlarmAt(this.ctx.storage, existing);
+    }
+    if (existing === null || at < existing) await this.ctx.storage.setAlarm(at);
+  }
+
+  private async recheckUtsSocketLiveness(): Promise<void> {
+    const check = this.utsSocketRevocationChecker();
+    await Promise.all([
+      recheckUtsSockets(this.ctx.getWebSockets('stream'), check),
+      recheckUtsSockets(this.ctx.getWebSockets('terminal'), check),
+    ]);
+  }
+
   private utsSocketRevocationChecker(): UtsSocketRevocationChecker {
     return record =>
       checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record);
@@ -6186,6 +6238,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getUpdateCursor: () => this.eventQueries.getUpdateCursor(),
       getAncillaryBootstrap: async () => this.eventQueries.readAncillaryBootstrap(),
       checkUtsRevoked: this.utsSocketRevocationChecker(),
+      armUtsSocketAlarm: () => this.armUtsSocketAlarm(),
     });
   }
 

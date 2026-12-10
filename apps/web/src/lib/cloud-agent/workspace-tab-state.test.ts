@@ -404,6 +404,22 @@ describe('workspace tab access boundaries', () => {
     expect((await state(worktreeId)).closed).toEqual([sessionId]);
   });
 
+  it('does not close personal tabs with an organization-signed credential', async () => {
+    const {
+      worktreeId,
+      sessionIds: [sessionId],
+    } = await workspace(1);
+    const caller = createCallerFactory(createTRPCRouter(workspaceTabProcedures))({
+      user,
+      signedOrganizationId: randomUUID(),
+      userBearerFamily: 'uts',
+    });
+    await expect(caller.closeWorkspaceTab(input(worktreeId, sessionId))).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(state(worktreeId)).resolves.toEqual({ closed: [], order: [] });
+  });
+
   it('bounds legacy imports', () => {
     expect(
       importWorkspaceTabsInputSchema.safeParse({

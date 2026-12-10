@@ -7,9 +7,18 @@ import { getVerifierDOStub } from '../src/dos/VerifierDO';
 import type { Env } from '../src/env';
 import { deliverBatch, writeDirectBatch } from '../src/relay/direct-archive';
 import type { HoleScanState } from '../src/relay/holes';
-import { auditBatch, axiomOk, captureLogs, env, recordingFetch, uniqueStream } from './helpers';
+import {
+  auditBatch,
+  axiomOk,
+  captureLogs,
+  env,
+  freezeClock,
+  recordingFetch,
+  uniqueStream,
+} from './helpers';
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -275,7 +284,8 @@ it('a trapped pre-fix ack row folds up to the override floor on the first sweep'
   expect(ack).toMatchObject({ through: 50920, ahead: [] });
 });
 
-it('a pre-existing stream stays pending through its 720h rollout warm-up, then self-heals', async () => {
+it('a pre-existing stream stays pending until its 744h rollout warm-up expires', async () => {
+  freezeClock();
   const stream = uniqueStream('custody-baseline');
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
   const verifier = getVerifierDOStub(env, stream);
@@ -291,17 +301,18 @@ it('a pre-existing stream stays pending through its 720h rollout warm-up, then s
   await registry.noteAxiomAcked(stream, 51, 55);
   const warming = await registry.stsBundleCustody();
   expect(warming.directAxiomPending).toBe(before.directAxiomPending);
-  // Age the baseline past the 720h window: every in-window batch now has an ack receipt
-  // (through 55 >= head 50, nothing ahead), so the stream clears.
-  await runInDurableObject(registry, async (_instance, state) => {
-    const key = `axiom_acked:${stream}`;
-    const ack = await state.storage.get<{ baselineAt: number }>(key);
-    if (ack === undefined) throw new Error('baseline missing');
-    await state.storage.put(key, {
-      ...ack,
-      baselineAt: ack.baselineAt - (720 * 60 * 60 * 1000 + 1),
+  const warmupMs = 744 * 60 * 60 * 1000;
+  const setBaselineAge = (ageMs: number) =>
+    runInDurableObject(registry, async (_instance, state) => {
+      const key = `axiom_acked:${stream}`;
+      const ack = await state.storage.get<{ baselineAt: number }>(key);
+      if (ack === undefined) throw new Error('baseline missing');
+      await state.storage.put(key, { ...ack, baselineAt: Date.now() - ageMs });
     });
-  });
+  await setBaselineAge(warmupMs - 1);
+  expect((await registry.stsBundleCustody()).directAxiomPending).toBe(before.directAxiomPending);
+  // Every in-window batch now has an ack receipt (through 55 >= head 50, nothing ahead).
+  await setBaselineAge(warmupMs);
   const healed = await registry.stsBundleCustody();
   expect(healed.directAxiomPending).toBe(before.directAxiomPending - 1);
 });
@@ -321,7 +332,7 @@ it('a brand-new stream swept mid-flight clears the instant its receipt lands', a
   // head, real watermark still at the floor, custody pending.
   const midFlight = await registry.stsBundleCustody();
   expect(midFlight.directAxiomPending).toBe(before.directAxiomPending + 1);
-  // The receipt lands and reaches the baseline: warm-up clears immediately, no 720h wait.
+  // The receipt lands and reaches the baseline: warm-up clears immediately, no 744h wait.
   await registry.noteAxiomAcked(stream, 1, 5);
   const after = await registry.stsBundleCustody();
   expect(after.directAxiomPending).toBe(before.directAxiomPending);

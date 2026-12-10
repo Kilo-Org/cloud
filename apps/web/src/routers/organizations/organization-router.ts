@@ -1,4 +1,4 @@
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { organizationAwsComputeRouter } from '@/routers/aws-compute-router';
 import {
   microdollar_usage,
@@ -185,6 +185,9 @@ export const organizationsRouter = createTRPCRouter({
   mcpGuardrails: organizationMcpGuardrailsRouter,
 
   list: baseProcedure.meta({ uts: KILO_API_UTS_SCOPES.organizationsRead }).query(async opts => {
+    if (opts.ctx.utsPersonalScopeOnly || opts.ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization listing is not delegated' });
+    }
     const { user } = opts.ctx;
     const directOrganizations = await getUserOrganizationsWithSeats(user.id);
     const eligibleParents = directOrganizations.filter(
@@ -422,10 +425,8 @@ export const organizationsRouter = createTRPCRouter({
         };
       });
 
-      // Role-gated DTO: ordinary members must not receive the Stripe customer
-      // id or the invitation secret. Admin-and-above keep the full shape.
-      //
-      // Stripped for member:
+      // Ordinary members and delegated MCP calls get the redacted DTO.
+      // Stripped fields:
       // - organization.stripe_customer_id (payment identifier; rendered only in
       //   the admin dashboard, OrganizationInfoCard.tsx).
       // - invited member inviteToken/inviteUrl (the accept-invite secret).
@@ -455,7 +456,7 @@ export const organizationsRouter = createTRPCRouter({
         ssoDomainRows.map(row => row.domain)
       );
 
-      if (callerRole === 'member') {
+      if (callerRole === 'member' || opts.ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE) {
         const { stripe_customer_id: _stripeCustomerId, ...memberOrganization } = publicOrganization;
         const memberPayload = membersWithChildOrganizations.map(member => {
           if (member.status === 'active') {
@@ -473,7 +474,7 @@ export const organizationsRouter = createTRPCRouter({
 
         return {
           ...memberOrganization,
-          callerRole,
+          callerRole: 'member',
           members: memberPayload,
           childOrganizations,
           effectiveSsoPolicy,

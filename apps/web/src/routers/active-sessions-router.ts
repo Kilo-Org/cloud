@@ -196,7 +196,7 @@ async function mintWebTicket(
     browser?: SessionIngestBrowserContext;
     deviceSessionId?: string;
     subscriptionOnly?: boolean;
-    relayGrant?: { sid: string; issuedAt: number; expiresAt: number };
+    relayGrant?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
   } = {}
 ) {
   const { browser, subscriptionOnly = false, relayGrant } = lane;
@@ -487,7 +487,7 @@ function mintRelayTicket(
     deviceSessionId?: string;
     userBearerFamily?: 'uts';
     utsVerifiedScope?: string;
-    utsGrant?: { sid: string; issuedAt: number; expiresAt: number };
+    utsGrant?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
   }
 ) {
   // A verified UTS user bearer's grant travels with the mint, for both ticket kinds. A UTS
@@ -501,6 +501,7 @@ function mintRelayTicket(
           sid: ctx.utsGrant.sid,
           issuedAt: ctx.utsGrant.issuedAt,
           expiresAt: ctx.utsGrant.expiresAt,
+          ...(ctx.utsGrant.kid !== undefined && { kid: ctx.utsGrant.kid }),
         };
   if (ctx.userBearerFamily === 'uts' && relayGrant === undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'A relay ticket needs a revocable grant' });

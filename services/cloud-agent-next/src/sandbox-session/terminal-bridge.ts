@@ -16,7 +16,10 @@ import {
 import { getSessionWorkspacePath } from '../workspace.js';
 import { logger } from '../logger.js';
 import {
-  gateUtsSocketFrame,
+  revalidateUtsSocket,
+  utsSocketAuthorizationExpired,
+  utsSocketLiveness,
+  utsSocketLivenessSchema,
   utsSocketRecordFromHeaders,
   type UtsSocketRevocationChecker,
 } from '../uts-socket-revocation.js';
@@ -73,29 +76,23 @@ type SandboxTerminalBridgeOptions = {
    */
   matchesDurableObjectName?: (record: SandboxTerminalRecord, durableObjectName: string) => boolean;
   checkUtsRevoked?: UtsSocketRevocationChecker;
+  armUtsSocketAlarm?: () => Promise<void>;
 };
 
-const terminalSocketAttachmentSchema = z
-  .object({
-    role: z.enum(['browser', 'wrapper']),
-    ptyId: terminalPtyIdSchema,
-    bridgeGeneration: z.string().uuid(),
-    // Persisted key stays `wrapperInstanceId`; deployed sockets carry it.
-    wrapperInstanceId: terminalWrapperIdSchema,
-    capabilityHash: z
-      .string()
-      .regex(/^[a-f0-9]{64}$/)
-      .optional(),
-    capabilityExpiresAt: z.number().int().nonnegative().optional(),
-    lastActivityReportedAt: z.number().int().nonnegative().optional(),
-    utsSid: z.string().uuid().optional(),
-    utsSub: z.string().min(1).max(256).optional(),
-    utsIssuedAt: z.number().int().positive().optional(),
-    utsAuthorizedAt: z.number().int().nonnegative().optional(),
-    utsRevocationCheckedAt: z.number().int().nonnegative().optional(),
-    utsUncertainSince: z.number().int().nonnegative().optional(),
-  })
-  .strict();
+const terminalSocketAttachmentSchema = z.object({
+  role: z.enum(['browser', 'wrapper']),
+  ptyId: terminalPtyIdSchema,
+  bridgeGeneration: z.string().uuid(),
+  // Persisted key stays `wrapperInstanceId`; deployed sockets carry it.
+  wrapperInstanceId: terminalWrapperIdSchema,
+  capabilityHash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+  capabilityExpiresAt: z.number().int().nonnegative().optional(),
+  lastActivityReportedAt: z.number().int().nonnegative().optional(),
+  ...utsSocketLivenessSchema.shape,
+});
 
 type TerminalSocketAttachment = z.infer<typeof terminalSocketAttachmentSchema>;
 
@@ -386,22 +383,18 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
       wrapperInstanceId: latestRecord.wrapperId,
       capabilityHash,
       capabilityExpiresAt: Date.now() + TERMINAL_CAPABILITY_LIFETIME_MS,
-      ...(utsSocket === null
-        ? {}
-        : {
-            utsSid: utsSocket.sid,
-            utsSub: utsSocket.sub,
-            utsIssuedAt: utsSocket.issuedAt,
-            utsAuthorizedAt: Date.now(),
-            utsRevocationCheckedAt: Date.now(),
-          }),
+      ...utsSocketLiveness(utsSocket),
     };
+    if (utsSocketAuthorizationExpired(attachment, Date.now())) {
+      return new Response('Session expired', { status: 401 });
+    }
     const pair = new WebSocketPair();
     closeTerminal(ptyId, 4000, 'Terminal connection replaced');
     state.acceptWebSocket(pair[1], [TERMINAL_TAG, socketTag('browser', ptyId)]);
     pair[1].serializeAttachment(attachment);
 
     try {
+      if (utsSocket !== null) await options.armUtsSocketAlarm?.();
       const payload = sessionTerminalConnectPayloadSchema.parse({
         ownerId: latestRecord.ownerId,
         ptyId,
@@ -433,6 +426,10 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
         return new Response('Terminal unavailable', { status: 409 });
       }
 
+      if (utsSocketAuthorizationExpired(attachment, Date.now())) {
+        closeGeneration(attachment, 1008, 'Session expired');
+        return new Response('Session expired', { status: 401 });
+      }
       return new Response(null, { status: 101, webSocket: pair[0] });
     } catch {
       closeGeneration(attachment, 1011, 'Terminal connection failed');
@@ -494,28 +491,18 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
       attachment.role === 'browser'
         ? { socket, attachment }
         : currentSocket('browser', attachment.ptyId);
-    if (browser !== null && checkUtsRevoked !== undefined) {
-      const gate = await gateUtsSocketFrame(browser.attachment, () =>
-        browser.attachment.utsSid === undefined ||
-        browser.attachment.utsSub === undefined ||
-        browser.attachment.utsIssuedAt === undefined
-          ? Promise.resolve('live' as const)
-          : checkUtsRevoked({
-              sub: browser.attachment.utsSub,
-              sid: browser.attachment.utsSid,
-              issuedAt: browser.attachment.utsIssuedAt,
-            })
-      );
-      if (Object.keys(gate.patch).length > 0) {
-        const latest = readAttachment(browser.socket);
-        if (!latest || !sameGeneration(latest, browser.attachment)) return;
-        browser.socket.serializeAttachment({ ...latest, ...gate.patch });
-      }
-      if (gate.action === 'close') {
-        closeGeneration(attachment, gate.closeCode ?? 1008, gate.reason ?? 'Session revoked');
-        return;
-      }
-    }
+    if (
+      browser !== null &&
+      browser.attachment.utsSid !== undefined &&
+      checkUtsRevoked !== undefined &&
+      !(await revalidateUtsSocket(
+        browser.socket,
+        browser.attachment,
+        checkUtsRevoked,
+        (code, reason) => closeGeneration(browser.attachment, code, reason)
+      ))
+    )
+      return;
     const current = currentSocket(attachment.role, attachment.ptyId);
     if (current?.socket !== socket) {
       if (current !== null || socket.readyState !== SOCKET_CLOSING) return;

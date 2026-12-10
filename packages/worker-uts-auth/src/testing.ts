@@ -109,6 +109,7 @@ export type UtsFixture = {
   setHeadAgeSeconds(age: number): void;
   /** Replaces the extra revoked sessions in the next signed feed snapshot. */
   setRevokedSessions(sids: readonly string[]): Promise<void>;
+  setRevokedKids(kids: readonly string[]): Promise<void>;
   /** A UTS access token signed with the fixture's token key. */
   mint(claims: FixtureClaims): Promise<string>;
   /** The same token, signed with a key the key set does not hold. */
@@ -129,12 +130,14 @@ export async function createUtsFixture(
   const jwks = {
     keys: [tokenKey, feedKey].map(key => key.publicJwk),
   };
-  async function encodeList(sids: readonly string[]) {
+  let revokedSessions: readonly string[] = [];
+  let revokedKids: readonly string[] = [];
+  async function encodeList() {
     const bytes = encoder.encode(
       JSON.stringify({
         revoked_before: { [FIXTURE_REVOKED_SUBJECT]: 4_000_000_000 },
-        revoked_sids: [FIXTURE_REVOKED_SESSION, ...sids],
-        revoked_kids: [],
+        revoked_sids: [FIXTURE_REVOKED_SESSION, ...revokedSessions],
+        revoked_kids: revokedKids,
         revoked_pat_ids: [],
         blocked_accounts: [FIXTURE_BLOCKED_SUBJECT],
       })
@@ -142,7 +145,7 @@ export async function createUtsFixture(
     const hash = base64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
     return { bytes, hash };
   }
-  let list = await encodeList([]);
+  let list = await encodeList();
   const keyAges = { newest: 0, oldest: 0 };
   const calls = { head: 0, list: 0, bootstrap: 0, jwks: 0 };
   let available = true;
@@ -210,7 +213,12 @@ export async function createUtsFixture(
       headAgeSeconds = age;
     },
     async setRevokedSessions(sids) {
-      list = await encodeList(sids);
+      revokedSessions = sids;
+      list = await encodeList();
+    },
+    async setRevokedKids(kids) {
+      revokedKids = kids;
+      list = await encodeList();
     },
     mint: claims => signJws(tokenKey, header, payload(claims)),
     mintWithUnknownKey: claims => signJws(unknownKey, header, payload(claims)),

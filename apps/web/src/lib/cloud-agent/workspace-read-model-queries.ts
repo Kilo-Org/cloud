@@ -675,6 +675,49 @@ function legacyChatOf(row: LegacyChatRow, run: SessionRunOutcome | undefined): M
   };
 }
 
+/** A summary-backed chat keeps a runtime id neither source alone carried. */
+function chatWithRuntimeId(chat: ManifestChat, cloudAgentSessionId: string | null): ManifestChat {
+  return chat.cloudAgentSessionId === null && cloudAgentSessionId !== null
+    ? { ...chat, cloudAgentSessionId }
+    : chat;
+}
+
+/**
+ * One chat a manifest entry names. Membership is the manifest; metadata comes from Session Sync
+ * when the summary index knows the chat, otherwise from the scoped legacy row of the same session.
+ * The manifest entry's runtime id is kept even when an unadopted summary carries none.
+ */
+function manifestEntryChat(
+  entry: { sessionId: string; cloudAgentSessionId: string | null; createdAt: string },
+  summary: SessionSummary | undefined,
+  legacy: LegacyChatRow | undefined,
+  run: SessionRunOutcome | undefined
+): ManifestChat {
+  if (summary === undefined) {
+    return legacy === undefined
+      ? manifestChatOf(entry.sessionId, entry.createdAt, undefined, run)
+      : chatWithRuntimeId(legacyChatOf(legacy, run), entry.cloudAgentSessionId);
+  }
+  return chatWithRuntimeId(
+    manifestChatOf(entry.sessionId, entry.createdAt, summary, run),
+    entry.cloudAgentSessionId
+  );
+}
+
+/** One extra chat a pre-manifest legacy row adds beyond the manifest membership. */
+function legacyEntryChat(
+  legacy: LegacyChatRow,
+  summary: SessionSummary | undefined,
+  run: SessionRunOutcome | undefined
+): ManifestChat {
+  return summary === undefined
+    ? legacyChatOf(legacy, run)
+    : chatWithRuntimeId(
+        manifestChatOf(legacy.sessionId, legacy.createdAt, summary, run),
+        legacy.cloudAgentSessionId
+      );
+}
+
 function legacyChatsOutsideManifest(
   row: WorkspaceRegistryRow,
   legacyByWorktree: ReadonlyMap<string, LegacyChatRow[]>
@@ -696,6 +739,19 @@ async function loadManifestWorkspaces(
   );
   const legacyChatsByRow = new Map(
     rows.map(row => [row.worktreeId, legacyChatsOutsideManifest(row, legacyByWorktree)] as const)
+  );
+  const legacyByIdByRow = new Map(
+    rows.map(
+      row =>
+        [
+          row.worktreeId,
+          new Map(
+            (legacyByWorktree.get(row.worktreeId) ?? []).map(
+              chat => [chat.sessionId, chat] as const
+            )
+          ),
+        ] as const
+    )
   );
   const extraLegacy = [...legacyChatsByRow.values()].flat();
   const sessionIds = [
@@ -725,28 +781,25 @@ async function loadManifestWorkspaces(
 
   return rows.map(row => {
     const legacyChats = legacyChatsByRow.get(row.worktreeId) ?? [];
+    const legacyById = legacyByIdByRow.get(row.worktreeId) ?? new Map<string, LegacyChatRow>();
     return {
       row,
       chats: [
-        ...row.manifest.flatMap(entry => {
-          const chat = manifestChatOf(
-            entry.sessionId,
-            entry.createdAt,
+        ...row.manifest.map(entry =>
+          manifestEntryChat(
+            entry,
             summaries.get(entry.sessionId),
+            legacyById.get(entry.sessionId),
             runs.get(entry.cloudAgentSessionId)
-          );
-          return chat === null ? [] : [chat];
-        }),
-        ...legacyChats.map(chat => {
-          const run =
-            chat.cloudAgentSessionId === null ? undefined : runs.get(chat.cloudAgentSessionId);
-          // Session Sync is authoritative when it knows the chat; the legacy row is the fallback
-          // for a pre-migration chat it has not adopted yet.
-          const summary = summaries.get(chat.sessionId);
-          return summary === undefined
-            ? legacyChatOf(chat, run)
-            : manifestChatOf(chat.sessionId, chat.createdAt, summary, run);
-        }),
+          )
+        ),
+        ...legacyChats.map(chat =>
+          legacyEntryChat(
+            chat,
+            summaries.get(chat.sessionId),
+            chat.cloudAgentSessionId === null ? undefined : runs.get(chat.cloudAgentSessionId)
+          )
+        ),
       ].sort(
         (left, right) =>
           manifestActivityTime(right) - manifestActivityTime(left) ||
@@ -1139,10 +1192,14 @@ async function manifestChatPage(
   const closedSessionIds = row.closedSessionIds;
   const tabOrder = row.tabOrder;
   // A partially backfilled workspace keeps its pre-manifest chats, which exist only in the legacy
-  // rows, in the same page order as its manifest chats.
+  // rows, in the same page order as its manifest chats. Membership still comes from the manifest;
+  // the legacy row of a manifest chat only supplies metadata Session Sync has not adopted yet.
   const legacyByWorktree = await readLegacyWorkspaceChats(scope, [row.worktreeId]);
   const legacyChats = legacyChatsOutsideManifest(row, legacyByWorktree);
-  const legacyById = new Map(legacyChats.map(chat => [chat.sessionId, chat]));
+  const legacyById = new Map(
+    (legacyByWorktree.get(row.worktreeId) ?? []).map(chat => [chat.sessionId, chat] as const)
+  );
+  const manifestIds = new Set(row.manifest.map(entry => entry.sessionId));
   const entries: {
     sessionId: string;
     cloudAgentSessionId: string | null;
@@ -1240,16 +1297,13 @@ async function manifestChatPage(
   );
   const chats = page.flatMap(entry => {
     const summary = summaries.get(entry.sessionId);
-    const legacy = legacyById.get(entry.sessionId);
     const run =
       entry.cloudAgentSessionId === null ? undefined : runs.get(entry.cloudAgentSessionId);
-    // Session Sync is authoritative when it knows the chat; a pre-manifest chat it has not
-    // adopted yet keeps the legacy row's title and status.
-    const chat =
-      summary === undefined && legacy !== undefined
-        ? legacyChatOf(legacy, run)
-        : manifestChatOf(entry.sessionId, entry.createdAt, summary, run);
-    return chat === null ? [] : [chat];
+    if (manifestIds.has(entry.sessionId)) {
+      return [manifestEntryChat(entry, summary, legacyById.get(entry.sessionId), run)];
+    }
+    const legacy = legacyById.get(entry.sessionId);
+    return legacy === undefined ? [] : [legacyEntryChat(legacy, summary, run)];
   });
 
   const last = page.at(-1);

@@ -134,6 +134,10 @@ function facadeFixture(options: { workspaceStopRetry?: true } = {}) {
     history: { messages, nextCursor, omittedItemCount: 0 },
   }));
   const env = {
+    // The facade's hosted list source is mocked below; these non-null bindings only select that
+    // path instead of the retired ingest fallback used by environments without Session Sync.
+    SESSION_SYNC: {} as never,
+    STS: {} as never,
     SESSION_INGEST: {
       listCloudAgentRootSessions,
       getCloudAgentRootSessionMessages,

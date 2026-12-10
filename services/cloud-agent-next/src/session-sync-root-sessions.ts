@@ -28,7 +28,7 @@ import {
   parentOrganizationsTable,
   parentOrganizationMembershipsTable,
 } from '@kilocode/worker-utils/organization-membership';
-import { and, desc, eq, isNotNull, isNull, or } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
 import { getPgDb } from './db/pg.js';
@@ -275,6 +275,14 @@ async function readLegacyRootSessions(
       updatedAt: cli_sessions_v2.updated_at,
     })
     .from(cli_sessions_v2)
+    .leftJoin(
+      cloud_agent_worktrees,
+      and(
+        eq(cli_sessions_v2.cloud_agent_worktree_id, cloud_agent_worktrees.worktree_id),
+        eq(cli_sessions_v2.kilo_user_id, cloud_agent_worktrees.kilo_user_id),
+        sql`${cli_sessions_v2.organization_id} IS NOT DISTINCT FROM ${cloud_agent_worktrees.organization_id}`
+      )
+    )
     .where(
       and(
         eq(cli_sessions_v2.kilo_user_id, params.userId),
@@ -284,7 +292,18 @@ async function readLegacyRootSessions(
           ? activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.userId)
           : params.organizationId === null
             ? isNull(cli_sessions_v2.organization_id)
-            : eq(cli_sessions_v2.organization_id, params.organizationId)
+            : eq(cli_sessions_v2.organization_id, params.organizationId),
+        // A standalone root has no workspace to guard. A root attached to a workspace stays
+        // visible only while that workspace is the same owner and tenant and is not being
+        // deleted, so a deletion in progress removes its chats from the root list too.
+        or(
+          isNull(cli_sessions_v2.cloud_agent_worktree_id),
+          and(
+            isNotNull(cloud_agent_worktrees.worktree_id),
+            isNull(cloud_agent_worktrees.deletion_started_at),
+            isNull(cloud_agent_worktrees.deletion_completed_at)
+          )
+        )
       )
     )
     .orderBy(desc(cli_sessions_v2.updated_at))

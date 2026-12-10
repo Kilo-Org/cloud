@@ -1,6 +1,9 @@
+import { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const pgResults = vi.hoisted(() => ({ rows: [] as unknown[][], error: null as Error | null }));
+const pgConditions = vi.hoisted(() => ({ values: [] as unknown[], joins: [] as unknown[] }));
 const warn = vi.hoisted(() => vi.fn());
 const summaries = vi.hoisted(() => ({ value: [] as unknown[], fail: false }));
 
@@ -11,8 +14,14 @@ vi.mock('./db/pg.js', () => ({
       const rows = pgResults.rows.shift() ?? [];
       const chain: Record<string, unknown> = {
         from: () => chain,
-        leftJoin: () => chain,
-        where: () => chain,
+        leftJoin: (_table?: unknown, condition?: unknown) => {
+          if (condition !== undefined) pgConditions.joins.push(condition);
+          return chain;
+        },
+        where: (condition?: unknown) => {
+          pgConditions.values.push(condition);
+          return chain;
+        },
         orderBy: () => chain,
         limit: async () => rows,
         then: (resolve: (value: unknown) => unknown) => resolve(rows),
@@ -74,6 +83,8 @@ function summary() {
 beforeEach(() => {
   pgResults.rows = [];
   pgResults.error = null;
+  pgConditions.values = [];
+  pgConditions.joins = [];
   warn.mockReset();
   summaries.value = [summary()];
   summaries.fail = false;
@@ -196,5 +207,74 @@ describe('listHostedRootSessions discovery', () => {
       profileId: 'profile-1',
       updated: 2,
     });
+  });
+
+  it('guards a workspace-attached legacy root with the live workspace and keeps a standalone root', async () => {
+    summaries.value = [];
+    const attached = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const standalone = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+    pgResults.rows = [
+      [],
+      [
+        {
+          sessionId: attached,
+          cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          worktreeId: 'worktree_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          organizationId: null,
+          title: 'Attached root',
+          profileId: null,
+          gitUrl: null,
+          gitBranch: null,
+          createdOnPlatform: 'cloud-agent-web',
+          createdAt: new Date(1_000).toISOString(),
+          updatedAt: new Date(2_000).toISOString(),
+        },
+        {
+          sessionId: standalone,
+          cloudAgentSessionId: 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          worktreeId: null,
+          organizationId: null,
+          title: 'Standalone root',
+          profileId: null,
+          gitUrl: null,
+          gitBranch: null,
+          createdOnPlatform: 'cloud-agent-web',
+          createdAt: new Date(1_000).toISOString(),
+          updatedAt: new Date(3_000).toISOString(),
+        },
+      ],
+    ];
+
+    const page = await listHostedRootSessions(env, undefined, {
+      userId: USER_ID,
+      organizationId: null,
+      limit: 100,
+    });
+
+    // A root attached to a workspace is read through the joined workspace row; a root with no
+    // workspace attachment stays visible without one.
+    expect(page?.items.map(item => item.kiloSessionId)).toEqual([standalone, attached]);
+    const legacyCondition = pgConditions.values.find(
+      condition =>
+        condition instanceof SQL &&
+        new PgDialect().sqlToQuery(condition).sql.includes('"cloud_agent_worktree_id" is null')
+    );
+    if (!(legacyCondition instanceof SQL)) throw new Error('Expected a legacy root predicate');
+    const rendered = new PgDialect().sqlToQuery(legacyCondition).sql;
+    expect(rendered).toContain('"deletion_started_at" is null');
+    expect(rendered).toContain('"deletion_completed_at" is null');
+    expect(rendered).toContain('"cloud_agent_worktree_id" is null');
+    expect(rendered).toContain('"cloud_agent_worktrees"."worktree_id" is not null');
+
+    const legacyJoin = pgConditions.joins.find(
+      join =>
+        join instanceof SQL &&
+        new PgDialect().sqlToQuery(join).sql.includes('cloud_agent_worktrees')
+    );
+    if (!(legacyJoin instanceof SQL)) throw new Error('Expected a workspace join predicate');
+    const joined = new PgDialect().sqlToQuery(legacyJoin).sql;
+    expect(joined).toContain('"kilo_user_id"');
+    expect(joined).toContain('"organization_id"');
+    expect(joined).toContain('"cloud_agent_worktree_id"');
   });
 });

@@ -33,6 +33,7 @@ import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCa
 import { smartAppBannerItunes } from '@/lib/smart-app-banner';
 import { DeleteAccountDialog } from '@/components/profile/DeleteAccountDialog';
 import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
+import { SignedInDevicesCard } from '@/components/auth/SignedInDevicesCard';
 import {
   getCredentialCardReference,
   sandboxV1Enabled,
@@ -159,6 +160,17 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         utsSetupAllowed
         sandboxScopesAllowed={sandboxV1Enabled(user.id)}
         freshSetupPath="/api/auth/uts/start"
+      />
+
+      <SignedInDevicesCard
+        key={`devices-${sessionRef ?? 'sign-in'}`}
+        sessionRef={sessionRef}
+        canSignIn={servesUtsBrowserSignIn()}
+        freshSetupPath="/api/auth/uts/start"
+        organizations={orgs.map(org => ({
+          id: org.organizationId,
+          name: org.organizationName,
+        }))}
       />
 
       {!user.personal_account_disabled && (

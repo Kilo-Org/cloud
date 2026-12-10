@@ -113,6 +113,12 @@ import {
 } from './scopes';
 import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
 import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
+import {
+  DeviceGrantSchema,
+  DeviceListSchema,
+  UTS_DEVICE_LIST_MAX,
+  UTS_DEVICE_LIST_PATH,
+} from './browser-sessions';
 
 const THUMBPRINT = 'A'.repeat(43);
 
@@ -188,6 +194,41 @@ describe('UTS endpoints', () => {
     expect(UTS_JWKS_MAX_AGE_SECONDS).toBe(300);
     expect(UTS_JWKS_STALE_IF_ERROR_SECONDS).toBe(86400);
     expect(UTS_JWKS_OLDEST_AGE_HEADER).toBe('Kilo-Key-Set-Oldest-Age');
+  });
+});
+
+describe('the device list contract', () => {
+  const device = {
+    sid: '4f1c3a52-8f0e-4d7e-9c4b-2a1e6b5d7c90',
+    client_id: 'kilo-cli',
+    device_label: 'MacBook Pro',
+    platform: 'darwin',
+    org: null,
+    signed_in_at: 1_700_000_000,
+    last_used_at: 1_700_100_000,
+    expires_at: 1_701_000_000,
+  };
+
+  it('fixes the path and bound, and accepts a personal and an organization device', () => {
+    expect(UTS_DEVICE_LIST_PATH).toBe('/account/devices/list');
+    expect(UTS_DEVICE_LIST_MAX).toBe(100);
+    expect(DeviceListSchema.parse({ devices: [] })).toEqual({ devices: [] });
+    expect(DeviceGrantSchema.parse(device)).toEqual(device);
+    expect(
+      DeviceGrantSchema.parse({ ...device, org: '4f1c3a52-8f0e-4d7e-9c4b-2a1e6b5d7c91' }).org
+    ).toBe('4f1c3a52-8f0e-4d7e-9c4b-2a1e6b5d7c91');
+  });
+
+  it('refuses more than the bound, an uppercase sid, extra members and empty labels', () => {
+    expect(
+      DeviceListSchema.safeParse({ devices: Array(UTS_DEVICE_LIST_MAX + 1).fill(device) }).success
+    ).toBe(false);
+    expect(DeviceGrantSchema.safeParse({ ...device, sid: device.sid.toUpperCase() }).success).toBe(
+      false
+    );
+    expect(DeviceGrantSchema.safeParse({ ...device, extra: 1 }).success).toBe(false);
+    expect(DeviceGrantSchema.safeParse({ ...device, device_label: '' }).success).toBe(false);
+    expect(DeviceGrantSchema.safeParse({ ...device, signed_in_at: 0 }).success).toBe(false);
   });
 });
 

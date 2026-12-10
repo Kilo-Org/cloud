@@ -231,3 +231,27 @@ export const BrowserSessionEndAllSchema = z.strictObject({
 
 /** `devices/revoke` (200): the same answer whether or not the `sid` was the caller's own. */
 export const DeviceRevokeSchema = z.strictObject({ status: z.literal('ended') });
+
+/** `POST <issuer>/account/devices/list`: the caller's live first-party device sign-ins. */
+export const UTS_DEVICE_LIST_PATH = '/account/devices/list';
+/** The most device sign-ins one list answers; the web client caps the body at 64 KiB. */
+export const UTS_DEVICE_LIST_MAX = 100;
+
+/** One live root device grant of the caller, as `devices/list` names it. */
+export const DeviceGrantSchema = z.strictObject({
+  sid: LowercaseUuid,
+  client_id: z.string().min(1).max(255),
+  device_label: z.string().min(1).max(128),
+  platform: z.string().min(1).max(64),
+  org: LowercaseUuid.nullable(),
+  signed_in_at: EpochSeconds,
+  last_used_at: EpochSeconds,
+  expires_at: EpochSeconds,
+});
+export type DeviceGrant = z.infer<typeof DeviceGrantSchema>;
+
+/** `devices/list` (200): the caller's active root device grants, most recently used first. */
+export const DeviceListSchema = z.strictObject({
+  devices: z.array(DeviceGrantSchema).max(UTS_DEVICE_LIST_MAX),
+});
+export type DeviceList = z.infer<typeof DeviceListSchema>;

@@ -1055,8 +1055,10 @@ organization a request names against the subject itself.
   while the var is unset or invalid, every `kilo-web` request answers 503 with `Retry-After: 60`.
   Its code names the browser session it was approved in and has no DPoP key; the code exchange
   returns that session and an opaque handle (migration 0013), and the BFF then calls
-  `POST /account/browser-sessions/{read,token,end,end-all}` and `/account/devices/revoke`
-  (`@kilocode/uts-contracts` `browser-sessions.ts`). `token` takes an optional `org` (design 5.8):
+  `POST /account/browser-sessions/{read,token,end,end-all}` and
+  `/account/devices/{list,revoke}` (`@kilocode/uts-contracts` `browser-sessions.ts`). `list`
+  answers the caller's active root device grants (at most 100) with their client, label,
+  platform, organization and sign-in times; `token` takes an optional `org` (design 5.8):
   `uts.mint_web_session_token` checks the live browser handle, organization SSO policy, and the
   scope's role restrictions. The Web BFF can send `inherited_membership` for an organization
   resource scope after checking effective membership and the parent-inclusive SSO policy live.

@@ -3,10 +3,15 @@ import { SignJWT } from 'jose';
 import { randomUUID } from 'node:crypto';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
-import type { manageAccountCredential as ManageAccountCredential } from './credential-management';
+import type {
+  manageAccountCredential as ManageAccountCredential,
+  manageDeviceGrants as ManageDeviceGrants,
+} from './credential-management';
 
 const mockAuth = jest.fn();
 const mockMint = jest.fn();
+const mockListDevices = jest.fn();
+const mockRevokeDevice = jest.fn();
 const mockBrowserAuthority = jest.fn();
 const mockOrgMembership = jest.fn();
 const mockMembershipRole = jest.fn();
@@ -37,7 +42,11 @@ jest.mock('./browser-session', () => ({
     appOrigin: WEB,
     issuer: UTS,
     cookies: { session: 'kilo-uts-session' },
-    client: { mintAccountToken: mockMint },
+    client: {
+      mintAccountToken: mockMint,
+      listDevices: mockListDevices,
+      revokeDevice: mockRevokeDevice,
+    },
   }),
 }));
 
@@ -60,6 +69,7 @@ const list = { action: 'list' } as const;
 const create = { action: 'create' } as const;
 
 let manage: typeof ManageAccountCredential;
+let manageDevices: typeof ManageDeviceGrants;
 const fixtureAuth = {
   user: { id: SUBJECT, is_admin: true },
   browserSessionFamily: 'uts',
@@ -115,7 +125,8 @@ function request(method = 'GET', body?: unknown, origin = WEB) {
 
 beforeAll(async () => {
   // This module must load after its eagerly imported BFF and session mocks are installed.
-  ({ manageAccountCredential: manage } = await import('./credential-management'));
+  ({ manageAccountCredential: manage, manageDeviceGrants: manageDevices } =
+    await import('./credential-management'));
 });
 
 beforeEach(() => {
@@ -381,4 +392,94 @@ it('keeps an organization bot key on inference whatever the body names', async (
   expect(refused.status).toBe(403);
   expect(await refused.json()).toEqual({ error: 'credential_access_denied' });
   expect(fetch).not.toHaveBeenCalled();
+});
+
+describe('manageDeviceGrants', () => {
+  const DEVICE = {
+    sid: KEY,
+    client_id: 'kilo-cli',
+    device_label: 'MacBook Pro',
+    platform: 'darwin',
+    org: null,
+    signed_in_at: 1_796_900_000,
+    last_used_at: 1_796_910_000,
+    expires_at: 1_802_000_000,
+  };
+
+  function deviceRequest(method: 'GET' | 'DELETE', origin = WEB, withHeader = true) {
+    const headers: Record<string, string> = { origin };
+    if (withHeader) {
+      headers[CREDENTIAL_SESSION_HEADER] = credentialSessionRef(
+        fixtureGeneration.authority.generation
+      );
+    }
+    return new Request(`${WEB}/api/account/devices`, { method, headers });
+  }
+
+  beforeEach(() => {
+    mockListDevices.mockReset();
+    mockRevokeDevice.mockReset();
+  });
+
+  it('lists validated device grants and re-checks browser authority', async () => {
+    mockListDevices.mockResolvedValue({ kind: 'ok', value: [DEVICE] });
+    const response = await manageDevices(deviceRequest('GET'), { action: 'list' });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ devices: [DEVICE] });
+    expect(mockListDevices).toHaveBeenCalledWith(HANDLE);
+  });
+
+  it('answers 401 uts_session_stale when the session header is missing or stale', async () => {
+    const missing = await manageDevices(deviceRequest('GET', WEB, false), { action: 'list' });
+    expect(missing.status).toBe(401);
+    expect(await missing.json()).toEqual({ error: 'uts_session_stale' });
+    expect(mockListDevices).not.toHaveBeenCalled();
+
+    mockListDevices.mockResolvedValue({ kind: 'invalid_session' });
+    const stale = await manageDevices(deviceRequest('GET'), { action: 'list' });
+    expect(stale.status).toBe(401);
+    expect(await stale.json()).toEqual({ error: 'uts_session_stale' });
+  });
+
+  it('answers 403 invalid_origin on cross-origin requests', async () => {
+    const cross = await manageDevices(deviceRequest('DELETE', 'https://evil.example'), {
+      action: 'revoke',
+      id: KEY,
+    });
+    expect(cross.status).toBe(403);
+    expect(await cross.json()).toEqual({ error: 'invalid_origin' });
+    expect(mockRevokeDevice).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 with Retry-After on retryable UTS failure and 503 on malformed payload', async () => {
+    mockListDevices.mockResolvedValue({
+      kind: 'retryable',
+      reason: 'unavailable',
+      retryAfterSeconds: 15,
+    });
+    const retryable = await manageDevices(deviceRequest('GET'), { action: 'list' });
+    expect(retryable.status).toBe(503);
+    expect(retryable.headers.get('retry-after')).toBe('15');
+    expect(await retryable.json()).toEqual({ error: 'credentials_unavailable' });
+
+    mockListDevices.mockResolvedValue({ kind: 'ok', value: [{ sid: 'not-a-uuid' }] });
+    const malformed = await manageDevices(deviceRequest('GET'), { action: 'list' });
+    expect(malformed.status).toBe(503);
+    expect(await malformed.json()).toEqual({ error: 'credentials_unavailable' });
+  });
+
+  it('revokes a device grant with 204 and rejects a non-UUID id with 404 before calling UTS', async () => {
+    const bad = await manageDevices(deviceRequest('DELETE'), {
+      action: 'revoke',
+      id: 'not-a-uuid',
+    });
+    expect(bad.status).toBe(404);
+    expect(mockRevokeDevice).not.toHaveBeenCalled();
+
+    mockRevokeDevice.mockResolvedValue({ kind: 'ok', value: null });
+    const ok = await manageDevices(deviceRequest('DELETE'), { action: 'revoke', id: KEY });
+    expect(ok.status).toBe(204);
+    expect(mockRevokeDevice).toHaveBeenCalledWith(HANDLE, KEY);
+  });
 });

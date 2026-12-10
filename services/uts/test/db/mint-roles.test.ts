@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { IdentityStore } from '../../src/db/client';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { orgScopeRefusal } from '../../src/scopes/policy';
-import { TestDatabase, insertAccount } from './harness';
+import { TestDatabase, insertAccount, proofOf } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -104,7 +104,7 @@ async function codeFor(accountId: string, orgId: string | null, scopes: string[]
       codeChallenge: challenge,
       binding: {
         kind: 'first_party',
-        proof: { jkt, jti: randomUUID() },
+        proof: proofOf(jkt),
         clientClass: 'desktop',
         device,
       },
@@ -119,7 +119,7 @@ async function codeFor(accountId: string, orgId: string | null, scopes: string[]
         tokenHash: sha256(refreshToken),
         grantId,
         clientId: 'kilo-cli',
-        proof: { jkt, jti: randomUUID() },
+        proof: proofOf(jkt),
         scopes: null,
         resources: null,
       });

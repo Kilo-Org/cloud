@@ -13,6 +13,7 @@ import {
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
+  UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_TICKET_PATH,
@@ -82,10 +83,11 @@ type Caller = { handleHash: Uint8Array; assertion: JtiUse };
 async function afterPublish(
   deps: WebClientDeps,
   entries: readonly FeedEntry[],
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  headers?: Record<string, string>
 ): Promise<Response> {
   const published = await deps.publish(entries);
-  return published === 'published' ? jsonResponse(body, 200) : temporarilyUnavailable();
+  return published === 'published' ? jsonResponse(body, 200, headers) : temporarilyUnavailable();
 }
 
 const SidSchema = z.uuid();
@@ -389,11 +391,13 @@ async function serve(
     }
     case UTS_BROWSER_SESSION_END_ALL_PATH: {
       const result = await deps.sessions(sessions => sessions.endAll(input));
-      if (result.outcome === 'assertion_replay') return invalidClient();
-      return await afterPublish(deps, result.feedEntries, {
-        status: 'ended',
-        ended: result.ended,
-      });
+      if (result.outcome !== 'ended') return refusal(result.outcome);
+      return await afterPublish(
+        deps,
+        result.feedEntries,
+        { status: 'ended', ended: result.ended },
+        result.replayed ? { [UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER]: '1' } : undefined
+      );
     }
     case UTS_DEVICE_REVOKE_PATH: {
       const sidParam = params.one('sid');

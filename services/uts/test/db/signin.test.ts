@@ -27,6 +27,7 @@ import {
   insertAccount,
   insertDeviceSession,
   insertGatePass,
+  proofOf,
   sqlStateOf,
   waitForLockWaiters,
 } from './harness';
@@ -954,7 +955,7 @@ function exchangeInput(
     clientId: 'kilo-cli',
     firstParty: {
       clientClass: 'desktop',
-      proof: { jkt: randomBytes(32), jti: randomUUID() },
+      proof: proofOf(randomBytes(32)),
       grantId: randomUUID(),
       device,
       ...overrides,
@@ -1318,8 +1319,7 @@ describe('device grant', () => {
   it('consumes the DPoP proof of a live pending poll, and spends none on an unknown code', async () => {
     const { code } = await deviceCode();
     const jkt = randomBytes(32);
-    const jti = randomUUID();
-    const poll = exchangeInput(code, { proof: { jkt, jti } });
+    const poll = exchangeInput(code, { proof: proofOf(jkt) });
     expect((await signIn.exchangeDeviceCode(poll)).outcome).toBe('authorization_pending');
     const before = await owner.query(
       'SELECT last_polled_at, poll_interval_seconds FROM uts.device_codes WHERE device_code_hash = $1',
@@ -1333,7 +1333,7 @@ describe('device grant', () => {
     expect(after.rows).toEqual(before.rows);
 
     // An unknown code allocates no replay row, so the same proof still serves a real poll.
-    const proof = { jkt, jti: randomUUID() };
+    const proof = proofOf(jkt);
     expect((await signIn.exchangeDeviceCode(exchangeInput(token(), { proof }))).outcome).toBe(
       'invalid_grant'
     );
@@ -1386,7 +1386,7 @@ describe('device grant', () => {
       try {
         return await identityStoreSignIn(new IdentityStore(connection), authorityFixture.sso, {
           freshOrgs: authorityFixture.orgs,
-        }).exchangeDeviceCode(exchangeInput(code, { proof: { jkt, jti: randomUUID() }, grantId }));
+        }).exchangeDeviceCode(exchangeInput(code, { proof: proofOf(jkt), grantId }));
       } finally {
         await connection.end();
       }
@@ -1417,7 +1417,7 @@ describe('device grant', () => {
     // yet swept to denied (exercises the subjectIsUnrevoked fence directly).
     expect(
       await signIn.exchangeDeviceCode(
-        exchangeInput(stale.code, { proof: { jkt, jti: randomUUID() }, grantId: randomUUID() })
+        exchangeInput(stale.code, { proof: proofOf(jkt), grantId: randomUUID() })
       )
     ).toMatchObject({ outcome: 'invalid_grant' });
   });
@@ -1597,7 +1597,7 @@ describe('device grant', () => {
 
     const jkt = randomBytes(32);
     const grantId = randomUUID();
-    const first = exchangeInput(code, { proof: { jkt, jti: randomUUID() }, grantId });
+    const first = exchangeInput(code, { proof: proofOf(jkt), grantId });
     const issued = await signIn.exchangeDeviceCode(first);
     expect(issued).toMatchObject({
       outcome: 'issued',
@@ -1631,7 +1631,7 @@ describe('device grant', () => {
 
     // The same proof again is a replay; a fresh proof of the same key retries.
     expect((await signIn.exchangeDeviceCode(first)).outcome).toBe('dpop_replay');
-    const retry = exchangeInput(code, { proof: { jkt, jti: randomUUID() }, grantId });
+    const retry = exchangeInput(code, { proof: proofOf(jkt), grantId });
     expect((await signIn.exchangeDeviceCode(retry)).outcome).toBe('issued');
     const hash = await owner.query<{ token_hash: Buffer }>(
       'SELECT token_hash FROM uts.refresh_grants WHERE id = $1',
@@ -1690,7 +1690,7 @@ describe('device grant', () => {
     const jkt = randomBytes(32);
     const grantId = randomUUID();
     const issued = await signIn.exchangeDeviceCode(
-      exchangeInput(code, { proof: { jkt, jti: randomUUID() }, grantId })
+      exchangeInput(code, { proof: proofOf(jkt), grantId })
     );
     if (issued.outcome !== 'issued') throw new Error('expected tokens');
     expect(issued.ssoOrganizationId).toBe(organization);
@@ -1704,7 +1704,7 @@ describe('device grant', () => {
 
     // The retry reads the recorded organization back, so its tokens carry it too.
     const retry = await signIn.exchangeDeviceCode(
-      exchangeInput(code, { proof: { jkt, jti: randomUUID() }, grantId })
+      exchangeInput(code, { proof: proofOf(jkt), grantId })
     );
     if (retry.outcome !== 'issued') throw new Error('expected tokens');
     expect(retry.ssoOrganizationId).toBe(organization);
@@ -1792,7 +1792,7 @@ describe('device grant with an organization', () => {
     ).toBe('approved');
     const jkt = randomBytes(32);
     const grantId = randomUUID();
-    const exchange = exchangeInput(code, { proof: { jkt, jti: randomUUID() }, grantId });
+    const exchange = exchangeInput(code, { proof: proofOf(jkt), grantId });
     expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
       outcome: 'issued',
       orgId,
@@ -1810,7 +1810,7 @@ describe('device grant with an organization', () => {
         clientId: 'kilo-cli',
         tokenHash: exchange.refreshTokenHash,
         grantId,
-        proof: { jkt, jti: randomUUID() },
+        proof: proofOf(jkt),
         scopes: null,
         resources: null,
       })
@@ -1910,7 +1910,7 @@ describe('device grant with an organization', () => {
     expect(await decide()).toBe('approved');
     const jkt = randomBytes(32);
     const grantId = randomUUID();
-    const exchange = exchangeInput(code, { proof: { jkt, jti: randomUUID() }, grantId });
+    const exchange = exchangeInput(code, { proof: proofOf(jkt), grantId });
     expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
       outcome: 'issued',
       orgId,
@@ -1939,7 +1939,7 @@ describe('device grant with an organization', () => {
         clientId: 'kilo-cli',
         tokenHash: exchange.refreshTokenHash,
         grantId,
-        proof: { jkt, jti: randomUUID() },
+        proof: proofOf(jkt),
         scopes: null,
         resources: null,
       })
@@ -1968,9 +1968,7 @@ describe('device grant with an organization', () => {
     ).toBe('approved');
     authorityFixture.removeMember(accountId, orgId);
     expect(
-      await signIn.exchangeDeviceCode(
-        exchangeInput(code, { proof: { jkt: randomBytes(32), jti: randomUUID() } })
-      )
+      await signIn.exchangeDeviceCode(exchangeInput(code, { proof: proofOf(randomBytes(32)) }))
     ).toMatchObject({ outcome: 'invalid_grant' });
     const minted = await owner.query<{ count: number }>(
       'SELECT count(*)::int AS count FROM uts.refresh_grants WHERE account_id = $1',
@@ -2021,7 +2019,7 @@ describe('device grant with an organization', () => {
     authorityFixture.member(accountId, orgId, 'admin');
     expect(
       await signIn.exchangeDeviceCode(
-        exchangeInput(second.code, { proof: { jkt: randomBytes(32), jti: randomUUID() } })
+        exchangeInput(second.code, { proof: proofOf(randomBytes(32)) })
       )
     ).toMatchObject({ outcome: 'invalid_grant' });
     const minted = await owner.query<{ count: number }>(
@@ -2096,7 +2094,7 @@ describe('device grant with an organization', () => {
     const grantId = randomUUID();
     expect(
       await signIn.exchangeDeviceCode(
-        exchangeInput(code, { proof: { jkt: randomBytes(32), jti: randomUUID() }, grantId })
+        exchangeInput(code, { proof: proofOf(randomBytes(32)), grantId })
       )
     ).toMatchObject({ outcome: 'issued', orgId: orgA });
     const grant = await owner.query<{ selected_sso_connection: string | null }>(
@@ -2157,9 +2155,7 @@ describe('device grant with an organization', () => {
       })
     ).toBe('approved');
     expect(
-      await signIn.exchangeDeviceCode(
-        exchangeInput(code, { proof: { jkt: randomBytes(32), jti: randomUUID() } })
-      )
+      await signIn.exchangeDeviceCode(exchangeInput(code, { proof: proofOf(randomBytes(32)) }))
     ).toMatchObject({ outcome: 'issued', orgId, orgRole: 'member' });
   });
 });
@@ -2203,7 +2199,7 @@ async function firstPartyGrant(
     codeChallenge: challengeValue,
     binding: {
       kind: 'first_party',
-      proof: { jkt, jti: randomUUID() },
+      proof: proofOf(jkt),
       clientClass: 'desktop',
       device,
     },
@@ -2247,7 +2243,7 @@ describe('one-time tickets', () => {
         tokenHash: sha256(grant.refreshToken),
         grantId: grant.grantId,
         clientId: 'kilo-cli',
-        proof: { jkt: grant.jkt, jti: randomUUID() },
+        proof: proofOf(grant.jkt),
         ticketHash: sha256(token()),
         purpose: 'stream',
         audience: 'kilo-chat',
@@ -2259,10 +2255,10 @@ describe('one-time tickets', () => {
     if (issued.outcome !== 'issued') throw new Error('expected a ticket');
     expect(Math.round((issued.expiresAt.getTime() - Date.now()) / 1000)).toBeLessThanOrEqual(60);
 
-    const replayed = { jkt: grant.jkt, jti: randomUUID() };
+    const replayed = proofOf(grant.jkt);
     expect((await issue({ proof: replayed })).outcome).toBe('issued');
     expect(await issue({ proof: replayed })).toEqual({ outcome: 'dpop_replay' });
-    expect(await issue({ proof: { jkt: randomBytes(32), jti: randomUUID() } })).toEqual({
+    expect(await issue({ proof: proofOf(randomBytes(32)) })).toEqual({
       outcome: 'dpop_mismatch',
     });
     expect(await issue({ audience: 'session-ingest' })).toEqual({ outcome: 'invalid_target' });
@@ -2284,7 +2280,7 @@ describe('one-time tickets', () => {
       tokenHash: sha256(grant.refreshToken),
       grantId: grant.grantId,
       clientId: 'kilo-cli',
-      proof: { jkt: grant.jkt, jti: randomUUID() },
+      proof: proofOf(grant.jkt),
       ticketHash: sha256(ticket),
       purpose: 'terminal',
       audience: 'gateway',
@@ -2337,7 +2333,7 @@ describe('one-time tickets', () => {
       tokenHash: sha256(grant.refreshToken),
       grantId: grant.grantId,
       clientId: 'kilo-cli',
-      proof: { jkt: grant.jkt, jti: randomUUID() },
+      proof: proofOf(grant.jkt),
       ticketHash: sha256(ticket),
       purpose: 'terminal',
       audience: 'gateway',
@@ -2377,7 +2373,7 @@ describe('one-time tickets', () => {
         tokenHash: sha256(grant.refreshToken),
         grantId: grant.grantId,
         clientId: 'kilo-cli',
-        proof: { jkt: grant.jkt, jti: randomUUID() },
+        proof: proofOf(grant.jkt),
         ticketHash: sha256(ticket),
         purpose: 'download',
         audience: 'gateway',
@@ -2416,7 +2412,7 @@ describe('one-time tickets', () => {
         tokenHash: sha256(grant.refreshToken),
         grantId: grant.grantId,
         clientId: 'kilo-cli',
-        proof: { jkt: grant.jkt, jti: randomUUID() },
+        proof: proofOf(grant.jkt),
         ticketHash: sha256(ticket),
         purpose: 'stream',
         audience: 'gateway',
@@ -2472,7 +2468,7 @@ describe('one-time tickets', () => {
         tokenHash: sha256(from.refreshToken),
         grantId: from.grantId,
         clientId: 'kilo-mobile',
-        proof: { jkt: from.jkt, jti: randomUUID() },
+        proof: proofOf(from.jkt),
         ticketHash: sha256(token()),
         purpose: 'stream',
         audience: 'cloud-agent-stream',
@@ -2513,7 +2509,7 @@ describe('one-time tickets', () => {
     const plain = await mobileGrant(accountId, ['gateway:models.read', 'kilo-chat:messages.read']);
     expect(await issue({}, plain)).toEqual({ outcome: 'invalid_target' });
     expect(await issue({ grantId: randomUUID() })).toEqual({ outcome: 'invalid_grant' });
-    expect(await issue({ proof: { jkt: randomBytes(32), jti: randomUUID() } })).toEqual({
+    expect(await issue({ proof: proofOf(randomBytes(32)) })).toEqual({
       outcome: 'dpop_mismatch',
     });
 

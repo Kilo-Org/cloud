@@ -36,7 +36,6 @@ import {
   type UnmirroredWorkos,
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
-import { syncPrimaryEmail } from './mailbox-sync';
 import { rejectAuthorityEffect } from './held-effects';
 import { readWebInvalidationFloor } from './web-invalidation-floor';
 import { applySubjectOperation, revokeForMirrorNarrowing } from './revoke-store';
@@ -502,6 +501,8 @@ export async function reconcileWebAccount(
     (account?.emailVersion === version && account.primaryEmail !== email)
   )
     return conflict;
+  // Only the mailbox subject operation can revoke credentials derived from the old mailbox.
+  if (account && account.primaryEmail !== email) return { outcome: 'unavailable' };
   // A block applies at once. An unblock is deferred until after the credential removals
   // below: when a removal lands the account in credential recovery, no unblocked_account
   // row is ever written beside the recovery block in the same transaction (both would
@@ -617,24 +618,6 @@ export async function reconcileWebAccount(
       sql`, `
     )}
   `);
-  if (account && account.primaryEmail !== email) {
-    // The hold drain delivers its own mailbox operation. A conflicting snapshot retries until then.
-    const result = await syncPrimaryEmail(
-      tx,
-      {
-        ...operation,
-        operationId: randomUUID(),
-        primaryEmail: email,
-      },
-      ssoRequired,
-      authority.unmirrored
-    );
-    if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
-    if (result.outcome === 'refused') {
-      await mark(result.feedEntries);
-      return { ...refuse('credential_recovery_required'), feedEntries: result.feedEntries };
-    }
-  }
   if (account) {
     await tx
       .update(a)
@@ -695,11 +678,6 @@ export async function reconcileWebAccount(
     if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
     if (result.outcome === 'refused') return conflict;
   }
-  if (recovery) {
-    const feedEntries = await feedEntriesOfTransaction(tx);
-    await mark(feedEntries);
-    return { ...refuse('credential_recovery_required'), feedEntries };
-  }
   await writeAuditEvent(tx, {
     environment,
     accountId: subject,
@@ -709,11 +687,17 @@ export async function reconcileWebAccount(
     activityId: 1,
     outcome: 'success',
     attributes: {
-      status: request.status,
+      status: recovery ? 'blocked' : request.status,
       identities: identities.length,
       passkeys: passkeys.length,
       sourceVersion,
+      ...(recovery ? { recoveryRequired: true } : {}),
     },
   });
+  if (recovery) {
+    const feedEntries = await feedEntriesOfTransaction(tx);
+    await mark(feedEntries);
+    return { ...refuse('credential_recovery_required'), feedEntries };
+  }
   return save();
 }

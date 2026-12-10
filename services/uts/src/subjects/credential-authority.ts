@@ -210,7 +210,7 @@ export async function containCredentialRecovery(
   reason: 'credential_change' | 'scim_mailbox_move',
   environment: string
 ) {
-  await revokeEverything(tx, subject, reason, 70, { environment });
+  await revokeEverything(tx, subject, reason, 70, { environment, auditPats: true });
   await tx
     .update(accounts)
     .set({

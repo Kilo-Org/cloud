@@ -32,6 +32,7 @@ import {
   insertAccount,
   insertDeviceSession,
   insertGatePass,
+  proofOf,
   waitForLockWaiters,
 } from './harness';
 import { AuthorityFixture } from './sso-stub';
@@ -715,7 +716,7 @@ async function cliGrant(accountId: string): Promise<string> {
     codeChallenge: challenge,
     binding: {
       kind: 'first_party',
-      proof: { jkt, jti: randomUUID() },
+      proof: proofOf(jkt),
       clientClass: 'desktop',
       device: {
         label: 'Kilo CLI',

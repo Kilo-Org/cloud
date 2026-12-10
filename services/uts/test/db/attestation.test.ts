@@ -10,7 +10,7 @@ import {
 import { IdentityStore, IdentityStoreError } from '../../src/db/client';
 import { maintainAttestationRows } from '../../src/attest/statements';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
-import { TestDatabase, insertAccount, sqlStateOf } from './harness';
+import { TestDatabase, insertAccount, proofOf, sqlStateOf } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -114,7 +114,7 @@ function exchange(fixture: MobileCode, grantId: string, refreshHash: Buffer) {
     codeChallenge: fixture.challenge,
     binding: {
       kind: 'first_party',
-      proof: { jkt: fixture.jkt, jti: randomUUID() },
+      proof: proofOf(fixture.jkt),
       clientClass: 'mobile',
       device: {
         label: 'Kilo mobile app',

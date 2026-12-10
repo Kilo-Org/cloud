@@ -144,7 +144,7 @@ export async function refreshFirstParty(
   if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
   if (hold === 'held' || !grant.accountActive) return { outcome: 'invalid_grant' };
 
-  if (!(await consumeProof(tx, grant.jkt, input.proof.jti))) return { outcome: 'dpop_replay' };
+  if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   const stored = storedOrgAuthority(authority, {
     connection: grant.selectedSsoConnection,
     organization: grant.selectedSsoOrganization,
@@ -290,7 +290,7 @@ export async function introspectRefresh(
   ) {
     return { outcome: 'inactive' };
   }
-  if (!(await consumeProof(tx, grant.jkt, input.proof.jti))) return { outcome: 'dpop_replay' };
+  if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   return {
     outcome: 'active',
     kind: 'first_party',

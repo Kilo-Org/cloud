@@ -11,13 +11,12 @@ import { IdentityStore } from '../../src/db/client';
 import {
   type GrantStore,
   type HomeWidgetExchangeInput,
-  type ProofBinding,
   identityStoreGrants,
 } from '../../src/grants/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { identityStoreTickets } from '../../src/tickets/store';
 import { widgetGrantStates } from '../../src/widget-grant-status';
-import { TestDatabase, insertAccount, insertDeviceSession, sqlStateOf } from './harness';
+import { TestDatabase, insertAccount, insertDeviceSession, proofOf, sqlStateOf } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -45,7 +44,6 @@ afterAll(() => db.drop());
 const environment = 'development';
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 const refreshToken = () => `kilo_rt_${randomBytes(48).toString('base64url')}`;
-const proofOf = (jkt: Buffer): ProofBinding => ({ jkt, jti: randomUUID() });
 const MOBILE_SCOPES = [KILO_API_HOME_WIDGET_SCOPE, 'notifications:badges.read'];
 
 type AppGrant = {
@@ -443,7 +441,7 @@ describe('the home-widget exchange', () => {
         tokenHash: sha256(token),
         grantId,
         clientId: 'kilo-mobile',
-        proof: { jkt: parent.jkt, jti: randomUUID() },
+        proof: proofOf(parent.jkt),
         ticketHash: randomBytes(32),
         purpose: 'stream',
         audience: 'kilo-api',

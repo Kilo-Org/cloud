@@ -16,7 +16,7 @@ import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { identityStoreTickets } from '../../src/tickets/store';
 import { identityStoreWorkflowGrants } from '../../src/workflow-grants/store';
 import { workSources } from '../../src/workflow-grants/work-source-store';
-import { insertAccount, randomHash, TestDatabase } from './harness';
+import { insertAccount, proofOf, randomHash, TestDatabase } from './harness';
 
 /**
  * Every live path against the live authority ports, in a database with no organization mirror at
@@ -238,7 +238,7 @@ it('refreshes an organization-bound grant from the live authority, and refuses a
       tokenHash: grant.token,
       grantId: grant.id,
       clientId: 'kilo-cli',
-      proof: { jkt: grant.jkt, jti: randomUUID() },
+      proof: proofOf(grant.jkt),
       scopes: [PROFILE_SCOPE],
       resources: null,
     });
@@ -278,7 +278,7 @@ it('retries a required organization whose live authority cannot be resolved, rat
       tokenHash: grant.token,
       grantId: grant.id,
       clientId: 'kilo-cli',
-      proof: { jkt: grant.jkt, jti: randomUUID() },
+      proof: proofOf(grant.jkt),
       scopes: [PROFILE_SCOPE],
       resources: null,
     });
@@ -582,7 +582,7 @@ it('signs in and issues an organization-bound code for a WorkOS connection no mi
     codeChallenge: challenge,
     binding: {
       kind: 'first_party',
-      proof: { jkt, jti: randomUUID() },
+      proof: proofOf(jkt),
       clientClass: 'desktop',
       device: {
         label: 'Kilo CLI',

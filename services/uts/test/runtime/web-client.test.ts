@@ -10,6 +10,7 @@ import {
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
+  UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_RECOVERY_CLEAR_SCOPE,
   resourceOriginOf,
@@ -1282,6 +1283,53 @@ describe('browser-session API', () => {
       status: 'ended',
       ended: 3,
     });
+    expect(response.headers.has(UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER)).toBe(false);
+  });
+
+  it('confirms an end-all replay only after publishing the committed batch', async () => {
+    const entry = {
+      kind: 'session' as const,
+      id: SESSION_ID,
+      revokedBefore: null,
+      revokedAt: Date.now(),
+      expiresAt: Date.now() + 1_200_000,
+    };
+    const sessions = fakeSessions({
+      endAll: async () => ({ outcome: 'ended', ended: 0, replayed: true, feedEntries: [entry] }),
+    });
+    const down = await call(
+      formRequest(path('end-all'), await fields('end-all')),
+      webDeps(sessions, { publish: recordingPublisher('unpublished').publish })
+    );
+    expect(down.status).toBe(503);
+    expect(down.headers.has(UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER)).toBe(false);
+
+    const publisher = recordingPublisher();
+    const replay = await call(
+      formRequest(path('end-all'), await fields('end-all')),
+      webDeps(sessions, { publish: publisher.publish })
+    );
+    expect(replay.status).toBe(200);
+    expect(BrowserSessionEndAllSchema.parse(await replay.json())).toEqual({
+      status: 'ended',
+      ended: 0,
+    });
+    expect(replay.headers.get(UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER)).toBe('1');
+    expect(publisher.batches).toEqual([[entry]]);
+  });
+
+  it.each([
+    { outcome: 'temporarily_unavailable' as const, status: 503, error: 'account_held', retry: '2' },
+    { outcome: 'invalid_session' as const, status: 401, error: 'invalid_session', retry: null },
+  ])('refuses end-all with $error', async ({ outcome, status, error, retry }) => {
+    const sessions = fakeSessions({ endAll: async () => ({ outcome }) });
+    const response = await call(
+      formRequest(path('end-all'), await fields('end-all')),
+      webDeps(sessions)
+    );
+    expect(response.status).toBe(status);
+    expect(await errorOf(response)).toBe(error);
+    expect(response.headers.get('Retry-After')).toBe(retry);
   });
 
   it('revokes one device by sid and refuses a malformed sid', async () => {

@@ -1,9 +1,8 @@
-import { and, eq, inArray, lte, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   authorizationCodes,
   dpopProofs,
-  refreshGrants,
   revocations,
   thirdPartyClients,
   thirdPartyConsents,
@@ -15,24 +14,6 @@ import { recordThirdPartyFamilyRevocations } from './end';
 import { grantFeedCutoff } from './limits';
 
 const batch = 5000;
-
-async function retireExpiredGrants(
-  tx: UtsDb,
-  table: typeof refreshGrants | typeof thirdPartyGrantFamilies
-) {
-  const deadline = table === refreshGrants ? refreshGrants.idleExpiresAt : table.expiresAt;
-  const expired = tx
-    .select({ id: table.id })
-    .from(table)
-    .where(and(eq(table.status, 'active'), lte(deadline, grantFeedCutoff)))
-    .limit(batch)
-    .for('update', { skipLocked: true });
-  const result = await tx
-    .update(table)
-    .set({ status: 'revoked', revokedAt: sql`now()`, revokeReason: 'session_ended' })
-    .where(inArray(table.id, expired));
-  return result.rowCount ?? 0;
-}
 
 export async function maintainThirdPartyClients(tx: UtsDb) {
   const result = await tx.execute(sql`
@@ -62,14 +43,7 @@ export async function maintainOAuthRows(tx: UtsDb) {
     tx,
     rows.map(row => row.id)
   );
-  const result = [
-    { kind: 'blocked_client_families', deleted: rows.length },
-    { kind: 'expired_first_party_grants', deleted: await retireExpiredGrants(tx, refreshGrants) },
-    {
-      kind: 'expired_third_party_families',
-      deleted: await retireExpiredGrants(tx, thirdPartyGrantFamilies),
-    },
-  ];
+  const result = [{ kind: 'blocked_client_families', deleted: rows.length }];
   const deletions = {
     authorization_codes: sql`DELETE FROM ${authorizationCodes} WHERE code_hash IN (
       SELECT stale.code_hash FROM ${authorizationCodes} AS stale

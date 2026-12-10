@@ -2216,16 +2216,6 @@ describe('OAuth row maintenance', () => {
       [expired.familyId]
     );
 
-    const expiredGrant = await firstPartyGrant(accountId);
-    const withinGrace = await firstPartyGrant(accountId);
-    await owner.query(
-      `UPDATE uts.refresh_grants
-       SET idle_expires_at = CASE WHEN id = $1 THEN now() - interval '21 minutes'
-                                 ELSE now() - interval '1 minute' END
-       WHERE id IN ($1, $2)`,
-      [expiredGrant.grantId, withinGrace.grantId]
-    );
-
     const staleCode = await issueFirstPartyCode(accountId);
     await owner.query(
       `UPDATE uts.authorization_codes
@@ -2264,15 +2254,11 @@ describe('OAuth row maintenance', () => {
       'authorization_codes',
       'blocked_client_families',
       'dpop_proofs',
-      'expired_first_party_grants',
-      'expired_third_party_families',
       'revocations',
       'third_party_refresh_tokens',
       'third_party_rotated_tokens',
     ]);
     expect(first.authorization_codes).toBeGreaterThanOrEqual(1);
-    expect(first.expired_first_party_grants).toBeGreaterThanOrEqual(1);
-    expect(first.expired_third_party_families).toBeGreaterThanOrEqual(1);
     expect(first.third_party_refresh_tokens).toBeGreaterThanOrEqual(2);
     expect(first.third_party_rotated_tokens).toBeGreaterThanOrEqual(1);
     expect(first.revocations).toBeGreaterThanOrEqual(1);
@@ -2281,8 +2267,6 @@ describe('OAuth row maintenance', () => {
       authorization_codes: 0,
       blocked_client_families: 0,
       dpop_proofs: 0,
-      expired_first_party_grants: 0,
-      expired_third_party_families: 0,
       revocations: 0,
       third_party_refresh_tokens: 0,
       third_party_rotated_tokens: 0,
@@ -2302,23 +2286,9 @@ describe('OAuth row maintenance', () => {
     expect(await exists(tombstones, [live.familyId])).toBe(true);
     const family = 'SELECT 1 FROM uts.third_party_grant_families WHERE id = $1';
     expect(await exists(family, [ended.familyId])).toBe(true);
-    const retired = await owner.query(
-      `SELECT 'first_party' AS kind, status FROM uts.refresh_grants WHERE id = $1
-       UNION ALL SELECT 'third_party', status FROM uts.third_party_grant_families WHERE id = $2
-       UNION ALL SELECT 'within_grace', status FROM uts.refresh_grants WHERE id = $3
-       ORDER BY kind`,
-      [expiredGrant.grantId, expired.familyId, withinGrace.grantId]
-    );
-    expect(retired.rows).toEqual([
-      { kind: 'first_party', status: 'revoked' },
-      { kind: 'third_party', status: 'revoked' },
-      { kind: 'within_grace', status: 'active' },
-    ]);
     const feed = 'SELECT 1 FROM uts.revocations WHERE subject_id = $1';
     expect(await exists(feed, [staleFeed])).toBe(false);
     expect(await exists(feed, [ended.familyId])).toBe(true);
-    expect(await exists(feed, [expiredGrant.grantId])).toBe(false);
-    expect(await exists(feed, [expired.familyId])).toBe(false);
     const proof = 'SELECT 1 FROM uts.dpop_proofs WHERE jkt = $1 AND jti = $2';
     expect(await exists(proof, [grant.jkt, staleJti])).toBe(false);
     if (grant.binding.kind !== 'first_party') throw new Error('first-party binding expected');

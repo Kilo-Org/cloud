@@ -516,16 +516,21 @@ export async function accountAndRewriteUsageResponse(
     usageContext: MicrodollarUsageContext,
     requestSpan: Span,
     provider: Provider
-  ) => { statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider'> | null> }
+  ) => {
+    statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider' | 'messageId'> | null>;
+  }
 ): Promise<NextResponseType<unknown>> {
   const { response, usageContext, provider, userByok } = upstream;
-  const responseIds = archivedResponseIds(upstream.usageId);
   // Reading the body is side-effectful, so accounting reads a clone.
   const accounting = countAndStoreUsage(
     response.clone(),
     usageContext,
     upstream.requestSpan,
     provider
+  );
+  const responseIds = archivedResponseIds(
+    upstream.usageId,
+    accounting.statsPromise.then(stats => stats?.messageId)
   );
   emitApiMetricsForResponse(
     upstream.metricsParams,

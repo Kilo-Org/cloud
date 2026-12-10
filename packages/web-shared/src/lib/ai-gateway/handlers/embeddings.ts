@@ -167,7 +167,6 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
 
   accountAndRespond: async upstream => {
     const { response, usageContext, provider, userByok } = upstream;
-    const responseIds = archivedResponseIds(upstream.usageId);
     // makeErrorReadable reads a clone, which must be taken before the accounting reads the body.
     const errorResponse = response.status >= 400 ? response.clone() : null;
     const accounting = countAndStoreEmbeddingUsage(
@@ -175,6 +174,10 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       usageContext,
       upstream.requestSpan,
       provider
+    );
+    const responseIds = archivedResponseIds(
+      upstream.usageId,
+      accounting.statsPromise.then(stats => stats?.messageId)
     );
     emitApiMetricsForResponse(
       upstream.metricsParams,

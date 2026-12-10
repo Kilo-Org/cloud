@@ -656,10 +656,13 @@ export async function handleSystemOneRequest(request: NextRequest) {
     const generationId = (isVercelRoute ? vercelGenerationIdSchema : generationIdSchema).safeParse(
       responseBody
     );
+    const messageId = generationId.success ? generationIdOf(generationId.data) : stats.messageId;
+    // The client gets no answer to carry the usage id, but the row records this id.
+    if (messageId) archivedResponseIds(usageId).onUpstreamId(messageId);
     deferReconciledUsage(
       {
         ...stats,
-        messageId: generationId.success ? generationIdOf(generationId.data) : stats.messageId,
+        messageId,
         model: reportedModel.success ? reportedModel.data.model : resolvedModel,
         latency: ttfbMs,
         streamed: false,

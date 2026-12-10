@@ -63,9 +63,15 @@ export function rewriteResponseId(value: { id?: unknown }, ids: ResponseIdRewrit
 /**
  * A `ResponseIdRewrite` that archives the upstream ids it replaces under `usageId`. Call it in the
  * request scope, since the archive upload is scheduled with `after()` when this runs.
+ * `upstreamIdFallback` is the id usage accounting read from the upstream response, which the
+ * archive uses when the rewrite never saw one, such as after the client disconnected.
  */
-export function archivedResponseIds(usageId: string): ResponseIdRewrite {
+export function archivedResponseIds(
+  usageId: string,
+  upstreamIdFallback?: Promise<string | null | undefined>
+): ResponseIdRewrite {
   const archive = createUpstreamIdArchive(usageId);
+  if (upstreamIdFallback) archive?.captureUpstreamIdFallback(upstreamIdFallback);
   return { usageId, onUpstreamId: id => archive?.captureUpstreamId(id) };
 }
 

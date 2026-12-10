@@ -775,7 +775,7 @@ describe('handleSystemOneRequest', () => {
       expect(errorExceptInTest).toHaveBeenCalledTimes(1);
     });
 
-    it('gives a body without an id none and archives nothing', async () => {
+    it('archives the header id of a body without an id under the id its row records', async () => {
       enableUpstreamIdArchive();
       mockedFetch.mockImplementation(async () =>
         Response.json(
@@ -789,7 +789,9 @@ describe('handleSystemOneRequest', () => {
       // The answer schema requires an id, so the request is accounted as unreadable.
       expect(response.status).toBe(502);
       await runDeferred();
-      expect(fakeR2.send).not.toHaveBeenCalled();
+      expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId())).toMatchObject({
+        upstream_id: 'gen-header',
+      });
     });
 
     it.each([
@@ -807,6 +809,20 @@ describe('handleSystemOneRequest', () => {
       await runDeferred();
 
       expect(recordedUsageId()).toMatch(USAGE_ID_PATTERN);
+    });
+
+    it('archives the upstream id of an unusable answer under the id its row records', async () => {
+      enableUpstreamIdArchive();
+      mockedFetch.mockImplementation(async () =>
+        Response.json({ ...upstreamBody, usage: undefined })
+      );
+
+      expect((await handleSystemOneRequest(makeRequest())).status).toBe(502);
+      await runDeferred();
+
+      expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId())).toMatchObject({
+        upstream_id: upstreamBody.id,
+      });
     });
 
     it('records the reconciliation row of an unusable answer under one usage id', async () => {

@@ -1,14 +1,11 @@
+Finished in 3ms on 1 files using 8 threads.
 'use client';
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Laptop, LogOut } from 'lucide-react';
-import {
-  DeviceListSchema,
-  firstPartyClient,
-  type DeviceGrant,
-} from '@kilocode/uts-contracts';
+import { DeviceListSchema, firstPartyClient, type DeviceGrant } from '@kilocode/uts-contracts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';

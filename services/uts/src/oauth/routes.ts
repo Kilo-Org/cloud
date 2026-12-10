@@ -78,6 +78,7 @@ import { handleProviderRequest } from '../signin/providers/routes';
 import { providerSignInAccess } from '../signin/providers/store';
 import { signInScript } from '../signin/script';
 import { handleSsoRequest } from '../signin/sso/routes';
+import { signupJa4Access } from '../signin/signup/ja4';
 import { handleSignUpRequest } from '../signin/signup/routes';
 import { signInAccess } from '../signin/store';
 import { SIGNIN_STYLE_PATH, signInStyle } from '../signin/style';
@@ -230,6 +231,7 @@ export function oauthService(
     freshSso: liveSso,
     orgs: freshOrgs,
   });
+  const signupJa4 = signupJa4Access(binding.connectionString, ctx);
   const handoff = options.authorizationHandoff;
   const publish = feedPublisher(env, config, ctx);
   const buildSecretDeps = async (): Promise<SecretDeps> => {
@@ -246,6 +248,7 @@ export function oauthService(
         config,
         settings,
         store: methodStore,
+        signupJa4,
         resolve,
         create,
         // A live read, bounded to one authority call and no database connection: the device

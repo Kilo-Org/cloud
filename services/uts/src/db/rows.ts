@@ -3,6 +3,7 @@ import {
   SESSION_INGEST_RUNTIME_PARENT_KINDS,
   SessionIngestRootSessionIdSchema,
   UtsEnvironmentSchema,
+  UTS_SIGNUP_JA4_DIGEST_RE,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { FeedEntriesSchema } from '../revocation/entries';
@@ -414,6 +415,17 @@ export const SignInFlowRowSchema = z.strictObject({
   app_organization_id: uuid.nullable(),
 });
 
+const signupJa4Digest = z.string().regex(UTS_SIGNUP_JA4_DIGEST_RE);
+
+const SignInSignupJa4RowSchema = z.strictObject({
+  tx_hash: sha256,
+  ja4: signupJa4Digest,
+  binder_hash: sha256.nullable(),
+  created_at: timestamp,
+  expires_at: timestamp,
+  bound_at: timestamp.nullable(),
+});
+
 export const SignInPendingSignUpRowSchema = z.strictObject({
   id: uuid,
   admission_id: uuid,
@@ -429,6 +441,7 @@ export const SignInPendingSignUpRowSchema = z.strictObject({
   image_url: z.string().nullable(),
   return_to: z.string(),
   cookie_hash: sha256,
+  vercel_ja4: signupJa4Digest.nullable(),
   created_at: timestamp,
   expires_at: timestamp,
   consumed_at: timestamp.nullable(),
@@ -826,6 +839,7 @@ export const IDENTITY_STORE_TABLES = {
   }),
   webauthn_challenges: WebauthnChallengeRowSchema,
   sign_in_flows: SignInFlowRowSchema,
+  sign_in_signup_ja4: SignInSignupJa4RowSchema,
   sign_in_pending_signups: SignInPendingSignUpRowSchema,
   account_user_code_failures: AccountUserCodeFailureRowSchema,
   network_user_code_failures: NetworkUserCodeFailureRowSchema,

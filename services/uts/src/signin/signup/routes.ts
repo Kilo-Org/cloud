@@ -1,6 +1,7 @@
 import {
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_SIGNUP_PATH,
+  UTS_SIGNUP_JA4_DIGEST_RE,
   UtsOAuthProviderSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -205,7 +206,6 @@ async function readCard(request: Request, methods: SignInMethods): Promise<Respo
   return cardPage(pending, methods, { notice: null });
 }
 
-const JA4 = /^[a-z0-9_]{1,128}$/;
 const CfSchema = z.looseObject({
   botManagement: z.looseObject({ ja4: z.string().optional() }).optional(),
 });
@@ -214,7 +214,7 @@ const CfSchema = z.looseObject({
 function ja4Of(request: Request): string | undefined {
   const cf = CfSchema.safeParse(request.cf).data;
   const value = cf?.botManagement?.ja4?.trim().toLowerCase();
-  return value !== undefined && JA4.test(value) ? value : undefined;
+  return value !== undefined && UTS_SIGNUP_JA4_DIGEST_RE.test(value) ? value : undefined;
 }
 
 async function createAccount(request: Request, methods: SignInMethods): Promise<Response> {
@@ -310,7 +310,7 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
   // The create schema requires the connecting address; without one, never call Web.
   const clientIp = network.clientIp;
   if (clientIp === null) return upstreamFailurePage(true, retry);
-  const ja4 = ja4Of(request);
+  const ja4 = pending.vercelJa4 ?? ja4Of(request);
 
   let result;
   try {

@@ -295,6 +295,7 @@ export type BeginSignUpInput = {
   hostedDomain: string | null;
   name: string | null;
   imageUrl: string | null;
+  vercelJa4?: string;
 };
 
 /** The pending sign-up a card reads: the identity, the one admission id and the return path. */
@@ -312,6 +313,7 @@ export type PendingSignUp = {
   name: string | null;
   imageUrl: string | null;
   returnTo: string;
+  vercelJa4: string | null;
 };
 
 export type CompleteSignUpInput = {

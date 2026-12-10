@@ -1794,6 +1794,29 @@ export const signInFlows = uts.table(
   ]
 );
 
+export const signInSignupJa4 = uts.table(
+  'sign_in_signup_ja4',
+  {
+    txHash: sha256('tx_hash').primaryKey().notNull(),
+    ja4: text().notNull(),
+    binderHash: sha256('binder_hash'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    boundAt: timestamp('bound_at', { withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    index('sign_in_signup_ja4_expires_idx').using('btree', table.expiresAt),
+    check('sign_in_signup_ja4_digest', sql`(ja4 ~ '^[a-z0-9_]{1,128}$'::text)`),
+    check(
+      'sign_in_signup_ja4_lifetime',
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`
+    ),
+    check('sign_in_signup_ja4_bind_shape', sql`((binder_hash IS NULL) = (bound_at IS NULL))`),
+  ]
+);
+
 export const signInPendingSignups = uts.table(
   'sign_in_pending_signups',
   {
@@ -1814,6 +1837,7 @@ export const signInPendingSignups = uts.table(
     imageUrl: text('image_url'),
     returnTo: text('return_to').notNull(),
     cookieHash: sha256('cookie_hash').notNull(),
+    vercelJa4: text('vercel_ja4'),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .notNull()
       .defaultNow(),
@@ -1847,6 +1871,10 @@ export const signInPendingSignups = uts.table(
     check(
       'sign_in_pending_signups_consumed_shape',
       sql`((consumed_at IS NULL) OR (consumed_at >= created_at))`
+    ),
+    check(
+      'sign_in_pending_signups_vercel_ja4',
+      sql`((vercel_ja4 IS NULL) OR (vercel_ja4 ~ '^[a-z0-9_]{1,128}$'::text))`
     ),
   ]
 );

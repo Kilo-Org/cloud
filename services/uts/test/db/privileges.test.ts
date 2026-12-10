@@ -29,9 +29,10 @@ const SIGN_IN_RETENTION_TABLES = [
   'secret_crud_confirmations',
   'device_codes',
   'sign_in_pending_signups',
+  'sign_in_signup_ja4',
 ];
 
-/** Tables with baseline app SELECT; narrower writes are listed separately. */
+/** Tables with baseline app SELECT (JA4 has column grants); narrower writes are listed separately. */
 const APP_SELECT_TABLES = [
   'authorization_codes',
   'refresh_grants',
@@ -56,6 +57,7 @@ const APP_SELECT_TABLES = [
   'work_sources',
   'sign_in_methods',
   'sign_in_pending_signups',
+  'sign_in_signup_ja4',
   'email_codes',
   'email_code_limits',
   'account_user_code_failures',
@@ -237,6 +239,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   secret_crud_confirmations: 'nonce',
   sign_in_methods: 'provider',
   sign_in_pending_signups: 'email',
+  sign_in_signup_ja4: 'ja4',
   email_codes: 'email_hash',
   email_code_limits: 'email_hash',
   account_user_code_failures: 'account_id',
@@ -931,7 +934,12 @@ describe('relation privileges', () => {
       privilege,
     });
     const expected = [
-      ...APP_SELECT_TABLES.map(table => app(`uts.${table}`, 'SELECT')),
+      ...APP_SELECT_TABLES.filter(table => table !== 'sign_in_signup_ja4').map(table =>
+        app(`uts.${table}`, 'SELECT')
+      ),
+      ...['tx_hash', 'ja4', 'binder_hash', 'expires_at'].map(column =>
+        app(`uts.sign_in_signup_ja4(${column})`, 'SELECT')
+      ),
       app('uts.refresh_grants_widget_revision_seq', 'USAGE'),
       app('uts.ci_trust_policies', 'DELETE'),
       app('uts.ci_trust_policies', 'SELECT'),
@@ -1001,6 +1009,7 @@ describe('relation privileges', () => {
         ],
         sign_in_flows: ['status', 'consumed_at', 'method_proof_hash'],
         sign_in_pending_signups: ['consumed_at'],
+        sign_in_signup_ja4: ['binder_hash', 'bound_at'],
         device_codes: [
           'status',
           'account_id',
@@ -1140,7 +1149,9 @@ describe('relation privileges', () => {
           'return_to',
           'cookie_hash',
           'expires_at',
+          'vercel_ja4',
         ],
+        sign_in_signup_ja4: ['tx_hash', 'ja4', 'expires_at'],
         device_codes: [
           'device_code_hash',
           'user_code_hash',
@@ -1620,6 +1631,7 @@ describe('functions', () => {
       'uts.guard_sign_in_flow_method_proof()',
       'uts.guard_sign_in_pending_signups_consume()',
       'uts.guard_sign_in_retention()',
+      'uts.guard_sign_in_signup_ja4_bind()',
       'uts.guard_sign_in_start_window()',
       'uts.guard_third_party_consent_withdrawal()',
       'uts.guard_ticket_retention()',

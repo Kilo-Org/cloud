@@ -138,6 +138,7 @@ environmentGrants:
       - uts:subjects.revoke
       - uts:device-sessions.end
       - uts:api-credentials.revoke
+      - uts:signup-ja4.write
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL
@@ -249,6 +250,7 @@ environmentGrants:
       - uts:device-sessions.end
       - uts:api-credentials.revoke
       - uts:discord-stream.issue
+      - uts:signup-ja4.write
       - ai-attribution:admin.read
       - ai-attribution:admin.write
       - uts-feed:revocation.read

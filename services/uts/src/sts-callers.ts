@@ -37,6 +37,7 @@ import {
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
   UTS_WORK_GRANT_DERIVE_SCOPE,
   UTS_WORK_GRANT_REVOKE_SCOPE,
+  UTS_SIGNUP_JA4_SCOPE,
   utsExchangeRules,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -98,7 +99,10 @@ function internalAdmission(
   routeScope: string,
   tokenScope: string
 ): boolean {
-  if (routeScope === UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE) {
+  if (
+    routeScope === UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE ||
+    routeScope === UTS_SIGNUP_JA4_SCOPE
+  ) {
     return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
   }
   if (discordStreamScopes.some(scope => scope === routeScope)) {
@@ -194,6 +198,7 @@ const UTS_STS_SCOPES = [
     UTS_BOT_TOKEN_MINT_SCOPE,
     UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
     UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
+    UTS_SIGNUP_JA4_SCOPE,
     UTS_BOT_RUNTIME_ISSUE_SCOPE,
     UTS_GRANTS_LIVE_SCOPE,
     UTS_SANDBOX_GRANT_ISSUE_SCOPE,

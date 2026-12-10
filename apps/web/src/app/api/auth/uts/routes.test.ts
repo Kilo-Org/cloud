@@ -36,6 +36,15 @@ jest.mock('@/lib/auth/uts-internal-connection', () => ({
   }),
 }));
 
+// The signup-JA4 registration mints through `stsServiceTokenWithin`; the other STS readers keep
+// their actual implementations, and the mock only answers when a test enables the selector.
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/sts-service-tokens'
+  );
+  return { ...actual, stsServiceTokenWithin: jest.fn() };
+});
+
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   const actual = jest.requireActual<{ publishBrowserAuthority: typeof publishBrowserAuthority }>(
     '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
@@ -64,6 +73,7 @@ import { RequestCookies } from 'next/dist/server/web/spec-extension/cookies';
 import type { ReadonlyRequestCookies } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
 import { encode } from 'next-auth/jwt';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   createBrowserBinding,
@@ -2018,5 +2028,96 @@ describe('organization resource mint with inherited membership', () => {
     const { token: returned, ...body } = await allowed.json();
     expect(body).toMatchObject({ organizationId: child.id });
     expect(returned === token).toBe(true);
+  });
+});
+
+describe('signup JA4 forwarding on /api/auth/uts/start', () => {
+  const JA4 = '  T13D1516H2_8DAAF6CAFE  ';
+  const CANONICAL_JA4 = 't13d1516h2_8daaf6cafe';
+  let originalFetch: typeof fetch;
+  let priorForwarding: string | undefined;
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+    priorForwarding = process.env.UTS_SIGNUP_JA4_FORWARDING;
+    jest.mocked(stsServiceTokenWithin).mockReset();
+    jest.mocked(stsServiceTokenWithin).mockResolvedValue('sts-ja4-token');
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    if (priorForwarding === undefined) delete process.env.UTS_SIGNUP_JA4_FORWARDING;
+    else process.env.UTS_SIGNUP_JA4_FORWARDING = priorForwarding;
+  });
+
+  test('forwards canonical JA4 with the exact transaction tuple on the final admitted redirect', async () => {
+    process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    globalThis.fetch = jest.fn(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/internal/signup-ja4')) {
+        calls.push({ url, init });
+        return new Response(null, { status: 204 });
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+
+    const url = `${APP}/api/auth/uts/start?callbackPath=/profile`;
+    const bootstrap = await start(navigation(url, { 'x-vercel-ja4-digest': JA4 }));
+    expect(calls).toHaveLength(0);
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
+
+    const response = await start(
+      navigation(url, { cookie: binding, 'x-vercel-ja4-digest': JA4 })
+    );
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.origin).toBe(new URL(uts.issuer).origin);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`${new URL(uts.issuer).origin}/internal/signup-ja4`);
+    expect(new Headers(calls[0]?.init?.headers).get('authorization')).toBe('Bearer sts-ja4-token');
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({
+      state: location.searchParams.get('state'),
+      code_challenge: location.searchParams.get('code_challenge'),
+      ja4: CANONICAL_JA4,
+    });
+  });
+
+  test('skips forwarding when selector is off or request is speculative, and fails open on 503', async () => {
+    const calls: string[] = [];
+    globalThis.fetch = jest.fn(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/internal/signup-ja4')) {
+        calls.push(url);
+        return new Response(null, { status: 503 });
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+
+    const url = `${APP}/api/auth/uts/start?callbackPath=/profile`;
+    const bootstrap = await start(navigation(url));
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
+
+    delete process.env.UTS_SIGNUP_JA4_FORWARDING;
+    const offResponse = await start(
+      navigation(url, { cookie: binding, 'x-vercel-ja4-digest': JA4 })
+    );
+    expect(offResponse.status).toBe(303);
+    expect(calls).toHaveLength(0);
+
+    process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
+    const speculative = await start(
+      navigation(url, { cookie: binding, 'x-vercel-ja4-digest': JA4, purpose: 'prefetch' })
+    );
+    expect(speculative.status).toBe(200);
+    expect(calls).toHaveLength(0);
+
+    const failedOpen = await start(
+      navigation(url, { cookie: binding, 'x-vercel-ja4-digest': JA4 })
+    );
+    expect(failedOpen.status).toBe(303);
+    expect(new URL(failedOpen.headers.get('location') ?? '').origin).toBe(new URL(uts.issuer).origin);
+    expect(failedOpen.headers.getSetCookie().length).toBeGreaterThan(0);
+    expect(calls).toHaveLength(1);
   });
 });

@@ -1734,7 +1734,7 @@ describe('authorization endpoint', () => {
 });
 
 describe('anonymous token endpoint limits', () => {
-  it.each(['/revoke', '/introspect'])('limits %s before accessing the identity store', async path => {
+  it.each(['/revoke', '/introspect'])('limits %s before the identity store', async path => {
     const grants = fakeGrants({
       revoke: async () => ({ outcome: 'unknown', feedEntries: [] }),
       introspect: async () => ({ outcome: 'inactive' }),

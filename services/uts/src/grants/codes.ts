@@ -421,10 +421,10 @@ export async function exchangeCode(
   /** The SSO organization the interactive sign-in proved; null for any other grant. */
   let ssoOrganizationId: string | null = null;
   if (!retry) {
-    if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
-      return { outcome: 'grant_limit', feedEntries: [] };
-    }
     if (binding.kind === 'first_party') {
+      if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
+        return { outcome: 'grant_limit', feedEntries: [] };
+      }
       const { clientClass, device } = binding;
       const idleDays = clientClass === 'desktop' ? 30 : 60;
       const maxDays = clientClass === 'desktop' ? 180 : 365;
@@ -479,6 +479,9 @@ export async function exchangeCode(
         )
         .for('share', { of: consent });
       if (!activeConsent) return { outcome: 'invalid_grant', feedEntries: [] };
+      if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
+        return { outcome: 'grant_limit', feedEntries: [] };
+      }
       const codeOrgSso =
         code.orgId !== null &&
         code.browserSessionId !== null &&

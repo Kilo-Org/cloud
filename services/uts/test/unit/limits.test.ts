@@ -211,7 +211,9 @@ describe('anonymous sign-in write limit', () => {
     const network = '198.51.10.10';
     expect(anonymousWriteRetryAfter(network, 'client_metadata_fetch', start)).toBeNull();
     expect(anonymousWriteRetryAfter('198.51.10.11', 'client_metadata_fetch', start)).toBeNull();
-    expect(anonymousWriteRetryAfter('198.51.10.12', 'client_metadata_fetch', start + 15_000)).toBe(45);
+    expect(anonymousWriteRetryAfter('198.51.10.12', 'client_metadata_fetch', start + 15_000)).toBe(
+      45
+    );
     expect(anonymousWriteRetryAfter('198.51.11.10', 'client_metadata_fetch', start)).toBeNull();
     expect(anonymousWriteRetryAfter(network, 'passkey_sign_in_challenge', start)).toBeNull();
   });

@@ -323,7 +323,7 @@ describe('the third-party client resolver', () => {
     expect(fetches).toBe(1);
   });
 
-  it('reserves revalidation capacity and serves only recently stale active clients at the ceiling', async () => {
+  it('reserves revalidation capacity and only serves recently stale active clients', async () => {
     const newIds = ['one', 'two', 'three'].map(host => `https://${host}.example.com/client.json`);
     const newClient = 'https://four.example.com/client.json';
     const recentlyStale = activeClient(false);
@@ -358,7 +358,9 @@ describe('the third-party client resolver', () => {
       kind: 'client',
       client: recentlyStale.record,
     });
-    expect((await resolve('https://old.example.com/client.json', ADDRESS)).kind).toBe('rate_limited');
+    expect((await resolve('https://old.example.com/client.json', ADDRESS)).kind).toBe(
+      'rate_limited'
+    );
     expect(await resolve('https://blocked.example.com/client.json', ADDRESS)).toEqual({
       kind: 'refused',
       reason: 'blocked',

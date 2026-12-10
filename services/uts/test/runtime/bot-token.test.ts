@@ -20,6 +20,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { FEED_REFRESH_AFTER_MS, type JwksSource, createVerifier } from '@kilocode/verify';
 import { SignJWT, decodeJwt, exportJWK, generateKeyPair } from 'jose';
+import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { verifyGatewayUtsAccess } from '../../../../packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access';
 import {
@@ -30,7 +31,10 @@ import {
 import { handleInternalBotAccount } from '../../src/bot-token/ci-account';
 import { type BotTokenDeps, handleBotTokenRequest } from '../../src/bot-token/route';
 import type { BotTokenAccess, BotTokenInput, BotTokenResult } from '../../src/bot-token/store';
-import { handleRequest } from '../../src/http';
+import * as identity from '../../src/db/client';
+import { handleRequest, type MintOptions } from '../../src/http';
+import { resetOrgsDirectoryCache } from '../../src/sso-authority/cache';
+import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { type SignerAccess, signerAccess } from '../../src/token/mint';
 import { storeFailure } from './oauth-support';
@@ -135,7 +139,53 @@ async function errorOf(response: Response): Promise<unknown> {
   return await response.json();
 }
 
+function stubActiveBotDatabase() {
+  const tx = {
+    execute: async () => ({ rows: [{ locked: true }] }),
+    select: () => ({
+      from: () => ({
+        where: () =>
+          Object.assign(Promise.resolve([{ accountStatus: 'active', ciRevoked: false }]), {
+            limit: async () => [],
+          }),
+      }),
+    }),
+  } as unknown as identity.UtsDb;
+  const store = new identity.IdentityStore(new pg.Client());
+  const transaction = vi.spyOn(store, 'transaction').mockImplementation(async work => work(tx));
+  const access = vi
+    .spyOn(identity, 'withIdentityStore')
+    .mockImplementation(async (_connectionString, _context, work) => work(store));
+  return () => {
+    access.mockRestore();
+    transaction.mockRestore();
+  };
+}
+
+async function workerMint(ports: AuthorityPorts) {
+  const callers = deployedStsCallers(config, createExecutionContext(), () => stsJwks);
+  const options: MintOptions = {
+    authorizationHandoff: null,
+    signer: signerAccess(env, config),
+    scopes: utsScopeEntry,
+    recordingMailer: null,
+    serviceTokens: callers.serviceTokens,
+    botTokenCallers: callers.botTokenCallers,
+    metadataFetcher: async () => {
+      throw new Error('unexpected metadata fetch');
+    },
+    stsCallers: null,
+    orgsDirectory: ports.orgs,
+    ssoAuthority: ports.sso,
+  };
+  const token = await stsToken(WORKLOAD);
+  const configured = { ...env, BOT_TOKEN_POLICIES: JSON.stringify([policy]) };
+  return () =>
+    handleRequest(mintRequest(gatewayBody, token), configured, createExecutionContext(), options);
+}
+
 afterEach(() => {
+  resetOrgsDirectoryCache();
   resetStsCallerVerifier();
   vi.useRealTimers();
 });
@@ -780,6 +830,55 @@ describe('the bot-token mint', () => {
       options
     );
     expect(off.status).toBe(404);
+  });
+
+  it('refuses the next HTTP mint after membership ends on a warm Worker', async () => {
+    const restore = stubActiveBotDatabase();
+    try {
+      let member = true;
+      const mint = await workerMint({
+        orgs: async () => ({
+          outcome: 'ok',
+          organizations: member
+            ? [{ id: ORG, name: 'Test org', role: 'member', ssoEnforcement: 'off' }]
+            : [],
+        }),
+        sso: async () => ({ outcome: 'retry' }),
+      });
+      expect((await mint()).status).toBe(200);
+      member = false;
+      const response = await mint();
+      expect(response.status).toBe(403);
+      expect(await errorOf(response)).toMatchObject({ error_description: 'membership_denied' });
+    } finally {
+      restore();
+    }
+  });
+
+  it('ignores a WorkOS outage but returns 503 for a membership-directory outage', async () => {
+    const restore = stubActiveBotDatabase();
+    try {
+      let directoryAvailable = true;
+      const mint = await workerMint({
+        orgs: async () =>
+          directoryAvailable
+            ? {
+                outcome: 'ok',
+                organizations: [
+                  { id: ORG, name: 'Test org', role: 'member', ssoEnforcement: 'required' },
+                ],
+              }
+            : { outcome: 'retry' },
+        sso: async () => ({ outcome: 'retry' }),
+      });
+      expect((await mint()).status).toBe(200);
+      directoryAvailable = false;
+      const response = await mint();
+      expect(response.status).toBe(503);
+      expect(response.headers.has('Retry-After')).toBe(true);
+    } finally {
+      restore();
+    }
   });
 });
 

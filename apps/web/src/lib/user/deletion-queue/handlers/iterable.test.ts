@@ -5,6 +5,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 import type { UserDeletionRequest, UserDeletionStep } from '@kilocode/db/schema';
 import { UserDeletionStepKey } from '@kilocode/db/schema-types';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { markStsTransportLoadFailure } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
 import {
@@ -17,13 +18,20 @@ const TARGET_EMAIL = 'user-1@example.com';
 const failureLog = logExceptInTest as jest.Mock;
 
 describe('resolveIterableApiBase', () => {
-  it('accepts an https origin and strips trailing slashes', () => {
-    expect(resolveIterableApiBase(' https://api.iterable.com/ ')).toBe('https://api.iterable.com');
-  });
+  it.each(['https://api.iterable.com', 'https://api.eu.iterable.com'])(
+    'accepts the Iterable origin %s and strips trailing slashes',
+    host => {
+      expect(resolveIterableApiBase(` ${host}/ `)).toBe(host);
+    }
+  );
 
   it('accepts loopback http outside production', () => {
     expect(resolveIterableApiBase('http://127.0.0.1:4010')).toBe('http://127.0.0.1:4010');
     expect(resolveIterableApiBase('http://localhost:4010')).toBe('http://localhost:4010');
+  });
+
+  it('accepts an explicit default https port', () => {
+    expect(resolveIterableApiBase('https://api.iterable.com:443')).toBe('https://api.iterable.com');
   });
 
   it.each([
@@ -33,8 +41,25 @@ describe('resolveIterableApiBase', () => {
     'http://api.iterable.com',
     'https://api.iterable.com/api',
     'https://api.iterable.com?region=eu',
+    'https://localhost',
+    'https://127.0.0.1',
+    'https://api.example.com',
+    'https://api.iterable.com:8443',
   ])('rejects %j', input => {
     expect(resolveIterableApiBase(input)).toBeNull();
+  });
+
+  it('rejects loopback http in production', () => {
+    const env = process.env as Record<string, string | undefined>;
+    const originalNodeEnv = env.NODE_ENV;
+    env.NODE_ENV = 'production';
+    try {
+      expect(resolveIterableApiBase('http://127.0.0.1:4010')).toBeNull();
+      expect(resolveIterableApiBase('http://localhost:4010')).toBeNull();
+    } finally {
+      if (originalNodeEnv === undefined) delete env.NODE_ENV;
+      else env.NODE_ENV = originalNodeEnv;
+    }
   });
 });
 
@@ -202,6 +227,26 @@ describe('handleIterable', () => {
     const originalRead = globalThis.__kilocodeServerSecretRead;
     installServerSecretRead(async () => {
       throw new Error('sts transport down');
+    });
+    try {
+      const outcome = await handleIterable(handlerInput());
+
+      expect(outcome).toEqual({
+        kind: 'retry',
+        errorCode: 'secret_read_failed',
+        httpStatusClass: 'error',
+      });
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalRead;
+    }
+  });
+
+  it('retries when the STS transport module fails to load', async () => {
+    const originalRead = globalThis.__kilocodeServerSecretRead;
+    const loadFailure = new Error('transport module did not load');
+    markStsTransportLoadFailure(loadFailure);
+    installServerSecretRead(async () => {
+      throw loadFailure;
     });
     try {
       const outcome = await handleIterable(handlerInput());

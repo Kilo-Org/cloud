@@ -809,7 +809,7 @@ function createDeletionProviderMockState(): {
         return;
       }
       if (scenario === 'redirect-iterable') {
-        res.writeHead(302, { location: 'https://api.iterable.com/api/users/forget' });
+        res.writeHead(302, { location: '/api/users/forget' });
         res.end();
         return;
       }

@@ -14,15 +14,26 @@ import type { DeletionHandlerOutcome } from '@/lib/user/deletion-queue/deletion-
 
 const ITERABLE_FAILURE_EVENT = 'user_deletion.iterable_failure';
 
+/** The only production origins: the US and EU Iterable projects. */
+const ITERABLE_API_HOSTS: ReadonlySet<string> = new Set([
+  'api.iterable.com',
+  'api.eu.iterable.com',
+]);
+
 /**
  * Secret read failures that can clear without a configuration change. Every other
  * reason describes a missing or unusable configuration and stays a fail-closed stop.
  */
-const TRANSIENT_SECRET_READ_REASONS: ReadonlySet<string> = new Set(['unavailable', 'transport']);
+const TRANSIENT_SECRET_READ_REASONS: ReadonlySet<string> = new Set([
+  'unavailable',
+  'transport',
+  'load',
+]);
 
 /**
  * Iterable serves separate US and EU projects, so the region base is configured
- * explicitly. Loopback HTTP is accepted for the local deletion-provider mock only.
+ * explicitly. Only the two project origins are accepted, on the default HTTPS
+ * port. Loopback HTTP is accepted for the local deletion-provider mock only.
  */
 export function resolveIterableApiBase(input: string): string | null {
   const trimmed = input.trim().replace(/\/+$/, '');
@@ -37,12 +48,13 @@ export function resolveIterableApiBase(input: string): string | null {
   if (url.username || url.password || url.search || url.hash) return null;
   if (url.pathname !== '/' && url.pathname !== '') return null;
 
-  const loopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
-  const allowedProtocol =
-    url.protocol === 'https:' ||
-    (url.protocol === 'http:' && loopback && process.env.NODE_ENV !== 'production');
-  if (!allowedProtocol) return null;
+  if (url.protocol === 'https:') {
+    if (!ITERABLE_API_HOSTS.has(url.hostname) || url.port !== '') return null;
+    return `${url.protocol}//${url.host}`;
+  }
 
+  const loopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
+  if (url.protocol !== 'http:' || !loopback || process.env.NODE_ENV === 'production') return null;
   return `${url.protocol}//${url.host}`;
 }
 

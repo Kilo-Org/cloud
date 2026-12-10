@@ -24,10 +24,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
+  extractVercelEndpointRoutingInfo,
   extractVercelInferenceProviderIdsFromModel,
-  extractVercelInferenceRegionsByProvider,
   getCachedVercelInferenceProviderIdsForModel,
-  getCachedVercelInferenceRegionsForModel,
+  getCachedVercelLanguageModelEndpointsForModel,
   getOpenRouterChatModelIds,
   getOpenRouterModelsMetadataFromDatabase,
   getSystemOneModelIds,
@@ -234,42 +234,68 @@ describe('extractVercelInferenceProviderIdsFromModel', () => {
   });
 });
 
-describe('extractVercelInferenceRegionsByProvider', () => {
-  it('lists the pinnable regions of each inference provider separately', () => {
+describe('extractVercelEndpointRoutingInfo', () => {
+  it('extracts per-endpoint provider, privacy guarantees, and pinnable regions', () => {
     const model = gatewayModel({
       id: 'vendor/regional',
       endpoints: [
         {
           provider_name: 'openai',
+          has_no_training: true,
+          has_zdr: true,
           inference_regions: [{ geo_region: 'eu' }, { geo_region: 'us' }],
         },
-        { provider_name: 'bedrock', inference_regions: [{ geo_region: 'us' }] },
+        {
+          provider_name: 'bedrock',
+          has_no_training: false,
+          has_zdr: false,
+          inference_regions: [{ geo_region: 'us' }],
+        },
       ],
     });
 
-    expect(extractVercelInferenceRegionsByProvider(model)).toEqual(
-      new Map([
-        ['openai', new Set(['eu', 'us'])],
-        ['bedrock', new Set(['us'])],
-      ])
-    );
+    expect(extractVercelEndpointRoutingInfo(model)).toEqual([
+      {
+        providerId: 'openai',
+        hasNoTraining: true,
+        hasZdr: true,
+        regions: new Set(['eu', 'us']),
+      },
+      {
+        providerId: 'bedrock',
+        hasNoTraining: false,
+        hasZdr: false,
+        regions: new Set(['us']),
+      },
+    ]);
   });
 
-  it('unions the endpoints of one provider', () => {
+  it('keeps multiple endpoints of one provider distinct so per-endpoint guarantees stay coupled', () => {
     const model = gatewayModel({
       id: 'vendor/regional',
       endpoints: [
-        { provider_name: 'vertex', inference_regions: [{ geo_region: 'eu' }] },
-        { provider_name: 'vertex', inference_regions: [{ geo_region: 'jp' }] },
+        {
+          provider_name: 'vertex',
+          has_no_training: false,
+          has_zdr: false,
+          inference_regions: [{ geo_region: 'eu' }],
+        },
+        {
+          provider_name: 'vertex',
+          has_no_training: true,
+          has_zdr: true,
+          inference_regions: [{ geo_region: 'jp' }],
+        },
       ],
     });
 
-    expect(extractVercelInferenceRegionsByProvider(model)).toEqual(
-      new Map([['vertex', new Set(['eu', 'jp'])]])
-    );
+    expect(extractVercelEndpointRoutingInfo(model)).toEqual([
+      { providerId: 'vertex', hasNoTraining: false, hasZdr: false, regions: new Set(['eu']) },
+      { providerId: 'vertex', hasNoTraining: true, hasZdr: true, regions: new Set(['jp']) },
+    ]);
   });
 
-  it('ignores unknown and missing geo regions, and skips endpoints without a provider', () => {
+  it('ignores unknown and missing geo regions, defaults missing guarantees to false, and skips endpoints without a provider', () => {
     const model = gatewayModel({
       id: 'vendor/regional',
       endpoints: [
@@ -282,26 +308,23 @@ describe('extractVercelInferenceRegionsByProvider', () => {
             { geo_region: 'EU' },
           ],
         },
-        { provider_name: 'vertex', inference_regions: [] },
-        { provider_name: 'anthropic' },
+        { provider_name: 'vertex', has_no_training: true, inference_regions: [] },
+        { provider_name: 'anthropic', has_zdr: true },
         { tag: 'fallback-without-provider-name', inference_regions: [{ geo_region: 'eu' }] },
       ],
     });
 
-    expect(extractVercelInferenceRegionsByProvider(model)).toEqual(
-      new Map([
-        ['bedrock', new Set(['au'])],
-        ['vertex', new Set()],
-        ['anthropic', new Set()],
-      ])
-    );
+    expect(extractVercelEndpointRoutingInfo(model)).toEqual([
+      { providerId: 'bedrock', hasNoTraining: false, hasZdr: false, regions: new Set(['au']) },
+      { providerId: 'vertex', hasNoTraining: true, hasZdr: false, regions: new Set() },
+      { providerId: 'anthropic', hasNoTraining: false, hasZdr: true, regions: new Set() },
+    ]);
   });
 
-  it('returns an empty map for a model without endpoints', () => {
+  it('returns an empty list for a model without endpoints', () => {
     expect(
-      extractVercelInferenceRegionsByProvider(gatewayModel({ id: 'vendor/none', endpoints: [] }))
-        .size
-    ).toBe(0);
+      extractVercelEndpointRoutingInfo(gatewayModel({ id: 'vendor/none', endpoints: [] }))
+    ).toEqual([]);
   });
 });
 
@@ -714,14 +737,23 @@ describe('isValidOpenRouterModelId', () => {
     ).resolves.toEqual(['anthropic', 'bedrock']);
   });
 
-  it('reads Vercel inference regions per provider of language models from the database catalog', async () => {
+  it('reads Vercel endpoint routing and privacy info for language models from the database catalog', async () => {
     await storeVercelModels([
       gatewayModel({
         id: 'anthropic/claude-sonnet-4.5',
         type: 'language',
         endpoints: [
-          { provider_name: 'anthropic', inference_regions: [{ geo_region: 'us' }] },
-          { provider_name: 'bedrock', inference_regions: [{ geo_region: 'eu' }, {}] },
+          {
+            provider_name: 'anthropic',
+            has_no_training: true,
+            has_zdr: true,
+            inference_regions: [{ geo_region: 'us' }],
+          },
+          {
+            provider_name: 'bedrock',
+            has_no_training: false,
+            inference_regions: [{ geo_region: 'eu' }, {}],
+          },
         ],
       }),
       gatewayModel({
@@ -733,33 +765,44 @@ describe('isValidOpenRouterModelId', () => {
     ]);
 
     await expect(
-      getCachedVercelInferenceRegionsForModel('anthropic/claude-sonnet-4.5')
-    ).resolves.toEqual(
-      new Map([
-        ['anthropic', new Set(['us'])],
-        ['bedrock', new Set(['eu'])],
-      ])
-    );
-    await expect(getCachedVercelInferenceRegionsForModel('vendor/unpinnable')).resolves.toEqual(
-      new Map([['test', new Set()]])
-    );
-    await expect(getCachedVercelInferenceRegionsForModel('vendor/embedding')).resolves.toBeNull();
-    await expect(getCachedVercelInferenceRegionsForModel('vendor/unlisted')).resolves.toBeNull();
+      getCachedVercelLanguageModelEndpointsForModel('anthropic/claude-sonnet-4.5')
+    ).resolves.toEqual([
+      { providerId: 'anthropic', hasNoTraining: true, hasZdr: true, regions: new Set(['us']) },
+      { providerId: 'bedrock', hasNoTraining: false, hasZdr: false, regions: new Set(['eu']) },
+    ]);
+    await expect(
+      getCachedVercelLanguageModelEndpointsForModel('vendor/unpinnable')
+    ).resolves.toEqual([
+      { providerId: 'test', hasNoTraining: false, hasZdr: false, regions: new Set() },
+    ]);
+    await expect(
+      getCachedVercelLanguageModelEndpointsForModel('vendor/embedding')
+    ).resolves.toBeNull();
+    await expect(
+      getCachedVercelLanguageModelEndpointsForModel('vendor/unlisted')
+    ).resolves.toBeNull();
   });
 
-  describe('Vercel inference regions follow the metadata snapshot', () => {
+  describe('Vercel language model endpoints follow the metadata snapshot', () => {
     const regional = (region: 'eu' | 'us') =>
       gatewayModel({
         id: 'vendor/regional',
         type: 'language',
-        endpoints: [{ provider_name: 'openai', inference_regions: [{ geo_region: region }] }],
+        endpoints: [
+          {
+            provider_name: 'openai',
+            has_no_training: true,
+            has_zdr: true,
+            inference_regions: [{ geo_region: region }],
+          },
+        ],
       });
 
     it('projects each snapshot once', async () => {
       await storeVercelModels([regional('eu')]);
 
-      const first = await getCachedVercelInferenceRegionsForModel('vendor/regional');
-      const second = await getCachedVercelInferenceRegionsForModel('vendor/regional');
+      const first = await getCachedVercelLanguageModelEndpointsForModel('vendor/regional');
+      const second = await getCachedVercelLanguageModelEndpointsForModel('vendor/regional');
 
       expect(first).toBe(second);
     });
@@ -767,31 +810,37 @@ describe('isValidOpenRouterModelId', () => {
     it('serves a new snapshot as soon as the metadata refreshes, not after a cache window of its own', async () => {
       await storeVercelModels([regional('eu')]);
       await getVercelModelsMetadataFromDatabase();
-      // A region lookup half a window later starts no cache of its own that could outlive the metadata.
+      // An endpoint lookup half a window later starts no cache of its own that could outlive the metadata.
       clockOffsetMs += CACHE_TTL_MS / 2;
-      await expect(getCachedVercelInferenceRegionsForModel('vendor/regional')).resolves.toEqual(
-        new Map([['openai', new Set(['eu'])]])
-      );
+      await expect(
+        getCachedVercelLanguageModelEndpointsForModel('vendor/regional')
+      ).resolves.toEqual([
+        { providerId: 'openai', hasNoTraining: true, hasZdr: true, regions: new Set(['eu']) },
+      ]);
       await storeVercelModels([regional('us')]);
       clockOffsetMs += CACHE_TTL_MS / 2 + 1;
 
-      await expect(getCachedVercelInferenceRegionsForModel('vendor/regional')).resolves.toEqual(
-        new Map([['openai', new Set(['us'])]])
-      );
+      await expect(
+        getCachedVercelLanguageModelEndpointsForModel('vendor/regional')
+      ).resolves.toEqual([
+        { providerId: 'openai', hasNoTraining: true, hasZdr: true, regions: new Set(['us']) },
+      ]);
     });
 
     it('replaces the empty fallback of a failed cold read once the metadata recovers', async () => {
       const coldCache = await loadColdGatewayModelsCache();
       await expect(
-        coldCache.getCachedVercelInferenceRegionsForModel('vendor/regional')
+        coldCache.getCachedVercelLanguageModelEndpointsForModel('vendor/regional')
       ).resolves.toBeNull();
 
       await storeVercelModels([regional('eu')]);
       startNextCacheWindow();
 
       await expect(
-        coldCache.getCachedVercelInferenceRegionsForModel('vendor/regional')
-      ).resolves.toEqual(new Map([['openai', new Set(['eu'])]]));
+        coldCache.getCachedVercelLanguageModelEndpointsForModel('vendor/regional')
+      ).resolves.toEqual([
+        { providerId: 'openai', hasNoTraining: true, hasZdr: true, regions: new Set(['eu']) },
+      ]);
     });
   });
 

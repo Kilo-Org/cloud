@@ -535,14 +535,15 @@ export async function handleOAuthRequest(
           const normalized = rawCode === null ? null : normalizeUserCode(rawCode);
           if (normalized !== null && (site === 'none' || site === 'same-origin')) {
             const next = newContinuation(normalized);
-            const response = unavailablePage(
-              true,
-              next.location,
-              null,
-              UTS_DEVICE_VERIFICATION_PATH
-            );
-            response.headers.append('Set-Cookie', next.cookie);
-            return withReferrer(response);
+            return new Response(null, {
+              status: 303,
+              headers: {
+                Location: next.location,
+                'Set-Cookie': next.cookie,
+                'Cache-Control': 'no-store',
+                'Referrer-Policy': 'no-referrer',
+              },
+            });
           }
           const flow = url.searchParams.get('flow');
           if (flow !== null && isDeviceFlow(flow)) {

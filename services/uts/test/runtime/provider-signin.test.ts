@@ -14,7 +14,6 @@ import type { SignInEmail } from '../../src/signin/email/mailer';
 import { handleEmailRequest } from '../../src/signin/email/routes';
 import {
   type SignInMethods,
-  completedReturnPath,
   finishFlow,
   flowCookieName,
   lazyImportRefusal,
@@ -1998,12 +1997,66 @@ describe('IdP-initiated SSO', () => {
     );
     expect(cancelled.status).toBe('interaction');
 
-    // Completion of a verified named WorkOS flow drops prompt for confidential_web, while a
-    // third-party retry (even with an ignored connection_id) or non-WorkOS sign-in keeps prompt=consent.
-    expect(completedReturnPath(stored)).toContain('prompt=consent');
+    // Driving finishFlow for a verified named WorkOS completion strips prompt=consent on the 303
+    // redirect for confidential_web, while a third-party authorize URL keeps prompt=consent.
+    const runWorkosFinish = async (returnTo: string): Promise<string> => {
+      const state = 'W'.repeat(43);
+      const binder = 'B'.repeat(43);
+      const appOrganizationId = crypto.randomUUID();
+      const flowCookie = `${flowCookieName(await sha256(state))}=${binder}`;
+      const { methods } = methodsWith({
+        readFlow: async () => ({
+          intent: 'sign_in',
+          returnTo,
+          connection: CONNECTION,
+          organization: 'org_1',
+          appOrganizationId,
+        }),
+        ssoAuthorityOf: async () => ({
+          kind: 'ok',
+          appOrganizationId,
+          orgName: 'Example',
+          workosOrganizationId: 'org_1',
+          workosConnectionIds: [CONNECTION],
+          workosConnectionId: CONNECTION,
+          verifiedDomains: ['example.test'],
+          enforcement: 'required',
+        }),
+        completeFlow: async () => ({
+          outcome: 'signed_in',
+          returnTo,
+          signedIn: {
+            accountId: 'account-1',
+            sessionId: 'session-2',
+            accountCreated: false,
+            methodLinked: false,
+          },
+        }),
+      });
+      const res = await finishFlow(
+        new Request(`${ISSUER}/signin/sso/callback?code=c&state=${state}`, {
+          headers: { Cookie: flowCookie },
+        }),
+        methods,
+        'workos',
+        state,
+        async () => ({
+          status: 'ok',
+          identity: {
+            subject: 'workos-user',
+            email: 'user@example.test',
+            emailProven: true,
+            workosConnectionId: CONNECTION,
+            workosOrganizationId: 'org_1',
+          },
+        })
+      );
+      expect(res.status).toBe(303);
+      return res.headers.get('Location') ?? '';
+    };
     const thirdPartyWithIgnoredConn = `/authorize?client_id=https%3A%2F%2Fclient.example.test%2Foauth&connection_id=${encodeURIComponent(CONNECTION)}&prompt=consent`;
-    expect(completedReturnPath(thirdPartyWithIgnoredConn, CONNECTION)).toContain('prompt=consent');
-    const completed = completedReturnPath(stored, CONNECTION);
+    expect(await runWorkosFinish(thirdPartyWithIgnoredConn)).toContain('prompt=consent');
+    const completed = await runWorkosFinish(stored);
     expect(completed).toContain('connection_id=');
     expect(completed).not.toContain('prompt=');
     const resumed = handoffWith(

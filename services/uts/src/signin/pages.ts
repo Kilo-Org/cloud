@@ -1431,8 +1431,12 @@ export function consentPage(view: ConsentView): Response {
       : noEligibleOrganization
         ? '<p class="notice notice-warning" role="alert">Your account has no organization this app can use.</p>\n'
         : '';
+  const requestedAccess =
+    view.lines.length === 0
+      ? ''
+      : `<ul class="details">${view.lines.map(line => `<li>${escapeHtml(line.text)}</li>`).join('')}</ul>\n`;
   const formBody = noEligibleOrganization
-    ? `${confirmationField(view.confirmation)}<div class="actions">
+    ? `${confirmationField(view.confirmation)}${requestedAccess}<div class="actions">
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
 </div>`
     : `${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE, { required: requiresStepUp, consentedOrgs: view.consentedOrgs })}${consentBoxes(view.lines, view.checkedScopes)}
@@ -1460,7 +1464,9 @@ ${formBody}
     },
     false,
     null,
-    initialNeedsStepUp ? 'Allowing this app needs a passkey check, which needs JavaScript.' : null
+    !noEligibleOrganization && initialNeedsStepUp
+      ? 'Allowing this app needs a passkey check, which needs JavaScript.'
+      : null
   );
   response.headers.set(
     'Content-Security-Policy',

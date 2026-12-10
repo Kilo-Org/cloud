@@ -490,12 +490,18 @@ describe('review findings round 2', () => {
       '/device',
       deps
     );
-    expect(response?.status).toBe(503);
+    expect(response?.status).toBe(303);
     expect(response?.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(response?.headers.get('Cache-Control')).toBe('no-store');
     expect(response?.headers.get('Set-Cookie') ?? '').toContain('uts_device_');
-    const html = await response?.text();
+    const location = response?.headers.get('Location') ?? '';
+    expect(location).toMatch(/^\/device\?flow=/);
+    expect(location).not.toContain('BCDF-GHJK');
+    const outage = await handleOAuthRequest(new Request(`${ISSUER}${location}`), '/device', deps);
+    expect(outage?.status).toBe(503);
+    const html = await outage?.text();
     expect(html).not.toContain('BCDF-GHJK');
-    expect(html).toContain('href="/device?flow=');
+    expect(html).toContain(`href="${location}"`);
 
     const crossSite = await handleOAuthRequest(
       new Request(`${ISSUER}/device?user_code=BCDF-GHJK`, {
@@ -577,7 +583,7 @@ describe('review findings round 2', () => {
     expect(appleGetHtml).toContain('/users/sign_in');
   });
 
-  it('checks user_code before flow and keeps Referer off every outage response', async () => {
+  it('checks user_code before flow, 303-scrubs the code URL, and keeps Referer off every outage response', async () => {
     const deps = oauthDeps(fakeGrants().access, { device: { status: 'unavailable' } });
     const response = await handleOAuthRequest(
       new Request(`${ISSUER}/device?flow=${'a'.repeat(32)}&user_code=BCDF-GHJK`, {
@@ -586,13 +592,20 @@ describe('review findings round 2', () => {
       '/device',
       deps
     );
-    expect(response?.status).toBe(503);
+    expect(response?.status).toBe(303);
     expect(response?.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(response?.headers.get('Cache-Control')).toBe('no-store');
     expect(response?.headers.get('Set-Cookie') ?? '').toContain('uts_device_');
-    const html = await response?.text();
+    const location = response?.headers.get('Location') ?? '';
+    expect(location).toMatch(/^\/device\?flow=/);
+    expect(location).not.toContain('BCDF-GHJK');
+    expect(location).not.toContain(`flow=${'a'.repeat(32)}`);
+
+    const outage = await handleOAuthRequest(new Request(`${ISSUER}${location}`), '/device', deps);
+    expect(outage?.status).toBe(503);
+    const html = await outage?.text();
     expect(html).not.toContain('BCDF-GHJK');
-    expect(html).not.toContain(`flow=${'a'.repeat(32)}`);
-    expect(html).toContain('href="/device?flow=');
+    expect(html).toContain(`href="${location}"`);
   });
 
   it('pluralizes a minute-scale retry wait', async () => {

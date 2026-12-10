@@ -2065,7 +2065,7 @@ describe('prompt=consent review-only retries', () => {
     expect(result.response.status).toBe(200);
     const html = await result.response.text();
     expect(html).toContain(
-      'The organization you selected is no longer available for this account. Choose another option below or deny this request.'
+      'The requested organization is not available for this account. Choose another option below or deny this request.'
     );
     expect(html).toContain('<select name="organization" id="consent-organization" required>');
     expect(html).toContain('<option value="" disabled selected>Select an organization</option>');
@@ -2089,7 +2089,7 @@ describe('prompt=consent review-only retries', () => {
     expect(result.response.status).toBe(200);
     const html = await result.response.text();
     expect(html).toContain(
-      'The organization you selected is no longer available for this account. Choose another option below or deny this request.'
+      'The requested organization is not available for this account. Choose another option below or deny this request.'
     );
     expect(html).toContain('<select name="organization" id="consent-organization" required>');
     expect(html).toContain(
@@ -2134,8 +2134,11 @@ describe('prompt=consent review-only retries', () => {
     )(new Request(`${authorizeUrl}&prompt=consent&retry_org=${orgB}`), orgOnlyPending, session);
     if (noOrgRetry.status !== 'interaction') throw new Error('expected the consent page');
     const noOrgHtml = await noOrgRetry.response.text();
+    expect(noOrgHtml).toContain('The requested organization is not available');
     expect(noOrgHtml).toContain('your account has no organization this app can use');
+    expect(noOrgHtml).toContain('Manage organization settings');
     expect(noOrgHtml).not.toContain('Choose another option below');
+    expect(noOrgHtml).not.toContain('needs a passkey check, which needs JavaScript');
     expect(noOrgHtml).not.toContain('id="consent-allow"');
     expect(noOrgHtml).toContain('id="consent-deny"');
 
@@ -2158,7 +2161,7 @@ describe('prompt=consent review-only retries', () => {
     )(new Request(`${authorizeUrl}&prompt=consent&retry_org=personal`), orgOnlyPending, session);
     if (personalParamRetry.status !== 'interaction') throw new Error('expected the consent page');
     const personalParamHtml = await personalParamRetry.response.text();
-    expect(personalParamHtml).not.toContain('The organization you selected is no longer available');
+    expect(personalParamHtml).not.toContain('The requested organization is not available');
     expect(personalParamHtml).toContain('id="consent-allow"');
   });
 });

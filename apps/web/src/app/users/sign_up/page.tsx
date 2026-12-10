@@ -53,7 +53,6 @@ export default async function SignUpPage({
       );
     }
     const appError = [
-      'BLOCKED',
       'DIFFERENT-OAUTH',
       'ACCOUNT-ALREADY-LINKED',
       'PROVIDER-ALREADY-LINKED',
@@ -118,20 +117,12 @@ export default async function SignUpPage({
                 or return home.
               </p>
               <div className="flex flex-col items-center gap-3">
-                {errorCode === 'BLOCKED' ? (
-                  <Button asChild>
-                    <Link href="/">Return to Kilo</Link>
-                  </Button>
-                ) : (
-                  <Button asChild>
-                    <Link href={startPath}>Start the sign-up again</Link>
-                  </Button>
-                )}
-                {errorCode !== 'BLOCKED' && (
-                  <Link className="underline" href="/">
-                    Return to Kilo
-                  </Link>
-                )}
+                <Button asChild>
+                  <Link href={startPath}>Start the sign-up again</Link>
+                </Button>
+                <Link className="underline" href="/">
+                  Return to Kilo
+                </Link>
               </div>
             </>
           ) : (

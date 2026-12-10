@@ -165,8 +165,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           : picker;
         const warning = retryUnavailable
           ? noEligibleChoice
-            ? 'The organization you selected is no longer available and your account has no organization this app can use. Deny this request to return to the app.'
-            : 'The organization you selected is no longer available for this account. Choose another option below or deny this request.'
+            ? 'The requested organization is not available and your account has no organization this app can use. Deny this request to return to the app.'
+            : 'The requested organization is not available for this account. Choose another option below or deny this request.'
           : undefined;
         // A stale sign-in pre-arms the passkey step-up, unless this session already passed a gate
         // step-up within 10 minutes: the store's gate accepts that instead of a recent sign-in.

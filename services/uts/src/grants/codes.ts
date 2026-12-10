@@ -21,6 +21,7 @@ import {
 import { recordDeviceSignIn } from '../notices/sign-in';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { lockSubjectShared } from '../subjects/authority-locks';
 import {
   browserSessionSatisfiesOrgSsoById,
   cliOrgAuthorityIsCurrent,
@@ -42,17 +43,6 @@ import {
 } from './refresh-queries';
 import type { ExchangeCodeInput, ExchangeResult, IssueCodeInput, IssueCodeResult } from './store';
 import { createThirdPartyFamily, createThirdPartyRefresh } from './third-party-family';
-
-/**
- * The shared half of the subject advisory lock `revokeSubject` takes exclusively. A statement that
- * holds it makes a reset wait until it commits, and a reset that already committed makes it see
- * the new revocation; either order, a credential approved before the reset cannot redeem after it.
- */
-function lockSubjectShared(tx: UtsDb, subject: string) {
-  return tx.execute(
-    sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0))`
-  );
-}
 
 /**
  * Whether the subject still stands unrevoked as of `issued`: `subjectNotRevoked` is a WHERE-clause

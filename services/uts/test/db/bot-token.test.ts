@@ -4,6 +4,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
   gatewayCiBotAccountId,
   KILO_API_AUDIENCE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
@@ -21,7 +22,7 @@ import {
 import { IdentityStore } from '../../src/db/client';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase } from './harness';
-import { AuthorityFixture } from './sso-stub';
+import { AuthorityFixture, type OrgRole } from './sso-stub';
 
 /**
  * The bot-token mint's statement (migration 0026, `uts.mint_bot_token`) through the Worker's own
@@ -40,7 +41,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   const app = new IdentityStore(await db.connect('uts_app_a'));
-  store = identityStoreBotTokens(app);
+  store = identityStoreBotTokens(app, authorityFixture.ports);
   subjects = identityStoreSubjects(app);
 });
 afterAll(() => db.drop());
@@ -48,7 +49,7 @@ afterAll(() => db.drop());
 const ORG = randomUUID();
 const AuditRowSchema = z.object({ event_type: z.string(), event: z.unknown() });
 
-/** A bot account. UTS holds no membership for it: the workload and the payer are its authority. */
+/** Create the identity separately from its live Web membership. */
 async function insertBot(accountId?: string): Promise<string> {
   const id = accountId ?? `bot-internal-test-${randomBytes(6).toString('hex')}`;
   await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
@@ -108,10 +109,13 @@ describe('uts.mint_bot_token', () => {
     expect((await store.mint({ ...ciInput, orgId: randomUUID() })).outcome).toBe(
       'membership_denied'
     );
-    // UTS reads no membership for a bot token: the workload and the payer organization are its
-    // whole authority, so the ensure and the mint never consult a role.
     expect(await ensure()).toMatchObject({ outcome: 'ensured', membershipCreated: false });
     expect((await store.mint(ciInput)).outcome).toBe('issued');
+    const issued = (await auditRows(id)).filter(row => row.type === 'ai.kilo.uts.bot_token.issued');
+    expect(issued.map(row => row.event.data.attributes.orgRole)).toEqual(['member', 'member']);
+    expect(
+      await store.mint({ ...ciInput, scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest })
+    ).toEqual({ outcome: 'membership_denied' });
     await owner.query(
       "UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1",
       [id]
@@ -120,60 +124,53 @@ describe('uts.mint_bot_token', () => {
     expect((await store.mint(ciInput)).outcome).toBe('account_inactive');
   });
 
-  it('issues for an active account and writes bot_token.issued with the workload as actor', async () => {
-    for (let index = 0; index < 2; index += 1) {
-      const accountId = await insertBot();
-      const result = await store.mint(input(accountId));
-      if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
-      const rows = await auditRows(accountId);
-      expect(rows.map(row => row.type)).toEqual(['ai.kilo.uts.bot_token.issued']);
-      const [row] = rows;
-      expect(row.event.source).toBe('kilo:uts:development');
-      expect(row.event.data).toEqual({
-        classUid: 6003,
-        activityId: 1,
-        outcome: 'success',
-        actor: { kind: 'workload', id: 'bouncer-watch' },
-        attributes: {
-          grantType: 'bot_token',
-          org: ORG,
-          scopes: ['kilo-gateway:inference'],
-          audiences: ['kilo-gateway'],
-          tokenRefs: [result.tokenId],
-          tokenLifetimeSeconds: ['3600'],
-        },
-      });
-      // UTS holds no role for the account: the audit event carries no `orgRole` at all.
-      expect(row.event.data.attributes).not.toHaveProperty('orgRole');
-    }
+  it('audits the live role and token ID for an admitted bot', async () => {
+    const accountId = await insertBot();
+    authorityFixture.member(accountId, ORG, 'owner');
+    const result = await store.mint(input(accountId));
+    if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
+    const rows = await auditRows(accountId);
+    expect(rows.map(row => row.type)).toEqual(['ai.kilo.uts.bot_token.issued']);
+    expect(rows[0].event.source).toBe('kilo:uts:development');
+    expect(rows[0].event.data).toEqual({
+      classUid: 6003,
+      activityId: 1,
+      outcome: 'success',
+      actor: { kind: 'workload', id: 'bouncer-watch' },
+      attributes: {
+        grantType: 'bot_token',
+        org: ORG,
+        orgRole: 'owner',
+        scopes: ['kilo-gateway:inference'],
+        audiences: ['kilo-gateway'],
+        tokenRefs: [result.tokenId],
+        tokenLifetimeSeconds: ['3600'],
+      },
+    });
   });
 
   it.each([
     ['auto-routing-benchmark', KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE],
     ['auto-routing-benchmark', KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE],
     ['bouncer-watch', KILO_API_AUDIENCE, KILO_API_WATCH_CATALOG_SCOPE],
-  ])(
-    'mints the %s catalog scope for any active account, with no mirrored role',
-    async (workload, audience, scope) => {
-      for (let index = 0; index < 4; index += 1) {
-        const accountId = await insertBot();
-        const result = await store.mint(
-          input(accountId, { workload, scope, lifetimeSeconds: 600 })
-        );
-        expect(result.outcome).toBe('issued');
-        const [row] = await auditRows(accountId);
-        expect(row.event.data.attributes).toMatchObject({
-          scopes: [scope],
-          audiences: [audience],
-        });
-        expect(row.event.data.attributes).not.toHaveProperty('orgRole');
-      }
-    }
-  );
+  ])('mints the %s catalog scope for a live member', async (workload, audience, scope) => {
+    const accountId = await insertBot();
+    authorityFixture.member(accountId, ORG);
+    const result = await store.mint(input(accountId, { workload, scope, lifetimeSeconds: 600 }));
+    expect(result.outcome).toBe('issued');
+    const [row] = await auditRows(accountId);
+    expect(row.event.data.attributes).toMatchObject({
+      orgRole: 'member',
+      scopes: [scope],
+      audiences: [audience],
+    });
+  });
 
   it('issues for a per-organization product bot account as the webhook ingest creates it', async () => {
-    const accountId = await insertBot(`bot-webhook-${randomUUID()}`);
-    const result = await store.mint(input(accountId));
+    const orgId = randomUUID();
+    const accountId = await insertBot(`bot-webhook-${orgId}`);
+    authorityFixture.member(accountId, orgId);
+    const result = await store.mint(input(accountId, { orgId }));
     if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
     const rows = await auditRows(accountId);
     expect(rows.map(row => row.type)).toEqual(['ai.kilo.uts.bot_token.issued']);
@@ -199,35 +196,35 @@ describe('uts.mint_bot_token', () => {
     }
   });
 
-  it('mints for every active account its workload names, with no membership read', async () => {
-    const outsider = await insertBot();
-    const removed = await insertBot();
-    authorityFixture.forgetMember(removed);
-    const admin = await insertBot();
-    const billing = await insertBot();
-    for (const accountId of [outsider, removed, admin, billing]) {
-      expect((await store.mint(input(accountId))).outcome).toBe('issued');
-      const rows = await auditRows(accountId);
-      expect(rows.map(row => row.type)).toEqual(['ai.kilo.uts.bot_token.issued']);
+  it('checks the live membership and scope after each change in Web', async () => {
+    const accountId = await insertBot();
+    const standard = input(accountId);
+    const restricted = input(accountId, { scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest });
+    expect(await store.mint(standard)).toEqual({ outcome: 'membership_denied' });
+    authorityFixture.member(accountId, ORG, 'owner');
+    expect(await store.mint(restricted)).toMatchObject({ outcome: 'issued' });
+    authorityFixture.role(accountId, ORG, 'member');
+    expect(await store.mint(restricted)).toEqual({ outcome: 'membership_denied' });
+    for (const role of ['admin', 'billing_manager'] satisfies OrgRole[]) {
+      authorityFixture.role(accountId, ORG, role);
+      expect(await store.mint(standard)).toEqual({ outcome: 'membership_denied' });
     }
-    // Only the CI payer's own job may mint as a CI account, and only for the payer organization.
-    const ci = gatewayCiBotAccountId('ci-kilo-bench-eval');
-    if (ci === undefined) throw new Error('registered CI bot');
-    await owner.query(
-      'INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING',
-      [ci, `${randomBytes(4).toString('hex')}-internal-bot@example.com`]
-    );
-    const ciInput = input(ci, { orgId: KILO_CI_BOT_PAYER_ORGANIZATION_ID, lifetimeSeconds: 600 });
-    expect((await store.mint({ ...ciInput, workload: 'ci-handbook-weekly-digest' })).outcome).toBe(
-      'membership_denied'
-    );
-    expect((await store.mint({ ...ciInput, orgId: randomUUID() })).outcome).toBe(
-      'membership_denied'
-    );
+    authorityFixture.removeMember(accountId, ORG);
+    expect(await store.mint(standard)).toEqual({ outcome: 'membership_denied' });
+    const audits = await auditRows(accountId);
+    expect(audits.map(row => [row.event.data.outcome, row.event.data.attributes.orgRole])).toEqual([
+      ['denied', undefined],
+      ['success', 'owner'],
+      ['denied', 'member'],
+      ['denied', 'admin'],
+      ['denied', 'billing_manager'],
+      ['denied', undefined],
+    ]);
   });
 
   it('blocking the bot account puts it on the feed past its longest token, and refuses new mints', async () => {
     const accountId = await insertBot();
+    authorityFixture.member(accountId, ORG);
     // The token's iat: the Worker stamps it just before the statement runs.
     const issuedAtSeconds = Math.floor(Date.now() / 1000);
     const issued = await store.mint(input(accountId));

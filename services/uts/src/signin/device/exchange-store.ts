@@ -28,6 +28,7 @@ import { createThirdPartyRefresh } from '../../grants/third-party-family';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
 import { orgScopeRefusal } from '../../scopes/policy';
+import { lockSubjectShared } from '../../subjects/authority-locks';
 import {
   browserSessionSatisfiesOrgSsoById,
   cliOrgAuthorityIsCurrent,
@@ -51,18 +52,6 @@ const DeviceAuthoritySchema = z.object({
   authTime: z.string(),
   amr: z.array(z.string()).min(1),
 });
-
-/**
- * The shared half of the subject advisory lock a reset takes exclusively, keyed exactly as
- * `grants/codes.ts` keys it (the private helper there is not exported). Taking it before the
- * device-code row keeps the two statements in one lock order: a reset that wins never waits on
- * this statement's row, and this statement never reads a code the reset has committed past.
- */
-function lockSubjectShared(tx: UtsDb, subject: string) {
-  return tx.execute(
-    sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0))`
-  );
-}
 
 async function tryLockSubjectShared(tx: UtsDb, subject: string): Promise<boolean> {
   const { rows } = await tx.execute<{ locked: boolean }>(

@@ -33,7 +33,7 @@ import {
   type AuthorityPorts,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
-import { lockSubject } from '../subjects/authority-locks';
+import { lockSubject, lockSubjectShared } from '../subjects/authority-locks';
 import {
   browserSessionSatisfiesOrgSso,
   orgAuthorityIsMember,
@@ -639,22 +639,28 @@ export function identityStoreWorkflowGrants(
       return store.transaction<MintWorkflowTokenResult>(async tx => {
         const { workload, scope, purposes, lifetimeSeconds } = input;
         const grantId = input.grantId.toLowerCase();
-        const [grant] = await tx
-          .select({
-            accountId: workflowGrants.accountId,
-            orgId: workflowGrants.orgId,
-            purpose: workflowGrants.purpose,
-            requestingWorkload: workflowGrants.requestingWorkload,
-            scopes: workflowGrants.allowedScopes,
-            grantStatus: workflowGrants.status,
-            accountStatus: accounts.status,
-            notRevoked: subjectNotRevoked(workflowGrants.createdAt),
-            bound: sql<boolean>`${workflowGrants.sourceBound} or ${workSources.grantId} is not null`,
-          })
-          .from(workflowGrants)
-          .innerJoin(accounts, eq(accounts.id, workflowGrants.accountId))
-          .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
-          .where(eq(workflowGrants.id, grantId));
+        if (binding !== null) await lockSubjectShared(tx, binding.accountId);
+        const [grant] =
+          binding === null
+            ? []
+            : await tx
+                .select({
+                  accountId: workflowGrants.accountId,
+                  orgId: workflowGrants.orgId,
+                  purpose: workflowGrants.purpose,
+                  requestingWorkload: workflowGrants.requestingWorkload,
+                  scopes: workflowGrants.allowedScopes,
+                  grantStatus: workflowGrants.status,
+                  accountStatus: accounts.status,
+                  notRevoked: subjectNotRevoked(workflowGrants.createdAt),
+                  bound: sql<boolean>`${workflowGrants.sourceBound} or ${workSources.grantId} is not null`,
+                })
+                .from(workflowGrants)
+                .innerJoin(accounts, eq(accounts.id, workflowGrants.accountId))
+                .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
+                .where(
+                  and(eq(workflowGrants.id, grantId), eq(workflowGrants.accountId, binding.accountId))
+                );
         if (grant?.bound) return { outcome: 'grant_inactive' };
         if (
           !Number.isInteger(lifetimeSeconds) ||

@@ -1,4 +1,5 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { AuditEventSchema } from '@kilocode/sts-contracts';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -31,7 +32,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   const identity = new IdentityStore(await db.connect('uts_app_a'));
-  store = identityStoreSandboxGrants(identity, authorityFixture.ports);
+  store = identityStoreSandboxGrants(identity, authorityFixture.ports, 'development');
   subjects = identityStoreSubjects(identity, undefined, undefined, false, {
     sso: authorityFixture.sso,
   });
@@ -215,6 +216,64 @@ describe('sandbox grant issue and mint', () => {
     if (result.outcome !== 'issued') throw new Error('unreachable');
     expect(result.expiresAt - result.issuedAt).toBe(300);
     expect(result.tokenId).not.toBe(issued.grantId);
+  });
+
+  it('audits one grant creation and every mint without logging opaque binding values', async () => {
+    const binding = input({
+      orgId: ORG,
+      authorizationId: '界'.repeat(256),
+    });
+    const ref = (id: string) => `sha256:${createHash('sha256').update(id).digest('hex')}`;
+    const issued = await store.issue(binding);
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    expect(await store.issue(binding)).toMatchObject({
+      outcome: 'existing',
+      grantId: issued.grantId,
+    });
+    const expectedMints = [];
+    for (const scope of SCOPES) {
+      const minted = await store.mint({ grantId: issued.grantId, scope });
+      if (minted.outcome !== 'issued') throw new Error('expected issued');
+      expectedMints.push({
+        type: 'ai.kilo.uts.sandbox_token.issued',
+        data: {
+          outcome: 'success',
+          actor: { kind: 'workload', id: 'cloud-agent-next' },
+          attributes: {
+            grantId: issued.grantId,
+            org: ORG,
+            tokenRefs: [minted.tokenId],
+            scopes: [scope],
+            audiences: [scope.split(':')[0]],
+            expiresAt: minted.expiresAt,
+          },
+        },
+      });
+    }
+    const { rows } = await owner.query<{ event: unknown }>(
+      `SELECT event FROM uts.audit_events
+       WHERE account_id = $1 AND event #>> '{data,attributes,grantId}' = $2 ORDER BY id`,
+      [ACCOUNT, issued.grantId]
+    );
+    expect(rows.map(row => AuditEventSchema.parse(row.event))).toMatchObject([
+      {
+        type: 'ai.kilo.uts.sandbox_grant.created',
+        data: {
+          outcome: 'success',
+          actor: { kind: 'workload', id: 'cloud-agent-next' },
+          attributes: {
+            grantId: issued.grantId,
+            org: ORG,
+            scopes: SCOPES,
+            sessionRef: ref(binding.sessionId),
+            authorizationRef: ref(binding.authorizationId),
+            allocationRef: ref(binding.allocationId),
+            expiresAt: issued.expiresAt,
+          },
+        },
+      },
+      ...expectedMints,
+    ]);
   });
 
   it('caps the lifetime at the grant remainder when it is shorter than 5 minutes', async () => {
@@ -459,7 +518,8 @@ describe('sandbox grant issue and mint', () => {
     expect(await store.end({ ...end, authorizationId: 'wrong' })).toBeNull();
     const other = identityStoreSandboxGrants(
       new IdentityStore(await db.connect('uts_app_a')),
-      authorityFixture.ports
+      authorityFixture.ports,
+      'development'
     );
     const [first, retry] = await Promise.all([store.end(end), other.end(end)]);
     expect(first).toEqual([expect.objectContaining({ kind: 'sandbox_grant', id: issued.grantId })]);
@@ -484,7 +544,8 @@ describe('sandbox grant issue and mint', () => {
       );
       const other = identityStoreSandboxGrants(
         new IdentityStore(await db.connect('uts_app_a')),
-        authorityFixture.ports
+        authorityFixture.ports,
+        'development'
       );
       const minted = other.mint({ grantId: issued.grantId, scope: SCOPES[0] });
       await untilBlocked(1, minted);
@@ -545,7 +606,8 @@ describe('sandbox grant issue and mint', () => {
     try {
       const retiring = identityStoreSandboxGrants(
         new IdentityStore(connection),
-        authorityFixture.ports
+        authorityFixture.ports,
+        'development'
       );
       await connection.query('BEGIN');
       expect(await retiring.end({ ...binding, environment: 'development' })).toEqual([]);
@@ -564,7 +626,8 @@ describe('sandbox grant issue and mint', () => {
     try {
       const issuing = identityStoreSandboxGrants(
         new IdentityStore(connection),
-        authorityFixture.ports
+        authorityFixture.ports,
+        'development'
       );
       await connection.query('BEGIN');
       const issued = await issuing.issue(binding);

@@ -239,7 +239,8 @@ function botTokenDeps(
   env: Env,
   ctx: ExecutionContext,
   config: UtsConfig,
-  mint: MintOptions
+  mint: MintOptions,
+  ports: AuthorityPorts
 ): BotTokenDeps {
   const policies = botTokenPolicies(env, mint.scopes);
   const binding = identityStoreBinding(env);
@@ -253,7 +254,8 @@ function botTokenDeps(
         ? {
             status: 'on',
             policies: policies.policies,
-            store: binding.kind === 'ready' ? botTokenAccess(binding.connectionString, ctx) : null,
+            store:
+              binding.kind === 'ready' ? botTokenAccess(binding.connectionString, ctx, ports) : null,
           }
         : policies,
     nowSeconds: () => Math.floor(Date.now() / 1000),
@@ -278,7 +280,7 @@ function sandboxRouteDeps(
     sign: mint.signer ?? signerAccess(env, config),
     grants:
       binding.kind === 'ready' && ports !== null
-        ? sandboxGrantAccess(binding.connectionString, ctx, ports)
+        ? sandboxGrantAccess(binding.connectionString, ctx, ports, config.environment)
         : null,
     publish: feedPublisher(env, config, ctx),
     now: () => Date.now(),
@@ -781,7 +783,10 @@ export async function handleRequest(
   });
   if (grantsLive !== null) return grantsLive;
   if (pathname === UTS_BOT_TOKEN_PATH) {
-    return await handleBotTokenRequest(request, botTokenDeps(env, ctx, config, mint));
+    return await handleBotTokenRequest(
+      request,
+      botTokenDeps(env, ctx, config, mint, authorityPorts ?? fallbackPorts(env, ctx, config, mint))
+    );
   }
   if (pathname === UTS_INTERNAL_BOT_ACCOUNT_PATH) {
     const binding = identityStoreBinding(env);

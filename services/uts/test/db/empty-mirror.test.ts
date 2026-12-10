@@ -162,7 +162,7 @@ function storesOf(ports: AuthorityPorts) {
     grants: identityStoreGrants(identity, ports),
     sessions: identityStoreWebSessions(identity, ports),
     tickets: identityStoreTickets(identity, ports),
-    sandbox: identityStoreSandboxGrants(identity, ports),
+    sandbox: identityStoreSandboxGrants(identity, ports, environment),
     workflow: identityStoreWorkflowGrants(identity, ports),
   };
 }

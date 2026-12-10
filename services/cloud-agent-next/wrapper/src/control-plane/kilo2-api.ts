@@ -14,20 +14,6 @@ export type {
   Kilo2Event,
 } from '../../../src/shared/kilo2-conversation.js';
 
-/**
- * The runtime's own refusal for an agent id it does not register. The message is
- * built from the slug alone, so the retained sentence stays bounded and holds no
- * server text beyond the caller's own selection.
- */
-const NATIVE_AGENT_NOT_FOUND = /^Agent not found: "([a-z][a-z0-9-]{0,49})"\.?$/;
-
-function nativeAgentNotFoundMessage(body: unknown): string | undefined {
-  const parsed = z.object({ message: z.string().max(200) }).safeParse(body);
-  if (!parsed.success) return undefined;
-  const match = NATIVE_AGENT_NOT_FOUND.exec(parsed.data.message);
-  return match ? `Agent not found: "${match[1]}".` : undefined;
-}
-
 export class Kilo2HttpError extends Error {
   static get ['name']() {
     return 'Kilo2HttpError';
@@ -36,15 +22,9 @@ export class Kilo2HttpError extends Error {
   constructor(
     readonly status: number,
     operation: string,
-    readonly type?: 'rpc.unavailable',
-    /**
-     * A recognized native refusal, kept as the message so the shared failure
-     * classifier attributes it to the caller's configuration instead of an
-     * opaque HTTP failure.
-     */
-    nativeMessage?: string
+    readonly type?: 'rpc.unavailable'
   ) {
-    super(nativeMessage ?? `Kilo v2 ${operation} failed: HTTP ${status}`);
+    super(`Kilo v2 ${operation} failed: HTTP ${status}`);
   }
 }
 
@@ -71,23 +51,20 @@ export function createKilo2Api(server: KiloServer) {
     });
     if (!response.ok) {
       let type: Kilo2HttpError['type'];
-      let nativeMessage: string | undefined;
-      if (response.status === 400 || response.status === 404) {
-        const body: unknown = await response.json().catch(() => undefined);
-        if (options.readRpcUnavailable && response.status === 400) {
-          if (signal.aborted) {
-            try {
-              options.readRpcUnavailable.onAbort?.();
-            } finally {
-              signal.throwIfAborted();
-            }
+      if (options.readRpcUnavailable && response.status === 400) {
+        const body = z
+          .object({ type: z.literal('rpc.unavailable') })
+          .safeParse(await response.json().catch(() => undefined));
+        if (signal.aborted) {
+          try {
+            options.readRpcUnavailable.onAbort?.();
+          } finally {
+            signal.throwIfAborted();
           }
-          const parsed = z.object({ type: z.literal('rpc.unavailable') }).safeParse(body);
-          if (parsed.success) type = parsed.data.type;
         }
-        nativeMessage = nativeAgentNotFoundMessage(body);
+        if (body.success) type = body.data.type;
       }
-      throw new Kilo2HttpError(response.status, path.split('?')[0], type, nativeMessage);
+      throw new Kilo2HttpError(response.status, path.split('?')[0], type);
     }
     if (response.status === 204) return undefined;
     return response.json();

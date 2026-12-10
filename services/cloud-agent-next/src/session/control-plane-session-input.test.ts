@@ -145,13 +145,15 @@ describe('buildControlPlaneMessagePayload custom mode', () => {
     expect(payload.agent.mode).toBe('code');
   });
 
-  it.each([
-    ['architect', 'plan'],
-    ['build', 'code'],
-  ])('dispatches the %s alias as %s', async (mode, runtimeAgent) => {
-    const payload = await buildWithStoredMode(mode);
-    expect(payload.agent.mode).toBe(runtimeAgent);
-  });
+  it.each(['architect', 'build'])(
+    'keeps the %s mode for the runtime boundary to resolve',
+    async mode => {
+      // A repository or profile agent can carry these names; only the runtime
+      // knows which agents it registers, so the payload keeps the selected mode.
+      const payload = await buildWithStoredMode(mode);
+      expect(payload.agent.mode).toBe(mode);
+    }
+  );
 
   it('refuses custom mode on a session created without it', async () => {
     // A message cannot add the appended system prompt `custom` runs, so only

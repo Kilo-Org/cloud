@@ -1,23 +1,62 @@
 import { describe, expect, it } from 'vitest';
-import { AgentModes, isMappedAgentMode, normalizeAgentMode } from './agent-modes';
+import {
+  AgentModes,
+  isMappedAgentMode,
+  needsRegisteredAgents,
+  normalizeAgentMode,
+  resolveRuntimeAgent,
+} from './agent-modes';
 
 describe('normalizeAgentMode', () => {
   it.each([
-    ['build', 'code'],
-    ['architect', 'plan'],
     ['custom', 'code'],
     ['code', 'code'],
     ['plan', 'plan'],
     ['debug', 'debug'],
     ['orchestrator', 'orchestrator'],
     ['ask', 'ask'],
+    ['architect', 'architect'],
+    ['build', 'build'],
     ['profile-reviewer', 'profile-reviewer'],
   ])('maps %s to %s', (mode, runtimeAgent) => {
     expect(normalizeAgentMode(mode)).toBe(runtimeAgent);
   });
 
-  it('reports only modes that dispatch under a different id', () => {
+  it('reports only modes with a fixed runtime agent', () => {
     const mapped = AgentModes.filter(mode => isMappedAgentMode(mode));
-    expect(mapped.sort()).toEqual(['architect', 'build', 'custom']);
+    expect(mapped.sort()).toEqual(['custom']);
+  });
+});
+
+describe('needsRegisteredAgents', () => {
+  it.each([
+    ['architect', true],
+    ['build', false],
+    ['custom', false],
+    ['code', false],
+  ])('is %s for %s', (mode, expected) => {
+    expect(needsRegisteredAgents(mode)).toBe(expected);
+  });
+});
+
+describe('resolveRuntimeAgent', () => {
+  it('keeps a registered architect agent', () => {
+    expect(resolveRuntimeAgent('architect', new Set(['code', 'plan', 'architect']))).toBe(
+      'architect'
+    );
+  });
+
+  it('falls back to plan when the runtime registers no architect agent', () => {
+    expect(resolveRuntimeAgent('architect', new Set(['code', 'plan']))).toBe('plan');
+  });
+
+  it.each([
+    ['build', 'build'],
+    ['custom', 'code'],
+    ['code', 'code'],
+    ['profile-reviewer', 'profile-reviewer'],
+  ])('selects %s as %s regardless of the catalog', (mode, runtimeAgent) => {
+    expect(resolveRuntimeAgent(mode, new Set(['code', 'plan', 'architect']))).toBe(runtimeAgent);
+    expect(resolveRuntimeAgent(mode, new Set())).toBe(runtimeAgent);
   });
 });

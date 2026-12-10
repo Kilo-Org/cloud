@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { boundSlashCommandCatalog } from '../../../src/shared/slash-commands.js';
 import { createMessageId } from '../../../src/shared/message-id.js';
-import { normalizeAgentMode } from '../../../src/shared/agent-modes.js';
+import { needsRegisteredAgents, resolveRuntimeAgent } from '../../../src/shared/agent-modes.js';
 import { fetchKiloServer, type KiloServer } from '../kilo-server-auth.js';
 import { DrainSessionError, isKiloServerUnreachableError } from '../kilo-api.js';
 import { logToFile } from '../utils.js';
@@ -21,6 +21,14 @@ const MCP_SERVER_NAME = 'kilo-cloud-agent';
 const MODEL_NOT_FOUND_RETRY_DELAYS_MS = [
   1_000, 2_000, 2_000, 2_000, 2_000, 3_000, 3_000, 3_000, 3_000, 3_000, 3_000, 3_000,
 ];
+/**
+ * The agent catalog fills in after a location's plugins start; `code` is the
+ * readiness signal. Four bounded reads cover the observed startup window
+ * without delaying a turn that does not depend on the catalog.
+ */
+const AGENT_CATALOG_READY_ATTEMPTS = 4;
+const AGENT_CATALOG_READY_DELAY_MS = 250;
+const agentCatalogSchema = z.array(z.object({ id: z.string() }));
 const modelCatalogSchema = z.array(z.object({ id: z.string(), providerID: z.string() }));
 const mcpServerSchema = z.object({
   name: z.string(),
@@ -51,6 +59,47 @@ export function createKilo2Harness(options: {
   // A harness lives for one runtime. After a location's catalog matched or its
   // retries ran out, its plugins have started; later turns skip the lookup.
   const startedModelLocations = new Set<string>();
+  // The registered agents of a location, read once per runtime. `architect` is
+  // the only accepted mode whose dispatch depends on this catalog.
+  const registeredAgentsByDirectory = new Map<string, Promise<ReadonlySet<string>>>();
+  async function readRegisteredAgents(
+    directory: string,
+    signal?: AbortSignal
+  ): Promise<ReadonlySet<string>> {
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted();
+      const agents = agentCatalogSchema.parse(
+        await api.data(`/api/agent?${locationQuery(directory)}`, { signal })
+      );
+      const ids = new Set(agents.map(agent => agent.id));
+      if (ids.has('code') || attempt >= AGENT_CATALOG_READY_ATTEMPTS - 1) return ids;
+      await wait(AGENT_CATALOG_READY_DELAY_MS, signal);
+    }
+  }
+  function registeredAgents(directory: string, signal?: AbortSignal) {
+    let pending = registeredAgentsByDirectory.get(directory);
+    if (!pending) {
+      pending = readRegisteredAgents(directory, signal)
+        .then(ids => {
+          // A catalog without the built-in default is not authoritative yet;
+          // a later turn retries instead of caching a partial list.
+          if (!ids.has('code')) registeredAgentsByDirectory.delete(directory);
+          return ids;
+        })
+        .catch(error => {
+          // A later turn can retry; until then the alias fallback still dispatches.
+          registeredAgentsByDirectory.delete(directory);
+          options.log?.(
+            `kilo2 agent_catalog_unavailable directory_read_failed error=${
+              error instanceof Error ? error.message : String(error)
+            }`
+          );
+          return new Set<string>();
+        });
+      registeredAgentsByDirectory.set(directory, pending);
+    }
+    return pending;
+  }
   // The catalog can be incomplete while location plugins start. Retry the
   // lookup, not the native call, which Kilo accepts before reporting a missing model.
   async function waitForModel(input: HarnessSession, model: string): Promise<void> {
@@ -78,14 +127,23 @@ export function createKilo2Harness(options: {
     input: HarnessSession & { agent?: string; model?: string; variant?: string }
   ) {
     await options.lifecycle.waitForInterrupt(input.sessionId, input.signal);
-    if (input.agent)
+    if (input.agent) {
+      // A repository or profile agent keeps its own id; only an accepted mode
+      // the runtime does not register falls back to the agent it stands for.
+      const registered = needsRegisteredAgents(input.agent)
+        ? await registeredAgents(input.directory, input.signal)
+        : undefined;
+      const runtimeAgent = resolveRuntimeAgent(input.agent, registered ?? new Set<string>());
+      if (runtimeAgent !== input.agent)
+        options.log?.(
+          `kilo2 agent_alias sessionId=${input.sessionId} mode=${input.agent} runtimeAgent=${runtimeAgent}`
+        );
       await post(
         `${kilo2SessionPath(input.sessionId)}/agent`,
-        // The runtime registers `code` and `plan`, not the accepted Cloud Agent
-        // aliases, and it has no synthetic `custom` agent.
-        { agent: normalizeAgentMode(input.agent) },
+        { agent: runtimeAgent },
         input.signal
       );
+    }
     if (input.model) {
       await post(
         `${kilo2SessionPath(input.sessionId)}/model`,

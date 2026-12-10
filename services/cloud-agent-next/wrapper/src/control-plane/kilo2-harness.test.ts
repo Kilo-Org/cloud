@@ -1033,43 +1033,102 @@ describe('Kilo v2 agent selection', () => {
     prompt: 'hello',
   };
 
+  function withAgentCatalog(
+    agentIds: string[],
+    handle: Parameters<typeof startStub>[0] = () => new Response(null, { status: 204 })
+  ): Parameters<typeof startStub>[0] {
+    return (request, url, requests) =>
+      url.pathname === '/api/agent'
+        ? Response.json({ data: agentIds.map(id => ({ id })) })
+        : withModelCatalog(handle)(request, url, requests);
+  }
+
   it.each([
-    ['architect', 'plan'],
-    ['build', 'code'],
+    ['build', 'build'],
     ['custom', 'code'],
     ['ask', 'ask'],
-  ])('selects %s as the runtime agent %s', async (agent, runtimeAgent) => {
-    const stub = startStub(withModelCatalog(() => new Response(null, { status: 204 })));
-    await createHarness(stub.url).submit({ ...input, agent });
-    expect(stub.requests.find(request => request.pathname.endsWith('/agent'))?.body).toEqual({
-      agent: runtimeAgent,
+    ['code', 'code'],
+  ])(
+    'selects %s as the runtime agent %s without reading the catalog',
+    async (agent, runtimeAgent) => {
+      const stub = startStub(withModelCatalog(() => new Response(null, { status: 204 })));
+      await createHarness(stub.url).submit({ ...input, agent });
+      expect(
+        stub.requests.find(
+          request => request.method === 'POST' && request.pathname.endsWith('/agent')
+        )?.body
+      ).toEqual({
+        agent: runtimeAgent,
+      });
+      expect(stub.requests.filter(request => request.pathname === '/api/agent')).toHaveLength(0);
+      expect(stub.requests.filter(request => request.pathname.endsWith('/prompt'))).toHaveLength(1);
+    }
+  );
+
+  it('keeps a repository architect agent that the runtime registers', async () => {
+    const stub = startStub(withAgentCatalog(['code', 'plan', 'architect']));
+    await createHarness(stub.url).submit({ ...input, agent: 'architect' });
+    expect(stub.requests.find(request => request.pathname === '/api/agent')?.directory).toBe(
+      directory
+    );
+    expect(
+      stub.requests.find(
+        request => request.method === 'POST' && request.pathname.endsWith('/agent')
+      )?.body
+    ).toEqual({
+      agent: 'architect',
     });
     expect(stub.requests.filter(request => request.pathname.endsWith('/prompt'))).toHaveLength(1);
   });
 
-  it('keeps the native refusal for an agent the runtime does not register', async () => {
-    const stub = startStub(() =>
-      Response.json(
-        { type: 'unknown', message: 'Agent not found: "missing-agent"' },
-        { status: 404 }
-      )
-    );
-    const failure = await createHarness(stub.url)
-      .submit({ ...input, agent: 'missing-agent' })
-      .catch(cause => cause);
-    expect(failure).toBeInstanceOf(Error);
-    expect(failure.message).toBe('Agent not found: "missing-agent".');
-    expect(failure).toMatchObject({ status: 404 });
-    expect(stub.requests.some(request => request.pathname.endsWith('/prompt'))).toBe(false);
+  it('falls back to plan when the runtime registers no architect agent', async () => {
+    const stub = startStub(withAgentCatalog(['code', 'plan']));
+    const logs: string[] = [];
+    const harness = createKilo2Harness({
+      server: { url: stub.url, authorization: 'Basic harness-test' },
+      directory,
+      lifecycle: createKilo2Lifecycle(),
+      log: message => logs.push(message),
+      wait: async () => {},
+    });
+    await harness.submit({ ...input, agent: 'architect' });
+    expect(
+      stub.requests.find(
+        request => request.method === 'POST' && request.pathname.endsWith('/agent')
+      )?.body
+    ).toEqual({
+      agent: 'plan',
+    });
+    expect(logs).toContainEqual(expect.stringContaining('kilo2 agent_alias'));
   });
 
-  it('drops unrecognized native error text from the failure message', async () => {
-    const stub = startStub(() =>
-      Response.json({ type: 'unknown', message: 'private server detail' }, { status: 404 })
-    );
-    const failure = await createHarness(stub.url)
-      .submit({ ...input, agent: 'missing-agent' })
-      .catch(cause => cause);
-    expect(failure.message).toBe(`Kilo v2 /api/session/${input.sessionId}/agent failed: HTTP 404`);
+  it('retries the catalog when it has not finished starting', async () => {
+    let reads = 0;
+    const stub = startStub((_request, url, requests) => {
+      if (url.pathname === '/api/agent') {
+        reads++;
+        return Response.json({ data: reads >= 2 ? [{ id: 'code' }, { id: 'plan' }] : [] });
+      }
+      return withModelCatalog(() => new Response(null, { status: 204 }))(_request, url, requests);
+    });
+    const waits: number[] = [];
+    const harness = createKilo2Harness({
+      server: { url: stub.url, authorization: 'Basic harness-test' },
+      directory,
+      lifecycle: createKilo2Lifecycle(),
+      wait: async ms => {
+        waits.push(ms);
+      },
+    });
+    await harness.submit({ ...input, agent: 'architect' });
+    expect(reads).toBe(2);
+    expect(waits).toEqual([250]);
+    expect(
+      stub.requests.find(
+        request => request.method === 'POST' && request.pathname.endsWith('/agent')
+      )?.body
+    ).toEqual({
+      agent: 'plan',
+    });
   });
 });

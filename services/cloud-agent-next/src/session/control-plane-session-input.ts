@@ -153,9 +153,9 @@ export function buildControlPlanePromptPayload(input: {
           arguments: input.turn.arguments,
         };
   const dispatchedModel = dispatchedKilocodeModelId(input.agent.model);
-  // One owner decides how an accepted mode dispatches on the pinned runtime;
-  // an alias or the agent-less `custom` mode is recorded here so the use of a
-  // compatibility path stays countable.
+  // The agent-less `custom` mode dispatches as Code. Every other mode keeps the
+  // mode name the caller selected: `architect` may name a repository or profile
+  // agent, so the runtime boundary resolves it against the registered agents.
   const runtimeAgent = normalizeAgentMode(input.agent.mode);
   if (isMappedAgentMode(input.agent.mode)) {
     logger

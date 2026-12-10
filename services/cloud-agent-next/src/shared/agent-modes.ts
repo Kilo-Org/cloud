@@ -4,7 +4,7 @@ import { z } from 'zod';
 /**
  * Cloud Agent mode names for a session, including the one-off `custom` mode.
  * The Kilo runtime agent id a mode dispatches as is owned by
- * `normalizeAgentMode`, not by this list.
+ * `resolveRuntimeAgent`, not by this list.
  */
 export const InternalAgentModes = [
   'code',
@@ -18,11 +18,12 @@ export type InternalAgentMode = (typeof InternalAgentModes)[number];
 
 /**
  * Input agent modes accepted by the API.
- * These include backward-compatible aliases:
- * - build: dispatches as 'code'
- * - architect: dispatches as 'plan'
- * `custom` is accepted for stored sessions but has no Kilo v2 agent, so it
- * dispatches as 'code'. All other modes pass through 1:1 to the CLI.
+ * - build: a Kilo v2 agent of its own (hidden, an alias of code)
+ * - architect: dispatches as 'plan' only when the runtime registers no
+ *   architect agent, so a repository or profile architect keeps running
+ * - custom: accepted for stored sessions but has no Kilo v2 agent, so it
+ *   dispatches as 'code'
+ * All other modes pass through 1:1 to the CLI.
  */
 export const AgentModes = [
   'code',
@@ -44,28 +45,41 @@ export type BuiltinAgentMode = (typeof AgentModes)[number];
 export const AgentModeSchema = z.enum(AgentModes);
 
 /**
- * Maps an input agent mode to the agent id the pinned Kilo v2 runtime registers.
+ * Maps an accepted Cloud Agent mode to the fixed runtime agent id it selects.
  *
- * `build` and `architect` are accepted Cloud Agent aliases for the runtime's
- * `code` and `plan` agents. `custom` has no Kilo v2 agent: Cloud Agent's
- * appended system prompt is not materialized into the runtime, so the mode runs
- * as `code` instead of failing the turn. Every other slug passes through
- * unchanged, including a runtime agent from the session profile.
+ * `custom` has no Kilo v2 agent: Cloud Agent's appended system prompt is not
+ * materialized into the runtime, so the mode runs as `code` instead of failing
+ * the turn. Every other slug passes through unchanged, including the accepted
+ * `architect` and `build` modes and any runtime agent from the session profile
+ * or the repository. `resolveRuntimeAgent` makes the runtime-dependent
+ * `architect` decision.
  */
 export function normalizeAgentMode(mode: string): string {
-  switch (mode) {
-    case 'build':
-      return 'code';
-    case 'architect':
-      return 'plan';
-    case 'custom':
-      return 'code';
-    default:
-      return mode;
-  }
+  return mode === 'custom' ? 'code' : mode;
 }
 
-/** True when the input mode is not the runtime agent id it dispatches as. */
+/**
+ * True when the runtime agent a mode selects depends on the agents the runtime
+ * actually registers, not only on the accepted mode name.
+ */
+export function needsRegisteredAgents(mode: string): boolean {
+  return mode === 'architect';
+}
+
+/**
+ * The runtime agent id to select for an accepted mode.
+ *
+ * `architect` selects the registered agent of that name when the runtime has one
+ * (a repository or profile agent) and falls back to `plan` only when it does
+ * not. Every other mode follows `normalizeAgentMode`.
+ */
+export function resolveRuntimeAgent(mode: string, registered: ReadonlySet<string>): string {
+  const normalized = normalizeAgentMode(mode);
+  if (normalized === 'architect') return registered.has('architect') ? 'architect' : 'plan';
+  return normalized;
+}
+
+/** True when the mode always dispatches under a different runtime agent id. */
 export function isMappedAgentMode(mode: string): boolean {
   return normalizeAgentMode(mode) !== mode;
 }

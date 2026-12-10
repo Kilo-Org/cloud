@@ -71,9 +71,10 @@ import { toast } from 'sonner';
 const CUSTOM_AGENT_OPTION = '__custom_agent__';
 const BUILTIN_TRIGGER_MODE_OPTIONS = NEXT_MODE_OPTIONS;
 /**
- * A saved trigger can still carry a Kilo v1 alias. It dispatches to the runtime
- * agent it aliases, so editing must keep it as a built-in instead of falling
- * back to the free-form custom-agent field.
+ * A saved trigger can still carry the Kilo v1 `architect` or `build` value. It
+ * dispatches as the repository agent of that name when the runtime registers
+ * one, otherwise as the runtime agent the mode stands for. Editing must keep it
+ * as a built-in instead of falling back to the free-form custom-agent field.
  */
 const STORED_TRIGGER_MODE_VALUES = new Set<string>([
   ...BUILTIN_TRIGGER_MODE_OPTIONS.map(option => option.value),

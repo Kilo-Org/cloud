@@ -344,6 +344,20 @@ describe('projectSafeAssistantError', () => {
     expect(projectSafeAssistantError(message)).not.toContain('private-agent-name');
   });
 
+  it('recognizes the Kilo v2 execution text without the trailing period', () => {
+    const error = {
+      name: 'UnknownError',
+      data: { message: 'Agent not found: "foreman"' },
+    };
+    const message = 'Agent "foreman" was not found in the repository or profile';
+    expect(missingAgentSlug(error)).toBe('foreman');
+    expect(classifyAssistantFailure(error)).toMatchObject({
+      reason: 'invalid_request',
+      safeMessage: message,
+    });
+    expect(projectSafeAssistantError(error)).toBe(message);
+  });
+
   it.each(['', 'Foreman', 'fore_man', 'a'.repeat(51), 'foreman\npoison'])(
     'does not expose a malformed or oversized missing-agent slug: %j',
     slug => {

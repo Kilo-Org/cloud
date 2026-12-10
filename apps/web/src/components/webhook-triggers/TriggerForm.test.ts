@@ -550,6 +550,20 @@ describe('TriggerForm variants', () => {
     }
   );
 
+  it('offers only runtime-supported modes when creating a trigger', () => {
+    const { container } = render({ mode: 'create' });
+    const picker = container.querySelector('[data-agent-mode]');
+    if (!picker) throw new Error('mode picker missing');
+    expect([...picker.querySelectorAll('button')].map(button => button.textContent)).toEqual([
+      'code',
+      'plan',
+      'debug',
+      'orchestrator',
+      'ask',
+      'Custom agent',
+    ]);
+  });
+
   it.each(['plan', 'build'])('resets custom-agent state when edit data changes to %s', mode => {
     const { container, allProps, onSubmit } = render({
       initialData: { ...initialData(), mode: 'foreman' },

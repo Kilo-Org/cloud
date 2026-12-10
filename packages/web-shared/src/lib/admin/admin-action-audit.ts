@@ -355,6 +355,7 @@ function emitAdminActionsFeed(
   const input: AdminActionsFeedInput = {
     actor: {
       id: attribution.kiloUserId,
+      email: attribution.email,
       tier: attribution.adminTier,
       authVia: attribution.authVia,
       tokenSource: attribution.tokenSource,

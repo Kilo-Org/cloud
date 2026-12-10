@@ -23,9 +23,10 @@ import type { AdminStepUpState } from '@kilocode/web-shared/lib/admin/privileged
  * - The post never blocks the mutation. It is queued with `waitUntil`, and
  *   every failure (secret read, network, Slack 5xx) is caught and logged as one
  *   structured line, so a Slack outage cannot fail or slow a `/admin` write.
- * - The payload carries only operational fields. It never carries the actor's
- *   email, the entry `message`, entry `metadata`, a cookie, a request body or a
- *   secret, or a raw source IP address. The network verdict is reported, never
+ * - The payload carries only operational fields plus the actor's id and email
+ *   (redacted for UTS canary routes). It never carries customer emails, the
+ *   entry `message`, entry `metadata`, a cookie, a request body or a secret,
+ *   or a raw source IP address. The network verdict is reported, never
  *   the address. Target ids are included only when they are a canonical UUID
  *   (never a free-form request value such as a model name), and the route is
  *   only a tRPC procedure path or a static REST template, never a concrete
@@ -61,6 +62,7 @@ export type AdminActionsFeedStepUp = {
 export type AdminActionsFeedInput = {
   actor: {
     id: string;
+    email: string;
     tier: AdminAccessTier;
     authVia: 'token' | 'session';
     tokenSource: string | null;
@@ -145,10 +147,28 @@ function targetText(target: AdminActionsFeedPayload['target']): string {
   return `${type} ${listed}${omitted > 0 ? ` (+${omitted} more)` : ''}`;
 }
 
+function escapeSlackInline(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replace(/\r\n|\r|\n/g, ' ');
+}
+
+function actorSummaryText(actor: AdminActionsFeedPayload['actor']): string {
+  const email = escapeSlackInline(actor.email.trim());
+  return email ? `${email} (${actor.id})` : actor.id;
+}
+
+function actorFieldText(actor: AdminActionsFeedPayload['actor']): string {
+  const email = escapeSlackInline(actor.email.trim());
+  return email ? `${email}\n${actor.id} (${actor.tier})` : `${actor.id} (${actor.tier})`;
+}
+
 /** The Slack fallback text and Block Kit fields, built from the payload alone. */
 export function adminActionsFeedMessage(payload: AdminActionsFeedPayload): AdminSlackNotification {
   const outcome = payload.outcome === 'allowed' ? 'allowed' : 'DENIED';
-  const summary = `Admin action ${outcome}: ${payload.action} by ${payload.actor.id}`;
+  const summary = `Admin action ${outcome}: ${payload.action} by ${actorSummaryText(payload.actor)}`;
   const failure = payload.errorCode === null ? '' : ` (${payload.errorCode})`;
   const text = [
     `${summary}${failure}`,
@@ -161,7 +181,7 @@ export function adminActionsFeedMessage(payload: AdminActionsFeedPayload): Admin
   ].join('\n');
   const stepUpVerifiedAt = payload.stepUp?.verifiedAt ?? null;
   const fields: MrkdwnElement[] = [
-    { type: 'mrkdwn', text: `*Actor*\n${payload.actor.id} (${payload.actor.tier})` },
+    { type: 'mrkdwn', text: `*Actor*\n${actorFieldText(payload.actor)}` },
     { type: 'mrkdwn', text: `*Auth*\n${payload.actor.authVia}` },
     { type: 'mrkdwn', text: `*Target*\n${targetText(payload.target)}` },
     { type: 'mrkdwn', text: `*Network*\n${payload.networkDecision ?? 'not measured'}` },

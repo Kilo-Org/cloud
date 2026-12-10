@@ -18,6 +18,7 @@ function input(overrides: Partial<AdminActionsFeedInput> = {}): AdminActionsFeed
   return {
     actor: {
       id: 'actor-user',
+      email: 'admin@kilocode.ai',
       tier: 'platform_admin',
       authVia: 'session',
       tokenSource: null,
@@ -57,6 +58,16 @@ function slackPost(): { text: string; blocks: unknown[] } {
   };
 }
 
+function actorFieldTextOf(blocks: readonly unknown[] | undefined): string | undefined {
+  const section = blocks?.[1];
+  if (typeof section !== 'object' || section === null || !('fields' in section)) return undefined;
+  const fields = section.fields;
+  if (!Array.isArray(fields)) return undefined;
+  const first = fields[0];
+  if (typeof first !== 'object' || first === null || !('text' in first)) return undefined;
+  return typeof first.text === 'string' ? first.text : undefined;
+}
+
 describe('admin actions feed payload', () => {
   test('carries only the operational fields, never text or metadata', () => {
     const payload = adminActionsFeedPayload(input());
@@ -77,6 +88,7 @@ describe('admin actions feed payload', () => {
     );
     expect(payload.outcome).toBe('allowed');
     expect(payload.target).toEqual({ type: 'user', id: TARGET_ID, ids: null, count: 1 });
+    expect(payload.actor.email).toBe('admin@kilocode.ai');
   });
 
   test('maps a failure to denied with its stable code', () => {
@@ -122,6 +134,54 @@ describe('admin actions feed payload', () => {
     const none = adminActionsFeedPayload(input({ route: null }));
     expect(none.route).toBeNull();
   });
+
+  test('includes actor email alongside user id in fallback text and actor block field', () => {
+    const message = adminActionsFeedMessage(adminActionsFeedPayload(input()));
+    expect(message.text).toContain(
+      'Admin action allowed: user.api_key.reset by admin@kilocode.ai (actor-user)'
+    );
+    expect(actorFieldTextOf(message.blocks)).toBe(
+      '*Actor*\nadmin@kilocode.ai\nactor-user (platform_admin)'
+    );
+  });
+
+  test('escapes Slack markup delimiters and collapses newlines in actor email', () => {
+    const payload = adminActionsFeedPayload(
+      input({
+        actor: {
+          id: 'actor-user',
+          email: 'a&b<@U123>\n<!channel>@kilocode.ai',
+          tier: 'platform_admin',
+          authVia: 'session',
+          tokenSource: null,
+        },
+      })
+    );
+    const message = adminActionsFeedMessage(payload);
+    expect(message.text).toContain(
+      'by a&amp;b&lt;@U123&gt; &lt;!channel&gt;@kilocode.ai (actor-user)'
+    );
+    expect(actorFieldTextOf(message.blocks)).toBe(
+      '*Actor*\na&amp;b&lt;@U123&gt; &lt;!channel&gt;@kilocode.ai\nactor-user (platform_admin)'
+    );
+  });
+
+  test('falls back to user id alone when actor email is blank', () => {
+    const payload = adminActionsFeedPayload(
+      input({
+        actor: {
+          id: 'actor-user',
+          email: '   ',
+          tier: 'platform_admin',
+          authVia: 'session',
+          tokenSource: null,
+        },
+      })
+    );
+    const message = adminActionsFeedMessage(payload);
+    expect(message.text).toContain('Admin action allowed: user.api_key.reset by actor-user\n');
+    expect(actorFieldTextOf(message.blocks)).toBe('*Actor*\nactor-user (platform_admin)');
+  });
 });
 
 describe('sendAdminActionsFeed', () => {
@@ -144,8 +204,12 @@ describe('sendAdminActionsFeed', () => {
     expect(url).toBe(WEBHOOK_URL);
     expect(init?.method).toBe('POST');
     const posted = slackPost();
-    expect(posted.text).toContain('Admin action allowed: user.api_key.reset');
-    expect(posted.text).toContain('actor-user');
+    expect(posted.text).toContain(
+      'Admin action allowed: user.api_key.reset by admin@kilocode.ai (actor-user)'
+    );
+    expect(actorFieldTextOf(posted.blocks)).toBe(
+      '*Actor*\nadmin@kilocode.ai\nactor-user (platform_admin)'
+    );
     expect(posted.text).toContain('verified 2026-12-08T00:00:00.000Z');
     expect(posted.text).not.toContain('203.0.113.7');
     expect(posted.text).toContain('step-up: fresh');

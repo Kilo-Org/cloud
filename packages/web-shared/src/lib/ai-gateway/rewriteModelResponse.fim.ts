@@ -6,6 +6,7 @@ import {
   wrapInSafeNextResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import {
+  forwardErrorResponse,
   KEEP_ALIVE_COMMENT,
   rewriteJsonResponse,
   rewriteResponseId,
@@ -64,7 +65,8 @@ function rewriteEventStream(body: ReadableStream<Uint8Array>, responseIds: Respo
 /**
  * Answers a FIM completion with the usage id as the response id instead of the upstream
  * provider's. A JSON body that is not valid JSON or not an object, a stream event whose data is
- * not a JSON object, an error response, and any other content type pass through unchanged.
+ * not a JSON object, and any other content type pass through unchanged. An error response keeps
+ * its body but for the response id.
  */
 export async function rewriteModelResponse_Fim({
   response,
@@ -73,7 +75,7 @@ export async function rewriteModelResponse_Fim({
   response: Response;
   responseIds: ResponseIdRewrite;
 }): Promise<NextResponse> {
-  if (!response.ok) return wrapInSafeNextResponse(response);
+  if (!response.ok) return forwardErrorResponse(response, responseIds);
   const contentType = response.headers.get('content-type');
   if (contentType?.includes('application/json')) {
     return rewriteJsonResponse({

@@ -886,14 +886,30 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       expect(fakeR2.send).not.toHaveBeenCalled();
     });
 
-    it('passes an upstream error through under a usage id without archiving', async () => {
+    it('answers an upstream error with the usage id and archives its id', async () => {
       const { response, text } = await transcribeWith(
         makeUpstreamResponse({ id: 'gen-failed', error: { message: 'bad audio' } }, 422)
       );
 
+      const usageId = accountedUsageId();
       expect(response.status).toBe(422);
-      expect(JSON.parse(text)).toMatchObject({ id: 'gen-failed' });
-      expect(accountedUsageId()).toMatch(USAGE_ID_PATTERN);
+      expect(usageId).toMatch(USAGE_ID_PATTERN);
+      expect(JSON.parse(text)).toEqual({ id: usageId, error: { message: 'bad audio' } });
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
+        upstream_id: 'gen-failed',
+      });
+    });
+
+    it('passes a non-JSON upstream error through unchanged', async () => {
+      const { response, text } = await transcribeWith(
+        new Response('upstream exploded', {
+          status: 502,
+          headers: { 'content-type': 'text/plain', 'x-generation-id': 'gen-failed' },
+        })
+      );
+
+      expect(response.status).toBe(502);
+      expect(text).toBe('upstream exploded');
       expect(fakeR2.send).not.toHaveBeenCalled();
     });
   });

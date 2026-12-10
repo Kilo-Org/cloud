@@ -1491,7 +1491,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect(fakeR2.send).not.toHaveBeenCalled();
     });
 
-    it('records an upstream error under a usage id without archiving', async () => {
+    it('answers an upstream error with the usage id and archives its id', async () => {
       mockedFetch.mockResolvedValue(
         Response.json({ id: 'gen-failed', error: { message: 'bad input' } }, { status: 422 })
       );
@@ -1500,9 +1500,58 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
       await runAfterCallbacks(jest.mocked(after).mock.calls);
 
+      const usageId = recordedUsageId();
       expect(response.status).toBe(422);
-      await expect(response.json()).resolves.toMatchObject({ id: 'gen-failed' });
-      expect(recordedUsageId()).toMatch(USAGE_ID_PATTERN);
+      expect(usageId).toMatch(USAGE_ID_PATTERN);
+      await expect(response.json()).resolves.toEqual({
+        id: usageId,
+        error: { message: 'bad input' },
+      });
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
+        upstream_id: 'gen-failed',
+      });
+    });
+
+    it('answers a readable context-length error with the usage id too', async () => {
+      mockedFetch.mockResolvedValue(
+        Response.json(
+          {
+            id: 'gen-overflow',
+            error: { message: "This endpoint's maximum context length is 8192 tokens." },
+          },
+          { status: 400 }
+        )
+      );
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+
+      const usageId = recordedUsageId();
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({
+        id: usageId,
+        error_type: ProxyErrorType.context_length_exceeded,
+      });
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
+        upstream_id: 'gen-overflow',
+      });
+    });
+
+    it('passes a non-JSON upstream error through unchanged', async () => {
+      mockedFetch.mockResolvedValue(
+        new Response('upstream exploded', {
+          status: 502,
+          headers: { 'content-type': 'text/plain' },
+        })
+      );
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+
+      expect(response.status).toBe(502);
+      await expect(response.text()).resolves.toBe('upstream exploded');
       expect(fakeR2.send).not.toHaveBeenCalled();
     });
   });

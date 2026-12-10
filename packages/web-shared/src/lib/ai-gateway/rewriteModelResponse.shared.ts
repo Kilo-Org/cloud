@@ -19,6 +19,10 @@ import { isDelegatedBillingProvider } from '@kilocode/web-shared/lib/ai-gateway/
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
 import { isModelRewriteExempt } from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
+import {
+  getOutputHeaders,
+  wrapInSafeNextResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import { createUpstreamIdArchive } from '@kilocode/web-shared/lib/r2/upstream-id';
 import type { createParser } from 'eventsource-parser';
 import { NextResponse } from 'next/server';
@@ -319,6 +323,27 @@ export async function rewriteJsonResponse<Body extends object>({
     { status: response.status, statusText: response.statusText, headers },
     mutate
   );
+}
+
+/**
+ * Forwards an upstream error response with its status and headers, replacing only the top-level
+ * response id of a JSON object body. A body that is not JSON, or not an object, passes through.
+ */
+export async function forwardErrorResponse(
+  response: Response,
+  responseIds: ResponseIdRewrite
+): Promise<NextResponse> {
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    return wrapInSafeNextResponse(response);
+  }
+  return rewriteJsonResponse({
+    response,
+    headers: getOutputHeaders(response),
+    vercelRequestId: null,
+    capture: null,
+    reasoningEffort: null,
+    mutate: body => rewriteResponseId(body, responseIds),
+  });
 }
 
 export function partialCapturedBody(capturedChunks: string[] | null): string | undefined {

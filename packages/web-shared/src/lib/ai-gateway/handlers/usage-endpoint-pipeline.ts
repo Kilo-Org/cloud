@@ -519,6 +519,7 @@ export async function accountAndRewriteUsageResponse(
   ) => { statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider'> | null> }
 ): Promise<NextResponseType<unknown>> {
   const { response, usageContext, provider, userByok } = upstream;
+  const responseIds = archivedResponseIds(upstream.usageId);
   // Reading the body is side-effectful, so accounting reads a clone.
   const accounting = countAndStoreUsage(
     response.clone(),
@@ -538,13 +539,14 @@ export async function accountAndRewriteUsageResponse(
     request: null,
     response,
     userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
+    responseIds,
   });
   if (readableError) return readableError;
 
   return await rewriteModelResponse_UsageEndpoint({
     response,
     usageContext: responseUsageContext(usageContext),
-    responseIds: archivedResponseIds(upstream.usageId),
+    responseIds,
     vercelRequestId: upstream.vercelRequestId,
   });
 }

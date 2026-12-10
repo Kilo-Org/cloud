@@ -6,6 +6,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 import { getMaxTokens } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import {
+  rewriteResponseId,
+  type ResponseIdRewrite,
+} from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
@@ -75,19 +79,24 @@ export async function detectContextOverflow({
   requestedModel,
   request,
   response,
+  responseIds,
 }: {
   requestedModel: string;
   /** Null for a request that is not a chat request, which skips the estimate. */
   request: GatewayRequest | null;
   response: Response;
+  /** Replaces the response id of the upstream body the answer passes through. */
+  responseIds?: ResponseIdRewrite;
 }): Promise<NextResponse | null> {
   const upstreamBody = await extractUpstreamContextOverflowBody(response);
   if (upstreamBody) {
     warnExceptInTest(`Responding with ${response.status} upstream context-length overflow`);
-    return NextResponse.json(
-      { ...upstreamBody, error_type: ProxyErrorType.context_length_exceeded },
-      { status: response.status }
-    );
+    const body: { id?: unknown; error_type: ProxyErrorType } = {
+      ...upstreamBody,
+      error_type: ProxyErrorType.context_length_exceeded,
+    };
+    if (responseIds) rewriteResponseId(body, responseIds);
+    return NextResponse.json(body, { status: response.status });
   }
 
   if (response.status !== 500 || !request) return null;

@@ -59,15 +59,63 @@ describe('response id', () => {
     expect(upstreamIds).toEqual(['gen-upstream']);
   });
 
-  test('rewriteModelResponse_UsageEndpoint leaves an error response and its id alone', async () => {
+  test('rewriteModelResponse_UsageEndpoint replaces only the id of an error response', async () => {
     const rewritten = await rewriteModelResponse_UsageEndpoint({
-      response: jsonResponse({ id: 'gen-failed', error: {} }, { status: 500 }),
+      response: jsonResponse(
+        { id: 'gen-failed', model: 'upstream/model', usage: { cost: 1 }, error: {} },
+        { status: 500 }
+      ),
       usageContext: context,
       responseIds,
       vercelRequestId: null,
     });
-    expect(await rewritten.json()).toEqual({ id: 'gen-failed', error: {} });
-    expect(upstreamIds).toEqual([]);
+    expect(rewritten.status).toBe(500);
+    expect(await rewritten.json()).toEqual({
+      id: responseIds.usageId,
+      model: 'upstream/model',
+      usage: { cost: 1 },
+      error: {},
+    });
+    expect(upstreamIds).toEqual(['gen-failed']);
+  });
+
+  test.each([
+    ['an array', '[{"id":"gen-failed"}]'],
+    ['invalid JSON', '{"id":'],
+  ])(
+    'rewriteModelResponse_UsageEndpoint passes an error body that is %s through',
+    async (_n, text) => {
+      const rewritten = await rewriteModelResponse_UsageEndpoint({
+        response: new Response(text, {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        }),
+        usageContext: context,
+        responseIds,
+        vercelRequestId: null,
+      });
+      expect(await rewritten.text()).toBe(text);
+      expect(upstreamIds).toEqual([]);
+    }
+  );
+
+  test('rewriteBilledResponse_UsageEndpoint replaces only the id of an error response', async () => {
+    const text = JSON.stringify({ id: 'gen-failed', model: 'upstream/model', error: {} });
+    const rewritten = await rewriteBilledResponse_UsageEndpoint({
+      response: jsonResponse(JSON.parse(text), { status: 422 }),
+      body: Promise.resolve({ text, json: parseJson(text) }),
+      billed: Promise.resolve(null),
+      usageContext: context,
+      responseIds,
+      vercelRequestId: null,
+    });
+    expect(rewritten.status).toBe(422);
+    expect(await rewritten.json()).toEqual({
+      id: responseIds.usageId,
+      model: 'upstream/model',
+      error: {},
+    });
+    expect(upstreamIds).toEqual(['gen-failed']);
   });
 
   test('rewriteBilledResponse_UsageEndpoint answers with the usage id', async () => {

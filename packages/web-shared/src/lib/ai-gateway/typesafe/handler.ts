@@ -20,7 +20,6 @@ import {
   kiloCreditsFallbackHint,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-error-responses';
 import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
-import { wrapInSafeNextResponse } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import { extractHeaderAndLimitLength } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import {
@@ -88,7 +87,10 @@ import {
   responseUsageContext,
   rewriteBilledUsageEndpointBody,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.usageEndpoints';
-import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
+import {
+  archivedResponseIds,
+  forwardErrorResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import { signedInBouncerRequest } from '@kilocode/web-shared/lib/bouncer/request';
 import {
   bareIpLiteral,
@@ -606,14 +608,16 @@ export async function handleSystemOneRequest(request: NextRequest) {
     if (kiloBalanceExhausted) {
       return errorResponse('Service temporarily unavailable', 'upstream_error', 503);
     }
+    const responseIds = archivedResponseIds(usageId);
     const readableError = await makeErrorReadable({
       provider: route.provider.type,
       requestedModel,
       request: null,
       response,
       userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
+      responseIds,
     });
-    return readableError ?? wrapInSafeNextResponse(response);
+    return readableError ?? (await forwardErrorResponse(response, responseIds));
   }
 
   let responseBody: unknown;

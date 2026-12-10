@@ -45,7 +45,7 @@ describe('rewriteModelResponse_Fim', () => {
   });
 
   test.each([
-    ['an error JSON body', Response.json({ id: 'cmpl-1' }, { status: 500 })],
+    ['an error JSON body without an id', Response.json({ error: 'x' }, { status: 500 })],
     ['an error stream', stream('data: {"id":"cmpl-1"}\n\n', 500)],
     [
       'another content type',
@@ -57,6 +57,16 @@ describe('rewriteModelResponse_Fim', () => {
     expect(rewritten.status).toBe(response.status);
     expect(await rewritten.text()).toBe(expected);
     expect(upstreamIds).toEqual([]);
+  });
+
+  test('replaces only the id of an error JSON body', async () => {
+    const rewritten = await rewriteModelResponse_Fim({
+      response: Response.json({ id: 'cmpl-1', error: { message: 'x' } }, { status: 429 }),
+      responseIds,
+    });
+    expect(rewritten.status).toBe(429);
+    expect(await rewritten.json()).toEqual({ id: responseIds.usageId, error: { message: 'x' } });
+    expect(upstreamIds).toEqual(['cmpl-1']);
   });
 
   test('forwards a last stream event that has no trailing blank line', async () => {

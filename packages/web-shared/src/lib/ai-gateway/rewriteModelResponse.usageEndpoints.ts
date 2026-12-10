@@ -9,6 +9,7 @@ import type {
   MicrodollarUsageContext,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import {
+  forwardErrorResponse,
   responseReadErrorResponse,
   rewriteBilledUsage,
   rewriteJsonBody,
@@ -101,8 +102,8 @@ export function rewriteBilledUsageEndpointBody(
  * Builds the response of an endpoint that is not streamed from the body its accounting already
  * read, so the body is read and parsed once. A successful JSON body reports the requested model
  * and the cost the ledger bills, or, when the accounting could not price it, the cost
- * `rewriteUsageEndpointBody` computes. An error response, a body that is not JSON, and a JSON body
- * that is not an object pass through.
+ * `rewriteUsageEndpointBody` computes. An error response keeps its body but for the response id, and
+ * a body that is not JSON or not an object passes through.
  */
 export async function rewriteBilledResponse_UsageEndpoint({
   response,
@@ -130,8 +131,11 @@ export async function rewriteBilledResponse_UsageEndpoint({
     return errorResponse;
   }
   if (!read) return new NextResponse(null, init);
-  if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
+  if (!response.headers.get('content-type')?.includes('application/json')) {
     return new NextResponse(read.text, init);
+  }
+  if (!response.ok) {
+    return rewriteJsonBody(read, init, errorBody => rewriteResponseId(errorBody, responseIds));
   }
   // A pricing failure fails the ledger write, not the response.
   const billedCosts = await billed.catch(() => null);
@@ -146,8 +150,8 @@ export async function rewriteBilledResponse_UsageEndpoint({
 
 /**
  * Rewrites a successful JSON response of an endpoint that is not streamed, so its cost and model
- * match what the chat endpoints report. An error response, a body that is not
- * JSON, and a JSON body that is not an object pass through.
+ * match what the chat endpoints report. An error response keeps its body but for the response id,
+ * and a body that is not JSON or not an object passes through.
  */
 export async function rewriteModelResponse_UsageEndpoint({
   response,
@@ -160,7 +164,7 @@ export async function rewriteModelResponse_UsageEndpoint({
   responseIds: ResponseIdRewrite;
   vercelRequestId: string | null;
 }): Promise<NextResponse> {
-  if (!response.ok) return wrapInSafeNextResponse(response);
+  if (!response.ok) return forwardErrorResponse(response, responseIds);
   // The id also arrives in a header, which stands in for a body that carries none. A body id is
   // captured first and wins.
   const headerId = response.headers.get('x-generation-id');

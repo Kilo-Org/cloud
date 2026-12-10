@@ -167,6 +167,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
 
   accountAndRespond: async upstream => {
     const { response, usageContext, provider, userByok } = upstream;
+    const responseIds = archivedResponseIds(upstream.usageId);
     // makeErrorReadable reads a clone, which must be taken before the accounting reads the body.
     const errorResponse = response.status >= 400 ? response.clone() : null;
     const accounting = countAndStoreEmbeddingUsage(
@@ -188,6 +189,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
         request: null,
         response: errorResponse,
         userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
+        responseIds,
       });
       if (readableError) return readableError;
     }
@@ -198,7 +200,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       body: accounting.bodyPromise,
       billed: accounting.pricedStatsPromise,
       usageContext: responseUsageContext(usageContext),
-      responseIds: archivedResponseIds(upstream.usageId),
+      responseIds,
       vercelRequestId: upstream.vercelRequestId,
     });
   },

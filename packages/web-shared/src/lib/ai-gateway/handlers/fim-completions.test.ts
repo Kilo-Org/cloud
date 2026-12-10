@@ -1071,7 +1071,7 @@ describe('POST /api/fim/completions', () => {
       expect(fakeR2.send).not.toHaveBeenCalled();
     });
 
-    it('keeps the id of an upstream error response', async () => {
+    it('answers an upstream error with the usage id and archives its id', async () => {
       const { response, text } = await fim(
         Response.json(
           { id: 'cmpl-failed', error: { message: 'Upstream request failed' } },
@@ -1079,9 +1079,25 @@ describe('POST /api/fim/completions', () => {
         )
       );
 
+      const usageId = recordedUsageId();
       expect(response.status).toBe(429);
-      expect(JSON.parse(text)).toMatchObject({ id: 'cmpl-failed' });
-      expect(recordedUsageId()).toMatch(USAGE_ID_PATTERN);
+      expect(usageId).toMatch(USAGE_ID_PATTERN);
+      expect(JSON.parse(text)).toEqual({
+        id: usageId,
+        error: { message: 'Upstream request failed' },
+      });
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
+        upstream_id: 'cmpl-failed',
+      });
+    });
+
+    it('passes an upstream error body without an id through', async () => {
+      const { response, text } = await fim(
+        Response.json({ error: { message: 'Upstream request failed' } }, { status: 429 })
+      );
+
+      expect(response.status).toBe(429);
+      expect(JSON.parse(text)).toEqual({ error: { message: 'Upstream request failed' } });
       expect(fakeR2.send).not.toHaveBeenCalled();
     });
   });

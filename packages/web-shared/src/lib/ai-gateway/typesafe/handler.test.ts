@@ -1486,16 +1486,22 @@ describe('handleSystemOneRequest', () => {
   });
 
   it.each([400, 429, 500])(
-    'delegates upstream HTTP %s to the safe response wrapper and records the attempt',
+    'answers upstream HTTP %s with the usage id and records the attempt',
     async status => {
-      const upstream = Response.json({ error: 'upstream failure' }, { status });
-      const safeResponse = NextResponse.json({ error: 'upstream failure' }, { status });
-      mockedFetch.mockResolvedValue(upstream);
-      jest.mocked(wrapInSafeNextResponse).mockReturnValue(safeResponse);
+      enableUpstreamIdArchive();
+      mockedFetch.mockResolvedValue(
+        Response.json({ id: 'gen-failed', error: 'upstream failure' }, { status })
+      );
 
-      expect(await handleSystemOneRequest(makeRequest())).toBe(safeResponse);
-      expect(wrapInSafeNextResponse).toHaveBeenCalledWith(upstream);
-      await runAfter();
+      const response = await handleSystemOneRequest(makeRequest());
+      await runDeferred();
+
+      const usageId = recordedUsageId();
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({ id: usageId, error: 'upstream failure' });
+      expect(archivedUpstreamIdRecord(fakeR2, usageId)).toMatchObject({
+        upstream_id: 'gen-failed',
+      });
       expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
         expect.objectContaining({ hasError: true, status_code: status, cost_mUsd: 0 }),
         expect.objectContaining({ status_code: status })
@@ -1505,6 +1511,23 @@ describe('handleSystemOneRequest', () => {
       );
     }
   );
+
+  it('delegates a non-JSON upstream error to the safe response wrapper and archives nothing', async () => {
+    enableUpstreamIdArchive();
+    const upstream = new Response('upstream failure', {
+      status: 502,
+      headers: { 'content-type': 'text/plain' },
+    });
+    const safeResponse = new NextResponse('upstream failure', { status: 502 });
+    mockedFetch.mockResolvedValue(upstream);
+    jest.mocked(wrapInSafeNextResponse).mockReturnValue(safeResponse);
+
+    expect(await handleSystemOneRequest(makeRequest())).toBe(safeResponse);
+    expect(wrapInSafeNextResponse).toHaveBeenCalledWith(upstream);
+    await runDeferred();
+    expect(fakeR2.send).not.toHaveBeenCalled();
+    expect(recordedUsageId()).toMatch(USAGE_ID_PATTERN);
+  });
 
   it.each([
     {

@@ -149,6 +149,20 @@ describe('org bot key verification', () => {
     });
   });
 
+  it('finds a revocation on a refresh route while the held list is still warm', async () => {
+    const h = await instance(fakeBotKeys(() => ({ status: 'found', record: record() })));
+    const key = createBotKeyString();
+    h.feed.headIssuedAt = Date.now() - 2_000;
+    expect(await verify(h, key)).toMatchObject({ ok: true, credential: 'bot_key' });
+    h.feed.headIssuedAt = Date.now();
+    h.feed.list = { ...h.feed.list, revokedPatIds: new Set([KEY_ID]) };
+    expect(await verify(h, key, { feed: 'refresh' })).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'bot_key_revoked',
+    });
+  });
+
   it('refuses an expired key', async () => {
     const h = await instance(
       fakeBotKeys(() => ({

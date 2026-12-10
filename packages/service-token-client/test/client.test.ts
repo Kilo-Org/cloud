@@ -7,6 +7,7 @@ import {
   OPEN_ATTEMPT_STALE_MS,
   POLL_MAX_MS,
   POLL_START_MS,
+  PendingIdentityDenialError,
   createServiceTokens,
   type MintTransport,
 } from '../src/client';
@@ -442,6 +443,29 @@ describe('failures', () => {
     );
     expect(web).toMatchObject({ reason: 'denied', deniedReason: 'identity_rejected' });
     expect(ingest).toMatchObject({ reason: 'denied', deniedReason: 'identity_rejected' });
+  });
+
+  it('a pending identity denial drops the held token, backs off, then mints fresh', async () => {
+    const issue = issueAll();
+    const { transport } = scripted(
+      issue,
+      () => {
+        throw new PendingIdentityDenialError();
+      },
+      issue
+    );
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+
+    // Past the renewal point (240 s of a 300 s token) but inside its usable window: an
+    // ordinary transport failure would keep serving the held token, a pending denial must not.
+    await vi.advanceTimersByTimeAsync(245_000);
+    await settle(tokens.get(WEB).catch(() => undefined));
+    const error = await settleError(tokens.get(WEB));
+    expect(error).toMatchObject({ reason: 'unavailable' });
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#2');
   });
 });
 

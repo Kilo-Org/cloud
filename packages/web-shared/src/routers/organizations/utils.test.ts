@@ -2482,6 +2482,58 @@ describe('organization credential binding', () => {
     ).resolves.toBe(user.id);
   });
 
+  test('refuses a personal bearer whose SSO session signed through another organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      createCaller(
+        utsCtx(user, {
+          utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_other' },
+        })
+      ).memberPing({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('admits a personal bearer whose SSO session signed through this organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      createCaller(
+        utsCtx(user, {
+          utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_target' },
+        })
+      ).memberPing({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+  });
+
+  test('admits a personal bearer minted before provenance was recorded', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+  });
+
   test('admits a personal bearer to an organization without an SSO policy', async () => {
     const user = await insertTestUser({ is_admin: false });
     const organization = await ownedOrganization(user.id);
@@ -2589,6 +2641,22 @@ describe('organization credential binding', () => {
     // A personal credential signs no organization and keeps its personal namespace.
     expect(() => assertSignedOrganizationScope({}, undefined)).not.toThrow();
     expect(() => assertSignedOrganizationScope({}, null)).not.toThrow();
+  });
+
+  test('a personal MCP grant fails closed on every organization target', () => {
+    const refusal = 'Organization does not match the credential';
+    const ctx = { utsPersonalScopeOnly: true as const };
+    expect(() => assertSignedOrganizationScope(ctx, crypto.randomUUID())).toThrow(refusal);
+    expect(() => assertSignedOrganizationScope(ctx, undefined)).not.toThrow();
+    expect(() => assertSignedOrganizationScope(ctx, null)).not.toThrow();
+  });
+
+  test('a personal MCP grant is refused organization access even as a member', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await expect(
+      ensureOrganizationAccess(utsCtx(user, { utsPersonalScopeOnly: true }), organization.id)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   test('refuses a personal bearer on an SSO-required organization in a batch', async () => {

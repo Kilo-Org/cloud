@@ -126,7 +126,9 @@ export function deviceCodeGrant(
           mintClient,
           result.grantId,
           result,
-          { token: refreshToken, expiresAt: result.refreshExpiresAt },
+          result.refreshExpiresAt === null
+            ? null
+            : { token: refreshToken, expiresAt: result.refreshExpiresAt },
           'device_code'
         );
         // The third-party code is consumed and its family created before signing. Answering a

@@ -41,7 +41,7 @@ import type { SecretCrudDO } from '../dos/SecretCrudDO';
 import type { ManagerConfig } from '../env';
 import type { InfisicalClient } from '../infisical/client';
 import type { Policy } from '../policy/schema';
-import { checkAxiomZeroReads } from './axiom';
+import { checkAxiomZeroReads, DELETE_EVIDENCE_WINDOW_HOURS } from './axiom';
 import {
   checkProductionValue,
   checkProductionWriteTarget,
@@ -80,6 +80,7 @@ export type SecretCrudLedger = Pick<
   | 'markExecuted'
   | 'markFailed'
   | 'recordAudit'
+  | 'authorizeDev'
 >;
 
 export type SecretCrudDeps = {
@@ -107,7 +108,8 @@ export type SecretCrudDeps = {
   deliveryTail: (
     workload: string,
     key: string,
-    sinceMs: number
+    sinceMs: number,
+    ownFolderOnly: boolean
   ) => Promise<{
     deliveriesNamingKey: number;
     unrelayed: number;
@@ -153,6 +155,8 @@ const DELETE_TAIL_CONCURRENCY = 8;
  * index must have covered at least this window before a `/shared` delete trusts it.
  */
 const LOCAL_DELIVERY_TAIL_WINDOW_MS = 24 * 60 * 60 * 1000;
+const DELETE_EVIDENCE_WINDOW_MS = DELETE_EVIDENCE_WINDOW_HOURS * 60 * 60 * 1000;
+const ISOLATE_DRAIN_MARGIN_MS = 60 * 60 * 1000;
 const UNAVAILABLE: SecretCrudResult = { status: 'unavailable', retryAfterSeconds: 30 };
 const INVALID: SecretCrudResult = { status: 'invalid_request' };
 
@@ -225,6 +229,8 @@ async function withDeadline<T>(
 }
 
 function refused(reason: SecretCrudRefusalReason): SecretCrudResult {
+  // The ledger's emergency-disable refusal is the deployment-level not_configured answer.
+  if (reason === 'not_configured') return { status: 'not_configured' };
   return { status: 'refused', reason };
 }
 
@@ -350,7 +356,10 @@ async function auditServeOutcome(
   result: SecretCrudResult,
   auditCtx: ServeAuditContext
 ): Promise<void> {
-  if (result.status === 'not_configured') return;
+  // When this Worker isolate itself is unconfigured, no ledger audit is expected; when a
+  // stale isolate reached a frozen ledger and the ledger returned `not_configured`, audit
+  // the refusal so the freeze leaves a durable denial trail.
+  if (result.status === 'not_configured' && (deps.crud === null || deps.client === null)) return;
   const auditedAction = SERVE_AUDITED_ACTIONS.get(path);
   // A dev mutation that was attempted settles as its failure action, not a plain denied.
   const failedAction =
@@ -369,7 +378,7 @@ async function auditServeOutcome(
         ? 'success'
         : failedAction !== undefined
           ? 'failure'
-          : result.status === 'refused'
+          : result.status === 'refused' || result.status === 'not_configured'
             ? 'denied'
             : 'failure',
     attemptedAction: ATTEMPTED_ACTIONS[path],
@@ -399,8 +408,14 @@ async function auditServeOutcome(
   }
   if (auditedAction === undefined) {
     // Production routes: only refusals (and malformed calls) audit at this layer.
-    if (result.status !== 'refused' && result.status !== 'invalid_request') return;
-    base.refusalReason = result.status === 'refused' ? result.reason : 'invalid_request';
+    if (
+      result.status !== 'refused' &&
+      result.status !== 'invalid_request' &&
+      result.status !== 'not_configured'
+    ) {
+      return;
+    }
+    base.refusalReason = result.status === 'refused' ? result.reason : result.status;
     if (base.requestId !== undefined && base.folder === undefined) {
       const target = await deps.ledger.target({
         requestId: base.requestId,
@@ -573,8 +588,8 @@ async function serveSecretCrudRoutes(
       };
       const result =
         path === STS_SECRET_CRUD_APPROVE_PATH
-          ? await deps.ledger.approve({ ...decision, superAdmins: deps.superAdmins })
-          : await deps.ledger.reject({ ...decision, superAdmins: deps.superAdmins });
+          ? await deps.ledger.approve(decision)
+          : await deps.ledger.reject(decision);
       if (!result.ok) return refused(result.reason);
       return {
         status: 'ok',
@@ -592,7 +607,6 @@ async function serveSecretCrudRoutes(
         requesterSub: staff.sub,
         slotTokenHash: await sha256Hex(slotToken),
         now: now(),
-        superAdmins: deps.superAdmins,
       });
       if (!result.ok) return refused(result.reason);
       // The plaintext leaves exactly once, to the verified requester over this response.
@@ -617,7 +631,6 @@ async function serveSecretCrudRoutes(
         requesterSub: staff.sub,
         slotTokenHash: await sha256Hex(parsed.data.slotToken),
         now: now(),
-        superAdmins: deps.superAdmins,
       });
       if (!consumed.ok) return refused(consumed.reason);
       // The slot is non-renewable: every post-claim refusal settles the request as failed,
@@ -715,7 +728,6 @@ async function serveSecretCrudRoutes(
               attemptId,
               deadlineMs,
               now: now(),
-              superAdmins: deps.superAdmins,
             })
           ),
           deadlineMs,
@@ -821,12 +833,15 @@ async function serveSecretCrudRoutes(
           auditDataset: deps.axiomAuditDataset,
           relayScript: deps.axiomRelayScript,
           workloads: tailWorkloads,
+          // An own-folder folder has exactly one reader workload (readerWorkloads above);
+          // /shared scans every workload.
+          ...(target.folder === '/shared' ? {} : { ownerWorkload: tailWorkloads[0] }),
           now: now(),
           deadlineMs,
         });
         if (!axiom.ok) return release(refused(axiom.reason));
         if (scan.imported) return release(refused('imported_by_folder'));
-        // Per-workload local tail: Axiom proves the relayed 720 h history; each reader
+        // Per-workload local tail: Axiom proves the relayed 744 h history; each reader
         // workload's own BundleDO audit stream re-proves everything unrelayed plus the
         // last 24 h of relayed rows, because queue acceptance is not Axiom ingestion and
         // the aggregate Axiom watermark says nothing about this workload's rows. A
@@ -840,7 +855,11 @@ async function serveSecretCrudRoutes(
           if (now() > deadlineMs) return release(refused('axiom_unavailable'));
           const wave = tailWorkloads.slice(at, at + DELETE_TAIL_CONCURRENCY);
           const tails = await withDeadline(
-            Promise.all(wave.map(workload => deps.deliveryTail(workload, target.key, tailSinceMs))),
+            Promise.all(
+              wave.map(workload =>
+                deps.deliveryTail(workload, target.key, tailSinceMs, target.folder !== '/shared')
+              )
+            ),
             deadlineMs,
             now
           );
@@ -851,10 +870,10 @@ async function serveSecretCrudRoutes(
               // A retired workload proves itself when nothing is left unrelayed and
               // either its producer stamp (never pruned with the audit rows, backfilled
               // from the newest retained row for pre-rollout producers) is older than
-              // the whole 720 h proof window, or — no stamp and no retained row at
+              // the whole 744 h proof window, or — no stamp and no retained row at
               // all — the one shared deploy-time index clock (same Worker, same
               // deploy; starts for every legacy producer at once, overlapping the
-              // relay registry's 720 h baseline) plus a 1 h isolate-drain margin has
+              // relay registry's 744 h baseline) plus a 1 h isolate-drain margin has
               // elapsed: any delivery since deploy would have stamped the producer.
               // No in-window delivery can exist either way, so Axiom's in-window
               // max(seq) being 0 is exactly what silence looks like, not a dropped
@@ -862,10 +881,10 @@ async function serveSecretCrudRoutes(
               const producerIdle =
                 tail.unrelayedCount === 0 &&
                 ((tail.producerLastEventAt !== null &&
-                  tail.producerLastEventAt < now() - 720 * 60 * 60 * 1000) ||
+                  tail.producerLastEventAt < now() - DELETE_EVIDENCE_WINDOW_MS) ||
                   (tail.producerLastEventAt === null &&
                     indexedSinceMs !== null &&
-                    now() - indexedSinceMs >= 721 * 60 * 60 * 1000));
+                    now() - indexedSinceMs >= DELETE_EVIDENCE_WINDOW_MS + ISOLATE_DRAIN_MARGIN_MS));
               if (!producerIdle) {
                 const axiomMaxSeq = axiom.axiomMaxSeqByWorkload[wave[index]] ?? 0;
                 const covered =
@@ -921,6 +940,8 @@ async function serveSecretCrudRoutes(
       const parsed = SecretCrudDevReadRequestSchema.safeParse(body);
       if (!parsed.success) return INVALID;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
+      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      if (!devAuth.ok) return refused(devAuth.reason);
       const read = await client.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
       if (read.status !== 'fresh') return UNAVAILABLE;
       const entry = read.entries.find(
@@ -934,6 +955,8 @@ async function serveSecretCrudRoutes(
       const parsed = SecretCrudDevExportRequestSchema.safeParse(body);
       if (!parsed.success) return INVALID;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
+      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      if (!devAuth.ok) return refused(devAuth.reason);
       const read = await client.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
       if (read.status !== 'fresh') return UNAVAILABLE;
       return {
@@ -953,6 +976,8 @@ async function serveSecretCrudRoutes(
       if (parsed.data.value.includes('${')) return refused('reference_not_allowed');
       // The attempt is durably audited BEFORE the mutation reaches Infisical, so even
       // a Worker crash or a failed settled-outcome audit cannot hide that it was sent.
+      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      if (!devAuth.ok) return refused(devAuth.reason);
       await deps.ledger.recordAudit({
         action: 'dev_write_attempted',
         actorSub: staff.sub,
@@ -981,6 +1006,8 @@ async function serveSecretCrudRoutes(
       const parsed = SecretCrudDevDeleteRequestSchema.safeParse(body);
       if (!parsed.success) return INVALID;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
+      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      if (!devAuth.ok) return refused(devAuth.reason);
       await deps.ledger.recordAudit({
         action: 'dev_delete_attempted',
         actorSub: staff.sub,

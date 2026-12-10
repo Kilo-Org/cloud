@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
-import { PERSONAL_RUNTIME_CONTROL_SCOPES } from '@kilocode/uts-contracts';
+import { PERSONAL_RUNTIME_CONTROL_SCOPES, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -13,9 +13,11 @@ import {
   identityStoreWebSessions,
 } from '../../src/bff/store';
 import { IdentityStore } from '../../src/db/client';
+import type { UtsConfig } from '../../src/env';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { type TicketStore, identityStoreTickets } from '../../src/tickets/store';
+import { accessTokenClaims } from '../../src/token/mint';
 import {
   TestDatabase,
   insertAccount,
@@ -59,6 +61,15 @@ afterAll(() => db.drop());
 const environment = 'development' as const;
 const REDIRECT = 'http://localhost:3000/api/auth/uts/callback';
 const SCOPE = 'uts:browser-session.read';
+/** The issuer config the claim builder reads; the session statements use only its issuer. */
+const claimConfig: UtsConfig = {
+  environment,
+  endpoints: UTS_ENDPOINTS.development,
+  jurisdiction: 'none',
+  relyingParty: { rpId: 'localhost', origins: ['http://localhost:3000'] },
+  managerBaseUrl: null,
+  loginRotation: { status: 'off' },
+};
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 const token = () => randomBytes(32).toString('base64url');
 const keyJkt = randomBytes(32);
@@ -1189,6 +1200,7 @@ describe('browser-session tickets', () => {
       sessionId,
     });
 
+    const sourceSession = await sessionRow(sessionId);
     expect(await tickets.redeem(environment, sha256(ticket), AUDIENCE, 'stream', RESOURCE)).toEqual(
       {
         outcome: 'redeemed',
@@ -1198,6 +1210,7 @@ describe('browser-session tickets', () => {
         orgId: null,
         grantId: sessionId,
         clientId: 'kilo-web',
+        sourceExpiresAt: Math.floor(sourceSession.idle_expires_at.getTime() / 1000),
       }
     );
     expect(await tickets.redeem(environment, sha256(ticket), AUDIENCE, 'stream', RESOURCE)).toEqual(
@@ -1404,6 +1417,43 @@ describe('an organization-bound token from the browser session', () => {
     expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('org_denied');
     await proveSso(sessionId, proof);
     expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('issued');
+  });
+
+  it('returns the SSO organization for the sso_org claim on code exchange and browser mint', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const { orgId, proof } = await joinSsoOrg(accountId, 'member');
+    await proveSso(sessionId, proof);
+    // The original handle mints before another exchange replaces it.
+    const minted = await mint(handle, ORG_SCOPE, orgId);
+    if (minted.outcome !== 'issued') throw new Error('expected tokens');
+    expect(minted.ssoOrganizationId).toBe(proof.organization);
+    // A code carries the browser session's own sign-in time in production
+    // (`bff/session-exchange.ts`), which is what the SSO proof lookup compares against.
+    const sessionAuth = (
+      await owner.query<{ auth_time: Date }>(
+        'SELECT auth_time FROM uts.browser_sessions WHERE id = $1',
+        [sessionId]
+      )
+    ).rows[0].auth_time;
+    const code = await issueWebCode(accountId, sessionId, { orgId, authTime: sessionAuth });
+    const issued = await exchange(code, token());
+    if (issued.outcome !== 'issued') throw new Error('expected tokens');
+    expect(issued.ssoOrganizationId).toBe(proof.organization);
+
+    // The claim is emitted only while the switch is on.
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    expect(
+      accessTokenClaims(claimConfig, 'kilo-web', sessionId, minted, nowSeconds)[0]
+    ).not.toHaveProperty('sso_org');
+    expect(
+      accessTokenClaims(
+        { ...claimConfig, emitSsoOrgClaim: true },
+        'kilo-web',
+        sessionId,
+        issued,
+        nowSeconds
+      )[0]
+    ).toMatchObject({ sso_org: proof.organization });
   });
 
   it('refuses a session that proved SSO for another organization', async () => {

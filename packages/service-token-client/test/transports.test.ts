@@ -189,7 +189,7 @@ describe('createHttpServiceTokens', () => {
     expect(settled).toBeInstanceOf(ServiceTokenError);
     expect(settled).toMatchObject({
       reason: 'unavailable',
-      cause: { message: 'the STS identity token was not ready in time for a mint' },
+      cause: { message: 'STS refused the identity and the retry with a fresh identity failed' },
     });
     expect(identities).toBe(2);
     expect(fetchFn).toHaveBeenCalledTimes(1);
@@ -249,6 +249,60 @@ describe('createHttpServiceTokens', () => {
       'header.payload.signature'
     );
     expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('a transport failure on the retry after a dropped identity is a pending denial, not an outage', async () => {
+    let identities = 0;
+    const invalidate = vi.fn(async () => true);
+    const getIdentityToken = Object.assign(async () => `identity-${++identities}`, { invalidate });
+    const fetchFn = vi.fn(async () => {
+      if (identities <= 1) return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      throw new Error('STS unreachable');
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn as typeof fetch,
+    });
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      cause: { message: 'STS refused the identity and the retry with a fresh identity failed' },
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('a valid 503 on the retry after a dropped identity drops the held token for its retry delay', async () => {
+    let identities = 0;
+    const invalidate = vi.fn(async () => true);
+    const getIdentityToken = Object.assign(async () => `identity-${++identities}`, { invalidate });
+    let calls = 0;
+    const fetchFn = vi.fn(async (_url: string, init?: RequestInit) => {
+      calls += 1;
+      if (calls === 2) return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      if (calls === 3) {
+        return Response.json({ status: 'unavailable', retryAfterSeconds: 30 }, { status: 503 });
+      }
+      return Response.json(issued(JSON.parse(init?.body as string) as MintRequest));
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn as typeof fetch,
+    });
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+    // Past renewal (240 s) but inside the held token's usable window (270 s): an ordinary
+    // 503 would keep serving it, the pending denial must drop it for the 503's own delay.
+    await vi.advanceTimersByTimeAsync(241_000);
+    await settle(tokens.get(WEB).catch(() => undefined));
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'unavailable', retryAfterSeconds: 30 });
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+    expect(fetchFn).toHaveBeenCalledTimes(4);
   });
 });
 

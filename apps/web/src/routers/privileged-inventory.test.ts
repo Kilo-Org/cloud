@@ -3,6 +3,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ZodEnum } from 'zod';
+import { isGuardedMcpTarget } from '@kilocode/uts-contracts';
+import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
 import { rootRouter } from './root-router';
 import { appShellProceduresRouter } from './app-shell-procedures-router';
 import {
@@ -882,6 +884,13 @@ const privilegedProcedures = discoveredProcedures.filter(
 );
 
 describe('privileged inventory covers discovered tRPC procedures', () => {
+  test('the MCP issuer refuses all mounted staff-guarded paths', () => {
+    const unblocked = privilegedProcedures
+      .map(procedure => procedure.path)
+      .filter(path => !isGuardedMcpTarget(path));
+    expect(unblocked).toEqual([]);
+  });
+
   test('every mounted admin area has a checked-in policy', () => {
     const areas = new Set(
       adminProcedures
@@ -1998,6 +2007,16 @@ describe('support never-list keys resolve to real surfaces', () => {
   test('tRPC never keys are real procedures', () => {
     const missing = SUPPORT_NEVER_KEYS.filter(key => !key.startsWith('/') && !procedures[key]);
     expect(missing).toEqual([]);
+  });
+
+  test('every tRPC never key is guarded or denylisted for MCP catalog.invoke', () => {
+    // A procedure sensitive enough to bar support access must never run
+    // unguarded under a delegated MCP call: it is either behind the guarded
+    // approval gate or withheld from the catalog entirely.
+    const exposed = SUPPORT_NEVER_KEYS.filter(
+      key => !key.startsWith('/') && !isGuardedMcpTarget(key) && !isDenylistedPath(key)
+    );
+    expect(exposed).toEqual([]);
   });
 
   test('path never keys are real app routes', () => {

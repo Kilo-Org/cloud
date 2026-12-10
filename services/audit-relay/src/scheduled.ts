@@ -56,6 +56,8 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
             checked += 1;
           } catch (error) {
             failures += 1;
+            // StreamDO already logs this retryable failure for the short custody window.
+            if (error instanceof Error && error.message === 'custody_registration_failed') return;
             console.error(
               JSON.stringify({
                 event: 'audit_relay.hole_check_failed',

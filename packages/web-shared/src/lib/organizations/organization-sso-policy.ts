@@ -1,4 +1,6 @@
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
+import { TRPCError } from '@trpc/server';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
@@ -154,6 +156,8 @@ async function loadOrganizationSsoInput(
       parentDeletedAt: parentOrganizations.deleted_at,
       parentDomains: organizationDomains(parentOrganizations.id),
       parentParentOrganizationId: parentOrganizations.parent_organization_id,
+      workosOrganizationId: organizations.external_org_id,
+      parentWorkosOrganizationId: parentOrganizations.external_org_id,
     })
     .from(organizations)
     .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
@@ -210,4 +214,50 @@ export async function resolveEffectiveOrganizationSsoPolicies(
       decideOrganizationSsoPolicy(input, organizationId),
     ])
   );
+}
+
+export type InteractiveOrganizationSsoContext = {
+  userBearerFamily?: string;
+  utsInteractiveSso?: {
+    amr: readonly string[] | undefined;
+    ssoOrganizationId?: string;
+  };
+  signedOrganizationId?: string | null;
+};
+
+/**
+ * A verified interactive UTS user bearer answers to the target organization's live SSO policy once
+ * the procedure or route names it: a personal bearer carries no route organization, so the bearer
+ * gate could not apply the policy. A workload or delegated bearer carries no `utsInteractiveSso`
+ * and keeps its grant-based admission; a non-SSO organization admits every interactive credential.
+ * A failed policy read refuses with a retryable 503 rather than failing open.
+ */
+export async function assertOrganizationSso(
+  ctx: InteractiveOrganizationSsoContext,
+  organizationId: string
+): Promise<void> {
+  const sso = ctx.utsInteractiveSso;
+  if (ctx.userBearerFamily !== 'uts' || sso === undefined) return;
+  let admitted: boolean;
+  try {
+    admitted = await admitsInteractiveOrganizationCredential(db, {
+      organizationId,
+      amr: sso.amr,
+      ...(ctx.signedOrganizationId !== undefined && {
+        tokenOrganizationId: ctx.signedOrganizationId,
+      }),
+      ...(sso.ssoOrganizationId !== undefined && { ssoOrganizationId: sso.ssoOrganizationId }),
+    });
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+  }
+  if (!admitted) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+  }
 }

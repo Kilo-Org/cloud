@@ -1,0 +1,468 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  SANDBOX_EXEC_AGGREGATE_RING_BYTES,
+  SANDBOX_EXEC_RING_BYTES,
+  SandboxExec,
+  isReservedWorkloadEnvVar,
+  workloadEnvironment,
+  type SandboxProcessExit,
+} from './sandbox-exec.js';
+import {
+  SANDBOX_PROCESS_INVENTORY_MAX,
+  controlPlaneWrapperFrameSchema,
+  type ControlPlaneSandboxProcessOutputFrame,
+} from '../../../src/shared/control-plane-protocol.js';
+
+let root: string;
+let workspace: string;
+
+beforeEach(async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'sandbox-exec-'));
+  workspace = path.join(root, 'ws');
+  await fs.mkdir(workspace, { recursive: true });
+});
+
+afterEach(async () => {
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+type Harness = {
+  exec: SandboxExec;
+  output: ControlPlaneSandboxProcessOutputFrame[];
+  exits: Array<{ processId: string; exit: SandboxProcessExit }>;
+  text(): string;
+};
+
+function harness(
+  options: {
+    initialCreditBytes?: number;
+    perProcessRingBytes?: number;
+    aggregateRingBytes?: number;
+  } = {}
+): Harness {
+  const output: ControlPlaneSandboxProcessOutputFrame[] = [];
+  const exits: Array<{ processId: string; exit: SandboxProcessExit }> = [];
+  const exec = new SandboxExec({
+    workspaceRoot: workspace,
+    workload: {
+      uid: process.getuid?.() ?? 0,
+      gid: process.getgid?.() ?? 0,
+      user: 'test-workload',
+      home: path.join(root, 'workload-home'),
+    },
+    allowUnseparatedIdentityForTest: true,
+    initialCreditBytes: options.initialCreditBytes ?? 1024 * 1024,
+    perProcessRingBytes: options.perProcessRingBytes,
+    aggregateRingBytes: options.aggregateRingBytes,
+    send: frame => {
+      output.push(frame);
+      return true;
+    },
+    sendExit: (processId, exit) => {
+      exits.push({ processId, exit });
+    },
+  });
+  return {
+    exec,
+    output,
+    exits,
+    text: () =>
+      Buffer.concat(output.map(frame => Buffer.from(frame.data, 'base64'))).toString('utf8'),
+  };
+}
+
+function loggedHarness(home: string): Harness & { logs: string[] } {
+  const output: ControlPlaneSandboxProcessOutputFrame[] = [];
+  const exits: Array<{ processId: string; exit: SandboxProcessExit }> = [];
+  const logs: string[] = [];
+  const exec = new SandboxExec({
+    workspaceRoot: workspace,
+    workload: {
+      uid: process.getuid?.() ?? 0,
+      gid: process.getgid?.() ?? 0,
+      user: 'test-workload',
+      home: path.join(root, 'workload-home'),
+    },
+    allowUnseparatedIdentityForTest: true,
+    home,
+    initialCreditBytes: 1024 * 1024,
+    log: message => {
+      logs.push(message);
+    },
+    send: frame => {
+      output.push(frame);
+      return true;
+    },
+    sendExit: (processId, exit) => {
+      exits.push({ processId, exit });
+    },
+  });
+  return {
+    exec,
+    output,
+    exits,
+    logs,
+    text: () =>
+      Buffer.concat(output.map(frame => Buffer.from(frame.data, 'base64'))).toString('utf8'),
+  };
+}
+
+function start(
+  test: Harness,
+  argv: string[],
+  extra: Partial<Parameters<SandboxExec['start']>[0]> = {}
+) {
+  return test.exec.start({
+    type: 'sandbox.process.start',
+    requestId: 'req-1',
+    processId: 'p1',
+    argv,
+    timeoutMs: 0,
+    ...extra,
+  });
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for the process');
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+describe('workload environment', () => {
+  it('strips platform, git credential and git config names', () => {
+    const env = workloadEnvironment(
+      {
+        SAFE: 'yes',
+        KILO_INTERNAL: 'x',
+        XDG_DATA_HOME: 'x',
+        HOME: '/root',
+        GH_TOKEN: 'secret',
+        GIT_CONFIG_GLOBAL: '/tmp/x',
+      },
+      { PATH: '/usr/bin', LANG: 'C' },
+      '/home/work'
+    );
+    expect(env.SAFE).toBe('yes');
+    expect(env.HOME).toBe('/home/work');
+    expect(env.PATH).toBe('/usr/bin');
+    expect(env.KILO_INTERNAL).toBeUndefined();
+    expect(env.XDG_DATA_HOME).toBeUndefined();
+    expect(env.GH_TOKEN).toBeUndefined();
+    expect(env.GIT_CONFIG_GLOBAL).toBeUndefined();
+  });
+
+  it('classifies reserved names', () => {
+    expect(isReservedWorkloadEnvVar('HOME')).toBe(true);
+    expect(isReservedWorkloadEnvVar('KILO_ANYTHING')).toBe(true);
+    expect(isReservedWorkloadEnvVar('OPENCODE_X')).toBe(true);
+    expect(isReservedWorkloadEnvVar('GITHUB_TOKEN')).toBe(true);
+    expect(isReservedWorkloadEnvVar('USER_VALUE')).toBe(false);
+  });
+});
+
+describe('processes', () => {
+  it('streams output with credit and reports exit', async () => {
+    const test = harness();
+    expect(start(test, ['sh', '-c', 'printf hello']).ok).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    expect(test.text()).toBe('hello');
+    expect(test.exits[0]?.exit.exitCode).toBe(0);
+    expect(test.exits[0]?.exit.timedOut).toBe(false);
+    // Completed processes leave the live inventory; their terminal result is
+    // replayed separately.
+    expect(test.exec.inventory()).toEqual([]);
+    expect(test.exec.replayTerminal().map(entry => entry.processId)).toEqual(['p1']);
+    await test.exec.abortAll();
+  });
+
+  it('holds output until credit arrives', async () => {
+    const test = harness({ initialCreditBytes: 0 });
+    expect(start(test, ['sh', '-c', 'printf held']).ok).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    expect(test.output).toHaveLength(0);
+    test.exec.credit({ type: 'sandbox.process.credit', processId: 'p1', bytes: 1024 });
+    await waitFor(() => test.output.length > 0);
+    expect(test.text()).toBe('held');
+    await test.exec.abortAll();
+  });
+
+  it('separates stderr', async () => {
+    const test = harness();
+    expect(start(test, ['sh', '-c', 'printf out; printf err 1>&2']).ok).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    const stdout = test.output
+      .filter(frame => frame.stream === 'stdout')
+      .map(frame => Buffer.from(frame.data, 'base64').toString('utf8'))
+      .join('');
+    const stderr = test.output
+      .filter(frame => frame.stream === 'stderr')
+      .map(frame => Buffer.from(frame.data, 'base64').toString('utf8'))
+      .join('');
+    expect(stdout).toBe('out');
+    expect(stderr).toBe('err');
+    await test.exec.abortAll();
+  });
+
+  it('signals a running process', async () => {
+    const test = harness();
+    expect(start(test, ['sh', '-c', 'sleep 30']).ok).toBe(true);
+    await waitFor(() => test.exec.inventory().some(entry => entry.status === 'running'));
+    expect(
+      test.exec.signal({
+        type: 'sandbox.process.signal',
+        requestId: 's',
+        processId: 'p1',
+        signal: 'TERM',
+      }).ok
+    ).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    expect(test.exits[0]?.exit.exitCode).not.toBe(0);
+    expect(test.exits[0]?.exit.signal).toBe('SIGTERM');
+    await test.exec.abortAll();
+  });
+
+  it('drains stdout and stderr before publishing exit', async () => {
+    const test = harness();
+    expect(
+      start(test, [
+        'sh',
+        '-c',
+        'dd if=/dev/zero bs=1024 count=256 2>/dev/null | tr "\\0" b; printf tail',
+      ]).ok
+    ).toBe(true);
+    await waitFor(() => test.exits.length === 1, 15_000);
+    const text = test.text();
+    expect(text.endsWith('tail')).toBe(true);
+    expect(text).toHaveLength(256 * 1024 + 4);
+    expect(test.output.length).toBeGreaterThan(0);
+    await test.exec.abortAll();
+  });
+
+  it('times out a runaway process', async () => {
+    const test = harness();
+    expect(start(test, ['sh', '-c', 'sleep 30'], { timeoutMs: 200 }).ok).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    expect(test.exits[0]?.exit.timedOut).toBe(true);
+    await test.exec.abortAll();
+  });
+
+  it('clears the command timeout when the child exits while output is draining', async () => {
+    const test = harness();
+    expect(start(test, ['sh', '-c', 'sleep 0.6 & exit 0'], { timeoutMs: 250 }).ok).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    expect(test.exits[0]?.exit).toMatchObject({ exitCode: 0, timedOut: false });
+    await test.exec.abortAll();
+  });
+
+  it('stops background descendants that close their output pipes', async () => {
+    const test = harness();
+    expect(
+      start(test, ['sh', '-c', '(sleep 0.6; touch background) </dev/null >/dev/null 2>&1 &']).ok
+    ).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 800));
+      expect(fsSync.existsSync(path.join(workspace, 'background'))).toBe(false);
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
+
+  it('leaves a reused descriptor open when cleaning up a finished ring', async () => {
+    const test = harness();
+    expect(start(test, ['sh', '-c', 'true']).ok).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    const descriptors = Array.from({ length: 32 }, () => fsSync.openSync('/dev/null', 'r'));
+    try {
+      await test.exec.abortAll();
+      for (const fd of descriptors) expect(fsSync.fstatSync(fd).isCharacterDevice()).toBe(true);
+    } finally {
+      for (const fd of descriptors) fsSync.closeSync(fd);
+    }
+  });
+
+  it('refuses a duplicate process id', async () => {
+    const test = harness();
+    expect(start(test, ['sh', '-c', 'sleep 30']).ok).toBe(true);
+    expect(start(test, ['sh', '-c', 'true']).ok).toBe(false);
+    await test.exec.abortAll();
+  });
+
+  it('keeps each ring within its bound', async () => {
+    const test = harness();
+    expect(
+      start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=5120 2>/dev/null | tr "\\0" a']).ok
+    ).toBe(true);
+    await waitFor(() => test.exits.length === 1, 15_000);
+    expect(test.exec.ringBytes).toBeLessThanOrEqual(SANDBOX_EXEC_RING_BYTES);
+    expect(test.exec.ringBytes).toBeLessThanOrEqual(SANDBOX_EXEC_AGGREGATE_RING_BYTES);
+    await test.exec.abortAll();
+  });
+
+  it('runs the process inside the workspace root for the canonical alias', async () => {
+    const test = harness();
+    expect(start(test, ['sh', '-c', 'pwd'], { cwd: '/workspace' }).ok).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    expect(test.text().trim()).toBe(fsSync.realpathSync(workspace));
+    await test.exec.abortAll();
+  });
+
+  it('refuses a cwd outside the workspace instead of substituting the root', async () => {
+    const test = harness();
+    expect(start(test, ['sh', '-c', 'pwd'], { cwd: '/tmp' }).ok).toBe(false);
+    expect(test.exec.liveProcesses).toBe(0);
+    await test.exec.abortAll();
+  });
+
+  it('replays output from a sequence for a reconnect', async () => {
+    const test = harness({ initialCreditBytes: 0 });
+    expect(start(test, ['sh', '-c', 'printf replay']).ok).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    const replay = test.exec.readOutput('p1', 0, 1024);
+    expect(
+      Buffer.concat(replay.map(chunk => Buffer.from(chunk.data, 'base64'))).toString('utf8')
+    ).toBe('replay');
+    await test.exec.abortAll();
+  });
+});
+
+describe('process capacity and inventory', () => {
+  function startMany(test: Harness, count: number, prefix = 'p'): void {
+    for (let index = 0; index < count; index += 1) {
+      expect(
+        start(test, ['sh', '-c', 'sleep 30'], { processId: `${prefix}${index}`, timeoutMs: 0 }).ok
+      ).toBe(true);
+    }
+  }
+
+  it('carries every live ID up to the wire maximum and refuses the next before spawning', async () => {
+    const test = harness();
+    startMany(test, SANDBOX_PROCESS_INVENTORY_MAX);
+    expect(test.exec.liveProcesses).toBe(SANDBOX_PROCESS_INVENTORY_MAX);
+    const inventory = test.exec.inventory();
+    expect(inventory).toHaveLength(SANDBOX_PROCESS_INVENTORY_MAX);
+    expect(new Set(inventory.map(entry => entry.processId)).size).toBe(
+      SANDBOX_PROCESS_INVENTORY_MAX
+    );
+    const heartbeat = controlPlaneWrapperFrameSchema.safeParse({
+      type: 'heartbeat',
+      active: false,
+      degraded: false,
+      processes: inventory,
+    });
+    expect(heartbeat.success).toBe(true);
+    expect(
+      controlPlaneWrapperFrameSchema.safeParse({
+        type: 'heartbeat',
+        active: false,
+        degraded: false,
+        processes: [...inventory, { processId: 'p-overflow', status: 'running' }],
+      }).success
+    ).toBe(false);
+
+    const exitsBefore = test.exits.length;
+    const refused = start(test, ['sh', '-c', 'printf spawned'], { processId: 'p-overflow' });
+    expect(refused).toEqual({
+      ok: false,
+      code: 'capacity',
+      message: `At most ${SANDBOX_PROCESS_INVENTORY_MAX} processes can run at once`,
+    });
+    // No child was spawned for the refused start: no process entry and no exit.
+    expect(test.exec.liveProcesses).toBe(SANDBOX_PROCESS_INVENTORY_MAX);
+    expect(test.exec.inventory().some(entry => entry.processId === 'p-overflow')).toBe(false);
+    await Bun.sleep(50);
+    expect(test.exits).toHaveLength(exitsBefore);
+    await test.exec.abortAll();
+  }, 30_000);
+
+  it('admits a replacement after an exit and retains the completed replay', async () => {
+    const test = harness();
+    expect(
+      start(test, ['sh', '-c', 'printf done; sleep 30'], {
+        processId: 'p-completed',
+        timeoutMs: 0,
+      }).ok
+    ).toBe(true);
+    startMany(test, SANDBOX_PROCESS_INVENTORY_MAX - 1, 'live');
+    expect(test.exec.liveProcesses).toBe(SANDBOX_PROCESS_INVENTORY_MAX);
+
+    expect(
+      test.exec.signal({
+        type: 'sandbox.process.signal',
+        requestId: 'stop',
+        processId: 'p-completed',
+        signal: 'TERM',
+      }).ok
+    ).toBe(true);
+    await waitFor(() => test.exits.some(exit => exit.processId === 'p-completed'), 10_000);
+    await waitFor(() => test.exec.liveProcesses === SANDBOX_PROCESS_INVENTORY_MAX - 1);
+
+    const inventory = test.exec.inventory();
+    expect(inventory).toHaveLength(SANDBOX_PROCESS_INVENTORY_MAX - 1);
+    expect(inventory.some(entry => entry.processId === 'p-completed')).toBe(false);
+    const terminal = test.exec.replayTerminal();
+    expect(terminal.map(entry => entry.processId)).toContain('p-completed');
+    expect(terminal.find(entry => entry.processId === 'p-completed')?.exit.signal).toBe('SIGTERM');
+    const output = test.exec.readOutput('p-completed', 0, 1024);
+    expect(
+      Buffer.concat(output.map(chunk => Buffer.from(chunk.data, 'base64'))).toString('utf8')
+    ).toBe('done');
+    // A reconnect replays the same retained terminal result.
+    expect(test.exec.replayTerminal().map(entry => entry.processId)).toContain('p-completed');
+
+    expect(
+      start(test, ['sh', '-c', 'sleep 30'], { processId: 'p-replacement', timeoutMs: 0 }).ok
+    ).toBe(true);
+    expect(test.exec.liveProcesses).toBe(SANDBOX_PROCESS_INVENTORY_MAX);
+    await test.exec.abortAll();
+  }, 30_000);
+});
+
+describe('aggregate ring pressure', () => {
+  it('bounds small live rings after pruning an exited peer with a closed ring', async () => {
+    const aggregateRingBytes = 5_000;
+    const test = harness({ initialCreditBytes: 0, perProcessRingBytes: 8_000, aggregateRingBytes });
+    const write = 'dd if=/dev/zero bs=1024 count=1 2>/dev/null';
+    try {
+      expect(start(test, ['sh', '-c', write], { processId: 'p-done' }).ok).toBe(true);
+      await waitFor(() => test.exits.some(exit => exit.processId === 'p-done'));
+      for (let index = 0; index < 5; index += 1) {
+        const marker = path.join(workspace, `ready-${index}`);
+        expect(
+          start(test, ['sh', '-c', `${write}; touch "$1"; sleep 30`, 'sh', marker], {
+            processId: `p-${index}`,
+          }).ok
+        ).toBe(true);
+        await waitFor(() => fsSync.existsSync(marker));
+      }
+      // The combined live output alone exceeds the aggregate budget.
+      await waitFor(() => test.exec.ringBytes >= 4_000);
+      expect(test.exec.liveProcesses).toBe(5);
+      expect(test.exec.ringBytes).toBeLessThanOrEqual(aggregateRingBytes);
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
+});
+
+describe('sandbox exec error redaction', () => {
+  it('logs a fixed reason and never the private home path', async () => {
+    const blocker = path.join(root, 'not-a-directory');
+    await fs.writeFile(blocker, 'x');
+    const test = loggedHarness(path.join(blocker, 'workload-home'));
+    const outcome = start(test, ['sh', '-c', 'true']);
+    expect(outcome).toEqual({
+      ok: false,
+      code: 'unavailable',
+      message: 'The workload home is unavailable',
+    });
+    expect(test.logs).toEqual(['sandbox_exec_home_unavailable']);
+    expect(JSON.stringify(test.logs)).not.toContain(blocker);
+  });
+});

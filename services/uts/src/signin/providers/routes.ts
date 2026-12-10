@@ -9,9 +9,10 @@ import {
   refusalPage,
   returnPathOf,
 } from '../flows';
-import { messagePage, unavailablePage } from '../pages';
+import { appSignInHref, messagePage, unavailablePage } from '../pages';
 import { logMisconfigured } from './config';
 import { authorizationUrl, providerIdentity } from './exchange';
+import { specWithEndpoints } from './specs';
 
 /**
  * `GET /signin/oauth/<provider>/start` and the provider's callback (design 5.1). A provider that is
@@ -34,10 +35,31 @@ export async function handleProviderRequest(
   if (!provider.success) return null;
   const settings = methods.settings.providers[provider.data];
   if (settings.status === 'off') return null;
-  if (settings.status === 'unavailable') return unavailablePage(true);
+  if (settings.status === 'unavailable') {
+    const providerSpec = specWithEndpoints(provider.data, null);
+    const formPostCallback =
+      match[2] === 'callback' &&
+      providerSpec.protocol === 'oidc' &&
+      providerSpec.responseMode === 'form_post';
+    if (request.method === 'GET' && !formPostCallback) {
+      const url = new URL(request.url);
+      return unavailablePage(
+        true,
+        `${url.pathname}${url.search}`,
+        null,
+        appSignInHref(methods.config.environment)
+      );
+    }
+    return unavailablePage(true, null, null, appSignInHref(methods.config.environment));
+  }
   if (settings.status === 'misconfigured') {
     logMisconfigured(provider.data, settings.missing);
-    return messagePage('Sign in to Kilo', 'This sign-in method is not available.', 500, null);
+    return messagePage(
+      'Sign in to Kilo',
+      'This sign-in method is not available.',
+      500,
+      appSignInHref(methods.config.environment)
+    );
   }
   const { spec, credentials } = settings;
   const redirectUri = `${methods.config.endpoints.issuer}${utsProviderCallbackPath(provider.data)}`;
@@ -68,7 +90,8 @@ export async function handleProviderRequest(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: expected });
   }
   const params = formPost ? await readForm(request) : new URL(request.url).searchParams;
-  if (params === null) return refusalPage('invalid_state', null);
+  if (params === null)
+    return refusalPage('invalid_state', null, null, appSignInHref(methods.config.environment));
   const code = params.get('code');
   if (params.get('error') !== null || code === null) {
     // The user cancelled at the provider, or the provider refused; the flow expires unused.

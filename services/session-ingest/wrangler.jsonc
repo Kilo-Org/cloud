@@ -160,6 +160,13 @@
       "entrypoint": "FeedReader",
       "props": { "caller": "session-ingest" },
     },
+    // The durable worktree-deletion journal tombstones its sessions in Session Sync and carries a
+    // user rename into the hosted summary. services/sts/policy/session-ingest.yaml grants the
+    // `session-sync:hosted-lifecycle.write` scope over STS; the binding alone carries no authority.
+    {
+      "binding": "SESSION_SYNC",
+      "service": "session-sync",
+    },
   ],
   // The one named environment. Wrangler refuses any other `--env` instead of
   // resolving it to this production config and its bindings.

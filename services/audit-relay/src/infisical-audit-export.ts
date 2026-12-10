@@ -1,5 +1,10 @@
 import { SecretUnavailableError } from '@kilocode/secrets-client';
-import { getRegistryDOStub, type DailyProgress, type InfisicalAuditCursor } from './dos/RegistryDO';
+import {
+  getRegistryDOStub,
+  type DailyProgress,
+  type HourlyProgress,
+  type InfisicalAuditCursor,
+} from './dos/RegistryDO';
 import type { Env } from './env';
 import { gzipText, putImmutable, readAtMost } from './relay/archive';
 import { ingestAuditEvents } from './relay/axiom';
@@ -21,6 +26,7 @@ import {
   utcHourStart,
   InfisicalAuditFetchError,
   type FetchBudget,
+  type InfisicalWindow,
   type SanitizedInfisicalAuditLog,
 } from './relay/infisical-audit';
 import { secretsFor } from './secrets';
@@ -249,7 +255,9 @@ async function readArchivedPart(
 /**
  * One exact hourly part of a day. A recorded part is reused from its exact key;
  * otherwise the hour is fetched, archived, forwarded, and its key/digest is
- * checkpointed before the next hour. Peak memory is one hour, never one day.
+ * checkpointed before the next hour. A dense hour falls back to the same resumable
+ * per-slice checkpoints as the hourly stream (its part is then a small manifest
+ * referencing the slice keys, posted slice by slice). Peak memory is one slice.
  */
 async function ensureDailyPart(
   env: Env,
@@ -262,6 +270,7 @@ async function ensureDailyPart(
   http: typeof fetch,
   budget: FetchBudget
 ): Promise<void> {
+  const registry = getRegistryDOStub(env);
   const label = hourLabel(hour);
   const hourIso = hour.toISOString();
   const recorded = progress.hours[label];
@@ -274,33 +283,85 @@ async function ensureDailyPart(
       }
       await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget);
       recorded.posted = true;
-      await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
+      await registry.writeInfisicalAuditCursor(cursor);
     }
     return;
   }
   if (progress.gaps.includes(hourIso)) return;
-  const fetched = await fetchInfisicalAuditWindow(
-    baseUrl,
+  const hourSlices = (progress.hourSlices ??= {});
+  let sliceProgress = hourSlices[label];
+  if (sliceProgress === undefined) {
+    try {
+      const fetched = await fetchInfisicalAuditWindow(
+        baseUrl,
+        token,
+        hour,
+        addUtcHours(hour, 1),
+        http,
+        budget
+      );
+      const jsonl = infisicalJsonl(fetched.logs);
+      const digest = await sha256Hex(new TextEncoder().encode(jsonl));
+      const key = dailyPartKey(day, label, digest);
+      await putJsonl(env, key, jsonl, budget);
+      progress.hours[label] = {
+        key,
+        digest,
+        events: fetched.logs.length,
+        posted: fetched.logs.length === 0,
+      };
+      await registry.writeInfisicalAuditCursor(cursor);
+      await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);
+      progress.hours[label].posted = true;
+      await registry.writeInfisicalAuditCursor(cursor);
+      return;
+    } catch (error) {
+      if (isBudget(error)) {
+        // The next run resumes this hour slice by slice instead of restarting it whole.
+        hourSlices[label] = { hourStart: hourIso, slices: {}, gaps: [] };
+        await registry.writeInfisicalAuditCursor(cursor);
+        throw error;
+      }
+      if (!isPermanentWindowFailure(error)) throw error;
+      sliceProgress = { hourStart: hourIso, slices: {}, gaps: [] };
+      hourSlices[label] = sliceProgress;
+    }
+  }
+  if (sliceProgress === undefined) throw new Error('daily_slice_progress_missing');
+  const result = await fetchSlicedHour(
+    env,
     token,
+    baseUrl,
     hour,
-    addUtcHours(hour, 1),
+    cursor,
+    sliceProgress,
+    (sliceLabel, digest) => `${dailyDir(day)}hour-${label}-slice-${sliceLabel}-${digest}.jsonl.gz`,
+    'daily',
+    async madeProgress => {
+      if (madeProgress) cursor.dailyDeferredAttempts = 0;
+      if (sliceProgress.gaps.length > 0) rollbackDailyThrough(cursor, progress.day);
+      await registry.writeInfisicalAuditCursor(cursor);
+    },
     http,
     budget
   );
-  const jsonl = infisicalJsonl(fetched.logs);
-  const digest = await sha256Hex(new TextEncoder().encode(jsonl));
-  const key = dailyPartKey(day, label, digest);
-  await putJsonl(env, key, jsonl, budget);
-  progress.hours[label] = {
+  // A slice gap gaps the whole daily hour, exactly as a permanent whole-hour failure did;
+  // the caller records it and the finished slices stay archived as evidence.
+  if (result.gaps.length > 0) throw new InfisicalAuditFetchError('size');
+  const manifest = JSON.stringify({ hour: hourIso, slices: result.entries, gaps: [] });
+  const digest = await sha256Hex(new TextEncoder().encode(manifest));
+  const key = `${dailyDir(day)}hour-${label}-manifest-${digest}.json`;
+  assertDeadline(budget);
+  const stored = await putImmutable(
+    env.AUDIT_ARCHIVE,
     key,
-    digest,
-    events: fetched.logs.length,
-    posted: fetched.logs.length === 0,
-  };
-  await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
-  await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);
-  progress.hours[label].posted = true;
-  await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
+    new TextEncoder().encode(manifest),
+    'application/json'
+  );
+  if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
+  progress.hours[label] = { key, digest, events: result.events, posted: true };
+  delete hourSlices[label];
+  await registry.writeInfisicalAuditCursor(cursor);
 }
 
 /** Finishes one day: writes its manifest from the exact part checkpoint and clears progress. */
@@ -375,6 +436,7 @@ async function finishDay(
     );
     cursor.dailyProgress = null;
   }
+  cursor.dailyDeferredAttempts = 0;
   await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
   return { key, digest, events, parts: hours.length, gaps: gaps.length, capacityReached };
 }
@@ -478,6 +540,27 @@ export function coalesceThrough(
   return settled;
 }
 
+function hasDailyProgressGap(progress: DailyProgress): boolean {
+  return (
+    progress.gaps.length > 0 ||
+    Object.values(progress.hourSlices ?? {}).some(slice => slice.gaps.length > 0)
+  );
+}
+
+function rollbackDailyThrough(cursor: InfisicalAuditCursor, day: string): boolean {
+  if (cursor.dailyThrough === null || cursor.dailyThrough < day) return false;
+  const gapDays = cursor.dailyGaps.map(gap => `${gap}T00:00:00.000Z`);
+  gapDays.push(day);
+  cursor.dailyThrough = coalesceThrough(
+    cursor.dailyAnchor,
+    null,
+    cursor.dailyScannedThrough,
+    gapDays,
+    stepDay
+  );
+  return true;
+}
+
 function logGap(window: 'hourly' | 'daily', from: Date, error: unknown): void {
   console.error(
     JSON.stringify({
@@ -493,8 +576,199 @@ function isBudget(error: unknown): boolean {
   return error instanceof InfisicalAuditFetchError && error.stage === 'budget';
 }
 
-/** Delivers one hourly window: R2 first, pending checkpoint, then Axiom. */
-async function deliverHour(
+/** Slices of a dense hour: 12 five-minute windows, each archived and checkpointed in turn. */
+const HOURLY_SLICE_MS = 5 * 60 * 1000;
+const HOURLY_SLICES = 12;
+
+function hourlySliceKey(hour: Date, label: string, digest: string): string {
+  return `${INFISICAL_AUDIT_ARCHIVE_PREFIX}hourly-slices/${hour.toISOString().slice(0, 13)}/${label}-${digest}.jsonl.gz`;
+}
+
+function hourlyManifestKey(hour: Date, digest: string): string {
+  return `${INFISICAL_AUDIT_ARCHIVE_PREFIX}hourly/${hour.toISOString().slice(0, 13)}-manifest-${digest}.json`;
+}
+
+type SlicedHourResult = {
+  events: number;
+  bytes: number;
+  axiom: 'ok' | 'skipped';
+  entries: { label: string; key: string; digest: string; events: number }[];
+  gaps: string[];
+};
+
+/**
+ * One dense hour, slice by slice. Every finished slice is archived, forwarded to Axiom, and
+ * checkpointed before the next starts, so a run that exhausts its 100-request budget resumes
+ * where it stopped instead of restarting the hour forever, and no run ever holds more than
+ * one slice in memory. A slice that can never be exported is recorded as a slice-granularity
+ * gap in `progress.gaps` and the rest of the hour still archives.
+ */
+async function fetchSlicedHour(
+  env: Env,
+  token: string,
+  baseUrl: string,
+  hour: Date,
+  cursor: InfisicalAuditCursor,
+  progress: HourlyProgress,
+  sliceKeyFor: (label: string, digest: string) => string,
+  gapWindow: 'hourly' | 'daily',
+  checkpoint: (madeProgress: boolean) => Promise<void>,
+  http: typeof fetch,
+  budget: FetchBudget
+): Promise<SlicedHourResult> {
+  let axiom: 'ok' | 'skipped' = 'skipped';
+  let bytes = 0;
+  for (let index = 0; index < HOURLY_SLICES; index++) {
+    const label = String(index * 5).padStart(2, '0');
+    const sliceStart = new Date(hour.getTime() + index * HOURLY_SLICE_MS);
+    const sliceIso = sliceStart.toISOString();
+    const recorded = progress.slices[label];
+    if (recorded !== undefined) {
+      if (!recorded.posted) {
+        const logs = await readArchivedPart(env, recorded.key, budget);
+        if ((await digestOf(logs)) !== recorded.digest) {
+          throw new Error('hourly_slice_digest_mismatch');
+        }
+        if (
+          (await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget)) === 'ok'
+        )
+          axiom = 'ok';
+        recorded.posted = true;
+        await checkpoint(true);
+      }
+      continue;
+    }
+    if (progress.gaps.includes(sliceIso)) continue;
+    let fetched: InfisicalWindow;
+    let entry: HourlyProgress['slices'][string];
+    try {
+      fetched = await fetchInfisicalAuditWindow(
+        baseUrl,
+        token,
+        sliceStart,
+        new Date(sliceStart.getTime() + HOURLY_SLICE_MS),
+        http,
+        budget
+      );
+      const jsonl = infisicalJsonl(fetched.logs);
+      const digest = await sha256Hex(new TextEncoder().encode(jsonl));
+      const key = sliceKeyFor(label, digest);
+      // The archive write is part of the slice: a permanent archive size failure gaps
+      // only this slice, never the whole hour.
+      await putJsonl(env, key, jsonl, budget);
+      entry = { key, digest, events: fetched.logs.length, posted: fetched.logs.length === 0 };
+    } catch (error) {
+      if (!isPermanentWindowFailure(error)) {
+        // No slice, receipt, or gap advanced: persist the cursor as-is without
+        // resetting the caller's no-progress deferral counter.
+        await checkpoint(false);
+        throw error;
+      }
+      if (gapWindow === 'hourly' && hourlyGapCapacityReached(cursor, progress.hourStart))
+        throw error;
+      progress.gaps = addGap(progress.gaps, sliceIso);
+      logGap(gapWindow, sliceStart, error);
+      await checkpoint(true);
+      continue;
+    }
+    bytes += fetched.bytes;
+    progress.slices[label] = entry;
+    await checkpoint(true);
+    if (
+      (await postAxiom(env, entry.key, entry.digest, fetched.logs, cursor, http, budget)) === 'ok'
+    )
+      axiom = 'ok';
+    entry.posted = true;
+    await checkpoint(true);
+  }
+  const entries = Object.entries(progress.slices)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([label, entry]) => ({
+      label,
+      key: entry.key,
+      digest: entry.digest,
+      events: entry.events,
+    }));
+  return {
+    events: entries.reduce((total, entry) => total + entry.events, 0),
+    bytes,
+    axiom,
+    entries,
+    gaps: [...progress.gaps].sort(),
+  };
+}
+
+function hourlyGapCapacityReached(cursor: InfisicalAuditCursor, hour: string): boolean {
+  return cursor.hourlyGaps.length >= MAX_GAPS && !cursor.hourlyGaps.includes(hour);
+}
+
+/**
+ * One dense hour on the hourly stream. Slices deliver directly; the hour finalizes as a
+ * small manifest referencing them, never as one merged whole-hour object. A gapped hour
+ * also joins the hourly gap list, so the delivered boundary never crosses it.
+ */
+async function deliverHourSliced(
+  env: Env,
+  token: string,
+  baseUrl: string,
+  hour: Date,
+  cursor: InfisicalAuditCursor,
+  http: typeof fetch,
+  budget: FetchBudget
+): Promise<WindowExport> {
+  const registry = getRegistryDOStub(env);
+  const hourIso = hour.toISOString();
+  const progress =
+    cursor.hourlyProgress?.hourStart === hourIso
+      ? cursor.hourlyProgress
+      : { hourStart: hourIso, slices: {}, gaps: [] };
+  if (progress.gaps.length > 0 && hourlyGapCapacityReached(cursor, hourIso)) {
+    throw new InfisicalAuditFetchError('size');
+  }
+  cursor.hourlyProgress = progress;
+  const result = await fetchSlicedHour(
+    env,
+    token,
+    baseUrl,
+    hour,
+    cursor,
+    progress,
+    (label, digest) => hourlySliceKey(hour, label, digest),
+    'hourly',
+    async madeProgress => {
+      // Only an advancing slice, receipt, or gap resets the deferral counter: a budget
+      // throw that completed nothing must keep counting toward the exhausted failure.
+      if (madeProgress) cursor.hourlyDeferredAttempts = 0;
+      await registry.writeInfisicalAuditCursor(cursor);
+    },
+    http,
+    budget
+  );
+  const manifest = JSON.stringify({ hour: hourIso, slices: result.entries, gaps: result.gaps });
+  const digest = await sha256Hex(new TextEncoder().encode(manifest));
+  const key = hourlyManifestKey(hour, digest);
+  assertDeadline(budget);
+  const archive = await putImmutable(
+    env.AUDIT_ARCHIVE,
+    key,
+    new TextEncoder().encode(manifest),
+    'application/json'
+  );
+  if (archive === 'existing') await verifyExisting(env, key, manifest, 'json');
+  for (const gap of progress.gaps) {
+    if (!cursor.hourlySliceGaps.includes(gap)) cursor.hourlySliceGaps.push(gap);
+  }
+  if (progress.gaps.length > 0) cursor.hourlyGaps = addGap(cursor.hourlyGaps, hourIso);
+  cursor.hourlyProgress = null;
+  // No cursor write here: the run loop's settleHour write persists the cleared progress,
+  // the gap records, and the advanced scannedThrough in one state write, so a crash can
+  // never strand a finalized hour with its progress cleared but its boundary unadvanced
+  // (the slices and manifest are immutable and re-finalize identically on the next run).
+  return { events: result.events, bytes: result.bytes, archive, axiom: result.axiom, key };
+}
+
+/** Delivers one hourly window whole: R2 first, pending checkpoint, then Axiom. */
+async function deliverHourWhole(
   env: Env,
   token: string,
   baseUrl: string,
@@ -520,6 +794,38 @@ async function deliverHour(
   const axiom = await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);
   cursor.pendingHourly = null;
   return { events: fetched.logs.length, bytes: fetched.bytes, archive, axiom, key };
+}
+
+/**
+ * Delivers one hourly window. A whole-hour fetch that exhausts the run budget switches the
+ * hour to slice mode for the next run; one that fails permanently switches at once, so only
+ * the unexportable slice gaps instead of the whole hour.
+ */
+async function deliverHour(
+  env: Env,
+  token: string,
+  baseUrl: string,
+  hour: Date,
+  cursor: InfisicalAuditCursor,
+  http: typeof fetch,
+  budget: FetchBudget
+): Promise<WindowExport> {
+  if (cursor.hourlyProgress?.hourStart === hour.toISOString()) {
+    return deliverHourSliced(env, token, baseUrl, hour, cursor, http, budget);
+  }
+  try {
+    return await deliverHourWhole(env, token, baseUrl, hour, cursor, http, budget);
+  } catch (error) {
+    if (isBudget(error)) {
+      cursor.hourlyProgress = { hourStart: hour.toISOString(), slices: {}, gaps: [] };
+      await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
+      throw error;
+    }
+    if (isPermanentWindowFailure(error)) {
+      return deliverHourSliced(env, token, baseUrl, hour, cursor, http, budget);
+    }
+    throw error;
+  }
 }
 
 /**
@@ -563,21 +869,9 @@ export async function runInfisicalAuditExport(
   const cursor = await registry.readInfisicalAuditCursor();
   if (
     cursor.dailyProgress !== null &&
-    cursor.dailyProgress.gaps.length > 0 &&
-    cursor.dailyThrough !== null &&
-    cursor.dailyThrough >= cursor.dailyProgress.day
+    hasDailyProgressGap(cursor.dailyProgress) &&
+    rollbackDailyThrough(cursor, cursor.dailyProgress.day)
   ) {
-    const gapDays = [
-      ...cursor.dailyGaps.map(gapDay => `${gapDay}T00:00:00.000Z`),
-      cursor.dailyProgress.day,
-    ];
-    cursor.dailyThrough = coalesceThrough(
-      cursor.dailyAnchor,
-      null,
-      cursor.dailyScannedThrough,
-      gapDays,
-      stepDay
-    );
     await registry.writeInfisicalAuditCursor(cursor);
   }
   const baseUrl = env.INFISICAL_AUDIT_URL ?? INFISICAL_AUDIT_DEFAULT_URL;
@@ -669,8 +963,7 @@ export async function runInfisicalAuditExport(
     } catch (error) {
       logFailure('hourly', nextHour, error);
       if (isPermanentWindowFailure(error)) {
-        const known = cursor.hourlyGaps.includes(hourIso);
-        if (!known && cursor.hourlyGaps.length >= MAX_GAPS) {
+        if (hourlyGapCapacityReached(cursor, hourIso)) {
           logGap('hourly', nextHour, error);
           console.error(
             JSON.stringify({ event: 'infisical_audit.gap_capacity_reached', window: 'hourly' })
@@ -715,12 +1008,24 @@ export async function runInfisicalAuditExport(
 
   const dailyBudget: FetchBudget = createFetchBudget(100, 4 * 60 * 1000);
 
+  /** Checkpointed daily work, for the no-progress deferral bound below. */
+  const dailySignature = (): number => {
+    const progress = cursor.dailyProgress;
+    if (progress === null) return 0;
+    let signature = Object.keys(progress.hours).length * 100 + progress.gaps.length;
+    for (const hour of Object.values(progress.hourSlices ?? {})) {
+      signature += Object.keys(hour.slices).length + hour.gaps.length;
+    }
+    return signature;
+  };
+
   let nextDay =
     cursor.dailyProgress !== null ? new Date(cursor.dailyProgress.day) : normalDailyStart();
   while (!dailyDeferred && days < MAX_DAYS_PER_RUN) {
     if (nextDay.getTime() > yesterday.getTime()) break;
     const dayEnd = addUtcDays(nextDay, 1);
     const dayIso = nextDay.toISOString();
+    const daySignatureBefore = dailySignature();
     try {
       let progress: DailyProgress | null = cursor.dailyProgress;
       if (progress === null || progress.day !== dayIso) {
@@ -750,16 +1055,7 @@ export async function runInfisicalAuditExport(
         } catch (error) {
           if (!isPermanentWindowFailure(error)) throw error;
           activeProgress.gaps = addGap(activeProgress.gaps, hour.toISOString());
-          if (cursor.dailyThrough !== null && cursor.dailyThrough >= dayIso) {
-            const gapDays = [...cursor.dailyGaps.map(gapDay => `${gapDay}T00:00:00.000Z`), dayIso];
-            cursor.dailyThrough = coalesceThrough(
-              cursor.dailyAnchor,
-              null,
-              cursor.dailyScannedThrough,
-              gapDays,
-              stepDay
-            );
-          }
+          rollbackDailyThrough(cursor, dayIso);
           logGap('daily', hour, error);
           await registry.writeInfisicalAuditCursor(cursor);
         }
@@ -772,7 +1068,17 @@ export async function runInfisicalAuditExport(
     } catch (error) {
       logFailure('daily', nextDay, error);
       if (isBudget(error)) {
-        dailyDeferred = true;
+        // Bound no-progress deferrals like the hourly stream: a day whose checkpoints
+        // advanced (parts or slices) defers cleanly; one that made no progress at all
+        // fails visibly past the bound so the cron alert fires instead of stalling forever.
+        cursor.dailyDeferredAttempts =
+          dailySignature() > daySignatureBefore ? 0 : (cursor.dailyDeferredAttempts ?? 0) + 1;
+        await registry.writeInfisicalAuditCursor(cursor);
+        if ((cursor.dailyDeferredAttempts ?? 0) > MAX_HOURLY_DEFERRALS) {
+          failure = 'daily_budget_exhausted';
+        } else {
+          dailyDeferred = true;
+        }
         break;
       }
       failure = failure ?? infisicalExportErrorDetail(error);
@@ -781,24 +1087,25 @@ export async function runInfisicalAuditExport(
   }
 
   if (failure !== null) return { status: 'failed', detail: failure };
+  const pendingHourlyGap =
+    cursor.hourlyProgress !== null &&
+    cursor.hourlyProgress.gaps.length > 0 &&
+    !cursor.hourlyGaps.includes(cursor.hourlyProgress.hourStart);
   const pendingDailyGap =
     cursor.dailyProgress !== null &&
-    cursor.dailyProgress.gaps.length > 0 &&
-    cursor.dailyGaps.length < MAX_GAPS &&
-    !cursor.dailyGaps.includes(dayKey(new Date(cursor.dailyProgress.day)))
-      ? 1
-      : 0;
-  if (
-    incomplete ||
-    cursor.hourlyGaps.length > 0 ||
-    cursor.dailyGaps.length > 0 ||
-    (cursor.dailyProgress?.gaps.length ?? 0) > 0
-  ) {
+    hasDailyProgressGap(cursor.dailyProgress) &&
+    !cursor.dailyGaps.includes(dayKey(new Date(cursor.dailyProgress.day)));
+  const gaps =
+    cursor.hourlyGaps.length +
+    cursor.dailyGaps.length +
+    Number(pendingHourlyGap) +
+    Number(pendingDailyGap && cursor.dailyGaps.length < MAX_GAPS);
+  if (incomplete || gaps > 0) {
     return {
       status: 'incomplete',
       hours,
       days,
-      gaps: cursor.hourlyGaps.length + cursor.dailyGaps.length + pendingDailyGap,
+      gaps,
     };
   }
   return { status: 'ok', hours, days, deferred: deferred || dailyDeferred };

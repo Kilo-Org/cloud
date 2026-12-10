@@ -2,6 +2,8 @@ import {
   PreviewSessionInspectSchema,
   PreviewSessionIssueSchema,
   PreviewSessionVerifySchema,
+  UTS_PREVIEW_PARENT_ISSUED_AT_HEADER,
+  UTS_PREVIEW_PARENT_SID_HEADER,
   UTS_PREVIEW_SESSION_ISSUE_SCOPE,
   UTS_PREVIEW_SESSION_PATH,
   UTS_PREVIEW_SESSION_PREFIX,
@@ -90,7 +92,18 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
           : await resolveOrgAuthorityOrNull(deps.ports, binding.accountId, binding.orgId);
       return store.transaction(tx => verifyPreviewSession(tx, hash, host, authority));
     });
-    return claims ? jsonResponse(claims, 200) : localCredentialRefused();
+    if (!claims) return localCredentialRefused();
+    const { parentSid, parentIssuedAt, ...response } = claims;
+    return jsonResponse(
+      response,
+      200,
+      parentIssuedAt === null
+        ? {}
+        : {
+            [UTS_PREVIEW_PARENT_SID_HEADER]: parentSid,
+            [UTS_PREVIEW_PARENT_ISSUED_AT_HEADER]: String(parentIssuedAt),
+          }
+    );
   } catch {
     return localCredentialUnavailable();
   }

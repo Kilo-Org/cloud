@@ -2456,6 +2456,7 @@ describe('custom router user bearer acceptance', () => {
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: ORG_ID,
       amr: undefined,
+      tokenOrganizationId: ORG_ID,
     });
     expect(findServingCustomRouter).not.toHaveBeenCalled();
   });
@@ -2496,12 +2497,47 @@ describe('custom router user bearer acceptance', () => {
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: ORG_ID,
       amr: ['sso'],
+      tokenOrganizationId: ORG_ID,
     });
     expect(findServingCustomRouter).toHaveBeenLastCalledWith(
       expect.anything(),
       { type: 'org', id: ORG_ID },
       'team'
     );
+  });
+
+  it('binds sso_org: a mismatched signer is refused 403, matching and legacy admitted', async () => {
+    admitsInteractiveOrganizationCredential.mockImplementation(
+      async (_db: unknown, params: { ssoOrganizationId?: string }) =>
+        params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+    );
+    const decide = async (tokenClaims: Record<string, unknown>) =>
+      post(
+        CUSTOM_ROUTER_DECIDE_PATH,
+        decideBody({ model: 'kilo-auto/custom/org/team' }),
+        {
+          authorization: `Bearer ${await utsToken(tokenClaims)}`,
+          'X-KiloCode-OrganizationId': ORG_ID,
+        },
+        utsEnv()
+      );
+
+    const mismatched = await decide({ org: ORG_ID, amr: ['sso'], sso_org: 'org_other' });
+    expect(mismatched.status).toBe(403);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORG_ID,
+      amr: ['sso'],
+      tokenOrganizationId: ORG_ID,
+      ssoOrganizationId: 'org_other',
+    });
+
+    await decisionOf(await decide({ org: ORG_ID, amr: ['sso'], sso_org: 'org_target' }));
+    await decisionOf(await decide({ org: ORG_ID, amr: ['sso'] }));
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+      organizationId: ORG_ID,
+      amr: ['sso'],
+      tokenOrganizationId: ORG_ID,
+    });
   });
 
   it('bills an organization eval upload to the organization on a UTS token', async () => {

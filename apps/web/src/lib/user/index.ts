@@ -188,6 +188,7 @@ import {
   agent_briefing_preferences,
   cli_sessions_v2,
   cli_session_retirements,
+  web_session_signout_attempts,
 } from '@kilocode/db/schema';
 import { lockAccountErasure } from '@/lib/usage-analytics/routing-usage-lock';
 import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
@@ -1716,6 +1717,12 @@ export async function anonymizeCloudUserData(
       anthropic_user_profile_id: null,
     })
     .where(eq(kilocode_users.id, userId));
+
+  // Sign-out receipts only record that the account ended its sessions; erasure removes the
+  // user-linked identifiers they carry.
+  await tx
+    .delete(web_session_signout_attempts)
+    .where(eq(web_session_signout_attempts.kilo_user_id, userId));
 
   await tx
     .delete(cli_session_retirements)

@@ -38,6 +38,7 @@ import type { QueueAckResponse } from '../schemas.js';
 import { preflightPreparedInitialPromptModel } from '../../session/model-preflight.js';
 import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import {
   authorizeBotSession,
   botDependencyUnavailable,
@@ -113,7 +114,7 @@ export function createSessionExecutionV2Handlers() {
             cloudAgentSessionId: input.cloudAgentSessionId,
             expectedOrganizationId: ctx.botWorkGrant
               ? ctx.botWorkGrant.binding.organizationId
-              : ctx.utsSessionReaderOrganizationId,
+              : expectedSessionOrganizationId(ctx),
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
           const botMetadata = await authorizeBotExecution(ctx, sessionId, 'initiate');
@@ -175,7 +176,7 @@ export function createSessionExecutionV2Handlers() {
             cloudAgentSessionId: input.cloudAgentSessionId,
             expectedOrganizationId: ctx.botWorkGrant
               ? ctx.botWorkGrant.binding.organizationId
-              : ctx.utsSessionReaderOrganizationId,
+              : expectedSessionOrganizationId(ctx),
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
 

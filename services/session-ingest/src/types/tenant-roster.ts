@@ -21,6 +21,7 @@ export const rosterGrantSchema = z.strictObject({
   sid: z.uuid(),
   issuedAt: z.number().int().positive(),
   expiresAt: z.number().int().positive(),
+  kid: z.string().min(1).optional(),
   organizationId: z.uuid().nullable(),
 });
 

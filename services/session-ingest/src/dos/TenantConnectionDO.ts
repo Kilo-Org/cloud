@@ -117,7 +117,11 @@ export class TenantConnectionDO extends DurableObject<Env> {
       findKiloUserPepper(connectionString, grant.sub),
     ]);
     if (!browser.ok) return browser.status === 401 ? 'denied' : 'unavailable';
-    if (!cli.ok) return cli.status === 401 ? 'stale' : 'unavailable';
+    if (!cli.ok) {
+      if (cli.status !== 401) return 'unavailable';
+      closeWebSocketQuietly(selected.ws, 4401, 'Grant check refused');
+      return 'stale';
+    }
     if (!account || account.blocked) return 'denied';
     const id = crypto.randomUUID();
     const reply = Promise.withResolvers<boolean>();

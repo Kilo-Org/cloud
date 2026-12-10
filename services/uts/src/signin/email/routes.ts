@@ -25,6 +25,7 @@ import {
 import {
   EMAIL_ROUTE,
   EMAIL_ROUTE_FIELD,
+  appSignInHref,
   emailCheckPage,
   emailLinkLandingPage,
   escapeHtml,
@@ -38,7 +39,13 @@ import { requestNetwork } from '../network';
 import { isSameOriginPost } from '../requests';
 import { anonymousWriteRetryAfter } from '../limits';
 import { clientReturnOrigin } from '../form-action';
-import { emailReturnPath, openReturnPath, plainReturnPath } from '../device/continuation';
+import {
+  deviceFlowCookieCode,
+  deviceFlowOf,
+  emailReturnPath,
+  openReturnPath,
+  plainReturnPath,
+} from '../device/continuation';
 import { mailAddress, maskedAddress } from './address';
 import { emailHashes, newCode } from './codes';
 import type { RedeemedEmail, ResolvedEmailSignIn, SsoDispatch } from '../providers/store';
@@ -110,7 +117,8 @@ export function codeEntryPage(
   withCode: boolean,
   clientOrigin: string | null,
   message: string | null,
-  status = 200
+  status = 200,
+  nextHref: string | null = null
 ) {
   const address = maskedAddress(email);
   const intro = withCode
@@ -130,10 +138,14 @@ export function codeEntryPage(
     message === null
       ? ''
       : `<p id="email-code-error" class="notice notice-error" role="alert">${escapeHtml(message)}</p>\n`;
+  const next =
+    nextHref === null
+      ? ''
+      : `\n<p><a href="${escapeHtml(nextHref)}" class="back-link">Start sign-in again</a></p>`;
   return page(
     'Check your email',
     'email-code',
-    `${note}<p>${escapeHtml(intro)}</p>\n${form}`,
+    `${note}<p>${escapeHtml(intro)}</p>\n${form}${next}`,
     status,
     clientOrigin
   );
@@ -143,12 +155,12 @@ export function codeEntryPage(
  * The answer to a link with its token in the query, the form before the fragment. It shows no
  * token, and `no-referrer` keeps the page's URL out of the `Referer` of its script request.
  */
-function queryLinkPage(): Response {
+function queryLinkPage(nextHref: string | null = null): Response {
   const response = messagePage(
     'Sign in to Kilo',
     'This link has expired. Request a new link.',
     400,
-    null
+    nextHref
   );
   response.headers.set('Referrer-Policy', 'no-referrer');
   return response;
@@ -206,18 +218,24 @@ export async function handleEmailRequest(
   }
   const setting = methods.email;
   if (setting.status === 'off') return null;
-  if (setting.status === 'unavailable') return unavailablePage(true);
+  if (setting.status === 'unavailable')
+    return unavailablePage(true, null, null, appSignInHref(methods.config.environment));
   if (setting.status === 'misconfigured') {
     logMisconfigured('email', setting.missing);
-    return messagePage('Sign in to Kilo', 'Email sign-in is not available.', 500, null);
+    return messagePage(
+      'Sign in to Kilo',
+      'Email sign-in is not available.',
+      500,
+      appSignInHref(methods.config.environment)
+    );
   }
   const { hashKey, delivery } = setting;
   const { environment, endpoints } = methods.config;
 
   if (pathname === UTS_EMAIL_LINK_PATH && request.method === 'GET') {
     return new URL(request.url).searchParams.has('token')
-      ? queryLinkPage()
-      : emailLinkLandingPage();
+      ? queryLinkPage(appSignInHref(environment))
+      : emailLinkLandingPage(appSignInHref(environment));
   }
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
@@ -246,6 +264,7 @@ export async function handleEmailRequest(
       } catch (error) {
         return unavailablePage(classifyFailure(error, 'sso_lookup') === 'retryable', returnTo);
       }
+      if (dispatch === 'unavailable') return unavailablePage(true, returnTo);
       // An org that enforces SSO optionally keeps the email beside it, so an account that signs in
       // with its email only (or whose identity provider is down) is not pushed at WorkOS with no
       // way back; the email form there still passes every check of this branch.
@@ -292,7 +311,10 @@ export async function handleEmailRequest(
     // Only the device page's sign-in returns with the tab's code. The stored target keeps the
     // sign-in hint: a failure page's way back shows the hinted form again, and only a completed
     // sign-in drops it (`completedReturnPath` on the `signed_in` redirect).
-    const storedReturnTo = await emailReturnPath(hashKey, returnTo, form.get('device_code'));
+    const flow = deviceFlowOf(returnTo);
+    const deviceCode =
+      flow === null ? form.get('device_code') : deviceFlowCookieCode(request, flow);
+    const storedReturnTo = await emailReturnPath(hashKey, returnTo, deviceCode);
     try {
       stored = await methods.store(async store =>
         store.startEmail({
@@ -304,6 +326,7 @@ export async function handleEmailRequest(
           binderHash: await sha256(binder),
           returnTo: storedReturnTo,
           clientIp: network.clientIp,
+          turnstilePassed: delivery.kind === 'mailgun',
         })
       );
     } catch (error) {
@@ -323,6 +346,22 @@ export async function handleEmailRequest(
       code: stored.withCode ? code : null,
       expiresAt: stored.expiresAt,
     });
+    // Only a delivered start supersedes the code already in the inbox; a failed send exhausts
+    // just this start. A settlement failure leaves both codes valid, which only widens, so it
+    // is logged and never fails a mail the user already holds.
+    await methods
+      .store(async store => {
+        await store.settleEmailStart?.({
+          emailHash,
+          id: stored.id,
+          delivered: sent === 'sent',
+        });
+      })
+      .catch((error: unknown) =>
+        console.error(
+          JSON.stringify({ event: 'uts.signin.mail_settle_failed', error: String(error) })
+        )
+      );
     if (sent !== 'sent') {
       console.error(JSON.stringify({ event: 'uts.signin.mail_failed', result: sent }));
       return upstreamFailurePage(sent === 'retryable', returnTo);
@@ -347,7 +386,12 @@ export async function handleEmailRequest(
     const email = mailAddress(form.get('email'));
     const code = form.get('code')?.trim() ?? '';
     if (email === null || !CODE_FORMAT.test(code)) {
-      return messagePage('Sign in to Kilo', 'Enter the six-digit code from the email.', 400, null);
+      return messagePage(
+        'Sign in to Kilo',
+        'Enter the six-digit code from the email.',
+        400,
+        appSignInHref(environment)
+      );
     }
     const { emailHash, codeHash } = await emailHashes(hashKey, email, code);
     let result;
@@ -363,7 +407,12 @@ export async function handleEmailRequest(
         })
       );
     } catch (error) {
-      return unavailablePage(classifyFailure(error, 'email_code') === 'retryable');
+      return unavailablePage(
+        classifyFailure(error, 'email_code') === 'retryable',
+        null,
+        null,
+        appSignInHref(environment)
+      );
     }
     if (result.outcome === 'redeemed_email') {
       const resolved = await completeRedeemedEmail(methods, result, 'email_code', {
@@ -401,18 +450,30 @@ export async function handleEmailRequest(
           environment
         ),
         message,
-        400
+        400,
+        result.entriesLeft > 0
+          ? null
+          : result.returnTo === null
+            ? appSignInHref(environment)
+            : plainReturnPath(result.returnTo)
       );
     }
-    if (result.outcome === 'codes_stopped') return refusalPage('codes_stopped', null);
-    if (result.outcome === 'network_limited') return refusalPage('network_limited', null);
-    return refusalPage(result.outcome, plainReturnPath(result.returnTo));
+    if (result.outcome === 'codes_stopped')
+      return refusalPage('codes_stopped', null, null, appSignInHref(environment));
+    if (result.outcome === 'network_limited')
+      return refusalPage('network_limited', null, null, appSignInHref(environment));
+    return refusalPage(
+      result.outcome,
+      plainReturnPath(result.returnTo),
+      null,
+      appSignInHref(environment)
+    );
   }
 
   const step = LinkStepSchema.safeParse(form.get('step'));
   const token = form.get('token');
   if (!step.success || token === null || !isRandomCredential(token)) {
-    return refusalPage('invalid_link', null);
+    return refusalPage('invalid_link', null, null, appSignInHref(environment));
   }
   const linkHash = await sha256(token);
   const binder = flowBinder(request, emailCookieName(linkHash));
@@ -421,9 +482,26 @@ export async function handleEmailRequest(
     try {
       read = await methods.store(store => store.readEmailLink(linkHash));
     } catch (error) {
-      return unavailablePage(classifyFailure(error, 'email_link_page') === 'retryable');
+      if (classifyFailure(error, 'email_link_page') === 'retryable') {
+        // The token is unconsumed at review, so the same POST can retry it; a GET link cannot.
+        const response = page(
+          'Sign in to Kilo',
+          'message',
+          `<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>
+<form method="post" action="${UTS_EMAIL_LINK_PATH}" id="email-link-retry-form">
+<input type="hidden" name="step" value="review">
+<input type="hidden" name="token" value="${escapeHtml(token)}">
+<button type="submit">Try again</button>
+</form>
+<p><a href="${escapeHtml(appSignInHref(environment))}" class="back-link">Start sign-in again</a></p>`,
+          503
+        );
+        response.headers.set('Retry-After', '2');
+        return response;
+      }
+      return unavailablePage(false, null, null, appSignInHref(environment));
     }
-    if (read === null) return refusalPage('invalid_link', null);
+    if (read === null) return refusalPage('invalid_link', null, null, appSignInHref(environment));
     const sameBrowser = binder !== null && sameBytes(await sha256(binder), read.binderHash);
     return linkConfirmPage(
       token,
@@ -448,7 +526,12 @@ export async function handleEmailRequest(
       })
     );
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'email_link') === 'retryable');
+    return unavailablePage(
+      classifyFailure(error, 'email_link') === 'retryable',
+      null,
+      null,
+      appSignInHref(environment)
+    );
   }
   if (result.outcome === 'redeemed_email') {
     const resolved = await completeRedeemedEmail(methods, result, 'email_link', {
@@ -486,12 +569,14 @@ export async function handleEmailRequest(
       'Sign in to Kilo',
       'This sign-in link was requested in another browser. Open the link from the email again to confirm.',
       409,
-      null
+      appSignInHref(environment)
     );
   }
   return refusalPage(
     result.outcome,
-    result.outcome === 'invalid_link' ? null : plainReturnPath(result.returnTo)
+    result.outcome === 'invalid_link' ? null : plainReturnPath(result.returnTo),
+    null,
+    appSignInHref(environment)
   );
 }
 
@@ -510,8 +595,9 @@ async function completeRedeemedEmail(
     if (expectedAccount === undefined) {
       const resolved = await resolve({ provider: 'email', subject: proof.email });
       if (resolved.outcome !== 'ready') {
-        // A verified mailbox with no account gets the create card, with no second Turnstile and
-        // no second email: the start that sent the code or link already passed the check.
+        // A verified mailbox with no account gets the create card with no second email. The card
+        // skips its own Turnstile only when the redeemed challenge's start passed one: a native
+        // start proved the device instead, so its card still runs the check.
         if (resolved.outcome === 'missing' && methods.create !== undefined) {
           const pending = await methods.store(store =>
             store.beginSignUp({
@@ -521,8 +607,7 @@ async function completeRedeemedEmail(
               email: proof.email,
               emailProven: true,
               method,
-              turnstilePassed:
-                methods.email.status === 'on' && methods.email.delivery.kind === 'mailgun',
+              turnstilePassed: proof.turnstilePassed,
               returnTo: proof.returnTo,
               clientId: null,
               hostedDomain: null,
@@ -537,7 +622,8 @@ async function completeRedeemedEmail(
           proof.returnTo,
           proof.email,
           false,
-          'signup_unavailable'
+          'signup_unavailable',
+          methods.settings.sso.status === 'on'
         );
       }
       expectedAccount = resolved.accountId;

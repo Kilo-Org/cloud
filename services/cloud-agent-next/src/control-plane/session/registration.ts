@@ -428,5 +428,8 @@ export function buildControlPlaneSessionRegistration(
     credentials,
     sandboxSelection: { ...sandboxSelection, containment },
     ...(metadata.environment ? { environment: metadata.environment } : {}),
+    ...(metadata.profile?.resolvedProfileId
+      ? { profileId: metadata.profile.resolvedProfileId }
+      : {}),
   };
 }

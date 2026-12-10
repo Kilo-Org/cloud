@@ -4,6 +4,7 @@ import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress
 import {
   AWS_STACK_PROXY_FRESHNESS_MS,
   AWS_STACK_PROXY_HEARTBEAT_MS,
+  AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES,
   AWS_STACK_PROXY_PROTOCOL_VERSION,
   AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS,
   awsStackProxyInstallationIdSchema,
@@ -21,6 +22,7 @@ import {
 } from '@kilocode/worker-utils/egress-audit';
 import { cleanEgressHeaders } from '@kilocode/worker-utils/egress-http';
 import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
+import { parseControlPlaneCredential } from '@kilocode/worker-utils/control-plane-credential';
 import { STANDARD_SCM_HOSTS } from '@kilocode/worker-utils/scm-capability-contract';
 import { ControlPlaneUnavailable } from './egress-lease.js';
 import { createGrantRegistry } from './grants.js';
@@ -71,6 +73,159 @@ export function workerOrigin(value: string): URL {
   )
     throw new Error('Invalid Kilo origin');
   return origin;
+}
+
+/**
+ * GraphQL bodies are the only sandbox payload the proxy buffers. Four in flight at the 6 MiB
+ * policy cap hold about 88 MiB at peak (body, base64 string and JSON frame per request), which
+ * the proxy host serves next to normal traffic. A burst above this fails that request fast
+ * instead of queueing, so the buffered bytes stay bounded process-wide.
+ */
+export const MAX_BODY_CARRYING_DECISIONS = 4;
+/** A stalled body read would hold its decision slot until the request's 120 s deadline. */
+const BODY_READ_DEADLINE_MS = 15_000;
+/** Bodies start small and grow to the cap, so a short query does not reserve 6 MiB. */
+const INITIAL_BODY_BUFFER_BYTES = 64 * 1024;
+
+/** The proxy runs one link, so a module counter is the process-wide in-flight count. */
+let bodyDecisions = 0;
+
+/** Why a managed body could not be read; logged as a stable code, never with the body. */
+type BodyReadFailure = 'read_deadline' | 'read_overflow' | 'read_error';
+
+/**
+ * The body the token service's GitHub policy inspects, for the one request kind that needs it.
+ * Only a managed GitHub GraphQL POST qualifies; every other SCM request keeps streaming upstream.
+ */
+type DecisionBody =
+  /** The policy reads no body. */
+  | { kind: 'none' }
+  /** The body is carried with the decision. */
+  | { kind: 'body'; contentType: string; bytes: Uint8Array<ArrayBuffer> }
+  /** The policy needs the body but the link cannot carry it; the stream is still intact. */
+  | { kind: 'omitted' }
+  /** Reading consumed the stream, so the request cannot be forwarded. */
+  | { kind: 'unreadable'; reason: BodyReadFailure }
+  /** Too many bodies are in flight; refusing now keeps memory bounded. */
+  | { kind: 'overloaded' };
+
+/**
+ * One stable, body-free event per refused managed body, so operators can count these separately
+ * from other 502 and 503 responses.
+ */
+function logBodyRefusal(reason: 'in_flight_limit' | BodyReadFailure): void {
+  console.warn(JSON.stringify({ event: 'aws_stack_proxy_graphql_body_refused', reason }));
+}
+
+function isGitHubGraphqlPost(request: Request, target: URL): boolean {
+  return (
+    request.method === 'POST' &&
+    target.hostname === 'api.github.com' &&
+    target.pathname === '/graphql'
+  );
+}
+
+/**
+ * True when the request presents the sandbox-facing GitHub credential the Worker's AWS admission
+ * accepts: a `kcp1` control credential with purpose `github`. Only that alias resolves to the
+ * managed capability whose body the token service inspects; the sandbox's own credential must
+ * keep its body between the proxy and GitHub.
+ */
+function presentsGitHubAlias(headers: Headers): boolean {
+  const managed = (alias: string | undefined) =>
+    alias !== undefined && parseControlPlaneCredential(alias)?.purpose === 'github';
+  const carrier = headers.get('authorization')?.trim();
+  const api = carrier?.match(/^(?:token|bearer)[ \t]+(\S+)$/i);
+  if (managed(api?.[1])) return true;
+  const basic = carrier?.match(/^basic[ \t]+(\S+)$/i);
+  if (!basic) return false;
+  const decoded = Buffer.from(basic[1], 'base64').toString('utf8');
+  const separator = decoded.indexOf(':');
+  return (
+    separator !== -1 &&
+    decoded.slice(0, separator) === 'x-access-token' &&
+    managed(decoded.slice(separator + 1))
+  );
+}
+
+type BodyRead =
+  | { kind: 'bytes'; bytes: Uint8Array<ArrayBuffer> }
+  | { kind: 'failed'; reason: BodyReadFailure };
+
+/** Reads a body into one growable buffer while applying `maxBytes` and a read deadline. */
+async function readBodyBounded(
+  body: ReadableStream<Uint8Array>,
+  maxBytes: number
+): Promise<BodyRead> {
+  const reader = body.getReader();
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<'expired'>(resolve => {
+    deadline = setTimeout(() => resolve('expired'), BODY_READ_DEADLINE_MS);
+  });
+  let buffer = new Uint8Array(Math.min(INITIAL_BODY_BUFFER_BYTES, maxBytes));
+  let total = 0;
+  try {
+    for (;;) {
+      const read = await Promise.race([reader.read(), expired]);
+      if (read === 'expired') return { kind: 'failed', reason: 'read_deadline' };
+      if (read.done) break;
+      const value = read.value;
+      if (value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) return { kind: 'failed', reason: 'read_overflow' };
+      if (total + value.byteLength > buffer.byteLength) {
+        const next = new Uint8Array(
+          Math.min(maxBytes, Math.max(buffer.byteLength * 2, total + value.byteLength))
+        );
+        next.set(buffer.subarray(0, total));
+        buffer = next;
+      }
+      buffer.set(value, total);
+      total += value.byteLength;
+    }
+  } catch {
+    return { kind: 'failed', reason: 'read_error' };
+  } finally {
+    clearTimeout(deadline);
+    reader.cancel().catch(() => {});
+  }
+  return {
+    kind: 'bytes',
+    bytes: total === buffer.byteLength ? buffer : buffer.slice(0, total),
+  };
+}
+
+/** Drops a stream the link never read; a carried or failed body is already consumed. */
+async function discardUnreadBody(request: Request): Promise<void> {
+  const body = request.body;
+  if (body !== null && !body.locked) await body.cancel().catch(() => {});
+}
+
+/**
+ * Reads the JSON body of a managed GitHub GraphQL POST so the Worker can apply the capability's
+ * repository-binding policy. A declared body over the cap stays on the stream: the Worker decides
+ * without it, and a managed capability fails closed while an unmanaged request forwards intact.
+ */
+async function decisionBody(request: Request, target: URL): Promise<DecisionBody> {
+  if (!isGitHubGraphqlPost(request, target)) return { kind: 'none' };
+  if (!presentsGitHubAlias(request.headers)) return { kind: 'none' };
+  const contentType = request.headers.get('content-type');
+  if (contentType?.split(';', 1)[0].trim().toLowerCase() !== 'application/json')
+    return { kind: 'none' };
+  if (!request.body) return { kind: 'omitted' };
+  const declared = request.headers.get('content-length');
+  if (
+    declared !== null &&
+    (!/^[0-9]+$/.test(declared) || Number(declared) > AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES)
+  )
+    return { kind: 'omitted' };
+  if (bodyDecisions >= MAX_BODY_CARRYING_DECISIONS) return { kind: 'overloaded' };
+  bodyDecisions += 1;
+  const read = await readBodyBounded(request.body, AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES);
+  if (read.kind === 'failed') {
+    bodyDecisions -= 1;
+    return { kind: 'unreadable', reason: read.reason };
+  }
+  return { kind: 'body', contentType, bytes: read.bytes };
 }
 
 /**
@@ -278,25 +433,52 @@ export function createStackLink(input: {
       const value = request.headers.get(name);
       return value === null ? [] : [[name, value] as [typeof name, string]];
     });
-    const reply = await ask(
-      'scm_result',
-      id => ({
-        type: 'scm',
-        id,
-        sandboxId: grant.sandboxId,
-        allocationId: grant.allocationId,
-        method: request.method,
-        url: target.href,
-        headers: credentials,
-      }),
-      signal
-    ).catch((error: unknown) => {
-      if (error instanceof UnsendableRequest) return undefined;
-      throw error;
-    });
+    const body = await decisionBody(request, target);
+    if (body.kind === 'overloaded') {
+      logBodyRefusal('in_flight_limit');
+      return new Response(null, { status: 503 });
+    }
+    if (body.kind === 'unreadable') {
+      logBodyRefusal(body.reason);
+      await discardUnreadBody(request);
+      return new Response(null, { status: 502 });
+    }
+    let reply: Extract<AwsStackProxyWorkerMessage, { type: 'scm_result' }> | undefined;
+    try {
+      reply = await ask(
+        'scm_result',
+        id => ({
+          type: 'scm',
+          id,
+          sandboxId: grant.sandboxId,
+          allocationId: grant.allocationId,
+          method: request.method,
+          url: target.href,
+          headers: credentials,
+          ...(body.kind === 'body'
+            ? {
+                body: {
+                  contentType: body.contentType,
+                  base64: Buffer.from(
+                    body.bytes.buffer,
+                    body.bytes.byteOffset,
+                    body.bytes.byteLength
+                  ).toString('base64'),
+                },
+              }
+            : {}),
+        }),
+        signal
+      ).catch((error: unknown) => {
+        if (error instanceof UnsendableRequest) return undefined;
+        throw error;
+      });
+    } finally {
+      if (body.kind === 'body') bodyDecisions -= 1;
+    }
     const result = reply?.result ?? { kind: 'deny', status: 400 };
     if (result.kind === 'deny') {
-      await request.body?.cancel();
+      await discardUnreadBody(request);
       return new Response(null, { status: result.status });
     }
     const headers = cleanEgressHeaders(request.headers);
@@ -305,7 +487,7 @@ export function createStackLink(input: {
     const options: RequestInit & { duplex: 'half' } = {
       method: request.method,
       headers,
-      body: request.body,
+      body: body.kind === 'body' ? body.bytes : request.body,
       duplex: 'half',
       redirect: 'manual',
       signal,

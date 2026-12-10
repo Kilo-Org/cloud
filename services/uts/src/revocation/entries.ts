@@ -16,7 +16,17 @@ export const FEED_MAX_ENTRIES = 50_000;
 const EpochMs = z.number().int().positive();
 
 const ID_KINDS = REVOCATION_KINDS.filter((kind): kind is IdKind => kind !== 'subject');
-const EntryShape = { id: z.string().min(1).max(255), revokedAt: EpochMs, expiresAt: EpochMs };
+const EntryShape = {
+  // PostgreSQL `varchar(255)` counts Unicode code points, so a non-BMP id can take 510 UTF-16
+  // code units; counting code units only would refuse SQL-valid rows and stop every backfill.
+  id: z
+    .string()
+    .min(1)
+    .max(510)
+    .refine(value => Array.from(value).length <= 255, 'id exceeds 255 code points'),
+  revokedAt: EpochMs,
+  expiresAt: EpochMs,
+};
 
 /**
  * One revocation-feed entry, as `uts.revocations` holds it (design 5.6), with times in epoch

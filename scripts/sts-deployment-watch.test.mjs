@@ -180,7 +180,7 @@ test('the runbook links name headings that services/sts/README.md has', () => {
   }
   assert.match(
     DEPLOY_OWNER,
-    /`deploy-production\.yml` \(policy `ci-deploy-cloud`\), a production `deploy-workers\.yml` dispatch/
+    /`deploy-production\.yml` \(policy `ci-deploy-sts`\), a production `deploy-workers\.yml` dispatch/
   );
   assert.match(DEPLOY_OWNER, /production pin from `worker-version-deploy\.yml`/);
 });
@@ -285,12 +285,12 @@ const pinRun = {
 const pinAttempt = `${pinRun.id}:${pinRun.run_attempt}`;
 const pinAttemptUrl = `${pinRun.html_url}/attempts/${pinRun.run_attempt}`;
 const pinDeploymentId = '01234567-89ab-4def-89ab-0123456789ab';
-const pinnedJob = readWorkflow('deploy-workers').jobs['deploy-pinned-version'];
+const pinnedJob = readWorkflow('deploy-sts').jobs.deploy;
 const pinDeployStep = pinnedJob.steps.find(step => step.id === 'pin');
 const pinStep = pinnedJob.steps.find(step => step.name.startsWith('Record STS deployment '));
 const pinJob = {
   ...job(
-    `deploy / ${pinnedJob.name.replace('${{ inputs.pinned_worker }}', 'sts')}`,
+    `deploy-sts / ${pinnedJob.name}`,
     '2026-11-27T11:50:00Z',
     '2026-11-27T11:52:00Z',
     'failure'

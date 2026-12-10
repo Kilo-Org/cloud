@@ -1,4 +1,5 @@
 import {
+  feedOfFeedKid,
   signerOfTokenKid,
   UTS_FEED_COUNT,
   UTS_SIGNER_COUNT,
@@ -56,19 +57,19 @@ export const HELD_KEYS_STORE_MS = 10 * 60 * 1000;
 
 export type HeldSignerKeys = { keys: UtsPublicJwk[]; readAt: number };
 
+const StoredHeldKeysEntrySchema = z.strictObject({
+  keys: z.array(UtsPublicJwkSchema).min(1),
+  readAt: z.number().int().positive(),
+});
+
 /**
- * The held signer keys as a shard stores them: one entry per signer, in signer order, each `kid` a
- * token `kid` of its signer. Public keys only. The feed objects' keys stay in memory only.
+ * The held signer keys as a shard stores them under `held-keys`: one entry per signer, in signer
+ * order, each `kid` a token `kid` of its signer. Public keys only. This is exactly the blob every
+ * release since the key set was stored reads, so rolling the mint Worker back keeps its held
+ * signer keys.
  */
-export const StoredHeldKeysSchema = z
-  .array(
-    z
-      .strictObject({
-        keys: z.array(UtsPublicJwkSchema).min(1),
-        readAt: z.number().int().positive(),
-      })
-      .nullable()
-  )
+export const StoredSignerKeysSchema = z
+  .array(StoredHeldKeysEntrySchema.nullable())
   .length(UTS_SIGNER_COUNT)
   .refine(
     held =>
@@ -78,6 +79,30 @@ export const StoredHeldKeysSchema = z
       ),
     'every kid must be a token kid of its signer'
   );
+
+/** The held feed keys, stored under their own `held-feed-keys` entry in the same format. */
+export const StoredFeedKeysSchema = z
+  .array(StoredHeldKeysEntrySchema.nullable())
+  .length(UTS_FEED_COUNT)
+  .refine(
+    held =>
+      held.every(
+        (entry, feed) => entry === null || entry.keys.every(key => feedOfFeedKid(key.kid) === feed)
+      ),
+    'every kid must be a feed kid of its feed object'
+  );
+
+/** The signer keys a shard stored, or null when the blob is not a signer array. */
+export function readStoredSignerKeys(stored: unknown): ReadonlyArray<HeldSignerKeys | null> | null {
+  const parsed = StoredSignerKeysSchema.safeParse(stored);
+  return parsed.success ? parsed.data : null;
+}
+
+/** The feed keys a shard stored, or null when the blob is not a feed array. */
+export function readStoredFeedKeys(stored: unknown): ReadonlyArray<HeldSignerKeys | null> | null {
+  const parsed = StoredFeedKeysSchema.safeParse(stored);
+  return parsed.success ? parsed.data : null;
+}
 
 /** Each key object's last good keys, which stand in for its failed calls for 24 hours. */
 export type HeldKeys = {
@@ -100,8 +125,8 @@ export type ReadSigners = (startedAt: number) => Promise<SignerAnswers>;
  */
 export type SignerKeysCache = {
   held: HeldKeys;
-  /** The held signer keys as last stored, and when; null until this shard instance stores them. */
-  stored: { held: ReadonlyArray<HeldSignerKeys | null>; at: number } | null;
+  /** The held keys as last stored, and when; null until this shard instance stores them. */
+  stored: { held: HeldKeys; at: number } | null;
   copy: { answer: SignerKeysAnswer; readAt: number } | null;
   read: { status: 'idle' } | { status: 'reading'; startedAt: number };
 };
@@ -121,22 +146,16 @@ const kidsOf = (entry: HeldSignerKeys | null | undefined) =>
   entry?.keys.map(key => key.kid).join(' ') ?? '';
 
 /**
- * The held signer keys a shard must store at `now`, or null when its stored copy still stands: no
- * signer keys are held, or a copy under 10 minutes old lists the same kids for every signer.
+ * The held keys a shard must store at `now`, or null when its stored copy still stands: no keys
+ * are held, or a copy under 10 minutes old lists the same kids for every object.
  */
-export function heldKeysToStore(
-  cache: SignerKeysCache,
-  now: number
-): ReadonlyArray<HeldSignerKeys | null> | null {
-  const held = cache.held.signers;
-  const { stored } = cache;
-  if (held.every(entry => entry === null)) return null;
-  if (
-    stored !== null &&
-    now - stored.at < HELD_KEYS_STORE_MS &&
-    held.every((entry, signer) => kidsOf(entry) === kidsOf(stored.held[signer]))
-  ) {
-    return null;
+export function heldKeysToStore(cache: SignerKeysCache, now: number): HeldKeys | null {
+  const { held, stored } = cache;
+  const entries = [...held.signers, ...held.feeds];
+  if (entries.every(entry => entry === null)) return null;
+  if (stored !== null && now - stored.at < HELD_KEYS_STORE_MS) {
+    const earlier = [...stored.held.signers, ...stored.held.feeds];
+    if (entries.every((entry, index) => kidsOf(entry) === kidsOf(earlier[index]))) return null;
   }
   return held;
 }
@@ -233,10 +252,15 @@ export function combineSignerKeys(
 ): { answer: SignerKeysAnswer; held: HeldKeys } {
   const signers = combineObjects('signer', answers.signers, held.signers, readAt, now);
   const feeds = combineObjects('feed', answers.feeds, held.feeds, readAt, now);
+  const heldSigners = new Set(signers.heldFallback);
+  const incompleteSigners = signers.entries.flatMap((entry, signer) =>
+    entry.status !== 'ok' || heldSigners.has(signer) ? [signer] : []
+  );
   return {
     answer: {
       signers: asSignerEntries(signers.entries),
       ...(signers.heldFallback.length === 0 ? {} : { heldSigners: signers.heldFallback }),
+      ...(incompleteSigners.length === 0 ? {} : { incompleteSigners }),
       feeds: asFeedEntries(feeds.entries),
     },
     held: { signers: signers.held, feeds: feeds.held },
@@ -262,6 +286,8 @@ async function waitForRead(cache: SignerKeysCache, startedAt: number): Promise<S
   return {
     signers: asSignerEntries(fromHeld(cache.held.signers)),
     ...(heldSigners.length === 0 ? {} : { heldSigners }),
+    // No signer answered this read, so no signer's keys are this read's answer.
+    incompleteSigners: Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => signer),
     feeds: asFeedEntries(fromHeld(cache.held.feeds)),
   };
 }
@@ -411,6 +437,9 @@ export async function signerKeysRead(
     answer: {
       signers: read.answer.signers,
       ...(read.answer.heldSigners === undefined ? {} : { heldSigners: read.answer.heldSigners }),
+      ...(read.answer.incompleteSigners === undefined
+        ? {}
+        : { incompleteSigners: read.answer.incompleteSigners }),
     },
   };
 }

@@ -2,7 +2,7 @@
 # deploy-production.yml or worker-version-deploy.yml, or dispatched on its own) in GitHub
 # environment production, when the
 # repository variable DEPLOY_TOKEN_SOURCE is `sts` (README "Cloudflare deploy tokens"). One token per
-# deploy job; maxPerRun counts the limits per run, because one run deploys up to 31 Workers in
+# deploy job; maxPerRun counts the limits per run, because one run deploys up to 29 Workers in
 # parallel (W5). workflow_run with the other events in production relies on the Q71 carve-out
 # (Q71b, decided by Igor 2026-11-27; Q71_CLOUDFLARE_DEPLOY_CARVE_OUT in src/policy/schema.ts).
 workload: ci-deploy-cloud
@@ -42,9 +42,14 @@ dynamic:
       - 'c37507f74abf24160449831e998a03cc' # kilousercontent.com
     # Every production Worker deploy-workers.yml deploys through this policy: the parallel matrix,
     # the manual single-Worker dispatch, and the pinned-version path. o11y deploys through its own
-    # workflow and policy (ci-deploy-o11y.yaml) instead, because it is the one Worker that needs
-    # the account-wide Workers Scripts Write group; scripts/deployment-workflows.test.mjs holds
-    # these names plus ci-deploy-o11y's to the services/*/wrangler.jsonc ones it discovers.
+    # workflow and policy (ci-deploy-o11y.yaml) because it is the one Worker that needs the
+    # account-wide Workers Scripts Write group; sts, uts and uts-feed deploy through their own
+    # workflows and policies (ci-deploy-sts.yaml, ci-deploy-uts.yaml, ci-deploy-uts-feed.yaml) so
+    # their tokens are scoped to one script tag and no job here can ask for them. STS rollback floor:
+    # never pin sts to a version created before 2026-12-09T20:07:00Z (the first release that
+    # bundled ci-deploy-sts.yaml); deploy-sts.yml enforces that floor on every pin.
+    # scripts/deployment-workflows.test.mjs holds these names plus the dedicated policies' to the
+    # services/*/wrangler.jsonc ones it discovers.
     intendedScripts:
       - audit-relay
       - auto-routing
@@ -75,10 +80,7 @@ dynamic:
       - security-auto-analysis
       - session-ingest
       - session-sync
-      - sts
       - usage-ingest
-      - uts
-      - uts-feed
       # Manual-only (deploy-workers.yml EXCLUDED): no automatic deploy or staging grant.
       - user-data-export
     # Each Worker's Cloudflare script tag, from `GET /accounts/<account>/workers/scripts` on
@@ -115,10 +117,7 @@ dynamic:
       security-auto-analysis: '526d83d6de6f4c3399040eb22cae456f'
       session-ingest: '091660b37a55478bb50d404ae783bdee'
       session-sync: '1182b07e50c141a58735fb31ec200541'
-      sts: '1c85818c62ee49379f27b2592db9330a'
       usage-ingest: 'd55976fa42504a22ae2342b35136dff2'
-      uts: 'b9f7077af4ae4addbe235d82385fe75f'
-      uts-feed: '944c7e786101476f93d024c78517d17b'
       user-data-export: '1e0c3d78e3504347a8b9a493c6598266'
       web-health-check: 'e4bb9d4283c04cc081136dda49232229'
     intendedRoutes:

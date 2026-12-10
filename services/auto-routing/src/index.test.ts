@@ -27,7 +27,7 @@ import {
   CLASSIFIER_WINNER_KV_KEY,
   MAX_ROUTING_RECORD_CANDIDATES,
 } from '@kilocode/auto-routing-contracts';
-import { computeContentHashes } from './conversation-identity';
+import { computeContentHashes, deriveConversationKey } from './conversation-identity';
 import {
   toUsageRecordWireBody,
   UsageRecordRequestSchema,
@@ -1612,18 +1612,22 @@ describe('auto routing worker', () => {
       vi.spyOn(performance, 'now').mockReturnValue(10);
     });
 
+    const untrackedIdentity = { sessionId: null, machineId: null } as const;
+
     async function expectClassifierUsage(
       input: NormalizedClassifierInput,
       kind: ClassifierCallKind,
-      cost: number
+      cost: number,
+      payloadOverrides: Record<string, unknown> = {}
     ) {
       await drainBackgroundTasks();
+      const payload = mirrorPayload({ input, ...payloadOverrides });
       const hashes = await computeContentHashes(input);
       const expected = await buildClassifierUsage(
-        mirrorPayload({ input }),
+        payload,
         {
           scope: 'efficient',
-          conversationKey: 'user:user-1:task:task-123',
+          conversationKey: deriveConversationKey(payload, hashes),
           classifierModel,
           contentHash: hashes.exact,
           kind,
@@ -1641,9 +1645,9 @@ describe('auto routing worker', () => {
       expect(JSON.parse(body as string)).toEqual(toUsageRecordWireBody(expected));
     }
 
-    describe.each([1, 2, null])('messageCount=%s', messageCount => {
+    describe.each([1, 2])('messageCount=%s', messageCount => {
       it.each(['classifier', 'cache'] as const)(
-        'overlaps the DO read and classifier when %s settles first',
+        'races the DO read against the classifier when %s settles first',
         async first => {
           const cache = Promise.withResolvers<TestConversationState>();
           const classifier = Promise.withResolvers<ClassifierRunResult>();
@@ -1655,7 +1659,9 @@ describe('auto routing worker', () => {
           vi.spyOn(performance, 'now').mockImplementation(() => now);
           let finished = false;
           const pending = Promise.resolve(
-            decideRequest(mirrorPayload({ input: { ...normalizedInput, messageCount } }))
+            decideRequest(
+              mirrorPayload({ ...untrackedIdentity, input: { ...normalizedInput, messageCount } })
+            )
           ).then(response => {
             finished = true;
             return response;
@@ -1667,13 +1673,16 @@ describe('auto routing worker', () => {
             });
             expect(finished).toBe(false);
             now = 30;
-            if (first === 'classifier') classifier.resolve(classifierResult);
-            else cache.resolve(conversationState());
-            await new Promise<void>(resolve => setImmediate(resolve));
-            expect(finished).toBe(false);
-            now = 70;
-            if (first === 'classifier') cache.resolve(conversationState());
-            else classifier.resolve(classifierResult);
+            if (first === 'classifier') {
+              classifier.resolve(classifierResult);
+              await vi.waitFor(() => expect(finished).toBe(true));
+            } else {
+              cache.resolve(conversationState());
+              await new Promise<void>(resolve => setImmediate(resolve));
+              expect(finished).toBe(false);
+              now = 70;
+              classifier.resolve(classifierResult);
+            }
             const response = await pending;
             await expect(response.json()).resolves.toMatchObject({
               cost: 0,
@@ -1688,15 +1697,15 @@ describe('auto routing worker', () => {
               classifierCostCredits: classifierResult.cost,
               timings: {
                 classifierMs: first === 'classifier' ? 20 : 60,
-                cacheReadMs: first === 'cache' ? 20 : 60,
-                totalMs: 60,
+                cacheReadMs: first === 'classifier' ? null : 20,
+                totalMs: first === 'classifier' ? 20 : 60,
               },
             });
             expect(cachePutEntry).toHaveBeenCalledWith(
               expect.stringMatching(/^efficient:typesafe\/jev-1\.13:/),
               mockClassification
             );
-            expect(cachePutStickyDecision).toHaveBeenCalledTimes(1);
+            expect(cachePutStickyDecision).toHaveBeenCalledTimes(first === 'classifier' ? 0 : 1);
           } finally {
             cache.resolve(conversationState());
             classifier.resolve(classifierResult);
@@ -1705,11 +1714,268 @@ describe('auto routing worker', () => {
           await expectClassifierUsage(
             { ...normalizedInput, messageCount } as NormalizedClassifierInput,
             'speculative',
-            classifierResult.cost ?? 0
+            classifierResult.cost ?? 0,
+            untrackedIdentity
           );
+          expect(cachePutStickyDecision).toHaveBeenCalledTimes(1);
         }
       );
     });
+
+    async function startSpeculativeRace(result: ClassifierRunResult = classifierResult) {
+      const store = mockStoredConversation();
+      const cache = Promise.withResolvers<TestConversationState>();
+      const classifier = Promise.withResolvers<ClassifierRunResult>();
+      const mode = Promise.withResolvers<null>();
+      modeConfigGet.mockImplementationOnce(() => ({
+        getMode: () => mode.promise,
+        readStoredSettings: vi.fn(async () => ({ mode: null, pool: null })),
+      }));
+      cacheReadConversationState.mockReturnValueOnce(cache.promise);
+      classifyNormalizedInput.mockReturnValueOnce(classifier.promise);
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      let finished = false;
+      const pending = Promise.resolve(
+        decideRequest(
+          mirrorPayload({ ...untrackedIdentity, input: { ...normalizedInput, messageCount: 2 } })
+        )
+      ).then(response => {
+        finished = true;
+        return response;
+      });
+      await vi.waitFor(() => {
+        expect(cacheReadConversationState).toHaveBeenCalledTimes(1);
+        expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+      });
+      classifier.resolve(result);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(finished).toBe(false);
+      return { store, cache, mode, logSpy, pending, isFinished: () => finished };
+    }
+
+    it('preserves a sticky incumbent that settles while routing loads after the speculative win', async () => {
+      const race = await startSpeculativeRace();
+      race.cache.resolve(
+        conversationState(null, {
+          model: 'google/gemini-2.5-flash',
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        })
+      );
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(race.isFinished()).toBe(false);
+      race.mode.resolve(null);
+      await expect((await race.pending).json()).resolves.toMatchObject({
+        cost: 0,
+        decision: { model: 'google/gemini-2.5-flash', sticky: true },
+        classifierResult: null,
+      });
+      await drainBackgroundTasks();
+      const [decisionLog] = decisionLogs(race.logSpy);
+      expect(decisionLog).toMatchObject({
+        classification: 'background',
+        incumbentModel: 'google/gemini-2.5-flash',
+        switched: false,
+        timings: { cacheReadMs: 0 },
+      });
+      await expectClassifierUsage(
+        { ...normalizedInput, messageCount: 2 } as NormalizedClassifierInput,
+        'speculative',
+        classifierResult.cost ?? 0,
+        untrackedIdentity
+      );
+    });
+
+    it('keeps sticky_immediate when the DO settles before routing on a changed route', async () => {
+      const planningResult: ClassifierRunResult = {
+        ...classifierResult,
+        classification: {
+          ...classifierResult.classification,
+          taskType: 'planning_design',
+          subtaskType: 'system_design',
+        },
+      };
+      const race = await startSpeculativeRace(planningResult);
+      race.cache.resolve(
+        conversationState(null, {
+          model: 'google/gemini-2.5-flash',
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        })
+      );
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(race.isFinished()).toBe(false);
+      race.mode.resolve(null);
+      await expect((await race.pending).json()).resolves.toMatchObject({
+        cost: 0,
+        decision: { model: 'google/gemini-2.5-flash', sticky: true },
+        classifierResult: null,
+      });
+      await drainBackgroundTasks();
+      expect(race.store.get('sticky')).toMatchObject({
+        model: 'anthropic/claude-sonnet-4.6',
+        routeKey: 'planning_design/system_design',
+      });
+      const [decisionLog] = decisionLogs(race.logSpy);
+      expect(decisionLog).toMatchObject({
+        classification: 'background',
+        incumbentModel: 'google/gemini-2.5-flash',
+        decidedModel: 'anthropic/claude-sonnet-4.6',
+        switched: true,
+        routeChanged: true,
+        timings: { cacheReadMs: 0 },
+      });
+      await expectClassifierUsage(
+        { ...normalizedInput, messageCount: 2 } as NormalizedClassifierInput,
+        'speculative',
+        classifierResult.cost ?? 0,
+        untrackedIdentity
+      );
+    });
+
+    it('returns without an incumbent when the DO read is still pending after routing loads', async () => {
+      const race = await startSpeculativeRace();
+      race.mode.resolve(null);
+      await expect((await race.pending).json()).resolves.toMatchObject({
+        cost: 0,
+        decision: { model: 'google/gemini-2.5-flash-lite' },
+        classifierResult: { classification: mockClassification },
+      });
+      expect(race.isFinished()).toBe(true);
+      const [decisionLog] = decisionLogs(race.logSpy);
+      expect(decisionLog).toMatchObject({
+        classification: 'speculative',
+        incumbentModel: null,
+        timings: { cacheReadMs: null },
+      });
+      race.cache.resolve(conversationState());
+      await drainBackgroundTasks();
+      await expectClassifierUsage(
+        { ...normalizedInput, messageCount: 2 } as NormalizedClassifierInput,
+        'speculative',
+        classifierResult.cost ?? 0,
+        untrackedIdentity
+      );
+    });
+
+    it.each([
+      {
+        label: 'does not overwrite an existing sticky from a late DO read',
+        lateState: conversationState(null, {
+          model: 'google/gemini-2.5-flash',
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        }),
+        expectedWrites: 0,
+      },
+      {
+        label: 'writes sticky after a late DO read confirms a cold miss',
+        lateState: conversationState(),
+        expectedWrites: 1,
+      },
+    ])('$label', async ({ lateState, expectedWrites }) => {
+      const race = await startSpeculativeRace();
+      race.mode.resolve(null);
+      await expect((await race.pending).json()).resolves.toMatchObject({
+        cost: 0,
+        decision: { model: 'google/gemini-2.5-flash-lite' },
+        classifierResult: { classification: mockClassification },
+      });
+      expect(cachePutStickyDecision).not.toHaveBeenCalled();
+      race.cache.resolve(lateState);
+      await drainBackgroundTasks();
+      expect(cachePutStickyDecision).toHaveBeenCalledTimes(expectedWrites);
+    });
+
+    it.each<{
+      label: string;
+      overrides: Partial<NormalizedClassifierInput>;
+      payloadOverrides?: Record<string, unknown>;
+    }>([
+      {
+        label: 'responses API despite messageCount 1',
+        overrides: { apiKind: 'responses', messageCount: 1 },
+      },
+      {
+        label: 'unknown messageCount (null)',
+        overrides: { messageCount: null },
+      },
+      {
+        label: 'messages API with messageCount 2',
+        overrides: { apiKind: 'messages', messageCount: 2 },
+      },
+      {
+        label: 'chat_completions with messageCount 2 and no system prompt',
+        overrides: { messageCount: 2, systemPromptPrefix: null },
+      },
+      {
+        label: 'request with latestUserPromptPrefix set',
+        overrides: { messageCount: 1, latestUserPromptPrefix: 'Follow-up turn.' },
+      },
+      {
+        label: 'tracked sessionId despite messageCount 1',
+        overrides: { messageCount: 1 },
+        payloadOverrides: { sessionId: 'task-123', machineId: null },
+      },
+      {
+        label: 'tracked machineId despite messageCount 1',
+        overrides: { messageCount: 1 },
+        payloadOverrides: { sessionId: null, machineId: 'machine-1' },
+      },
+    ])(
+      'waits for the DO read on $label',
+      async ({ overrides, payloadOverrides = untrackedIdentity }) => {
+        mockStoredConversation();
+        const cache = Promise.withResolvers<TestConversationState>();
+        const classifier = Promise.withResolvers<ClassifierRunResult>();
+        cacheReadConversationState.mockReturnValueOnce(cache.promise);
+        classifyNormalizedInput.mockReturnValueOnce(classifier.promise);
+        const input: NormalizedClassifierInput = { ...normalizedInput, ...overrides };
+        const stickyState = conversationState(null, {
+          model: 'google/gemini-2.5-flash-lite',
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        });
+        let finished = false;
+        const pending = Promise.resolve(
+          decideRequest(mirrorPayload({ ...payloadOverrides, input }))
+        ).then(response => {
+          finished = true;
+          return response;
+        });
+        try {
+          await vi.waitFor(() => {
+            expect(cacheReadConversationState).toHaveBeenCalledTimes(1);
+            expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+          });
+          classifier.resolve(classifierResult);
+          await new Promise<void>(resolve => setImmediate(resolve));
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(finished).toBe(false);
+          cache.resolve(stickyState);
+        } finally {
+          cache.resolve(stickyState);
+          classifier.resolve(classifierResult);
+          await pending;
+        }
+        await expect((await pending).json()).resolves.toMatchObject({
+          cost: 0,
+          decision: {
+            model: 'google/gemini-2.5-flash-lite',
+            routing: { labelSource: 'sticky', switched: false },
+          },
+          classifierResult: null,
+        });
+        await drainBackgroundTasks();
+        await expectClassifierUsage(
+          input,
+          'speculative',
+          classifierResult.cost ?? 0,
+          payloadOverrides
+        );
+      }
+    );
 
     describe.each(['success', 'billed failure'] as const)('cache hit with %s', result => {
       it.each(['before', 'after'] as const)(

@@ -6,7 +6,7 @@ import type { Env } from '../env';
 import { archiveObjectKey, readArchivedObjectBounded, type ArchivedRead } from '../relay/archive';
 import { canonicalJson } from '../relay/canonical';
 import { deliverAxiom, deliverBatch } from '../relay/direct-archive';
-import { noteAxiomAcked } from './RegistryDO';
+import { noteAxiomAcked, noteCustodyStream } from './RegistryDO';
 import { errorName } from '../relay/error-name';
 import * as backup from './stream/dead-letter-backup';
 
@@ -140,6 +140,8 @@ export class StreamDO extends DurableObject<Env> {
   // Serialises alarm runs and stray previous-build calls inside the instance: R2 and fetch
   // awaits open the input gate, so without it two runs could deliver and delete the same row.
   private tail: Promise<unknown> = Promise.resolve();
+  /** The stream this instance already registered in the registry custody inventory. */
+  private registeredStream: string | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -147,13 +149,14 @@ export class StreamDO extends DurableObject<Env> {
     // been consumed by an unrelated run before this instance was evicted. One bounded listing
     // per lane on cold initialisation only, never trusting a counter a crash could strand.
     void ctx.blockConcurrencyWhile(async () => {
-      if (await this.hasLegacyWork()) {
+      if (
+        (await this.hasLegacyWork()) ||
+        ((await this.ctx.storage.get(LEGACY_STREAM_KEY)) !== undefined &&
+          (await this.ctx.storage.get(LEGACY_DRAINED_KEY)) === undefined)
+      ) {
         if ((await this.ctx.storage.getAlarm()) === null) {
           await this.ctx.storage.setAlarm(Date.now());
         }
-      } else {
-        // A crash between the last row's deletion and its marker heals here.
-        await this.noteDrainedIfDone();
       }
     });
   }
@@ -230,13 +233,14 @@ export class StreamDO extends DurableObject<Env> {
         }
         await this.noteStream(stream);
       }
+      if (!(await this.registerCustodyStreams())) throw new Error('custody_registration_failed');
       if (await this.hasLegacyWork()) {
         // A retry of this wake must not replace a failed delivery's scheduled backoff.
         if ((await this.ctx.storage.getAlarm()) === null) {
           await this.ctx.storage.setAlarm(Date.now());
         }
       } else {
-        await this.noteDrainedIfDone(stream);
+        await this.noteDrainedIfDone();
       }
     });
   }
@@ -248,6 +252,7 @@ export class StreamDO extends DurableObject<Env> {
       if (await this.hasLegacyWork()) {
         await this.armAt(Date.now() + LEGACY_DRAIN_WATCHDOG_MS);
       }
+      const registered = await this.registerCustodyStreams();
 
       try {
         const deadline = Date.now() + LEGACY_DRAIN_BUDGET_MS;
@@ -306,7 +311,7 @@ export class StreamDO extends DurableObject<Env> {
         const due = await backup.drain(this.backupContext(), retained);
         if (due !== null) await this.armAt(due);
       }
-      await this.noteDrainedIfDone();
+      if (registered) await this.noteDrainedIfDone();
     });
   }
 
@@ -315,6 +320,9 @@ export class StreamDO extends DurableObject<Env> {
       storage: this.ctx.storage,
       bucket: this.env.AUDIT_ARCHIVE,
       ownsStream: name => this.ownsStream(name),
+      noteStream: async name => {
+        await this.registerCustody(name);
+      },
       backoffMs,
     };
   }
@@ -619,6 +627,59 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /**
+   * Registers `stream` in the registry's custody inventory (no DO storage write), so the
+   * delete-gate sweep cannot miss a stream whose rows live only in this object. A failed
+   * registration never blocks a drain: the row stays owed here and a later wake registers again.
+   */
+  private async registerCustody(stream: string): Promise<boolean> {
+    if (this.registeredStream === stream) return true;
+    try {
+      await noteCustodyStream(this.env, stream);
+      this.registeredStream = stream;
+      return true;
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.custody_register_failed',
+          stream,
+          error: errorName(error),
+        })
+      );
+      await this.armAt(Date.now() + LEGACY_DRAIN_RETRY_MS);
+      return false;
+    }
+  }
+
+  private async registerCustodyStreams(): Promise<boolean> {
+    if (this.registeredStream !== null) return true;
+    const noted = await this.ctx.storage.get<string>(LEGACY_STREAM_KEY);
+    if (noted !== undefined && this.ownsStream(noted)) return this.registerCustody(noted);
+    for (const prefix of [
+      PENDING_PREFIX,
+      HOT_COPY_PREFIX,
+      HOT_COPY_PARKED_PREFIX,
+      backup.CONFLICT_PREFIX,
+    ]) {
+      let startAfter: string | undefined;
+      for (;;) {
+        const rows = await this.ctx.storage.list<{ stream?: unknown; owner?: unknown }>({
+          prefix,
+          limit: LEGACY_DRAIN_ROWS_PER_ALARM,
+          startAfter,
+        });
+        for (const [key, row] of rows) {
+          const stream = prefix === backup.CONFLICT_PREFIX ? row?.owner : row?.stream;
+          if (typeof stream === 'string' && this.ownsStream(stream))
+            return this.registerCustody(stream);
+          startAfter = key;
+        }
+        if (rows.size < LEGACY_DRAIN_ROWS_PER_ALARM) break;
+      }
+    }
+    return true;
+  }
+
+  /**
    * Remembers which stream this actor drains, from a validated row or an ownership-checked
    * resume call. The object's id cannot be reversed to a name, so without this an actor that
    * deleted its last row could no longer say whose drain finished.
@@ -630,18 +691,14 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /**
-   * The one-time drained marker. Written (durably, before the log line) only once legacy work
-   * is zero and the stream is known — from `streamHint`, a validated row recorded by
-   * `noteStream`, in that order. An actor with old R2 keys but no rows ever held is covered by
-   * the coordinator's `resumeLegacyDrain(stream)`; an actor that held only pending rows is
-   * covered by the stream its last delivered row recorded. Parked retained bytes do not block
-   * the marker and are never deleted to earn it: they bar later class removal, not this log.
+   * The one-time drained marker, written only after pending work reaches zero and the
+   * registry knows the stream. Parked rows stay in place and bar later class removal.
    */
-  private async noteDrainedIfDone(streamHint?: string): Promise<void> {
+  private async noteDrainedIfDone(): Promise<void> {
     if ((await this.ctx.storage.get<LegacyDrained>(LEGACY_DRAINED_KEY)) !== undefined) return;
     if (await this.hasLegacyWork()) return;
-    const stream = streamHint ?? (await this.ctx.storage.get<string>(LEGACY_STREAM_KEY));
-    if (stream === undefined) return;
+    const stream = this.registeredStream;
+    if (stream === null || (await this.ctx.storage.get(LEGACY_STREAM_KEY)) !== stream) return;
     await this.ctx.storage.put<LegacyDrained>(LEGACY_DRAINED_KEY, {
       stream,
       at: Date.now(),

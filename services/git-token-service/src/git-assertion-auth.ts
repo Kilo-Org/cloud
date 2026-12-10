@@ -315,7 +315,12 @@ export async function admitGitAssertion(
         try {
           admitted = await admitsInteractiveOrganizationCredential(
             getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
-            { organizationId: decision.caller.org, amr: claims.amr }
+            {
+              organizationId: decision.caller.org,
+              amr: claims.amr,
+              ...(claims.org !== undefined && { tokenOrganizationId: claims.org }),
+              ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+            }
           );
         } catch {
           return refused(503, 'authentication_unavailable');

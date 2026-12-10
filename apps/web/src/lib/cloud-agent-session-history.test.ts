@@ -139,6 +139,22 @@ it('rejects when the worker page is unreadable', async () => {
   ).rejects.toThrow('Unreadable Cloud Agent session history page');
 });
 
+it('replays a transient page read once', async () => {
+  mockGetSessionMessagesPage
+    .mockRejectedValueOnce(new Error('Session history is temporarily unavailable'))
+    .mockResolvedValueOnce(page([message('msg_retried')], null));
+
+  await expect(
+    fetchCloudAgentSessionHistory({
+      ownerUserId: 'owner-1',
+      organizationId: null,
+      cloudAgentSessionId,
+      kiloSessionId: sessionId,
+    })
+  ).resolves.toEqual({ messages: [message('msg_retried')], omittedItemCount: 0 });
+  expect(mockGetSessionMessagesPage).toHaveBeenCalledTimes(2);
+});
+
 it('rejects when the session disappears mid-read', async () => {
   mockGetSessionMessagesPage
     .mockResolvedValueOnce(page([message('msg_newer')], 'older-cursor'))

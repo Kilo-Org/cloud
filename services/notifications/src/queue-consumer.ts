@@ -1,6 +1,4 @@
 import { getWorkerDb } from '@kilocode/db/client';
-import { user_push_tokens } from '@kilocode/db/schema';
-import { inArray } from 'drizzle-orm';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 import {
@@ -10,6 +8,7 @@ import {
 } from './lib/diagnostic-error';
 import type { TicketTokenPair } from './lib/expo-push';
 import { checkPushReceipts } from './lib/expo-push';
+import { deleteStalePushRegistrations } from './lib/stale-push-tokens';
 import { skipProviderPush } from './lib/push-gate';
 import { readNotificationsSecret } from './secrets';
 
@@ -49,17 +48,19 @@ async function processReceiptCheck(
   ctx: SecretsExecutionContext
 ): Promise<void> {
   const accessToken = await readNotificationsSecret(env, 'NOTIFICATIONS_EXPO_ACCESS_TOKEN', ctx);
-  const { staleTokens, receiptErrors } = await checkPushReceipts(
+  const { staleRegistrations = [], receiptErrors } = await checkPushReceipts(
     message.ticketTokenPairs,
     accessToken
   );
 
-  if (staleTokens.length > 0) {
+  if (staleRegistrations.length > 0) {
     const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-    await withDiagnosticStage('stale_push_token_cleanup', () =>
-      db.delete(user_push_tokens).where(inArray(user_push_tokens.token, staleTokens))
+    const cleanup = await withDiagnosticStage('stale_push_token_cleanup', () =>
+      deleteStalePushRegistrations(db, staleRegistrations)
     );
-    console.log(`Receipt check: cleaned up ${staleTokens.length} stale push token(s)`);
+    console.log(
+      `Receipt check: cleaned up ${cleanup.deleted} stale push token(s), skipped ${cleanup.skippedUnversioned} unversioned`
+    );
   }
 
   if (receiptErrors.length > 0) {

@@ -254,7 +254,16 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       try {
         admitted = await admitsInteractiveOrganizationCredential(
           getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
-          { organizationId: org, amr: decision.claims.amr }
+          {
+            organizationId: org,
+            amr: decision.claims.amr,
+            ...(decision.claims.org !== undefined && {
+              tokenOrganizationId: decision.claims.org,
+            }),
+            ...(decision.claims.sso_org !== undefined && {
+              ssoOrganizationId: decision.claims.sso_org,
+            }),
+          }
         );
       } catch {
         logAuthFailure(route.label, 'sso_policy_unavailable');

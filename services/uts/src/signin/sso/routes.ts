@@ -4,17 +4,22 @@ import {
   UTS_SSO_START_PATH,
 } from '@kilocode/uts-contracts';
 import { jsonResponse } from '../../responses';
-import { approvalSession } from '../device/verification';
+import {
+  type DeviceRenewalBinding,
+  approvalSession,
+  deviceRenewalReturnTo,
+} from '../device/continuation';
 import {
   type SignInMethods,
   beginFlow,
   cancelledFlowPage,
+  deviceRecoveryOfRequest,
   finishFlow,
   readForm,
   returnPathOf,
 } from '../flows';
 import { isSameOriginPost } from '../requests';
-import { messagePage, unavailablePage } from '../pages';
+import { appSignInHref, messagePage, unavailablePage } from '../pages';
 import { type SsoConfig, logMisconfigured } from '../providers/config';
 import { normalizeEmail, workosAuthorizationUrl, workosIdentity } from '../providers/exchange';
 import { sessionCookieValue } from '../session';
@@ -33,7 +38,11 @@ export async function startSso(
   email: string,
   returnTo: string,
   /** The device approval's binding, when this start came from its always-offered SSO recovery. */
-  deviceRecoveryApprovalSession: string | null = null
+  deviceRecoveryApprovalSession: string | null = null,
+  /** The initiating account and session of an automatic device renewal; null for a form's start. */
+  deviceRenewal: DeviceRenewalBinding | null = null,
+  /** The page a failed start returns to when the stored path would keep no device continuation. */
+  failureReturnTo: string | null = null
 ): Promise<Response> {
   const redirectUri = `${methods.config.endpoints.issuer}${UTS_SSO_CALLBACK_PATH}`;
   return await beginFlow(
@@ -41,12 +50,15 @@ export async function startSso(
     methods,
     'workos',
     {
-      returnTo,
+      // The binding lives only in the flow row, so no browser cookie can drop it.
+      returnTo: deviceRenewal === null ? returnTo : deviceRenewalReturnTo(returnTo, deviceRenewal),
       intent: form.get('intent'),
       gatePass: form.get('gate_pass'),
       ssoDomain: email.split('@')[1],
       answer: 'page',
       deviceRecoveryApprovalSession,
+      clearDeviceCode: deviceRenewal !== null,
+      failureReturnTo,
     },
     ({ state }, connection) =>
       connection === null ? null : workosAuthorizationUrl(sso, redirectUri, state, connection)
@@ -85,14 +97,15 @@ async function ssoStart(
     returnTo === UTS_DEVICE_VERIFICATION_PATH && form !== null
       ? await deviceApprovalOf(request, form.get('approval_session'))
       : null;
-  if (sso.status === 'unavailable') return unavailablePage(true, null, deviceRecovery);
+  if (sso.status === 'unavailable')
+    return unavailablePage(true, deviceRecovery === null ? returnTo : null, deviceRecovery);
   if (sso.status === 'misconfigured') {
     logMisconfigured('workos', sso.missing);
     return messagePage(
       'Sign in to Kilo',
       'Single sign-on is not available.',
       500,
-      null,
+      deviceRecovery === null ? appSignInHref(methods.config.environment) : null,
       deviceRecovery
     );
   }
@@ -153,10 +166,25 @@ export async function handleSsoRequest(
   if (request.method !== 'GET') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   }
-  if (sso.status === 'unavailable') return unavailablePage(true);
+  if (sso.status === 'unavailable') {
+    // A transient settings outage leaves the provider code unspent, so this same GET callback
+    // can retry; a fresh sign-in remains the escape if the retry fails permanently.
+    const callback = new URL(request.url);
+    return unavailablePage(
+      true,
+      `${UTS_SSO_CALLBACK_PATH}${callback.search}`,
+      null,
+      appSignInHref(methods.config.environment)
+    );
+  }
   if (sso.status === 'misconfigured') {
     logMisconfigured('workos', sso.missing);
-    return messagePage('Sign in to Kilo', 'Single sign-on is not available.', 500, null);
+    return messagePage(
+      'Sign in to Kilo',
+      'Single sign-on is not available.',
+      500,
+      appSignInHref(methods.config.environment)
+    );
   }
   const params = new URL(request.url).searchParams;
   const code = params.get('code');
@@ -164,7 +192,13 @@ export async function handleSsoRequest(
     return finishFlow(request, methods, 'workos', params.get('state'), null);
   }
   if (params.get('error') !== null || code === null) {
-    return await cancelledFlowPage(params.get('state'), 'The single sign-on was not completed.');
+    const recovery = await deviceRecoveryOfRequest(request, methods, params.get('state'));
+    return await cancelledFlowPage(
+      params.get('state'),
+      'The single sign-on was not completed.',
+      recovery === null ? appSignInHref(methods.config.environment) : null,
+      recovery
+    );
   }
   return await finishFlow(request, methods, 'workos', params.get('state'), () =>
     workosIdentity(sso.endpoints.token, sso.clientId, sso.apiKey, code)

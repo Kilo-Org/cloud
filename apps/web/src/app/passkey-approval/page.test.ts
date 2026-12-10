@@ -6,6 +6,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 Object.assign(globalThis, { React });
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/uts-bff/credential-management', () => ({
+  getCredentialCardReference: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   ...(jest.requireActual(
     '@kilocode/web-shared/lib/organizations/organization-sso-policy'
@@ -14,6 +17,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
 }));
 
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { device_sessions } from '@kilocode/db/schema';
@@ -25,6 +29,7 @@ import {
 import PasskeyManagementApprovePage from './page';
 
 const mockSession = jest.mocked(getUserFromSessionForCredentialIssuance);
+const mockCardReference = jest.mocked(getCredentialCardReference);
 const mockResolveAuthority = jest.mocked(resolveSsoAuthorityForDomain);
 
 const ORGANIZATION_ID = 'org_sso_required';
@@ -56,6 +61,7 @@ async function renderPage(searchParams: Record<string, string>): Promise<string>
 describe('passkey approval page', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockCardReference.mockResolvedValue(null);
     mockResolveAuthority.mockResolvedValue({
       status: 'required',
       domain: 'example.com',
@@ -237,5 +243,25 @@ describe('passkey approval page', () => {
 
     expect(html).toContain('Sign in with SSO');
     expect(html).not.toContain(owner.google_user_email);
+  });
+
+  it('links a stale UTS browser session to the reauth start route', async () => {
+    const owner = await insertTestUser();
+    const requestId = await startRequest(owner.id);
+    mockSession.mockResolvedValue({
+      user: { id: owner.id, google_user_email: owner.google_user_email } as never,
+      authFailedResponse: null,
+      authenticatedAt: Math.floor(Date.now() / 1000),
+      authTimeFromStepUp: true,
+      ssoSourceOrganizationId: ORGANIZATION_ID,
+    } as never);
+    mockCardReference.mockResolvedValue('uts-session-ref');
+
+    const html = await renderPage({ request: requestId });
+    const callback = encodeURIComponent(`/passkey-approval?request=${requestId}`);
+
+    const href = `/api/auth/uts/start?callbackPath=${callback}&amp;reauth=uts-session-ref`;
+    expect(html).toContain('Sign in again to approve');
+    expect(html).toContain(href);
   });
 });

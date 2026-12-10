@@ -149,7 +149,13 @@ export type TRPCContext = {
   userBearerFamily?: 'uts';
   orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
   /** The verified grant behind that UTS user bearer, for a receiver that rechecks it later. */
-  utsGrant?: { sid: string; issuedAt: number; expiresAt: number; authenticatedAt?: number };
+  utsGrant?: {
+    sid: string;
+    issuedAt: number;
+    expiresAt: number;
+    authenticatedAt?: number;
+    kid?: string;
+  };
   utsVerifiedScope?: KiloApiUtsScope;
   /**
    * The canonical organization a signed UTS credential names, for a target-bound Cloud Agent
@@ -159,14 +165,22 @@ export type TRPCContext = {
   /**
    * A verified interactive UTS user bearer's `amr`. A personal bearer names no organization, so
    * the organization procedure that resolves its input applies that organization's SSO policy.
+   * `ssoOrganizationId` is the WorkOS organization the token signed through (`sso_org`), absent
+   * on a token minted before that provenance was recorded.
    */
-  utsInteractiveSso?: { amr: readonly string[] | undefined };
+  utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
   /**
    * The organization the credential itself signs, in canonical spelling: a target-bound UTS
    * bearer's route organization or a legacy API token's signed claim. Absent for a personal
    * credential and for an organization selected only by a mutable header.
    */
   signedOrganizationId?: string;
+  /**
+   * A delegated MCP call token whose signed tenant is personal (`org: null`). The grant covers
+   * only the caller's personal namespace: organization access checks fail closed for every
+   * organization, however the procedure derives its tenant.
+   */
+  utsPersonalScopeOnly?: true;
   /**
    * The verified UTS user bearer's signed `sid`: the UTS grant it was minted from. Set only with
    * `userBearerFamily`, and only when the token carries one.
@@ -433,6 +447,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     orgPendingInteractionsGrant,
     organizationId,
     signedOrganizationId,
+    utsPersonalScopeOnly,
     utsInteractiveSso,
     userBearerSid,
     userBearerClientId,
@@ -495,6 +510,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
     ...(organizationId !== undefined && { organizationId }),
     ...(signedOrganizationId !== undefined && { signedOrganizationId }),
+    ...(utsPersonalScopeOnly === true && { utsPersonalScopeOnly }),
     ...(utsInteractiveSso !== undefined && { utsInteractiveSso }),
     ...(userBearerSid !== undefined && { userBearerSid }),
     ...(userBearerClientId !== undefined && { userBearerClientId }),

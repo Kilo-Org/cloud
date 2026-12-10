@@ -1,5 +1,5 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
-import { and, eq, exists, gt, isNull, sql } from 'drizzle-orm';
+import { and, count, eq, exists, gt, isNull, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import {
@@ -36,6 +36,7 @@ async function readSession(tx: UtsDb, tokenHash: Uint8Array) {
     .select({
       id: browserSessions.id,
       accountId: browserSessions.accountId,
+      primaryEmail: accounts.primaryEmail,
       authTime: browserSessions.authTime,
     })
     .from(browserSessions)
@@ -223,6 +224,9 @@ export async function withdrawConsent(
 ): Promise<WithdrawConsentResult> {
   const session = await readSession(tx, input.sessionTokenHash);
   if (!session) return { outcome: 'no_session' };
+  if (input.expectedAccountId !== undefined && session.accountId !== input.expectedAccountId) {
+    return { outcome: 'wrong_account', primaryEmail: session.primaryEmail };
+  }
   const [withdrawn] = await tx
     .update(thirdPartyConsents)
     .set({ status: 'revoked', revokedAt: sql`now()` })
@@ -250,6 +254,16 @@ export async function withdrawConsent(
   for (const family of families) {
     if ((await endGrant(tx, 'third_party', family.id, 'user_revoke')) !== null) endedFamilies++;
   }
+  const [remaining] = await tx
+    .select({ size: count() })
+    .from(thirdPartyConsents)
+    .where(
+      and(
+        eq(thirdPartyConsents.accountId, session.accountId),
+        eq(thirdPartyConsents.clientId, withdrawn.clientId),
+        eq(thirdPartyConsents.status, 'active')
+      )
+    );
   await writeAuditEvent(tx, {
     environment: input.environment,
     type: 'ai.kilo.uts.consent.withdrawn',
@@ -265,5 +279,10 @@ export async function withdrawConsent(
       sessionId: session.id,
     },
   });
-  return { outcome: 'withdrawn', endedFamilies, feedEntries: await feedEntriesOfTransaction(tx) };
+  return {
+    outcome: 'withdrawn',
+    endedFamilies,
+    remainingForClient: remaining.size,
+    feedEntries: await feedEntriesOfTransaction(tx),
+  };
 }

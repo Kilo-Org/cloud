@@ -3,6 +3,9 @@ import {
   PreviewSessionClaimsSchema,
   PreviewSessionIssueResultSchema,
   PreviewSessionOwnerSchema,
+  PreviewParentSessionSchema,
+  UTS_PREVIEW_PARENT_ISSUED_AT_HEADER,
+  UTS_PREVIEW_PARENT_SID_HEADER,
   UTS_PREVIEW_SESSION_ISSUE_SCOPE,
   UTS_PREVIEW_SESSION_PATH,
   UTS_PREVIEW_SESSION_VERIFY_PATH,
@@ -11,6 +14,7 @@ import {
 import type { PreviewEntryClaims } from '../auth.js';
 import type { PreviewProviderCoordinates } from '../control-plane/sandbox/preview-target.js';
 import type { Env } from '../types.js';
+import type { UtsSocketRecord } from '../uts-socket-revocation.js';
 import { requestUtsLocalCredential } from '../uts-local-credentials.js';
 import { previewTargetId, type PreviewHostMatch } from './host.js';
 
@@ -76,7 +80,12 @@ export async function issueUtsPreviewSession(
 }
 
 type BoundPreviewClaims = PreviewEntryClaims &
-  Pick<PreviewProviderCoordinates, 'logicalSandboxId' | 'allocationRef'> & { provider: string };
+  Pick<PreviewProviderCoordinates, 'logicalSandboxId' | 'allocationRef'> & {
+    provider: string;
+    /** Verified credential expiry, Unix seconds. */
+    expiresAt: number;
+    parentSession?: UtsSocketRecord;
+  };
 
 export async function verifyUtsPreviewSession(
   env: Env,
@@ -105,6 +114,13 @@ export async function verifyUtsPreviewSession(
   ) {
     return { status: 'denied' };
   }
+  const sid = result.headers?.get(UTS_PREVIEW_PARENT_SID_HEADER) ?? null;
+  const issuedAt = result.headers?.get(UTS_PREVIEW_PARENT_ISSUED_AT_HEADER) ?? null;
+  const parent =
+    sid === null && issuedAt === null
+      ? undefined
+      : PreviewParentSessionSchema.safeParse({ sub: userId, sid, issuedAt: Number(issuedAt) });
+  if (parent?.success === false) return { status: 'unavailable' };
   return {
     status: 'ok',
     value: {
@@ -117,6 +133,8 @@ export async function verifyUtsPreviewSession(
       provider,
       logicalSandboxId,
       allocationRef,
+      expiresAt: parsed.data.expiresAt,
+      parentSession: parent?.success ? parent.data : undefined,
     },
   };
 }

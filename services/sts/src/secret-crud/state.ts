@@ -1,5 +1,7 @@
 import {
   BLIND_WRITE_SLOT_TTL_MS,
+  FIRST_APPROVAL_TTL_MS,
+  PENDING_REQUEST_TTL_MS,
   type SecretChangeOperation,
   type SecretChangeReasonCode,
   type SecretChangeRequestStatus,
@@ -72,12 +74,22 @@ function approversStillAllowed(row: SecretChangeRow, superAdmins: readonly strin
 export const EXECUTING_GRACE_MS = 15 * 60 * 1000;
 
 /**
- * Lazy but total expiry: awaiting rows at or past the slot window expire; stuck
- * executions fail. The boundary is inclusive (`now >= slotExpiresAt`), the one
- * predicate every expiry path (this transition and the ledger's bulk list expiry,
- * which selects its candidates with `slot_expires_at <= now`) shares.
+ * Lazy but total expiry: a request still awaiting approvals 72 hours after creation (or
+ * 24 hours after a lone first approval) expires, so a stale pending row can never hold its
+ * per-key lock or complete quorum on a forgotten vote; awaiting rows at or past the slot
+ * window expire; stuck executions fail. Each boundary is inclusive, the one predicate every
+ * expiry path (this transition and the ledger's bulk list expiry) shares.
  */
 export function expireIfStale(row: SecretChangeRow, now: number): SecretChangeRow {
+  if (
+    row.status === 'pending_approvals' &&
+    (now >= row.createdAt + PENDING_REQUEST_TTL_MS ||
+      (row.approver1At !== null &&
+        row.approver2Sub === null &&
+        now >= row.approver1At + FIRST_APPROVAL_TTL_MS))
+  ) {
+    return { ...row, status: 'expired', claimAttemptId: null, slotTokenHash: null, updatedAt: now };
+  }
   if (row.slotExpiresAt === null) return row;
   if (row.status === 'approved_awaiting_write' && now >= row.slotExpiresAt) {
     return { ...row, status: 'expired', claimAttemptId: null, slotTokenHash: null, updatedAt: now };

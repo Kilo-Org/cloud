@@ -10,7 +10,7 @@ import {
 import { organization_groups } from '@kilocode/db/schema';
 import {
   createEmptyEnkryptOutputDetectors,
-  createKiloDefaultEnkryptInputDetectors,
+  createDefaultEnkryptInputDetectors,
   ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
   enforcedEnkryptInputDetectors,
   storableEnkryptInputDetectors,
@@ -78,7 +78,7 @@ type GuardrailGroup = z.infer<typeof GuardrailGroupSchema>;
 
 /**
  * `invalid_saved_detectors`: the saved input detectors no longer validate, so the gateway rejects
- * every scanned request while the guardrail is enabled. `detectors` then holds Kilo Default as a
+ * every scanned request while the guardrail is enabled. `detectors` then holds the defaults as a
  * starting point for the admin to review and save. `groups` are the organization groups the input
  * guardrail can be limited to. `output`, `output_available`, and `invalid_saved_output_detectors`
  * are constants kept for released mobile builds; see `OrganizationOutputGuardrailConfigSchema`.
@@ -143,7 +143,7 @@ function savedInputGuardrail(organizationId: string, settings: OrganizationSetti
     return {
       enabled: false,
       group_id: null,
-      detectors: createKiloDefaultEnkryptInputDetectors(),
+      detectors: createDefaultEnkryptInputDetectors(),
       invalid_saved_detectors: false,
     };
   }
@@ -151,8 +151,7 @@ function savedInputGuardrail(organizationId: string, settings: OrganizationSetti
   return {
     enabled: saved.data.enabled,
     group_id: enkryptInputGuardrailGroupId(settings),
-    detectors:
-      stored.status === 'found' ? stored.detectors : createKiloDefaultEnkryptInputDetectors(),
+    detectors: stored.status === 'found' ? stored.detectors : createDefaultEnkryptInputDetectors(),
     invalid_saved_detectors: stored.status === 'invalid',
   };
 }

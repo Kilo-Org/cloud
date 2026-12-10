@@ -120,7 +120,7 @@ export function logControlDiagnostic(
       const scoped = logger.withFields({
         ...diagnosticFields,
         logTag: 'sandbox_control',
-        diagnosticEvent: /^[a-z_]{1,64}$/.test(event) ? event : 'unknown',
+        diagnosticEvent: /^[a-z_][a-z0-9_]{0,63}$/.test(event) ? event : 'unknown',
       });
       scoped[level]('Sandbox control diagnostic');
     };

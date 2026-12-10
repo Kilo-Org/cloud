@@ -11,7 +11,13 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { accounts, browserSessions, thirdPartyClients, thirdPartyConsents } from '../db/schema';
+import {
+  accounts,
+  browserSessions,
+  stepUps,
+  thirdPartyClients,
+  thirdPartyConsents,
+} from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { requiresSelectedOrgProof } from '../sso-authority/prefetch';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
@@ -96,11 +102,30 @@ export type WithdrawConsentInput = {
   environment: UtsEnvironment;
   sessionTokenHash: Uint8Array;
   consentId: string;
+  expectedAccountId?: string;
+};
+
+/** One keyset page boundary of the apps listing: the last consent of the page before it. `grantedAt` is the exact PostgreSQL timestamp text, so microsecond precision survives the round trip. */
+export type ConsentCursor = { grantedAt: string; consentId: string };
+
+export type AccountConsents = {
+  accountId: string;
+  primaryEmail: string;
+  consents: ConsentListing[];
+  /** The boundary of the next page of older consents, or null on the last page. */
+  nextCursor: ConsentCursor | null;
 };
 
 /** The outcome and the feed entries of the families the statement ended, which the caller publishes. */
 export type WithdrawConsentResult =
-  | { outcome: 'withdrawn'; endedFamilies: number; feedEntries: FeedEntry[] }
+  | {
+      outcome: 'withdrawn';
+      endedFamilies: number;
+      /** Active consents the account still holds for the same client after this withdrawal. */
+      remainingForClient: number;
+      feedEntries: FeedEntry[];
+    }
+  | { outcome: 'wrong_account'; primaryEmail: string }
   | { outcome: 'not_found' }
   | { outcome: 'no_session' };
 
@@ -135,9 +160,27 @@ export type ThirdPartyStore = {
   ): Promise<{ id: string; name: string; lastConsented: boolean }[]>;
   /** The active consent of the account that covers every scope, or null. */
   findConsent(input: FindConsentInput): Promise<string | null>;
+  /**
+   * The organizations (and `null` for the account itself) whose active consent this client holds
+   * for exactly these scopes, which `grantConsent` reuses without the tier B check. Only consents
+   * the picker offers count: one that names a selected SSO activation is bound to that sign-in.
+   */
+  exactConsentedOrganizations(
+    accountId: string,
+    clientId: string,
+    scopes: readonly string[]
+  ): Promise<ReadonlySet<string | null>>;
+  /**
+   * Whether this browser session holds a gate step-up completed within 10 minutes: the passkey
+   * check the tier B gate accepts beside a recent sign-in.
+   */
+  hasFreshGateStepUp(accountId: string, browserSessionId: string): Promise<boolean>;
   grantConsent(input: GrantConsentInput): Promise<GrantConsentResult>;
   /** The active consents of the account the session cookie names; null without a live session. */
-  listConsents(sessionTokenHash: Uint8Array): Promise<ConsentListing[] | null>;
+  listConsents(
+    sessionTokenHash: Uint8Array,
+    cursor?: ConsentCursor | null
+  ): Promise<AccountConsents | null>;
   withdrawConsent(input: WithdrawConsentInput): Promise<WithdrawConsentResult>;
 };
 
@@ -146,6 +189,9 @@ export type ThirdPartyAccess = <Result>(
 ) => Promise<Result>;
 
 export const declaresDeviceGrant = sql<boolean>`${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.deviceCode] })}::jsonb`;
+
+/** Refresh stays eligible when the document omits `grant_types`, never when it lists grants without it. A declared device grant counts: its clients must enumerate `grant_types` for the device grant itself, and that grant's token answer carries the refresh token. Parenthesized so it can sit inside an AND chain. */
+export const allowsRefreshGrant = sql<boolean>`(NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.refreshToken] })}::jsonb OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.deviceCode] })}::jsonb)`;
 
 const clientFields = {
   status: thirdPartyClients.status,
@@ -380,6 +426,43 @@ export function identityStoreThirdParty(
       });
     },
 
+    exactConsentedOrganizations: (accountId, clientId, scopes) =>
+      store.drizzle(async db => {
+        const rows = await db
+          .select({ orgId: thirdPartyConsents.orgId })
+          .from(thirdPartyConsents)
+          .where(
+            and(
+              eq(thirdPartyConsents.accountId, accountId),
+              eq(thirdPartyConsents.clientId, clientId),
+              // The statement's own test (`consent-store.ts`): the same scope set, the same
+              // status, and no selected SSO activation, so a picker offers exactly what it reuses.
+              sql`${thirdPartyConsents.scopes} = ${sql.param(scopes)}::text[]`,
+              isNull(thirdPartyConsents.selectedSsoActivation),
+              eq(thirdPartyConsents.status, 'active')
+            )
+          );
+        return new Set(rows.map(row => row.orgId));
+      }),
+    hasFreshGateStepUp: (accountId, browserSessionId) =>
+      store.drizzle(async db => {
+        const [row] = await db
+          .select({ accountId: stepUps.accountId })
+          .from(stepUps)
+          .where(
+            and(
+              eq(stepUps.accountId, accountId),
+              eq(stepUps.browserSessionId, browserSessionId),
+              isNull(stepUps.deviceSessionId),
+              eq(stepUps.purpose, 'gate'),
+              gt(stepUps.completedAt, sql`now() - interval '10 minutes'`),
+              gt(stepUps.expiresAt, sql`now()`)
+            )
+          )
+          .limit(1);
+        return row !== undefined;
+      }),
+
     async consentOrganizations(accountId, clientId) {
       const unavailable = () =>
         new IdentityStoreError('retryable', {
@@ -434,7 +517,7 @@ export function identityStoreThirdParty(
       return await store.transaction(tx => grantConsent(tx, input, orgAllowed, authority));
     },
 
-    async listConsents(sessionTokenHash) {
+    async listConsents(sessionTokenHash, cursor) {
       return store.drizzle(async db => {
         const consents = db
           .select({
@@ -452,6 +535,8 @@ export function identityStoreThirdParty(
           .as('active_consents');
         const rows = await db
           .select({
+            accountId: accounts.id,
+            primaryEmail: accounts.primaryEmail,
             consent: {
               consentId: consents.consentId,
               clientId: consents.clientId,
@@ -463,7 +548,17 @@ export function identityStoreThirdParty(
           })
           .from(browserSessions)
           .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
-          .leftJoin(consents, eq(consents.accountId, browserSessions.accountId))
+          .leftJoin(
+            consents,
+            and(
+              eq(consents.accountId, browserSessions.accountId),
+              ...(cursor === null || cursor === undefined
+                ? []
+                : [
+                    sql`(${consents.grantedAt} < ${cursor.grantedAt}::timestamptz OR (${consents.grantedAt} = ${cursor.grantedAt}::timestamptz AND ${consents.consentId} > ${cursor.consentId}::uuid))`,
+                  ])
+            )
+          )
           .where(
             and(
               sql`${browserSessions.tokenHash} = ${sessionTokenHash}`,
@@ -474,13 +569,26 @@ export function identityStoreThirdParty(
             )
           )
           .orderBy(sql`${consents.grantedAt} DESC NULLS LAST`, consents.consentId)
-          .limit(200);
+          .limit(201);
         if (rows.length === 0) return null;
         const listings: ConsentListing[] = [];
+        const grantedAtTexts: string[] = [];
         for (const { consent } of rows) {
-          if (consent) listings.push({ ...consent, grantedAt: new Date(consent.grantedAt) });
+          if (consent) {
+            listings.push({ ...consent, grantedAt: new Date(consent.grantedAt) });
+            grantedAtTexts.push(consent.grantedAt);
+          }
         }
-        return listings;
+        const nextCursor =
+          listings.length > 200
+            ? { grantedAt: grantedAtTexts[199], consentId: listings[199].consentId }
+            : null;
+        return {
+          accountId: rows[0].accountId,
+          primaryEmail: rows[0].primaryEmail,
+          consents: listings.slice(0, 200),
+          nextCursor,
+        };
       });
     },
 

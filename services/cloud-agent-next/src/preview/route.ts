@@ -20,6 +20,7 @@ import { consumeStreamTicketNonce } from '../persistence/StreamTicketNonceDO.js'
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
+  PREVIEW_MARKER_EXPIRES_HEADER,
   PREVIEW_MARKER_PORT_HEADER,
   filterPreviewRequestHeaders,
   previewCookieName,
@@ -29,6 +30,8 @@ import {
 } from '../shared/preview-headers.js';
 import { logger } from '../logger.js';
 import type { Env } from '../types.js';
+import type { UtsSocketRecord } from '../uts-socket-revocation.js';
+import { setPreviewParentMarkers } from './socket-auth.js';
 import {
   isPreviewEnabled,
   matchPreviewHost,
@@ -438,7 +441,9 @@ function upstreamRequest(
   request: Request,
   port: number,
   forwarded: readonly PreviewHeader[],
-  coordinates: PreviewProviderCoordinates
+  coordinates: PreviewProviderCoordinates,
+  expiresAtMs?: number,
+  parentSession?: UtsSocketRecord
 ): Request {
   const url = new URL(request.url);
   const headers = new Headers();
@@ -451,6 +456,10 @@ function upstreamRequest(
   // Every upstream reads or strips the markers before the request leaves the Worker.
   headers.set(PREVIEW_MARKER_PORT_HEADER, String(port));
   headers.set(PREVIEW_MARKER_ALLOCATION_HEADER, coordinates.allocationRef);
+  if (expiresAtMs !== undefined) {
+    headers.set(PREVIEW_MARKER_EXPIRES_HEADER, String(expiresAtMs));
+  }
+  if (parentSession !== undefined) setPreviewParentMarkers(headers, parentSession);
   const method = request.method.toUpperCase();
   const init: RequestInit & { duplex?: 'half' } = {
     method: request.method,
@@ -553,6 +562,8 @@ async function handleProxy(
   const secure = url.protocol === 'https:';
   const credential = readPreviewCookie(request.headers.get('Cookie'), secure);
   let claims;
+  let expiresAtMs: number | undefined;
+  let parentSession: UtsSocketRecord | undefined;
   if (credential?.startsWith(UTS_PREVIEW_SESSION_PREFIX)) {
     if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT)) {
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
@@ -561,6 +572,8 @@ async function handleProxy(
     if (result.status === 'unavailable') return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
     if (result.status !== 'ok') return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     claims = result.value;
+    expiresAtMs = result.value.expiresAt * 1000;
+    if (websocket) parentSession = result.value.parentSession;
   } else {
     const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
     const session = validatePreviewSessionToken(credential, secret);
@@ -599,7 +612,7 @@ async function handleProxy(
     response = await deps.fetchUpstream(
       env,
       coordinates,
-      upstreamRequest(request, claims.port, forwarded, coordinates)
+      upstreamRequest(request, claims.port, forwarded, coordinates, expiresAtMs, parentSession)
     );
   } catch (error) {
     logger

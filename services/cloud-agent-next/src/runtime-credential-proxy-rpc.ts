@@ -10,6 +10,7 @@ import {
   requestUtsLocalCredential,
   type UtsLocalCredentialsEnv,
 } from './uts-local-credentials.js';
+import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   RuntimeAuthorizationExpiredError,
@@ -73,7 +74,14 @@ export type RuntimeProxyCredential = {
   runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
   scopeView?: ScopeGrantView;
   verifiedAllocationId?: string;
+  /** The verified wrapper instance of the same fence as `verifiedAllocationId`. */
+  verifiedWrapperInstanceId?: string;
   utsInference?: true;
+  /**
+   * The hosted producer this grant's verified runtime incarnation is bound to, for Session Sync's
+   * epoch fence. Absent for a local (non-hosted) session, or while no lease can be committed.
+   */
+  hostedProducer?: HostedProducer;
 };
 
 export type RuntimeProxyGrantResolution =

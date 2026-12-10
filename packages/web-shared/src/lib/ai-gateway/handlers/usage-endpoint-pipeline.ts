@@ -57,6 +57,8 @@ import {
   resolveGatewayCaller,
   resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import {
   getRouteInferenceRegion,
   type OrganizationGatewaySettings,
@@ -271,11 +273,19 @@ export async function handleUsageEndpointRequest<Body>(
           organizationBot: isOrganizationBot(caller.botId),
         })
       : undefined;
-  const gatewaySettings = await resolveOrganizationGatewaySettings({
-    organizationId,
-    plan: account?.plan,
-    settings: account?.settings,
-  });
+  let gatewaySettings;
+  try {
+    gatewaySettings = await resolveOrganizationGatewaySettings({
+      organizationId,
+      plan: account?.plan,
+      settings: account?.settings,
+    });
+  } catch (error) {
+    if (error instanceof OrganizationFeaturesUnavailableError) {
+      return temporarilyUnavailableResponse();
+    }
+    throw error;
+  }
 
   const resolved = await endpoint.resolveProvider({
     requestedModelLowerCased,

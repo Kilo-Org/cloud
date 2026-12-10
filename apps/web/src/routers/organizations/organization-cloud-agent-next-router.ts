@@ -367,7 +367,7 @@ const AnswerPermissionInput = baseAnswerPermissionNextSchema.extend({
 });
 
 const ListGitHubRepositoriesInput = z.object({
-  organizationId: z.uuid(),
+  organizationId: z.uuid().toLowerCase(),
   forceRefresh: z.boolean().optional().default(false),
 });
 
@@ -1940,12 +1940,12 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      // A Cloud Agent session grant must be bound to this organization. The CLI's account-wide
-      // repository grant is personal by design and relies on the membership check below.
+      // Delegated calls and Cloud Agent session grants must be bound to this organization.
+      // The CLI's account-wide repository grant relies on the membership check below.
       if (
         ctx.utsVerifiedScope !== undefined &&
         ctx.utsVerifiedScope !== KILO_API_UTS_SCOPES.hostedRepositoriesRead &&
-        ctx.utsSignedOrganizationId !== input.organizationId
+        ctx.signedOrganizationId !== input.organizationId
       ) {
         throw new TRPCError({
           code: 'FORBIDDEN',

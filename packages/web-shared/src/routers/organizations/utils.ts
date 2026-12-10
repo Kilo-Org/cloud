@@ -60,13 +60,11 @@ import {
 } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
+  assertOrganizationSso,
   resolveEffectiveOrganizationSsoPolicies,
   type EffectiveOrganizationSsoPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import {
-  admitsInteractiveOrganizationCredential,
-  admitsInteractiveOrganizationPolicy,
-} from '@kilocode/worker-utils/organization-sso';
+import { admitsInteractiveOrganizationPolicy } from '@kilocode/worker-utils/organization-sso';
 
 const warnSupportLookupFailure = sentryLogger('support_access_lookup', 'error');
 
@@ -153,6 +151,7 @@ export type OrganizationAccessContext = Pick<
   | 'userBearerFamily'
   | 'organizationId'
   | 'signedOrganizationId'
+  | 'utsPersonalScopeOnly'
   | 'utsInteractiveSso'
 > & {
   auditSurface?: 'trpc' | 'rest' | 'server-component';
@@ -192,6 +191,7 @@ export function organizationRestAccessContext(
     ...(auth.signedOrganizationId !== undefined && {
       signedOrganizationId: auth.signedOrganizationId,
     }),
+    ...(auth.utsPersonalScopeOnly === true && { utsPersonalScopeOnly: true as const }),
     ...(auth.userBearerFamily === 'uts' && {
       userBearerFamily: 'uts' as const,
       organizationId: auth.organizationId,
@@ -968,9 +968,21 @@ async function loadReplicaMembershipRows(
  * signs none and keeps its existing behavior.
  */
 export function assertSignedOrganizationTarget(
-  ctx: { signedOrganizationId?: string; utsSignedOrganizationId?: string },
+  ctx: {
+    signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    utsPersonalScopeOnly?: true;
+  },
   organizationId: string
 ): void {
+  // A personal MCP grant consented to no organization at all: any organization
+  // target is outside its signed tenant, whether the input or a stored row named it.
+  if (ctx.utsPersonalScopeOnly === true) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
   const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
   // The same organization may arrive in either UUID case; canonical spelling decides.
   if (signed !== undefined && signed.toLowerCase() !== organizationId.toLowerCase()) {
@@ -990,9 +1002,22 @@ export function assertSignedOrganizationTarget(
  * {@link assertSignedOrganizationTarget}, which decides the target when it is named.
  */
 export function assertSignedOrganizationScope(
-  ctx: { signedOrganizationId?: string; utsSignedOrganizationId?: string },
+  ctx: {
+    signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    utsPersonalScopeOnly?: true;
+  },
   organizationId: string | null | undefined
 ): void {
+  if (ctx.utsPersonalScopeOnly === true) {
+    if (organizationId !== undefined && organizationId !== null) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    }
+    return;
+  }
   const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
   if (signed === undefined) return;
   if (organizationId === undefined || organizationId === null) {
@@ -1004,44 +1029,7 @@ export function assertSignedOrganizationScope(
   assertSignedOrganizationTarget(ctx, organizationId);
 }
 
-/**
- * A verified interactive UTS user bearer answers to the target organization's live SSO policy once
- * the procedure names it: a personal bearer carries no route organization, so the bearer gate
- * could not apply the policy. A workload or delegated bearer carries no `utsInteractiveSso` and
- * keeps its grant-based admission; a non-SSO organization admits every interactive credential.
- * A failed policy read refuses with a retryable 503 rather than failing open.
- */
-export async function assertOrganizationSso(
-  ctx: Pick<
-    OrganizationAccessContext,
-    'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId'
-  >,
-  organizationId: string
-): Promise<void> {
-  const sso = ctx.utsInteractiveSso;
-  if (ctx.userBearerFamily !== 'uts' || sso === undefined) return;
-  let admitted: boolean;
-  try {
-    admitted = await admitsInteractiveOrganizationCredential(db, {
-      organizationId,
-      amr: sso.amr,
-      ...(ctx.signedOrganizationId !== undefined && {
-        tokenOrganizationId: ctx.signedOrganizationId,
-      }),
-    });
-  } catch {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-    });
-  }
-  if (!admitted) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'This organization requires SSO sign-in',
-    });
-  }
-}
+export { assertOrganizationSso };
 
 /**
  * {@link assertOrganizationSso} for a batch: one read of every named organization's live policy
@@ -1075,6 +1063,7 @@ async function assertOrganizationsSso(
         ...(ctx.signedOrganizationId !== undefined && {
           tokenOrganizationId: ctx.signedOrganizationId,
         }),
+        ...(sso.ssoOrganizationId !== undefined && { ssoOrganizationId: sso.ssoOrganizationId }),
       })
     ) {
       throw new TRPCError({

@@ -4,17 +4,9 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import type { TestProject } from 'vitest/node';
 import { applyMigrations, loadMigrations } from '../../scripts/migrator';
-import { LOGIN_ROLES, databaseUrl, withAdmin } from './connection';
+import { LOGIN_ROLES, databaseUrl, dropDatabase, withAdmin } from './connection';
 
 const TEMPLATE_DATABASE = 'uts_template';
-
-async function dropDatabases(names: readonly string[]): Promise<void> {
-  await withAdmin(undefined, async client => {
-    for (const name of names) {
-      await client.query(`DROP DATABASE IF EXISTS ${pg.escapeIdentifier(name)} WITH (FORCE)`);
-    }
-  });
-}
 
 /**
  * Migrates a template database once per run and gives the local logins a random password for
@@ -28,7 +20,7 @@ export default async function setup(project: TestProject): Promise<() => Promise
     );
     return result.rows.map(row => row.datname);
   });
-  await dropDatabases([...leftovers, TEMPLATE_DATABASE]);
+  for (const database of [...leftovers, TEMPLATE_DATABASE]) await dropDatabase(database);
   await withAdmin(undefined, client => client.query(`CREATE DATABASE ${TEMPLATE_DATABASE}`));
 
   const template = new pg.Client({ connectionString: databaseUrl(TEMPLATE_DATABASE) });
@@ -56,5 +48,5 @@ export default async function setup(project: TestProject): Promise<() => Promise
 
   project.provide('templateDatabase', TEMPLATE_DATABASE);
   project.provide('loginPassword', loginPassword);
-  return () => dropDatabases([TEMPLATE_DATABASE]);
+  return () => dropDatabase(TEMPLATE_DATABASE);
 }

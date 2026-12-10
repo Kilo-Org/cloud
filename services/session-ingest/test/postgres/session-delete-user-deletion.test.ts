@@ -87,6 +87,7 @@ beforeAll(async () => {
       claimed_until timestamptz
     );
     CREATE TABLE cloud_agent_worktrees (
+      version integer NOT NULL DEFAULT 1,
       worktree_id text PRIMARY KEY,
       kilo_user_id text NOT NULL,
       organization_id uuid,
@@ -102,7 +103,8 @@ beforeAll(async () => {
       deleted_session_ids text[] NOT NULL DEFAULT '{}'::text[],
       closed_session_ids text[] NOT NULL DEFAULT '{}',
       tab_order text[] NOT NULL DEFAULT '{}',
-      last_activity_at timestamptz
+      last_activity_at timestamptz,
+      session_manifest jsonb NOT NULL DEFAULT '[]'::jsonb
     );
     CREATE TABLE cli_sessions_v2 (
       session_id text NOT NULL,
@@ -299,16 +301,49 @@ describe('DELETE /session/:sessionId with a user-deletion audience', () => {
     expect(await sessionIds()).toEqual([rootLeafSessionId]);
   });
 
-  it('deletes a leaf whose worktree is not deleting', async () => {
+  it('deletes a leaf whose worktree is not deleting and keeps its sibling in the manifest', async () => {
     const app = makeApp();
     const env = boundEnv();
+    const siblingLeafSessionId = 'ses_44444444444444444444444444';
+    await client.db.execute(sql`
+      INSERT INTO cli_sessions_v2 (session_id, kilo_user_id, cloud_agent_worktree_id)
+      VALUES (${siblingLeafSessionId}, ${owner}, ${secondWorktreeId})
+    `);
+    await client.db.execute(sql`
+      UPDATE cloud_agent_worktrees
+      SET session_manifest = ${JSON.stringify([
+        {
+          sessionId: rootLeafSessionId,
+          cloudAgentSessionId: 'workspace_33333333-3333-4333-8333-333333333333',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          sessionId: siblingLeafSessionId,
+          cloudAgentSessionId: 'workspace_44444444-4444-4444-8444-444444444444',
+          createdAt: '2026-01-02T00:00:00.000Z',
+        },
+      ])}::jsonb
+      WHERE worktree_id = ${secondWorktreeId}
+    `);
 
     const res = await app.request(`/api/session/${rootLeafSessionId}`, { method: 'DELETE' }, env);
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ success: true });
-    expect(await sessionCount()).toBe(3);
+    expect(await sessionCount()).toBe(4);
     expect(await sessionIds()).not.toContain(rootLeafSessionId);
+    const [worktree] = (
+      await client.db.execute<{ session_manifest: unknown }>(sql`
+        SELECT session_manifest FROM cloud_agent_worktrees WHERE worktree_id = ${secondWorktreeId}
+      `)
+    ).rows;
+    expect(worktree?.session_manifest).toEqual([
+      {
+        sessionId: siblingLeafSessionId,
+        cloudAgentSessionId: 'workspace_44444444-4444-4444-8444-444444444444',
+        createdAt: '2026-01-02T00:00:00.000Z',
+      },
+    ]);
     expect(clearSessionLocalState).toHaveBeenCalledTimes(1);
   });
 

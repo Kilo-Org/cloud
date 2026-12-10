@@ -23,6 +23,7 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { validateGatewayBotLink, type GatewayBotLink } from './gateway-bot-link';
+import type { GatewayInteractiveSso } from './gateway-interactive-sso';
 import type { GatewayUtsBearerContext } from './gateway-uts-verifier';
 
 const LEGACY_AUTH = { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE };
@@ -54,14 +55,14 @@ export type GatewayBearer =
        * Present on an interactive user token and on a personal PAT: the organization's live SSO
        * policy decides it. `tokenOrganizationId` is passed only when the credential binds one.
        */
-      interactiveSso?: { amr: readonly string[] | undefined };
+      interactiveSso?: GatewayInteractiveSso;
     }
   | { kind: 'uts-org-bot'; organizationId: string }
   | {
       kind: 'uts-cimd';
       subject: string;
       organizationId: string | null;
-      interactiveSso?: { amr: readonly string[] | undefined };
+      interactiveSso?: GatewayInteractiveSso;
     }
   | { kind: 'uts-watch'; subject: string; organizationId: string }
   | { kind: 'uts-ci-bot'; subject: string; organizationId: string }
@@ -176,7 +177,7 @@ async function getGatewayUtsAccount(
   organizationId: string | undefined,
   botRefusal?: { error: string; reason: string },
   organizationService = false,
-  interactiveSso?: { amr: readonly string[] | undefined; tokenOrganizationId?: string | null }
+  interactiveSso?: GatewayInteractiveSso
 ) {
   try {
     const user = await findUserById(subject, readDb);
@@ -220,6 +221,9 @@ async function getGatewayUtsAccount(
           organizationId,
           amr: interactiveSso.amr,
           tokenOrganizationId: interactiveSso.tokenOrganizationId,
+          ...(interactiveSso.ssoOrganizationId !== undefined && {
+            ssoOrganizationId: interactiveSso.ssoOrganizationId,
+          }),
         }))
       ) {
         return refuse({ status: 403, error: 'access_denied', reason: 'sso_required' });

@@ -772,6 +772,8 @@ export type TRPCContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
   botWorkGrant?: BotWorkGrant;
   utsSessionReaderUserId?: string;
+  /** True for a direct UTS read grant restricted to the caller's personal tenant. */
+  utsPersonalSessionReader?: boolean;
   /** The organization a scoped UTS read named; absent for a personal read. */
   utsSessionReaderOrganizationId?: string;
   utsOrgPendingInteractionsOrganizationId?: string;

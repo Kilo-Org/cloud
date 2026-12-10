@@ -1792,8 +1792,8 @@ export const EnkryptInputDetectorsUpdateSchema = EnkryptInputDetectorsSchema.sup
 /**
  * Enkrypt AI input scan of each gateway chat request. Requests flagged by a blocking detector are
  * blocked. Blocking scans fail closed while Enkrypt is unavailable; log-only scans do not gate
- * requests. Without `detectors` the gateway applies Kilo Default. The gateway checks every input,
- * including tool results.
+ * requests. Without `detectors` the gateway applies `createDefaultEnkryptInputDetectors`. The
+ * gateway checks every input, including tool results.
  * With `group_id`, only members of that organization group are scanned; without it, every member.
  *
  * `detectors` is validated with `EnkryptInputDetectorsSchema` where it is written and read, not

@@ -39,7 +39,7 @@ export function effectiveHostedTenant(ctx: {
 }
 
 export function expectedSessionOrganizationId(ctx: TRPCContext): string | null | undefined {
-  if (ctx.personalRuntimeControl) return null;
+  if (ctx.personalRuntimeControl || ctx.utsPersonalSessionReader === true) return null;
   if (ctx.cloudAgentAuthority) return ctx.cloudAgentAuthority.organizationId;
   if (ctx.utsSessionReaderOrganizationId !== undefined) return ctx.utsSessionReaderOrganizationId;
   return effectiveHostedTenant(ctx)?.organizationId;

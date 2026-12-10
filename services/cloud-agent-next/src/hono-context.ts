@@ -11,6 +11,7 @@ export type HonoContext = {
     cloudAgentAuthority?: CloudAgentAuthority;
     botWorkGrant?: BotWorkGrant;
     utsSessionReaderUserId?: string;
+    utsPersonalSessionReader?: boolean;
     /** The token's organization, for a scoped read that named one. */
     utsSessionReaderOrganizationId?: string;
     utsOrgPendingInteractionsOrganizationId?: string;

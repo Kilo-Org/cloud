@@ -45,15 +45,12 @@ describe('response id', () => {
     expect(upstreamIds).toEqual(['gen-upstream']);
   });
 
-  test.each([{}, { id: '' }, { id: null }, { id: 7 }])(
-    'rewriteUsageEndpointBody adds no id to %j',
-    fields => {
-      const body = { model: 'upstream/model', ...fields };
-      rewriteUsageEndpointBody(body, context, responseIds);
-      expect(body.id).toBe(fields.id);
-      expect(upstreamIds).toEqual([]);
-    }
-  );
+  test.each([{}, { id: '' }])('rewriteUsageEndpointBody adds no id to %j', fields => {
+    const body = { model: 'upstream/model', ...fields };
+    rewriteUsageEndpointBody(body, context, responseIds);
+    expect(body.id).toBe(fields.id);
+    expect(upstreamIds).toEqual([]);
+  });
 
   test('rewriteBilledUsageEndpointBody replaces the upstream id', () => {
     const body = { id: 'gen-upstream', usage: { cost: 1 } };

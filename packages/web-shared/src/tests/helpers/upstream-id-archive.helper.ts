@@ -1,3 +1,4 @@
+import { UpstreamIdRecordSchema } from '@kilocode/web-shared/lib/r2/upstream-id';
 import type { FakeR2Client } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
 
 export const UPSTREAM_ID_BUCKET = 'test-upstream-id';
@@ -18,11 +19,11 @@ export function upstreamIdArchiveEnv(): Record<string, string> {
 /** The upstream id record archived for a usage id, or undefined when none was uploaded. */
 export function archivedUpstreamIdRecord(fakeR2: FakeR2Client, usageId: string) {
   const body = fakeR2.objects.get(`${UPSTREAM_ID_BUCKET}/${usageId}.json`);
-  return body === undefined ? undefined : JSON.parse(body);
+  return body === undefined ? undefined : UpstreamIdRecordSchema.parse(JSON.parse(body));
 }
 
 /** Runs the function callbacks registered with a mocked `after()`, as the runtime does after the response. */
-export async function runAfterCallbacks(calls: Array<[unknown]>) {
+export async function runAfterCallbacks(calls: Array<[(() => unknown) | PromiseLike<unknown>]>) {
   for (const [work] of calls) {
     if (typeof work === 'function') await work();
   }

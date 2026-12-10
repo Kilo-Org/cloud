@@ -22,14 +22,25 @@ import {
   releaseDecideLease,
   type DecideResponse,
 } from '@kilocode/web-shared/lib/bouncer/client';
+import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { after, NextResponse } from 'next/server';
 import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
-import {
-  UPSTREAM_DURATION_BUDGET_MS,
-  UpstreamTimeoutError,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
+import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
+import {
+  archivedUpstreamIdRecord,
+  upstreamIdArchiveEnv,
+  USAGE_ID_PATTERN,
+} from '@kilocode/web-shared/tests/helpers/upstream-id-archive.helper';
 
+jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
+  jest
+    .requireActual<{
+      createFakeR2ClientModule: () => FakeR2ClientModule;
+    }>('@kilocode/web-shared/tests/helpers/fake-r2.helper')
+    .createFakeR2ClientModule()
+);
 jest.mock('@sentry/nextjs', () => ({
   ...(jest.requireActual('@sentry/nextjs') as Record<string, unknown>),
   captureException: jest.fn(),
@@ -102,6 +113,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => ({
   ) => mockedLogMicrodollarUsage(stats, ctx),
 }));
 
+const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
+  '@kilocode/web-shared/lib/r2/create-client'
+);
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedGetBalanceAndOrgSettings = jest.mocked(getBalanceAndOrgSettings);
 const mockedGetStoredByokKeys = jest.mocked(getStoredByokKeys);
@@ -400,9 +414,11 @@ describe('POST /api/fim/completions', () => {
     );
 
     it('keeps the deadline armed after headers and settles accounting when the body aborts', async () => {
+      const started = Promise.withResolvers<void>();
       mockedFetch.mockImplementation(async (_input, init) => {
         const signal = init?.signal;
         if (!signal) throw new Error('Expected an upstream signal');
+        started.resolve();
         return new Response(
           new ReadableStream<Uint8Array>({
             start(controller) {
@@ -416,12 +432,16 @@ describe('POST /api/fim/completions', () => {
       });
 
       const { handleFimCompletionsRequest } = await import('./fim-completions');
-      const response = await handleFimCompletionsRequest(makeRequest() as never);
-      expect(response.status).toBe(200);
+      const pending = handleFimCompletionsRequest(makeRequest() as never);
+      await started.promise;
       expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
-      const bodyRead = expect(response.text()).rejects.toBeInstanceOf(UpstreamTimeoutError);
       budgetTimer.abort();
-      await bodyRead;
+      // The JSON body is read to rewrite its id, so the budget expiring ends the response.
+      const response = await pending;
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toMatchObject({
+        error_type: 'timeout',
+      });
       await flushAfter();
 
       expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
@@ -891,6 +911,178 @@ describe('POST /api/fim/completions', () => {
       inputTokens: 1_000,
       outputTokens: 100,
       cost_mUsd: 390,
+    });
+  });
+
+  describe('response id', () => {
+    const upstreamChunk = (fields: object) => ({
+      id: 'cmpl-upstream',
+      model: 'codestral-2508',
+      created: 1,
+      ...fields,
+    });
+    const sseChunk = (fields: object, event?: string) =>
+      `${event ? `event: ${event}\n` : ''}data: ${JSON.stringify(upstreamChunk(fields))}\n\n`;
+    const usage = { prompt_tokens: 1_000, completion_tokens: 100, total_tokens: 1_100 };
+
+    beforeEach(() => {
+      setOrganizationAuth();
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        MISTRAL_API_KEY: 'system-mistral-key',
+        ...upstreamIdArchiveEnv(),
+      });
+      fakeR2.objects.clear();
+      jest.spyOn(fakeR2, 'send');
+    });
+
+    async function fim(upstream: Response, stream = false) {
+      mockedFetch.mockResolvedValue(upstream);
+      const { handleFimCompletionsRequest } = await import('./fim-completions');
+      const response = await handleFimCompletionsRequest(makeRequest(undefined, stream) as never);
+      const text = await response.text();
+      await flushAfter();
+      return { response, text };
+    }
+
+    function recordedUsageId() {
+      expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
+      return mockedLogMicrodollarUsage.mock.calls[0][1].usageId;
+    }
+
+    it('answers a JSON body with the usage id the row records and archives the upstream id', async () => {
+      const { response, text } = await fim(makeUpstreamResponse());
+
+      const usageId = recordedUsageId();
+      expect(usageId).toMatch(USAGE_ID_PATTERN);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('application/json');
+      expect(JSON.parse(text)).toMatchObject({ id: usageId, model: 'codestral-2508' });
+      expect(fakeR2.send).toHaveBeenCalledTimes(1);
+      expect(fakeR2.send).toHaveBeenCalledWith(expect.any(PutObjectCommand));
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toEqual({
+        schema_version: 1,
+        usage_id: usageId,
+        created_at: expect.any(String),
+        upstream_id: 'fim-test',
+      });
+    });
+
+    it('answers every event of a stream with the usage id and passes the rest through', async () => {
+      const { response, text } = await fim(
+        new Response(
+          ': keep-alive\n\n' +
+            sseChunk({ choices: [{ index: 0, text: ' compl', finish_reason: null }] }, 'chunk') +
+            sseChunk({ choices: [{ index: 0, text: 'etion', finish_reason: 'stop' }] }) +
+            sseChunk({ choices: [], usage }) +
+            'data: not json\n\n' +
+            'data: [DONE]\n\n',
+          { status: 200, headers: { 'content-type': 'text/event-stream' } }
+        ),
+        true
+      );
+
+      const usageId = recordedUsageId();
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('text/event-stream');
+      expect(text).toBe(
+        ': KILO PROCESSING\n\n' +
+          sseChunk(
+            { id: usageId, choices: [{ index: 0, text: ' compl', finish_reason: null }] },
+            'chunk'
+          ) +
+          sseChunk({ id: usageId, choices: [{ index: 0, text: 'etion', finish_reason: 'stop' }] }) +
+          sseChunk({ id: usageId, choices: [], usage }) +
+          'data: not json\n\n' +
+          'data: [DONE]\n\n'
+      );
+      expect(text).not.toContain('cmpl-upstream');
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
+        upstream_id: 'cmpl-upstream',
+      });
+      expect(mockedLogMicrodollarUsage.mock.calls[0][0]).toMatchObject({
+        messageId: 'cmpl-upstream',
+        responseContent: ' completion',
+        inputTokens: 1_000,
+      });
+    });
+
+    it('rewrites a stream whose events are split across chunks without waiting for the end', async () => {
+      const event = sseChunk({ choices: [{ index: 0, text: 'a', finish_reason: null }] });
+      const encoder = new TextEncoder();
+      let finish: () => void = () => {};
+      const upstream = new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(event.slice(0, 20)));
+            controller.enqueue(encoder.encode(event.slice(20)));
+            finish = () => controller.close();
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'text/event-stream' } }
+      );
+      mockedFetch.mockResolvedValue(upstream);
+
+      const { handleFimCompletionsRequest } = await import('./fim-completions');
+      const response = await handleFimCompletionsRequest(makeRequest(undefined, true) as never);
+      const reader = response.body?.getReader();
+      const first = await reader?.read();
+
+      expect(
+        JSON.parse(new TextDecoder().decode(first?.value).slice('data: '.length))
+      ).toMatchObject({
+        choices: [{ text: 'a' }],
+      });
+      expect(first?.done).toBe(false);
+      finish();
+      await reader?.cancel();
+    });
+
+    it('answers normally when the archive upload fails', async () => {
+      jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 is down'));
+
+      const { response, text } = await fim(makeUpstreamResponse());
+
+      expect(response.status).toBe(200);
+      expect(JSON.parse(text).id).toBe(recordedUsageId());
+      expect(fakeR2.send).toHaveBeenCalledTimes(1);
+      expect(fakeR2.objects.size).toBe(0);
+    });
+
+    it('passes a body that is not valid JSON through unchanged', async () => {
+      const { response, text } = await fim(
+        new Response('<html>not json</html>', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(text).toBe('<html>not json</html>');
+      expect(fakeR2.send).not.toHaveBeenCalled();
+    });
+
+    it('gives a JSON body without an id none and archives nothing', async () => {
+      const { text } = await fim(
+        Response.json({ model: 'codestral-2508', usage, choices: [{ text: ' completion' }] })
+      );
+
+      expect(JSON.parse(text)).not.toHaveProperty('id');
+      expect(fakeR2.send).not.toHaveBeenCalled();
+    });
+
+    it('keeps the id of an upstream error response', async () => {
+      const { response, text } = await fim(
+        Response.json(
+          { id: 'cmpl-failed', error: { message: 'Upstream request failed' } },
+          { status: 429 }
+        )
+      );
+
+      expect(response.status).toBe(429);
+      expect(JSON.parse(text)).toMatchObject({ id: 'cmpl-failed' });
+      expect(recordedUsageId()).toMatch(USAGE_ID_PATTERN);
+      expect(fakeR2.send).not.toHaveBeenCalled();
     });
   });
 

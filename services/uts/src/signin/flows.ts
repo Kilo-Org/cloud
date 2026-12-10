@@ -483,8 +483,10 @@ export function lazyImportRefusal(
     const message =
       'You already have a Kilo account with this email. Sign in with your existing method or with an email link' +
       (address ? ` to ${maskedAddress(address)}.` : '.');
+    // The provider proved this address, so the recovery form opens filled in (still editable);
+    // `mailbox_unverified` never does, because that sign-in did not prove the address.
     return emailRecovery
-      ? emailRecoveryPage(message, back)
+      ? emailRecoveryPage(message, back, address)
       : messagePage('Sign in to Kilo', message, 409, back);
   }
   if (outcome !== 'missing') return refusalPage('link_required', back);
@@ -999,7 +1001,13 @@ export async function finishFlow(
   identityOf: ((secrets: { verifier: string; nonce: string }) => Promise<IdentityResult>) | null
 ): Promise<Response> {
   const cancelled = (back: string | null = appSignInHref(methods.config.environment)) =>
-    cancelledFlowPage(state, 'The single sign-on was not completed.', back);
+    cancelledFlowPage(
+      state,
+      provider === 'workos'
+        ? 'The single sign-on was not completed.'
+        : 'The sign-in was not completed.',
+      back
+    );
   if (state === null || !isRandomCredential(state))
     return identityOf === null
       ? cancelled()
@@ -1043,10 +1051,10 @@ export async function finishFlow(
   // A cancelled callback (no identity) has no stored back target without its flow, so it returns
   // to a fresh sign-in on the app; an expired one gets the cancellation page exactly as before.
   if (flow === null) {
+    // The cancellation page clears the binder cookie itself; wrapping it would clear twice.
+    if (identityOf === null) return await cancelled();
     return withCleared(
-      identityOf === null
-        ? await cancelled()
-        : refusalPage('invalid_state', null, null, appSignInHref(methods.config.environment))
+      refusalPage('invalid_state', null, null, appSignInHref(methods.config.environment))
     );
   }
   // An automatic device renewal is bound in its stored return path (never a browser cookie), and
@@ -1087,7 +1095,9 @@ export async function finishFlow(
   if (identityOf === null)
     return cancelledFlowPage(
       state,
-      'The single sign-on was not completed.',
+      provider === 'workos'
+        ? 'The single sign-on was not completed.'
+        : 'The sign-in was not completed.',
       pageBack(storedReturnTo),
       deviceRecovery
     );

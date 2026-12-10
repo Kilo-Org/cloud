@@ -582,7 +582,8 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           pending.scopes,
           selected,
           confirmation,
-          approval.orgId ?? undefined
+          approval.orgId ?? undefined,
+          session.primaryEmail ?? null
         ),
       };
     }
@@ -601,7 +602,8 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           pending.scopes,
           undefined,
           confirmation,
-          approval.orgId ?? undefined
+          approval.orgId ?? undefined,
+          session.primaryEmail ?? null
         ),
       };
     }

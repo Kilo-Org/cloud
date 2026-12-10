@@ -29,6 +29,7 @@ import {
   StepUpSignInAgainButton,
   performStepUpReauth,
   reauthRequiredFromSearch,
+  resolveStepUpCallbackPath,
   scrubbedReauthUrl,
   stepUpReauthCallbackUrl,
 } from './StepUpSignInAgainButton';
@@ -42,6 +43,34 @@ describe('stepUpReauthCallbackUrl', () => {
 
   it('falls back to the admin home for an empty path', () => {
     expect(stepUpReauthCallbackUrl('')).toBe('/users/sign_in?callbackPath=%2Fadmin');
+  });
+});
+
+describe('resolveStepUpCallbackPath', () => {
+  it('accepts a same-origin callback path with a query string', () => {
+    expect(resolveStepUpCallbackPath('/admin/secrets?tab=production', '/admin/secrets')).toBe(
+      '/admin/secrets?tab=production'
+    );
+    expect(
+      stepUpReauthCallbackUrl(resolveStepUpCallbackPath('/admin/secrets?tab=production', '/admin'))
+    ).toBe('/users/sign_in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction');
+  });
+
+  it('rejects protocol-relative and off-origin callback paths', () => {
+    expect(resolveStepUpCallbackPath('//evil.example/phish', '/admin/secrets')).toBe(
+      '/admin/secrets'
+    );
+    expect(resolveStepUpCallbackPath('https://evil.example/phish', '/admin/secrets')).toBe(
+      '/admin/secrets'
+    );
+    expect(resolveStepUpCallbackPath('/\\evil.example', '/admin/secrets')).toBe('/admin/secrets');
+  });
+
+  it('falls back to the pathname, then to the admin home', () => {
+    expect(resolveStepUpCallbackPath(undefined, '/admin/users')).toBe('/admin/users');
+    expect(resolveStepUpCallbackPath('', '/admin/users')).toBe('/admin/users');
+    expect(resolveStepUpCallbackPath(undefined, null)).toBe('/admin');
+    expect(resolveStepUpCallbackPath(undefined, '')).toBe('/admin');
   });
 });
 
@@ -66,11 +95,12 @@ describe('reauth_required recovery flag', () => {
 });
 
 describe('performStepUpReauth', () => {
-  it('revokes sessions before signing out to the current path', async () => {
+  it('with revokeAllBrowsers revokes sessions before signing out to the current path', async () => {
     const calls: string[] = [];
     await performStepUpReauth({
       mode: 'nextauth',
       pathname: '/admin/users',
+      revokeAllBrowsers: true,
       revoke: async () => {
         calls.push('revoke');
       },
@@ -87,6 +117,7 @@ describe('performStepUpReauth', () => {
     const error: unknown = await performStepUpReauth({
       mode: 'nextauth',
       pathname: '/admin',
+      revokeAllBrowsers: true,
       revoke: async () => {
         throw new Error('offline');
       },
@@ -99,7 +130,25 @@ describe('performStepUpReauth', () => {
     expect(signOut).not.toHaveBeenCalled();
   });
 
-  it('under UTS asks the sign-out itself to revoke every browser, and revokes nothing first', async () => {
+  it('under UTS with revokeAllBrowsers asks the sign-out itself to revoke every browser, and revokes nothing first', async () => {
+    const revoke = jest.fn(async () => {});
+    const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
+    await performStepUpReauth({
+      mode: 'uts',
+      pathname: '/admin',
+      revokeAllBrowsers: true,
+      revoke,
+      signOut,
+    });
+
+    expect(revoke).not.toHaveBeenCalled();
+    expect(signOut).toHaveBeenCalledWith({
+      callbackUrl: '/users/sign_in?callbackPath=%2Fadmin',
+      revokeAllBrowsers: true,
+    });
+  });
+
+  it('under UTS by default ends only this browser session', async () => {
     const revoke = jest.fn(async () => {});
     const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
     await performStepUpReauth({ mode: 'uts', pathname: '/admin', revoke, signOut });
@@ -107,7 +156,59 @@ describe('performStepUpReauth', () => {
     expect(revoke).not.toHaveBeenCalled();
     expect(signOut).toHaveBeenCalledWith({
       callbackUrl: '/users/sign_in?callbackPath=%2Fadmin',
-      revokeAllBrowsers: true,
+      revokeAllBrowsers: false,
+    });
+  });
+
+  it('under NextAuth by default signs out locally without revoking any session first', async () => {
+    const revoke = jest.fn(async () => {});
+    const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
+    await performStepUpReauth({
+      mode: 'nextauth',
+      pathname: '/admin',
+      expectedUserId: 'user-a',
+      revoke,
+      signOut,
+    });
+
+    expect(revoke).not.toHaveBeenCalled();
+    expect(signOut).toHaveBeenCalledWith({
+      callbackUrl: '/users/sign_in?callbackPath=%2Fadmin',
+      expectedUserId: 'user-a',
+    });
+  });
+
+  it('uses a validated callbackPath for the sign-in return', async () => {
+    const revoke = jest.fn(async () => {});
+    const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
+    await performStepUpReauth({
+      mode: 'uts',
+      pathname: '/admin/secrets',
+      callbackPath: '/admin/secrets?tab=production',
+      revoke,
+      signOut,
+    });
+
+    expect(signOut).toHaveBeenCalledWith({
+      callbackUrl: '/users/sign_in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction',
+      revokeAllBrowsers: false,
+    });
+  });
+
+  it('ignores a protocol-relative callbackPath', async () => {
+    const revoke = jest.fn(async () => {});
+    const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
+    await performStepUpReauth({
+      mode: 'uts',
+      pathname: '/admin/secrets',
+      callbackPath: '//evil.example/phish',
+      revoke,
+      signOut,
+    });
+
+    expect(signOut).toHaveBeenCalledWith({
+      callbackUrl: '/users/sign_in?callbackPath=%2Fadmin%2Fsecrets',
+      revokeAllBrowsers: false,
     });
   });
 
@@ -117,6 +218,7 @@ describe('performStepUpReauth', () => {
       performStepUpReauth({
         mode: 'nextauth',
         pathname: '/admin',
+        revokeAllBrowsers: true,
         revoke: () => Promise.resolve(new Response(null, { status: 409 })),
         signOut,
       })
@@ -129,6 +231,7 @@ describe('performStepUpReauth', () => {
     const error: unknown = await performStepUpReauth({
       mode: 'nextauth',
       pathname: '/admin',
+      revokeAllBrowsers: true,
       revoke: () => Promise.resolve(new Response(null, { status: 500 })),
       signOut,
     }).then(
@@ -144,6 +247,7 @@ describe('performStepUpReauth', () => {
     const error: unknown = await performStepUpReauth({
       mode: 'nextauth',
       pathname: '/admin',
+      revokeAllBrowsers: true,
       revoke: () =>
         Promise.resolve(new Response(null, { status: 503, headers: { 'retry-after': '7' } })),
       signOut,
@@ -161,6 +265,7 @@ describe('performStepUpReauth', () => {
     await performStepUpReauth({
       mode: 'nextauth',
       pathname: '/admin',
+      revokeAllBrowsers: true,
       revoke: () => Promise.resolve(Response.json({ success: true, revoked: true })),
       signOut,
     });
@@ -181,6 +286,7 @@ describe('performStepUpReauth', () => {
       await performStepUpReauth({
         mode: 'nextauth',
         pathname: '/admin',
+        revokeAllBrowsers: true,
         revoke: () =>
           Promise.resolve(
             Response.json(
@@ -205,6 +311,7 @@ describe('performStepUpReauth', () => {
     await performStepUpReauth({
       mode: 'nextauth',
       pathname: '/admin',
+      revokeAllBrowsers: true,
       revoke: () => Promise.resolve(Response.json({ success: true, revoked: false })),
       signOut,
     });
@@ -221,6 +328,7 @@ describe('performStepUpReauth', () => {
     await performStepUpReauth({
       mode: 'uts',
       pathname: '/admin',
+      revokeAllBrowsers: true,
       expectedUserId: 'user-a',
       revoke,
       signOut,
@@ -238,6 +346,7 @@ describe('performStepUpReauth', () => {
     const error: unknown = await performStepUpReauth({
       mode: 'nextauth',
       pathname: '/admin',
+      revokeAllBrowsers: true,
       revoke: () => Promise.resolve(Response.json({ success: true })),
       signOut,
     }).then(
@@ -311,6 +420,8 @@ describe('StepUpSignInAgainButton', () => {
       viewerSubject?: string;
       viewerStatus?: 'authenticated' | 'unauthenticated' | 'loading';
       revoked?: boolean;
+      revokeAllBrowsers?: boolean;
+      callbackPath?: string;
     } = {}
   ) {
     mockViewer.status = options.viewerStatus ?? 'authenticated';
@@ -386,6 +497,10 @@ describe('StepUpSignInAgainButton', () => {
             ...(options.expectedUserId === undefined
               ? {}
               : { expectedUserId: options.expectedUserId }),
+            ...(options.revokeAllBrowsers === undefined
+              ? {}
+              : { revokeAllBrowsers: options.revokeAllBrowsers }),
+            ...(options.callbackPath === undefined ? {} : { callbackPath: options.callbackPath }),
           })
         )
       );
@@ -438,7 +553,7 @@ describe('StepUpSignInAgainButton', () => {
   });
 
   it('under NextAuth an unconfirmed revocation keeps the session, and the control retries', async () => {
-    const button = await mount('nextauth', [503, 200]);
+    const button = await mount('nextauth', [503, 200], { revokeAllBrowsers: true });
 
     await press(button);
     expect(posted()).toEqual([REVOKE]);
@@ -454,7 +569,7 @@ describe('StepUpSignInAgainButton', () => {
   });
 
   it('under NextAuth a 500 revocation also stays on the page', async () => {
-    const button = await mount('nextauth', [500]);
+    const button = await mount('nextauth', [500], { revokeAllBrowsers: true });
 
     await press(button);
     expect(posted()).toEqual([REVOKE]);
@@ -463,7 +578,7 @@ describe('StepUpSignInAgainButton', () => {
   });
 
   it('under NextAuth a revocation whose request never answers keeps the session and the control', async () => {
-    const button = await mount('nextauth', ['network', 200]);
+    const button = await mount('nextauth', ['network', 200], { revokeAllBrowsers: true });
 
     await press(button);
     expect(posted()).toEqual([REVOKE]);
@@ -480,7 +595,10 @@ describe('StepUpSignInAgainButton', () => {
   });
 
   it('binds the revocation to the account the page rendered', async () => {
-    const button = await mount('nextauth', [200], { expectedUserId: 'synthetic-account' });
+    const button = await mount('nextauth', [200], {
+      expectedUserId: 'synthetic-account',
+      revokeAllBrowsers: true,
+    });
 
     await press(button);
     expect(posted()).toEqual([REVOKE]);
@@ -503,6 +621,7 @@ describe('StepUpSignInAgainButton', () => {
     const button = await mount('nextauth', [200], {
       viewerSubject: 'oauth-provider-sub',
       viewerId: 'kilo-canonical-id',
+      revokeAllBrowsers: true,
     });
 
     await press(button);
@@ -531,9 +650,9 @@ describe('StepUpSignInAgainButton', () => {
     await press(button);
 
     expect(sentBodies()).toEqual([
-      { action: 'prepare', revokeAllBrowsers: true, expectedUserId: 'user-a' },
-      { action: 'prepare', revokeAllBrowsers: true, expectedUserId: 'user-a' },
-      { action: 'prepare', revokeAllBrowsers: true, expectedUserId: 'user-a' },
+      { action: 'prepare', revokeAllBrowsers: false, expectedUserId: 'user-a' },
+      { action: 'prepare', revokeAllBrowsers: false, expectedUserId: 'user-a' },
+      { action: 'prepare', revokeAllBrowsers: false, expectedUserId: 'user-a' },
     ]);
     // The newer session is never ended, and this page never leaves for it.
     expect(assign).not.toHaveBeenCalled();
@@ -543,7 +662,10 @@ describe('StepUpSignInAgainButton', () => {
   });
 
   it('under NextAuth a session_changed refusal leaves the replacement session intact', async () => {
-    const button = await mount('nextauth', [409], { expectedUserId: 'user-a' });
+    const button = await mount('nextauth', [409], {
+      expectedUserId: 'user-a',
+      revokeAllBrowsers: true,
+    });
 
     await press(button);
     expect(sentBodies()).toEqual([{ expectedUserId: 'user-a' }]);
@@ -555,11 +677,56 @@ describe('StepUpSignInAgainButton', () => {
   });
 
   it('under NextAuth a proven local-only revocation marks the callback', async () => {
-    const button = await mount('nextauth', [200], { revoked: false });
+    const button = await mount('nextauth', [200], { revoked: false, revokeAllBrowsers: true });
 
     await press(button);
     expect(mockNextAuthSignOut).toHaveBeenCalledWith({
       callbackUrl: `${CALLBACK}&signout_scope=local`,
     });
+  });
+
+  it('by default under UTS ends only this browser and returns to the callback path', async () => {
+    const button = await mount('uts', [200, 200], {
+      viewerId: 'user-a',
+      callbackPath: '/admin/secrets?tab=production',
+    });
+
+    await press(button);
+
+    const bodies = sentBodies() as Array<Record<string, unknown>>;
+    expect(bodies[0]).toEqual({
+      action: 'prepare',
+      revokeAllBrowsers: false,
+      expectedUserId: 'user-a',
+    });
+    expect(assign).toHaveBeenCalledWith(
+      '/users/sign_in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction'
+    );
+  });
+
+  it('with revokeAllBrowsers under UTS asks the end to revoke every browser', async () => {
+    const button = await mount('uts', [200, 200], {
+      viewerId: 'user-a',
+      revokeAllBrowsers: true,
+    });
+
+    await press(button);
+
+    const bodies = sentBodies() as Array<Record<string, unknown>>;
+    expect(bodies[0]).toEqual({
+      action: 'prepare',
+      revokeAllBrowsers: true,
+      expectedUserId: 'user-a',
+    });
+    expect(assign).toHaveBeenCalledWith(CALLBACK);
+  });
+
+  it('by default under NextAuth signs out locally without any revocation request', async () => {
+    const button = await mount('nextauth', [200]);
+
+    await press(button);
+
+    expect(posted()).toEqual([]);
+    expect(mockNextAuthSignOut).toHaveBeenCalledWith({ callbackUrl: CALLBACK });
   });
 });

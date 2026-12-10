@@ -2,6 +2,7 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_APPS_PAGE_PATH,
   UTS_AUTHORIZE_PATH,
+  UTS_SIGNIN_CHOICE_PARAM,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
@@ -177,6 +178,18 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             !(await deps.thirdParty(store =>
               store.hasFreshGateStepUp(session.accountId, session.sessionId)
             )));
+        // A step-up needs a passkey to run: without one the Allow button is a dead end, so the
+        // page offers a fresh sign-in (the same request with the method choice) instead.
+        const hasPasskey =
+          !sessionNeedsStepUp ||
+          (await deps.thirdParty(store =>
+            store.hasPasskey(session.accountId, deps.config.relyingParty.rpId)
+          ));
+        const signInAgainHref = (() => {
+          const url = new URL(request.url);
+          url.searchParams.set(UTS_SIGNIN_CHOICE_PARAM, '1');
+          return `${UTS_AUTHORIZE_PATH}${url.search}`;
+        })();
         // The picker's preselected organization may already hold this exact consent, which the
         // store reuses without the tier B check, so the page must not demand a passkey for it.
         // Any listed organization can be reused, including one beside a refused or stale choice,
@@ -205,6 +218,9 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             sessionId: session.sessionId,
             state,
             stepUp: sessionNeedsStepUp,
+            stepUpBlocked: sessionNeedsStepUp && !hasPasskey,
+            signInAgainHref,
+            signedInAs: session.primaryEmail ?? null,
             consentedOrgs,
             checkedScopes,
           })
@@ -271,7 +287,15 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       }
       if (consentId !== null && client.redirectKind !== 'https') {
         return interaction(
-          confirmAppPage(client.name, pending.redirectUri, undefined, undefined, formBinding)
+          confirmAppPage(
+            client.name,
+            pending.redirectUri,
+            undefined,
+            undefined,
+            formBinding,
+            undefined,
+            session.primaryEmail ?? null
+          )
         );
       }
       return await view('ask');
@@ -300,7 +324,15 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       // the confirm page's same-origin POST, never a GET.
       if (client.redirectKind !== 'https') {
         return interaction(
-          confirmAppPage(client.name, pending.redirectUri, undefined, selected, formBinding)
+          confirmAppPage(
+            client.name,
+            pending.redirectUri,
+            undefined,
+            selected,
+            formBinding,
+            undefined,
+            session.primaryEmail ?? null
+          )
         );
       }
       return approved(session, pending, consentId);

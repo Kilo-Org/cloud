@@ -142,17 +142,17 @@ describe('SignInPage', () => {
   });
 
   it.each(['cross-site', 'same-site'])(
-    'offers an app-origin Continue action to a %s arrival',
+    'redirects a %s arrival straight to the start route, which owns the Continue page',
     async fetchSite => {
       mockHeaders.mockResolvedValue(new Headers({ 'sec-fetch-site': fetchSite }));
-      const html = renderToStaticMarkup(
-        await SignInPage({ searchParams: Promise.resolve({ callbackPath: '/profile' }) })
+      await expect(
+        SignInPage({ searchParams: Promise.resolve({ callbackPath: '/profile' }) })
+      ).rejects.toThrow(
+        'redirect:/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile'
       );
-      expect(html).toContain('Sign in to Kilo.');
-      expect(html).toContain(
-        'href="/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile"'
+      expect(mockRedirect).toHaveBeenCalledWith(
+        '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile'
       );
-      expect(mockRedirect).not.toHaveBeenCalled();
     }
   );
 
@@ -209,7 +209,7 @@ describe('SignInPage', () => {
     expect(mockRedirect).not.toHaveBeenCalled();
   });
 
-  it('shows the local-only sign-out notice and offers the sign-in again', async () => {
+  it('warns on a local-only sign-out instead of redirecting straight to the start route', async () => {
     const html = renderToStaticMarkup(
       await SignInPage({
         searchParams: Promise.resolve({ signout_scope: 'local', callbackPath: '/profile' }),
@@ -218,8 +218,7 @@ describe('SignInPage', () => {
     expect(html).toContain(
       'Signed out of this browser. Sign-out on other browsers was not confirmed.'
     );
-    expect(html).toContain('Continue to Kilo');
-    // The notice needs a page to be read on: this sign-out does not redirect straight past it.
+    expect(html).toContain('>Continue to Kilo<');
     expect(mockRedirect).not.toHaveBeenCalled();
   });
 

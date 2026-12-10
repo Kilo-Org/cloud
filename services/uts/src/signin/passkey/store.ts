@@ -164,6 +164,24 @@ export async function createChallenge(tx: UtsDb, input: ChallengeInput): Promise
     return { outcome: 'created', registration: null, passkeys };
   }
   if (credentials.length >= 20) return { outcome: 'limit_reached' };
+  // No gate pass, no challenge: this early check avoids starting WebAuthn when no open
+  // `passkey_add` pass exists. A registration challenge issued without one would let the browser
+  // create a credential the register statement must then refuse, orphaning it on the
+  // authenticator. `registerPasskey` rechecks and atomically consumes the pass under its lock.
+  const [gatePass] = await tx
+    .select({ id: gatePasses.id })
+    .from(gatePasses)
+    .where(
+      and(
+        eq(gatePasses.accountId, live.accountId),
+        eq(gatePasses.browserSessionId, live.id),
+        eq(gatePasses.action, 'passkey_add'),
+        eq(gatePasses.status, 'open'),
+        gt(gatePasses.expiresAt, now)
+      )
+    )
+    .limit(1);
+  if (!gatePass) return { outcome: 'gate_required' };
   const userHandle = credentials.at(-1)?.userHandle ?? input.newUserHandle;
   await insertChallenge(tx, input, live.accountId, live.id, userHandle);
   if (live.email === null || userHandle === null)

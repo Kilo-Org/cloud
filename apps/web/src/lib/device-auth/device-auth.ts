@@ -60,7 +60,16 @@ export type DeviceAuthPendingLink = {
 export async function getDeviceAuthPendingLink(
   userCode: string
 ): Promise<DeviceAuthPendingLink | null> {
-  const request = await getDeviceAuthRequest(userCode);
+  return getDeviceAuthPendingLinkForRequest(await getDeviceAuthRequest(userCode));
+}
+
+/** The live pending link an already-loaded request row carries, without a second request read. */
+export async function getDeviceAuthPendingLinkForRequest(
+  request:
+    | Pick<DeviceAuthRequestRow, 'status' | 'expires_at' | 'pending_link_secret_hash'>
+    | null
+    | undefined
+): Promise<DeviceAuthPendingLink | null> {
   if (
     !request ||
     request.status !== 'pending' ||

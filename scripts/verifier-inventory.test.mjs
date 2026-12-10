@@ -628,11 +628,17 @@ const EXCEPTIONS = {
       "{ name: 'ECDSA', hash: 'SHA-256' }, key, raw, nonce",
     ],
   },
+  'services/uts/src/signin/device/continuation.ts': {
+    reason:
+      'UTS, the issuer: verifies the HMAC-SHA-256 tag on its own HttpOnly typed device continuation cookie so a typed code stays bound to one account and pending row across SSO; not a Kilo API credential accepted by a phase 4 verifier',
+    signals: { primitive: 1 },
+    pins: ['timingSafeEqual(actual, Buffer.from(expected))'],
+  },
   'services/uts/src/signin/device/verification.ts': {
     reason:
       'UTS, the issuer: the device approval page compares a session-bound page binding MAC it minted itself to hold the user code to one device code; not a Kilo API credential accepted by a phase 4 verifier',
     signals: { primitive: 1 },
-    pins: ['timingSafeEqual(encoder.encode(consent.binding), encoder.encode(expected))'],
+    pins: ['timingSafeEqual(actualBytes, expectedBytes)'],
   },
   'services/uts-feed/src/https-auth.ts': {
     reason:

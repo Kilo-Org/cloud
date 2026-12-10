@@ -22,6 +22,27 @@ export function stepUpReauthCallbackUrl(pathname: string): string {
 }
 
 /**
+ * Resolves the post-sign-in return path for a re-auth control. A caller-supplied
+ * `callbackPath` wins only when it is a same-origin absolute path: it must start
+ * with a single `/` (never `//`, which browsers treat as protocol-relative).
+ * Anything else falls back to the current pathname, then to `/admin`.
+ */
+export function resolveStepUpCallbackPath(
+  callbackPath: string | undefined,
+  pathname: string | null | undefined
+): string {
+  if (
+    callbackPath !== undefined &&
+    callbackPath.startsWith('/') &&
+    !callbackPath.startsWith('//') &&
+    !callbackPath.includes('\\')
+  ) {
+    return callbackPath;
+  }
+  return pathname !== null && pathname !== undefined && pathname !== '' ? pathname : '/admin';
+}
+
+/**
  * The flag an external recovery surface (the UTS secret-CRUD confirmation page) returns
  * to an admin page with when the operator must re-authenticate before continuing: the
  * page scrubs it from the URL on mount and surfaces the sign-in-again control, whose
@@ -42,30 +63,46 @@ export function scrubbedReauthUrl(pathname: string, search: string, hash: string
 }
 
 /**
- * Revoke every web session, then sign out this browser into a fresh sign-in.
+ * Ends this browser's session into a fresh sign-in, returning to `callbackPath`
+ * when it is a valid same-origin path and otherwise to `pathname`.
  *
- * `nextauth`: a revocation that answers 2xx with `revoked: true` or `revoked: false` is settled,
+ * With `revokeAllBrowsers` (default false) only this browser signs out: other
+ * browsers and devices keep their sessions. A caller that needs every browser
+ * revoked passes `revokeAllBrowsers: true` explicitly.
+ *
+ * `nextauth` with `revokeAllBrowsers`: a revocation that answers 2xx with `revoked: true` or `revoked: false` is settled,
  * and only then does this browser sign out. A `revoked: true` whose response already cleared this
  * session's cookies finishes locally instead of asking NextAuth for a second, unbound sign-out. A
  * transport failure, a non-2xx answer, or a 2xx that names neither is unfinished: the server
  * session was not confirmed gone, so neither this browser nor its cookies may be discarded before
  * the operator retries.
- * `uts`: the sign-out itself revokes and must have the revocation confirmed before it ends this
+ * `uts`: the sign-out itself revokes (every browser, or only this one) and must have the revocation confirmed before it ends this
  * browser's session or leaves the page; an unconfirmed step throws with the page and every cookie
  * in place.
  */
 export async function performStepUpReauth(deps: {
   mode: BrowserSessionMode;
   pathname: string;
+  /** Same-origin return path after sign-in; validated before use. Defaults to `pathname`. */
+  callbackPath?: string;
+  /** Revoke every browser session. Defaults to false: only this browser signs out. */
+  revokeAllBrowsers?: boolean;
   /** The account this page rendered, when it knows it. */
   expectedUserId?: string;
   revoke: () => Promise<unknown>;
   signOut: (options: BrowserSignOutOptions) => Promise<unknown>;
 }): Promise<void> {
-  const callbackUrl = stepUpReauthCallbackUrl(deps.pathname);
+  const callbackUrl = stepUpReauthCallbackUrl(
+    resolveStepUpCallbackPath(deps.callbackPath, deps.pathname)
+  );
+  const revokeAllBrowsers = deps.revokeAllBrowsers ?? false;
   const binding = deps.expectedUserId === undefined ? {} : { expectedUserId: deps.expectedUserId };
   if (deps.mode !== 'nextauth') {
-    await deps.signOut({ callbackUrl, revokeAllBrowsers: true, ...binding });
+    await deps.signOut({ callbackUrl, revokeAllBrowsers, ...binding });
+    return;
+  }
+  if (!revokeAllBrowsers) {
+    await deps.signOut({ callbackUrl, ...binding });
     return;
   }
   let revoked: unknown;
@@ -103,26 +140,35 @@ export async function performStepUpReauth(deps: {
   }
   await deps.signOut({
     callbackUrl: localOnly ? withLocalSignOutNotice(callbackUrl) : callbackUrl,
-    ...binding,
+    ...(localOnly ? binding : {}),
   });
 }
 
 /**
  * MFA step-up binds to the NextAuth session that signed in. A legacy session
  * cannot gain that claim, and the sign-in page redirects already-signed-in
- * users, so the only way forward is a full sign-out and a fresh sign-in.
+ * users, so the only way forward is a sign-out and a fresh sign-in.
  *
- * Sign-out revokes every browser session for this account, not just this tab.
+ * By default only this browser signs out (`revokeAllBrowsers: false`), so a
+ * routine freshness re-auth does not sign staff out of every browser and
+ * device. A security recovery that must end every session passes
+ * `revokeAllBrowsers: true` explicitly.
  */
 export function StepUpSignInAgainButton({
   size = 'sm',
   className,
   expectedUserId,
+  revokeAllBrowsers = false,
+  callbackPath,
 }: {
   size?: 'sm' | 'default';
   className?: string;
   /** The account this page rendered, so a newer sign-in is refused rather than revoked. */
   expectedUserId?: string;
+  /** Revoke every browser session. Defaults to false: only this browser signs out. */
+  revokeAllBrowsers?: boolean;
+  /** Same-origin return path after sign-in (for example `/admin/secrets?tab=production`). */
+  callbackPath?: string;
 }) {
   const pathname = usePathname();
   const mode = useBrowserSessionMode();
@@ -151,6 +197,8 @@ export function StepUpSignInAgainButton({
       await performStepUpReauth({
         mode,
         pathname,
+        revokeAllBrowsers,
+        ...(callbackPath === undefined ? {} : { callbackPath }),
         ...(renderedUserId === undefined ? {} : { expectedUserId: renderedUserId }),
         revoke: () =>
           fetch('/api/auth/revoke-web-session', {

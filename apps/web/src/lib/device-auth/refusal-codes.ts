@@ -43,6 +43,8 @@ export const DEVICE_AUTH_REFUSAL_CODES = {
   pendingLinkCodeLocked: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.codeLocked,
   /** The approving browser session has no session id to bind the code to. */
   pendingLinkReauthRequired: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.sessionReauthRequired,
+  /** The requesting client still relies on retired legacy credential issuance. */
+  legacyCredentialIssuanceRetired: 'LEGACY_CREDENTIAL_ISSUANCE_RETIRED',
 } as const;
 
 export type DeviceAuthRefusalCode =
@@ -82,6 +84,8 @@ const REFUSAL_COPY: Readonly<Record<DeviceAuthRefusalCode, string>> = {
     SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.codeLocked,
   [DEVICE_AUTH_REFUSAL_CODES.pendingLinkReauthRequired]:
     SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.sessionReauthRequired,
+  [DEVICE_AUTH_REFUSAL_CODES.legacyCredentialIssuanceRetired]:
+    'This version of the Kilo app is no longer supported. Update the app and sign in again.',
 };
 
 const copyByCode = new Map<string, string>(Object.entries(REFUSAL_COPY));

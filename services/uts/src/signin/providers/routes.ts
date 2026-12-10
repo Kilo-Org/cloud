@@ -3,7 +3,6 @@ import { jsonResponse } from '../../responses';
 import {
   type SignInMethods,
   beginFlow,
-  cancelledFlowPage,
   finishFlow,
   readForm,
   refusalPage,
@@ -94,8 +93,10 @@ export async function handleProviderRequest(
     return refusalPage('invalid_state', null, null, appSignInHref(methods.config.environment));
   const code = params.get('code');
   if (params.get('error') !== null || code === null) {
-    // The user cancelled at the provider, or the provider refused; the flow expires unused.
-    return await cancelledFlowPage(params.get('state'), 'The sign-in was not completed.');
+    // The user cancelled at the provider, or the provider refused. Routing through finishFlow
+    // verifies the state and binder, clears the binder cookie, and answers a Back link to the
+    // flow's stored return path (or a fresh sign-in), like the SSO callback.
+    return await finishFlow(request, methods, provider.data, params.get('state'), null);
   }
   return await finishFlow(request, methods, provider.data, params.get('state'), secrets =>
     providerIdentity(spec, credentials, {

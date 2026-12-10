@@ -1,4 +1,4 @@
-import { describe, expect, test } from '@jest/globals';
+import { beforeEach, describe, expect, test } from '@jest/globals';
 import {
   rewriteBilledResponse_UsageEndpoint,
   rewriteBilledUsageEndpointBody,
@@ -19,7 +19,15 @@ const context = {
   custom_llm_pricing: null,
 } satisfies ResponseUsageContext;
 
-const responseIds = { usageId: '019e0000-0000-7000-8000-000000000001', onUpstreamId: () => {} };
+const upstreamIds: string[] = [];
+const responseIds = {
+  usageId: '019e0000-0000-7000-8000-000000000001',
+  onUpstreamId: (id: string) => upstreamIds.push(id),
+};
+
+beforeEach(() => {
+  upstreamIds.length = 0;
+});
 
 function jsonResponse(body: unknown, init: ResponseInit = {}) {
   return new Response(JSON.stringify(body), {
@@ -28,6 +36,58 @@ function jsonResponse(body: unknown, init: ResponseInit = {}) {
     ...init,
   });
 }
+
+describe('response id', () => {
+  test('rewriteUsageEndpointBody replaces the upstream id with the usage id and reports it', () => {
+    const body = { id: 'gen-upstream', model: 'upstream/model', generationId: 'gen-upstream' };
+    rewriteUsageEndpointBody(body, context, responseIds);
+    expect(body).toEqual({ id: responseIds.usageId, model: context.requested_model });
+    expect(upstreamIds).toEqual(['gen-upstream']);
+  });
+
+  test.each([{}, { id: '' }, { id: null }, { id: 7 }])(
+    'rewriteUsageEndpointBody adds no id to %j',
+    fields => {
+      const body = { model: 'upstream/model', ...fields };
+      rewriteUsageEndpointBody(body, context, responseIds);
+      expect(body.id).toBe(fields.id);
+      expect(upstreamIds).toEqual([]);
+    }
+  );
+
+  test('rewriteBilledUsageEndpointBody replaces the upstream id', () => {
+    const body = { id: 'gen-upstream', usage: { cost: 1 } };
+    rewriteBilledUsageEndpointBody(body, { cost_mUsd: 7 }, context, responseIds);
+    expect(body.id).toBe(responseIds.usageId);
+    expect(upstreamIds).toEqual(['gen-upstream']);
+  });
+
+  test('rewriteModelResponse_UsageEndpoint leaves an error response and its id alone', async () => {
+    const rewritten = await rewriteModelResponse_UsageEndpoint({
+      response: jsonResponse({ id: 'gen-failed', error: {} }, { status: 500 }),
+      usageContext: context,
+      responseIds,
+      vercelRequestId: null,
+    });
+    expect(await rewritten.json()).toEqual({ id: 'gen-failed', error: {} });
+    expect(upstreamIds).toEqual([]);
+  });
+
+  test('rewriteBilledResponse_UsageEndpoint answers with the usage id', async () => {
+    const response = jsonResponse({ id: 'gen-upstream', model: 'upstream/model' });
+    const text = JSON.stringify({ id: 'gen-upstream', model: 'upstream/model' });
+    const rewritten = await rewriteBilledResponse_UsageEndpoint({
+      response,
+      body: Promise.resolve({ text, json: parseJson(text) }),
+      billed: Promise.resolve({ cost_mUsd: 0 }),
+      usageContext: context,
+      responseIds,
+      vercelRequestId: null,
+    });
+    expect(await rewritten.json()).toMatchObject({ id: responseIds.usageId });
+    expect(upstreamIds).toEqual(['gen-upstream']);
+  });
+});
 
 describe('rewriteUsageEndpointBody', () => {
   test('rewrites the model to the requested id', () => {

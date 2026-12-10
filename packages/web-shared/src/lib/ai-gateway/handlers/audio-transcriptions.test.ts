@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, afterAll } from '@jest/globals';
-import { NextResponse } from 'next/server';
+import { describe, it, expect, beforeEach, afterEach, afterAll } from '@jest/globals';
+import { PutObjectCommand } from '@aws-sdk/client-s3';
+import { after, NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
@@ -34,6 +35,21 @@ import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/cust
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 
 import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
+import {
+  archivedUpstreamIdRecord,
+  runAfterCallbacks,
+  upstreamIdArchiveEnv,
+  USAGE_ID_PATTERN,
+} from '@kilocode/web-shared/tests/helpers/upstream-id-archive.helper';
+
+jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
+  jest
+    .requireActual<{
+      createFakeR2ClientModule: () => FakeR2ClientModule;
+    }>('@kilocode/web-shared/tests/helpers/fake-r2.helper')
+    .createFakeR2ClientModule()
+);
 jest.mock('next/server', () => {
   return {
     ...(jest.requireActual('next/server') as Record<string, unknown>),
@@ -96,6 +112,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
   getCustomPricingConfig: jest.fn(),
 }));
 
+const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
+  '@kilocode/web-shared/lib/r2/create-client'
+);
 const mockedCaptureException = jest.mocked(captureException);
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedGetBalanceAndOrgSettings = jest.mocked(getBalanceAndOrgSettings);
@@ -755,6 +774,127 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     await expect(response.json()).resolves.toMatchObject({
       model: 'vendor/free-transcribe:free',
       usage: { cost: 0 },
+    });
+  });
+
+  describe('response id', () => {
+    const upstreamBody = {
+      id: 'gen-transcription-upstream',
+      text: 'hello world',
+      model: 'openai/gpt-4o-mini-transcribe-20250101',
+      usage: { cost: 0.00002, input_tokens: 10, output_tokens: 4 },
+    };
+
+    beforeEach(() => {
+      setUserAuth();
+      jest.replaceProperty(process, 'env', { ...process.env, ...upstreamIdArchiveEnv() });
+      fakeR2.objects.clear();
+      jest.spyOn(fakeR2, 'send');
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    /** The usage id the accounting records: its context is the one request's only usage context. */
+    function accountedUsageId() {
+      expect(countAndStoreTranscriptionUsage).toHaveBeenCalledTimes(1);
+      return jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[1].usageId;
+    }
+
+    async function transcribeWith(upstream: Response) {
+      mockedFetch.mockResolvedValue(upstream);
+      const response = await transcribe();
+      const text = await response.text();
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+      return { response, text };
+    }
+
+    it('answers with the usage id the accounting records and archives the upstream id', async () => {
+      const { text } = await transcribeWith(makeUpstreamResponse(upstreamBody));
+
+      const usageId = accountedUsageId();
+      expect(usageId).toMatch(USAGE_ID_PATTERN);
+      expect(JSON.parse(text)).toMatchObject({ id: usageId, text: 'hello world' });
+      expect(fakeR2.send).toHaveBeenCalledTimes(1);
+      expect(fakeR2.send).toHaveBeenCalledWith(expect.any(PutObjectCommand));
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toEqual({
+        schema_version: 1,
+        usage_id: usageId,
+        created_at: expect.any(String),
+        upstream_id: upstreamBody.id,
+      });
+    });
+
+    it('answers normally when the archive upload fails', async () => {
+      jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 is down'));
+
+      const { response, text } = await transcribeWith(makeUpstreamResponse(upstreamBody));
+
+      expect(response.status).toBe(200);
+      expect(JSON.parse(text).id).toBe(accountedUsageId());
+      expect(fakeR2.send).toHaveBeenCalledTimes(1);
+      expect(fakeR2.objects.size).toBe(0);
+    });
+
+    it('archives the header id of a body that has none, without adding or forwarding an id', async () => {
+      const { id: _id, ...bodyWithoutId } = upstreamBody;
+      const upstream = makeUpstreamResponse(bodyWithoutId);
+      upstream.headers.set('x-generation-id', 'gen-from-header');
+
+      const { response, text } = await transcribeWith(upstream);
+
+      expect(JSON.parse(text)).not.toHaveProperty('id');
+      expect(response.headers.has('x-generation-id')).toBe(false);
+      expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
+        upstream_id: 'gen-from-header',
+      });
+    });
+
+    it('prefers the body id over the header id', async () => {
+      const upstream = makeUpstreamResponse(upstreamBody);
+      upstream.headers.set('x-generation-id', 'gen-from-header');
+
+      await transcribeWith(upstream);
+
+      expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
+        upstream_id: upstreamBody.id,
+      });
+    });
+
+    it('passes a plain-text body through and archives its header id', async () => {
+      const upstream = new Response('hello world', {
+        status: 200,
+        headers: { 'content-type': 'text/plain', 'x-generation-id': 'gen-plain-text' },
+      });
+
+      const { response, text } = await transcribeWith(upstream);
+
+      expect(response.status).toBe(200);
+      expect(text).toBe('hello world');
+      expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
+        upstream_id: 'gen-plain-text',
+      });
+    });
+
+    it('gives a body without an id none and archives nothing without a header id', async () => {
+      const { id: _id, ...bodyWithoutId } = upstreamBody;
+
+      const { text } = await transcribeWith(makeUpstreamResponse(bodyWithoutId));
+
+      expect(JSON.parse(text)).not.toHaveProperty('id');
+      expect(fakeR2.send).not.toHaveBeenCalled();
+    });
+
+    it('passes an upstream error through under a usage id without archiving', async () => {
+      const { response, text } = await transcribeWith(
+        makeUpstreamResponse({ id: 'gen-failed', error: { message: 'bad audio' } }, 422)
+      );
+
+      expect(response.status).toBe(422);
+      expect(JSON.parse(text)).toMatchObject({ id: 'gen-failed' });
+      expect(accountedUsageId()).toMatch(USAGE_ID_PATTERN);
+      expect(fakeR2.send).not.toHaveBeenCalled();
     });
   });
 

@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, afterAll } from '@jest/globals';
-import { NextRequest, NextResponse } from 'next/server';
+import { describe, it, expect, beforeEach, afterEach, afterAll } from '@jest/globals';
+import { PutObjectCommand } from '@aws-sdk/client-s3';
+import { after, NextRequest, NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
@@ -45,11 +46,25 @@ import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/cust
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import type * as UsageAccounting from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
+import {
+  archivedUpstreamIdRecord,
+  runAfterCallbacks,
+  upstreamIdArchiveEnv,
+  USAGE_ID_PATTERN,
+} from '@kilocode/web-shared/tests/helpers/upstream-id-archive.helper';
 
 const actualUsageAccounting = jest.requireActual<typeof UsageAccounting>(
   '@kilocode/web-shared/lib/ai-gateway/usage-accounting'
 );
 
+jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
+  jest
+    .requireActual<{
+      createFakeR2ClientModule: () => FakeR2ClientModule;
+    }>('@kilocode/web-shared/tests/helpers/fake-r2.helper')
+    .createFakeR2ClientModule()
+);
 jest.mock('@sentry/nextjs', () => ({
   ...(jest.requireActual('@sentry/nextjs') as Record<string, unknown>),
   captureException: jest.fn(),
@@ -119,6 +134,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit', () => ({
   isFreeModelRateLimited: jest.fn(),
 }));
 
+const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
+  '@kilocode/web-shared/lib/r2/create-client'
+);
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedGetBalanceAndOrgSettings = jest.mocked(getBalanceAndOrgSettings);
 const mockedResolveModelDecision = jest.mocked(resolveOrganizationMemberModelDecision);
@@ -1400,6 +1418,92 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       const [billed] = jest.mocked(logMicrodollarUsageAndReportToBouncer).mock.calls[0] ?? [];
       expect(reported.usage.cost).toBe(testCase.cost);
       expect(billed?.cost_mUsd).toBe(Math.round(testCase.cost * 1_000_000));
+    });
+  });
+
+  describe('response id', () => {
+    const upstreamBody = {
+      id: 'gen-embedding-upstream',
+      object: 'list',
+      data: [{ object: 'embedding', index: 0, embedding: [0.5, -0.25] }],
+      model: 'openai/text-embedding-3-small-20240125',
+      usage: { prompt_tokens: 12, total_tokens: 12, cost: 0.000004, is_byok: false },
+    };
+
+    beforeEach(() => {
+      jest.replaceProperty(process, 'env', { ...process.env, ...upstreamIdArchiveEnv() });
+      fakeR2.objects.clear();
+      jest.spyOn(fakeR2, 'send');
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    async function runEmbeddings(body: unknown = upstreamBody) {
+      mockedFetch.mockResolvedValue(Response.json(body));
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      const json = await response.json();
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+      return { response, json };
+    }
+
+    function recordedUsageId() {
+      expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledTimes(1);
+      return jest.mocked(logMicrodollarUsageAndReportToBouncer).mock.calls[0]?.[1].usageId;
+    }
+
+    it('answers with the usage id the ledger row records and archives the upstream id', async () => {
+      const { json } = await runEmbeddings();
+
+      const usageId = recordedUsageId();
+      expect(usageId).toMatch(USAGE_ID_PATTERN);
+      expect(json).toEqual({ ...upstreamBody, id: usageId, model, usage: expect.anything() });
+      expect(fakeR2.send).toHaveBeenCalledTimes(1);
+      expect(fakeR2.send).toHaveBeenCalledWith(expect.any(PutObjectCommand));
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toEqual({
+        schema_version: 1,
+        usage_id: usageId,
+        created_at: expect.any(String),
+        upstream_id: upstreamBody.id,
+      });
+    });
+
+    it('answers normally when the archive upload fails', async () => {
+      jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 is down'));
+
+      const { response, json } = await runEmbeddings();
+
+      expect(response.status).toBe(200);
+      expect(json.id).toBe(recordedUsageId());
+      expect(fakeR2.send).toHaveBeenCalledTimes(1);
+      expect(fakeR2.objects.size).toBe(0);
+    });
+
+    it('gives a body without an id none and archives nothing', async () => {
+      const { id: _id, ...bodyWithoutId } = upstreamBody;
+
+      const { json } = await runEmbeddings(bodyWithoutId);
+
+      expect(json).not.toHaveProperty('id');
+      expect(fakeR2.send).not.toHaveBeenCalled();
+    });
+
+    it('records an upstream error under a usage id without archiving', async () => {
+      mockedFetch.mockResolvedValue(
+        Response.json({ id: 'gen-failed', error: { message: 'bad input' } }, { status: 422 })
+      );
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+
+      expect(response.status).toBe(422);
+      await expect(response.json()).resolves.toMatchObject({ id: 'gen-failed' });
+      expect(recordedUsageId()).toMatch(USAGE_ID_PATTERN);
+      expect(fakeR2.send).not.toHaveBeenCalled();
     });
   });
 

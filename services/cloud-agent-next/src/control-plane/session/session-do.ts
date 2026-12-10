@@ -2784,8 +2784,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (identity === null && input.uploadSessionID === undefined) return undefined;
     const owner = uploadLeaseOwner({
       kiloSessionId: input.uploadSessionID,
+      // The DO's own session id is always known, even when the hosted identity is not: a subagent
+      // child, a wiped owner or an unreadable registration. Without it, the session's own member
+      // root in its sandbox grant reads as a sibling, and the bind it triggers answers
+      // `unregistered` for every upload.
       selfKiloSessionId: identity?.kiloSessionId ?? '',
-      selfCloudAgentSessionId: identity?.cloudAgentSessionId ?? '',
+      selfCloudAgentSessionId: this.sessionId,
       memberRoots: input.scopeView?.memberRoots ?? [],
     });
     // A subagent child is a native `idle_90d` session, never a precreated hosted session.

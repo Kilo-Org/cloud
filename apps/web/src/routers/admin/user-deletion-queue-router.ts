@@ -29,7 +29,10 @@ import {
   type AdminActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
-import { USER_DELETION_STALE_REQUEST_MS } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import {
+  USER_DELETION_CATALOG_VERSION,
+  USER_DELETION_STALE_REQUEST_MS,
+} from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
   cancelPendingDeletionRequest,
   enqueueUserDeletionTargets,
@@ -74,6 +77,7 @@ const StepKeySchema = z.enum([
   UserDeletionStepKey.UsagePromptPrefixes,
   UserDeletionStepKey.Posthog,
   UserDeletionStepKey.Substack,
+  UserDeletionStepKey.Iterable,
   UserDeletionStepKey.Anonymize,
   UserDeletionStepKey.PylonReply,
   UserDeletionStepKey.PylonFinalize,
@@ -429,7 +433,7 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
       const results = await enqueueUserDeletionTargets({
         actor: { kiloUserId: ctx.user.id, email: ctx.user.google_user_email },
         targets: input.entries,
-        catalogVersion: 2,
+        catalogVersion: USER_DELETION_CATALOG_VERSION,
       });
       const createdIds = results.flatMap(result =>
         result.status === 'enqueued' ? [result.requestId] : []

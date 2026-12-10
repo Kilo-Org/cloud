@@ -13,6 +13,7 @@ import {
   type UserDeletionManualEvidence,
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { USER_DELETION_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
 import {
   cancelPendingDeletionRequest,
@@ -45,13 +46,17 @@ describe('enqueueUserDeletionTargets', () => {
     expect(request?.user_id).toBe(user.id);
     expect(request?.target_email).toBe('queue-target@example.com');
     expect(request?.cloud_subject_resolution).toBe(UserDeletionCloudSubjectResolution.CurrentUser);
-    expect(request?.catalog_version).toBe(2);
+    expect(request?.catalog_version).toBe(USER_DELETION_CATALOG_VERSION);
+    expect(USER_DELETION_CATALOG_VERSION).toBe(4);
 
     const steps = await db
       .select()
       .from(user_deletion_steps)
       .where(eq(user_deletion_steps.request_id, result.requestId));
-    expect(steps).toHaveLength(catalogForVersion(2).length);
+    expect(steps.map(step => step.step_key)).toEqual(
+      catalogForVersion(USER_DELETION_CATALOG_VERSION).map(entry => entry.stepKey)
+    );
+    expect(steps.map(step => step.step_key)).toContain(UserDeletionStepKey.Iterable);
   });
 
   it('inserts the v1 catalog when catalogVersion is 1', async () => {

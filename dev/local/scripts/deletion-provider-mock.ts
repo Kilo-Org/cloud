@@ -21,6 +21,9 @@ const TICKETS: Record<number, string> = {
   1805: 'no-substack@local.test',
   1806: '429-cio@local.test',
   1807: 'fail-cio@local.test',
+  1808: '429-iterable@local.test',
+  1809: 'fail-iterable@local.test',
+  1810: 'redirect-iterable@local.test',
   2001: 'ok2@local.test',
   2002: 'ok3@local.test',
   2003: 'ok4@local.test',
@@ -40,7 +43,10 @@ type Scenario =
   | 'expired-substack'
   | 'no-substack'
   | '429-cio'
-  | 'fail-cio';
+  | 'fail-cio'
+  | '429-iterable'
+  | 'fail-iterable'
+  | 'redirect-iterable';
 
 type Person = {
   id: string;
@@ -109,6 +115,9 @@ export function scenarioFromEmail(email: string): Scenario {
   if (local.startsWith('no-substack')) return 'no-substack';
   if (local.startsWith('429-cio')) return '429-cio';
   if (local.startsWith('fail-cio')) return 'fail-cio';
+  if (local.startsWith('429-iterable')) return '429-iterable';
+  if (local.startsWith('fail-iterable')) return 'fail-iterable';
+  if (local.startsWith('redirect-iterable')) return 'redirect-iterable';
   if (local.startsWith('missing')) return 'missing';
   return 'ok';
 }
@@ -183,10 +192,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function helpText(host: string, port: number): string {
   return [
-    'Deletion provider mock (PostHog + Pylon + Substack + Customer.io)',
+    'Deletion provider mock (PostHog + Pylon + Substack + Customer.io + Iterable)',
     '',
     `Listening on http://${host}:${port}`,
-    'Point POSTHOG_HOST, PYLON_HOST, SUBSTACK_PUBLICATION_URL, and CUSTOMERIO_TRACK_BASE at this origin.',
+    'Point POSTHOG_HOST, PYLON_HOST, SUBSTACK_PUBLICATION_URL, CUSTOMERIO_TRACK_BASE, and ITERABLE_API_BASE at this origin.',
     '',
     'Email local-part scenarios:',
     '  ok@local.test                 happy path for all mocked providers',
@@ -202,11 +211,15 @@ function helpText(host: string, port: number): string {
     '  no-substack@local.test        no Substack subscriber; other providers ok',
     '  429-cio@local.test            Customer.io DELETE 429',
     '  fail-cio@local.test           Customer.io DELETE 500',
+    '  429-iterable@local.test       Iterable forget 429',
+    '  fail-iterable@local.test      Iterable forget 500',
+    '  redirect-iterable@local.test  Iterable forget 302 redirect',
     '',
     'Ticket-only shortcuts:',
     '  #1001 ok   #1429 429-posthog   #1430 429-pylon   #1431 429-pylon-reply',
     '  #1500 fail-posthog   #1501 fail-pylon   #1600 slow-posthog   #1700 missing',
     '  #1804 expired-substack   #1805 no-substack   #1806 429-cio   #1807 fail-cio',
+    '  #1808 429-iterable   #1809 fail-iterable   #1810 redirect-iterable',
     '  #2001 ok2   #2002 ok3   #2003 ok4',
     '  #1 no requester (ticket_unresolved)',
     '',
@@ -222,6 +235,7 @@ function createDeletionProviderMockState(): {
   const contacts = new Map<string, Contact>();
   const issues = new Map<string, Issue>();
   const subscribers = new Map<string, Subscriber>();
+  const forgottenEmails = new Set<string>();
 
   function ensurePerson(email: string): Person {
     const id = personIdForEmail(email);
@@ -775,6 +789,34 @@ function createDeletionProviderMockState(): {
         return;
       }
       json(res, 200, { ok: true });
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/users/forget') {
+      const body = await readBody(req);
+      const email =
+        isRecord(body) && typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      if (!email) {
+        json(res, 400, { msg: 'email is required' });
+        return;
+      }
+      const scenario = scenarioFromEmail(email);
+      if (scenario === '429-iterable') {
+        rateLimited(res);
+        return;
+      }
+      if (scenario === 'fail-iterable') {
+        json(res, 500, { msg: 'iterable forget failed' });
+        return;
+      }
+      if (scenario === 'redirect-iterable') {
+        res.writeHead(302, { location: 'https://api.iterable.com/api/users/forget' });
+        res.end();
+        return;
+      }
+      forgottenEmails.add(email);
+      console.log(`forgot ${email} (${forgottenEmails.size} total)`);
+      json(res, 200, { msg: '', code: 'Success', params: {} });
       return;
     }
 

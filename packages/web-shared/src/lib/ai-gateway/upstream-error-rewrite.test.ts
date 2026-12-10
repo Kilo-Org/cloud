@@ -599,7 +599,7 @@ describe('makeErrorReadable', () => {
     [
       401,
       502,
-      "The model provider rejected Kilo's credentials. Please try again later or choose another model.",
+      "The model provider rejected Kilo's credentials. Please try again later or choose a different model.",
     ],
     [403, 422, 'The model provider refused this request.'],
   ] as const)(
@@ -642,8 +642,82 @@ describe('makeErrorReadable', () => {
     });
 
     const message =
-      "The model provider rejected Kilo's credentials. Please try again later or choose another model.";
+      "The model provider rejected Kilo's credentials. Please try again later or choose a different model.";
     expect(result?.status).toBe(502);
+    await expect(result?.json()).resolves.toEqual({
+      error: message,
+      error_type: 'upstream_error',
+      message,
+    });
+  });
+
+  it.each([
+    [
+      'openai-chatgpt',
+      'OpenAI rejected your ChatGPT connection. Reconnect it, or choose a different model.',
+    ],
+    [
+      'claude-billing',
+      'Anthropic rejected your Claude connection. Reconnect it, or choose a different model.',
+    ],
+    [
+      'custom',
+      "This model's provider rejected its credentials. Ask an organization admin to update them, or choose a different model.",
+    ],
+  ] as const)(
+    'answers an upstream 401 on a %s route with 422 and names the caller credential',
+    async (provider, error) => {
+      const result = await makeErrorReadable({
+        provider,
+        requestedModel: 'synthetic-model',
+        request,
+        response: Response.json({ error: { message: 'bad key' } }, { status: 401 }),
+        userByokProviderIds: null,
+      });
+
+      const message = `${error} Provider message: bad key`;
+      expect(result?.status).toBe(422);
+      await expect(result?.json()).resolves.toEqual({
+        error: message,
+        error_type: 'upstream_error',
+        message,
+      });
+    }
+  );
+
+  it.each(['partner', 'custom-public'] as const)(
+    'answers an upstream 401 on a %s route with 502 without blaming Kilo',
+    async provider => {
+      const result = await makeErrorReadable({
+        provider,
+        requestedModel: 'synthetic-model',
+        request,
+        response: Response.json({}, { status: 401 }),
+        userByokProviderIds: null,
+      });
+
+      const message =
+        "This model's provider rejected its credentials. Please try again later or choose a different model.";
+      expect(result?.status).toBe(502);
+      await expect(result?.json()).resolves.toEqual({
+        error: message,
+        error_type: 'upstream_error',
+        message,
+      });
+    }
+  );
+
+  it('drops an oversized upstream 403 body instead of buffering it', async () => {
+    const result = await makeErrorReadable({
+      provider: 'openrouter',
+      requestedModel: 'synthetic-model',
+      request,
+      response: Response.json({ error: { message: 'x'.repeat(64 * 1024) } }, { status: 403 }),
+      userByokProviderIds: null,
+    });
+
+    const message = 'The model provider refused this request.';
+    expect(result?.status).toBe(422);
     await expect(result?.json()).resolves.toEqual({
       error: message,
       error_type: 'upstream_error',

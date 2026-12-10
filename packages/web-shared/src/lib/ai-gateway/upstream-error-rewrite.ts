@@ -6,6 +6,7 @@ import { detectContextOverflow } from '@kilocode/web-shared/lib/ai-gateway/conte
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
 import { RETRY_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 
 const BYOK_MODEL_PERMISSION_DENIED_MESSAGE =
@@ -37,10 +38,7 @@ const byokUpstreamErrorSchema = z.object({
 });
 
 async function readProviderMessage(response: Response): Promise<string | undefined> {
-  const body: unknown = await response
-    .clone()
-    .json()
-    .catch(() => null);
+  const body = await readBoundedErrorBody(response.clone());
   const parsed = byokUpstreamErrorSchema.safeParse(body);
   if (!parsed.success) return undefined;
   const providerMessage = parsed.data.error?.message ?? parsed.data.message;
@@ -205,6 +203,9 @@ function vertexByokModelNotFoundResponse(
   );
 }
 
+const KILO_CREDENTIAL_REJECTED =
+  "The model provider rejected Kilo's credentials. Please try again later or choose a different model.";
+
 const NO_ALLOWED_PROVIDERS_MESSAGE_PREFIX =
   'No allowed providers are available for the selected model.';
 
@@ -322,42 +323,80 @@ async function rewriteUpstreamError({
           error_type: ProxyErrorType.byok_error,
           message: byokMessage,
         },
-        { status: clientStatusForUpstreamStatus(response.status, 'byok') }
+        { status: clientStatusForUpstreamStatus(response.status, 'caller') }
       );
     }
   }
 
-  return kiloCredentialStatusResponse(response);
+  return nonByokCredentialStatusResponse(provider, response);
 }
 
 /**
  * Kilo clients read 401 and 403 as a rejected Kilo credential and prompt the user to sign in
  * again; the Kilo extension also does so for a 400 that names a rejected API key, or for an
  * authentication error code in the body. So an upstream provider's 401 or 403 is never forwarded
- * as is. A rejected BYOK key is the caller's to fix (422). On Kilo's own route a 401 means Kilo's
- * provider credential failed (502), and a 403 is the provider refusing the request, for example
+ * as is. A credential the caller can fix (a BYOK key, a ChatGPT or Claude connection, a private
+ * custom LLM's endpoint key) answers 422. A credential the caller cannot fix (Kilo's, a partner's,
+ * a public custom LLM owner's) answers 502. A 403 is the provider refusing the request, for example
  * after moderation (422).
  */
-function clientStatusForUpstreamStatus(status: number, payer: 'byok' | 'kilo'): number {
-  if (status === 401) return payer === 'byok' ? 422 : 502;
+function clientStatusForUpstreamStatus(status: number, payer: 'caller' | 'provider'): number {
+  if (status === 401) return payer === 'caller' ? 422 : 502;
   if (status === 403) return 422;
   return status;
 }
 
+/** Who can fix a rejected credential on a route without a BYOK key, and what to tell them. */
+const NON_BYOK_REJECTED_CREDENTIAL: Record<
+  ProviderType,
+  { payer: 'caller' | 'provider'; error: string }
+> = {
+  'openai-chatgpt': {
+    payer: 'caller',
+    error: 'OpenAI rejected your ChatGPT connection. Reconnect it, or choose a different model.',
+  },
+  'claude-billing': {
+    payer: 'caller',
+    error: 'Anthropic rejected your Claude connection. Reconnect it, or choose a different model.',
+  },
+  custom: {
+    payer: 'caller',
+    error:
+      "This model's provider rejected its credentials. Ask an organization admin to update them, or choose a different model.",
+  },
+  'direct-byok': {
+    payer: 'caller',
+    error: 'Your provider rejected your API key. Check your API key configuration.',
+  },
+  'custom-public': {
+    payer: 'provider',
+    error:
+      "This model's provider rejected its credentials. Please try again later or choose a different model.",
+  },
+  partner: {
+    payer: 'provider',
+    error:
+      "This model's provider rejected its credentials. Please try again later or choose a different model.",
+  },
+  openrouter: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
+  vercel: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
+  mistral: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
+  'dev-tools': { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
+};
+
 /**
- * An upstream 401 or 403 on Kilo's own route, answered under a status that does not ask the client
- * to sign in. Only the provider's message is kept: its error codes, such as `permission_error`,
- * would read as an authentication failure too.
+ * An upstream 401 or 403 on a route without a BYOK key, answered under a status that does not ask
+ * the client to sign in to Kilo. Only the provider's message is kept: its error codes, such as
+ * `permission_error`, would read as an authentication failure too.
  */
-async function kiloCredentialStatusResponse(response: Response) {
+async function nonByokCredentialStatusResponse(provider: ProviderType, response: Response) {
   if (response.status !== 401 && response.status !== 403) return undefined;
-  const status = clientStatusForUpstreamStatus(response.status, 'kilo');
-  warnExceptInTest(`Responding with ${status} for an upstream ${response.status}`);
+  const rejected = NON_BYOK_REJECTED_CREDENTIAL[provider];
+  const status = clientStatusForUpstreamStatus(response.status, rejected.payer);
+  warnExceptInTest(`Responding with ${status} for an upstream ${response.status} from ${provider}`);
   const providerMessage = await readProviderMessage(response);
   const error =
-    status === 502
-      ? "The model provider rejected Kilo's credentials. Please try again later or choose another model."
-      : 'The model provider refused this request.';
+    response.status === 401 ? rejected.error : 'The model provider refused this request.';
   const message = providerMessage ? `${error} Provider message: ${providerMessage}` : error;
   return NextResponse.json(
     { error: message, error_type: ProxyErrorType.upstream_error, message },

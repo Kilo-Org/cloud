@@ -161,8 +161,9 @@ in again. The extension does the same for an authentication error code in the bo
 `authentication_error` or `permission_error`) and for a 400 whose text names a rejected API key.
 Use 401 and 403 only for a Kilo credential or account the caller must replace or switch. A policy
 refusal (organization model or provider policy, gateway settings, inference region) answers 404 or
-400. `makeErrorReadable` never forwards an upstream provider's 401 or 403 as is: a BYOK one answers
-422, and one on Kilo's route answers 502 (401) or 422 (403) without the upstream error codes.
+400. `makeErrorReadable` never forwards an upstream provider's 401 or 403 as is, nor its error
+codes: a rejected credential the caller can fix (BYOK key, ChatGPT or Claude connection, private
+custom LLM) answers 422, one the caller cannot fix (Kilo's, a partner's) 502, and a 403 422.
 
 ## Autocomplete routes
 

@@ -492,12 +492,9 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       (ssoFormHint !== null && pending.client.kind === 'first_party')
     ) {
       if (!ordinaryOnly && choice !== null && ssoOn !== null) {
-        // A bound card POST consumes the forced confirmation: its WorkOS return path drops
-        // `prompt`, so the fresh matching session approves instead of reopening the card. A
-        // GET keeps `prompt` on the card URL it renders.
-        const idpTarget = new URL(url.toString());
-        if (cardPost) idpTarget.searchParams.delete('prompt');
-        const requested = `${idpTarget.pathname}${idpTarget.search}`;
+        // Keep `prompt=consent` in the stored flow so a cancelled or failed WorkOS attempt still
+        // re-opens the confirmation card; `completedReturnPath` drops it only once sign-in succeeds.
+        const requested = `${url.pathname}${url.search}`;
         const returnTo = returnPathOf(requested);
         if (returnTo !== requested)
           return tooLongSignInRequest(appSignInHref(deps.config.environment));

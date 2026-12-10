@@ -14,6 +14,7 @@ import type { SignInEmail } from '../../src/signin/email/mailer';
 import { handleEmailRequest } from '../../src/signin/email/routes';
 import {
   type SignInMethods,
+  completedReturnPath,
   finishFlow,
   flowCookieName,
   lazyImportRefusal,
@@ -1937,7 +1938,7 @@ describe('IdP-initiated SSO', () => {
     expect(calls).toEqual([]);
   });
 
-  it('consumes prompt=consent on the bound card POST so the WorkOS return approves', async () => {
+  it('keeps prompt=consent on cancellation and consumes it only on completed WorkOS return', async () => {
     const matching = {
       sessionId: 'session-1',
       accountId: 'account-1',
@@ -1985,10 +1986,22 @@ describe('IdP-initiated SSO', () => {
     );
     if (postedResult.status !== 'interaction') throw new Error('expected the WorkOS continuation');
     if (storedReturnTo === null) throw new Error('expected a stored flow');
-    const returnTo: string = storedReturnTo;
-    expect(returnTo).toContain('connection_id=');
-    expect(returnTo).not.toContain('prompt=');
+    const stored: string = storedReturnTo;
+    expect(stored).toContain('connection_id=');
+    expect(stored).toContain('prompt=consent');
 
+    // Cancellation returns to the stored flow URL: the old matching session must still see the card.
+    const afterCancel = handoffWith({ ssoConnectionCard: async () => card }, matching);
+    const cancelled = await afterCancel.handoff(
+      new Request(`${ISSUER}${stored}`, { headers: { Cookie: cookie } }),
+      webPending()
+    );
+    expect(cancelled.status).toBe('interaction');
+
+    // Completion redirects through completedReturnPath, which drops prompt so the new session approves.
+    const completed = completedReturnPath(stored);
+    expect(completed).toContain('connection_id=');
+    expect(completed).not.toContain('prompt=');
     const resumed = handoffWith(
       {
         ssoConnectionCard: async () => card,
@@ -1999,7 +2012,7 @@ describe('IdP-initiated SSO', () => {
       { ...matching, sessionId: 'session-2' }
     );
     const approved = await resumed.handoff(
-      new Request(`${ISSUER}${returnTo}`, { headers: { Cookie: cookie } }),
+      new Request(`${ISSUER}${completed}`, { headers: { Cookie: cookie } }),
       webPending()
     );
     expect(approved).toMatchObject({ status: 'approved' });

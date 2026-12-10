@@ -200,15 +200,18 @@ export function returnPathOf(value: string | null): string {
 }
 
 /**
- * Where a completed sign-in returns: the request's sign-in hint (`sso`, `domain`) is spent, so it
- * is dropped. Only completion does this; a failed or cancelled start keeps the hinted request, so
- * its form shows again instead of the old browser session's confirmation.
+ * Where a completed sign-in returns: the request's sign-in hint (`sso`, `domain`) — and a named
+ * SSO connection's forced-confirmation `prompt` — are spent, so they are dropped. Only completion
+ * does this; a failed or cancelled start keeps the original request, so its form or confirmation
+ * card shows again instead of silently reusing an older browser session.
  */
 export function completedReturnPath(path: string): string {
   const url = new URL(path, 'https://issuer.invalid');
-  if (!url.searchParams.has('sso') && !url.searchParams.has('domain')) return path;
+  const dropPrompt = url.searchParams.has('connection_id') && url.searchParams.has('prompt');
+  if (!url.searchParams.has('sso') && !url.searchParams.has('domain') && !dropPrompt) return path;
   url.searchParams.delete('sso');
   url.searchParams.delete('domain');
+  if (dropPrompt) url.searchParams.delete('prompt');
   return `${url.pathname}${url.search}${url.hash}`;
 }
 

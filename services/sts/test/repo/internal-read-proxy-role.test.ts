@@ -83,19 +83,47 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
     const suspectColumn =
       /(password|pepper|secret|private_key|encrypted|access_token|refresh_token|auth_token|api_key|webhook_url|client_secret|signing_key|purchase_token|share_id|public_id|bearer|stripe_payment_method_id)/i;
 
-    const tablePattern = /export const \w+ = pgTable\(\s*'([^']+)'\s*,\s*\{([\s\S]*?)\n\s*\}/g;
+    // Parse each `pgTable('name', { ... })` block with real brace depth so columns declared after
+    // nested option objects (e.g. `timestamp({ withTimezone: true })`) are never skipped.
+    const tableHeader = /pgTable\(\s*'([^']+)'\s*,\s*\{/g;
     const unexcluded: string[] = [];
-    for (const match of schemaText.matchAll(tablePattern)) {
+    let sawKilocodeUsersPepper = false;
+    for (const match of schemaText.matchAll(tableHeader)) {
       const table = match[1];
-      const body = match[2];
-      if (excludedTables.has(table)) continue;
-      for (const colMatch of body.matchAll(/^\s+([a-zA-Z0-9_]+):\s*\w+\(/gm)) {
-        const col = colMatch[1];
-        if (!excludedColumns.has(`${table}.${col}`) && suspectColumn.test(col)) {
-          unexcluded.push(`${table}.${col}`);
+      let pos = (match.index ?? 0) + match[0].length;
+      let depth = 1;
+      while (pos < schemaText.length && depth > 0) {
+        const ch = schemaText[pos];
+        if (ch === '{') depth += 1;
+        else if (ch === '}') depth -= 1;
+        pos += 1;
+      }
+      const body = schemaText.slice((match.index ?? 0) + match[0].length, pos - 1);
+      let lineDepth = 0;
+      for (const line of body.split('\n')) {
+        if (lineDepth === 0) {
+          const colMatch = /^\s+([a-zA-Z0-9_]+)\s*:/.exec(line);
+          if (colMatch) {
+            const col = colMatch[1];
+            if (table === 'kilocode_users' && col === 'api_token_pepper') {
+              sawKilocodeUsersPepper = true;
+            }
+            if (
+              !excludedTables.has(table) &&
+              !excludedColumns.has(`${table}.${col}`) &&
+              suspectColumn.test(col)
+            ) {
+              unexcluded.push(`${table}.${col}`);
+            }
+          }
+        }
+        for (const ch of line) {
+          if (ch === '{') lineDepth += 1;
+          else if (ch === '}') lineDepth -= 1;
         }
       }
     }
+    expect(sawKilocodeUsersPepper).toBe(true);
     expect(unexcluded).toEqual([]);
   });
 });
@@ -387,6 +415,37 @@ function suiteFor(label: string, superUrl: string | undefined) {
           await admin.query('BEGIN');
           await admin.query('SET LOCAL ROLE kilocode_app');
           await admin.query('REVOKE USAGE ON SCHEMA custom_internal FROM PUBLIC');
+          await admin.query('COMMIT');
+        });
+        // Fail-closed drift check 3: PUBLIC grant on an ordinary excluded table fails setup.
+        await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
+          await admin.query('BEGIN');
+          await admin.query('SET LOCAL ROLE kilocode_app');
+          await admin.query('GRANT SELECT ON TABLE public.byok_api_keys TO PUBLIC');
+          await admin.query('COMMIT');
+        });
+        expect(() => runSetupSql(conn)).toThrow();
+        await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
+          await admin.query('BEGIN');
+          await admin.query('SET LOCAL ROLE kilocode_app');
+          await admin.query('REVOKE SELECT ON TABLE public.byok_api_keys FROM PUBLIC');
+          await admin.query('COMMIT');
+        });
+
+        // Fail-closed drift check 4: PUBLIC grant on an excluded column fails setup.
+        await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
+          await admin.query('BEGIN');
+          await admin.query('SET LOCAL ROLE kilocode_app');
+          await admin.query('GRANT SELECT (api_token_pepper) ON TABLE public.kilocode_users TO PUBLIC');
+          await admin.query('COMMIT');
+        });
+        expect(() => runSetupSql(conn)).toThrow();
+        await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
+          await admin.query('BEGIN');
+          await admin.query('SET LOCAL ROLE kilocode_app');
+          await admin.query(
+            'REVOKE SELECT (api_token_pepper) ON TABLE public.kilocode_users FROM PUBLIC'
+          );
           await admin.query('COMMIT');
         });
 

@@ -527,15 +527,26 @@ BEGIN
     RAISE EXCEPTION '% holds direct TEMP grant on database %', proxy_role, current_database();
   END IF;
 
-  -- Zero USAGE/CREATE on EVERY non-public, non-system schema.
+  -- Zero USAGE/CREATE on EVERY non-public, non-system schema (exempting Supabase-managed
+  -- `pgsodium`'s default PUBLIC USAGE while still refusing CREATE or any direct grant to
+  -- proxy_role on `pgsodium`).
   FOR sch IN
-    SELECT nspname
+    SELECT nspname, nspacl, nspowner
     FROM pg_catalog.pg_namespace
     WHERE nspname NOT IN ('public', 'pg_catalog', 'information_schema')
       AND nspname NOT LIKE 'pg_toast%'
       AND nspname NOT LIKE 'pg_temp%'
   LOOP
-    IF pg_catalog.has_schema_privilege(proxy_role, sch.nspname, 'USAGE')
+    IF sch.nspname = 'pgsodium' THEN
+      IF pg_catalog.has_schema_privilege(proxy_role, sch.nspname, 'CREATE')
+        OR EXISTS (
+          SELECT 1
+          FROM pg_catalog.aclexplode(coalesce(sch.nspacl, pg_catalog.acldefault('n', sch.nspowner))) acl
+          WHERE acl.grantee = proxy_oid
+        ) THEN
+        RAISE EXCEPTION '% holds CREATE or direct privilege on schema pgsodium', proxy_role;
+      END IF;
+    ELSIF pg_catalog.has_schema_privilege(proxy_role, sch.nspname, 'USAGE')
       OR pg_catalog.has_schema_privilege(proxy_role, sch.nspname, 'CREATE') THEN
       RAISE EXCEPTION '% holds privilege on non-public schema %', proxy_role, sch.nspname;
     END IF;
@@ -546,12 +557,13 @@ BEGIN
   END IF;
 
   -- Every excluded table AND every partition whose partition root is excluded must have ZERO
-  -- effective privileges (including via PUBLIC).
+  -- effective privileges (including via PUBLIC). `pg_partition_root` returns NULL for ordinary
+  -- non-partitioned tables, so COALESCE back to `c.oid`.
   FOR rel IN
     SELECT c.oid::regclass AS fqname, c.relname, root.relname AS root_relname
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    JOIN pg_catalog.pg_class root ON root.oid = pg_catalog.pg_partition_root(c.oid)
+    JOIN pg_catalog.pg_class root ON root.oid = coalesce(pg_catalog.pg_partition_root(c.oid), c.oid)
     WHERE n.nspname = 'public'
       AND c.relkind IN ('r', 'p')
       AND (
@@ -574,7 +586,7 @@ BEGIN
     FROM pg_catalog.pg_attribute a
     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    JOIN pg_catalog.pg_class root ON root.oid = pg_catalog.pg_partition_root(c.oid)
+    JOIN pg_catalog.pg_class root ON root.oid = coalesce(pg_catalog.pg_partition_root(c.oid), c.oid)
     WHERE n.nspname = 'public'
       AND a.attnum > 0
       AND NOT a.attisdropped
@@ -625,9 +637,11 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- Zero EXECUTE on SECURITY DEFINER routines across all non-system schemas.
+  -- Zero callable EXECUTE on SECURITY DEFINER routines across all non-system schemas (requiring
+  -- both schema USAGE and routine EXECUTE, and refusing any direct grant on Supabase's `pgsodium`
+  -- helpers which otherwise enforce `pgsodium_key*` membership internally).
   FOR fn IN
-    SELECT p.oid, p.oid::regprocedure AS sig
+    SELECT p.oid, p.oid::regprocedure AS sig, n.nspname, p.proacl, p.proowner
     FROM pg_catalog.pg_proc p
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
@@ -635,7 +649,16 @@ BEGIN
       AND n.nspname NOT LIKE 'pg_temp%'
       AND p.prosecdef
   LOOP
-    IF pg_catalog.has_function_privilege(proxy_role, fn.oid, 'EXECUTE') THEN
+    IF fn.nspname = 'pgsodium' THEN
+      IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.aclexplode(coalesce(fn.proacl, pg_catalog.acldefault('f', fn.proowner))) acl
+        WHERE acl.grantee = proxy_oid
+      ) THEN
+        RAISE EXCEPTION '% holds direct EXECUTE grant on pgsodium routine %', proxy_role, fn.sig;
+      END IF;
+    ELSIF pg_catalog.has_schema_privilege(proxy_role, fn.nspname, 'USAGE')
+      AND pg_catalog.has_function_privilege(proxy_role, fn.oid, 'EXECUTE') THEN
       RAISE EXCEPTION '% can execute SECURITY DEFINER routine %', proxy_role, fn.sig;
     END IF;
   END LOOP;

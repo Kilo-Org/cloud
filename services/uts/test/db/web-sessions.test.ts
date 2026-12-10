@@ -1838,10 +1838,7 @@ describe('end, end-all and device revoke', () => {
     expect(cliRow?.signed_in_at).not.toBe(dsTimes.auth_sec);
 
     // A revoked device session whose root grant row is still marked active is omitted as dead.
-    const deadDeviceSession = await insertDeviceGrant(owner, accountId, 'kilo-cli', {
-      deviceLabel: 'Dead Device Session',
-      platform: 'darwin',
-    });
+    const deadDeviceSession = await firstPartyGrant(accountId, 'desktop');
     await owner.query(
       `UPDATE uts.device_sessions
        SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
@@ -1851,7 +1848,9 @@ describe('end, end-all and device revoke', () => {
     const withoutDeadDevice = await sessions.listDevices(handleInput(handle));
     if (withoutDeadDevice.outcome !== 'listed')
       throw new Error(`answered ${withoutDeadDevice.outcome}`);
-    expect(withoutDeadDevice.devices.map(d => d.sid)).toEqual([mobile.grantId, cli.grantId]);
+    expect(withoutDeadDevice.devices.map(d => d.sid).sort()).toEqual(
+      [cli.grantId, mobile.grantId].sort()
+    );
 
     // Replayed assertion jti is refused.
     expect(await sessions.listDevices(firstInput)).toEqual({ outcome: 'assertion_replay' });

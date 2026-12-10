@@ -645,7 +645,8 @@ describe('device grant endpoints', () => {
     expect(Buffer.byteLength(okBody, 'utf8')).toBeLessThan(64 * 1024);
 
     const okFetch = jest.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-      const form = new URLSearchParams(String(init?.body ?? ''));
+      expect(init?.body).toBeInstanceOf(URLSearchParams);
+      const form = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
       expect(form.get('session_handle')).toBe(HANDLE);
       expect(form.get('client_assertion')).toBeTruthy();
       return new Response(okBody, {
@@ -675,8 +676,10 @@ describe('device grant endpoints', () => {
   it('revokes one device grant by sid', async () => {
     const sid = '22222222-2222-4222-8222-222222222222';
     const fetchImpl = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
-      expect(String(url)).toContain('/account/devices/revoke');
-      const form = new URLSearchParams(String(init?.body ?? ''));
+      const target = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+      expect(target).toContain('/account/devices/revoke');
+      expect(init?.body).toBeInstanceOf(URLSearchParams);
+      const form = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
       expect(form.get('session_handle')).toBe(HANDLE);
       expect(form.get('sid')).toBe(sid);
       return Response.json({ status: 'ended' }, { headers: { 'Cache-Control': 'no-store' } });

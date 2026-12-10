@@ -36,6 +36,7 @@ vi.mock('@kilocode/db', async importOriginal => {
       state.reads++;
       // Captured at the read's start: a later change of `rows` is what a newer read would see.
       const rows = state.rows;
+      const unavailableModels = state.unavailableModels;
       const hold = state.holdRead;
       const fail = state.failRead;
       state.holdRead = null;
@@ -55,9 +56,7 @@ vi.mock('@kilocode/db', async importOriginal => {
                 if (hold) await hold;
                 if (fail) throw fail;
                 if (isUnavailableRead) {
-                  return state.unavailableModels === null
-                    ? []
-                    : [{ unavailableModels: state.unavailableModels }];
+                  return unavailableModels === null ? [] : [{ unavailableModels }];
                 }
                 return rows.map(item =>
                   freshness

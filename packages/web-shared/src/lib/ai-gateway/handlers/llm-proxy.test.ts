@@ -7463,6 +7463,32 @@ describe('custom routers and signed auto decisions', () => {
       });
     });
 
+    it('rejects a signed alias decision when the alias itself is configured unavailable even if its target is enabled', async () => {
+      mockedReadLatestAliasTargets.mockResolvedValue(
+        new Map([[ALIAS_MODEL, { alias: ALIAS_MODEL, target: FALLBACK_MODEL }]])
+      );
+      mockedIsConfiguredUnavailableModel.mockImplementation(
+        async modelId => modelId === ALIAS_MODEL
+      );
+      try {
+        const response = await requestWithDecision(
+          {
+            entryModel: ALIAS_MODEL,
+            model: ALIAS_MODEL,
+            servingFallback: true,
+            servingPinModel: PINNED_MODEL,
+            servingFallbackTarget: FALLBACK_MODEL,
+          },
+          ALIAS_MODEL
+        );
+
+        expect(response.status).toBe(404);
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      } finally {
+        mockedIsConfiguredUnavailableModel.mockResolvedValue(false);
+      }
+    });
+
     it('serves the saved pin a timely token names instead of the moved alias', async () => {
       const response = await requestWithDecision(
         { entryModel: ALIAS_MODEL, model: PINNED_MODEL },

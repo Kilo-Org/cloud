@@ -168,7 +168,11 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'session-sync',
         configPath: 'services/session-sync/wrangler.jsonc',
         names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'CLIENT_GEO_HASH_KEY'],
-        read: (env, name) => readSessionSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
+        read: (env, name) =>
+          readSessionSyncSecret(
+            { ...env, ENVIRONMENT: 'development', SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'true' },
+            name
+          ),
       })),
       ...(await proveWorker({
         workload: 'user-data-export',
@@ -235,7 +239,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'cloudflare-scim-sync',
         configPath: 'services/scim-sync/wrangler.jsonc',
         names: ['WORKOS_API_KEY'],
-        read: (env, name) => readScimSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
+        read: (env, name) => readScimSyncSecret({ ...env, ENVIRONMENT: 'development' }, name),
       })),
       ...(await proveWorker({
         workload: 'kiloclaw-billing',

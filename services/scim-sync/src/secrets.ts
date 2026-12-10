@@ -34,16 +34,22 @@ export type ScimSyncSecretsEnv = Partial<Record<ScimSyncSecretName, SecretBindin
 };
 
 /**
- * Production reads only STS. The alarm's `ctx` keeps any bundle revalidation it starts alive.
+ * Production reads only STS. Local `development` reads `WORKOS_API_KEY` and `INTERNAL_API_SECRET`
+ * from `env` bindings (`.dev.vars`) so standalone `wrangler dev` works without an STS broker.
  */
 export async function readScimSyncSecret(
   env: ScimSyncSecretsEnv,
   name: ScimSyncSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
+  if (env.ENVIRONMENT === 'development') {
+    const value = env[name];
+    if (value === undefined) throw new Error(`${name} is not configured`);
+    return typeof value === 'string' ? value : value.get();
+  }
   if (name === LEGACY_INTERNAL_API_SECRET) {
-    // Production pins the scoped token and no policy grants the shared secret; every other
-    // deployment reads its Secrets Store binding.
+    // Production pins the scoped token and no policy grants the shared secret; any other
+    // non-production deployment reads its binding.
     if (env.ENVIRONMENT === 'production') {
       throw new SecretUnavailableError('not_granted', { secretName: name });
     }

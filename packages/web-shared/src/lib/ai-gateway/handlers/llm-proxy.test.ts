@@ -2553,6 +2553,32 @@ describe('POST /api/v1/chat/completions request handling', () => {
         expect(fakeR2.objects.size).toBe(0);
       }
     );
+
+    it('answers a passed-through context overflow error with the usage id', async () => {
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: new Response(
+          JSON.stringify({
+            id: UPSTREAM_ID,
+            error: { message: 'maximum context length is 1000 tokens.' },
+          }),
+          { status: 400, headers: { 'content-type': 'application/json' } }
+        ),
+      });
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
+      const body = await response.json();
+      await runAfterTasks();
+
+      const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+      expect(response.status).toBe(400);
+      expect(body).toMatchObject({ id: usageId, error_type: 'context_length_exceeded' });
+      const archived = JSON.parse(
+        fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? ''
+      );
+      expect(archived.upstream_id).toBe(UPSTREAM_ID);
+    });
   });
 
   it('archives only the routing decision when the selected provider rejects the API kind', async () => {

@@ -156,6 +156,10 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     request,
     response,
     userByokProviderIds,
+    responseIds: {
+      usageId: input.logging.usage_id,
+      onUpstreamId: id => usageContext.providerMetadataCapture?.captureUpstreamId(id),
+    },
   });
   if (errorResponse) {
     await logUnrewrittenResponse({

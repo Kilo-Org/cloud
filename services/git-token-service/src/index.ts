@@ -1,7 +1,6 @@
 import { parseGitHubCapabilityRequest, decodePathnameIteratively } from './github-legacy-policy.js';
 import { redeemLegacyGitHubCapability } from './github-legacy-authorization.js';
 import { createGitHubEgressRoutes, type GitHubEgressRoutes } from './github-egress.js';
-import { isGitHubPersonalCommitSigningEnabledForUser } from '@kilocode/worker-utils/personal-commit-signing';
 import {
   GitHubIdentityPreconditionSchema,
   GitHubIdentityConflictError,
@@ -757,15 +756,6 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     this.githubUserAuthorizationService = new GitHubUserAuthorizationService(env, ctx);
   }
 
-  /** The rollout allowlist, read from the Worker var so no mocked service decides it. */
-  private isPersonalCommitSigningEnabled(userId: string): boolean {
-    return isGitHubPersonalCommitSigningEnabledForUser(
-      (this.env as { GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS?: string })
-        .GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS,
-      userId
-    );
-  }
-
   private async refreshGitHubInstallationLogins(
     params: GetCloudAgentAuthForRepoParams,
     authorizationMode: 'generic' | 'managed' = 'generic',
@@ -1156,9 +1146,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       ownedByOrganizationId: installation.ownedByOrganizationId,
       gitAuthor: selection.gitAuthor,
       commitCoAuthor: installationAuthor,
-      ...(selection.gitSigning &&
-      params.taskScope === undefined &&
-      this.isPersonalCommitSigningEnabled(params.userId)
+      ...(params.taskScope === undefined && selection.gitSigning
         ? { gitSigning: selection.gitSigning }
         : {}),
     };
@@ -1254,10 +1242,9 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
               this.secretsCtx
             );
-            const signing =
-              params.taskScope === undefined && this.isPersonalCommitSigningEnabled(params.userId)
-                ? auth.gitSigning
-                : undefined;
+            // The authorization service decides the rollout allowlist; a
+            // task-scoped capability still never carries signing.
+            const signing = params.taskScope === undefined ? auth.gitSigning : undefined;
             capability = new GitHubSessionCapabilityCodec(encryptionKey).issue({
               userId: params.userId,
               accessPurpose: params.accessPurpose ?? 'workflow',
@@ -1298,7 +1285,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
             ownedByOrganizationId: auth.ownedByOrganizationId,
             gitAuthor: auth.gitAuthor,
             ...(auth.commitCoAuthor !== undefined ? { commitCoAuthor: auth.commitCoAuthor } : {}),
-            ...(auth.gitSigning !== undefined && this.isPersonalCommitSigningEnabled(params.userId)
+            ...(params.taskScope === undefined && auth.gitSigning !== undefined
               ? { gitSigning: auth.gitSigning }
               : {}),
             ...(auth.fallbackReason !== undefined ? { fallbackReason: auth.fallbackReason } : {}),

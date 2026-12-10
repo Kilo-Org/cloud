@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { sql, eq, and, inArray, isNull } from 'drizzle-orm';
+import { sql, eq, and, desc, inArray, isNull } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   cli_session_retirements,
@@ -9,6 +9,7 @@ import {
   cloud_agent_worktrees,
   organization_memberships,
   organizations,
+  shared_cloud_agent_sessions,
   user_deletion_requests,
   user_deletion_steps,
 } from '@kilocode/db/schema';
@@ -73,12 +74,17 @@ import {
 } from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { isPersonalDiffSession, resolveAccessibleKiloSession } from '../services/session-access';
+import { findHostedShareIdentity } from '../services/worktree-session-manifest';
+import { readHostedSessionRevision, readHostedShareTitle } from '../services/hosted-share';
 import {
   applyReportedSessionTitle,
   reportSessionTitleSchema,
   sessionTitleSchema,
 } from '../services/session-title';
-import { signSessionShareToken } from '../services/session-share-token';
+import {
+  revokeSessionShareGenerations,
+  signSessionShareToken,
+} from '../services/session-share-token';
 import { requestContext } from '../request-context';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
 import { sessionRetirementForCreation } from '../services/session-creation-fence';
@@ -329,6 +335,28 @@ async function finishPersonalSessionErase(
  */
 function isRequestAbort(signal: AbortSignal, error: unknown): boolean {
   return error === signal.reason || (error instanceof DOMException && error.name === 'AbortError');
+}
+
+type ShareDatabaseFailureReason =
+  | 'authorization_failed'
+  | 'identity_failed'
+  | 'publication_failed'
+  | 'unshare_authorization_failed'
+  | 'unshare_failed';
+
+/**
+ * One fixed log event for a share database failure. The caught error, its message and every
+ * identifier stay out of the log; the reason names only the stage that failed.
+ */
+function logShareUnavailable(reason: ShareDatabaseFailureReason): void {
+  console.error('share_unavailable', { reason });
+}
+
+/** The retryable answer a share database failure returns, identical for every stage. */
+function shareUnavailableResponse(c: Context<ApiContext>) {
+  return c.json({ success: false, error: 'share_unavailable', reason: 'database_error' }, 503, {
+    'cache-control': 'no-store',
+  });
 }
 
 async function deletePersonalSessionTree(
@@ -785,6 +813,9 @@ async function deleteOwnedLeafSession(
         tx,
         leaf.cloud_agent_worktree_id == null ? [] : [leaf.cloud_agent_worktree_id]
       );
+      // A deleted chat's public generations stop resolving in the same transaction, so no share
+      // row outlives the row that authorized it.
+      await revokeSessionShareGenerations(tx, { kiloUserId, sessionIds: [sessionId] });
       await tx.delete(cli_sessions_v2).where(ownedSession);
       if (leaf.cloud_agent_worktree_id != null) {
         await removeWorkspaceSessionTabs(tx, kiloUserId, leaf);
@@ -1261,6 +1292,12 @@ api.delete('/session/:sessionId', async c => {
           );
       }
       await removeDeletedSessionsFromManifests(tx, deletedRows);
+      // A deleted session's public links stop resolving in the same transaction, so no share row
+      // outlives the rows that authorized it.
+      await revokeSessionShareGenerations(tx, {
+        kiloUserId,
+        sessionIds: orderedSessionIds,
+      });
       // Only a tree root can carry its own hosted binding; a child's scope id names the root and
       // is never a binding of its own.
       const hostedBindings = deletedRows.flatMap(row =>
@@ -1821,17 +1858,42 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
   const personalOnly = c.get('userBearer') === 'uts';
-  const accessibleSession = await resolveAccessibleKiloSession(c.env, {
-    kiloUserId,
-    kiloSessionId: parsed.data,
-    ...(personalOnly && { personalOnly }),
-  });
+  let accessibleSession: Awaited<ReturnType<typeof resolveAccessibleKiloSession>>;
+  try {
+    accessibleSession = await resolveAccessibleKiloSession(c.env, {
+      kiloUserId,
+      kiloSessionId: parsed.data,
+      ...(personalOnly && { personalOnly }),
+    });
+  } catch (error) {
+    // A canceled request observes its own abort; any other failure is retryable.
+    if (isRequestAbort(c.req.raw.signal, error)) throw error;
+    logShareUnavailable('authorization_failed');
+    return shareUnavailableResponse(c);
+  }
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
+  // The hosted identity is resolved before the transcript source is chosen: a manifest chat and a
+  // standalone hosted chat both read Session Sync, and the public token maps to
+  // `shared_cloud_agent_sessions` so it resolves without a session row.
+  let hosted: Awaited<ReturnType<typeof findHostedShareIdentity>>;
+  try {
+    hosted = await findHostedShareIdentity(db, {
+      kiloUserId,
+      kiloSessionId: parsed.data,
+    });
+  } catch (error) {
+    if (isRequestAbort(c.req.raw.signal, error)) throw error;
+    logShareUnavailable('identity_failed');
+    return shareUnavailableResponse(c);
+  }
 
   const publicId = crypto.randomUUID();
+  // A hosted share keeps its transcript in Session Sync, so it never wakes or creates the ingest
+  // object, neither for a frozen snapshot nor for cleanup.
   const removeSnapshot = async () => {
+    if (hosted) return;
     try {
       await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
         publicId
@@ -1841,11 +1903,34 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
     }
   };
 
+  // A frozen hosted share publishes a Session Sync revision and the title it showed, so content
+  // and metadata committed after publication stay private without a second copy of either.
+  let syncRevision: number | undefined;
+  let frozenTitle: string | undefined;
+  if (hosted && !shareOptions.data.include_new_messages) {
+    const identity = {
+      sessionId: parsed.data,
+      userId: kiloUserId,
+      organizationId: accessibleSession.organizationId ?? null,
+    };
+    const [revision, title] = await Promise.all([
+      readHostedSessionRevision(c.env, identity, requestContext(c)),
+      readHostedShareTitle(c.env, identity, requestContext(c)),
+    ]);
+    if (revision === null) {
+      return c.json({ success: false, error: 'share_revision_unavailable' }, 503, {
+        'cache-control': 'no-store',
+      });
+    }
+    syncRevision = revision;
+    frozenTitle = title ?? undefined;
+  }
+
   // Freeze the public info and mint the capability before mutating the row so
   // a snapshot or signing failure leaves the previous generation untouched.
   let sharedAt = Date.now();
   try {
-    if (!shareOptions.data.include_new_messages) {
+    if (!hosted && !shareOptions.data.include_new_messages) {
       sharedAt = await getSessionIngestDO(c.env, {
         kiloUserId,
         sessionId: parsed.data,
@@ -1869,6 +1954,9 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
       {
         sessionId: parsed.data,
         publicId,
+        ...(syncRevision === undefined ? {} : { syncRevision }),
+        ...(frozenTitle === undefined ? {} : { frozenTitle }),
+        ...(hosted ? { nativePublication: true as const } : {}),
         ...shareOptions.data,
         ...(personalOnly && { personalOnly }),
       },
@@ -1883,8 +1971,45 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   // Every share rotates `public_id`, which invalidates the predecessor even
   // while its signature is still valid. Snapshot links use the capture timestamp
   // as their signed cutoff and expiry origin.
-  const sharedSession = await db
-    .transaction(async tx => {
+  let sharedSession: { publicId: string | null } | null;
+  try {
+    sharedSession = await db.transaction(async tx => {
+      // Locks arrive in the deletion order: the retirement advisory lock first, then the
+      // workspace row, then session rows. A share and a delete can never deadlock.
+      await lockSessionRetirement(tx, kiloUserId, [parsed.data]);
+      const [retirement] = await tx
+        .select({ id: cli_session_retirements.session_id })
+        .from(cli_session_retirements)
+        .where(
+          and(
+            eq(cli_session_retirements.kilo_user_id, kiloUserId),
+            eq(cli_session_retirements.session_id, parsed.data)
+          )
+        )
+        .limit(1);
+      if (retirement !== undefined) return null;
+      if (hosted?.worktreeId != null) {
+        // The workspace identity is authoritative only while its row is live and still names the
+        // chat. A concurrent workspace deletion takes this row first.
+        const [worktree] = await tx
+          .select({ worktreeId: cloud_agent_worktrees.worktree_id })
+          .from(cloud_agent_worktrees)
+          .where(
+            and(
+              eq(cloud_agent_worktrees.worktree_id, hosted.worktreeId),
+              eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
+              isNull(cloud_agent_worktrees.deletion_started_at),
+              isNull(cloud_agent_worktrees.deletion_completed_at),
+              sql`EXISTS (
+                SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
+                WHERE entry->>'sessionId' = ${parsed.data}
+              )`
+            )
+          )
+          .limit(1)
+          .for('update');
+        if (worktree === undefined) return null;
+      }
       const [previous] = await tx
         .select({ publicId: cli_sessions_v2.public_id })
         .from(cli_sessions_v2)
@@ -1897,6 +2022,9 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
         )
         .limit(1)
         .for('update');
+      // PR 2 dual-writes the legacy row and the manifest entry in one transaction, so every
+      // supported hosted chat still has its row here. A row that is missing under these locks was
+      // deleted or retired after authorization; a rowless publication waits for PR 4.
       if (!previous) return null;
       const result = await tx.execute<{ public_id: string }>(sql`
       UPDATE ${cli_sessions_v2}
@@ -1933,19 +2061,49 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
         )
       RETURNING ${cli_sessions_v2.public_id}
     `);
-      return result.rows[0] ? previous : null;
-    })
-    .catch(async error => {
-      await removeSnapshot();
-      throw error;
+      if (!result.rows[0]) return null;
+      if (hosted) {
+        // The same transaction revokes the predecessor, so a rotated token stops resolving even
+        // while its signature is still valid.
+        await tx
+          .update(shared_cloud_agent_sessions)
+          .set({ revoked_at: sql`now()` })
+          .where(
+            and(
+              eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
+              eq(shared_cloud_agent_sessions.session_id, parsed.data),
+              isNull(shared_cloud_agent_sessions.revoked_at)
+            )
+          );
+        await tx.insert(shared_cloud_agent_sessions).values({
+          public_id: publicId,
+          kilo_user_id: kiloUserId,
+          organization_id: accessibleSession.organizationId,
+          session_id: parsed.data,
+          cloud_agent_session_id: hosted.cloudAgentSessionId,
+          snapshot_at: shareOptions.data.include_new_messages
+            ? null
+            : new Date(sharedAt).toISOString(),
+          include_new_messages: shareOptions.data.include_new_messages,
+        });
+      }
+      return previous;
     });
+  } catch (error) {
+    // The transaction rolled back, so this share published nothing; the snapshot it captured must
+    // not stay readable. A canceled request observes its own abort.
+    await removeSnapshot();
+    if (isRequestAbort(c.req.raw.signal, error)) throw error;
+    logShareUnavailable('publication_failed');
+    return shareUnavailableResponse(c);
+  }
 
   if (!sharedSession) {
     await removeSnapshot();
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
   const previousPublicId = sharedSession.publicId;
-  if (previousPublicId) {
+  if (previousPublicId && !hosted) {
     try {
       await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
         previousPublicId
@@ -1971,41 +2129,82 @@ api.post('/session/:sessionId/unshare', async c => {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
   const personalOnly = c.get('userBearer') === 'uts';
-  const accessibleSession = await resolveAccessibleKiloSession(c.env, {
-    kiloUserId,
-    kiloSessionId: parsed.data,
-    ...(personalOnly && { personalOnly }),
-  });
+  let accessibleSession: Awaited<ReturnType<typeof resolveAccessibleKiloSession>>;
+  try {
+    accessibleSession = await resolveAccessibleKiloSession(c.env, {
+      kiloUserId,
+      kiloSessionId: parsed.data,
+      ...(personalOnly && { personalOnly }),
+    });
+  } catch (error) {
+    // A canceled request observes its own abort; any other failure is retryable.
+    if (isRequestAbort(c.req.raw.signal, error)) throw error;
+    logShareUnavailable('unshare_authorization_failed');
+    return shareUnavailableResponse(c);
+  }
 
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
-
-  const previous = await db.transaction(async tx => {
-    const [session] = await tx
-      .select({ publicId: cli_sessions_v2.public_id })
-      .from(cli_sessions_v2)
-      .where(
-        and(
-          eq(cli_sessions_v2.session_id, parsed.data),
-          eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-          personalOnly ? isNull(cli_sessions_v2.organization_id) : undefined
+  let previous: { publicId: string | null } | null;
+  try {
+    previous = await db.transaction(async tx => {
+      const [session] = await tx
+        .select({ publicId: cli_sessions_v2.public_id })
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.session_id, parsed.data),
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+            personalOnly ? isNull(cli_sessions_v2.organization_id) : undefined
+          )
         )
-      )
-      .limit(1)
-      .for('update');
-    if (!session) return null;
-    await tx
-      .update(cli_sessions_v2)
-      .set({ public_id: null })
-      .where(
-        and(
-          eq(cli_sessions_v2.session_id, parsed.data),
-          eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+        .limit(1)
+        .for('update');
+      const [liveShared] = await tx
+        .select({ publicId: shared_cloud_agent_sessions.public_id })
+        .from(shared_cloud_agent_sessions)
+        .where(
+          and(
+            eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
+            eq(shared_cloud_agent_sessions.session_id, parsed.data),
+            isNull(shared_cloud_agent_sessions.revoked_at)
+          )
         )
-      );
-    return session;
-  });
+        .orderBy(desc(shared_cloud_agent_sessions.created_at))
+        .limit(1)
+        .for('update');
+      if (!session && !liveShared) return null;
+      if (session) {
+        await tx
+          .update(cli_sessions_v2)
+          .set({ public_id: null })
+          .where(
+            and(
+              eq(cli_sessions_v2.session_id, parsed.data),
+              eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+            )
+          );
+      }
+      // Revocation is atomic with clearing the legacy generation, so neither link resolves after it.
+      await tx
+        .update(shared_cloud_agent_sessions)
+        .set({ revoked_at: sql`now()` })
+        .where(
+          and(
+            eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
+            eq(shared_cloud_agent_sessions.session_id, parsed.data),
+            isNull(shared_cloud_agent_sessions.revoked_at)
+          )
+        );
+      return { publicId: session?.publicId ?? liveShared?.publicId ?? null };
+    });
+  } catch (error) {
+    // The transaction rolled back, so both generations are unchanged and the retry is safe.
+    if (isRequestAbort(c.req.raw.signal, error)) throw error;
+    logShareUnavailable('unshare_failed');
+    return shareUnavailableResponse(c);
+  }
   if (!previous) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
@@ -2015,11 +2214,10 @@ api.post('/session/:sessionId/unshare', async c => {
       await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
         previousPublicId
       );
-    } catch (error) {
-      console.warn('Failed to clear share snapshot after unshare', {
-        sessionId: parsed.data,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    } catch {
+      // The revocation is committed, so the retired snapshot is unreachable and the caller still
+      // gets its success. Record only the fixed failure: no identifier and no error text.
+      console.warn('share_snapshot_cleanup_failed', { stage: 'unshare' });
     }
   }
 

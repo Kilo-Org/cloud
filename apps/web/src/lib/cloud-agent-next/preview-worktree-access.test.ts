@@ -8,125 +8,129 @@ import {
 } from './preview-worktree-access';
 
 const USER_ID = 'oauth/github|preview-worktree-owner';
-const OTHER_USER_ID = 'oauth/github|preview-worktree-other-owner';
 const ORGANIZATION_ID = '3c384401-b75d-4375-a1ba-e319a02e18b7';
-const WORKTREE_ID = 'worktree_1a345678-1234-4234-9234-123456789abc';
+const WORKTREE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
 
 function compileCondition(condition: SQL | undefined) {
   if (!condition) throw new Error('Expected a SQL condition');
   return new PgDialect().sqlToQuery(condition);
 }
 
-function fakeDb(rows: unknown[]) {
-  const mockLimit = jest.fn(async (_limit: number) => rows);
-  let where: SQL | undefined;
-  let join: SQL | undefined;
-
-  const fake = {
-    select: () => ({
-      from: () => ({
-        leftJoin: (_table: unknown, condition: SQL) => {
-          join = condition;
-          return {
-            where: (condition: SQL) => {
-              where = condition;
-              return { limit: mockLimit };
-            },
-          };
-        },
-      }),
-    }),
-  } as unknown as typeof db;
-
-  return {
-    db: fake,
-    limit: mockLimit,
-    where: () => where,
-    join: () => join,
+/**
+ * A db whose every `select().from().where().limit()` read answers the next configured page. The
+ * access check reads the workspace first and the legacy root row only when the workspace row or a
+ * manifest member is absent.
+ */
+function fakeDb(pages: unknown[][]) {
+  const wheres: SQL[] = [];
+  let page = 0;
+  const limit = jest.fn(async (_limit?: number) => pages[page++] ?? []);
+  const builder = {
+    from: () => builder,
+    where: (condition: SQL) => {
+      wheres.push(condition);
+      return builder;
+    },
+    limit,
   };
+  const fake = { select: () => builder } as unknown as typeof db;
+  return { db: fake, limit, wheres };
 }
 
-describe('personal preview worktree access query', () => {
-  it('allows an ordinary root with no sparse side-table row', async () => {
-    const fake = fakeDb([{ worktreeId: WORKTREE_ID }]);
+const manifest = [
+  {
+    sessionId: 'ses_12345678901234567890123456',
+    cloudAgentSessionId: `workspace_${'11111111-1111-4111-8111-111111111111'}`,
+    createdAt: '2026-08-26T00:00:00.000Z',
+  },
+];
+
+describe('personal preview worktree access', () => {
+  it('allows a workspace whose manifest still names a chat', async () => {
+    const fake = fakeDb([
+      [{ sessionManifest: manifest, deletionStartedAt: null, deletionCompletedAt: null }],
+    ]);
 
     await expect(verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID)).resolves.toBe(true);
     expect(fake.limit).toHaveBeenCalledWith(1);
 
-    const { sql } = compileCondition(fake.where());
-    expect(sql).toContain('"cli_sessions_v2"."cloud_agent_worktree_id" =');
-    expect(sql).toContain('"cli_sessions_v2"."kilo_user_id" =');
-    expect(sql).toContain('"cli_sessions_v2"."organization_id" is null');
-    expect(sql).toContain('"cli_sessions_v2"."parent_session_id" is null');
-    expect(sql).toContain('"cli_sessions_v2"."cloud_agent_session_id" is not null');
-    expect(sql).toContain('"cloud_agent_worktrees"."worktree_id" is null');
-  });
-
-  it('requires the exact owner and accepts only an absent or matching side table', async () => {
-    const fake = fakeDb([{ worktreeId: WORKTREE_ID }]);
-
-    await verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID);
-
-    const { sql, params } = compileCondition(fake.where());
-    expect(params).toContain(USER_ID);
+    const { sql, params } = compileCondition(fake.wheres[0]);
+    expect(sql).toContain('"cloud_agent_worktrees"."worktree_id" =');
     expect(sql).toContain('"cloud_agent_worktrees"."kilo_user_id" =');
     expect(sql).toContain('"cloud_agent_worktrees"."organization_id" is null');
+    expect(params).toContain(USER_ID);
   });
 
-  it('denies a deleting or deleted side-table row', async () => {
-    const fake = fakeDb([{ worktreeId: WORKTREE_ID }]);
+  it('denies a workspace that is being deleted instead of falling back to its legacy rows', async () => {
+    const fake = fakeDb([
+      [
+        {
+          sessionManifest: manifest,
+          deletionStartedAt: '2026-08-26T00:00:00.000Z',
+          deletionCompletedAt: null,
+        },
+      ],
+    ]);
 
-    await verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID);
-
-    const { sql } = compileCondition(fake.where());
-    expect(sql).toContain('"cloud_agent_worktrees"."deletion_started_at" is null');
-    expect(sql).toContain('"cloud_agent_worktrees"."deletion_completed_at" is null');
+    await expect(verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID)).resolves.toBe(false);
+    // The registry row decides: no legacy proof runs for a workspace the registry denies.
+    expect(fake.limit).toHaveBeenCalledTimes(1);
   });
 
-  it('joins a conflicting side table by worktree only, so it cannot hide another owner', async () => {
-    const fake = fakeDb([{ worktreeId: WORKTREE_ID }]);
+  it('denies a workspace whose manifest has no chat left', async () => {
+    const fake = fakeDb([
+      [{ sessionManifest: [], deletionStartedAt: null, deletionCompletedAt: null }],
+      [],
+    ]);
 
-    await verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID);
-
-    const { sql } = compileCondition(fake.join());
-    expect(sql).toContain('"cloud_agent_worktrees"."worktree_id"');
-    expect(sql).toContain('"cli_sessions_v2"."cloud_agent_worktree_id"');
-    expect(sql).not.toContain('kilo_user_id');
-    expect(sql).not.toContain('organization_id');
+    await expect(verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID)).resolves.toBe(false);
+    expect(fake.limit).toHaveBeenCalledTimes(2);
   });
 
-  it('returns false when the query finds no matching root', async () => {
-    const fake = fakeDb([]);
+  it('falls back to the legacy root row when the workspace row predates the registry', async () => {
+    const fake = fakeDb([[], [{ worktreeId: WORKTREE_ID }]]);
+
+    await expect(verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID)).resolves.toBe(true);
+
+    const { sql } = compileCondition(fake.wheres[1]);
+    expect(sql).toContain('"cli_sessions_v2"."cloud_agent_worktree_id" =');
+    expect(sql).toContain('"cli_sessions_v2"."parent_session_id" is null');
+    expect(sql).toContain('"cli_sessions_v2"."cloud_agent_session_id" is not null');
+  });
+
+  it('denies a workspace with no row and no legacy root', async () => {
+    const fake = fakeDb([[], []]);
 
     await expect(verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID)).resolves.toBe(false);
   });
 });
 
-describe('organization preview worktree access query', () => {
-  it('requires the exact organization on both the root session and a present side table', async () => {
-    const fake = fakeDb([{ worktreeId: WORKTREE_ID }]);
+describe('organization preview worktree access', () => {
+  it('requires the exact organization and a live membership condition', async () => {
+    const fake = fakeDb([
+      [{ sessionManifest: manifest, deletionStartedAt: null, deletionCompletedAt: null }],
+    ]);
 
     await expect(
       verifyOrgOwnsPreviewWorktree(fake.db, ORGANIZATION_ID, USER_ID, WORKTREE_ID)
     ).resolves.toBe(true);
 
-    const { sql, params } = compileCondition(fake.where());
+    const { sql, params } = compileCondition(fake.wheres[0]);
     expect(params).toContain(ORGANIZATION_ID);
-    expect(sql).toContain('"cli_sessions_v2"."organization_id" =');
+    expect(params).toContain(USER_ID);
     expect(sql).toContain('"cloud_agent_worktrees"."organization_id" =');
+    expect(sql).toContain('"active_member_membership"."organization_id"');
   });
 
-  it('uses the same root and side-table deletion authority as the personal query', async () => {
-    const fake = fakeDb([{ worktreeId: WORKTREE_ID }]);
+  it('requires the organization on the legacy root row too', async () => {
+    const fake = fakeDb([[], [{ worktreeId: WORKTREE_ID }]]);
 
-    await verifyOrgOwnsPreviewWorktree(fake.db, ORGANIZATION_ID, USER_ID, WORKTREE_ID);
+    await expect(
+      verifyOrgOwnsPreviewWorktree(fake.db, ORGANIZATION_ID, USER_ID, WORKTREE_ID)
+    ).resolves.toBe(true);
 
-    const { sql, params } = compileCondition(fake.where());
-    expect(params).toContain(USER_ID);
+    const { sql } = compileCondition(fake.wheres[1]);
+    expect(sql).toContain('"cli_sessions_v2"."organization_id" =');
     expect(sql).toContain('"cli_sessions_v2"."parent_session_id" is null');
-    expect(sql).toContain('"cli_sessions_v2"."cloud_agent_session_id" is not null');
-    expect(sql).toContain('"cloud_agent_worktrees"."deletion_started_at" is null');
-    expect(sql).toContain('"cloud_agent_worktrees"."deletion_completed_at" is null');
-    expect(sql).not.toContain(OTHER_USER_ID);
   });
 });

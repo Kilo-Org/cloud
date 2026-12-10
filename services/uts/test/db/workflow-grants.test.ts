@@ -310,6 +310,25 @@ describe('uts.mint_workflow_token', () => {
     expect(audits.map(audit => audit.type)).toContain('ai.kilo.uts.workflow_token.issued');
   });
 
+  it('retries safely when subject-wide operations hold the subject lock', async () => {
+    const accountId = await member();
+    const grantId = await liveGrant(accountId);
+    await owner.query('BEGIN');
+    try {
+      await owner.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0))",
+        [accountId]
+      );
+      await expect(mint(accountId, grantId)).rejects.toMatchObject({
+        failure: 'retryable',
+        sqlState: '55P03',
+      });
+    } finally {
+      await owner.query('ROLLBACK');
+    }
+    expect(await mint(accountId, grantId)).toMatchObject({ outcome: 'issued' });
+  });
+
   it('refuses another workload, a scope or purpose the grant lacks', async () => {
     const accountId = await member();
     const grantId = await liveGrant(accountId);

@@ -11,7 +11,13 @@ import { createServer } from 'node:http';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import type { MicrodollarUsageContext, MicrodollarUsageStats } from './processUsage.types';
-import { toUsageRecordWireBody, type UsageRecordRequest } from '@kilocode/usage-contracts';
+import {
+  ROUTING_OUTCOME_CODES,
+  RoutingUsageMetadataSchema,
+  toUsageRecordWireBody,
+  UsageRecordRequestSchema,
+  type UsageRecordRequest,
+} from '@kilocode/usage-contracts';
 import type { UserForBalance } from '@kilocode/web-shared/lib/user/balance-types';
 
 const nativeFetch = globalThis.fetch;
@@ -412,6 +418,57 @@ describe('production queued accounting eligibility', () => {
       !queued && process.env.VERCEL_REGION !== 'sfo1' ? 1 : 0
     );
     expect(lifecycle.errors).toEqual([]);
+  });
+
+  test.each([false, true])('emits routing coverage after persistence (queued=%s)', async queued => {
+    if (queued) configureQueueEnvironment();
+    process.env.USAGE_RECORD_COMPLETION_SAMPLE_RATE = '1';
+    const lifecycle = requestLifetime();
+    const { parent_session_id, ...routing_usage } = RoutingUsageMetadataSchema.parse({
+      routing_outcome: ROUTING_OUTCOME_CODES.fallback,
+    });
+    const result = await lifecycle.run(() =>
+      logMicrodollarUsage(
+        { ...stats },
+        {
+          ...personalContext,
+          auto_model: 'kilo-auto/efficient',
+          routing_usage,
+          parent_session_id,
+        }
+      )
+    );
+    lifecycle.close();
+    await lifecycle.drain();
+
+    if (queued) {
+      expect(result?.status).toBe('queued');
+      expect(completionLogs).toHaveLength(0);
+      const payload = UsageRecordRequestSchema.parse(sent[0]);
+      await saveUsageRelatedDataLocally(
+        payload.core,
+        payload.metadata,
+        payload.prior_microdollar_usage,
+        null,
+        null,
+        {
+          entrypoint: 'writer_endpoint',
+          writer_caller: 'queue',
+        }
+      );
+    } else {
+      expect(result?.status).toBe('recorded');
+    }
+
+    expect(completionLogs).toHaveLength(1);
+    expect(JSON.parse(completionLogs[0])).toMatchObject({
+      usage_id: result?.usageId,
+      outcome: 'recorded',
+      entrypoint: queued ? 'writer_endpoint' : 'gateway',
+      auto_routing_tier: 'efficient',
+      routing_fields_expected: ['routing_outcome'],
+      routing_fields_missing: [],
+    });
   });
 
   test.each([

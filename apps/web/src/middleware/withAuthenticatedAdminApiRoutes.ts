@@ -20,7 +20,6 @@ export const ADMIN_API_ROUTES_WITH_OWN_ADMIN_CHECK = [
   '/admin/api/users/add-credit',
   '/admin/api/users/credit-transactions',
   '/admin/api/users/gdpr-removal',
-  '/admin/api/users/heuristic-analysis/grouped',
   '/admin/api/users/heuristic-analysis/raw',
   '/admin/api/users/payment-methods',
   '/admin/api/users/[id]/dev/insert-usage-record',

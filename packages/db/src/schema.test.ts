@@ -483,6 +483,37 @@ it('migration 0436 freezes usage rows early and throttles their vacuum', async (
   expect(byName.get('microdollar_usage_metadata')).toEqual(expected);
 });
 
+it('migration 0463 drops the unused abuse classification index', async () => {
+  const result = await schemaTestDb.db.execute<{ index: string | null }>(sql`
+    SELECT to_regclass('public.idx_abuse_classification')::text AS index
+  `);
+  expect(result.rows).toEqual([{ index: null }]);
+});
+
+it('migration 0462 builds the production microdollar_usage indexes, including INCLUDE columns', async () => {
+  const result = await schemaTestDb.db.execute<{ indexdef: string; indisvalid: boolean }>(sql`
+    SELECT pg_get_indexdef(x.indexrelid) AS indexdef, x.indisvalid
+    FROM pg_index x
+    WHERE x.indexrelid IN (
+      to_regclass('public.idx_kilo_user_id_abuse_agg1'),
+      to_regclass('public.idx_microdollar_usage_org_created_at')
+    )
+    ORDER BY 1
+  `);
+  expect(result.rows).toEqual([
+    {
+      indexdef:
+        'CREATE INDEX idx_kilo_user_id_abuse_agg1 ON public.microdollar_usage USING btree (kilo_user_id) INCLUDE (cost, abuse_classification, created_at)',
+      indisvalid: true,
+    },
+    {
+      indexdef:
+        'CREATE INDEX idx_microdollar_usage_org_created_at ON public.microdollar_usage USING btree (organization_id, created_at) WHERE (organization_id IS NOT NULL)',
+      indisvalid: true,
+    },
+  ]);
+});
+
 it('migration 0345 backfills old owners and folders to activity and copies built-in agent overrides', async () => {
   const migration = fs.readFileSync(
     path.join(__dirname, 'migrations/0345_cloud_agent_stacked_workspaces.sql'),

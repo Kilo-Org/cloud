@@ -1061,11 +1061,10 @@ export async function upsertDirectoryUser(
   const displayName = [input.firstName, input.lastName].filter(Boolean).join(' ').trim();
 
   // The address is the one the gate resolved, in the spelling the row stores.
-  // `createOrUpdateUser` links an existing account only on an exact
-  // `google_user_email` match, so passing the event's spelling of a case
-  // variant or alias would miss the row, fall through to the insert, and either
-  // be rejected by the normalized-email dedup or create a second account for
-  // the same mailbox.
+  // `createOrUpdateUser` links an existing WorkOS account only on a match that
+  // ignores case alone, so passing the event's spelling of an alias would miss
+  // the row, fall through to the insert, and either be rejected by the
+  // normalized-email dedup or create a second account for the same mailbox.
   const settlementEmail = existing?.google_user_email ?? input.email;
 
   const result = await createOrUpdateUser(

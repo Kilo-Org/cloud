@@ -1,5 +1,12 @@
-import { type SandboxGrantDenial, type SandboxTokenDenial } from '@kilocode/uts-contracts';
+import {
+  audienceOfScope,
+  type SandboxGrantDenial,
+  type SandboxTokenDenial,
+  type UtsEnvironment,
+  UTS_SANDBOX_WORKLOAD,
+} from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
 import { writeAuditEvent } from '../audit/write';
 import {
   IdentityStoreError,
@@ -71,6 +78,11 @@ function scopeAllowed(scope: string, role: string | null): boolean {
   );
 }
 
+// These opaque inputs can contain arbitrary strings. Correlate them without logging their values.
+function auditRef(id: string): string {
+  return `sha256:${createHash('sha256').update(id).digest('hex')}`;
+}
+
 function invalidInput(): never {
   throw new IdentityStoreError('permanent', {
     sqlState: '22023',
@@ -82,7 +94,8 @@ function invalidInput(): never {
 
 export function identityStoreSandboxGrants(
   store: IdentityStore,
-  ports: AuthorityPorts
+  ports: AuthorityPorts,
+  environment: UtsEnvironment
 ): SandboxGrantStore {
   return {
     async issue(input) {
@@ -131,6 +144,7 @@ export function identityStoreSandboxGrants(
         if (input.scopes.some(scope => !scopeAllowed(scope, orgAuthorityRole(authority))))
           return { outcome: 'scope_denied' };
 
+        const scopes = [...input.scopes];
         const expiresAt = sql<number>`floor(extract(epoch from ${sandboxGrants.expiresAt}))::integer`;
         const [created] = await tx
           .insert(sandboxGrants)
@@ -139,13 +153,33 @@ export function identityStoreSandboxGrants(
             sandboxSessionId: input.sessionId,
             authorizationId: input.authorizationId,
             allocationId: input.allocationId,
-            allowedScopes: [...input.scopes],
+            allowedScopes: scopes,
             orgId: input.orgId,
             expiresAt: sql`date_trunc('second', ${clock.started}::timestamptz) + make_interval(secs => ${input.ttlSeconds}::integer)`,
           })
           .onConflictDoNothing({ target: sandboxGrants.sandboxSessionId })
           .returning({ grantId: sandboxGrants.id, expiresAt });
-        if (created !== undefined) return { outcome: 'issued', ...created };
+        if (created !== undefined) {
+          await writeAuditEvent(tx, {
+            environment,
+            type: 'ai.kilo.uts.sandbox_grant.created',
+            classUid: 3002,
+            activityId: 1,
+            outcome: 'success',
+            accountId: input.accountId,
+            actor: { kind: 'workload', id: UTS_SANDBOX_WORKLOAD },
+            attributes: {
+              grantId: created.grantId,
+              org: input.orgId,
+              scopes,
+              sessionRef: auditRef(input.sessionId),
+              authorizationRef: auditRef(input.authorizationId),
+              allocationRef: auditRef(input.allocationId),
+              expiresAt: created.expiresAt,
+            },
+          });
+          return { outcome: 'issued', ...created };
+        }
 
         const [existing] = await tx
           .select({ grantId: sandboxGrants.id, expiresAt })
@@ -159,7 +193,7 @@ export function identityStoreSandboxGrants(
               eq(sandboxGrants.authorizationId, input.authorizationId),
               eq(sandboxGrants.allocationId, input.allocationId),
               sql`${sandboxGrants.orgId} is not distinct from ${input.orgId}::uuid`,
-              eq(sandboxGrants.allowedScopes, [...input.scopes])
+              eq(sandboxGrants.allowedScopes, scopes)
             )
           );
         return existing === undefined
@@ -236,9 +270,28 @@ export function identityStoreSandboxGrants(
         if (times === undefined) throw new Error('Locked sandbox grant disappeared');
         if (times.resetPending) return { outcome: 'reset_pending' };
         if (times.expiresAt <= times.issuedAt) return { outcome: 'grant_ended' };
+        const tokenId = crypto.randomUUID();
+        await writeAuditEvent(tx, {
+          environment,
+          type: 'ai.kilo.uts.sandbox_token.issued',
+          classUid: 6003,
+          activityId: 1,
+          outcome: 'success',
+          accountId: grant.accountId,
+          actor: { kind: 'workload', id: UTS_SANDBOX_WORKLOAD },
+          attributes: {
+            grantType: 'sandbox_grant',
+            grantId: grant.id,
+            org: grant.orgId,
+            tokenRefs: [tokenId],
+            scopes: [input.scope],
+            audiences: [audienceOfScope(input.scope)],
+            expiresAt: times.expiresAt,
+          },
+        });
         return {
           outcome: 'issued',
-          tokenId: crypto.randomUUID(),
+          tokenId,
           grantId: grant.id,
           accountId: grant.accountId,
           orgId: grant.orgId,
@@ -322,10 +375,11 @@ export function identityStoreSandboxGrants(
 export function sandboxGrantAccess(
   connectionString: string,
   context: WaitUntil,
-  ports: AuthorityPorts
+  ports: AuthorityPorts,
+  environment: UtsEnvironment
 ): SandboxGrantAccess {
   return work =>
     withIdentityStore(connectionString, context, store =>
-      work(identityStoreSandboxGrants(store, ports))
+      work(identityStoreSandboxGrants(store, ports, environment))
     );
 }

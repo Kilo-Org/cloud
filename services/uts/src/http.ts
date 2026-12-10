@@ -253,7 +253,14 @@ function botTokenDeps(
         ? {
             status: 'on',
             policies: policies.policies,
-            store: binding.kind === 'ready' ? botTokenAccess(binding.connectionString, ctx) : null,
+            store:
+              binding.kind === 'ready'
+                ? botTokenAccess(
+                    binding.connectionString,
+                    ctx,
+                    mint.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx)
+                  )
+                : null,
           }
         : policies,
     nowSeconds: () => Math.floor(Date.now() / 1000),
@@ -278,7 +285,7 @@ function sandboxRouteDeps(
     sign: mint.signer ?? signerAccess(env, config),
     grants:
       binding.kind === 'ready' && ports !== null
-        ? sandboxGrantAccess(binding.connectionString, ctx, ports)
+        ? sandboxGrantAccess(binding.connectionString, ctx, ports, config.environment)
         : null,
     publish: feedPublisher(env, config, ctx),
     now: () => Date.now(),

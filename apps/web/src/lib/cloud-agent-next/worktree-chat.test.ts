@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@j
 import type { User } from '@kilocode/db/schema';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { TRPCClientError } from '@trpc/client';
+import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
@@ -27,8 +28,20 @@ const mockLeftJoin = jest.fn((_table: unknown, condition: SQL | undefined) => ({
   where: mockWhere,
   condition,
 }));
-const mockFrom = jest.fn(() => ({ leftJoin: mockLeftJoin }));
-const mockSelect = jest.fn(() => ({ from: mockFrom }));
+/** The workspace-manifest reads answer no workspace by default, so the legacy source query runs. */
+const mockManifestLimit = jest.fn(async (_limit: number) => [] as SourceSession[]);
+const mockSelect = jest.fn(() => ({
+  from: (table?: unknown) => {
+    const workspaceRead = table === cloud_agent_worktrees;
+    return {
+      leftJoin: mockLeftJoin,
+      where: (condition: SQL | undefined) => {
+        if (workspaceRead) return { limit: mockManifestLimit };
+        return mockWhere(condition);
+      },
+    };
+  },
+}));
 const mockWorkerCreateWorktreeChat =
   jest.fn<(input: CreateWorktreeChatInput) => Promise<CreateWorktreeChatOutput>>();
 const mockCreateCloudAgentNextClient = jest.fn(
@@ -108,7 +121,7 @@ describe('createWorktreeChat', () => {
       })
     ).resolves.toEqual(result);
 
-    const where = compileCondition(mockWhere.mock.calls[0]?.[0]);
+    const where = compileCondition(mockWhere.mock.calls.at(-1)?.[0]);
     expect(where.sql).toContain('"organization_id" is null');
     expect(where.params).toEqual([SOURCE_KILO_SESSION_ID, user.id]);
     expect(mockWorkerCreateWorktreeChat).toHaveBeenCalledWith({
@@ -131,7 +144,7 @@ describe('createWorktreeChat', () => {
 
     const membership = compileCondition(mockLeftJoin.mock.calls[0]?.[1]);
     const organization = compileCondition(mockLeftJoin.mock.calls[1]?.[1]);
-    const where = compileCondition(mockWhere.mock.calls[0]?.[0]);
+    const where = compileCondition(mockWhere.mock.calls.at(-1)?.[0]);
     expect(mockLeftJoin).toHaveBeenCalledTimes(2);
     expect(membership.sql).toContain('"organization_memberships"."organization_id"');
     expect(membership.params).toEqual([user.id]);

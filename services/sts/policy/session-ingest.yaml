@@ -16,8 +16,10 @@ secrets:
   - SESSION_SHARE_JWT_SECRET
 # The durable worktree-deletion journal tombstones the sessions it deletes in Session Sync, and a
 # user rename reaches the hosted summary through the same broker. The Cloud Agent control plane
-# remains the only workload that precreates or advances a hosted session.
+# remains the only workload that precreates or advances a hosted session. A public hosted share
+# reads the effective title from the same summary index.
 audiences:
   - session-sync
 scopes:
   - session-sync:hosted-lifecycle.write
+  - session-sync:summaries.read

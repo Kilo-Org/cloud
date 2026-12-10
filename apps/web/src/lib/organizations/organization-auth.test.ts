@@ -1173,6 +1173,31 @@ describe('getAuthorizedOrgContext', () => {
       });
     });
 
+    test('selects utsAlternate with organization binding when the presented token carries that scope', async () => {
+      const member = await insertTestUser();
+      const calls: Parameters<typeof getUserFromAuth>[0][] = [];
+      const segment = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+      const token = `${segment({ alg: 'EdDSA', typ: 'at+jwt' })}.${segment({
+        scope: 'kilo-api:permission-policy.read',
+        org: testOrganizationId,
+      })}.signature`;
+
+      await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async opts => {
+          calls.push(opts);
+          return { user: member, authFailedResponse: null };
+        },
+        requestHeaders: new Headers({ authorization: `Bearer ${token}` }),
+        uts: 'kilo-api:organizations.read',
+        utsAlternate: 'kilo-api:permission-policy.read',
+      });
+
+      expect(calls[0]?.uts).toEqual({
+        scope: 'kilo-api:permission-policy.read',
+        organizationId: testOrganizationId,
+      });
+    });
+
     test('carries the UTS marker on a membership success, and only there', async () => {
       const member = await insertTestUser();
       await db.insert(organization_memberships).values({

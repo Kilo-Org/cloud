@@ -56,7 +56,8 @@ Skip:
 3. Add markers that only that client sends: its docs URL, config directory, unique tool names or
    unique section headings. Avoid text shared through forks and conventions, such as
    `<available_skills>`, Cline-style `TOOL USE` sections, `AGENTS.md` references or generic
-   assistant openings.
+   assistant openings. Do not use email addresses: `email-literal-guardrail.test.ts` rejects
+   email literals in production source.
 4. Check every new phrase against the other clients' prompts, especially forks (Kilo and
    opencode, Kilo legacy, Roo and Cline, omp and pi).
 

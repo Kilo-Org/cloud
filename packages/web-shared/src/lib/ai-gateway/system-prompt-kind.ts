@@ -170,11 +170,7 @@ const SIGNALS: Record<SystemPromptKind, SystemPromptSignals> = {
   },
   openhands: {
     identity: ['you are openhands agent,'],
-    markers: [
-      'docs.openhands.dev',
-      'openhands@all-hands.dev',
-      'previous local openhands conversation',
-    ],
+    markers: ['docs.openhands.dev', 'previous local openhands conversation'],
   },
   goose: {
     identity: [

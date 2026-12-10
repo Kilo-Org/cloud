@@ -121,7 +121,7 @@ beforeEach(async () => {
   resetFeedFailures();
   resetFeedVerifier();
   resetIsolate();
-  for (const environment of ['development', 'staging', 'production'] as const) {
+  for (const environment of ['development', 'production'] as const) {
     const config = readConfig(envOf({ UTS_ENVIRONMENT: environment }, feedReads().binding));
     await caches.default.delete(feedCacheKey(config, 'head'));
     await caches.default.delete(feedCacheKey(config, `list/${listHash}`));
@@ -134,7 +134,7 @@ afterEach(() => {
 });
 
 describe('the HTTPS feed without an STS issuer', () => {
-  it.each(['production', 'staging'])(
+  it.each(['production'])(
     'answers 503 with Retry-After in %s, before any token check or read',
     async environment => {
       const { fetched } = await serveStsKeySet();
@@ -160,9 +160,8 @@ describe('the HTTPS feed without an STS issuer', () => {
       ['development', `${TEST_STS_ISSUER}/`],
       ['development', `${TEST_STS_ISSUER}/path`],
       ['development', 'not a url'],
-      ['staging', 'http://sts.example.com'],
-      ['staging', 'https://sts.kiloapps.io'],
-      ['production', 'https://sts-staging.kiloapps.io'],
+      ['production', STS_ISSUERS.development],
+      ['production', 'https://sts.example.test'],
       ['production', 'http://sts.example.com'],
     ];
     for (const [environment, stsUrl] of cases) {
@@ -231,7 +230,6 @@ describe('the caller check', () => {
   it('admits only web and ai-gateway in each environment', () => {
     expect(UTS_FEED_HTTPS_WORKLOADS).toEqual({
       production: ['web', 'ai-gateway'],
-      staging: ['web', 'ai-gateway'],
       development: ['web', 'ai-gateway'],
     });
     expect(readConfig(envOf({}, feedReads().binding)).https).toEqual({
@@ -253,27 +251,23 @@ describe('the caller check', () => {
     });
   });
 
-  it('accepts the STS issuer of its own STS environment, and a loopback stand-in outside production', () => {
+  it('accepts the STS issuer of its own environment, and a loopback stand-in outside production', () => {
     const reads = feedReads().binding;
-    for (const environment of ['development', 'staging'] as const) {
-      expect(
-        readConfig(envOf({ UTS_ENVIRONMENT: environment, STS_URL: STS_ISSUERS.staging }, reads))
-          .https
-      ).toEqual({
-        status: 'on',
-        stsIssuer: STS_ISSUERS.staging,
-        workloads: ['web', 'ai-gateway'],
-      });
-    }
-    for (const environment of ['development', 'staging'] as const) {
-      expect(
-        readConfig(envOf({ UTS_ENVIRONMENT: environment, STS_URL: TEST_STS_ISSUER }, reads)).https
-      ).toEqual({
-        status: 'on',
-        stsIssuer: TEST_STS_ISSUER,
-        workloads: ['web', 'ai-gateway'],
-      });
-    }
+    expect(
+      readConfig(envOf({ UTS_ENVIRONMENT: 'development', STS_URL: STS_ISSUERS.development }, reads))
+        .https
+    ).toEqual({
+      status: 'on',
+      stsIssuer: STS_ISSUERS.development,
+      workloads: ['web', 'ai-gateway'],
+    });
+    expect(
+      readConfig(envOf({ UTS_ENVIRONMENT: 'development', STS_URL: TEST_STS_ISSUER }, reads)).https
+    ).toEqual({
+      status: 'on',
+      stsIssuer: TEST_STS_ISSUER,
+      workloads: ['web', 'ai-gateway'],
+    });
     expect(
       readConfig(envOf({ UTS_ENVIRONMENT: 'production', STS_URL: TEST_STS_ISSUER }, reads)).https
     ).toEqual({ status: 'unconfigured' });
@@ -320,65 +314,6 @@ describe('the caller check', () => {
       expect(fetched).toEqual([`${TEST_STS_ISSUER}/.well-known/jwks.json`]);
     }
   );
-});
-
-describe('the staging feed as deployed', () => {
-  /** The staging block of wrangler.jsonc; services/uts/test/repo checks the file holds these. */
-  const stagingEnv = (reads: FeedReadsBinding) =>
-    envOf({ UTS_ENVIRONMENT: 'staging', STS_URL: STS_ISSUERS.staging }, reads);
-  const stagingBearer = (options: Parameters<typeof stsToken>[0] = {}) =>
-    bearer({ issuer: STS_ISSUERS.staging, environment: 'staging', ...options });
-
-  it('verifies against the staging STS and admits web and ai-gateway', async () => {
-    expect(readConfig(stagingEnv(feedReads().binding)).https).toEqual({
-      status: 'on',
-      stsIssuer: STS_ISSUERS.staging,
-      workloads: ['web', 'ai-gateway'],
-    });
-    for (const workload of ['web', 'ai-gateway']) {
-      resetFeedVerifier();
-      const { fetched } = await serveStsKeySet({ issuer: STS_ISSUERS.staging });
-      const response = await get(
-        '/revocation/head',
-        stagingEnv(feedReads().binding),
-        await stagingBearer({ workload })
-      );
-      expect(response.status).toBe(200);
-      expect(await response.text()).toBe(head);
-      expect(fetched).toEqual([`${STS_ISSUERS.staging}/.well-known/jwks.json`]);
-      vi.mocked(globalThis.fetch).mockRestore();
-    }
-  });
-
-  it('answers 401 without a token, and reads nothing', async () => {
-    await serveStsKeySet({ issuer: STS_ISSUERS.staging });
-    const reads = feedReads();
-    for (const path of PATHS) {
-      const response = await get(pathOf(path), stagingEnv(reads.binding));
-      expect(response.status).toBe(401);
-      const challenge = response.headers.get('WWW-Authenticate');
-      expect(challenge).toMatch(/^Bearer/);
-      expect(challenge).not.toContain('resource_metadata');
-    }
-    expect(reads.calls).toEqual([]);
-  });
-
-  it.each([
-    ['a staging token of another audience', { audience: 'uts' }, 403],
-    ['a staging token of a workload staging does not admit', { workload: 'o11y' }, 403],
-    ['a production token', { issuer: STS_ISSUERS.production, environment: 'production' }, 401],
-    ['a loopback stand-in token', { issuer: TEST_STS_ISSUER, environment: 'staging' }, 401],
-  ] as const)('refuses %s with 401 or 403 and reads nothing', async (_name, options, status) => {
-    await serveStsKeySet({ issuer: STS_ISSUERS.staging });
-    const reads = feedReads();
-    const response = await get(
-      '/revocation/head',
-      stagingEnv(reads.binding),
-      await stagingBearer(options)
-    );
-    expect(response.status).toBe(status);
-    expect(reads.calls).toEqual([]);
-  });
 });
 
 describe('the production feed as deployed', () => {

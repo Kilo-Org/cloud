@@ -1052,7 +1052,6 @@ describe('first-party clients', () => {
       tokenEndpointAuthMethod: 'private_key_jwt',
       redirectUris: {
         production: [`https://app.kilo.ai${KILO_WEB_CALLBACK_PATH}`],
-        staging: [`https://staging-app.kilo.ai${KILO_WEB_CALLBACK_PATH}`],
         development: [`http://localhost:3000${KILO_WEB_CALLBACK_PATH}`],
       },
     });
@@ -1079,7 +1078,7 @@ describe('first-party clients', () => {
 
   /** A confidential web client whose redirect URIs are the valid ones below, with `uris` replaced. */
   const web = (
-    uris: Partial<Record<'production' | 'staging' | 'development', readonly string[]>> = {}
+    uris: Partial<Record<'production' | 'development', readonly string[]>> = {}
   ): UtsFirstPartyClient => ({
     kind: 'confidential_web',
     clientId: 'kilo-web',
@@ -1087,19 +1086,18 @@ describe('first-party clients', () => {
     tokenEndpointAuthMethod: 'private_key_jwt',
     redirectUris: {
       production: ['https://app.kilo.ai/cb'],
-      staging: ['https://staging-app.kilo.ai/cb'],
       development: ['http://localhost:3000/cb'],
       ...uris,
     },
   });
 
   it.each([
-    ['plain HTTP in staging', { staging: ['http://staging-app.kilo.ai/cb'] }],
+    ['plain HTTP in production', { production: ['http://app.kilo.ai/cb'] }],
     ['a loopback origin in production', { production: ['http://localhost:3000/cb'] }],
     ['no path', { production: ['https://app.kilo.ai'] }],
     ['a query', { production: ['https://app.kilo.ai/cb?x=1'] }],
     ['a fragment', { production: ['https://app.kilo.ai/cb#x'] }],
-    ['no URI at all', { staging: [] }],
+    ['no URI at all', { production: [] }],
   ] as const)('refuse a confidential client redirect with %s', (_name, uris) => {
     expect(firstPartyClientProblems([web()])).toEqual([]);
     expect(firstPartyClientProblems([web(uris)])).toHaveLength(1);

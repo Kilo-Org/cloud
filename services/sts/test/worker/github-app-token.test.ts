@@ -52,7 +52,7 @@ const VERCEL_CUSTOM_ENV = 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b';
 function appPolicy(workload: string, limits: string): string {
   return `
 workload: ${workload}
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: acme/maintainer
@@ -90,7 +90,7 @@ const authority: MintAuthority = {
     // Two disjoint github-app-token entries: write on kilocode, metadata:read only on cloud.
     'ci-app-token-split.yaml': `
 workload: ci-app-token-split
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: acme/maintainer
@@ -120,7 +120,7 @@ dynamic:
     // The same identity without the grant: a verified caller that holds nothing.
     'ci-app-token-none.yaml': `
 workload: ci-app-token-none
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: acme/maintainer
@@ -726,7 +726,7 @@ describe('mint', () => {
       ...env,
       GITHUB_APP_RELAY_URL: 'https://github-app-relay.sts-test.invalid/sts-github-app',
     };
-    const policy = authority.policies.get('staging', 'ci-app-token');
+    const policy = authority.policies.get('development', 'ci-app-token');
     const grant = policy === null ? undefined : githubAppTokenGrant(policy);
     if (grant === undefined) throw new Error('no grant');
     const request = (runId: string): GithubAppTokenMintRequest => ({
@@ -780,7 +780,7 @@ describe('mint', () => {
       ...env,
       GITHUB_APP_RELAY_URL: 'https://github-app-relay.sts-test.invalid/sts-github-app',
     };
-    const policy = authority.policies.get('staging', 'ci-app-token');
+    const policy = authority.policies.get('development', 'ci-app-token');
     const grant = policy === null ? undefined : githubAppTokenGrant(policy);
     if (grant === undefined) throw new Error('no grant');
     const request = (runId: string): GithubAppTokenMintRequest => ({
@@ -895,7 +895,7 @@ describe('mint', () => {
 
   it('routes installation, mint and revoke through GITHUB_APP_RELAY_URL with a signed STS token and evicts on relay 401', async () => {
     const installed = fake();
-    const policy = authority.policies.get('staging', 'ci-app-token');
+    const policy = authority.policies.get('development', 'ci-app-token');
     const grant = policy === null ? undefined : githubAppTokenGrant(policy);
     if (grant === undefined) throw new Error('no grant');
     const relayEnv = {
@@ -987,7 +987,7 @@ describe('mint', () => {
     installed.faults.installationStatus = 403;
     installed.faults.rawInstallationBody = { error: 'not_allowed' };
     installed.faults.omitRelayUpstreamHeader = true;
-    const policy = authority.policies.get('staging', 'ci-app-token');
+    const policy = authority.policies.get('development', 'ci-app-token');
     const grant = policy === null ? undefined : githubAppTokenGrant(policy);
     if (grant === undefined) throw new Error('no grant');
     const relayEnv = {
@@ -1086,7 +1086,7 @@ describe('mint', () => {
 
   it('refuses a grant repository outside the installation owner, even by direct call', async () => {
     fake();
-    const policy = authority.policies.get('staging', 'ci-app-token');
+    const policy = authority.policies.get('development', 'ci-app-token');
     const grant = policy === null ? undefined : githubAppTokenGrant(policy);
     if (grant === undefined) throw new Error('no grant');
     const result = await getGithubAppTokenStub(env, config).mint({
@@ -1107,7 +1107,7 @@ describe('mint', () => {
 
   it('refuses a GitHub grant above twelve mints an hour, even to a direct call', async () => {
     fake();
-    const policy = authority.policies.get('staging', 'ci-app-token');
+    const policy = authority.policies.get('development', 'ci-app-token');
     const found = policy === null ? undefined : githubAppTokenGrant(policy);
     if (found === undefined) throw new Error('no grant');
     const widened = { ...found, maxPerHour: 13 };
@@ -1130,7 +1130,7 @@ describe('mint', () => {
 
   it('refuses a workload with no compiled app-token grant, never falling back to the request grant', async () => {
     fake();
-    const policy = authority.policies.get('staging', 'ci-app-token');
+    const policy = authority.policies.get('development', 'ci-app-token');
     const grant = policy === null ? undefined : githubAppTokenGrant(policy);
     if (grant === undefined) throw new Error('no grant');
     const result = await getGithubAppTokenStub(env, config).mint({
@@ -1151,7 +1151,7 @@ describe('mint', () => {
 
   it('refuses a request that reaches the object after its budget', async () => {
     fake();
-    const policy = authority.policies.get('staging', 'ci-app-token');
+    const policy = authority.policies.get('development', 'ci-app-token');
     const grant = policy === null ? undefined : githubAppTokenGrant(policy);
     if (grant === undefined) throw new Error('no grant');
     const request: GithubAppTokenMintRequest = {
@@ -1294,23 +1294,16 @@ const webAuthority: MintAuthority = {
   policies: loadPolicies({
     'web.yaml': `
 workload: web
-environments: [staging, production]
+environments: [production]
 identity:
   kind: vercel-oidc
   teamSlug: kilocode
   teamId: ${VERCEL_TEAM_ID}
   projectId: ${VERCEL_PROJECT_ID}
   projectName: kilocode-app
-  environments:
-    - production
-    - preview
-    - customEnvironmentId: ${VERCEL_CUSTOM_ENV}
+  environments: [production]
 secrets: []
 environmentGrants:
-  preview:
-    secrets: [APP_PREVIEW_SECRET]
-  custom:${VERCEL_CUSTOM_ENV}:
-    secrets: [APP_CUSTOM_SECRET]
   production:
     dynamic:
       - grant: github-app-token
@@ -1416,13 +1409,12 @@ environmentGrants:
 
   const caller = { workload: 'web', identity: 'vercel', channel: 'http', run: null } as const;
 
-  // The object runs as staging while this policy serves production only: read the production
+  // The object runs as development while this policy serves production only: read the production
   // grant through the test index, as the production object would.
   beforeEach(() => {
     GithubAppTokenDO.policyIndexOverride = {
       ...index,
-      get: (_environment, workload, vercelTarget) =>
-        index.get('production', workload, vercelTarget),
+      get: (_environment, workload) => index.get('production', workload),
     };
   });
 
@@ -1540,7 +1532,7 @@ environmentGrants:
     );
     expect(rows).toEqual([{ workload: 'ci-app-token', run_id: '7001', state: 'minted' }]);
     // The preserved row still counts against the hour: a grant limited to one mint is spent.
-    const policy = authority.policies.get('staging', 'ci-app-token');
+    const policy = authority.policies.get('development', 'ci-app-token');
     const found = policy === null ? undefined : githubAppTokenGrant(policy);
     if (found === undefined) throw new Error('no grant');
     const limited = { ...found, maxPerHour: 1 };
@@ -1563,12 +1555,13 @@ environmentGrants:
 });
 
 describe('the Vercel route', () => {
-  // A production-identity token cannot reach the object in this worker: the Durable Object runs
-  // with the worker's own STS_ENVIRONMENT (staging), so the production identity and its
-  // production-only grant are proven by the policy tests and the object-level Vercel mint test.
+  // A production-identity token cannot reach the object in this worker: the worker runs as
+  // development, so the production identity and its production-only grant are proven by the
+  // policy tests and the object-level Vercel mint test. Every other Vercel token is refused.
   it.each([
-    ['a preview deployment', 'preview', undefined, 403, 'grant_not_allowed'],
-    ['a custom staging deployment', 'staging', VERCEL_CUSTOM_ENV, 403, 'grant_not_allowed'],
+    ['a production deployment on development STS', 'production', undefined, 401, 'identity_rejected'],
+    ['a preview deployment', 'preview', undefined, 401, 'identity_rejected'],
+    ['a custom environment deployment', 'qa', VERCEL_CUSTOM_ENV, 401, 'identity_rejected'],
     ['the development environment', 'development', undefined, 401, 'identity_rejected'],
   ] as const)('refuses %s', async (_label, environment, custom, status, reason) => {
     const installed = fake();

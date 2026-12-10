@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { stsStandIn } from './sts-stand-in.test-fixture';
 import { usage, wireUsage } from './usage.test-fixture';
 
-it('consumes a copy published to the staging hedge queue once, and its EU duplicate as duplicate', async () => {
+it('consumes a copy published to the hedge queue once, and its EU duplicate as duplicate', async () => {
   const writes: unknown[] = [];
   const writer = createServer(async (request, response) => {
     let body = '';
@@ -46,7 +46,7 @@ it('consumes a copy published to the staging hedge queue once, and its EU duplic
         {
           configPath,
           vars: {
-            STS_ENVIRONMENT: 'staging',
+            STS_ENVIRONMENT: 'development',
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
             // The main local send is fast, so a hedge would only add a timing-dependent copy.
             USAGE_INGEST_HEDGE_MODE: 'off',
@@ -60,11 +60,11 @@ it('consumes a copy published to the staging hedge queue once, and its EU duplic
             main: fileURLToPath(new URL('./index.ts', import.meta.url).href),
             compatibility_date: production.compatibility_date,
             compatibility_flags: production.compatibility_flags,
-            vars: { STS_ENVIRONMENT: 'staging', USAGE_INGEST_PUBLISH_SECRET: 'local-publisher' },
+            vars: { STS_ENVIRONMENT: 'development', USAGE_INGEST_PUBLISH_SECRET: 'local-publisher' },
             queues: { producers: [{ binding: 'USAGE_INGEST_QUEUE', queue: hedgeQueue }] },
           },
         },
-        stsStandIn(undefined),
+        stsStandIn(),
       ],
     });
     harness = server;

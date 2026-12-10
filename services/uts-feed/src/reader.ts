@@ -71,7 +71,6 @@ const VERIFIER_ONLY_METHODS: Record<string, true> = {
 const VERIFIER_ONLY_CALLERS: Record<string, true> = {
   'kilo-ai-attribution': true,
   sts: true,
-  'sts-staging': true,
   'sts-local': true,
   'internal-read-proxy': true,
   'internal-read-proxy-local': true,

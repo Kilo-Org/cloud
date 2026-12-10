@@ -168,8 +168,8 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
  * The services that may redeem tickets, by the deployed name their service binding carries as
  * `props.caller`, with the audiences each may redeem for. A ticket opens one service, so a caller
  * redeems only tickets minted for its own audiences. Cloud Agent Next redeems its own three
- * audiences in production and staging, and Session Sync redeems its live sockets' one-use tickets
- * in production (staging lists no Session Sync caller); `test/repo` keeps every other config from
+ * audiences in production, and Session Sync redeems its live sockets' one-use tickets
+ * in production; `test/repo` keeps every other config from
  * binding the redeemer. A listed caller still redeems nothing until a producer mints one of its
  * audiences a ticket, so listing it here changes no live behaviour.
  */
@@ -179,9 +179,6 @@ export const TICKET_REDEEMERS: Readonly<
   production: {
     'cloud-agent-next': ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'],
     'session-sync': [SESSION_SYNC_LIVE_AUDIENCE],
-  },
-  staging: {
-    'cloud-agent-next': ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'],
   },
   development: {
     'uts-ticket-test': ['gateway', 'kilo-chat', 'event-service'],

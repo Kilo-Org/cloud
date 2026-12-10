@@ -225,7 +225,7 @@ describe('secret-crud production gates', () => {
     expect(referencedByInfisicalValue(dotCi, '/ci/ci-release', 'CI_KEY', 'production')).toBe(true);
     // Another environment's grammar names a different environment's secret, not this one.
     expect(
-      referencedByInfisicalValue(dotWorkloads, '/workloads/fly-app', 'APP_SECRET', 'staging')
+      referencedByInfisicalValue(dotWorkloads, '/workloads/fly-app', 'APP_SECRET', 'development')
     ).toBe(false);
   });
 
@@ -821,24 +821,26 @@ describe('axiom delete gate', () => {
     expect(prod).toContain(`tostring(named) == 'ref:/shared/SHARED_KEY'`);
     expect(prod).not.toContain(`contains '"SHARED_KEY:'`);
 
-    const staging = deleteGateApl('/shared', 'SHARED_KEY', 'staging');
-    expect(staging).toContain(`['kilo-audit-staging']`);
-    expect(staging).toContain(`source == 'kilo:sts:staging'`);
-    expect(relaySignalsApl('staging')).toContain(`ScriptName == 'audit-relay-staging'`);
+    const development = deleteGateApl('/shared', 'SHARED_KEY', 'development');
+    expect(development).toContain(`['kilo-audit-development']`);
+    expect(development).toContain(`source == 'kilo:sts:development'`);
+    expect(relaySignalsApl('development')).toContain(`ScriptName == 'audit-relay-development'`);
     expect(relaySignalsApl('production')).toContain(`ScriptName == 'audit-relay'`);
-    expect(relaySweepApl('staging')).toContain(`ScriptName == 'audit-relay-staging'`);
-    expect(watermarkApl('staging')).toContain(`['kilo-audit-staging']`);
-    expect(axiomMaxSeqApl('staging')).toContain(`['kilo-audit-staging']`);
+    expect(relaySweepApl('development')).toContain(`ScriptName == 'audit-relay-development'`);
+    expect(watermarkApl('development')).toContain(`['kilo-audit-development']`);
+    expect(axiomMaxSeqApl('development')).toContain(`['kilo-audit-development']`);
 
     // An explicit override (local/test deployments) wins over the derived names, so a
-    // local staging-named run never queries the hosted staging dataset or script.
-    expect(deleteGateApl('/shared', 'SHARED_KEY', 'staging', 'kilo-audit-local')).toContain(
+    // local run never queries a derived dataset or script.
+    expect(deleteGateApl('/shared', 'SHARED_KEY', 'development', 'kilo-audit-local')).toContain(
       `['kilo-audit-local']`
     );
-    expect(relaySignalsApl('staging', 'audit-relay-local')).toContain(
+    expect(relaySignalsApl('development', 'audit-relay-local')).toContain(
       `ScriptName == 'audit-relay-local'`
     );
-    expect(relaySweepApl('staging', 'audit-relay-local')).not.toContain('audit-relay-staging');
+    expect(relaySweepApl('development', 'audit-relay-local')).not.toContain(
+      'audit-relay-development'
+    );
   });
 
   it('scopes an own-folder delete gate to the owning workload, never for /shared', () => {

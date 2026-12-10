@@ -904,13 +904,6 @@ describe('browser-session API', () => {
     ] as const) {
       expect(await errorOf(await ticket(extra))).toBe(error);
     }
-    // A scope whose service this environment does not run mints no ticket.
-    const staging = webDeps(sessions, { config: { ...config, environment: 'staging' } });
-    expect(
-      await errorOf(
-        await call(formRequest(path('tickets'), await fields('tickets', valid)), staging)
-      )
-    ).toBe('invalid_target');
     expect(sessions.calls).toEqual([]);
   });
 

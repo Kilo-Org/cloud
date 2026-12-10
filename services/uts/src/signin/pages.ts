@@ -56,7 +56,7 @@ const KILO_BRAND = `<div class="brand">
  * fetch (w3c/webauthn issue 2408). Chromium checks the URL and every redirect against the page's
  * enforced `connect-src` (components/webauthn/core/browser/remote_validation.cc) and today only
  * counts a refusal; a page that names the URL keeps working when a browser enforces the check. In
- * staging and development the relying-party id is the page's own host, the browser fetches
+ * development the relying-party id is the page's own host, the browser fetches
  * nothing, and the entry is inert.
  *
  * A page with the Turnstile widget adds `https://challenges.cloudflare.com` to `script-src` and

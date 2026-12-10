@@ -284,8 +284,8 @@ describe('requireInternalApi, STS', () => {
     for (const credential of [
       await token({}, otherSigner),
       await token({ expired: true }),
-      await token({ env: 'staging' }),
-      await token({ iss: STS_ISSUERS.staging }),
+      await token({ env: 'development' }),
+      await token({ iss: 'https://sts.example.test' }),
     ]) {
       const response = await call(
         'streamsClose',
@@ -343,14 +343,13 @@ describe('requireInternalApi, STS', () => {
     expect(response.status).toBe(401);
   });
 
-  it('answers 500 for an invalid mode, a missing environment or an environment without an origin', async () => {
+  it('answers 500 for an invalid mode or a missing environment', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const credential = { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token() };
     for (const env of [
       { INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts' },
       { INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only' },
-      { ...STS, STS_ENVIRONMENT: 'staging' },
     ]) {
       expect((await call('streamsClose', credential, env)).status).toBe(500);
     }

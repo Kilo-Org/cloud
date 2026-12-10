@@ -464,7 +464,7 @@
       "vars": {
         "ENVIRONMENT": "development",
         "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
-        "STS_ENVIRONMENT": "staging",
+        "STS_ENVIRONMENT": "development",
         "STS_ISSUER": "http://localhost:8825",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
         "KILO_OPENROUTER_BASE": "http://localhost:3000/api",

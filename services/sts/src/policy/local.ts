@@ -75,7 +75,7 @@ export function buildLocalWorkloads(
   return Object.fromEntries(workloads);
 }
 
-/** The policy sources `loadPolicies` reads: each local workload bound to a Worker, in staging. */
+/** The policy sources `loadPolicies` reads: each local workload bound to a Worker, in development. */
 export function localPolicySources(
   workloads: Readonly<Record<string, LocalGrants>>
 ): Record<string, string> {
@@ -84,7 +84,7 @@ export function localPolicySources(
       `${workload}.yaml`,
       JSON.stringify({
         workload,
-        environments: ['staging'],
+        environments: ['development'],
         identity: { kind: 'worker-binding' },
         secrets,
         scopes,

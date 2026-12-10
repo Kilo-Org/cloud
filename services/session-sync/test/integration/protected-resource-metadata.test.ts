@@ -52,7 +52,8 @@ describe('protected-resource metadata', () => {
       ...testEnv,
       ENVIRONMENT: 'development',
       UTS_FEED: feed,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
+      STS_ISSUER: STS_ISSUERS.development,
       STS_RESOURCE_ORIGIN: 'http://localhost:8817',
     };
 
@@ -69,7 +70,7 @@ describe('protected-resource metadata', () => {
     expect(internal.status).toBe(200);
     await expect(internal.json()).resolves.toEqual({
       resource: 'http://localhost:8817/internal',
-      authorization_servers: [STS_ISSUERS.staging],
+      authorization_servers: [STS_ISSUERS.development],
       bearer_methods_supported: ['header'],
       scopes_supported: [
         STS_SESSION_SYNC_INTERNAL_CALL.scope,
@@ -85,7 +86,8 @@ describe('protected-resource metadata', () => {
       ...testEnv,
       ENVIRONMENT: 'development',
       UTS_FEED: feed,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
+      STS_ISSUER: STS_ISSUERS.development,
       STS_RESOURCE_ORIGIN: 'http://localhost:8817',
     };
     const metadata = await app.request(METADATA_URL, {}, stsOnly);

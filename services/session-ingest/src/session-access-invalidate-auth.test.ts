@@ -223,8 +223,8 @@ describe('invalidation credentials', () => {
       'insufficient_scope',
     ],
     ['a workload other than web', () => token({}, 'cloud-agent-next'), 403, 'insufficient_scope'],
-    ['another environment', () => token({ env: 'staging' }), 401, 'invalid_token'],
-    ['another issuer', () => token({ iss: STS_ISSUERS.staging }), 401, 'invalid_token'],
+    ['another environment', () => token({ env: 'development' }), 401, 'invalid_token'],
+    ['another issuer', () => token({ iss: 'https://sts.example.test' }), 401, 'invalid_token'],
     [
       'an expired token',
       () => {
@@ -393,7 +393,7 @@ describe('invalidation credentials', () => {
   it('names the local origin and issuer when the deployment names the local STS', async () => {
     const { env } = makeEnv({
       ...vars,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
     });
     const metadata = await app.request(
@@ -412,7 +412,7 @@ describe('invalidation credentials', () => {
     const fetches = stubFetch();
     const { env, reads } = makeEnv({
       ...vars,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
     });
     const fixture = await createUtsFixture('development');

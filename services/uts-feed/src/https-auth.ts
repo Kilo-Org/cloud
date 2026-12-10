@@ -72,7 +72,7 @@ export async function admitFeedRequest(
       'Retry-After': String(FEED_HTTPS_OFF_RETRY_SECONDS),
     });
   }
-  const verifier = verifierFor(https.stsIssuer, stsEnvironmentOf(config.environment));
+  const verifier = verifierFor(https.stsIssuer, config.environment);
   const result = await verifier.verify(
     request,
     { issuer: 'sts', scope: UTS_FEED_READ_SCOPE },

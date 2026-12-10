@@ -90,7 +90,7 @@ describe('token signer', () => {
         sub: 'service:probe',
         client_id: 'probe',
         req: 'probe',
-        env: 'staging',
+        env: 'development',
         scope: `aud-${index + 1}:read`,
         jti: issued.jti,
         exp: issued.expiresAt,

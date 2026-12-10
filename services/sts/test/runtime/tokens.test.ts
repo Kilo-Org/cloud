@@ -27,7 +27,7 @@ let directories: string[] = [];
 async function start(
   persist: string | false,
   logs: string[] = [],
-  profile: 'staging' | 'production' = 'staging'
+  profile: 'development' | 'production' = 'development'
 ): Promise<LocalWorker> {
   const worker = await unstable_startWorker({
     config: CONFIG,
@@ -131,7 +131,8 @@ it('does not let a bound caller read the mint authority over RPC', async () => {
 
 it('bounds the Vercel provider path at the real token route and fails closed', async () => {
   const logs: string[] = [];
-  const worker = await start(false, logs);
+  // Vercel deployments are served in production only.
+  const worker = await start(false, logs, 'production');
   type MintObservation = {
     status: number;
     retryAfter: string | null;

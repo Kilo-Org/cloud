@@ -15,10 +15,7 @@ import { sha256 } from '../src/token/credentials';
  */
 
 /** The issuers the proof runs against. */
-export const PROOF_ISSUERS = [
-  UTS_ENDPOINTS.staging.issuer,
-  UTS_ENDPOINTS.production.issuer,
-] as const;
+export const PROOF_ISSUERS = [UTS_ENDPOINTS.production.issuer] as const;
 
 const ClientIdSchema = z.string().regex(/^[A-Za-z0-9._-]+$/, 'a client id');
 const ExpectationSchema = z.tuple([UtsOAuthProviderSchema, ClientIdSchema]);

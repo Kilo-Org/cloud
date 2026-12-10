@@ -82,12 +82,6 @@ type DeployTokenRow = typeof schema.deployToken.$inferSelect;
 
 const HOUR_MS = 60 * 60 * 1000;
 
-/**
- * A staging Worker's name ends in this and it shares the account with production, so the window
- * check labels its rows `scriptEnvironment: 'staging'`; every script is still audited.
- */
-const STAGING_SCRIPT_SUFFIX = '-staging';
-
 /** What STS asks the deploy-token object for, after its policy check allowed the grant. */
 export type DeployTokenMintRequest = {
   environment: string;
@@ -1617,9 +1611,6 @@ export class DeployTokenDO extends DurableObject<Env> {
         deployTokenUnexpectedScriptEvent({
           environment: this.#config.environment,
           script: script.name,
-          // A staging Worker shares the account: label it so a production deploy can filter it
-          // out of its own review without dropping it from the audit trail.
-          scriptEnvironment: script.name.endsWith(STAGING_SCRIPT_SUFFIX) ? 'staging' : 'production',
           modifiedAt: script.modifiedAt,
           ...liveTokens(live),
           unexpectedInCheck: unexpected.length,

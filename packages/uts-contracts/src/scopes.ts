@@ -1251,21 +1251,21 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
       subjectAudience: KILO_MCP_AUDIENCE,
       targetScope: KILO_API_MCP_READ_SCOPE,
       renewable: false,
-      environments: ['production', 'staging', 'development'],
+      environments: ['production', 'development'],
     },
     {
       source: 'access_token',
       subjectAudience: KILO_MCP_AUDIENCE,
       targetScope: KILO_API_MCP_CALL_SCOPE,
       renewable: false,
-      environments: ['production', 'staging', 'development'],
+      environments: ['production', 'development'],
     },
     {
       source: 'access_token',
       subjectAudience: KILO_MCP_AUDIENCE,
       targetScope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
       renewable: false,
-      environments: ['production', 'staging', 'development'],
+      environments: ['production', 'development'],
     },
   ],
   [UTS_RUNTIME_DELEGATION_ACTOR]: [
@@ -1443,7 +1443,7 @@ export const BFF_RESOURCE_SCOPES: ReadonlySet<string> = new Set([
 
 /**
  * The attribution scopes the organization route offers: only when the environment registers the
- * receiving Attribution Worker's origin. Staging registers none, so it never offers them.
+ * receiving Attribution Worker's origin.
  */
 export function bffAttributionResourceScopes(
   environmentHasOrigin: boolean

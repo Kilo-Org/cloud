@@ -535,7 +535,7 @@ Wrangler rate-limit bindings are tunable per deployment and apply per Cloudflare
 | `USER_BLOB_LIMITER` | Authenticated user, blob PUT | 300 |
 | `USER_DATA_BLOCK_LIMITER` | Authenticated user, prepaid read/batch blocks | 120 blocks |
 
-Each binding uses a distinct namespace, including staging and tests.
+Each binding uses a distinct namespace, including tests.
 Denial returns retryable `rate_limited` (429), `Retry-After: 60`, and an epoch-ms
 `error.retryAt`. Clients honor both header and JSON deadlines before adding jitter.
 
@@ -565,7 +565,7 @@ backup retention. Restoring SQLite requires reapplying deletion fences before ac
 ### Request metrics
 
 `SESSION_SYNC_METRICS` writes one Analytics Engine datapoint per response to
-`session_sync_metrics` (`session_sync_staging_metrics` in staging).
+`session_sync_metrics`.
 The index is the normalized method/route; blobs are route, HTTP status, error code,
 and tenant type. Doubles are total ms, DO RPC ms, R2 ms, exchange SQL ms, request
 bytes, and response bytes, in that order. Valid Content-Length values supply byte
@@ -999,137 +999,6 @@ Measure source-commit-to-client-apply and emission-to-client-apply separately.
 Report tail latency, failures, and missed deadlines alongside the main percentile.
 Accept the measured cost envelope before production-scale load.
 
-## Isolated staging configuration
-
-The top level of `wrangler.jsonc` is production and `env.local` is local development.
-Staging uses a separately rendered `.wrangler/wrangler.staging.json`, following the
-config-rendering pattern in `cloud-agent-next/test/e2e/deploy/render-e2e-worker-config.mjs`.
-The renderer copies only service code and runtime settings, never the production bindings.
-Neither rendering nor the dry-run command creates resources or deploys.
-
-### Missing live prerequisites
-
-The 2026-10-28 read-only account inventory authenticated to the Kilo Code Cloudflare
-account, but found **no dedicated session-sync staging Hyperdrive/auth database**
-and **no session-sync staging R2 bucket**. Existing Hyperdrives serve customer
-support, production, its replica, and Snowflake export; none is a substitute.
-In particular, `session-ingest`'s bucket containing `staging` in its name is not an
-isolated test stack: that service binds production authentication data and secrets.
-No production database query is needed or permitted to prepare this configuration.
-
-Before rendering, an operator must obtain and review all of the following:
-
-1. A dedicated nonproduction PostgreSQL database with the repository auth schema,
-   **synthetic accounts only**, and a dedicated least-privilege read-only database
-   user. Confirm the actual origin host, database, user, and data provenance, not
-   just the resource's name. Exchange reads account pepper/block status, active
-   device sessions, and organization membership; seed synthetic rows for the
-   positive and denial cases. Do not clone production data.
-2. A dedicated Hyperdrive in the verified account pointing to that database.
-   Record its real ID and reviewed origin metadata; do not reuse an existing
-   production/replica Hyperdrive or local connection string.
-   Its query cache must be disabled (`wrangler hyperdrive update <id> --caching-disabled`).
-   Review `caching.disabled: true` in the actual Hyperdrive configuration metadata.
-   Set `verification.hyperdriveCachingDisabled` only after recording this evidence.
-3. A dedicated bucket named `session-sync-staging`, in the same verified account.
-   Verify that its public development URL is disabled, it has no public custom
-   domains, and it is not exposed by another Worker or public gateway. Only this
-   service may access its synthetic session blobs.
-4. Independently generated signing secrets, each at least 32 random bytes,
-   recorded in the shared engineering vault and installed as Workers-scoped Secrets
-   Store entries `session-sync-staging-nextauth` and `session-sync-staging-grants`,
-   plus a separate `session-sync-staging-internal` secret shared only with the isolated
-   web account-deletion caller.
-   Record only the store ID and entry names in configuration. Never copy a
-   production auth secret, share the two values, print values, or put them in the
-   resource manifest. The first signs synthetic Kilo credentials; the second
-   signs only this staging deployment's five-minute sync grants.
-5. Confirm that `session-sync-staging` is a dedicated Worker identity, with no
-   existing production deployment or production routes. Its SQLite namespace is
-   created by the eventual separately authorized deployment's `v1` and `v2` migrations;
-   the renderer does not bind another Worker's Durable Objects.
-6. To include the optional UTS feed binding, verify that `uts-feed-staging` in the same
-   Cloudflare account exposes `FeedReader` and reads only the staging issuer and feed data.
-   Record that evidence and set `verification.utsFeedIsolated` to `true`. Omit it or set it to
-   `false` to render staging without the binding. Activation also needs a registered, verified
-   staging resource origin.
-
-Store a nonsecret resource manifest outside tracked source, for example
-`.wrangler/staging-resources.json`. The null IDs and false required assertions below are
-intentionally **rejected**, not deployable placeholders. `utsFeedIsolated` is optional:
-
-```json
-{
-  "accountID": null,
-  "hyperdriveID": null,
-  "bucketName": "session-sync-staging",
-  "secretsStoreID": null,
-  "verification": {
-    "hyperdriveDedicatedNonproduction": false,
-    "databaseSyntheticOnly": false,
-    "hyperdriveCachingDisabled": false,
-    "r2DedicatedAndPrivate": false,
-    "independentSigningSecrets": false,
-    "utsFeedIsolated": false,
-    "evidence": ""
-  }
-}
-```
-
-Replace IDs with real metadata and set assertions to true **only after** reviewing
-the prerequisites above. `evidence` must reference a nonsecret verification record
-containing the reviewed account/resource IDs, Hyperdrive origin host/database/user,
-synthetic-data provenance, bucket access settings, secret entry names and independent
-generation provenance. Do not include connection passwords, token values, peppers,
-secret values, or personal data. Assertions are operator attestations, not automatic
-proof: this offline renderer validates their presence and configuration shape, but
-does not contact Cloudflare, inspect a database, or verify secret contents.
-
-### Commands for the work VM
-
-From `services/session-sync`, use read-only inventory commands when prerequisites
-are available; review only nonsecret metadata:
-
-```sh
-pnpm exec wrangler whoami
-pnpm exec wrangler hyperdrive list
-pnpm exec wrangler r2 bucket list
-```
-
-After installing the package's declared dependencies and completing the manifest:
-
-```sh
-export SESSION_SYNC_STAGING_RESOURCES="$PWD/.wrangler/staging-resources.json"
-pnpm run staging:config
-pnpm run staging:dry-run
-```
-
-`staging:dry-run` renders again and invokes
-`wrangler deploy --config .wrangler/wrangler.staging.json --dry-run --outdir .wrangler/staging-dry-run`
-only if validation succeeds. Missing/invalid IDs or unverified assertions stop the
-command; there is no fallback to local IDs or production configuration. Do not use
-an older rendered file after changing resource verification.
-
-The rendered Worker is `session-sync-staging`, has no custom-domain routes, disables
-version preview URLs, and uses its own workers.dev endpoint. It sets
-`ENVIRONMENT=staging`: synthetic Kilo credentials must carry `env: "staging"`,
-match the isolated database's user pepper, and use an eligible human/device
-credential policy. Production/development credentials must not exchange successfully.
-All secrets use the service's existing Secrets Store `get()` support; absent
-bindings fail auth closed. No auth bypass or production secret binding is added.
-
-The dry run only bundles and validates configuration; it does **not** establish
-live isolation, resolve remote secrets, or exercise authentication/storage.
-After a separately authorized staging deployment, the required live acceptance
-proof must cover synthetic personal and organization exchange, wrong signing
-secret/environment, blocked/revoked accounts and devices, cross-tenant denial,
-private blob upload/read, durable replay and restart recovery, and deletion.
-Neither a live deployment nor provisioning is part of these commands.
-
-References:
-[Secrets Store bindings](https://developers.cloudflare.com/secrets-store/integrations/workers/),
-[Wrangler deploy](https://developers.cloudflare.com/workers/wrangler/commands/deploy/).
-
 ## Performance qualification
 
 The `scripts/perf-*.mjs` tools separate the native publisher, raw wire reader,
@@ -1526,11 +1395,10 @@ Set `ENVIRONMENT=production` explicitly; exchange fails closed if it is absent o
 empty and never accepts a credential from a different environment.
 Do not copy production credentials into local examples or test fixtures.
 Configure a deployment-specific secret for sync grants.
-The `HYPERDRIVE` binding must point to a configuration with `caching.disabled: true`,
-in production as well as staging. Account, device-session, and membership reads all
+The `HYPERDRIVE` binding must point to a configuration with `caching.disabled: true`.
+Account, device-session, and membership reads all
 use `getWorkerDb(env.HYPERDRIVE.connectionString)`; the database client does not
-disable Hyperdrive caching itself. The staging renderer requires an explicit
-cache-disabled attestation, not just a resource name. Local PostgreSQL tests cannot
+disable Hyperdrive caching itself. Local PostgreSQL tests cannot
 prove remote cache settings. Cloudflare documents that writes do not invalidate
 cached reads and recommends a cache-disabled binding for authentication and permissions:
 [Hyperdrive query caching](https://developers.cloudflare.com/hyperdrive/concepts/query-caching/).

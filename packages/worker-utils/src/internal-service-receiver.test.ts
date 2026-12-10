@@ -14,7 +14,7 @@ import {
   type LegacyInternalRouteContract,
 } from './internal-service-receiver';
 
-const ISSUER = STS_ISSUERS.staging;
+const ISSUER = STS_ISSUERS.production;
 const ORIGIN = 'https://notifications.test';
 const SECRET = 'legacy-shared-secret-value';
 const ROUTE: LegacyInternalRouteContract = {
@@ -48,7 +48,7 @@ async function token(overrides: Record<string, unknown> = {}): Promise<string> {
     jti: crypto.randomUUID(),
     scope: ROUTE.scope,
     req: 'web',
-    env: 'staging',
+    env: 'production',
     ...overrides,
   })
     .setProtectedHeader({ typ: 'at+jwt', kid, alg: 'EdDSA' })
@@ -58,7 +58,7 @@ async function token(overrides: Record<string, unknown> = {}): Promise<string> {
 function env(mode?: string): InternalReceiverEnv {
   return {
     INTERNAL_CREDENTIAL_ACCEPT: mode,
-    STS_ENVIRONMENT: 'staging',
+    STS_ENVIRONMENT: 'production',
     STS_RESOURCE_ORIGIN: ORIGIN,
   };
 }
@@ -174,7 +174,7 @@ describe('closed set', () => {
     expect(metadata?.status).toBe(200);
     expect(await metadata?.json()).toMatchObject({
       resource: 'http://127.0.0.1:8825',
-      authorization_servers: [STS_ISSUERS.staging],
+      authorization_servers: [STS_ISSUERS.production],
     });
   });
 
@@ -183,6 +183,7 @@ describe('closed set', () => {
     const resource = 'http://localhost:8804';
     const local = {
       ...env(),
+      STS_ENVIRONMENT: 'development',
       WORKER_ENV: 'development',
       STS_ISSUER: issuer,
       STS_RESOURCE_ORIGIN: resource,
@@ -194,7 +195,9 @@ describe('closed set', () => {
         })
     );
     const r = receiver();
-    const req = request({ authorization: `Bearer ${await token({ iss: issuer })}` });
+    const req = request({
+      authorization: `Bearer ${await token({ iss: issuer, env: 'development' })}`,
+    });
     expect(await r.admitSts(req, local, ROUTE, options)).toBeNull();
     expect(fetchMock).toHaveBeenCalledWith(
       `${issuer}/.well-known/jwks.json`,
@@ -210,7 +213,7 @@ describe('closed set', () => {
     expect((await r.admitSts(req, noLocalIssuer, ROUTE, options))?.status).toBe(500);
     expect(r.stsProtectedResourceMetadata(noLocalIssuer)).toBeNull();
     expect(
-      (await r.admitSts(req, { ...local, STS_RESOURCE_ORIGIN: ORIGIN }, ROUTE, options))?.status
+      (await r.admitSts(req, { ...local, STS_ENVIRONMENT: 'production' }, ROUTE, options))?.status
     ).toBe(401);
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -548,12 +551,12 @@ describe('protected-resource metadata', () => {
       receiver: 'notifications',
       audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
       routes: [ROUTE],
-      resourceOrigins: { staging: 'https://notifications.staging.test' },
+      resourceOrigins: { production: 'https://notifications.example.test' },
     });
     const fixed = { ...env('legacy-and-sts'), STS_RESOURCE_ORIGIN: undefined };
 
     expect(await r.protectedResourceMetadata(fixed)?.json()).toEqual({
-      resource: 'https://notifications.staging.test',
+      resource: 'https://notifications.example.test',
       authorization_servers: [ISSUER],
       bearer_methods_supported: ['header'],
       scopes_supported: [ROUTE.scope],
@@ -567,13 +570,13 @@ describe('protected-resource metadata', () => {
       receiver: 'notifications',
       audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
       routes: [ROUTE],
-      resourceOrigins: { production: 'https://notifications.test' },
+      resourceOrigins: { development: 'http://localhost:8804' },
     });
-    const staging = { ...env('sts-only'), STS_RESOURCE_ORIGIN: undefined };
+    const production = { ...env('sts-only'), STS_RESOURCE_ORIGIN: undefined };
 
-    expect(r.protectedResourceMetadata(staging)).toBeNull();
+    expect(r.protectedResourceMetadata(production)).toBeNull();
     const req = request({ authorization: 'Bearer not-a-jwt' });
-    expect((await r.admit(req, staging, ROUTE, legacyFor(req), options))?.status).toBe(500);
+    expect((await r.admit(req, production, ROUTE, legacyFor(req), options))?.status).toBe(500);
   });
 
   it('names the local origin for the loopback issuer a local run serves', async () => {
@@ -581,11 +584,12 @@ describe('protected-resource metadata', () => {
       receiver: 'notifications',
       audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
       routes: [ROUTE],
-      resourceOrigins: { staging: 'https://notifications.staging.test' },
+      resourceOrigins: { production: 'https://notifications.example.test' },
       localOrigin: 'http://localhost:8804',
     });
     const local = {
       ...env('legacy-and-sts'),
+      STS_ENVIRONMENT: 'development',
       STS_RESOURCE_ORIGIN: undefined,
       STS_ISSUER: LOCAL_STS_ISSUER,
     };
@@ -600,7 +604,9 @@ describe('protected-resource metadata', () => {
       resource: 'http://localhost:8804',
       authorization_servers: [LOCAL_STS_ISSUER],
     });
-    const req = request({ authorization: `Bearer ${await token({ iss: LOCAL_STS_ISSUER })}` });
+    const req = request({
+      authorization: `Bearer ${await token({ iss: LOCAL_STS_ISSUER, env: 'development' })}`,
+    });
     expect(await r.admit(req, local, ROUTE, legacyFor(req), options)).toBeNull();
   });
 

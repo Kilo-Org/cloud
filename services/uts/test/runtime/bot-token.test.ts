@@ -80,7 +80,7 @@ const unreachable: JwksSource = async () => {
 /** An STS service token of `workload` for audience `uts` and `scope`, as STS signs it. */
 async function stsToken(workload: string, scope: string = UTS_BOT_TOKEN_MINT_SCOPE) {
   const now = Math.floor(Date.now() / 1000);
-  return await new SignJWT({ client_id: workload, req: workload, scope, env: 'staging' })
+  return await new SignJWT({ client_id: workload, req: workload, scope, env: 'development' })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })
     .setIssuer(LOCAL_STS_ISSUER)
     .setAudience('uts')

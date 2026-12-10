@@ -65,19 +65,12 @@ import {
 
 export type IssuerKind = 'sts' | 'uts';
 
-/**
- * The environments a verifier may run in: an STS environment, or the `development` of a local UTS
- * deployment. UTS keeps its own three environments; STS has staging and production only.
- */
-const ACCEPTED_ENVIRONMENTS = [...STS_ENVIRONMENTS, 'development'] as const;
+/** The environments a verifier may run in: `development` (a local deployment) or `production`. */
+const ACCEPTED_ENVIRONMENTS = STS_ENVIRONMENTS;
 const AcceptedEnvironmentSchema = z.enum(ACCEPTED_ENVIRONMENTS);
 export type AcceptedEnvironment = z.infer<typeof AcceptedEnvironmentSchema>;
 
-/**
- * A verified access token's claims: the shared RFC 9068 profile, whose `env` may name a UTS
- * `development`. An STS token still parses with `ServiceTokenClaimsSchema`, whose `env` is the
- * narrower `StsEnvironment`, so STS never yields one.
- */
+/** A verified access token's claims: the shared RFC 9068 profile. */
 const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   env: AcceptedEnvironmentSchema,
   /**

@@ -83,9 +83,8 @@ const AXIOM_EVENTS_PER_POST = 500;
 
 function environmentFor(
   env: Pick<Env, 'AUDIT_ENVIRONMENT'>
-): 'development' | 'staging' | 'production' {
+): 'development' | 'production' {
   if (env.AUDIT_ENVIRONMENT === 'production') return 'production';
-  if (env.AUDIT_ENVIRONMENT === 'staging') return 'staging';
   return 'development';
 }
 

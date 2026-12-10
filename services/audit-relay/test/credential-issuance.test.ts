@@ -133,7 +133,7 @@ async function signingFixture() {
     const now = Math.floor(Date.now() / 1000);
     const claims = {
       iss: LOCAL_STS_ISSUER,
-      env: 'staging',
+      env: 'development',
       aud: audience,
       scope,
       sub: 'service:web',
@@ -336,7 +336,7 @@ it('allows only UTS completions on its exact environment queue and refuses relab
     id: crypto.randomUUID(),
     data: { ...access.data, attributes: { ...access.data.attributes, scope: 'uts:invented' } },
   };
-  const wrongSource = { ...utsEvent(1), source: 'kilo:credential-issuance:staging' };
+  const wrongSource = { ...utsEvent(1), source: 'kilo:credential-issuance:production' };
   const relabelled = { ...utsEvent(1), source: 'kilo:uts:development' };
   for (const { queue, payload, reason } of [
     {
@@ -356,7 +356,7 @@ it('allows only UTS completions on its exact environment queue and refuses relab
     },
     { queue: UTS_QUEUE, payload: batch(wrongSource, UTS_STREAM), reason: 'source_mismatch' },
     {
-      queue: 'kilo-audit-credential-issuance-uts-staging',
+      queue: 'kilo-audit-credential-issuance-uts',
       payload: valid,
       reason: 'environment_mismatch',
     },
@@ -505,7 +505,7 @@ it('admits encoded C4.5/C4.6 device and native Web receipts and refuses cross-ar
     events: published,
   });
   const decoded = await decodeAuditBatch(encoded);
-  expect(streamRefusal(decoded, WEB_QUEUE, 'local')).toBeNull();
+  expect(streamRefusal(decoded, WEB_QUEUE, 'development')).toBeNull();
   expect(decoded.events.map(event => isCredentialIssuanceReceipt(event, 'web'))).toEqual([
     true,
     true,
@@ -521,7 +521,7 @@ it('admits encoded C4.5/C4.6 device and native Web receipts and refuses cross-ar
     data: { ...published[0].data, actor: { kind: 'system', id: 'uts' } },
   };
   expect(isCredentialIssuanceReceipt(wrongActor, 'web')).toBe(false);
-  expect(streamRefusal({ ...decoded, events: [wrongActor] }, WEB_QUEUE, 'local')).toBe(
+  expect(streamRefusal({ ...decoded, events: [wrongActor] }, WEB_QUEUE, 'development')).toBe(
     'invalid_credential_issuance_receipt'
   );
 
@@ -533,7 +533,7 @@ it('admits encoded C4.5/C4.6 device and native Web receipts and refuses cross-ar
     },
   };
   expect(isCredentialIssuanceReceipt(wrongFamily, 'web')).toBe(false);
-  expect(streamRefusal({ ...decoded, events: [wrongFamily] }, WEB_QUEUE, 'local')).toBe(
+  expect(streamRefusal({ ...decoded, events: [wrongFamily] }, WEB_QUEUE, 'development')).toBe(
     'invalid_credential_issuance_receipt'
   );
 
@@ -550,9 +550,9 @@ it('admits encoded C4.5/C4.6 device and native Web receipts and refuses cross-ar
 
   const wrongEnvironment: AuditEvent = {
     ...published[0],
-    source: 'kilo:credential-issuance:staging',
+    source: 'kilo:credential-issuance:production',
   };
-  expect(streamRefusal({ ...decoded, events: [wrongEnvironment] }, WEB_QUEUE, 'local')).toBe(
+  expect(streamRefusal({ ...decoded, events: [wrongEnvironment] }, WEB_QUEUE, 'development')).toBe(
     'source_mismatch'
   );
 });

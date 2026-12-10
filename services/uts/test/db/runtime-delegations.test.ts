@@ -1395,7 +1395,7 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
       client_id: workload,
       req: workload,
       scope: stsScope,
-      env: 'staging',
+      env: 'development',
     })
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: stsKid })
       .setIssuer(LOCAL_STS_ISSUER)

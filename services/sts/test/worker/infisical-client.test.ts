@@ -9,7 +9,7 @@ const ACCESS_TOKEN = 'manager-access-token';
 const CONFIG: ManagerConfig = {
   baseUrl: 'https://manager.sts-test.invalid',
   projectId: 'project-1',
-  environmentSlug: 'staging',
+  environmentSlug: 'development',
   identityId: '49efdbc2-f186-4ae0-ba06-941d4b311b21',
   login: {
     issuer: 'sts',

@@ -23,7 +23,7 @@
     "INTERNAL_API_SECRET": "test-internal-secret",
     "CALLBACK_TOKEN_SECRET": "test-callback-token-secret",
     "CLOUD_AGENT_NEXT_URL": "https://cloud-agent-next.example.test",
-    "STS_ENVIRONMENT": "staging",
+    "STS_ENVIRONMENT": "development",
     "STS_ISSUER": "http://localhost:8825",
   },
 }

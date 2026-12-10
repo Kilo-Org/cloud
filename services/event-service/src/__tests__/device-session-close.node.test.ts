@@ -10,7 +10,7 @@ const issuer = 'http://localhost:9901';
 const origin = 'http://localhost:9902';
 const bindings = {
   WORKER_ENV: 'development',
-  STS_ENVIRONMENT: 'staging',
+  STS_ENVIRONMENT: 'development',
   STS_ISSUER: issuer,
   STS_RESOURCE_ORIGIN: origin,
   USER_SESSION_DO: {
@@ -48,7 +48,7 @@ const credential = async (requestedScope = scope as string, workload = 'web') =>
     'Bearer ' +
     (await signToken(
       signer,
-      serviceClaims({ issuer, environment: 'staging', audience, scope: requestedScope, workload })
+      serviceClaims({ issuer, environment: 'development', audience, scope: requestedScope, workload })
     )),
 });
 

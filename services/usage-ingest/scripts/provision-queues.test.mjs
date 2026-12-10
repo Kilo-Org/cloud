@@ -1341,7 +1341,6 @@ for (const environment of ['production'])
         );
       });
 
-      const otherSuffix = environment === 'staging' ? '' : '-staging';
       const enkryptProducer = s =>
         s.queues.producers.find(p => p.binding === 'USAGE_INGEST_ENKRYPT_QUEUE');
       const enkryptDlqProducer = s =>
@@ -1375,10 +1374,10 @@ for (const environment of ['production'])
           },
         ],
         [
-          "Enkrypt producer and consumer on the other environment's queue",
+          'Enkrypt producer and consumer on a foreign queue',
           s => {
-            enkryptProducer(s).queue = `usage-ingest-enkrypt${otherSuffix}-eu`;
-            enkryptConsumerOf(s).queue = `usage-ingest-enkrypt${otherSuffix}-eu`;
+            enkryptProducer(s).queue = 'usage-ingest-enkrypt-other-eu';
+            enkryptConsumerOf(s).queue = 'usage-ingest-enkrypt-other-eu';
           },
         ],
         [

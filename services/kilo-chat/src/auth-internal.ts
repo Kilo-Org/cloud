@@ -42,7 +42,7 @@ const POST_AS_USER_ROUTE: LegacyInternalRouteContract = {
 
 export const POST_AS_USER_RESOURCE_METADATA_PATH = `/.well-known/oauth-protected-resource${POST_AS_USER_PATH}`;
 
-// Staging shares production data and has no STS resource. The origin is never request-derived.
+// Only production has a deployed STS resource. The origin is never request-derived.
 const STS_RESOURCES: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://chat.kiloapps.io',
 };

@@ -279,16 +279,16 @@ describe('configuration', () => {
     // Outside development, or with a remote endpoint, every provider and SSO is misconfigured;
     // the rest of the Worker keeps working.
     const misconfigured = { status: 'misconfigured', missing: ['SIGNIN_DEV_ENDPOINTS'] };
-    const staging = readSignInConfig(
+    const production = readSignInConfig(
       signInInput({
         ...env,
         SIGNIN_WORKOS_CLIENT_ID: 'client_1',
         SIGNIN_WORKOS_API_KEY: 'sk_test',
       }),
-      { ...config, environment: 'staging' }
+      { ...config, environment: 'production' }
     );
-    expect(staging.providers.github).toEqual(misconfigured);
-    expect(staging.sso).toEqual(misconfigured);
+    expect(production.providers.github).toEqual(misconfigured);
+    expect(production.sso).toEqual(misconfigured);
     const remote = JSON.stringify({
       github: {
         authorization: 'https://github.example/a',

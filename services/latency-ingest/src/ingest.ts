@@ -77,7 +77,7 @@ export type LatencyIngestDeps = {
   rateLimiter: LatencyRateLimiter;
   minAppVersion: string;
   log(line: Record<string, unknown>): void;
-  /** The Worker's own UTS environment (`production`, `staging` or `development`). */
+  /** The Worker's own UTS environment (`production` or `development`). */
   environment: string | undefined;
   /** The feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name. */
   feed: UtsFeedBinding | undefined;

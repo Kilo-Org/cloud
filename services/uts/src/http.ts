@@ -340,14 +340,10 @@ function workflowGrantDeps(
       binding.kind === 'ready' && ports !== null
         ? workflowGrantAccess(binding.connectionString, ctx, ports)
         : null,
-    ...(config.environment !== 'staging'
-      ? {
-          workSources:
-            binding.kind === 'ready' && ports !== null
-              ? workSources(binding.connectionString, ctx, ports)
-              : null,
-        }
-      : {}),
+    workSources:
+      binding.kind === 'ready' && ports !== null
+        ? workSources(binding.connectionString, ctx, ports)
+        : null,
     scopes: mint.scopes,
     policies: workflowTokenPolicies(env, mint.scopes),
     windows: workflowWindows,
@@ -637,45 +633,31 @@ export async function handleRequest(
         : null;
   const botIssue = pathname === UTS_BOT_RUNTIME_ISSUE_PATH;
   if (botIssue || delegationOperation !== null) {
-    const workspaceRuntimeEnabled = config.environment !== 'staging';
-    if (botIssue && !workspaceRuntimeEnabled) return jsonResponse({ error: 'not_found' }, 404);
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
-    const needsBotStore = config.environment !== 'staging' || delegationOperation === 'revoke';
-    const binding = needsBotStore ? identityStoreBinding(env) : null;
+    const binding = identityStoreBinding(env);
     const botRuntime =
-      binding?.kind === 'ready'
+      binding.kind === 'ready'
         ? {
             config,
             store:
               authorityPorts === null
-                ? botRuntimeDelegations(binding.connectionString, ctx, workspaceRuntimeEnabled, {
+                ? botRuntimeDelegations(binding.connectionString, ctx, true, {
                     orgs: mint.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx),
                     sso: mint.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx),
                   })
-                : botRuntimeDelegations(
-                    binding.connectionString,
-                    ctx,
-                    workspaceRuntimeEnabled,
-                    authorityPorts
-                  ),
-            validateLink: workspaceRuntimeEnabled
-              ? botRuntimeLinkValidator(env.STS, config, ctx)
-              : async () => 'invalid' as const,
-            ...(workspaceRuntimeEnabled
-              ? {
-                  validateAutomation: automationRuntimeLinkValidator(
-                    env.STS,
-                    config,
-                    ctx,
-                    env.WEBHOOK_RUNTIME_ADMISSION
-                  ),
-                }
-              : {}),
+                : botRuntimeDelegations(binding.connectionString, ctx, true, authorityPorts),
+            validateLink: botRuntimeLinkValidator(env.STS, config, ctx),
+            validateAutomation: automationRuntimeLinkValidator(
+              env.STS,
+              config,
+              ctx,
+              env.WEBHOOK_RUNTIME_ADMISSION
+            ),
             publish: feedPublisher(env, config, ctx),
             sign: oauth.deps.sign,
           }
         : undefined;
-    if (needsBotStore && botRuntime === undefined) return temporarilyUnavailable();
+    if (botRuntime === undefined) return temporarilyUnavailable();
     const runtime = oauth.deps.exchange?.runtime;
     if (botIssue) {
       const keys = oauth.deps.exchange?.keys;
@@ -684,7 +666,7 @@ export async function handleRequest(
       return await issueBotRuntime(request, botRuntime, {
         callers: mint.serviceTokens,
         keys,
-        allowBot: workspaceRuntimeEnabled,
+        allowBot: true,
         pepper: runtime.pepper,
         now: Date.now,
         windows: delegationWindows.issue,
@@ -695,8 +677,8 @@ export async function handleRequest(
         config,
         callers: mint.runtimeDelegationCallers,
         runtime,
-        ...(botRuntime === undefined ? {} : { botRuntime }),
-        botRenewalEnabled: workspaceRuntimeEnabled,
+        botRuntime,
+        botRenewalEnabled: true,
         sign: oauth.deps.sign,
         now: Date.now,
         windows: delegationWindows[delegationOperation],

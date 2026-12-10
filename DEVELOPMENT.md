@@ -196,8 +196,8 @@ Neon integration to the app or change `POSTGRES_URL`.
 3. In the private store's **Projects** tab, connect it to `kilocode-app` for
    **Production only**. Use the `FACTORY_BLOB` prefix and leave the static
    read-write token unchecked. Confirm `FACTORY_BLOB_STORE_ID` is set for
-   Production. Do not provide a static token or put either store in staging,
-   previews, Development, or the AI gateway.
+   Production. Do not provide a static token or put either store in previews,
+   Development, or the AI gateway.
 4. In the operator shell with the Factory owner credential, use the exact Kilo
    account IDs. The grant command checks both accounts through the existing
    script database configuration (`POSTGRES_SCRIPT_URL`); it does not write there.
@@ -935,7 +935,7 @@ The connection string used by the app is `postgres://postgres:postgres@localhost
 
 ### Missing `.env.local`
 
-The dev server won't start without environment variables. Local secrets come from a future STS staging flow; until then, set the needed values in `.env.local` by hand.
+The dev server won't start without environment variables. Set the needed local values in `.env.local` by hand (or use `pnpm dev:start` with the local development STS stack).
 
 ### `pnpm install` fails with engine mismatch
 

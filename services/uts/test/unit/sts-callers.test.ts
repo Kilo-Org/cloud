@@ -1,6 +1,5 @@
 import { createExecutionContext } from 'cloudflare:test';
 import {
-  LOCAL_STS_ISSUER,
   STS_ISSUERS,
   STS_UTS_PAT_LOOKUP,
   STS_UTS_SANDBOX_PAT_LOOKUP,
@@ -73,7 +72,7 @@ async function stsToken(
     issuer?: string;
   } = {}
 ): Promise<string> {
-  const environment = options.environment ?? 'staging';
+  const environment = options.environment ?? 'development';
   const key = options.foreignKey
     ? (await generateKeyPair('EdDSA', { crv: 'Ed25519' })).privateKey
     : pair.privateKey;
@@ -106,14 +105,14 @@ describe('deployed STS callers', () => {
   it('admits the web app on every internal route scope', async () => {
     for (const scope of [UTS_AUTHORITY_SCOPE, 'uts:subjects.revoke']) {
       const token = await stsToken('web', scope);
-      expect(await callers('staging').serviceTokens(`Bearer ${token}`, scope)).toEqual({
+      expect(await callers('development').serviceTokens(`Bearer ${token}`, scope)).toEqual({
         status: 'verified',
         workload: 'web',
       });
     }
   });
 
-  it.each(['staging', 'production'] as const)(
+  it.each(['development', 'production'] as const)(
     'admits only an exact Web sign-up JA4 credential in %s',
     async environment => {
       const { serviceTokens } = callers(environment);
@@ -138,7 +137,7 @@ describe('deployed STS callers', () => {
   );
 
   it('refuses a missing credential, another scope, another audience and a foreign key', async () => {
-    const { serviceTokens } = callers('staging');
+    const { serviceTokens } = callers('development');
     expect(await serviceTokens(null, UTS_AUTHORITY_SCOPE)).toEqual({ status: 'missing' });
     const other = await stsToken('web', UTS_ACCOUNT_IMPORT_SCOPE);
     expect(await serviceTokens(`Bearer ${other}`, UTS_AUTHORITY_SCOPE)).toEqual({
@@ -179,12 +178,6 @@ describe('deployed STS callers', () => {
       workload: 'web',
     });
     resetStsCallerVerifier();
-    const staging = await stsToken('web', scope);
-    expect(await callers('staging').serviceTokens(`Bearer ${staging}`, scope)).toEqual({
-      status: 'workload_refused',
-      workload: 'web',
-    });
-    resetStsCallerVerifier();
     const intruder = await stsToken('security-auto-analysis', scope, { environment: 'production' });
     expect(await callers('production').serviceTokens(`Bearer ${intruder}`, scope)).toEqual({
       status: 'workload_refused',
@@ -199,11 +192,6 @@ describe('deployed STS callers', () => {
     expect(
       await callers('production').serviceTokens(`Bearer ${mismatched}`, UTS_WORK_GRANT_REVOKE_SCOPE)
     ).toMatchObject({ status: 'insufficient_scope' });
-    resetStsCallerVerifier();
-    const staging = await stsToken('web', UTS_WORK_GRANT_REVOKE_SCOPE);
-    expect(
-      await callers('staging').serviceTokens(`Bearer ${staging}`, UTS_WORK_GRANT_REVOKE_SCOPE)
-    ).toMatchObject({ status: 'workload_refused' });
   });
 
   it('refuses another workload in production', async () => {
@@ -218,7 +206,7 @@ describe('deployed STS callers', () => {
     }
   });
 
-  it.each(['staging', 'production'] as const)(
+  it.each(['development', 'production'] as const)(
     'admits exactly notifications and the web app on the grant liveness read in %s',
     async environment => {
       for (const workload of ['notifications', 'web']) {
@@ -252,19 +240,19 @@ describe('deployed STS callers', () => {
   it('refuses a workload the environment does not list, by workload', async () => {
     const intruder = await stsToken('cloud-agent', UTS_AUTHORITY_SCOPE);
     expect(
-      await callers('staging').serviceTokens(`Bearer ${intruder}`, UTS_AUTHORITY_SCOPE)
+      await callers('development').serviceTokens(`Bearer ${intruder}`, UTS_AUTHORITY_SCOPE)
     ).toEqual({ status: 'workload_refused', workload: 'cloud-agent' });
   });
 
   it('hands the bot-token route any service workload on its scope, in every environment, and leaves the allow-list to its policies', async () => {
-    for (const environment of ['production', 'staging'] as const) {
+    for (const environment of ['production', 'development'] as const) {
       const watch = await stsToken('bouncer-watch', UTS_BOT_TOKEN_MINT_SCOPE, { environment });
       expect(
         await callers(environment).botTokenCallers(`Bearer ${watch}`, UTS_BOT_TOKEN_MINT_SCOPE)
       ).toEqual({ status: 'verified', workload: 'bouncer-watch' });
       resetStsCallerVerifier();
     }
-    const { botTokenCallers, serviceTokens } = callers('staging');
+    const { botTokenCallers, serviceTokens } = callers('development');
     const other = await stsToken('bouncer-watch', UTS_AUTHORITY_SCOPE);
     expect(await botTokenCallers(`Bearer ${other}`, UTS_BOT_TOKEN_MINT_SCOPE)).toEqual({
       status: 'insufficient_scope',
@@ -277,7 +265,7 @@ describe('deployed STS callers', () => {
     });
   });
 
-  it.each(['production', 'staging'] as const)(
+  it.each(['production', 'development'] as const)(
     'admits only the exchange actors and scopes configured for %s',
     async environment => {
       const stsCallers = exchangeOf(callers(environment));
@@ -293,38 +281,32 @@ describe('deployed STS callers', () => {
       });
       expect(await stsCallers(otherScope)).toEqual({ status: 'invalid' });
       const web = await stsToken('web', UTS_TOKEN_EXCHANGE_STS_SCOPE, { environment });
-      expect(await stsCallers(web)).toEqual(
-        environment === 'production'
-          ? { status: 'verified', caller: { workload: 'web', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE } }
-          : { status: 'invalid' }
-      );
+      expect(await stsCallers(web)).toEqual({
+        status: 'verified',
+        caller: { workload: 'web', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE },
+      });
     }
   );
 
   it.each(['production', 'development'] as const)(
     'admits Cloud Agent exchange and renewal without admitting its other internal calls in %s',
     async environment => {
-      const stsEnv = environment === 'development' ? 'staging' : environment;
-      const stsIssuer = environment === 'development' ? LOCAL_STS_ISSUER : undefined;
       const checks = callers(environment);
       const exchange = await stsToken(UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, {
-        environment: stsEnv,
-        issuer: stsIssuer,
+        environment,
       });
       expect(await exchangeOf(checks)(exchange)).toEqual({
         status: 'verified',
         caller: { workload: UTS_RUNTIME_DELEGATION_ACTOR, scope: UTS_TOKEN_EXCHANGE_STS_SCOPE },
       });
       const renew = await stsToken(UTS_RUNTIME_DELEGATION_ACTOR, UTS_RUNTIME_DELEGATION_STS_SCOPE, {
-        environment: stsEnv,
-        issuer: stsIssuer,
+        environment,
       });
       expect(
         await checks.runtimeDelegationCallers(`Bearer ${renew}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)
       ).toEqual({ status: 'verified', workload: UTS_RUNTIME_DELEGATION_ACTOR });
       const broker = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_RUNTIME_DELEGATION_STS_SCOPE, {
-        environment: stsEnv,
-        issuer: stsIssuer,
+        environment,
       });
       expect(
         await checks.runtimeDelegationCallers(`Bearer ${broker}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)
@@ -339,8 +321,8 @@ describe('deployed STS callers', () => {
   );
 
   it('fails closed with unavailable and the wait verify names while the STS key set cannot be read', async () => {
-    const { serviceTokens } = callers('staging', unreachable);
-    const stsCallers = exchangeOf(callers('staging', unreachable));
+    const { serviceTokens } = callers('development', unreachable);
+    const stsCallers = exchangeOf(callers('development', unreachable));
     const web = await stsToken('web', UTS_AUTHORITY_SCOPE);
     const check = await serviceTokens(`Bearer ${web}`, UTS_AUTHORITY_SCOPE);
     if (check.status !== 'unavailable')
@@ -379,7 +361,7 @@ describe('the PAT lookup HTTP boundary', () => {
     callers: callers('production').patLookupCallers,
   });
 
-  it.each(['production', 'staging'] as const)(
+  it.each(['production', 'development'] as const)(
     'serves the %s Gateway only its own live PATs',
     async environment => {
       const token = await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { environment });
@@ -442,7 +424,7 @@ describe('the PAT lookup HTTP boundary', () => {
     }
   );
 
-  it.each(['production', 'staging'] as const)(
+  it.each(['production', 'development'] as const)(
     'refuses the %s web workload before lookup',
     async environment => {
       const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { environment });
@@ -498,7 +480,7 @@ describe('the PAT lookup HTTP boundary', () => {
     const production = { environment: 'production' } as const;
     const queries = [
       [null, 401],
-      [await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE), 401],
+      [await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { environment: 'development' }), 401],
       [
         await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { ...production, audience: 'uts-feed' }),
         403,
@@ -519,10 +501,10 @@ describe('the PAT lookup HTTP boundary', () => {
     expect(lookup).not.toHaveBeenCalled();
   });
 
-  it('does not let a staging workload look up a PAT in development', async () => {
+  it('does not let a production workload look up a PAT in development', async () => {
     // A token from another STS environment fails verification in development, so the lookup is
     // refused as an invalid credential before any target or hash read.
-    const token = await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE);
+    const token = await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
     const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
     const response = await handlePatLookup(request(token), {
       environment: 'development',
@@ -634,7 +616,7 @@ describe('the sandbox PAT lookup HTTP boundary', () => {
     });
   }
 
-  const sandboxLookup = (environment: 'production' | 'staging') => ({
+  const sandboxLookup = (environment: UtsEnvironment) => ({
     environment,
     callers: callers(environment).sandboxPatLookupCallers,
   });
@@ -695,7 +677,7 @@ describe('the sandbox PAT lookup HTTP boundary', () => {
     expect(await (await find(inferenceHash)).text()).toBe('{"status":"not_found"}');
   });
 
-  it.each(['production', 'staging'] as const)(
+  it.each(['production', 'development'] as const)(
     'refuses the %s gateway and web workloads before lookup',
     async environment => {
       const lookup = vi.fn(async () => ({ status: 'not_found' as const }));

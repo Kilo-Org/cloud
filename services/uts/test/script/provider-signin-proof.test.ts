@@ -13,7 +13,7 @@ import { cookieHeaderBinder, flowBinder } from '../../src/signin/flows';
 
 /** The checks of the provider sign-in proof (scripts/provider-signin-proof.ts), on synthetic answers. */
 
-const ISSUER = 'https://uts-staging.kiloapps.io';
+const ISSUER = 'https://uts.kiloapps.io';
 const CHALLENGE = 'A'.repeat(43);
 /** The binder cookie's name for `state`: 16 hexadecimal digits of its SHA-256 (src/signin/flows.ts). */
 const binderName = (state: string) =>

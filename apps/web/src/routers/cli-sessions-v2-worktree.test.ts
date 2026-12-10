@@ -193,6 +193,33 @@ jest.mock('next/server', () => ({
   },
 }));
 
+/** A Session Sync summary for one chat, for a test whose workspace becomes manifest-backed. */
+function hostedSummary(sessionID: string, title: string) {
+  return {
+    sessionID,
+    tenant: { type: 'user', id: 'user-1' },
+    title,
+    status: 'idle',
+    statusUpdatedAt: null,
+    createdAt: 1,
+    updatedAt: 2,
+    lastActivityAt: 2,
+    cloudAgentSessionId: null,
+    createdOnPlatform: 'cloud-agent-web',
+  };
+}
+
+/** The next exact-id summary read answers these titles instead of the suite default. */
+function mockHostedSummariesOnce(summaries: readonly unknown[]): void {
+  jest
+    .requireMock<{
+      getHostedSessionSummaries: jest.Mock<
+        (scope: unknown, ids: readonly string[]) => Promise<{ ok: true; value: unknown[] }>
+      >;
+    }>('@/lib/cloud-agent/session-sync-summaries')
+    .getHostedSessionSummaries.mockResolvedValueOnce({ ok: true, value: [...summaries] });
+}
+
 type WorktreeCaller = ReturnType<typeof cliSessionsV2Router.createCaller>;
 let createCaller: (ctx: TRPCContext) => WorktreeCaller;
 let user: User;
@@ -1550,6 +1577,9 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
       .update(cli_sessions_v2)
       .set({ title: 'New automatic first title' })
       .where(eq(cli_sessions_v2.session_id, SESSION_ID));
+    // The rename above created the workspace manifest, so the detail read now takes its title
+    // from Session Sync; in production that summary carries the renamed chat title.
+    mockHostedSummariesOnce([hostedSummary(SESSION_ID, 'New automatic first title')]);
     const reloaded = await createCaller({ user }).worktreeDetails({
       worktreeIds: [WORKTREE_ID],
       organizationId: null,
@@ -1740,7 +1770,7 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
 
   it('enforces owner and exact personal/organization scope for worktree reads and renames', async () => {
     const orgWorktreeId = newWorktreeId();
-    await insertSession({
+    const orgSession = await insertSession({
       cloud_agent_worktree_id: orgWorktreeId,
       organization_id: ORGANIZATION_ID,
       title: 'Organization first chat',
@@ -1784,6 +1814,9 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
         ],
       },
     });
+    // The rename created the organization workspace manifest; its detail title now comes from the
+    // Session Sync summary, which carries the chat title.
+    mockHostedSummariesOnce([hostedSummary(orgSession.session_id, 'Organization first chat')]);
     expect(
       (
         await caller.worktreeDetails({

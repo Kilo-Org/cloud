@@ -704,7 +704,10 @@ describe('gatewaySettingsIneligibleCandidates', () => {
         ]);
 
       await expect(
-        offIneligible([US_ONLY], { effectivePrivacy: { data_collection: 'deny' } })
+        offIneligible([US_ONLY], {
+          settings: { data_collection: 'deny' },
+          effectivePrivacy: { data_collection: 'deny' },
+        })
       ).resolves.toEqual([US_ONLY]);
     });
 

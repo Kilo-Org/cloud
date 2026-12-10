@@ -31,6 +31,7 @@ import { firstPartyRefreshToken } from '../../src/token/credentials';
 import {
   TestDatabase,
   insertAccount,
+  insertBrowserSession,
   insertGatePass,
   proofOf,
   sqlStateOf,
@@ -478,6 +479,7 @@ describe('authorization codes', () => {
         ...input,
         codeHash: sha256(token()),
         client: { kind: 'confidential_web', clientId: 'kilo-web' },
+        browserSessionId: await insertBrowserSession(owner, accountId),
         redirectUri: 'http://localhost:3000/api/auth/uts/callback',
       })
     ).toEqual({ outcome: 'issued', orgRole: null });
@@ -488,6 +490,8 @@ describe('code exchange', () => {
   it('caps concurrent live grants without removing the right to revoke one and free a slot', async () => {
     const accountId = await insertAccount(owner);
     const existing = await firstPartyGrant(accountId);
+    const fixture = await issueFirstPartyCode(accountId);
+    const input = exchangeInput(fixture);
     await owner.query(
       `INSERT INTO uts.refresh_grants (
          account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
@@ -500,8 +504,6 @@ describe('code exchange', () => {
        WHERE id = $1`,
       [existing.grantId]
     );
-    const fixture = await issueFirstPartyCode(accountId);
-    const input = exchangeInput(fixture);
     expect(await grants.exchangeCode(input)).toEqual({ outcome: 'grant_limit', feedEntries: [] });
     const revoked = await grants.revoke({
       environment,
@@ -2067,14 +2069,6 @@ describe('a blocked third-party client', () => {
     const accountId = await insertAccount(owner);
     const family = await thirdPartyFamily(accountId);
     const other = await thirdPartyFamily(accountId);
-    // More live families of the client than one maintenance batch (5,000).
-    await owner.query(
-      `INSERT INTO uts.third_party_grant_families
-         (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at)
-       SELECT $1, $2, $3, '{mcp:tools.read}', now(), '{oauth}', now() + interval '90 days'
-       FROM generate_series(1, 5000)`,
-      [accountId, family.clientId, family.consentId]
-    );
     // A code of the same client, issued before the block and not yet exchanged.
     const code = token();
     const challenge = sha256(token()).toString('base64url');
@@ -2094,6 +2088,14 @@ describe('a blocked third-party client', () => {
         amr: ['oauth'],
       })
     ).toEqual({ outcome: 'issued', orgRole: null });
+    // More live families of the client than one maintenance batch (5,000).
+    await owner.query(
+      `INSERT INTO uts.third_party_grant_families
+         (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at)
+       SELECT $1, $2, $3, '{mcp:tools.read}', now(), '{oauth}', now() + interval '90 days'
+       FROM generate_series(1, 5000)`,
+      [accountId, family.clientId, family.consentId]
+    );
 
     // The block is the status change alone: no family changes in that statement. Only an operator
     // changes a client's status (migration 0021 takes the app login's DML away).

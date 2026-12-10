@@ -39,3 +39,18 @@ test('the build inlines the STS workload of its Vercel identity', async () => {
   const { default: nextConfig } = await import('./next.config.mjs');
   assert.equal(nextConfig.env?.KILO_STS_WORKLOAD, 'ai-gateway');
 });
+
+test('refuses the retired staging Vercel target in vercel.mjs and next.config.mjs', () => {
+  for (const mod of ['./vercel.mjs', './next.config.mjs']) {
+    assert.throws(
+      () =>
+        execFileSync(process.execPath, ['--input-type=module', '-e', `await import('${mod}');`], {
+          cwd: import.meta.dirname,
+          env: { PATH: process.env.PATH, VERCEL: '1', VERCEL_TARGET_ENV: 'staging' },
+          encoding: 'utf8',
+          stdio: 'pipe',
+        }),
+      /The staging Vercel target is retired/
+    );
+  }
+});

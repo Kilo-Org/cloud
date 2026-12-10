@@ -281,9 +281,9 @@ export async function restoreMobileGrant(
   epoch: number,
   isRestoreCurrent: () => boolean
 ): Promise<MobileUtsSession | null> {
-  if (storeKey() !== RETIRED_STAGING_STORE_KEY) {
-    await purgeRetiredStagingGrant();
-  }
+  // Best-effort upgrade cleanup runs off the active restore path so a SecureStore read error
+  // on the retired namespace never delays current-session startup.
+  void purgeRetiredStagingGrant();
   const owner = active;
   const record = await readRecord();
   if (record === null) {

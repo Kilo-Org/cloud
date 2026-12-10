@@ -57,7 +57,6 @@ const grantKey = 'mobile.uts.credentials.v1.development';
 
 const STAGES = {
   development: { webBaseUrl: 'http://localhost:3000', issuer: 'http://localhost:8800' },
-  staging: { webBaseUrl: 'https://staging-app.kilo.ai', issuer: 'https://uts-staging.kiloapps.io' },
   production: { webBaseUrl: 'https://app.kilo.ai', issuer: 'https://uts.kiloapps.io' },
 } as const;
 
@@ -329,7 +328,7 @@ describe('mobile UTS grant ownership', () => {
     remove();
   });
 
-  it.each(['staging', 'production'] as const)(
+  it.each(['production'] as const)(
     'restores a %s grant from its environment storage key with URN resources',
     async environment => {
       vi.resetModules();

@@ -1278,6 +1278,11 @@ export type OrganizationPicker = {
   organizations: readonly { id: string; name: string }[];
   selected: string | null;
   allowPersonal: boolean;
+  /**
+   * A previously submitted choice is no longer available: nothing is pre-selected, the select
+   * is required, and the user must choose explicitly instead of silently submitting a substitute.
+   */
+  requireExplicitChoice?: boolean;
 };
 
 /**
@@ -1298,6 +1303,9 @@ function organizationPicker(
   }
 ): string {
   if (picker.organizations.length === 0) {
+    if (picker.requireExplicitChoice === true && picker.allowPersonal && personalValue !== '') {
+      return `<label for="consent-organization">Organization</label><select name="organization" id="consent-organization" required><option value="" disabled selected>Select where to grant access</option><option value="${escapeHtml(personalValue)}"${stepUp?.required === true && stepUp.consentedOrgs?.has(null) !== true ? ' data-step-up="true"' : ''}>Personal account</option></select>`;
+    }
     // A form with no picker would post no `organization`, and the hand-off would fall back to the
     // request's organization hint. A personal-capable request names its choice explicitly instead.
     return picker.allowPersonal && personalValue !== ''
@@ -1309,14 +1317,18 @@ function organizationPicker(
   const options = picker.organizations
     .map(({ id, name }) => {
       const binding = bindings?.get(id);
-      return `<option value="${escapeHtml(id)}"${picker.selected === id ? ' selected' : ''}${binding === undefined ? '' : ` data-approval-binding="${escapeHtml(binding)}"`}${stepUp?.required === true && stepUp.consentedOrgs?.has(id) !== true ? ' data-step-up="true"' : ''}>${escapeHtml(name.length > 0 ? name : id)}</option>`;
+      return `<option value="${escapeHtml(id)}"${picker.requireExplicitChoice === true || picker.selected !== id ? '' : ' selected'}${binding === undefined ? '' : ` data-approval-binding="${escapeHtml(binding)}"`}${stepUp?.required === true && stepUp.consentedOrgs?.has(id) !== true ? ' data-step-up="true"' : ''}>${escapeHtml(name.length > 0 ? name : id)}</option>`;
     })
     .join('');
-  const personalSelected = picker.selected === null ? ' selected' : '';
-  const empty = picker.allowPersonal
-    ? `<option value="${escapeHtml(personalValue)}"${personalSelected}${stepUp?.required === true && stepUp.consentedOrgs?.has(null) !== true ? ' data-step-up="true"' : ''}>Personal account</option>`
-    : `<option value="" disabled${personalSelected}>Select an organization</option>`;
-  return `<label for="consent-organization">Organization</label><select name="organization" id="consent-organization"${picker.allowPersonal ? '' : ' required'}>${empty}${options}</select>`;
+  const explicit = picker.requireExplicitChoice === true;
+  const personalSelected = explicit || picker.selected !== null ? '' : ' selected';
+  const personal = `<option value="${escapeHtml(personalValue)}"${personalSelected}${stepUp?.required === true && stepUp.consentedOrgs?.has(null) !== true ? ' data-step-up="true"' : ''}>Personal account</option>`;
+  const empty = explicit
+    ? `<option value="" disabled selected>Select an organization</option>${picker.allowPersonal ? personal : ''}`
+    : picker.allowPersonal
+      ? personal
+      : `<option value="" disabled${personalSelected}>Select an organization</option>`;
+  return `<label for="consent-organization">Organization</label><select name="organization" id="consent-organization"${explicit || !picker.allowPersonal ? ' required' : ''}>${empty}${options}</select>`;
 }
 
 export type ConsentView = {
@@ -1349,6 +1361,8 @@ export type ConsentView = {
   consentedOrgs?: ReadonlySet<string | null>;
   /** The scopes whose boxes stay ticked when the page renders again after a rejected form. */
   checkedScopes?: ReadonlySet<string>;
+  /** Why a previously submitted choice is not offered any more; the user must choose again. */
+  warning?: string;
 };
 
 function consentBoxes(lines: ConsentView['lines'], checkedScopes?: ReadonlySet<string>): string {
@@ -1409,10 +1423,14 @@ export function consentPage(view: ConsentView): Response {
       ? ''
       : `\n<dt>Organization</dt><dd><code>${escapeHtml(view.orgId)}</code></dd>`;
   const stepUp = initialNeedsStepUp ? ' data-step-up data-passkey' : '';
+  const warning =
+    view.warning === undefined
+      ? ''
+      : `<p class="notice notice-warning" role="alert">${escapeHtml(view.warning)}</p>\n`;
   const response = render(
     `Allow ${view.clientName}?`,
     'consent',
-    `${notices[view.state]}<p><strong>${escapeHtml(view.clientName)}</strong> asks for access to your Kilo account. Only allow apps you trust.</p>
+    `${warning}${notices[view.state]}<p><strong>${escapeHtml(view.clientName)}</strong> asks for access to your Kilo account. Only allow apps you trust.</p>
 <dl class="details">
 <dt>App</dt><dd>${escapeHtml(view.clientName)}</dd>
 <dt>Registered at</dt><dd><code>${escapeHtml(view.clientId)}</code></dd>${org}

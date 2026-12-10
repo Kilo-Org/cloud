@@ -2047,4 +2047,55 @@ describe('prompt=consent review-only retries', () => {
     const retryHtml = await retry.response.text();
     expect(retryHtml).toContain(`value="${orgB}" selected`);
   });
+
+  it('warns and requires an explicit choice when the retry organization is gone', async () => {
+    const orgA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const orgB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const store = fakeStore({
+      findConsent: async () => CONSENT_ID,
+      consentOrganizations: async () => [{ id: orgA, name: 'A Org', lastConsented: false }],
+      hasFreshGateStepUp: async () => false,
+      exactConsentedOrganizations: async () => new Set<string | null>(),
+    });
+    const result = await consentStep(
+      { config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true },
+      noSignInMethods
+    )(new Request(`${authorizeUrl}&prompt=consent&retry_org=${orgB}`), pending, session);
+    if (result.status !== 'interaction') throw new Error('expected the consent page, not a code');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(html).toContain(
+      'The organization you selected is no longer available for this account. Choose another option below or deny this request.'
+    );
+    expect(html).toContain('<select name="organization" id="consent-organization" required>');
+    expect(html).toContain('<option value="" disabled selected>Select an organization</option>');
+    expect(html).not.toContain(`<option value="${orgA}" selected`);
+    expect(html).not.toContain('value="personal" selected');
+  });
+
+  it('warns and requires an explicit personal choice when no organization remains', async () => {
+    const orgB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const store = fakeStore({
+      findConsent: async () => CONSENT_ID,
+      consentOrganizations: async () => [],
+      hasFreshGateStepUp: async () => false,
+      exactConsentedOrganizations: async () => new Set<string | null>(),
+    });
+    const result = await consentStep(
+      { config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true },
+      noSignInMethods
+    )(new Request(`${authorizeUrl}&prompt=consent&retry_org=${orgB}`), pending, session);
+    if (result.status !== 'interaction') throw new Error('expected the consent page, not a code');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(html).toContain(
+      'The organization you selected is no longer available for this account. Choose another option below or deny this request.'
+    );
+    expect(html).toContain('<select name="organization" id="consent-organization" required>');
+    expect(html).toContain(
+      '<option value="" disabled selected>Select where to grant access</option>'
+    );
+    expect(html).toContain('>Personal account</option>');
+    expect(html).not.toContain('<input type="hidden" name="organization" value="personal">');
+  });
 });

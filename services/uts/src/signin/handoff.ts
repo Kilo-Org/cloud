@@ -492,8 +492,12 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       (ssoFormHint !== null && pending.client.kind === 'first_party')
     ) {
       if (!ordinaryOnly && choice !== null && ssoOn !== null) {
-        // A provider, SSO or email sign-in returns to this authorization request.
-        const requested = `${url.pathname}${url.search}`;
+        // A bound card POST consumes the forced confirmation: its WorkOS return path drops
+        // `prompt`, so the fresh matching session approves instead of reopening the card. A
+        // GET keeps `prompt` on the card URL it renders.
+        const idpTarget = new URL(url.toString());
+        if (cardPost) idpTarget.searchParams.delete('prompt');
+        const requested = `${idpTarget.pathname}${idpTarget.search}`;
         const returnTo = returnPathOf(requested);
         if (returnTo !== requested)
           return tooLongSignInRequest(appSignInHref(deps.config.environment));
@@ -504,6 +508,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       // explicit choice or the consumed sign-in hint, so completing a sign-in lands on a request
       // that can be approved.
       url.searchParams.delete('connection_id');
+      if (pending.ssoConnectionId !== undefined) url.searchParams.delete('prompt');
       url.searchParams.delete(UTS_SIGNIN_CHOICE_PARAM);
       url.searchParams.delete('sso');
       url.searchParams.delete('domain');

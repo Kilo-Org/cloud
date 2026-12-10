@@ -154,6 +154,17 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
                 submitted
               )
             : undefined;
+        const retryUnavailable =
+          picker !== undefined &&
+          ((typeof submitted === 'string' &&
+            !picker.organizations.some(org => org.id === submitted)) ||
+            (submitted === null && !picker.allowPersonal));
+        const effectivePicker = retryUnavailable
+          ? { ...picker, selected: null, requireExplicitChoice: true }
+          : picker;
+        const warning = retryUnavailable
+          ? 'The organization you selected is no longer available for this account. Choose another option below or deny this request.'
+          : undefined;
         // A stale sign-in pre-arms the passkey step-up, unless this session already passed a gate
         // step-up within 10 minutes: the store's gate accepts that instead of a recent sign-in.
         // The common fresh-session path reads nothing extra.
@@ -182,8 +193,9 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             clientName: client.name,
             clientId: client.clientId,
             lines,
-            orgId: picker === undefined ? pending.orgHint : null,
-            picker,
+            orgId: effectivePicker === undefined ? pending.orgHint : null,
+            picker: effectivePicker,
+            ...(warning === undefined ? {} : { warning }),
             redirectUri: pending.redirectUri,
             rpId: deps.config.relyingParty.rpId,
             confirmation: formBinding,

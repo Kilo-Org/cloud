@@ -1937,28 +1937,72 @@ describe('IdP-initiated SSO', () => {
     expect(calls).toEqual([]);
   });
 
-  it('shows the card for a matching SSO session when prompt=consent forces review', async () => {
+  it('consumes prompt=consent on the bound card POST so the WorkOS return approves', async () => {
+    const matching = {
+      sessionId: 'session-1',
+      accountId: 'account-1',
+      authTime: new Date(),
+      amr: ['sso' as const],
+      ssoConnectionId: CONNECTION,
+      ssoOrganizationId: 'org_1',
+    };
+    let storedReturnTo: string | null = null;
     const { handoff, calls } = handoffWith(
-      { ssoConnectionCard: async () => card },
       {
-        sessionId: 'session-1',
-        accountId: 'account-1',
-        authTime: new Date(),
-        amr: ['sso'],
-        ssoConnectionId: CONNECTION,
-        ssoOrganizationId: 'org_1',
-      }
+        ssoConnectionCard: async () => card,
+        startFlow: async input => {
+          storedReturnTo = input.returnTo;
+          return { outcome: 'started', workosConnectionId: 'conn_1' };
+        },
+      },
+      matching
     );
-    const request = new Request(`${authorizeUrl()}&prompt=consent`, {
-      headers: { Cookie: `__Host-uts_session=${SESSION_COOKIE}` },
-    });
-    const result = await handoff(request, webPending());
-    if (result.status !== 'interaction') throw new Error('expected the confirmation card');
-    expect(result.response.status).toBe(200);
-    const html = await result.response.text();
-    expect(html).toContain('idp-confirm');
-    expect(html).toContain('already signed in to Kilo');
+    const cookie = `__Host-uts_session=${SESSION_COOKIE}`;
+    const promptUrl = `${authorizeUrl()}&prompt=consent`;
+    const shown = await handoff(
+      new Request(promptUrl, { headers: { Cookie: cookie } }),
+      webPending()
+    );
+    if (shown.status !== 'interaction') throw new Error('expected the confirmation card');
+    const shownHtml = await shown.response.text();
+    expect(shownHtml).toContain('idp-confirm');
+    expect(shownHtml).toContain('already signed in to Kilo');
     expect(calls).toEqual([]);
+    const confirmation = /name="confirmation" value="([^"]+)"/.exec(shownHtml)?.[1] ?? '';
+    expect(confirmation).not.toBe('');
+    const postedResult = await handoff(
+      new Request(promptUrl, {
+        method: 'POST',
+        headers: {
+          Cookie: cookie,
+          Origin: ISSUER,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': '203.0.113.99',
+        },
+        body: new URLSearchParams({ confirmation }).toString(),
+      }),
+      webPending()
+    );
+    if (postedResult.status !== 'interaction') throw new Error('expected the WorkOS continuation');
+    if (storedReturnTo === null) throw new Error('expected a stored flow');
+    const returnTo: string = storedReturnTo;
+    expect(returnTo).toContain('connection_id=');
+    expect(returnTo).not.toContain('prompt=');
+
+    const resumed = handoffWith(
+      {
+        ssoConnectionCard: async () => card,
+        startFlow: async () => {
+          throw new Error('a completed return starts nothing');
+        },
+      },
+      { ...matching, sessionId: 'session-2' }
+    );
+    const approved = await resumed.handoff(
+      new Request(`${ISSUER}${returnTo}`, { headers: { Cookie: cookie } }),
+      webPending()
+    );
+    expect(approved).toMatchObject({ status: 'approved' });
   });
 
   it('shows the card when a live session did not sign in through the named connection', async () => {

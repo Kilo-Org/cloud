@@ -23,6 +23,8 @@ import {
   type RawModel,
 } from './models-dev';
 import { recordSyncCompleted } from '@/lib/providers/sync-state';
+import { captureException } from '@sentry/nextjs';
+import { removeUnsupportedByokKeys } from './remove-unsupported-byok-keys';
 
 const OpenAICompatibleModelsResponseSchema = z.object({
   data: z.array(
@@ -303,10 +305,28 @@ export async function syncDirectByokModels(): Promise<
   return Object.fromEntries(entries);
 }
 
+async function removeUnsupportedByokKeysSafely(): Promise<number> {
+  try {
+    const providerIds = await removeUnsupportedByokKeys();
+    if (providerIds.length > 0) {
+      console.log(
+        `[sync-direct-byok-providers] removed ${providerIds.length} BYOK keys of unsupported providers:`,
+        [...new Set(providerIds)]
+      );
+    }
+    return providerIds.length;
+  } catch (err) {
+    console.error('[sync-direct-byok-providers] removing unsupported BYOK keys failed', err);
+    captureException(err, { tags: { component: 'sync-direct-byok-unsupported-keys' } });
+    return 0;
+  }
+}
+
 export async function syncAndStoreDirectByokProviders() {
   const startTime = performance.now();
   const direct_byok_model_counts = await syncDirectByokModels();
   console.log('[sync-direct-byok-providers] model counts:', direct_byok_model_counts);
+  const removed_unsupported_byok_keys = await removeUnsupportedByokKeysSafely();
   const completed_at = await recordSyncCompleted('direct_byok');
   const counts = Object.values(direct_byok_model_counts);
   return {
@@ -314,6 +334,7 @@ export async function syncAndStoreDirectByokProviders() {
     total_providers: counts.length,
     total_models: counts.reduce((sum, count) => sum + count, 0),
     direct_byok_model_counts,
+    removed_unsupported_byok_keys,
     time: performance.now() - startTime,
   };
 }

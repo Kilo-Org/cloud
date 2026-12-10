@@ -15,6 +15,10 @@ import {
 import { z } from 'zod';
 import type { Env } from '../env';
 import type { ScopeRegistry } from '../scopes/policy';
+import {
+  BUNDLED_PRODUCTION_POLICIES_SELECTOR,
+  PRODUCTION_BOT_TOKEN_POLICIES,
+} from './production-policies';
 
 /**
  * Bot-token policies (design 5.3, 6.5): which STS workload may mint tokens for which internal bot
@@ -118,10 +122,14 @@ export function botTokenPolicies(
   const raw = env.BOT_TOKEN_POLICIES;
   if (raw === undefined || raw.trim() === '') return { status: 'off' };
   let json: unknown;
-  try {
-    json = JSON.parse(raw);
-  } catch {
-    return { status: 'misconfigured', problems: ['BOT_TOKEN_POLICIES is not JSON'] };
+  if (raw === BUNDLED_PRODUCTION_POLICIES_SELECTOR) {
+    json = PRODUCTION_BOT_TOKEN_POLICIES;
+  } else {
+    try {
+      json = JSON.parse(raw);
+    } catch {
+      return { status: 'misconfigured', problems: ['BOT_TOKEN_POLICIES is not JSON'] };
+    }
   }
   const parsed = BotTokenPoliciesSchema.safeParse(json);
   if (!parsed.success) {

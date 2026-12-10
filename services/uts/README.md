@@ -770,10 +770,12 @@ of the per-job CI bots) or a per-organization product bot (`bot-webhook-<organiz
 It replaces the web app's `/api/internal/bot-token` and its shared
 `BOT_TOKEN_MINT_SECRET`. The wire contract is `bot-token.ts` in `@kilocode/uts-contracts`.
 
-- **Switch and allow-list.** The policies are the Worker var `BOT_TOKEN_POLICIES`, a JSON array
-  per environment in `wrangler.jsonc`. Absent or `[]`: the route answers `404 not_found`. A value
-  that breaks a load rule keeps it off and logs `uts.bot_token.misconfigured` with the rules it
-  breaks. The workloads the policies name are the route's whole caller allow-list. Production
+- **Switch and allow-list.** The policies are selected by the Worker var `BOT_TOKEN_POLICIES` in
+  `wrangler.jsonc`: either a JSON array or `"bundled:production"` (which loads the reviewed list in
+  `src/bot-token/production-policies.ts` to stay under Cloudflare's 5,120-byte text-binding cap).
+  Absent or `[]`: the route answers `404 not_found`. A value that breaks a load rule keeps it off
+  and logs `uts.bot_token.misconfigured` with the rules it breaks. The workloads the policies name
+  are the route's whole caller allow-list. Production
   names twelve: the auto-routing benchmark, Bouncer Watch (Gateway inference and its own
   organization's model catalog, 10 minutes), and the ten per-job CI bots (each its
   `bot-internal-<slug>` account in the Kilo organization with Gateway inference alone, 10

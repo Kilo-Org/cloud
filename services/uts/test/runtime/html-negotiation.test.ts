@@ -442,7 +442,7 @@ describe('review findings round 2', () => {
       )
     );
     expect(response.status).toBe(503);
-    expect(response.headers.get('Retry-After')).toBe('60');
+    expect(response.headers.get('Retry-After')).toBeNull();
     expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
     expect(response.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
     const html = await response.text();
@@ -565,6 +565,16 @@ describe('review findings round 2', () => {
     const postHtml = await post?.text();
     expect(postHtml).not.toContain('href="/signin/oauth/apple/callback');
     expect(postHtml).toContain('/users/sign_in');
+
+    const appleGet = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/apple/callback?code=x&state=y`),
+      '/signin/oauth/apple/callback',
+      methods
+    );
+    expect(appleGet?.status).toBe(503);
+    const appleGetHtml = await appleGet?.text();
+    expect(appleGetHtml).not.toContain('href="/signin/oauth/apple/callback');
+    expect(appleGetHtml).toContain('/users/sign_in');
   });
 
   it('checks user_code before flow and keeps Referer off every outage response', async () => {

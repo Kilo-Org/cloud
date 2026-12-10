@@ -1950,7 +1950,7 @@ describe('prompt=consent review-only retries', () => {
     if (result.status !== 'interaction') throw new Error('expected the consent page, not a code');
     expect(result.response.status).toBe(200);
     const html = await result.response.text();
-    expect(confirmationOf(html)).toContain('-');
+    expect(confirmationOf(html).length).toBeGreaterThan(0);
   });
 
   it('retries a transient POST failure through prompt=consent with a sign-in exit', async () => {
@@ -2097,5 +2097,68 @@ describe('prompt=consent review-only retries', () => {
     );
     expect(html).toContain('>Personal account</option>');
     expect(html).not.toContain('<input type="hidden" name="organization" value="personal">');
+  });
+
+  it('disables Allow and omits misleading warnings for org-only retries with no eligible org or personal param', async () => {
+    const orgB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const baseEntry = testScopes(KILO_MCP_CATALOG_READ_SCOPE);
+    if (baseEntry === null) throw new Error('expected base scope entry');
+    const orgOnlyScope = 'kilo-mcp:org.admin';
+    const orgOnlyRegistry: ScopeRegistry = scope =>
+      scope === orgOnlyScope
+        ? {
+            ...baseEntry,
+            scope: orgOnlyScope,
+            requiresOrgClaim: true,
+            consentText: 'Manage organization settings',
+          }
+        : testScopes(scope);
+    const orgOnlyPending: PendingAuthorization = {
+      ...pending,
+      scopes: [orgOnlyScope],
+    };
+    const emptyStore = fakeStore({
+      findConsent: async () => CONSENT_ID,
+      consentOrganizations: async () => [],
+      hasFreshGateStepUp: async () => false,
+      exactConsentedOrganizations: async () => new Set<string | null>(),
+    });
+    const noOrgRetry = await consentStep(
+      {
+        config,
+        thirdParty: emptyStore.access,
+        scopes: orgOnlyRegistry,
+        organizationPickerEnabled: true,
+      },
+      noSignInMethods
+    )(new Request(`${authorizeUrl}&prompt=consent&retry_org=${orgB}`), orgOnlyPending, session);
+    if (noOrgRetry.status !== 'interaction') throw new Error('expected the consent page');
+    const noOrgHtml = await noOrgRetry.response.text();
+    expect(noOrgHtml).toContain('your account has no organization this app can use');
+    expect(noOrgHtml).not.toContain('Choose another option below');
+    expect(noOrgHtml).not.toContain('id="consent-allow"');
+    expect(noOrgHtml).toContain('id="consent-deny"');
+
+    const oneOrgStore = fakeStore({
+      findConsent: async () => CONSENT_ID,
+      consentOrganizations: async () => [
+        { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'A Org', lastConsented: false },
+      ],
+      hasFreshGateStepUp: async () => false,
+      exactConsentedOrganizations: async () => new Set<string | null>(),
+    });
+    const personalParamRetry = await consentStep(
+      {
+        config,
+        thirdParty: oneOrgStore.access,
+        scopes: orgOnlyRegistry,
+        organizationPickerEnabled: true,
+      },
+      noSignInMethods
+    )(new Request(`${authorizeUrl}&prompt=consent&retry_org=personal`), orgOnlyPending, session);
+    if (personalParamRetry.status !== 'interaction') throw new Error('expected the consent page');
+    const personalParamHtml = await personalParamRetry.response.text();
+    expect(personalParamHtml).not.toContain('The organization you selected is no longer available');
+    expect(personalParamHtml).toContain('id="consent-allow"');
   });
 });

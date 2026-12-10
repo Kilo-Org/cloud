@@ -12,6 +12,7 @@ import {
 import { appSignInHref, messagePage, unavailablePage } from '../pages';
 import { logMisconfigured } from './config';
 import { authorizationUrl, providerIdentity } from './exchange';
+import { specWithEndpoints } from './specs';
 
 /**
  * `GET /signin/oauth/<provider>/start` and the provider's callback (design 5.1). A provider that is
@@ -35,7 +36,12 @@ export async function handleProviderRequest(
   const settings = methods.settings.providers[provider.data];
   if (settings.status === 'off') return null;
   if (settings.status === 'unavailable') {
-    if (request.method === 'GET') {
+    const providerSpec = specWithEndpoints(provider.data, null);
+    const formPostCallback =
+      match[2] === 'callback' &&
+      providerSpec.protocol === 'oidc' &&
+      providerSpec.responseMode === 'form_post';
+    if (request.method === 'GET' && !formPostCallback) {
       const url = new URL(request.url);
       return unavailablePage(
         true,

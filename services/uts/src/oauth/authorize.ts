@@ -267,7 +267,6 @@ function configFaultPage(appOrigin: string | null): Response {
     `<p>Sign-in is not configured on this environment. Contact support or return to Kilo.</p>${home}`,
     503
   );
-  response.headers.set('Retry-After', '60');
   response.headers.set('Referrer-Policy', 'no-referrer');
   return withVary(response);
 }

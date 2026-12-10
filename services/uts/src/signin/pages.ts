@@ -1422,26 +1422,35 @@ export function consentPage(view: ConsentView): Response {
     view.orgId === null
       ? ''
       : `\n<dt>Organization</dt><dd><code>${escapeHtml(view.orgId)}</code></dd>`;
+  const noEligibleOrganization =
+    picker !== undefined && !picker.allowPersonal && picker.organizations.length === 0;
   const stepUp = initialNeedsStepUp ? ' data-step-up data-passkey' : '';
   const warning =
-    view.warning === undefined
-      ? ''
-      : `<p class="notice notice-warning" role="alert">${escapeHtml(view.warning)}</p>\n`;
+    view.warning !== undefined
+      ? `<p class="notice notice-warning" role="alert">${escapeHtml(view.warning)}</p>\n`
+      : noEligibleOrganization
+        ? '<p class="notice notice-warning" role="alert">Your account has no organization this app can use.</p>\n'
+        : '';
+  const formBody = noEligibleOrganization
+    ? `${confirmationField(view.confirmation)}<div class="actions">
+<button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
+</div>`
+    : `${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE, { required: requiresStepUp, consentedOrgs: view.consentedOrgs })}${consentBoxes(view.lines, view.checkedScopes)}
+<div class="actions">
+<button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>${initialNeedsStepUp ? 'Allow with passkey' : 'Allow'}</button>
+<button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
+</div>`;
   const response = render(
     `Allow ${view.clientName}?`,
     'consent',
-    `${warning}${notices[view.state]}<p><strong>${escapeHtml(view.clientName)}</strong> asks for access to your Kilo account. Only allow apps you trust.</p>
+    `${warning}${noEligibleOrganization ? '' : notices[view.state]}<p><strong>${escapeHtml(view.clientName)}</strong> asks for access to your Kilo account. Only allow apps you trust.</p>
 <dl class="details">
 <dt>App</dt><dd>${escapeHtml(view.clientName)}</dd>
 <dt>Registered at</dt><dd><code>${escapeHtml(view.clientId)}</code></dd>${org}
 <dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>
 </dl>
 <form method="post" id="consent-form" data-session-id="${escapeHtml(view.sessionId)}">
-${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE, { required: requiresStepUp, consentedOrgs: view.consentedOrgs })}${consentBoxes(view.lines, view.checkedScopes)}
-<div class="actions">
-<button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>${initialNeedsStepUp ? 'Allow with passkey' : 'Allow'}</button>
-<button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
-</div>
+${formBody}
 </form>`,
     view.state === 'ask' ? 200 : view.state === 'untick' ? 400 : 403,
     {

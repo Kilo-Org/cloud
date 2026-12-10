@@ -978,6 +978,7 @@ const controlPlanePromptAgentSchema = z
 const controlPlanePromptPayloadBaseSchema = z
   .object({
     messageId: z.string().min(1).max(128),
+    unattendedMode: z.enum(['pause', 'fail']).optional(),
     wakeup: z
       .object({ instruction: z.string().nullable(), firing: z.literal(true).optional() })
       .strict()
@@ -1141,7 +1142,11 @@ export const controlPlaneDeliverPayloadSchema = z
   })
   .strict();
 
-export const controlPlaneDeliverResultSchema = z.enum(['sent', 'not_ready']);
+export const controlPlaneDeliverResultSchema = z.enum([
+  'sent',
+  'not_ready',
+  'compute_not_entitled',
+]);
 
 export const controlPlaneSessionRefPayloadSchema = z
   .object({ sessionId: z.string().min(1) })
@@ -2229,20 +2234,44 @@ const controlPlaneSandboxChangesFrameSchema = z
   })
   .strict();
 
+/** The one command contract the HTTP schemas and the wrapper frame share. */
+export const SANDBOX_COMMAND_LIMITS = {
+  argvEntries: 256,
+  argvChars: 8192,
+  envKeyChars: 256,
+  envValueChars: 8192,
+  stdinChars: 64 * 1024,
+  cwdChars: 1024,
+  timeoutMs: 86_400_000,
+} as const;
+
+/** The highest permission bits a published workspace file may carry. */
+export const SANDBOX_FILE_MODE_MAX = 0o777;
+
+/** The command fields the HTTP schema and the wrapper frame both accept. */
+export const sandboxCommandFields = {
+  argv: z
+    .array(z.string().min(1).max(SANDBOX_COMMAND_LIMITS.argvChars))
+    .min(1)
+    .max(SANDBOX_COMMAND_LIMITS.argvEntries),
+  cwd: z.string().min(1).max(SANDBOX_COMMAND_LIMITS.cwdChars).optional(),
+  env: z
+    .record(
+      z.string().max(SANDBOX_COMMAND_LIMITS.envKeyChars),
+      z.string().max(SANDBOX_COMMAND_LIMITS.envValueChars)
+    )
+    .optional(),
+  stdin: z.string().max(SANDBOX_COMMAND_LIMITS.stdinChars).optional(),
+} as const;
+
 const controlPlaneSandboxProcessStartFrameSchema = z
   .object({
     type: z.literal('sandbox.process.start'),
     requestId: z.string().min(1).max(128),
     processId: z.string().min(1).max(128),
-    argv: z.array(z.string().min(1).max(8192)).min(1).max(256),
-    cwd: z.string().min(1).max(1024).optional(),
-    env: z.record(z.string().max(256), z.string().max(8192)).optional(),
-    stdin: z
-      .string()
-      .max(64 * 1024)
-      .optional(),
+    ...sandboxCommandFields,
     /** Zero means no timeout; the DO enforces its own detached-process cap. */
-    timeoutMs: z.number().int().nonnegative().max(86_400_000),
+    timeoutMs: z.number().int().nonnegative().max(SANDBOX_COMMAND_LIMITS.timeoutMs),
     detached: z.literal(true).optional(),
   })
   .strict();
@@ -2346,7 +2375,8 @@ const controlPlaneSandboxFileWriteBeginFrameSchema = z
     requestId: z.string().min(1).max(128),
     path: z.string().min(1).max(1024),
     size: z.number().int().nonnegative().max(SANDBOX_FILE_MAX_BYTES),
-    mode: z.number().int().min(0).max(0o777).optional(),
+    fileMode: z.enum(['create', 'append']).optional(),
+    mode: z.number().int().min(0).max(SANDBOX_FILE_MODE_MAX).optional(),
   })
   .strict();
 

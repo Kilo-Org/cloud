@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import os from 'node:os';
@@ -422,6 +422,22 @@ describe('process capacity and inventory', () => {
     expect(test.exec.liveProcesses).toBe(SANDBOX_PROCESS_INVENTORY_MAX);
     await test.exec.abortAll();
   }, 30_000);
+});
+
+it('surfaces a failed read of a terminal process ring', async () => {
+  const test = harness();
+  expect(start(test, ['printf', 'done'], { processId: 'p-read-failure' }).ok).toBe(true);
+  await waitFor(() => test.exits.length === 1);
+  expect(test.exec.readOutput('p-read-failure', 0, 1024)).toHaveLength(1);
+  const open = spyOn(fsSync, 'openSync').mockImplementationOnce(() => {
+    throw new Error('Ring unavailable');
+  });
+  try {
+    expect(() => test.exec.readOutput('p-read-failure', 0, 1024)).toThrow('Ring unavailable');
+  } finally {
+    open.mockRestore();
+  }
+  expect(() => test.exec.readOutput('missing', 0, 1024)).toThrow();
 });
 
 describe('aggregate ring pressure', () => {

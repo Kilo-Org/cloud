@@ -271,6 +271,8 @@ export function renderLocalWorker(
     vars.SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL = origin;
   }
   if (service === 'uts') {
+    // Local QA mints `/v1` sandbox PATs through the web BFF; production keeps this unset.
+    vars.SANDBOX_V1_ENABLED_IDS = '*';
     const { d: _private, ...publicKey } = localWebJwk();
     vars.KILO_WEB_CLIENT_JWKS = JSON.stringify({ keys: [publicKey] });
     // The local proof extension's callback. Set after the hosted-URL rewrite, which drops any

@@ -17,6 +17,7 @@ import type { Env } from '../types.js';
 import * as utsLocalCredentials from '../uts-local-credentials.js';
 import { PREVIEW_SESSION_MISSING_TEXT } from './container-port-fetch.js';
 import * as utsSession from './uts-session.js';
+import * as sandboxAuth from '../v1/auth.js';
 import {
   PREVIEW_ENTER_PATH,
   PREVIEW_TICKET_USED_TEXT,
@@ -850,6 +851,80 @@ describe('preview workspace resolution errors', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('1');
     expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+});
+
+describe('sandbox v1 preview entry', () => {
+  const generation = 'allocation-1';
+  const credential = { kind: 'pat', patId: 'pat-1', exp: Math.floor(Date.now() / 1000) + 300 };
+  const entry = (organizationId?: string) => {
+    const ticket = workspaceEntryTicket({
+      allocationGeneration: generation,
+      credential,
+      organizationId,
+    });
+    return new Request(`${WORKTREE_ORIGIN}${PREVIEW_ENTER_PATH}?ticket=${ticket}`);
+  };
+  const target: ResolvedPreviewTarget = {
+    status: 'ok',
+    coordinates: FENCE,
+    allocationGeneration: generation,
+  };
+
+  it.each([undefined, crypto.randomUUID()])(
+    'opens a workspace without consulting a chat for organization %s',
+    async organizationId => {
+      const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+      const { deps, getSessionStub, resolveWorkspaceTarget } = fixture({ workspaceTarget: target });
+      try {
+        const response = await handlePreviewRequest(entry(organizationId), env, deps);
+        expect(response.status).toBe(303);
+        expect(response.headers.get('set-cookie')).toContain(PREVIEW_COOKIE_NAME);
+        expect(proof).toHaveBeenCalledWith(
+          env,
+          { userId: 'user-1', orgId: organizationId ?? null },
+          credential,
+          undefined
+        );
+        expect(resolveWorkspaceTarget).toHaveBeenCalledWith(
+          expect.objectContaining({
+            worktreeId: WORKTREE_ID,
+            expectedOrganizationId: organizationId ?? null,
+          })
+        );
+        expect(getSessionStub).not.toHaveBeenCalled();
+      } finally {
+        proof.mockRestore();
+      }
+    }
+  );
+
+  it.each([
+    ['stopped', { status: 'not_running' }, true, 409],
+    ['replaced', { ...target, allocationGeneration: 'allocation-2' }, true, 409],
+    ['revoked', target, false, 401],
+  ] as const)(
+    'refuses a %s entry without consuming its ticket',
+    async (_name, workspaceTarget, live, status) => {
+      const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(live);
+      const { deps, consumeTicketNonce } = fixture({ workspaceTarget });
+      try {
+        const response = await handlePreviewRequest(entry(), env, deps);
+        expect(response.status).toBe(status);
+        expect(response.headers.get('set-cookie')).toBeNull();
+        expect(consumeTicketNonce).not.toHaveBeenCalled();
+      } finally {
+        proof.mockRestore();
+      }
+    }
+  );
+
+  it('refuses an unfurl HEAD on the open hop', async () => {
+    const ticket = workspaceEntryTicket({ allocationGeneration: generation, credential });
+    const request = new Request(`https://worker.example.test/preview/open?ticket=${ticket}`, {
+      method: 'HEAD',
+    });
+    expect((await handlePreviewOpen(request, env)).status).toBe(405);
   });
 });
 

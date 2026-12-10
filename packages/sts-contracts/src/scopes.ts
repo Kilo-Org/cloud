@@ -909,6 +909,15 @@ export const STS_UTS_BOT_KEY_LOOKUP = {
   audience: 'uts',
   scope: 'uts:bot-keys.lookup',
 } as const;
+/**
+ * Hash-only lookup of a `/v1` Sandbox API PAT on the UTS issuer. The Cloud Agent workload grants
+ * it, and the route answers only the three `cloud-agent-next:sandboxes.v1.*` targets, so that
+ * workload never resolves an inference PAT and the gateway never reaches the sandbox route.
+ */
+export const STS_UTS_SANDBOX_PAT_LOOKUP = {
+  audience: 'uts',
+  scope: 'uts:sandbox-pats.lookup',
+} as const;
 export const STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT = {
   audience: 'uts',
   scope: 'uts:selected-organization-grants.current',
@@ -1079,6 +1088,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_UTS_PREVIEW_SESSION_VERIFY,
   STS_UTS_PAT_LOOKUP,
   STS_UTS_BOT_KEY_LOOKUP,
+  STS_UTS_SANDBOX_PAT_LOOKUP,
   STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT,
   STS_UTS_SIGNUP_JA4_WRITE,
   STS_SECURE_PROXY_FORWARD,

@@ -4,12 +4,19 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEven
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Check, Clock, Copy, KeyRound, Plus, Trash2 } from 'lucide-react';
-import { KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
+import { KILO_GATEWAY_INFERENCE_SCOPE, SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,7 +35,27 @@ import {
   CredentialListSchema,
   CredentialSecretSchema,
   type CredentialRow,
+  type CredentialScope,
 } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
+
+/**
+ * The user-facing name of a token scope. One token carries exactly one scope, so the card shows
+ * which capability each row holds rather than a raw scope string.
+ */
+function scopeLabel(scope: string): string {
+  switch (scope) {
+    case KILO_GATEWAY_INFERENCE_SCOPE:
+      return 'Inference';
+    case SANDBOX_V1_SCOPES.read:
+      return 'Sandboxes: read-only';
+    case SANDBOX_V1_SCOPES.use:
+      return 'Sandboxes: full workflow';
+    case SANDBOX_V1_SCOPES.config:
+      return 'Sandboxes: environments and profiles';
+    default:
+      return scope;
+  }
+}
 
 type Load =
   | { status: 'loading' }
@@ -73,6 +100,7 @@ export function AccountCredentialsCard({
   sessionRef,
   canSignIn,
   utsSetupAllowed = true,
+  sandboxScopesAllowed = false,
   freshSetupPath = '/api/auth/uts/start',
 }: {
   orgId?: string;
@@ -80,10 +108,12 @@ export function AccountCredentialsCard({
   canSignIn: boolean;
   /** False when the cohort has not selected this browser for a fresh UTS setup. */
   utsSetupAllowed?: boolean;
+  sandboxScopesAllowed?: boolean;
   /** The fresh setup link: the original direct start while no cohort stage is on. */
   freshSetupPath?: string;
 }) {
   const organization = orgId !== undefined;
+  const showSandboxScopes = !organization && sandboxScopesAllowed;
   const fieldId = useId();
   const endpoint = organization ? `/api/organizations/${orgId}/bot-keys` : '/api/account/pats';
   const title = organization ? 'Organization bot keys' : 'Personal access tokens';
@@ -97,6 +127,7 @@ export function AccountCredentialsCard({
   const [createOpen, setCreateOpen] = useState<boolean | null>(null);
   const [days, setDays] = useState('90');
   const [name, setName] = useState('');
+  const [scope, setScope] = useState<CredentialScope>(KILO_GATEWAY_INFERENCE_SCOPE);
   const lifetime = useRef<AbortController | null>(null);
   const busy = useRef(false);
   const restoreCreateFocus = useRef(false);
@@ -218,7 +249,7 @@ export function AccountCredentialsCard({
 
   async function changeKey(
     change:
-      | { action: 'create'; name: string; days: number | undefined }
+      | { action: 'create'; name: string; days: number | undefined; scope: CredentialScope }
       | { action: 'revoke' | 'keep'; id: string }
   ) {
     const signal = lifetime.current?.signal;
@@ -234,6 +265,7 @@ export function AccountCredentialsCard({
         const result = CreateCredentialSchema.safeParse({
           name: change.name,
           ...(change.days === undefined ? {} : { expires_in_days: change.days }),
+          scope: showSandboxScopes ? change.scope : KILO_GATEWAY_INFERENCE_SCOPE,
         });
         if (!result.success) {
           setChangeState({
@@ -297,6 +329,7 @@ export function AccountCredentialsCard({
       action: 'create',
       name,
       days: days === '' ? undefined : Number(days),
+      scope,
     });
   }
 
@@ -505,11 +538,44 @@ export function AccountCredentialsCard({
                       />
                     </div>
                     <p className="text-muted-foreground text-xs">
-                      Scope: <code className="font-mono">{KILO_GATEWAY_INFERENCE_SCOPE}</code> · Max
-                      365 days
+                      Scope:{' '}
+                      <code className="font-mono">
+                        {showSandboxScopes ? scope : KILO_GATEWAY_INFERENCE_SCOPE}
+                      </code>{' '}
+                      · Max 365 days
                     </p>
                   </div>
                 </div>
+                {showSandboxScopes && (
+                  <div className="space-y-1.5">
+                    <Label id={`${fieldId}-scope-label`}>Scope</Label>
+                    <Select
+                      value={scope}
+                      onValueChange={value => setScope(value as CredentialScope)}
+                    >
+                      <SelectTrigger
+                        aria-labelledby={`${fieldId}-scope-label`}
+                        className="min-h-11 w-full"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={KILO_GATEWAY_INFERENCE_SCOPE}>Inference</SelectItem>
+                        <SelectItem value={SANDBOX_V1_SCOPES.read}>Sandboxes: read-only</SelectItem>
+                        <SelectItem value={SANDBOX_V1_SCOPES.use}>
+                          Sandboxes: full workflow
+                        </SelectItem>
+                        <SelectItem value={SANDBOX_V1_SCOPES.config}>
+                          Sandboxes: environments and profiles
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="text-muted-foreground text-xs">
+                      One scope per token. Sandbox scopes are available only when enabled for your
+                      account.
+                    </p>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <Button
                     type="button"
@@ -570,7 +636,7 @@ export function AccountCredentialsCard({
                             className="border-border bg-card text-muted-foreground font-normal"
                             title={key.scope}
                           >
-                            {key.scope === KILO_GATEWAY_INFERENCE_SCOPE ? 'Inference' : key.scope}
+                            {scopeLabel(key.scope)}
                           </Badge>
                           {(expiresAt <= now || daysLeft <= EXPIRY_SOON_DAYS) && (
                             <Badge variant={expiresAt <= now ? 'destructive' : 'warning'}>

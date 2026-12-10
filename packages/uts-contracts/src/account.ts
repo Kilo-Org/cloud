@@ -154,6 +154,13 @@ export type UtsPatLookupResult = z.infer<typeof UtsPatLookupResultSchema>;
 export type PatLookupBinding = { lookup(hash: string, signal?: AbortSignal): Promise<unknown> };
 
 /**
+ * HTTPS lookup for the `/v1` Sandbox API PATs (design 2.1). A credential resolves only when its
+ * audience is `cloud-agent-next` and its scope is one of the three sandbox capabilities, so the
+ * Cloud Agent workload never resolves an inference PAT and the gateway never calls this route.
+ */
+export const UTS_SANDBOX_PAT_LOOKUP_PATH = '/internal/sandbox-pats/lookup';
+
+/**
  * HTTPS lookup for org bot keys (design 5.3, 7): the same hash-only shape as the PAT lookup, for a
  * credential that belongs to an organization instead of a person. `not_found` covers unknown,
  * revoked, expired and flagged keys past their seven-day cutoff.

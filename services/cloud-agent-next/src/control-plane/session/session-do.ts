@@ -3703,6 +3703,36 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Interrupts only the turn that is executing now. Later queued messages stay queued, so an
+   * operator can stop one bad turn without cancelling the work behind it. A chat with nothing
+   * accepted answers `interrupted: false` and changes nothing.
+   */
+  async interrupt(): Promise<{ interrupted: boolean }> {
+    await this.initialized;
+    return this.enqueue('interrupt', async () => {
+      if (this.registration === null) return { interrupted: false };
+      const accepted = this.messages
+        .filter(message => message.state === 'accepted')
+        .map(message => message.messageId);
+      if (accepted.length === 0) return { interrupted: false };
+      this.worktreeChanges.markInterrupted();
+      await this.settleMessages(accepted, 'cancelled', 'interrupted');
+      const peer = this.sandboxPeer();
+      if (peer !== null) {
+        try {
+          const pass = this.transportPass();
+          await withCallScope({ deadlineAt: pass.deadlineAt }, () =>
+            (this.sandboxPeer(pass.deadlineAt) ?? peer).abort({ sessionId: this.sessionId })
+          );
+        } catch {
+          // Abort is best effort; the cancelled message and the wrapper's own turn close stand.
+        }
+      }
+      return { interrupted: true };
+    });
+  }
+
   private async stopBotRuntime(): Promise<
     { interrupted: boolean } | { state: 'workspace-stop-retry' }
   > {
@@ -4471,6 +4501,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           if (setupEvent.success) this.recordSetupEvent(setupEvent.data);
           continue;
         }
+        if (await this.rejectUnattendedInteraction(event)) {
+          if (receiptKey !== undefined) this.ctx.storage.kv.put(receiptKey, index + 1);
+          continue;
+        }
         const next = applyPendingInteractionEvent(this.pendingInteractions, event);
         if (next !== undefined && next !== this.pendingInteractions) {
           const questionId = event.properties.id;
@@ -4517,6 +4551,28 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         this.worktreeChanges.onEvent(event.type, event.properties);
       }
     });
+  }
+
+  private async rejectUnattendedInteraction(event: {
+    type: string;
+    properties: Record<string, unknown>;
+  }): Promise<boolean> {
+    if (event.type !== 'question.asked' && event.type !== 'permission.asked') return false;
+    const message = this.messages.find(item => item.state === 'accepted');
+    if (message?.intent.unattendedMode !== 'fail' || typeof event.properties.id !== 'string')
+      return false;
+    const id = event.properties.id;
+    const reply: ControlPlaneAnswerReply =
+      event.type === 'question.asked'
+        ? { action: 'reject', questionId: id }
+        : { action: 'permission', permissionId: id, response: 'reject' };
+    if ((await this.forwardToLiveTurn(reply)) !== 'sent') {
+      await this.settleMessages([message.messageId], 'failed', 'unattended_interaction');
+      await this.sandboxPeer()
+        ?.abort({ sessionId: this.sessionId })
+        .catch(() => undefined);
+    }
+    return true;
   }
 
   async onOutcome(outcome: ControlPlaneOutcome): Promise<void> {
@@ -6482,6 +6538,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         });
       }
       this.recordDeliveredRuntimeHarness();
+      await this.armAlarm();
+      return;
+    }
+    if (result === 'compute_not_entitled') {
+      await this.settleMessages(
+        queued.map(message => message.messageId),
+        'failed',
+        result
+      );
+      await this.endTransportWindow();
       await this.armAlarm();
       return;
     }

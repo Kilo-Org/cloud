@@ -1,0 +1,583 @@
+import { and, eq, isNull } from 'drizzle-orm';
+import {
+  CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION,
+  getSandboxAllocationInstance,
+  type SandboxAllocation,
+} from '@kilocode/worker-utils/sandbox-allocation';
+import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { readSandboxV1Allowlist, sandboxV1AllowlistAdmits } from '@kilocode/uts-contracts';
+import { cloud_agent_worktrees } from '@kilocode/db/schema';
+import { readEnvironmentReference, verifyProfileOwnership } from '@kilocode/cloud-agent-profile';
+import { TRPCError } from '@trpc/server';
+import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
+import { getPgDb } from '../db/pg.js';
+import { validateBalanceOnly } from '../balance-validation.js';
+import { billingModeForOwner } from '../sandbox-selection.js';
+import { containersBillingIdentity } from '../container-usage-context.js';
+import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import type { SandboxProviderBinding } from '../sandbox-provider-binding.js';
+import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
+import { byocOwnerFields, type ByocOwner } from '../byoc/owner.js';
+import { ByocAwsProviderError, fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
+import {
+  ByocCredentialResolverError,
+  fetchByocVercelEnrollment,
+  fetchByocVercelEnrollmentForUser,
+} from '../byoc/vercel-credential-resolver.js';
+import type { Env } from '../types.js';
+import { V1Failure, forbidden, invalid } from './errors.js';
+
+/** The caller of one `/v1` request, after both auth ports agree on it. */
+export type V1Principal = { userId: string; orgId: string | null };
+
+export type V1Provider = 'aws-ec2' | 'vercel' | 'kilo-managed';
+export type V1Size = 'small' | 'medium' | 'large';
+
+/** A resolved, admitted placement: the concrete allocation and the binding it runs on. */
+export type V1ResolvedPlacement = {
+  provider: V1Provider;
+  allocation: SandboxAllocation;
+  binding: SandboxProviderBinding;
+};
+
+/**
+ * The one provider table: each provider lists only the sizes that select a distinct allocation.
+ * A size absent here is refused instead of silently sharing another size's allocation, so an
+ * accepted size always reads back as itself.
+ */
+export const PROVIDER_SIZES: Readonly<
+  Record<V1Provider, Readonly<Partial<Record<V1Size, SandboxAllocation>>>>
+> = {
+  'aws-ec2': {
+    small: 'aws-ec2-4g',
+    medium: 'aws-ec2-8g',
+    large: 'aws-ec2-16g',
+  },
+  vercel: {
+    small: 'vercel-small',
+    large: 'vercel-large',
+  },
+  'kilo-managed': {
+    small: 'cloudflare-containers-standard-3',
+    large: 'cloudflare-containers-standard-4',
+  },
+};
+
+const SIZE_BY_ALLOCATION: ReadonlyMap<string, V1Size> = new Map(
+  Object.values(PROVIDER_SIZES).flatMap(bySize =>
+    Object.entries(bySize).map(([size, allocation]) => [allocation, size as V1Size] as const)
+  )
+);
+
+/** The public size one allocation selects, for a sandbox read. */
+export function sizeOf(allocation: string | null): V1Size | null {
+  return allocation === null ? null : (SIZE_BY_ALLOCATION.get(allocation) ?? null);
+}
+
+/** How long one payer's entitlement reads stay cached in the isolate. */
+const ENTITLEMENT_TTL_MS = 60_000;
+const ENTITLEMENT_CACHE_LIMIT = 1024;
+const entitlementCache = new Map<string, { credentialId: string | null; at: number }>();
+
+function logRefusal(
+  event: string,
+  fields: Record<string, string | number | boolean | null | undefined>
+): void {
+  logControlDiagnostic(event, fields, 'warn');
+}
+
+export function sandboxV1Enabled(env: Env, principal: V1Principal): boolean {
+  return sandboxV1AllowlistAdmits(
+    readSandboxV1Allowlist(env.SANDBOX_V1_ENABLED_IDS),
+    principal.userId,
+    principal.orgId
+  );
+}
+
+/** The rollout gate: refuse before any PG or DO write, and log one structured refusal. */
+export function assertSandboxV1Enabled(env: Env, principal: V1Principal): void {
+  if (sandboxV1Enabled(env, principal)) return;
+  logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+    reason: 'rollout_not_enabled',
+    hasOrganization: principal.orgId !== null,
+  });
+  throw forbidden('sandbox_v1_not_enabled', 'The sandbox API is not enabled for this account');
+}
+
+/**
+ * The live account gate. It reads the app account directly, never through the container
+ * concurrency switch, so a blocked account cannot keep running compute.
+ */
+export async function assertAccountHealthy(env: Env, userId: string): Promise<void> {
+  let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
+  try {
+    account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
+  } catch {
+    throw new V1Failure(503, 'account_check_unavailable', 'Account status is unavailable', {
+      retryable: true,
+      retryAfterSeconds: 2,
+    });
+  }
+  if (!account || account.blocked) {
+    logRefusal('cloud_agent_sandbox_v1_admission_refused', { reason: 'account_blocked' });
+    throw forbidden('account_blocked', 'The account cannot use sandbox compute');
+  }
+}
+
+/** The billing service a managed containers allocation is metered under. */
+export function managedComputeService(allocation: SandboxAllocation | undefined): string | null {
+  const instance = getSandboxAllocationInstance(
+    allocation ?? CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION
+  );
+  return instance === undefined ? null : containersBillingIdentity(instance).service;
+}
+
+async function managedComputePaid(
+  env: Env,
+  principal: V1Principal,
+  allocation?: SandboxAllocation
+): Promise<boolean> {
+  const managed = readSandboxV1Allowlist(env.SANDBOX_V1_MANAGED_COMPUTE_IDS);
+  if (sandboxV1AllowlistAdmits(managed, principal.userId, principal.orgId)) return true;
+  const service = managedComputeService(allocation);
+  if (service === null) return false;
+  try {
+    return (
+      (await billingModeForOwner(
+        env,
+        {
+          userId: principal.userId,
+          ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
+        },
+        service
+      )) === 'paid'
+    );
+  } catch {
+    throw new V1Failure(
+      503,
+      'billing_policy_unavailable',
+      'Compute billing eligibility is unavailable',
+      { retryable: true, retryAfterSeconds: 2 }
+    );
+  }
+}
+
+function byocOwner(principal: V1Principal): ByocOwner {
+  return principal.orgId === null
+    ? { userId: principal.userId }
+    : { organizationId: principal.orgId };
+}
+
+/**
+ * The BYOC entitlement of a provider, cached briefly. A ready connection names the exact
+ * credential the binding carries; an unenrolled or unfinished connection is not entitled.
+ * A backend failure that a retry can fix leaves the connection unknown: it throws instead of
+ * reading an unknown answer as "not entitled", so a lease recheck retries it within its window
+ * rather than stopping a healthy sandbox.
+ */
+async function byocEntitlement(
+  env: Env,
+  principal: V1Principal,
+  provider: 'aws-ec2' | 'vercel'
+): Promise<{ credentialId: string; owner: ByocOwner } | null> {
+  const key = `${env.ENVIRONMENT}:${provider}:${principal.orgId ?? `user:${principal.userId}`}`;
+  const cached = entitlementCache.get(key);
+  if (cached !== undefined && Date.now() - cached.at < ENTITLEMENT_TTL_MS) {
+    return cached.credentialId === null
+      ? null
+      : { credentialId: cached.credentialId, owner: byocOwner(principal) };
+  }
+  try {
+    const owner = byocOwner(principal);
+    let credentialId: string | null = null;
+    if (provider === 'aws-ec2') {
+      const connection = await fetchAwsByocConnection(env, owner);
+      credentialId = connection.setupStatus === 'ready' ? connection.credentialId : null;
+    } else {
+      const enrollment =
+        principal.orgId === null
+          ? await fetchByocVercelEnrollmentForUser(env, principal.userId)
+          : await fetchByocVercelEnrollment(env, principal.orgId);
+      credentialId = enrollment.setupStatus === 'ready' ? enrollment.credentialId : null;
+    }
+    entitlementCache.delete(key);
+    if (entitlementCache.size >= ENTITLEMENT_CACHE_LIMIT) {
+      const oldest = entitlementCache.keys().next();
+      if (!oldest.done) entitlementCache.delete(oldest.value);
+    }
+    entitlementCache.set(key, { credentialId, at: Date.now() });
+    return credentialId === null ? null : { credentialId, owner };
+  } catch (error) {
+    entitlementCache.delete(key);
+    if (byocLookupUnknown(error)) throw byocUnknownFailure();
+    return null;
+  }
+}
+
+/** The retryable refusal one BYOC lookup that cannot confirm its state answers. */
+function byocUnknownFailure(): V1Failure {
+  return new V1Failure(
+    503,
+    'byoc_entitlement_unavailable',
+    'The compute connection state is unavailable',
+    { retryable: true, retryAfterSeconds: 2 }
+  );
+}
+
+/** A lookup failure a retry can fix: the connection state is unknown, not absent. */
+function byocLookupUnknown(error: unknown): boolean {
+  return (
+    (error instanceof ByocAwsProviderError && error.retryable) ||
+    error instanceof ByocCredentialResolverError
+  );
+}
+
+/** A provider listing omits a provider whose connection state is unknown right now. */
+async function byocReady(
+  env: Env,
+  principal: V1Principal,
+  provider: 'aws-ec2' | 'vercel'
+): Promise<{ credentialId: string; owner: ByocOwner } | null> {
+  try {
+    return await byocEntitlement(env, principal, provider);
+  } catch {
+    return null;
+  }
+}
+
+function resolveAllocation(
+  provider: V1Provider,
+  size: V1Size | undefined
+): SandboxAllocation | null {
+  return PROVIDER_SIZES[provider][size ?? 'small'] ?? null;
+}
+
+/**
+ * Resolves the exact final placement and proves it entitled. There is no free fallback: a
+ * caller without BYOC or a managed-compute grant is refused before any write.
+ */
+export async function resolvePlacement(
+  env: Env,
+  principal: V1Principal,
+  requested: { provider?: V1Provider; size?: V1Size }
+): Promise<V1ResolvedPlacement> {
+  const selection =
+    requested.provider === undefined
+      ? await defaultPlacement(env, principal, requested.size)
+      : { provider: requested.provider };
+  if ('refusal' in selection) {
+    logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+      reason: selection.refusal,
+      hasOrganization: principal.orgId !== null,
+    });
+    if (selection.refusal === 'unsupported_size') {
+      throw invalid('unsupported_size', 'No entitled provider supports the requested size');
+    }
+    throw forbidden(
+      'byoc_or_paid_compute_required',
+      'Sandbox compute requires a ready BYOC connection or paid managed compute'
+    );
+  }
+  const provider = selection.provider;
+  const allocation = resolveAllocation(provider, requested.size);
+  if (allocation === null) {
+    logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+      reason: 'unsupported_size',
+      provider,
+      hasOrganization: principal.orgId !== null,
+    });
+    throw invalid(
+      'unsupported_size',
+      `The ${provider} provider supports sizes ${Object.keys(PROVIDER_SIZES[provider]).join(', ')}`
+    );
+  }
+  if (provider === 'kilo-managed') {
+    if (!(await managedComputePaid(env, principal, allocation))) {
+      logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+        reason: 'managed_compute_not_paid',
+        hasOrganization: principal.orgId !== null,
+      });
+      throw forbidden(
+        'byoc_or_paid_compute_required',
+        'Sandbox compute requires a ready BYOC connection or paid managed compute'
+      );
+    }
+    return { provider, allocation, binding: { kind: 'cloudflare-containers' } };
+  }
+  const byoc = await byocEntitlement(env, principal, provider);
+  if (byoc === null) {
+    logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+      reason: 'byoc_not_ready',
+      provider,
+      hasOrganization: principal.orgId !== null,
+    });
+    throw forbidden(
+      'byoc_or_paid_compute_required',
+      'Sandbox compute requires a ready BYOC connection or paid managed compute'
+    );
+  }
+  return {
+    provider,
+    allocation,
+    binding: {
+      kind: provider,
+      source: { kind: 'byoc', ...byocOwnerFields(byoc.owner), credentialId: byoc.credentialId },
+    } as SandboxProviderBinding,
+  };
+}
+
+type DefaultPlacement =
+  | { provider: V1Provider }
+  | { refusal: 'unsupported_size' | 'no_entitled_provider' };
+
+/**
+ * The provider a new create picks when the caller names none. Only providers that can serve the
+ * requested size are candidates, so a compatible lookup that is unknown answers a retryable
+ * refusal instead of falling through to a provider that would refuse the size. When some provider
+ * is entitled but none supports the size, the request is refused as unsupported; when nothing is
+ * entitled, compute is refused. Explicit providers and adopted bindings never come here.
+ */
+async function defaultPlacement(
+  env: Env,
+  principal: V1Principal,
+  size: V1Size | undefined
+): Promise<DefaultPlacement> {
+  let unknown = false;
+  let entitled = false;
+  for (const provider of ['aws-ec2', 'vercel', 'kilo-managed'] as const) {
+    let isEntitled: boolean;
+    if (provider === 'kilo-managed') {
+      isEntitled = await managedComputePaid(env, principal);
+    } else {
+      try {
+        isEntitled = (await byocEntitlement(env, principal, provider)) !== null;
+      } catch (error) {
+        if (!(error instanceof V1Failure)) throw error;
+        // Only a provider that could serve the size makes the answer retryable; an unknown
+        // lookup of an incompatible provider cannot change the outcome, so it stays definitive.
+        if (resolveAllocation(provider, size) !== null) unknown = true;
+        continue;
+      }
+    }
+    if (!isEntitled) continue;
+    entitled = true;
+    if (resolveAllocation(provider, size) !== null) return { provider };
+  }
+  if (unknown) throw byocUnknownFailure();
+  return { refusal: entitled ? 'unsupported_size' : 'no_entitled_provider' };
+}
+
+/** Which public providers are entitled right now, for `GET /v1/sandboxes/options`. */
+export async function entitledProviders(
+  env: Env,
+  principal: V1Principal
+): Promise<Array<{ provider: V1Provider; persistence: 'durable' | 'ephemeral' }>> {
+  const providers: Array<{ provider: V1Provider; persistence: 'durable' | 'ephemeral' }> = [];
+  if (await byocReady(env, principal, 'aws-ec2'))
+    providers.push({ provider: 'aws-ec2', persistence: 'durable' });
+  if (await byocReady(env, principal, 'vercel'))
+    providers.push({ provider: 'vercel', persistence: 'ephemeral' });
+  if (await managedComputePaid(env, principal))
+    providers.push({ provider: 'kilo-managed', persistence: 'durable' });
+  return providers;
+}
+
+export const sandboxWorkspaceFields = {
+  worktreeId: cloud_agent_worktrees.worktree_id,
+  userId: cloud_agent_worktrees.kilo_user_id,
+  orgId: cloud_agent_worktrees.organization_id,
+  runtimeLocations: cloud_agent_worktrees.runtime_locations,
+  gitUrl: cloud_agent_worktrees.git_url,
+  gitBranch: cloud_agent_worktrees.git_branch,
+  deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
+  deletionCompletedAt: cloud_agent_worktrees.deletion_completed_at,
+  createdAt: cloud_agent_worktrees.created_at,
+  updatedAt: cloud_agent_worktrees.updated_at,
+};
+
+export type V1WorkspaceRow = NonNullable<Awaited<ReturnType<typeof loadWorkspaceForOwner>>>;
+
+export function sandboxOwnerScope(principal: V1Principal) {
+  return and(
+    eq(cloud_agent_worktrees.version, 2),
+    eq(cloud_agent_worktrees.kilo_user_id, principal.userId),
+    principal.orgId === null
+      ? isNull(cloud_agent_worktrees.organization_id)
+      : eq(cloud_agent_worktrees.organization_id, principal.orgId)
+  );
+}
+
+/** Loads a workspace-first row for the exact owner and tenant. */
+export async function loadWorkspaceForOwner(env: Env, principal: V1Principal, worktreeId: string) {
+  const [row] = await getPgDb(env)
+    .select(sandboxWorkspaceFields)
+    .from(cloud_agent_worktrees)
+    .where(and(sandboxOwnerScope(principal), eq(cloud_agent_worktrees.worktree_id, worktreeId)))
+    .limit(1);
+  return row ?? null;
+}
+
+/**
+ * Validates environment and profile references in the caller's own tenant before the request is
+ * deferred or claimed. A reference outside the caller's tenant is a definitive refusal, so a
+ * foreign ID never reaches the ledger or a later PR's environment-backed execution.
+ */
+export async function assertWorkspaceInputOwnership(
+  env: Env,
+  principal: V1Principal,
+  input: { environmentId?: string; profileId?: string }
+): Promise<void> {
+  if (input.environmentId === undefined && input.profileId === undefined) return;
+  const db = getPgDb(env);
+  const owner =
+    principal.orgId === null
+      ? { type: 'user' as const, id: principal.userId }
+      : { type: 'organization' as const, id: principal.orgId };
+  if (input.environmentId !== undefined) {
+    const environment = await readEnvironmentReference(db, input.environmentId);
+    if (
+      environment === null ||
+      environment.owner.type !== owner.type ||
+      environment.owner.id !== owner.id
+    ) {
+      logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+        reason: 'environment_access_denied',
+        reference: 'environment',
+        hasOrganization: principal.orgId !== null,
+      });
+      throw forbidden(
+        'environment_access_denied',
+        'The environment is unavailable to this account'
+      );
+    }
+  }
+  if (input.profileId !== undefined) {
+    try {
+      await verifyProfileOwnership(db, input.profileId, owner);
+    } catch (error) {
+      if (error instanceof TRPCError && error.code === 'NOT_FOUND') {
+        logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+          reason: 'profile_access_denied',
+          reference: 'profile',
+          hasOrganization: principal.orgId !== null,
+        });
+        throw forbidden('profile_access_denied', 'The profile is unavailable to this account');
+      }
+      throw error;
+    }
+  }
+}
+
+/** Rechecks the adopted placement before a request uses compute. */
+export async function assertWorkspaceEntitled(
+  env: Env,
+  principal: V1Principal,
+  workspace: WorkspaceSpecRecord | null
+): Promise<void> {
+  if (workspace === null) {
+    throw new V1Failure(409, 'workspace_not_ready', 'The workspace has no adopted placement', {
+      retryable: true,
+    });
+  }
+  const result = await checkWorkspacePlacement(workspace.spec, env, principal);
+  if (result.ok) return;
+  logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+    reason: result.reason,
+    phase: 'workspace',
+  });
+  if (
+    result.reason === 'workspace_binding_invalid' ||
+    result.reason === 'workspace_binding_retired'
+  ) {
+    throw forbidden('workspace_not_programmable', 'This workspace has no admitted placement');
+  }
+  throw forbidden(
+    'byoc_or_paid_compute_required',
+    'Sandbox compute requires a ready BYOC connection or paid managed compute'
+  );
+}
+
+/**
+ * The authoritative physical-allocation recheck. It runs inside the Sandbox DO, from the
+ * persisted workspace spec, so an alarm flush, a wakeup or a stored route cannot create compute
+ * the API would refuse.
+ */
+export async function admitWorkspaceCompute(input: {
+  env: Env;
+  owner: { userId: string; orgId: string | null };
+  providerBinding: unknown;
+  allocation: string | null;
+}): Promise<{ ok: true } | { ok: false; reason: string; retryable?: true }> {
+  const principal = { userId: input.owner.userId, orgId: input.owner.orgId };
+  if (!sandboxV1Enabled(input.env, principal)) return { ok: false, reason: 'rollout_not_enabled' };
+  try {
+    await assertAccountHealthy(input.env, input.owner.userId);
+    return await checkWorkspacePlacement(input, input.env, principal);
+  } catch (error) {
+    if (error instanceof V1Failure) {
+      return {
+        ok: false,
+        reason: error.code,
+        ...(error.status === 503 ? { retryable: true } : {}),
+      };
+    }
+    throw error;
+  }
+}
+
+async function checkWorkspacePlacement(
+  input: { providerBinding: unknown; allocation: string | null },
+  env: Env,
+  principal: V1Principal
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const parsed = SandboxProviderBindingSchema.safeParse(input.providerBinding);
+  if (!parsed.success) return { ok: false, reason: 'workspace_binding_invalid' };
+  const binding = parsed.data;
+  if (binding.kind === 'cloudflare-containers') {
+    return (await managedComputePaid(
+      env,
+      principal,
+      input.allocation as SandboxAllocation | undefined
+    ))
+      ? { ok: true }
+      : { ok: false, reason: 'managed_compute_not_paid' };
+  }
+  if (binding.kind === 'aws-ec2' || binding.kind === 'vercel') {
+    const credentialId =
+      binding.kind === 'aws-ec2'
+        ? binding.source.credentialId
+        : binding.source.kind === 'byoc'
+          ? binding.source.credentialId
+          : null;
+    const ready =
+      credentialId === null ? null : await byocEntitlement(env, principal, binding.kind);
+    return ready !== null && ready.credentialId === credentialId
+      ? { ok: true }
+      : { ok: false, reason: 'byoc_not_ready' };
+  }
+  return { ok: false, reason: 'workspace_binding_retired' };
+}
+
+/**
+ * The $1 minimum balance check on billable chat turns and builds. The token is the
+ * Worker-internal credential the request already derived; it never leaves the Worker.
+ */
+export async function assertBillableBalance(
+  env: Env,
+  token: string,
+  orgId: string | null
+): Promise<void> {
+  const result = await validateBalanceOnly(token, orgId ?? undefined, env);
+  if (result.success) return;
+  logRefusal('cloud_agent_sandbox_v1_balance_refused', {
+    status: result.status,
+    hasOrganization: orgId !== null,
+  });
+  if (result.status === 402) {
+    throw new V1Failure(402, 'insufficient_credits', 'Insufficient credits: $1 minimum required');
+  }
+  throw new V1Failure(503, 'balance_unavailable', 'The account balance is unavailable', {
+    retryable: true,
+    retryAfterSeconds: 2,
+  });
+}

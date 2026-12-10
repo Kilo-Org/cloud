@@ -75,6 +75,7 @@ const DARWIN_FLAGS: PlatformFlags = {
 
 const O_RDONLY = 0;
 const O_WRONLY = 1;
+const O_RDWR = 2;
 
 type Libc = {
   openat(dirfd: number, name: Buffer, flags: number, mode: number): number;
@@ -83,6 +84,13 @@ type Libc = {
   fchmod(fd: number, mode: number): number;
   mkdirat(dirfd: number, name: Buffer, mode: number): number;
   renameat(oldDirFd: number, oldName: Buffer, newDirFd: number, newName: Buffer): number;
+  linkat(
+    oldDirFd: number,
+    oldName: Buffer,
+    newDirFd: number,
+    newName: Buffer,
+    flags: number
+  ): number;
   unlinkat(dirfd: number, name: Buffer, flags: number): number;
 };
 
@@ -131,6 +139,10 @@ export function loadLibc(): Libc | null {
           args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.ptr],
           returns: FFIType.i32,
         },
+        linkat: {
+          args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.ptr, FFIType.i32],
+          returns: FFIType.i32,
+        },
         unlinkat: {
           args: [FFIType.i32, FFIType.ptr, FFIType.i32],
           returns: FFIType.i32,
@@ -161,6 +173,8 @@ export class SandboxFileError extends Error {
     readonly reason:
       | 'ENOENT'
       | 'EEXIST'
+      | 'EFBIG'
+      | 'EIO'
       | 'ENOTEMPTY'
       | 'ELOOP'
       | 'ENOTDIR'
@@ -188,7 +202,11 @@ export function sandboxFileError(error: unknown): ControlPlaneRequestError {
         : 'EIO';
   switch (reason) {
     case 'ENOENT':
-      return { code: 'not_found', message: 'The path does not exist', retryable: false };
+      return {
+        code: 'not_found',
+        message: error instanceof SandboxFileError ? error.message : 'The path does not exist',
+        retryable: false,
+      };
     case 'EEXIST':
     case 'ENOTEMPTY':
       return { code: 'conflict', message: 'The path already exists', retryable: false };
@@ -199,6 +217,8 @@ export function sandboxFileError(error: unknown): ControlPlaneRequestError {
       return { code: 'invalid_path', message: 'The path is not allowed', retryable: false };
     case 'EACCES':
       return { code: 'permission_denied', message: 'The path is not allowed', retryable: false };
+    case 'EFBIG':
+      return { code: 'payload_too_large', message: 'Files are at most 10 MiB', retryable: false };
     case 'ENOSPC':
       return { code: 'unavailable', message: 'The workspace disk is full', retryable: true };
     case 'ENOSYS':
@@ -371,10 +391,15 @@ type WriteState = Pinned & {
   fd: number;
   written: number;
   size: number;
+  fileMode: ControlPlaneSandboxFileWriteBeginFrame['fileMode'];
+  /** The mode the caller named; absent means the publish decides it. */
+  mode: number | null;
   idleTimer: ReturnType<typeof setTimeout>;
 };
 
 const UPLOAD_IDLE_MS = 60_000;
+/** A staging file is private until the publish sets its final mode. */
+const STAGING_MODE = 0o600;
 const MAX_LIST_LIMIT = 1000;
 const MAX_TREE_ENTRIES = 10_000;
 
@@ -429,7 +454,12 @@ export class SandboxFiles {
       O_RDONLY | this.flags.O_DIRECTORY | this.flags.O_NOFOLLOW | this.flags.O_CLOEXEC,
       0
     );
-    if (fd < 0) throw new SandboxFileError('ENOTDIR', 'The directory could not be opened');
+    if (fd < 0) {
+      if (this.entryTypeAt(dirfd, name) === null) {
+        throw new SandboxFileError('ENOENT', 'The parent directory does not exist');
+      }
+      throw new SandboxFileError('ENOTDIR', 'The directory could not be opened');
+    }
     return fd;
   }
 
@@ -921,7 +951,7 @@ export class SandboxFiles {
     try {
       pin = this.pinParent(resolved);
       const leaf = resolved.segments.at(-1) as string;
-      if (this.entryTypeAt(pin.parentFd, leaf) === 'directory') {
+      if (frame.fileMode === undefined && this.entryTypeAt(pin.parentFd, leaf) === 'directory') {
         this.releasePin(pin);
         pin = null;
         return refuse(requestId, {
@@ -931,11 +961,15 @@ export class SandboxFiles {
         });
       }
       tempName = `.kilo-upload-${crypto.randomUUID()}`;
+      // Staging stays private while the upload is in flight; the publish sets the final mode.
       const fd = this.openLeafAt(
         pin.parentFd,
         tempName,
-        O_WRONLY | this.flags.O_CREAT | this.flags.O_EXCL | this.flags.O_NOFOLLOW,
-        frame.mode ?? 0o644
+        (frame.fileMode === 'append' ? O_RDWR : O_WRONLY) |
+          this.flags.O_CREAT |
+          this.flags.O_EXCL |
+          this.flags.O_NOFOLLOW,
+        STAGING_MODE
       );
       const idleTimer = setTimeout(
         () => this.abortWrite(requestId),
@@ -949,6 +983,8 @@ export class SandboxFiles {
         fd,
         written: 0,
         size: frame.size,
+        fileMode: frame.fileMode,
+        mode: frame.mode ?? null,
         idleTimer,
       });
       return ok(requestId, { size: 0 });
@@ -977,7 +1013,64 @@ export class SandboxFiles {
     if (chunk.byteLength > 0) state.idleTimer.refresh();
   }
 
-  /** Publishes the temp file with `renameat` inside the pinned parent. */
+  /**
+   * Merges an append target into the staging file and returns the merged size with the mode of
+   * the exact descriptor the target bytes were read from, so the publish keeps the target's
+   * permissions instead of sampling them before the merge.
+   */
+  private mergeAppend(state: WriteState): { size: number; mode: number } | null {
+    const entry = this.entryTypeAt(state.parentFd, state.leaf);
+    if (entry === null) return null;
+    if (entry !== 'file') throw new SandboxFileError('ELOOP', 'The path is not a regular file');
+    const fd = this.openLeafAt(
+      state.parentFd,
+      state.leaf,
+      O_RDONLY | this.flags.O_NOFOLLOW | this.flags.O_NONBLOCK
+    );
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile()) throw new SandboxFileError('ELOOP', 'The path is not a regular file');
+      const limit = this.maxBytes - state.size;
+      if (stat.size > limit) throw new SandboxFileError('EFBIG', 'The file is too large');
+      const previous = Buffer.alloc(stat.size + 1);
+      let size = 0;
+      while (size < previous.byteLength) {
+        const read = fs.readSync(fd, previous, size, previous.byteLength - size, size);
+        if (read === 0) break;
+        size += read;
+      }
+      if (size !== stat.size) throw new SandboxFileError('EIO', 'The file changed while reading');
+      const uploaded = Buffer.alloc(state.size);
+      let offset = 0;
+      while (offset < uploaded.byteLength) {
+        const read = fs.readSync(state.fd, uploaded, offset, uploaded.byteLength - offset, offset);
+        if (read <= 0) throw new SandboxFileError('EIO', 'The upload could not be read');
+        offset += read;
+      }
+      for (const [bytes, start] of [
+        [previous.subarray(0, size), 0],
+        [uploaded, size],
+      ] as const) {
+        let written = 0;
+        while (written < bytes.byteLength) {
+          const count = fs.writeSync(
+            state.fd,
+            bytes,
+            written,
+            bytes.byteLength - written,
+            start + written
+          );
+          if (count <= 0) throw new SandboxFileError('EIO', 'The append could not be written');
+          written += count;
+        }
+      }
+      return { size: size + state.size, mode: stat.mode & 0o777 };
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  /** Commits the write from its pinned parent without yielding between append read and publish. */
   endWrite(frame: ControlPlaneSandboxFileWriteEndFrame): ControlPlaneSandboxResultFrame {
     const requestId = frame.requestId;
     const state = this.writeStates.get(requestId);
@@ -991,18 +1084,27 @@ export class SandboxFiles {
         throw new SandboxFileError('EINVAL', 'The upload is incomplete');
       if (!fs.fstatSync(state.fd).isFile())
         throw new SandboxFileError('EINVAL', 'The upload target is not a file');
+      const appended = state.fileMode === 'append' ? this.mergeAppend(state) : null;
+      // An explicit caller mode wins. Otherwise an append keeps the permissions of the exact
+      // file it extended, and every other write publishes the upload default.
+      fs.fchmodSync(state.fd, state.mode ?? appended?.mode ?? 0o644);
       fs.closeSync(state.fd);
       closed = true;
-      if (
-        this.libc().renameat(
-          state.parentFd,
-          cstring(state.tempName),
-          state.parentFd,
-          cstring(state.leaf)
-        ) !== 0
-      )
+      const temp = cstring(state.tempName);
+      const leaf = cstring(state.leaf);
+      const exclusive =
+        state.fileMode === 'create' || (state.fileMode === 'append' && appended === null);
+      if (exclusive) {
+        if (this.libc().linkat(state.parentFd, temp, state.parentFd, leaf, 0) !== 0) {
+          if (this.entryTypeAt(state.parentFd, state.leaf) !== null)
+            throw new SandboxFileError('EEXIST', 'The path already exists');
+          throw new SandboxFileError('EACCES', 'The file was not published');
+        }
+        this.libc().unlinkat(state.parentFd, temp, 0);
+      } else if (this.libc().renameat(state.parentFd, temp, state.parentFd, leaf) !== 0) {
         throw new SandboxFileError('EACCES', 'The file was not published');
-      return ok(requestId, { size: state.size });
+      }
+      return ok(requestId, { size: appended?.size ?? state.size });
     } catch (error) {
       if (!closed) {
         try {

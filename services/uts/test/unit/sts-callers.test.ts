@@ -3,6 +3,7 @@ import {
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
   STS_UTS_PAT_LOOKUP,
+  STS_UTS_SANDBOX_PAT_LOOKUP,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import {
@@ -15,6 +16,8 @@ import {
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_ENDPOINTS,
   UTS_PAT_LOOKUP_PATH,
+  UTS_SANDBOX_PAT_LOOKUP_PATH,
+  SANDBOX_V1_SCOPES,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_SIGNUP_JA4_SCOPE,
@@ -33,12 +36,13 @@ import type { UtsConfig } from '../../src/env';
 import type { StsCallerVerifier } from '../../src/exchange/endpoint';
 import { handleRequest } from '../../src/http';
 import { hexOfHash } from '../pat-format-support';
-import { handlePatLookup } from '../../src/pat/http';
+import { handleBotKeyLookup, handlePatLookup, handleSandboxPatLookup } from '../../src/pat/http';
 import { type PatRow, lookupPatHash } from '../../src/pat/lookup';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { env } from '../runtime/test-env';
 
 const { scope: UTS_PAT_LOOKUP_SCOPE } = STS_UTS_PAT_LOOKUP;
+const { scope: SANDBOX_PAT_LOOKUP_SCOPE } = STS_UTS_SANDBOX_PAT_LOOKUP;
 const KID = 'sts-test-0';
 const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
 const jwk: JWK = { ...(await exportJWK(pair.publicKey)), kid: KID, alg: 'EdDSA', use: 'sig' };
@@ -612,5 +616,135 @@ describe('the PAT lookup HTTP boundary', () => {
     expect(response.headers.get('retry-after')).toBe('60');
     const wrongMethod = new Request(request(token).url);
     expect((await handleRequest(wrongMethod, target, context)).headers.get('allow')).toBe('POST');
+  });
+});
+
+describe('the sandbox PAT lookup HTTP boundary', () => {
+  const hash = '6f'.repeat(32);
+  const inferenceHash = '7a'.repeat(32);
+
+  function request(token: string | null, body: BodyInit = JSON.stringify({ hash })): Request {
+    return new Request(`https://uts.example.test${UTS_SANDBOX_PAT_LOOKUP_PATH}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
+      },
+      body,
+    });
+  }
+
+  const sandboxLookup = (environment: 'production' | 'staging') => ({
+    environment,
+    callers: callers(environment).sandboxPatLookupCallers,
+  });
+
+  it('serves Cloud Agent only its sandbox capabilities', async () => {
+    const token = await stsToken('cloud-agent-next', SANDBOX_PAT_LOOKUP_SCOPE, {
+      environment: 'production',
+    });
+    const rows: Record<string, PatRow> = {
+      [hash]: {
+        patId: crypto.randomUUID(),
+        accountId: 'oauth/test-subject',
+        audience: 'cloud-agent-next',
+        scope: SANDBOX_V1_SCOPES.use,
+        orgId: null,
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+      [inferenceHash]: {
+        patId: crypto.randomUUID(),
+        accountId: 'oauth/test-subject',
+        audience: KILO_GATEWAY_AUDIENCE,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        orgId: null,
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    };
+    const find = (value: string) =>
+      handleSandboxPatLookup(request(token, JSON.stringify({ hash: value })), {
+        environment: 'production',
+        callers: callers('production').sandboxPatLookupCallers,
+        lookup: (key, target) =>
+          lookupPatHash(
+            key,
+            async bytes => {
+              const match = rows[hexOfHash(bytes)];
+              return match !== null &&
+                match !== undefined &&
+                match.audience === target.audience &&
+                target.scopes?.includes(match.scope) === true &&
+                match.expiresAt.getTime() > Date.now()
+                ? match
+                : null;
+            },
+            3
+          ),
+      });
+    const response = await find(hash);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      status: 'found',
+      record: expect.objectContaining({
+        audience: 'cloud-agent-next',
+        scope: SANDBOX_V1_SCOPES.use,
+      }),
+    });
+    // An inference PAT is outside the sandbox target: the platform lookup rule answers not_found.
+    expect(await (await find(inferenceHash)).text()).toBe('{"status":"not_found"}');
+  });
+
+  it.each(['production', 'staging'] as const)(
+    'refuses the %s gateway and web workloads before lookup',
+    async environment => {
+      const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
+      for (const workload of ['ai-gateway', 'web']) {
+        const token = await stsToken(workload, SANDBOX_PAT_LOOKUP_SCOPE, { environment });
+        const response = await handleSandboxPatLookup(request(token), {
+          ...sandboxLookup(environment),
+          lookup,
+        });
+        expect(response.status).toBe(403);
+      }
+      expect(lookup).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not let Cloud Agent resolve an inference PAT or a bot key', async () => {
+    const sandboxToken = await stsToken('cloud-agent-next', SANDBOX_PAT_LOOKUP_SCOPE, {
+      environment: 'production',
+    });
+    const inference = vi.fn(async () => ({ status: 'not_found' as const }));
+    expect(
+      (
+        await handlePatLookup(request(sandboxToken), {
+          environment: 'production',
+          callers: callers('production').patLookupCallers,
+          lookup: inference,
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await handleBotKeyLookup(request(sandboxToken), {
+          environment: 'production',
+          callers: callers('production').patLookupCallers,
+          lookup: inference,
+        })
+      ).status
+    ).toBe(403);
+    expect(inference).not.toHaveBeenCalled();
+  });
+
+  it('refuses a missing credential and a token of another scope', async () => {
+    const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
+    const deps = { ...sandboxLookup('production'), lookup };
+    expect((await handleSandboxPatLookup(request(null), deps)).status).toBe(401);
+    const wrongScope = await stsToken('cloud-agent-next', UTS_ACCOUNT_CHECK_SCOPE, {
+      environment: 'production',
+    });
+    expect((await handleSandboxPatLookup(request(wrongScope), deps)).status).toBe(403);
+    expect(lookup).not.toHaveBeenCalled();
   });
 });

@@ -17,6 +17,7 @@ import {
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   PAGES_DEV_TOOLS_USE_SCOPE,
+  SANDBOX_V1_SCOPES,
   KILO_WEB_CALLBACK_PATH,
   UTS_ACCOUNT_AUDIENCE,
   UTS_BOT_KEYS_MANAGE_SCOPE,
@@ -123,12 +124,32 @@ describe('the UTS scope registry', () => {
     });
   });
 
-  it('allows only inference on a personal access token', () => {
+  it('allows only inference and the sandbox capabilities on a personal access token', () => {
     expect(
       Object.entries(UTS_SCOPE_REGISTRY)
         .filter(([, entry]) => entry.patEligible)
         .map(([scope]) => scope)
-    ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE]);
+    ).toEqual([...Object.values(SANDBOX_V1_SCOPES), KILO_GATEWAY_INFERENCE_SCOPE]);
+  });
+
+  it('keeps the sandbox capabilities off org bot keys', () => {
+    for (const scope of Object.values(SANDBOX_V1_SCOPES)) {
+      expect(utsScopeEntry(scope)).toMatchObject({
+        audience: 'cloud-agent-next',
+        patEligible: true,
+        botKeyEligible: false,
+        requiresSession: false,
+        requiresOrgClaim: false,
+        delegable: false,
+        issuance: 'grant',
+        delegatesTo: [],
+        subjects: { kind: 'any_user' },
+      });
+      expect(credentialScopeCheck(scope, null, 'pat')).toEqual({ status: 'allowed' });
+      expect(credentialScopeCheck(scope, null, 'bot_key')).toEqual({
+        status: 'not_bot_key_eligible',
+      });
+    }
   });
 
   it('lets the CLI and the web BFF mint personal access tokens, and no other client', () => {
@@ -794,6 +815,9 @@ describe('Wave 1 resource and grant closure', () => {
       'cloud-agent-next:questions.answer',
       'cloud-agent-next:questions.reject',
       'cloud-agent-next:queue.cancel',
+      'cloud-agent-next:sandboxes.v1.config',
+      'cloud-agent-next:sandboxes.v1.read',
+      'cloud-agent-next:sandboxes.v1.use',
       'cloud-agent-next:session-history.hydrate',
       'cloud-agent-next:sessions.delete',
       'cloud-agent-next:sessions.interrupt',

@@ -19,6 +19,7 @@ import type { SignInEnv } from './signin/providers/config';
 import type { SecretsEnv } from './secrets';
 import type { SecretCrudChallengeBinding } from './signin/secret-crud-confirm';
 import type { PrincipalMintBinding } from './workflow-grants/security-principal';
+import { readSandboxV1Allowlist, type SandboxV1Allowlist } from './scopes/sandbox-v1';
 
 const HostSchema = z
   .string()
@@ -107,6 +108,15 @@ const EnvVarsSchema = z
       .regex(/^[1-9][0-9]{0,7}$/, 'a period from 1 second')
       .transform(seconds => Number(seconds) * 1000)
       .optional(),
+    /**
+     * Who may mint a `/v1` Sandbox API personal access token, comma separated: account ids,
+     * organization ids, or `*`. Absent or empty keeps the `/v1` sandbox credentials off, so no
+     * direct UTS or CLI mint can hand out sandbox access before the Worker serves it.
+     */
+    SANDBOX_V1_ENABLED_IDS: z
+      .string()
+      .transform(value => value.trim())
+      .optional(),
   })
   .refine(
     vars => (vars.UTS_ENVIRONMENT === 'development') === (vars.DO_JURISDICTION === 'none'),
@@ -189,6 +199,8 @@ export type UtsConfig = {
    * the deploy order cannot hand an older verifier a claim it refuses.
    */
   emitSsoOrgClaim?: true;
+  /** Who may mint a `/v1` sandbox PAT; absent or empty admits nobody. */
+  sandboxV1EnabledIds?: SandboxV1Allowlist;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -352,6 +364,7 @@ export function readConfig(env: Env): UtsConfig {
       : { accountImportCanaryId: vars.UTS_ACCOUNT_IMPORT_CANARY_ID }),
     staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),
     ...(vars.UTS_EMIT_SSO_ORG_CLAIM === 'on' ? { emitSsoOrgClaim: true as const } : {}),
+    sandboxV1EnabledIds: readSandboxV1Allowlist(vars.SANDBOX_V1_ENABLED_IDS),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

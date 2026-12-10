@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import {
+  classifyBitbucketPublicationToolPart,
   classifyGitLabPublicationToolPart,
   classifyPublicationToolPart,
   decidePublicationRecovery,
@@ -164,6 +165,86 @@ describe('GitLab publication classification', () => {
   });
 });
 
+describe('Bitbucket publication classification', () => {
+  const SCRATCH = '/tmp/bb-00000000-0000-4000-8000-000000000001/input.json';
+  const TARGET = {
+    pullRequestId: 42,
+    expectedHeadSha: 'a'.repeat(40),
+  };
+
+  it('accepts the cue create and update commands', () => {
+    expect(
+      classifyBitbucketPublicationToolPart(
+        shellTool(`bb comments create 42 --input - < ${SCRATCH}`, 0),
+        TARGET
+      )
+    ).toEqual({ kind: 'verified-bitbucket' });
+    expect(
+      classifyBitbucketPublicationToolPart(
+        shellTool(`bb comments update 42 99 --input - < ${SCRATCH}`, 0),
+        TARGET
+      )
+    ).toEqual({ kind: 'verified-bitbucket' });
+  });
+
+  it('accepts the v2 native shell name and surrounding whitespace', () => {
+    expect(
+      classifyBitbucketPublicationToolPart(
+        {
+          ...shellTool(`  bb   comments create 42 --input -  <  ${SCRATCH}  `, 0),
+          name: 'shell',
+        },
+        TARGET
+      )
+    ).toEqual({ kind: 'verified-bitbucket' });
+  });
+
+  it.each([
+    ['another pull request', `bb comments create 43 --input - < ${SCRATCH}`],
+    ['an inline finding batch', `bb comments create-batch 42 --input - < ${SCRATCH}`],
+    ['a missing redirect', 'bb comments create 42 --input -'],
+    ['a here-doc instead of the cue path', 'bb comments create 42 --input - << EOF'],
+    ['a scratch path outside the cue', 'bb comments create 42 --input - < /tmp/input.json'],
+    ['a chained command', `bb comments create 42 --input - < ${SCRATCH} && echo done`],
+    ['a pipe', `bb comments create 42 --input - < ${SCRATCH} | tee /tmp/x`],
+    ['a second command line', `bb comments create 42 --input - < ${SCRATCH}\necho done`],
+    [
+      'the command text inside a here-doc payload',
+      `cat << 'EOF'\nbb comments create 42 --input - < ${SCRATCH}\nEOF`,
+    ],
+    ['a comment id with no positive integer', `bb comments update 42 0 --input - < ${SCRATCH}`],
+  ])('ignores %s', (_label, command) => {
+    expect(classifyBitbucketPublicationToolPart(shellTool(command, 0), TARGET)).toBeNull();
+  });
+
+  it.each([
+    ['a nonzero exit', 1],
+    ['no exit', undefined],
+  ])('ignores %s', (_label, exit) => {
+    expect(
+      classifyBitbucketPublicationToolPart(
+        shellTool(`bb comments create 42 --input - < ${SCRATCH}`, exit),
+        TARGET
+      )
+    ).toBeNull();
+  });
+
+  it('ignores a completed tool with no command', () => {
+    expect(classifyBitbucketPublicationToolPart(shellTool(undefined, 0), TARGET)).toBeNull();
+  });
+
+  it('never reads a Bitbucket signal from the GitHub publication tool', () => {
+    const githubTool: ActivityTool = {
+      callId: 'call_mcp',
+      name: 'code_review_publish_review_summary',
+      status: 'completed',
+      interactive: false,
+      output: '{"verified":true,"commentId":99}',
+    };
+    expect(classifyBitbucketPublicationToolPart(githubTool, TARGET)).toBeNull();
+  });
+});
+
 describe('provider-neutral recovery decision', () => {
   it('seals on a verified GitLab result and on an exhausted budget', () => {
     expect(
@@ -202,6 +283,9 @@ describe('publication signal telemetry class', () => {
       signal: 'verified',
     });
     expect(publicationSignalClass({ kind: 'verified-gitlab' }, false, false)).toEqual({
+      signal: 'verified',
+    });
+    expect(publicationSignalClass({ kind: 'verified-bitbucket' }, false, false)).toEqual({
       signal: 'verified',
     });
   });

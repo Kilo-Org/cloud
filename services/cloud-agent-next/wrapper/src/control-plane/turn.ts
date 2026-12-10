@@ -17,9 +17,15 @@ import {
   type ControlPlaneRouteSpec,
   type ControlPlaneWrapperFrame,
   type GitLabReviewRecoveryWarning,
+  type ReviewPublicationRecoveryProvider,
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
+import {
+  BITBUCKET_REVIEW_TARGET_ENV,
+  bitbucketReviewTargetSchema,
+  type BitbucketReviewTarget,
+} from '../../../src/shared/bitbucket-review-target.js';
 import { slashCommandCatalogStatus } from '../../../src/shared/slash-commands.js';
 import { runAutoCommit } from '../auto-commit.js';
 import { autoCommitFailure, autoCommitRoots } from './auto-commit-roots.js';
@@ -48,6 +54,7 @@ import type {
 import { runtimeKey } from './prepare.js';
 import { createReviewPublication } from './review-publication.js';
 import {
+  BITBUCKET_PUBLICATION_RECOVERY_PROMPT,
   GITLAB_PUBLICATION_RECOVERY_PROMPT,
   PUBLICATION_RECOVERY_PROMPT,
 } from '../publication-recovery.js';
@@ -199,6 +206,8 @@ type TurnRoute = {
   createdOnPlatform?: string;
   githubReviewTarget?: ControlPlaneRouteSpec['githubReviewTarget'];
   reviewPublicationTarget?: ControlPlaneRouteSpec['reviewPublicationTarget'];
+  /** The trusted Bitbucket review target from the released credential repository. */
+  bitbucketReviewTarget?: BitbucketReviewTarget;
   secretEnvKeys?: readonly string[];
   automaticPermissions: Set<string>;
   automaticQuestions: Set<string>;
@@ -222,7 +231,7 @@ function sameReviewTarget(
   );
 }
 
-/** Whether two publication targets name the same GitLab merge request. */
+/** Whether two publication targets name the same provider pull request. */
 function samePublicationTarget(
   first: ControlPlaneRouteSpec['reviewPublicationTarget'],
   second: ControlPlaneRouteSpec['reviewPublicationTarget']
@@ -232,6 +241,36 @@ function samePublicationTarget(
     first.platform === second.platform &&
     first.projectPath === second.projectPath &&
     first.mergeRequestIid === second.mergeRequestIid
+  );
+}
+
+/**
+ * The trusted Bitbucket review target the credential repository released for
+ * this route. The provider CLI reads the same value from the same environment
+ * variable on every write, so the wrapper credits only a write to that pull
+ * request.
+ */
+function bitbucketReviewTargetOf(spec: ControlPlaneRouteSpec): BitbucketReviewTarget | undefined {
+  const raw = spec.env?.[BITBUCKET_REVIEW_TARGET_ENV];
+  if (raw === undefined) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  const parsed = bitbucketReviewTargetSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Whether two Bitbucket review targets name the same pull request and head. */
+function sameBitbucketReviewTarget(
+  first: BitbucketReviewTarget | undefined,
+  second: BitbucketReviewTarget | undefined
+): boolean {
+  if (first === undefined || second === undefined) return first === second;
+  return (
+    first.pullRequestId === second.pullRequestId && first.expectedHeadSha === second.expectedHeadSha
   );
 }
 
@@ -249,6 +288,7 @@ function sameRegisteredBinding(previous: TurnRoute, next: TurnRoute): boolean {
     previous.createdOnPlatform === next.createdOnPlatform &&
     sameReviewTarget(previous.githubReviewTarget, next.githubReviewTarget) &&
     samePublicationTarget(previous.reviewPublicationTarget, next.reviewPublicationTarget) &&
+    sameBitbucketReviewTarget(previous.bitbucketReviewTarget, next.bitbucketReviewTarget) &&
     sameRoots(previous.roots, next.roots)
   );
 }
@@ -384,7 +424,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
   function emitWarning(
     sessionId: string,
     message: string,
-    gitLabReviewRecoveryWarning?: GitLabReviewRecoveryWarning
+    reviewRecoveryWarning?: GitLabReviewRecoveryWarning,
+    reviewPublicationRecoveryProvider?: ReviewPublicationRecoveryProvider
   ): void {
     log(`turn: warning - ${message}`);
     emitEvents(sessionId, [
@@ -393,7 +434,13 @@ export function createTurnManager(deps: TurnManagerDeps) {
         properties: {
           error: message,
           fatal: false,
-          ...(gitLabReviewRecoveryWarning === undefined ? {} : { gitLabReviewRecoveryWarning }),
+          // The property keeps its original GitLab-compatible name; the provider names the event.
+          ...(reviewRecoveryWarning === undefined
+            ? {}
+            : { gitLabReviewRecoveryWarning: reviewRecoveryWarning }),
+          ...(reviewPublicationRecoveryProvider === undefined
+            ? {}
+            : { reviewPublicationRecoveryProvider }),
         },
       },
     ]);
@@ -607,14 +654,17 @@ export function createTurnManager(deps: TurnManagerDeps) {
     };
     const submitPublication = (client: Harness, signal: AbortSignal) => {
       const agent = turn.prompts.at(-1)?.payload.agent;
+      const prompt =
+        route.reviewPublicationTarget !== undefined
+          ? GITLAB_PUBLICATION_RECOVERY_PROMPT
+          : route.bitbucketReviewTarget !== undefined
+            ? BITBUCKET_PUBLICATION_RECOVERY_PROMPT
+            : PUBLICATION_RECOVERY_PROMPT;
       return client.submit({
         sessionId: route.kiloSessionId,
         directory: route.directory,
         messageId: createMessageId(),
-        prompt:
-          route.reviewPublicationTarget === undefined
-            ? PUBLICATION_RECOVERY_PROMPT
-            : GITLAB_PUBLICATION_RECOVERY_PROMPT,
+        prompt,
         ...(agent?.mode ? { agent: agent.mode } : {}),
         ...(agent?.model ? { model: agent.model } : {}),
         ...(agent?.variant ? { variant: agent.variant } : {}),
@@ -658,6 +708,9 @@ export function createTurnManager(deps: TurnManagerDeps) {
         ...(route.reviewPublicationTarget === undefined
           ? {}
           : { reviewPublicationTarget: route.reviewPublicationTarget }),
+        ...(route.bitbucketReviewTarget === undefined
+          ? {}
+          : { bitbucketReviewTarget: route.bitbucketReviewTarget }),
         awaitSubmissionResponse: turn.completion !== undefined,
         scheduler,
         submit: async signal => {
@@ -682,7 +735,14 @@ export function createTurnManager(deps: TurnManagerDeps) {
             void finalize(turn);
           });
         },
-        warn: (message, reason) => emitWarning(route.sessionId, message, reason),
+        warn: (message, reason) =>
+          emitWarning(
+            route.sessionId,
+            message,
+            reason,
+            route.reviewPublicationTarget?.platform ??
+              (route.bitbucketReviewTarget === undefined ? undefined : 'bitbucket')
+          ),
         report: result => emitReviewPublicationResult(route.sessionId, result),
       });
     }
@@ -1792,6 +1852,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
           if (root === existing.kiloSessionId) childRoots.delete(child);
         }
       }
+      const bitbucketReviewTarget = bitbucketReviewTargetOf(spec);
       const route: TurnRoute = {
         sessionId: spec.sessionId,
         kiloSessionId: spec.kiloSessionId,
@@ -1801,6 +1862,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
         createdOnPlatform: spec.createdOnPlatform,
         githubReviewTarget: spec.githubReviewTarget,
         reviewPublicationTarget: spec.reviewPublicationTarget,
+        ...(bitbucketReviewTarget === undefined ? {} : { bitbucketReviewTarget }),
         ...(spec.secretEnvKeys === undefined ? {} : { secretEnvKeys: spec.secretEnvKeys }),
         automaticPermissions: existing?.automaticPermissions ?? new Set(),
         automaticQuestions: existing?.automaticQuestions ?? new Set(),

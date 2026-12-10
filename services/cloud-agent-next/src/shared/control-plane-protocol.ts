@@ -102,6 +102,16 @@ export const gitLabReviewRecoveryWarningSchema = z.enum([
 export type GitLabReviewRecoveryWarning = z.infer<typeof gitLabReviewRecoveryWarningSchema>;
 
 /**
+ * The provider whose summary recovery warned. The wrapper sends it alongside a
+ * recovery warning so the Sandbox DO names the countable event per provider; an
+ * older wrapper omits it and keeps the GitLab event.
+ */
+export const reviewPublicationRecoveryProviderSchema = z.enum(['gitlab', 'bitbucket']);
+export type ReviewPublicationRecoveryProvider = z.infer<
+  typeof reviewPublicationRecoveryProviderSchema
+>;
+
+/**
  * Event name the wrapper uses inside `session.events` to report one GitHub
  * code-review publication decision. The Sandbox DO logs it as a countable event
  * and does not forward it, so telemetry never becomes session content.

@@ -1509,8 +1509,19 @@ the legacy profile restrictions.
   never read; a compound shell line, trailing command, read-only call, discussion, redirect or
   another project or merge request keeps no signal. A missing signal buys the same single 15-second recovery prompt as
   GitHub, with GitLab wording and no GitHub tool name. A rejected or timed-out submission and an
-  unverified summary warn with stable, countable text and continue ordinary finalization; the command
-  text is never logged or persisted. GitHub behavior and its MCP-based verification are unchanged.
+  unverified summary warn with stable, countable text and the direct-post provider, so the Sandbox DO
+  logs `code_review_gitlab_publication_recovery_warning` or
+  `code_review_bitbucket_publication_recovery_warning` and continues ordinary finalization; the
+  command text is never logged or persisted. GitHub behavior and its MCP-based verification are
+  unchanged.
+- A Bitbucket code review carries its trusted review target in the released credential repository's
+  environment, the same value the provider CLI enforces on every write. Its summary is posted directly
+  with `bb`, so the wrapper's recovery signal is a completed `bash` (v1) or `shell` (v2) tool whose
+  own command is one canonical `bb comments create <pr> --input - < <file>`, or `bb comments update
+  <pr> <comment-id> --input - < <file>`, for the released pull request and the cue's scratch JSON
+  path, exiting 0. Another pull request, a batch create, a here-doc, a pipe, a second command or a
+  nonzero exit keeps no signal. A missing signal buys the same single recovery prompt as GitLab, with
+  Bitbucket wording; the prompt still defers to the skill's head and completeness rules.
 - Every GitHub code review reports each publication recovery decision from the wrapper as
   `review_publication_result` inside `session.events`. It carries only the signal (`verified`, an
   `error` with one of the publish tool's terminal codes, or `absent`) and the decision (`prompted`

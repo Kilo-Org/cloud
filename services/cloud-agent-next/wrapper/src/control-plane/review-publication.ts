@@ -1,5 +1,6 @@
 import {
   assistantReportsNoActionableOutput,
+  classifyBitbucketPublicationToolPart,
   classifyGitLabPublicationToolPart,
   classifyPublicationToolPart,
   decidePublicationRecovery,
@@ -10,6 +11,7 @@ import {
   type PublicationRecoveryDecision,
   type PublicationRecoverySignal,
 } from '../publication-recovery.js';
+import type { BitbucketReviewTarget } from '../../../src/shared/bitbucket-review-target.js';
 import type { GitHubReviewTarget } from '../../../src/shared/github-review-target.js';
 import type {
   CodeReviewPublicationResult,
@@ -24,9 +26,14 @@ export function createReviewPublication(input: {
   target?: GitHubReviewTarget;
   /** The trusted GitLab publication target; only a GitLab code review carries it. */
   reviewPublicationTarget?: ControlPlaneReviewPublicationTarget;
+  /**
+   * The trusted Bitbucket review target, read from the released credential
+   * repository. The provider CLI enforces the same value on every write.
+   */
+  bitbucketReviewTarget?: BitbucketReviewTarget;
   submit: (signal: AbortSignal) => Promise<void>;
   abortAndResume: () => void;
-  warn: (message: string, gitLabReason?: GitLabReviewRecoveryWarning) => void;
+  warn: (message: string, recoveryReason?: GitLabReviewRecoveryWarning) => void;
   /** Emits the countable GitHub publication decision; unused without a GitHub target. */
   report: (result: CodeReviewPublicationResult) => void;
   /** V2 completion must also confirm the recovery submission's response and drain. */
@@ -37,6 +44,9 @@ export function createReviewPublication(input: {
   };
 }) {
   const gitlabTarget = input.reviewPublicationTarget;
+  const bitbucketTarget = input.bitbucketReviewTarget;
+  /** A provider that posts its own summary, so the wrapper can classify the write itself. */
+  const directTarget = gitlabTarget !== undefined || bitbucketTarget !== undefined;
   let state: 'unused' | 'submitted' | 'running' | 'spent' | 'abandoned' = 'unused';
   let signal: PublicationRecoverySignal | null = null;
   let failure: unknown;
@@ -151,13 +161,14 @@ export function createReviewPublication(input: {
       const messageId = activity.type === 'part' ? activity.part.messageId : activity.messageId;
       if (messages.get(messageId)?.role !== 'assistant') return;
       if (activity.type === 'part' && activity.part.tool) {
-        if (gitlabTarget === undefined && observesPublicationToolCall(activity.part.tool))
-          observedCall = true;
+        if (!directTarget && observesPublicationToolCall(activity.part.tool)) observedCall = true;
         if (!isVerifiedPublicationSignal(signal)) {
           const result =
-            gitlabTarget === undefined
-              ? classifyPublicationToolPart(activity.part.tool)
-              : classifyGitLabPublicationToolPart(activity.part.tool, gitlabTarget);
+            gitlabTarget !== undefined
+              ? classifyGitLabPublicationToolPart(activity.part.tool, gitlabTarget)
+              : bitbucketTarget !== undefined
+                ? classifyBitbucketPublicationToolPart(activity.part.tool, bitbucketTarget)
+                : classifyPublicationToolPart(activity.part.tool);
           if (result) signal = result;
         }
       }
@@ -183,7 +194,7 @@ export function createReviewPublication(input: {
     recover(): boolean {
       if (state === 'submitted' || state === 'running') return true;
       const decision = decidePublicationRecovery({
-        configured: input.target !== undefined || gitlabTarget !== undefined,
+        configured: input.target !== undefined || directTarget,
         turnFailed: failure !== undefined,
         signal,
         budgetUsed: state === 'spent' || state === 'abandoned',
@@ -191,7 +202,7 @@ export function createReviewPublication(input: {
       reportDecision(decision);
       if (decision === 'seal') {
         if (
-          gitlabTarget !== undefined &&
+          directTarget &&
           state === 'spent' &&
           !unverifiedWarned &&
           failure === undefined &&
@@ -208,7 +219,7 @@ export function createReviewPublication(input: {
         abort.abort(new Error('Review publication recovery submission timed out'));
         input.warn(
           'Review publication recovery submission timed out',
-          gitlabTarget === undefined ? undefined : 'submission_timeout'
+          directTarget ? 'submission_timeout' : undefined
         );
         input.abortAndResume();
       }, REVIEW_PUBLICATION_RECOVERY_SUBMIT_TIMEOUT_MS);
@@ -221,7 +232,7 @@ export function createReviewPublication(input: {
           clearTimer();
           input.warn(
             'Review publication recovery submission failed',
-            gitlabTarget === undefined ? undefined : 'submission_rejected'
+            directTarget ? 'submission_rejected' : undefined
           );
           input.abortAndResume();
         });

@@ -4813,6 +4813,7 @@ describe('GitLab review publication recovery', () => {
           error: 'Review summary was not verified as published',
           fatal: false,
           gitLabReviewRecoveryWarning: 'unverified',
+          reviewPublicationRecoveryProvider: 'gitlab',
         },
       },
     ]);
@@ -4912,11 +4913,125 @@ describe('GitLab review publication recovery', () => {
             fatal: false,
             gitLabReviewRecoveryWarning:
               result === 'reject' ? 'submission_rejected' : 'submission_timeout',
+            reviewPublicationRecoveryProvider: 'gitlab',
           },
         },
       ]);
     }
   );
+});
+
+describe('Bitbucket review publication recovery', () => {
+  const SCRATCH = '/tmp/bb-00000000-0000-4000-8000-000000000001/input.json';
+  const bitbucketReviewSpec = () =>
+    routeSpec({
+      createdOnPlatform: 'code-review',
+      runtimeIsolation: 'per-session',
+      env: {
+        KILO_BITBUCKET_REVIEW_TARGET: JSON.stringify({
+          pullRequestId: 42,
+          expectedHeadSha: 'a'.repeat(40),
+        }),
+      },
+    });
+  const bitbucketPost = (command: string, exit: number, key: string) => ({
+    activity: {
+      type: 'part' as const,
+      part: {
+        sessionId: KILO_SESSION,
+        messageId: 'msg_assistant',
+        id: 'prt_bb',
+        kind: 'tool' as const,
+        tool: {
+          callId: 'call_bb',
+          name: 'bash',
+          status: 'completed' as const,
+          interactive: false,
+          command,
+          exit,
+        },
+      },
+    },
+    nativeRuntimeId: 'rt',
+    runtimeKey: key,
+  });
+
+  it('sends one Bitbucket summary nudge, then seals on the next close', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toEqual([]);
+    expect(h.client(spec).prompts).toHaveLength(2);
+    const nudge = h.client(spec).prompts[1];
+    expect(nudge.prompt).toContain('The turn ended before the review summary was published');
+    expect(nudge.prompt).toContain('run the instructed summary command exactly once');
+    expect(nudge.prompt).not.toContain('code_review_publish_review_summary');
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(
+      eventFrames(h.frames).filter(
+        event =>
+          event.properties.gitLabReviewRecoveryWarning !== undefined &&
+          event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
+      )
+    ).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review summary was not verified as published',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'unverified',
+          reviewPublicationRecoveryProvider: 'bitbucket',
+        },
+      },
+    ]);
+  });
+
+  it('suppresses the nudge on a completed summary create and update', async () => {
+    for (const command of [
+      `bb comments create 42 --input - < ${SCRATCH}`,
+      `bb comments update 42 99 --input - < ${SCRATCH}`,
+    ]) {
+      const h = createHarness();
+      const spec = bitbucketReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      h.manager.observeActivity({
+        activity: {
+          type: 'message',
+          message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+        },
+        nativeRuntimeId: 'rt',
+        runtimeKey: runtimeKey(spec),
+      });
+      h.manager.observeActivity(bitbucketPost(command, 0, runtimeKey(spec)));
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(1);
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+    }
+  });
+
+  it('keeps the nudge when the summary write targets another pull request', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity(
+      bitbucketPost(`bb comments create 43 --input - < ${SCRATCH}`, 0, runtimeKey(spec))
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+  });
 });
 
 describe('non-interactive review questions', () => {

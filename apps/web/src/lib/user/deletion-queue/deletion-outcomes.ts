@@ -19,7 +19,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import { anonymizeCloudUserData } from '@/lib/user';
-import { lockAccountErasure } from '@/lib/usage-analytics/routing-usage-lock';
+import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
 import { disableUserAccessForDeletion } from '@/lib/user/deletion-queue/deletion-access';
 import { catalogEntryFor, teardownStepKeys } from '@/lib/user/deletion-queue/deletion-catalog';
 import { deletionRequestAuditHmac } from '@/lib/user/deletion-queue/deletion-hmac';

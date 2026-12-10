@@ -6,17 +6,15 @@ import {
   usage_hourly,
   usage_hourly_hours,
 } from '@kilocode/db/schema';
-import { SOFT_DELETED_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-reasons';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
-import { ROUTING_USAGE_ERASURE_LOCK } from '@/lib/usage-analytics/routing-usage-lock';
 import { resolveLookupIds } from '@/lib/usage-analytics/lookup-ids';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 import {
-  isRoutingUsageCohort,
-  isRoutingUsageRollupRow,
-} from '@/lib/usage-analytics/routing-usage-cohort';
+  isAutoRoutingUsageCohort,
+  isAutoRoutingUsageRollupRow,
+} from '@/lib/usage-analytics/auto-routing-usage-cohort';
 import {
   eligibleUsageHourlyHours,
   HOUR_BUDGET_MS,
@@ -87,13 +85,6 @@ type SliceAggregate = Omit<
 
 type Aggregate = Omit<SliceAggregate, BigintMeasure> & Record<BigintMeasure, bigint>;
 
-// Erasure writes the soft-delete reason and the synthetic email together. Either
-// marks the account as erased, so routing reports never attribute usage to it.
-function isErasedUser(user: SQL) {
-  return sql`(${user}.blocked_reason LIKE ${`${SOFT_DELETED_BLOCK_REASON_PREFIX}%`}
-    OR ${user}.google_user_email = 'deleted+' || ${user}.id || '@deleted.invalid')`;
-}
-
 function aggregateRoutingSlice(
   start: string,
   end: string,
@@ -103,10 +94,10 @@ function aggregateRoutingSlice(
     WITH requests AS (
       SELECT source.*
       FROM (${usageHourlyRequestSource(start, end, metadataWindow)}) AS source
-      WHERE ${isRoutingUsageCohort(sql`source.auto_model_id`, sql`source.is_classifier`)}
+      WHERE ${isAutoRoutingUsageCohort(sql`source.auto_model_id`, sql`source.is_classifier`)}
     )
     SELECT
-      CASE WHEN ${isErasedUser(sql`u`)} THEN NULL ELSE u.user_numeric_id END AS user_numeric_id,
+      u.user_numeric_id,
       o.organization_numeric_id,
       r.model,
       r.requested_model,
@@ -186,16 +177,6 @@ function recordRoutingHour(tx: Transaction, hour: string, rows: number) {
     GENERAL_DIMENSIONS.map(name => sql.identifier(name)),
     sql`, `
   );
-  // General usage retains erased users for billing; routing does not. Compare
-  // them as routing stores them, so erasure leaves compatibility unchanged.
-  const generalDimensions = sql.join(
-    GENERAL_DIMENSIONS.map(name =>
-      name === 'user_numeric_id'
-        ? sql`CASE WHEN ${isErasedUser(sql`u`)} THEN NULL ELSE g.user_numeric_id END AS user_numeric_id`
-        : sql`g.${sql.identifier(name)}`
-    ),
-    sql`, `
-  );
   const measures = sql.join(
     [...COUNT_MEASURES, ...BIGINT_MEASURES].map(name => sql`sum(${sql.identifier(name)})`),
     sql`, `
@@ -210,12 +191,11 @@ function recordRoutingHour(tx: Transaction, hour: string, rows: number) {
         (SELECT built_at FROM general_hour) AS general_usage_built_at,
         CASE WHEN EXISTS (SELECT 1 FROM general_hour) THEN (
           WITH general AS MATERIALIZED (
-            SELECT ${generalDimensions}, ${measures}
-            FROM ${usage_hourly} g
-            LEFT JOIN kilocode_users u ON u.user_numeric_id = g.user_numeric_id
-            WHERE g.hour = ${hour}::timestamptz
-              AND ${isRoutingUsageRollupRow(sql`g.auto_model_id`, sql`g.model_id`)}
-            GROUP BY ${sql.raw(GENERAL_DIMENSIONS.map((_, index) => String(index + 1)).join(', '))}
+            SELECT ${dimensions}, ${measures}
+            FROM ${usage_hourly}
+            WHERE hour = ${hour}::timestamptz
+              AND ${isAutoRoutingUsageRollupRow(sql`auto_model_id`, sql`model_id`)}
+            GROUP BY ${dimensions}
           ), routing AS MATERIALIZED (
             SELECT ${dimensions}, ${measures}
             FROM ${auto_routing_usage_hourly}
@@ -261,14 +241,14 @@ function parseRoutingHour(value: string): number {
 }
 
 /** Replace a UTC hour and its completion marker together, including empty hours. */
-export async function rebuildRoutingUsageHour(
+export async function rebuildAutoRoutingUsageHour(
   hour: string,
   options: { db: DrizzleDatabase; deadline?: number }
 ): Promise<number> {
-  return (await writeRoutingUsageHour(hour, options)).rows;
+  return (await writeAutoRoutingUsageHour(hour, options)).rows;
 }
 
-async function writeRoutingUsageHour(
+async function writeAutoRoutingUsageHour(
   hour: string,
   { db, deadline = Date.now() + HOUR_BUDGET_MS }: { db: DrizzleDatabase; deadline?: number }
 ) {
@@ -313,12 +293,13 @@ async function writeRoutingUsageHour(
       rows.map(row => row.project),
       checkBudget
     );
-    // Aggregation may read a user before a concurrent erasure commits. Holding
-    // the erasure lock only for the write keeps erasure waits short, and the
-    // scrub below then sees every erasure committed before this hour is replaced.
     await checkBudget();
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ROUTING_USAGE_ERASURE_LOCK}))`);
-    await checkBudget();
+    // Serializes concurrent rebuilds of the same hour, so an overlapping run
+    // replaces the first run's committed rows and marker instead of
+    // duplicating them. The key is the hour number since the epoch.
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext('auto_routing_usage_hourly'), (extract(epoch FROM ${start}::timestamptz) / 3600)::int)`
+    );
     await tx.delete(auto_routing_usage_hourly).where(eq(auto_routing_usage_hourly.hour, start));
     for (let offset = 0; offset < rows.length; offset += INSERT_BATCH_SIZE) {
       await checkBudget();
@@ -340,14 +321,6 @@ async function writeRoutingUsageHour(
           }))
       );
     }
-    await checkBudget();
-    await tx.execute(sql`
-      UPDATE ${auto_routing_usage_hourly} r SET user_numeric_id = NULL
-      FROM kilocode_users u
-      WHERE r.hour = ${start}::timestamptz
-        AND u.user_numeric_id = r.user_numeric_id
-        AND ${isErasedUser(sql`u`)}
-    `);
     await checkBudget();
     const {
       rows: [marker],
@@ -372,7 +345,7 @@ function isTimedOut(error: unknown): boolean {
   return false;
 }
 
-export async function buildRoutingUsageHours({
+export async function buildAutoRoutingUsageHours({
   db,
   now,
   deadline,
@@ -442,7 +415,7 @@ export async function buildRoutingUsageHours({
     attempted++;
     try {
       const startedAt = Date.now();
-      const { rows, taskCoverage } = await writeRoutingUsageHour(hour, {
+      const { rows, taskCoverage } = await writeAutoRoutingUsageHour(hour, {
         db,
         deadline: Math.min(deadline, startedAt + HOUR_BUDGET_MS),
       });

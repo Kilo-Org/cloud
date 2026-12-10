@@ -682,21 +682,38 @@ describe('axiom delete gate', () => {
     );
   });
 
-  it('counts only the newest sweep when it is fresh and clean', () => {
-    expect(relaySweepApl('production')).toBe(
-      [
-        `['cloudflare-logpush']`,
-        `| where _time > ago(2h)`,
-        `| where ScriptName == 'audit-relay'`,
-        `| project _time, Logs`,
-        `| mv-expand Logs`,
-        `| extend event = parse_json(tostring(Logs.Message[0]))`,
-        `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
-        `| top 1 by _time desc`,
-        `| extend clean = toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.direct_axiom_pending) == 0 and toint(event.incomplete_scans) == 0 and toint(event.sequence_holes) == 0`,
-        `| summarize fresh_clean_sweeps = countif(clean)`,
-      ].join(' ')
+  it('checks freshness and cleanliness on the newest sweep by event time, not ingestion time', async () => {
+    const cutoff = Date.parse('2026-12-08T10:00:00.000Z');
+    const expected = [
+      `['cloudflare-logpush']`,
+      `| where _time > ago(3h)`,
+      `| where ScriptName == 'audit-relay'`,
+      `| project Logs`,
+      `| mv-expand Logs`,
+      `| extend event = parse_json(tostring(Logs.Message[0])), sweep_ms = tolong(Logs.TimestampMs)`,
+      `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
+      `| where isnotnull(sweep_ms)`,
+      `| top 1 by sweep_ms desc`,
+      `| extend clean = sweep_ms >= ${cutoff} and toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.direct_axiom_pending) == 0 and toint(event.incomplete_scans) == 0 and toint(event.sequence_holes) == 0`,
+      `| summarize fresh_clean_sweeps = countif(clean)`,
+    ].join(' ');
+    const clean = fetcherFor(0, NOW - 60_000);
+    const fetcher = vi.fn<typeof fetch>((_input, init) => clean('', init));
+    await expect(
+      checkAxiomZeroReads({
+        endpoint: 'https://axiom.test/v1/query/_apl',
+        token: 't',
+        folder: '/shared',
+        key: 'K',
+        stsEnvironment: 'production',
+        fetcher,
+        now: NOW,
+      })
+    ).resolves.toMatchObject({ ok: true });
+    const bodies = fetcher.mock.calls.map(([, init]) =>
+      JSON.parse(typeof init?.body === 'string' ? init.body : '{}')
     );
+    expect(bodies).toContainEqual(expect.objectContaining({ apl: expected }));
   });
 
   it('parameterizes dataset and relay script by deployment and matches array elements exactly', () => {

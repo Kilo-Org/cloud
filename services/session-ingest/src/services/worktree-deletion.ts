@@ -17,7 +17,6 @@ import {
   WORKTREE_CHILD_LINEAGE_CONFLICT,
   WORKTREE_MEMBERSHIP_CHANGED,
   type CanDestroyCloudAgentWorktreeSandboxResult,
-  type WorktreeSessionManifestEntry,
   type UnresolvedCloudAgentSandboxOwner,
   type BeginCloudAgentWorktreeDeletionParams,
   type CloudAgentWorktreeDeletionParams,
@@ -243,8 +242,7 @@ export async function appendCloudAgentWorktreeSession(
   }
   const appended = appendWorktreeSessionManifestEntry(manifest.entries, {
     sessionId: params.sessionId,
-    cloudAgentSessionId:
-      params.cloudAgentSessionId as WorktreeSessionManifestEntry['cloudAgentSessionId'],
+    cloudAgentSessionId: params.cloudAgentSessionId,
     createdAt: new Date().toISOString(),
   });
   if (appended.length === manifest.entries.length) return;

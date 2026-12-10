@@ -299,6 +299,10 @@ beforeEach(async () => {
       )
     );
   await db
+    .update(organizations)
+    .set({ deleted_at: null })
+    .where(eq(organizations.id, ORGANIZATION_ID));
+  await db
     .delete(organization_memberships)
     .where(inArray(organization_memberships.kilo_user_id, userIds));
   await db.insert(organization_memberships).values([
@@ -1480,40 +1484,50 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
-  it('requires current organization membership even for an owner marked as a Kilo admin', async () => {
-    await db
-      .update(cli_sessions_v2)
-      .set({ organization_id: ORGANIZATION_ID })
-      .where(eq(cli_sessions_v2.session_id, SESSION_ID));
-    await createCaller({ user }).renameWorktree({
-      worktreeId: WORKTREE_ID,
-      organizationId: ORGANIZATION_ID,
-      name: 'Owned org group',
-    });
-    await db
-      .delete(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.kilo_user_id, USER_ID),
-          eq(organization_memberships.organization_id, ORGANIZATION_ID)
-        )
-      );
+  it.each(['removed membership', 'deleted organization'])(
+    'soft-hides a worktree with %s even for a Kilo admin',
+    async loss => {
+      await db
+        .update(cli_sessions_v2)
+        .set({ organization_id: ORGANIZATION_ID })
+        .where(eq(cli_sessions_v2.session_id, SESSION_ID));
+      await createCaller({ user }).renameWorktree({
+        worktreeId: WORKTREE_ID,
+        organizationId: ORGANIZATION_ID,
+        name: 'Owned org group',
+      });
+      if (loss === 'deleted organization') {
+        await db
+          .update(organizations)
+          .set({ deleted_at: INITIAL_TIME })
+          .where(eq(organizations.id, ORGANIZATION_ID));
+      } else {
+        await db
+          .delete(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.kilo_user_id, USER_ID),
+              eq(organization_memberships.organization_id, ORGANIZATION_ID)
+            )
+          );
+      }
 
-    for (const currentUser of [user, { ...user, is_admin: true }]) {
-      const caller = createCaller({ user: currentUser });
-      await expect(
-        caller.worktreeDetails({ worktreeIds: [WORKTREE_ID], organizationId: ORGANIZATION_ID })
-      ).resolves.toEqual({ worktrees: {} });
-      await expect(
-        caller.renameWorktree({
-          worktreeId: WORKTREE_ID,
-          organizationId: ORGANIZATION_ID,
-          name: 'No longer authorized',
-        })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      for (const currentUser of [user, { ...user, is_admin: true }]) {
+        const caller = createCaller({ user: currentUser });
+        await expect(
+          caller.worktreeDetails({ worktreeIds: [WORKTREE_ID], organizationId: ORGANIZATION_ID })
+        ).resolves.toEqual({ worktrees: {} });
+        await expect(
+          caller.renameWorktree({
+            worktreeId: WORKTREE_ID,
+            organizationId: ORGANIZATION_ID,
+            name: 'No longer authorized',
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      }
+      expect((await readWorktree()).name).toBe('Owned org group');
     }
-    expect((await readWorktree()).name).toBe('Owned org group');
-  });
+  );
 
   it.each([false, true])(
     'refuses renames and hides deleting metadata (completed=%s)',

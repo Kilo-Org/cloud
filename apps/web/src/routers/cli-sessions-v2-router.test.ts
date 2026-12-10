@@ -2622,7 +2622,7 @@ describe('cli-sessions-v2-router', () => {
       }
     });
 
-    it('omits soft-deleted organizations in listings and refuses their worktree operations', async () => {
+    it('omits soft-deleted organizations in listings and hides their worktrees', async () => {
       const caller = await createCallerForUser(regularUser.id);
 
       try {
@@ -2640,8 +2640,8 @@ describe('cli-sessions-v2-router', () => {
         const organizationId = testOrganization.id;
         const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc' as const;
         await expect(
-          scoped.worktreeDetails({ organizationId, worktreeIds: [] })
-        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+          scoped.worktreeDetails({ organizationId, worktreeIds: [worktreeId] })
+        ).resolves.toEqual({ worktrees: {} });
         await expect(
           scoped.renameWorktree({ organizationId, worktreeId, name: 'Unavailable workspace' })
         ).rejects.toMatchObject({ code: 'NOT_FOUND' });

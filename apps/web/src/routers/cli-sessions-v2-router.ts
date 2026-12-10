@@ -43,6 +43,7 @@ import {
   cloud_agent_worktrees,
   github_branch_pull_requests,
   organization_memberships,
+  organizations,
   operation_ledgers,
   type CliSessionV2,
   type CloudAgentSessionRunStatus,
@@ -104,6 +105,7 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -582,8 +584,10 @@ function worktreeMembershipCondition(userId: string, organizationId: string | nu
     ? undefined
     : sql`EXISTS (
         SELECT 1 FROM ${organization_memberships}
+        INNER JOIN ${organizations} ON ${organizations.id} = ${organization_memberships.organization_id}
         WHERE ${organization_memberships.kilo_user_id} = ${userId}
           AND ${organization_memberships.organization_id} = ${organizationId}
+          AND ${isNull(organizations.deleted_at)}
       )`;
 }
 
@@ -612,6 +616,14 @@ async function assertCliSessionTenant(
 async function assertWorktreeScope(ctx: CliSessionTenantContext, organizationId: string | null) {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
   if (organizationId !== null) await ensureOrganizationAccess(ctx, organizationId);
+}
+
+async function assertWorktreeSignedScopeAndSso(
+  ctx: CliSessionTenantContext,
+  organizationId: string | null
+) {
+  assertSignedOrganizationScope(ctx, organizationId ?? undefined);
+  if (organizationId !== null) await assertOrganizationSso(ctx, organizationId);
 }
 
 /** Verify the user owns the session and still has access to its organization. */
@@ -971,7 +983,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .input(watchPrMutationSchema)
     .mutation(({ ctx, input }) => recheckWatchPr(ctx, input)),
   worktreeDetails: baseProcedure.input(WorktreeDetailsInputSchema).query(async ({ ctx, input }) => {
-    await assertWorktreeScope(ctx, input.organizationId);
+    await assertWorktreeSignedScopeAndSso(ctx, input.organizationId);
     const worktrees: Record<string, WorktreeDetail> = {};
     if (input.worktreeIds.length === 0) {
       return { worktrees };
@@ -1272,7 +1284,7 @@ export const cliSessionsV2Router = createTRPCRouter({
   renameWorktree: baseProcedure
     .input(WorktreeInputSchema.extend({ name: z.string().trim().min(1).max(200) }))
     .mutation(async ({ ctx, input }) => {
-      await assertWorktreeScope(ctx, input.organizationId);
+      await assertWorktreeSignedScopeAndSso(ctx, input.organizationId);
       const result = await db.transaction(async tx => {
         const membershipCondition = worktreeMembershipCondition(ctx.user.id, input.organizationId);
         const [session] = await tx

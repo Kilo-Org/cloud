@@ -109,7 +109,8 @@ const GUARDED_MCP_TARGETS: Record<string, true> = {
   'user.registerPushToken': true,
   'user.unregisterPushToken': true,
   'moderation.acceptTerms': true,
-  // Organization membership mutations.
+  // Account-wide organization discovery and membership mutations.
+  'organizations.list': true,
   'organizations.members.invite': true,
   'organizations.members.update': true,
   'organizations.members.remove': true,

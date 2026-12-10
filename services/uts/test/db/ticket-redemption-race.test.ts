@@ -23,12 +23,12 @@ it('returns exactly one ticket to two queued Drizzle writers', async () => {
   const hash = randomHash();
   const {
     rows: [browser],
-  } = await owner.query<{ id: string }>(
+  } = await owner.query<{ id: string; idle_expires_at: Date }>(
     `INSERT INTO uts.browser_sessions
     (account_id, auth_time, amr, handle_hash, handle_issued_at, handle_auth_time, handle_amr,
       expires_at, idle_expires_at)
     VALUES ($1, now(), '{passkey}', $2, now(), now(), '{passkey}',
-      now() + interval '20 minutes', now() + interval '20 minutes') RETURNING id`,
+      now() + interval '20 minutes', now() + interval '20 minutes') RETURNING id, idle_expires_at`,
     [user, randomHash()]
   );
   await owner.query(
@@ -93,6 +93,7 @@ it('returns exactly one ticket to two queued Drizzle writers', async () => {
     resource: '/fixture',
     clientId: 'kilo-web',
     orgId: null,
+    sourceExpiresAt: Math.floor(browser.idle_expires_at.getTime() / 1000),
   });
   expect(two).toEqual({ outcome: 'unknown' });
   const { rows: state } = await owner.query(

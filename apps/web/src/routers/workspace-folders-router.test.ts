@@ -952,7 +952,8 @@ describe('workspaceFolders worktree membership', () => {
       .update(cli_sessions_v2)
       .set({ created_at: '2020-01-01T00:00:00.000Z', updated_at: '2020-01-01T00:00:00.000Z' })
       .where(eq(cli_sessions_v2.session_id, SESSION_ID));
-    await insertSession();
+    const legacyId = 'agent_legacy_session';
+    const legacySession = await insertSession({ cloud_agent_session_id: legacyId });
     const sessions = await readSessions();
     expect(await readWorktree()).toBeUndefined();
     await callerFor().moveWorktree({
@@ -966,6 +967,18 @@ describe('workspaceFolders worktree membership', () => {
       organization_id: null,
       folder_id: folder.id,
       name: null,
+      session_manifest: [
+        {
+          sessionId: SESSION_ID,
+          cloudAgentSessionId: WORKSPACE_ID,
+          createdAt: '2020-01-01T00:00:00.000Z',
+        },
+        {
+          sessionId: legacySession.session_id,
+          cloudAgentSessionId: legacyId,
+          createdAt: INITIAL_TIME,
+        },
+      ],
     });
     expect(new Date(worktree?.created_at ?? '').toISOString()).toBe('2020-01-01T00:00:00.000Z');
     expect(await readSessions()).toEqual(sessions);

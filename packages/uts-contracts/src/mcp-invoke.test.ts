@@ -114,6 +114,7 @@ describe('MCP invoke tenant binding', () => {
       'userExports.request',
       'userExports.requestOrganization',
       'userExports.createDownload',
+      'organizations.list',
       'organizations.members.invite',
       'organizations.members.resendInvite',
       'organizations.members.deleteInvite',
@@ -144,12 +145,9 @@ describe('MCP invoke tenant binding', () => {
       expect(isGuardedMcpTarget(path)).toBe(true);
     });
 
-    it.each(['organizations.list', 'user.getMe', 'codeReviews.get'])(
-      'leaves %s unguarded',
-      path => {
-        expect(isGuardedMcpTarget(path)).toBe(false);
-      }
-    );
+    it.each(['user.getMe', 'codeReviews.get'])('leaves %s unguarded', path => {
+      expect(isGuardedMcpTarget(path)).toBe(false);
+    });
 
     it('binds targetOrganizationId to the signed tenant', () => {
       const tenant = mcpInvokeTenantForTarget('githubApps.assignReviewRepository', [

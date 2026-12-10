@@ -2,6 +2,7 @@ import { stripPreviewMarkerHeaders } from '../shared/preview-headers.js';
 import { isValidPreviewPort } from './host.js';
 import { previewUpstreamHost, previewUpstreamUrl } from './upstream.js';
 import { bridgeSockets, type PreviewSocketAuthorization } from './websocket-bridge.js';
+import { closeWebSocketQuietly } from '../shared/websocket-close.js';
 
 // Time to response headers. A dev server can compile a page on its first request.
 export const PREVIEW_UPSTREAM_TIMEOUT_MS = 60_000;
@@ -80,6 +81,11 @@ function bridgeWebSocket(
   const containerSocket = response.webSocket;
   if (containerSocket === null || containerSocket === undefined) {
     return new Response(null, { status: response.status, headers: response.headers });
+  }
+  if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+    containerSocket.accept();
+    closeWebSocketQuietly(containerSocket, 1008, 'Preview session expired');
+    return new Response('Preview session expired', { status: 401 });
   }
   const pair = new WebSocketPair();
   bridgeSockets(pair[1], containerSocket, expiresAtMs, authorization);

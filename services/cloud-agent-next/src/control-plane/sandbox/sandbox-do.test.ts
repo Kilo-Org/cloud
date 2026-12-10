@@ -3,6 +3,7 @@ import type { ProviderAdapter, ProviderLaunchOptions } from '../../sandbox-contr
 import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import { logger } from '../../logger.js';
+import * as utsSocketRevocation from '../../uts-socket-revocation.js';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
@@ -585,6 +586,7 @@ describe('SandboxControlV2 snapshot start diagnostics', () => {
 describe('SandboxControlV2 status socket UTS recheck', () => {
   it('resends the current status snapshot after a live recheck verdict', async () => {
     vi.setSystemTime(100_000);
+    vi.spyOn(utsSocketRevocation, 'checkUtsSocketRevocation').mockResolvedValue('live');
     type StatusUnit = {
       env: Record<string, unknown>;
       ctx: { waitUntil: (promise: Promise<unknown>) => void };
@@ -603,10 +605,13 @@ describe('SandboxControlV2 status socket UTS recheck', () => {
       sessionId: 'session-test',
       identity: null,
       utsSid: 'abcdefab-0000-4000-8000-000000000001',
+      utsSub: 'user-test',
+      utsIssuedAt: 60,
       utsAuthorizedAt: 100_000,
-      utsRevocationCheckedAt: 0,
+      utsRevocationCheckedAt: 60_000,
     };
     const socket = {
+      readyState: WebSocket.OPEN,
       deserializeAttachment: () => attachment,
       serializeAttachment: vi.fn(),
       close: vi.fn(),

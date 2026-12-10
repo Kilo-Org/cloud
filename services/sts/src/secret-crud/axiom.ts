@@ -122,17 +122,23 @@ export function relaySignalsApl(stsEnvironment: string, scriptOverride?: string 
  * per-stream objects at sweep time. A missing field is not a zero (`toint` of an absent
  * key is null), so a sweep that could not read custody never reads as clean.
  */
-export function relaySweepApl(stsEnvironment: string, scriptOverride?: string | null): string {
+export function relaySweepApl(
+  stsEnvironment: string,
+  scriptOverride?: string | null,
+  nowMs = Date.now()
+): string {
+  const minSweepMs = nowMs - 2 * 60 * 60 * 1000;
   return [
     `['cloudflare-logpush']`,
-    `| where _time > ago(2h)`,
+    `| where _time > ago(3h)`,
     `| where ScriptName == '${relayScriptName(stsEnvironment, scriptOverride)}'`,
-    `| project _time, Logs`,
+    `| project Logs`,
     `| mv-expand Logs`,
-    `| extend event = parse_json(tostring(Logs.Message[0]))`,
+    `| extend event = parse_json(tostring(Logs.Message[0])), sweep_ms = tolong(Logs.TimestampMs)`,
     `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
-    `| top 1 by _time desc`,
-    `| extend clean = toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.direct_axiom_pending) == 0 and toint(event.incomplete_scans) == 0 and toint(event.sequence_holes) == 0`,
+    `| where isnotnull(sweep_ms)`,
+    `| top 1 by sweep_ms desc`,
+    `| extend clean = sweep_ms >= ${minSweepMs} and toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.direct_axiom_pending) == 0 and toint(event.incomplete_scans) == 0 and toint(event.sequence_holes) == 0`,
     `| summarize fresh_clean_sweeps = countif(clean)`,
   ].join(' ');
 }
@@ -317,7 +323,7 @@ export async function checkAxiomZeroReads(params: {
       aplQuery(
         params.endpoint,
         params.token,
-        relaySweepApl(params.stsEnvironment, params.relayScript),
+        relaySweepApl(params.stsEnvironment, params.relayScript, now),
         window,
         fetcher,
         params.deadlineMs

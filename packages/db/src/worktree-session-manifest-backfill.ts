@@ -292,12 +292,12 @@ type WorktreeRow = {
 
 function planManifest(
   stored: unknown,
-  members: readonly WorktreeManifestCandidate[]
+  members: readonly WorktreeManifestCandidate[] | null
 ):
   | { kind: 'plan'; stored: WorktreeSessionManifestEntry[]; merged: WorktreeSessionManifestEntry[] }
   | { kind: 'invalid' } {
   const parsed = worktreeManifestSchema.safeParse(stored);
-  if (!parsed.success) return { kind: 'invalid' };
+  if (!parsed.success || members === null) return { kind: 'invalid' };
   return {
     kind: 'plan',
     stored: parsed.data,
@@ -336,21 +336,24 @@ export async function backfillWorktreeSessionManifest(
       )
       .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id));
 
-  const candidates = (rows: Awaited<ReturnType<typeof readMembers>>) =>
-    rows.flatMap(row => {
-      if (row.cloudAgentSessionId === null) return [];
-      const parsed = new Date(row.createdAt);
-      return [
-        {
-          sessionId: row.sessionId,
-          cloudAgentSessionId:
-            row.cloudAgentSessionId as WorktreeManifestCandidate['cloudAgentSessionId'],
-          createdAt: Number.isNaN(parsed.getTime())
-            ? new Date(0).toISOString()
-            : parsed.toISOString(),
-        },
-      ];
-    });
+  function candidates(
+    rows: { sessionId: string; cloudAgentSessionId: string | null; createdAt: string }[]
+  ) {
+    const entries: WorktreeSessionManifestEntry[] = [];
+    for (const row of rows) {
+      const createdAt = new Date(row.createdAt);
+      const entry = worktreeSessionManifestEntrySchema.safeParse({
+        sessionId: row.sessionId,
+        cloudAgentSessionId: row.cloudAgentSessionId,
+        createdAt: Number.isNaN(createdAt.getTime())
+          ? new Date(0).toISOString()
+          : createdAt.toISOString(),
+      });
+      if (!entry.success) return null;
+      entries.push(entry.data);
+    }
+    return entries;
+  }
 
   if (input.dryRun) {
     const [row] = await db

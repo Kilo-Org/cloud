@@ -22,6 +22,7 @@ const request = (headers: Record<string, string> = {}): Request =>
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe('fetchPreviewPort refusals', () => {
@@ -90,6 +91,39 @@ describe('fetchPreviewPort upstream', () => {
     const response = await fetchPreviewPort(container, 5173, request(), () => false);
     expect(response.status).toBe(502);
     await expect(response.text()).resolves.toBe('Nothing is listening on that port');
+  });
+
+  it('closes the upstream socket when the credential expires during the upgrade', async () => {
+    vi.useFakeTimers();
+    const expiresAtMs = Date.now() + 100;
+    const fakeSocket = () => Object.assign(new EventTarget(), { accept: vi.fn(), close: vi.fn() });
+    const upstream = fakeSocket();
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        readonly 0 = fakeSocket();
+        readonly 1 = fakeSocket();
+      }
+    );
+    const container = fakeContainer({
+      tcp: {
+        fetch: async () => {
+          vi.setSystemTime(expiresAtMs);
+          return Object.assign(new Response(), { webSocket: upstream });
+        },
+      },
+    });
+    const response = await fetchPreviewPort(
+      container,
+      5173,
+      request({ Upgrade: 'websocket' }),
+      () => false,
+      expiresAtMs
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.webSocket).toBeUndefined();
+    expect(upstream.close).toHaveBeenCalledWith(1008, 'Preview session expired');
   });
 
   it('maps a time-to-headers abort to a fixed 504', async () => {

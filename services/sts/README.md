@@ -3013,8 +3013,12 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   produces the approve-scope token, and its binding is copied from the consumed record —
   a caller-supplied binding at the mint is refused outright. A compromised BFF therefore
   cannot choose or alter the decision an approver confirms. That one approval opens a single-use blind-write slot of
-  15 minutes, bound to the requester; only the slot token's SHA-256 is stored, and claiming
-  the slot (or a delete) moves the row to `executing` before any Infisical call. The
+  8 hours, bound to the requester; only the slot token's SHA-256 is stored, and claiming
+  the slot (or a delete) moves the row to `executing` before any Infisical call; an
+  execution still `executing` 15 minutes after its claim fails as `execution_interrupted`.
+  Until the write is claimed, any super-admin other than the requester can reject an
+  approved request through the same challenge and UTS passkey confirmation: that revokes the
+  approval, cancels the 8-hour slot and releases the per-key lock at once. The
   requester pastes the value once in the admin page; it transits the BFF in memory, is
   written to Infisical here, and only the new Infisical version is kept — no hash of the
   value is stored or returned. There is no production

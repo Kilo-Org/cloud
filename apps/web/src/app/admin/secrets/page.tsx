@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { BLIND_WRITE_SLOT_TTL_MS } from '@kilocode/sts-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import AdminPage from '@/app/admin/components/AdminPage';
@@ -9,18 +10,22 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useTRPC } from '@/lib/trpc/utils';
 import { dotenvLine } from '@/lib/admin-secrets/dotenv';
+import { pruneSettledSlots, settledRequestIds } from '@/lib/admin-secrets/open-slots';
 import {
   StepUpSignInAgainButton,
   reauthRequiredFromSearch,
   scrubbedReauthUrl,
 } from '@/components/admin/step-up/StepUpSignInAgainButton';
 
+const BLIND_WRITE_SLOT_HOURS = BLIND_WRITE_SLOT_TTL_MS / (60 * 60 * 1000);
+
 type EnvTab = 'dev' | 'production';
 
 /**
  * Open one-shot blind-write slots, keyed by request. Held above the tab switch: the
  * token exists exactly once, so switching tabs or rows must never discard it — entries
- * leave only when the write executes or the slot expires.
+ * leave only when the write executes, the slot expires, or a refreshed list shows the
+ * request no longer awaiting its write (revoked, expired or settled elsewhere).
  */
 type OpenSlots = Record<string, { slotToken: string; expiresAt: number }>;
 
@@ -528,7 +533,7 @@ function ProdTab({
         const expiresAt =
           data.request?.slotExpiresAt != null
             ? new Date(data.request.slotExpiresAt).getTime()
-            : Date.now() + 15 * 60 * 1000;
+            : Date.now() + BLIND_WRITE_SLOT_TTL_MS;
         setSlots(previous => ({
           ...previous,
           [variables.requestId]: { slotToken: data.slotToken, expiresAt },
@@ -571,10 +576,20 @@ function ProdTab({
   );
 
   const secrets = list.data?.secrets ?? [];
-  const allRequests = [
-    ...(requests.data?.requests ?? []),
-    ...(extraRequests as unknown as NonNullable<typeof requests.data>['requests']),
-  ];
+  const allRequests = useMemo(
+    () => [
+      ...(requests.data?.requests ?? []),
+      ...(extraRequests as unknown as NonNullable<typeof requests.data>['requests']),
+    ],
+    [requests.data, extraRequests]
+  );
+  // A revoked, expired or settled request leaves its cached token unspendable: drop it and
+  // close its blind-write form, so `hasOpenSlot` no longer blocks other decisions.
+  useEffect(() => {
+    const settled = settledRequestIds(allRequests);
+    setSlots(previous => pruneSettledSlots(previous, settled));
+    setSlotRequestId(current => (current !== null && settled.has(current) ? null : current));
+  }, [allRequests, setSlots]);
   const activeHasMore =
     nextCursor === undefined ? (requests.data?.activeHasMore ?? false) : nextCursor !== null;
   const loadMoreActive = async () => {
@@ -772,7 +787,7 @@ function ProdTab({
                   disabled={openSlot.isPending}
                   onClick={() => openSlot.mutate({ requestId: request.id })}
                 >
-                  Open 15-min blind-write slot
+                  Open {BLIND_WRITE_SLOT_HOURS}-hour blind-write slot
                 </Button>
               )
             ) : null}
@@ -783,6 +798,21 @@ function ProdTab({
                 onClick={() => executeDelete.mutate({ requestId: request.id })}
               >
                 Execute delete
+              </Button>
+            ) : null}
+            {request.status === 'approved_awaiting_write' ? (
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={hasOpenSlot}
+                onClick={() =>
+                  approvalChallenge.mutate({
+                    requestId: request.id,
+                    decision: 'reject',
+                  })
+                }
+              >
+                Revoke approval
               </Button>
             ) : null}
           </div>

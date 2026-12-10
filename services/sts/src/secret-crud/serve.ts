@@ -785,7 +785,7 @@ async function serveSecretCrudRoutes(
             return refused(released.reason);
           }
         } catch {
-          // Best effort: a stuck claim still expires via the slot window.
+          // Best effort: a stuck claim still fails once the executing grace passes.
         }
         return UNAVAILABLE;
       }

@@ -551,15 +551,15 @@ export class SecretCrudDO extends DurableObject<Env> {
     if (params.staffSub === undefined) throw new Error('secret-crud list requires a staff subject');
     const reason = this.#staffRefusal(params.staffSub);
     if (reason !== null) return { reason };
-    // Candidates are selected with the same inclusive boundary `expireIfStale`
-    // applies (`slot_expires_at <= now`, plus the shared executing grace), and the
-    // persisted transition AND its audit payload both come from that one transition
-    // result — no second SQL predicate decides what expired.
+    // Candidates are selected with the same inclusive boundaries `expireIfStale`
+    // applies (`slot_expires_at <= now`; an execution's grace counted from its claim,
+    // the row's last update), and the persisted transition AND its audit payload both
+    // come from that one transition result — no second SQL predicate decides what expired.
     const expiring = this.ctx.storage.sql
       .exec<StoredRow>(
         `SELECT * FROM secret_change_requests
          WHERE (status = 'approved_awaiting_write' AND slot_expires_at IS NOT NULL AND slot_expires_at <= ?)
-            OR (status = 'executing' AND slot_expires_at IS NOT NULL AND slot_expires_at + ? <= ?)
+            OR (status = 'executing' AND updated_at + ? <= ?)
             OR (status = 'pending_approvals' AND (created_at + ? <= ?))`,
         params.now,
         EXECUTING_GRACE_MS,
@@ -656,7 +656,14 @@ export class SecretCrudDO extends DurableObject<Env> {
     }
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    if (row.status !== 'pending_approvals') return { ok: false, reason: 'request_not_pending' };
+    // A pending request takes either decision. An approved request awaiting its write can
+    // still be rejected, which revokes the approval and releases the per-key lock.
+    if (
+      row.status !== 'pending_approvals' &&
+      !(params.decision === 'reject' && row.status === 'approved_awaiting_write')
+    ) {
+      return { ok: false, reason: 'request_not_pending' };
+    }
     this.ctx.storage.sql.exec(
       `INSERT INTO approval_challenges (request_id, approver_sub, decision, nonce_hash, expires_at, consumed_at)
        VALUES (?, ?, ?, ?, ?, NULL)
@@ -701,7 +708,13 @@ export class SecretCrudDO extends DurableObject<Env> {
       return null;
     }
     const row = await this.#load(params.requestId, params.now);
-    if (row === null || row.status !== 'pending_approvals') return null;
+    if (
+      row === null ||
+      (row.status !== 'pending_approvals' &&
+        !(challenge.decision === 'reject' && row.status === 'approved_awaiting_write'))
+    ) {
+      return null;
+    }
     return {
       decision: challenge.decision,
       operation: row.operation,

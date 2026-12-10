@@ -8,7 +8,7 @@ import { findCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/cu
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
-function matchesFreeModelIdRules(model: string): boolean {
+export function matchesFreeModelIdRules(model: string): boolean {
   return (
     ((isLocalFakeDeterministicModel(model) || isLocalFakeTranscriptionModel(model)) &&
       isLocalFakeLlmEnabled()) ||

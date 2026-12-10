@@ -49,6 +49,7 @@ const mockUser: User = {
   can_view_sessions: false,
   can_manage_credits: false,
   can_export_api_request_logs: false,
+  can_export_org_usage: false,
   total_microdollars_acquired: 0,
   next_credit_expiration_at: null,
   has_validation_stytch: null,

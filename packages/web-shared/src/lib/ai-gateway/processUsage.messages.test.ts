@@ -431,6 +431,7 @@ describe('parseMessagesMicrodollarUsageFromStream', () => {
         captureVercelMetadata: value => collector.capture(value, 'messages'),
         captureEnkryptReport: jest.fn(),
         captureByokFailoverAttempts: jest.fn(),
+        captureUpstreamId: jest.fn(),
         waitFor: jest.fn(),
       }
     ).then(result => {

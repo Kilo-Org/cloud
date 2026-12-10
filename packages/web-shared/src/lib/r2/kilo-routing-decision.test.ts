@@ -684,3 +684,77 @@ test('reports a scheduling failure once without throwing or retrying registratio
     }
   );
 });
+
+describe('upstream id', () => {
+  test('is archived with the routing decision, and the first id wins', async () => {
+    const capture = createAiProviderMetadataCapture(USAGE_ID);
+    capture?.captureRoutingDecision(decision);
+    capture?.captureUpstreamId('gen-first');
+    capture?.captureUpstreamId('gen-second');
+
+    await runScheduledUpload();
+
+    expect(fakeR2.send).toHaveBeenCalledTimes(1);
+    expect(archivedRecord()).toEqual({
+      schema_version: 1,
+      usage_id: USAGE_ID,
+      created_at: expect.any(String),
+      ...decision,
+      upstream_id: 'gen-first',
+    });
+  });
+
+  test('is archived when it was captured before the routing decision', async () => {
+    const capture = createAiProviderMetadataCapture(USAGE_ID);
+    capture?.captureUpstreamId('gen-early');
+    capture?.captureRoutingDecision(decision);
+
+    await runScheduledUpload();
+
+    expect(archivedRecord().upstream_id).toBe('gen-early');
+  });
+
+  test('is read at upload time, after the response', async () => {
+    const capture = createAiProviderMetadataCapture(USAGE_ID);
+    capture?.captureRoutingDecision(decision);
+    const upload = runScheduledUpload();
+    capture?.captureUpstreamId('gen-late');
+    await upload;
+
+    expect(archivedRecord().upstream_id).toBe('gen-late');
+  });
+
+  test('is omitted when none was captured', async () => {
+    const capture = createAiProviderMetadataCapture(USAGE_ID);
+    capture?.captureRoutingDecision(decision);
+
+    await runScheduledUpload();
+
+    expect(archivedRecord()).not.toHaveProperty('upstream_id');
+  });
+
+  test('does not by itself schedule an archive', () => {
+    createAiProviderMetadataCapture(USAGE_ID)?.captureUpstreamId('gen-only');
+
+    expect(mockedAfter).not.toHaveBeenCalled();
+    expect(fakeR2.send).not.toHaveBeenCalled();
+  });
+
+  test('is archived next to the Vercel metadata', async () => {
+    const capture = createAiProviderMetadataCapture(USAGE_ID);
+    capture?.captureRoutingDecision(decision);
+    capture?.captureVercelMetadata({ provider_metadata: { gateway: { generationId: 'gen-v' } } });
+    capture?.captureUpstreamId('gen-v');
+
+    await runScheduledUpload();
+
+    expect(archivedRecord()).toEqual({
+      schema_version: 1,
+      usage_id: USAGE_ID,
+      created_at: expect.any(String),
+      ...decision,
+      upstream_id: 'gen-v',
+      vercel: { metadata: { gateway: { generationId: 'gen-v' } } },
+    });
+  });
+});

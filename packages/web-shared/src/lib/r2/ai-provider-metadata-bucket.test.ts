@@ -1,9 +1,23 @@
 import { SecretUnavailableError } from '@kilocode/secrets-client';
-import { getAiProviderMetadataBucket } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
+import {
+  getAiProviderMetadataBucket,
+  scheduleAiProviderMetadataArchive,
+} from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
 import {
   installServerSecretRead,
   type ServerSecretRead,
 } from '@kilocode/web-shared/lib/server-secret';
+import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
+import { after } from 'next/server';
+
+jest.mock('next/server', () => ({ after: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
+  jest
+    .requireActual<{
+      createFakeR2ClientModule: () => FakeR2ClientModule;
+    }>('@kilocode/web-shared/tests/helpers/fake-r2.helper')
+    .createFakeR2ClientModule()
+);
 
 const ACCESS_KEY_ID = 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID';
 const SECRET_ACCESS_KEY = 'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY';
@@ -63,5 +77,55 @@ it('reads the environment pair when the deployment does not enroll the keys', as
     bucket: 'test-bucket',
     accessKeyId: 'environment-access-key-id',
     secretAccessKey: 'environment-secret',
+  });
+});
+
+describe('scheduleAiProviderMetadataArchive', () => {
+  const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
+    '@kilocode/web-shared/lib/r2/create-client'
+  );
+  const schedule = (body: () => string | null | Promise<string | null>) =>
+    scheduleAiProviderMetadataArchive({
+      bucket: 'test-bucket',
+      logSource: 'test',
+      logContext: { usageId: 'usage-1' },
+      key: 'usage-1.json',
+      body,
+    });
+  async function runScheduledUpload() {
+    const callback = jest.mocked(after).mock.calls[0]?.[0];
+    if (typeof callback !== 'function') throw new Error('Expected an after callback');
+    await callback();
+  }
+
+  beforeEach(() => {
+    jest.mocked(after).mockReset();
+    fakeR2.objects.clear();
+    jest.spyOn(fakeR2, 'send');
+  });
+
+  it('uploads the body', async () => {
+    schedule(() => '{"a":1}');
+    await runScheduledUpload();
+
+    expect(fakeR2.send).toHaveBeenCalledTimes(1);
+    expect(fakeR2.objects.get('test-bucket/usage-1.json')).toBe('{"a":1}');
+  });
+
+  it('skips the PutObject when the body returns null', async () => {
+    const body = jest.fn(() => null);
+    schedule(body);
+    await runScheduledUpload();
+
+    expect(body).toHaveBeenCalledTimes(1);
+    expect(fakeR2.send).not.toHaveBeenCalled();
+    expect(fakeR2.objects.size).toBe(0);
+  });
+
+  it('skips the PutObject when an async body resolves to null', async () => {
+    schedule(async () => null);
+    await runScheduledUpload();
+
+    expect(fakeR2.send).not.toHaveBeenCalled();
   });
 });

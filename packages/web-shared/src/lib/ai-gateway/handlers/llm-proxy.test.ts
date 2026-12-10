@@ -2377,6 +2377,184 @@ describe('POST /api/v1/chat/completions request handling', () => {
     });
   });
 
+  describe('upstream response id', () => {
+    const UPSTREAM_ID = 'gen-upstream-abc';
+    const decision: ProviderRoutingDecision = {
+      requested_model: 'openai/gpt-4o',
+      api_kind: 'chat_completions',
+      owner_type: 'user',
+      steps: [
+        {
+          step: 'kilo',
+          outcome: 'selected',
+          gateway: 'openrouter',
+          bounded_spending: false,
+          kilo_ignored_providers: [],
+        },
+      ],
+      byok_candidates: [],
+      result: {
+        kind: 'provider',
+        route: 'kilo',
+        provider_type: 'openrouter',
+        byok_provider_ids: [],
+        payer: 'kilo',
+        is_free: false,
+      },
+    };
+    const sseBody =
+      [
+        {
+          id: UPSTREAM_ID,
+          model: 'openai/gpt-4o',
+          choices: [{ index: 0, delta: { content: 'a' } }],
+        },
+        {
+          id: UPSTREAM_ID,
+          model: 'openai/gpt-4o',
+          choices: [{ index: 0, delta: { content: 'b' } }],
+        },
+        {
+          id: UPSTREAM_ID,
+          model: 'openai/gpt-4o',
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        },
+      ]
+        .map(chunk => `data: ${JSON.stringify(chunk)}\n\n`)
+        .join('') + 'data: [DONE]\n\n';
+    let fakeR2: FakeR2ClientModule['fakeR2'];
+    let restoreEnv: () => void;
+
+    beforeEach(() => {
+      ({ fakeR2 } = jest.requireMock<FakeR2ClientModule>(
+        '@kilocode/web-shared/lib/r2/create-client'
+      ));
+      fakeR2.objects.clear();
+      restoreEnv = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        R2_ACCOUNT_ID: 'test-metadata-account',
+        R2_AI_PROVIDER_METADATA_BUCKET_NAME: 'test-provider-metadata',
+        R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID: 'test-metadata-access-key',
+        R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY: 'test-metadata-secret-key',
+      }).restore;
+      mockedGetProvider.mockImplementation(async ({ onDecision }) => {
+        onDecision?.(decision);
+        return providerResult({
+          provider,
+          userByok: null,
+          isFree: false,
+          bypassAccessCheck: false,
+        });
+      });
+      const actual = jest.requireActual<typeof RewriteModelResponseModule>(
+        '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse'
+      );
+      mockedRewriteModelResponse.mockImplementationOnce(actual.rewriteModelResponse);
+    });
+
+    afterEach(() => restoreEnv());
+
+    function upstream(stream: boolean) {
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: stream
+          ? new Response(sseBody, { headers: { 'content-type': 'text/event-stream' } })
+          : upstreamJsonResponse({
+              id: UPSTREAM_ID,
+              model: 'openai/gpt-4o',
+              choices: [{ index: 0, message: { role: 'assistant', content: 'hello back' } }],
+            }),
+      });
+    }
+
+    /** The rewritten stream carries string chunks, which `Response.text()` refuses. */
+    async function readBody(response: Response): Promise<string> {
+      const reader = response.body?.getReader();
+      if (!reader) return '';
+      const decoder = new TextDecoder();
+      let text = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += typeof value === 'string' ? value : decoder.decode(value, { stream: true });
+      }
+      return text;
+    }
+
+    async function runAfterTasks() {
+      await Promise.all(
+        jest.mocked(after).mock.calls.map(([task]) => (typeof task === 'function' ? task() : task))
+      );
+    }
+
+    function clientIds(body: string, stream: boolean): unknown[] {
+      return stream
+        ? body
+            .split('\n\n')
+            .filter(block => block.startsWith('data: ') && block !== 'data: [DONE]')
+            .map(block => JSON.parse(block.slice('data: '.length)).id)
+        : [JSON.parse(body).id];
+    }
+
+    it.each([false, true])(
+      'answers with the usage id and archives the upstream id, stream=%s',
+      async stream => {
+        upstream(stream);
+        const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({ ...makeBody(), stream }) as never
+        );
+        const body = await readBody(response);
+        await runAfterTasks();
+
+        expect(response.status).toBe(200);
+        const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+        expect(usageId).toMatch(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+        );
+        expect(mockedRewriteModelResponse.mock.calls[0]?.[0].logging.usage_id).toBe(usageId);
+        expect(clientIds(body, stream)).toEqual(stream ? [usageId, usageId, usageId] : [usageId]);
+        expect(body).not.toContain(UPSTREAM_ID);
+        const key = `test-provider-metadata/${usageId}.json`;
+        expect([...fakeR2.objects.keys()]).toEqual([key]);
+        expect(JSON.parse(fakeR2.objects.get(key) ?? '')).toEqual({
+          schema_version: 1,
+          usage_id: usageId,
+          created_at: expect.any(String),
+          ...decision,
+          upstream_id: UPSTREAM_ID,
+        });
+      }
+    );
+
+    it.each([false, true])(
+      'still returns the full response when the R2 write fails, stream=%s',
+      async stream => {
+        upstream(stream);
+        const send = jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 unavailable'));
+        const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({ ...makeBody(), stream }) as never
+        );
+        const body = await readBody(response);
+        try {
+          await expect(runAfterTasks()).resolves.toBeUndefined();
+          expect(send).toHaveBeenCalled();
+        } finally {
+          send.mockRestore();
+        }
+
+        const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+        expect(response.status).toBe(200);
+        expect(clientIds(body, stream)).toEqual(stream ? [usageId, usageId, usageId] : [usageId]);
+        expect(body).toContain(stream ? 'data: [DONE]' : 'hello back');
+        expect(fakeR2.objects.size).toBe(0);
+      }
+    );
+  });
+
   it('archives only the routing decision when the selected provider rejects the API kind', async () => {
     const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
       '@kilocode/web-shared/lib/r2/create-client'

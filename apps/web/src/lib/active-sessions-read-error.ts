@@ -57,6 +57,7 @@ export class HostedCandidatesReadError extends Error {
 
   /** Transient dependency/upstream failures that a snapshot caller can retry on the next tick. */
   get retryable(): boolean {
+    if (this.reason === 'http_error') return this.status === null || this.status >= 500;
     return RETRYABLE_HOSTED_CANDIDATES_REASONS[this.reason] === true;
   }
 }

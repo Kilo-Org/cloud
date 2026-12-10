@@ -218,6 +218,7 @@ function readEntityTitle(db: Db, sessionID: string): string | null | undefined {
  * control-plane generated fallback (`generated_title`) -> placeholder CLI entity title.
  */
 export function effectiveTitle(db: Db, meta: Meta): string | null {
+  if (meta.deleted_at !== null) return null;
   if (meta.title_override !== null) return meta.title_override;
   const entityTitle = readEntityTitle(db, meta.session_id);
   if (entityTitle !== undefined && entityTitle !== null && !isPlaceholderTitle(entityTitle)) {

@@ -101,8 +101,9 @@ type LifecycleClientResolution =
 async function lifecycleClient(
   env: HostedLifecycleEnv,
   operation: LifecycleOperation,
-  ctx?: SecretsExecutionContext,
-  identity?: HostedSessionIdentity
+  ctx: SecretsExecutionContext | undefined,
+  identity: HostedSessionIdentity,
+  timeoutMs?: number
 ): Promise<LifecycleClientResolution> {
   const binding = env.SESSION_SYNC;
   if (binding === undefined || env.STS === undefined) {
@@ -127,6 +128,7 @@ async function lifecycleClient(
       origin: SESSION_SYNC_ORIGIN,
       token: read.token,
       fetch: (input, init) => binding.fetch(input, init),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
     }),
   };
 }
@@ -323,6 +325,7 @@ export async function updateHostedSessionMetadata(
     status?: string | null;
     activityAt?: number;
     generatedTitle?: string;
+    timeoutMs?: number;
   }
 ): Promise<boolean> {
   if (
@@ -332,7 +335,7 @@ export async function updateHostedSessionMetadata(
   ) {
     return true;
   }
-  const sync = await lifecycleClient(env, 'metadata', ctx, input);
+  const sync = await lifecycleClient(env, 'metadata', ctx, input, input.timeoutMs);
   if (sync.kind !== 'client') return false;
   const result = await sync.client.updateHostedMetadata(input.kiloSessionId, {
     version: 1,

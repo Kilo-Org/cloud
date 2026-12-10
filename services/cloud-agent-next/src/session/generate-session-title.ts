@@ -171,6 +171,7 @@ export async function generateSessionTitle(
           userId: metadata.identity.userId,
           organizationId: metadata.identity.orgId ?? null,
           generatedTitle: title,
+          timeoutMs: 5000,
         }),
         5000,
         'Session Sync title persistence timed out'

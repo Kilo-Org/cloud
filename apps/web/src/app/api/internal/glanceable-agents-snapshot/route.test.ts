@@ -261,6 +261,7 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
 
   it.each([
     { reason: 'rejected' as const, status: 403 },
+    { reason: 'http_error' as const, status: 403 },
     { reason: 'sender_refused' as const, status: null },
   ])(
     'rethrows a non-retryable hosted summaries failure ($reason) at error level',

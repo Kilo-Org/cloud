@@ -2947,11 +2947,6 @@ export const microdollar_usage = pgTable(
     provider: text(),
     model: text(),
     requested_model: text(),
-    /**
-     * OBSOLETE: OpenRouter's cache discount, only ever known from its generation lookup. Nothing
-     * reads or writes it. Drop it in a later migration.
-     */
-    cache_discount: bigint({ mode: 'number' }),
     has_error: boolean().default(false).notNull(),
     organization_id: uuid(),
     inference_provider: text(),
@@ -3558,8 +3553,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   requested_model: text(),
   system_prompt_length: integer(),
   http_user_agent: text(),
-  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
-  cache_discount: bigint({ mode: 'number' }),
   max_tokens: bigint({ mode: 'number' }),
   has_error: boolean().notNull(),
   organization_id: uuid(),
@@ -3606,7 +3599,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
     mu.requested_model,
     meta.system_prompt_length,
     ua.http_user_agent,
-    mu.cache_discount,
     meta.max_tokens,
     mu.has_error,
     mu.organization_id,

@@ -448,6 +448,9 @@ async function settledCode(
     if (outcome.outcome === 'access_denied') {
       return refusal('invalid_grant', 'the account cannot authorize this organization');
     }
+    if (outcome.outcome === 'grant_limit') {
+      return refusal('invalid_grant', 'too many grants; disconnect an existing sign-in and retry');
+    }
     if (outcome.outcome !== 'issued') {
       return refusal(
         'link_required',

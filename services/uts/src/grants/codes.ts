@@ -209,6 +209,12 @@ export async function issueCode(
       );
     if (!consent) return { outcome: 'consent_required' };
   }
+  if (
+    client.kind !== 'confidential_web' &&
+    !(await grantIssuanceAllowed(tx, accountId, client.clientId))
+  ) {
+    return { outcome: 'grant_limit' };
+  }
   await tx.execute(sql`INSERT INTO ${authorizationCodes} (
     code_hash, client_id, client_kind, account_id, browser_session_id, redirect_uri, resources, scopes,
     org_id, code_challenge, dpop_jkt, auth_time, amr, expires_at, consent_id,

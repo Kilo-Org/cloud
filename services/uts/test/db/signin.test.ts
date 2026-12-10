@@ -1028,6 +1028,48 @@ describe('device grant', () => {
     ).toEqual({ outcome: 'user_code_taken' });
   });
 
+  it('refuses approval at the grant limit and keeps the code pending for a retry', async () => {
+    const accountId = await insertAccount(owner);
+    const existing = await firstPartyGrant(accountId);
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (
+         account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+         allowed_scopes, idle_expires_at, expires_at
+       )
+       SELECT account_id, device_session_id, client_id, client_class,
+              sha256(uuid_send(gen_random_uuid())), dpop_jkt, allowed_scopes,
+              idle_expires_at, expires_at
+       FROM uts.refresh_grants CROSS JOIN generate_series(1, 29)
+       WHERE id = $1`,
+      [existing.grantId]
+    );
+    const session = await browserSession(accountId);
+    const { userCodeHash, deviceCodeId } = await deviceCode();
+    const decide = () =>
+      signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      });
+    expect(await decide()).toBe('grant_limit');
+    const pending = await owner.query<{ status: string; gate_pass_id: string | null }>(
+      'SELECT status, gate_pass_id FROM uts.device_codes WHERE id = $1',
+      [deviceCodeId]
+    );
+    expect(pending.rows).toEqual([{ status: 'pending', gate_pass_id: null }]);
+    await owner.query(
+      `UPDATE uts.refresh_grants
+       SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = $1`,
+      [existing.grantId]
+    );
+    expect(await decide()).toBe('approved');
+  });
+
   it('shows a pending code only to a live session, and allows an account 10 wrong codes per hour over all its sessions', async () => {
     const accountId = await insertAccount(owner);
     const {

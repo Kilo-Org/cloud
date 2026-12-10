@@ -2932,6 +2932,93 @@ describe('secret-crud serve flow', () => {
     });
   });
 
+  it('settlement recovery: a rejected failure RPC settles as execution_error', async () => {
+    const d = deps([]);
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+    const stub = d.ledger;
+    if (d.client === null) throw new Error('missing CRUD client');
+    d.client.scanForDelete = async () => ({ status: 'unreachable', detail: 'scan unavailable' });
+    d.ledger = ledgerWith(stub, {
+      markFailed: async params => {
+        if (params.failureCode === 'infisical_unavailable') throw new Error('lost RPC');
+        return stub.markFailed(params);
+      },
+    });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      )
+    ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+    await expect(
+      stub.target({ requestId, staffSub: 'requester-delete', now: Date.now() })
+    ).resolves.toMatchObject({ status: 'failed', failureCode: 'execution_error' });
+  });
+
+  it.each(['releaseDeleteClaim', 'releaseExecution'] as const)(
+    'settlement recovery: %s supports a pre-update claim after rollback',
+    async method => {
+      const d = deps([]);
+      const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+      const stub = getSecretCrudStub(env, config);
+      const now = Date.now();
+      const params = { requestId, requesterSub: 'requester-delete', attemptId: 'v2', now };
+      await expect(
+        stub.claimDelete({ ...params, deadlineMs: now + 10_000, protocolVersion: 2 })
+      ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
+      await stub[method](params);
+      await expect(stub.target({ requestId, staffSub: 'admin-1', now })).resolves.toMatchObject({
+        status: 'approved_awaiting_write',
+      });
+      await runInDurableObject(stub, async (instance, state) => {
+        // A rolled-back DO updates claim state without touching the newer marker column.
+        state.storage.sql.exec(
+          `UPDATE secret_change_requests SET status = 'executing', claim_attempt_id = ?, updated_at = ? WHERE id = ?`,
+          'legacy-attempt',
+          now,
+          requestId
+        );
+        await expect(
+          Reflect.apply(instance.markExecuted, instance, [
+            { requestId, now, infisicalVersion: null },
+          ])
+        ).resolves.toMatchObject({ ok: true, request: { status: 'executed' } });
+      });
+    }
+  );
+
+  it('settlement recovery: legacy lost-reply readback requires current requester authorization', async () => {
+    const d = deps([]);
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+    const stub = getSecretCrudStub(env, config);
+    const now = Date.now();
+    await expect(
+      stub.claimDelete({
+        requestId,
+        requesterSub: 'requester-delete',
+        attemptId: 'legacy',
+        deadlineMs: now + 10_000,
+        now,
+      })
+    ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
+    await runInDurableObject(stub, async (instance, state) => {
+      await Reflect.apply(instance.markExecuted, instance, [
+        { requestId, now, infisicalVersion: null },
+      ]);
+      await expect(
+        Reflect.apply(instance.target, instance, [{ requestId, now }])
+      ).resolves.toMatchObject({ status: 'executed' });
+      for (const override of [{ SECRET_CRUD_STAFF: '' }, { CRUD_MANAGER_IDENTITY_ID: '' }]) {
+        const ledger = new SecretCrudDO(state, { ...env, ...override });
+        await expect(
+          Reflect.apply(ledger.target, ledger, [{ requestId, now }])
+        ).resolves.toBeNull();
+      }
+    });
+  });
+
   it.each(['delete', 'update'] as const)(
     'claim protocol: a new Worker %s claim requires its requester on every settlement RPC',
     async operation => {

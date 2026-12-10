@@ -948,7 +948,7 @@ export class SecretCrudDO extends DurableObject<Env> {
           'success'
         ),
       ],
-      () => this.#save(result.row)
+      () => this.#save(result.row, 0)
     );
   }
 
@@ -961,7 +961,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     if ('reason' in row) return { ok: false, reason: row.reason };
     const result = applyReleaseExecution(row, params.now);
     if (!result.ok) return result;
-    this.#save(result.row);
+    this.#save(result.row, 0);
     return { ok: true, request: toView(result.row) };
   }
 
@@ -971,15 +971,19 @@ export class SecretCrudDO extends DurableObject<Env> {
     staffSub: string;
     now: number;
   }): Promise<SecretChangeRow | null | { reason: SecretCrudRefusalReason }> {
-    if (params.staffSub === undefined) {
-      const row = await this.#settlementRow({ requestId: params.requestId, now: params.now });
-      return 'reason' in row || row.status !== 'executing' ? null : row;
-    }
-    const reason = this.#staffRefusal(params.staffSub);
+    const reason = params.staffSub === undefined ? null : this.#staffRefusal(params.staffSub);
     if (reason !== null) return { reason };
     const row = this.#get(params.requestId);
     if (row === null) return null;
-    if (row.settlementAuthRequired && row.requesterSub !== params.staffSub) {
+    if (params.staffSub === undefined) {
+      if (
+        row.settlementAuthRequired ||
+        (row.status !== 'executing' && row.status !== 'executed') ||
+        this.#staffRefusal(row.requesterSub) !== null
+      ) {
+        return null;
+      }
+    } else if (row.settlementAuthRequired && row.requesterSub !== params.staffSub) {
       return { reason: 'not_requester' };
     }
     return this.#refresh(row, params.now);

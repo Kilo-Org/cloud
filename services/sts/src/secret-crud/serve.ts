@@ -666,22 +666,22 @@ async function serveSecretCrudRoutes(
       try {
         // Re-run every gate at write time: policy may have changed since approval.
         const gate = checkProductionWriteTarget(deps.policies, target.folder, target.key);
-        if (!gate.ok) return settleFailed(settlement, refused(gate.reason));
+        if (!gate.ok) return await settleFailed(settlement, refused(gate.reason));
         const shared = await client.readFolderForCrud(prodSlug, '/shared');
-        if (shared.status !== 'fresh') return settleFailed(settlement, UNAVAILABLE);
+        if (shared.status !== 'fresh') return await settleFailed(settlement, UNAVAILABLE);
         const valueCheck = checkProductionValue(deps.policies, {
           folder: target.folder,
           key: target.key,
           value: parsed.data.value,
         });
-        if (!valueCheck.ok) return settleFailed(settlement, refused(valueCheck.reason));
+        if (!valueCheck.ok) return await settleFailed(settlement, refused(valueCheck.reason));
         if (shared.hidden > 0 && !parsed.data.acknowledgeDuplicateOfShared) {
-          return settleFailed(settlement, refused('incomplete_visibility'));
+          return await settleFailed(settlement, refused('incomplete_visibility'));
         }
         const duplicate = await duplicateOfShared(shared.entries, parsed.data.value);
         if (duplicate !== null && !parsed.data.acknowledgeDuplicateOfShared) {
           // Boolean only: the matching key's name never leaves STS.
-          return settleFailed(settlement, {
+          return await settleFailed(settlement, {
             status: 'refused',
             reason: 'duplicate_of_shared',
             duplicateOfShared: true,
@@ -696,14 +696,14 @@ async function serveSecretCrudRoutes(
         });
         if (written.status === 'conflict' || written.status === 'not_found') {
           // Nothing was written, but the slot stays burned: a fresh request is the retry.
-          return settleFailed(
+          return await settleFailed(
             settlement,
             refused(written.status === 'conflict' ? 'already_exists' : 'not_found')
           );
         }
         if (written.status !== 'ok') {
           // Outcome unknown: never retry blindly. The requester files a fresh request.
-          return settleFailed(settlement, UNAVAILABLE, 'infisical_unavailable');
+          return await settleFailed(settlement, UNAVAILABLE, 'infisical_unavailable');
         }
         const settled = await settleExecuted(deps, {
           requestId: parsed.data.requestId,
@@ -824,7 +824,7 @@ async function serveSecretCrudRoutes(
             }),
         });
         if (scan.status !== 'fresh')
-          return settleFailed(settlement, UNAVAILABLE, 'infisical_unavailable');
+          return await settleFailed(settlement, UNAVAILABLE, 'infisical_unavailable');
         if (scan.hidden > 0) return release(refused('incomplete_visibility'));
         if (scan.referenced) return release(refused('still_referenced_in_policy'));
         // Reader workloads first: the Axiom check also proves each one's sequence coverage.
@@ -925,7 +925,7 @@ async function serveSecretCrudRoutes(
         if (deleted.status === 'not_found') return release(refused('not_found'));
         if (deleted.status === 'conflict') return release(refused('already_exists'));
         if (deleted.status !== 'ok')
-          return settleFailed(settlement, UNAVAILABLE, 'infisical_unavailable');
+          return await settleFailed(settlement, UNAVAILABLE, 'infisical_unavailable');
         const settled = await settleExecuted(deps, {
           requestId: parsed.data.requestId,
           requesterSub: staff.sub,

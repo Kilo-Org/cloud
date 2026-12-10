@@ -1,9 +1,10 @@
 import type { Organization } from '@kilocode/db/schema';
 import { organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { getDeferredRedisClient, getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { nonTrialEnterpriseRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { and, eq, isNull } from 'drizzle-orm';
+import { after } from 'next/server';
 import { getMostRecentSeatPurchase } from './organization-seat-purchases';
 import { classifyOrganizationEntitlement } from './trial-utils';
 
@@ -21,14 +22,25 @@ async function readCachedResult(organizationId: string): Promise<boolean | null>
   return null;
 }
 
-async function writeCachedResult(organizationId: string, result: boolean): Promise<void> {
+// A write goes to the fra1 primary, so from an sfo1 gateway it is a transatlantic round trip that
+// would also risk the request client's timeout. Nothing needs it before the response.
+function writeCachedResult(organizationId: string, result: boolean): void {
+  const warn = (error: unknown) =>
+    console.warn('Non-trial enterprise cache write failed', { organizationId, error });
   try {
-    const redis = await getRedisClient();
-    await redis.set(nonTrialEnterpriseRedisKey(organizationId), String(result), {
-      ex: CACHE_TTL_SECONDS,
+    after(async () => {
+      try {
+        const redis = await getDeferredRedisClient();
+        await redis.set(nonTrialEnterpriseRedisKey(organizationId), String(result), {
+          ex: CACHE_TTL_SECONDS,
+        });
+      } catch (error) {
+        warn(error);
+      }
     });
   } catch (error) {
-    console.warn('Non-trial enterprise cache write failed', { organizationId, error });
+    // `after()` throws outside a request scope; the cache is optional.
+    warn(error);
   }
 }
 
@@ -65,8 +77,8 @@ async function queryIsNonTrialEnterpriseOrganization(
 /**
  * Whether the organization is on the enterprise plan and past its trial: it has
  * a paid seat purchase or another trial bypass, so it is shown as subscribed.
- * Cached in Redis for an hour. Redis is only a cache, so its failures fall back
- * to the database.
+ * Cached in Redis for an hour, written after the response. Redis is only a
+ * cache, so its failures fall back to the database.
  */
 export async function isNonTrialEnterpriseOrganization(
   organizationId: Organization['id'],
@@ -76,6 +88,6 @@ export async function isNonTrialEnterpriseOrganization(
   if (cached !== null) return cached;
 
   const result = await queryIsNonTrialEnterpriseOrganization(organizationId, fromDb);
-  await writeCachedResult(organizationId, result);
+  writeCachedResult(organizationId, result);
   return result;
 }

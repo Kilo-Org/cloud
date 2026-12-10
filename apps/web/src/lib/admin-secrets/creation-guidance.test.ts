@@ -70,6 +70,17 @@ describe('analyzeNewSecretKey', () => {
     expect(hints.some(hint => hint.code === 'likely_non_secret')).toBe(false);
   });
 
+  it('exempts replica connection URLs but still flags replica flags', () => {
+    expect(
+      analyzeNewSecretKey('BOUNCER_WATCH_REPLICA_URL').some(
+        hint => hint.code === 'likely_non_secret'
+      )
+    ).toBe(false);
+    expect(analyzeNewSecretKey('POSTGRES_REPLICAS_DISABLED')).toContainEqual(
+      expect.objectContaining({ code: 'likely_non_secret' })
+    );
+  });
+
   it.each([
     'GCP_SERVICE_ACCOUNT_KEY',
     'GOOGLE_CREDENTIALS',
@@ -208,8 +219,9 @@ describe('formatSecretCrudRefusal', () => {
   it('explains both still-referenced deletion paths', () => {
     const message = formatSecretCrudRefusal('still_referenced_in_policy', '/workloads/web');
     expect(message).toContain('services/sts/policy/*.yaml');
-    expect(message).toContain('${...} secret reference');
-    expect(message).toContain('folder import in Infisical');
+    expect(message).toContain('${...} secret reference in Infisical');
+    expect(message).toContain('via a reviewed PR');
+    expect(message).not.toContain('folder import');
   });
 
   it('explains duplicate and reference refusals', () => {

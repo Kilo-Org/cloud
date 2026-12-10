@@ -15,6 +15,10 @@ export function streamExec(
       cancelled = true;
     },
     async start(controller) {
+      const hasCapacity = () => {
+        const desired = controller.desiredSize;
+        return desired === null || desired > 0;
+      };
       const send = (frame: unknown) => {
         if (!cancelled) controller.enqueue(encoder.encode(`${JSON.stringify(frame)}\n`));
       };
@@ -22,14 +26,17 @@ export function streamExec(
       // client that stops reading cannot grow the Worker's buffer without bound.
       const waitForCapacity = async (): Promise<boolean> => {
         while (!cancelled) {
-          const desired = controller.desiredSize;
-          if (desired === null || desired > 0) return true;
+          if (hasCapacity()) return true;
           await new Promise(resolve => setTimeout(resolve, 50));
         }
         return false;
       };
       send({ type: 'start', pid });
-      const heartbeat = setInterval(() => send({ type: 'heartbeat' }), 15_000);
+      // A heartbeat is a liveness signal for a client that is reading; while the stream is
+      // full it would only grow the same buffer the producer is holding back.
+      const heartbeat = setInterval(() => {
+        if (hasCapacity()) send({ type: 'heartbeat' });
+      }, 15_000);
       try {
         let from = 0;
         let lastCheck = Date.now();
@@ -61,6 +68,9 @@ export function streamExec(
           for (const chunk of output.chunks) {
             if (chunk.seq < from) continue;
             if (!(await waitForCapacity())) return null;
+            // The wait can outlast the authorization window this page was read under, so
+            // recheck it before the retained output leaves the Worker.
+            if (!(await authorized())) return null;
             if (chunk.seq > from) {
               send({ type: 'gap', fromSeq: from, toSeq: chunk.seq - 1, reason: 'ring_trim' });
             }

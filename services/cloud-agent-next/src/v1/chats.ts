@@ -30,9 +30,14 @@ import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from '../types.js';
 import { internalWorktreeProvider, type SandboxHandle } from './workspaces.js';
-import type { WorkspaceSpecPayload } from '../control-plane/sandbox/workspace-spec.js';
+import type {
+  WorkspaceSpecPayload,
+  WorkspaceSpecRecord,
+} from '../control-plane/sandbox/workspace-spec.js';
 import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
+import type { ControlPlaneAnswerReply } from '../shared/control-plane-protocol.js';
+import { assertWorkspaceEntitled } from './admission.js';
 import { V1Failure, forbidden, invalid, notFound, unavailable } from './errors.js';
 import type { ChatInfo } from './schemas.js';
 import type { V1Auth } from './auth.js';
@@ -422,11 +427,44 @@ function interactionRefusal(
   }
 }
 
+/** The pending interaction a reply or reject targets, or a refusal when the chat no longer waits. */
+async function pendingInteraction(chat: ChatHandle, id: string): Promise<InteractionInfo> {
+  const interactions = await getInteractions(chat);
+  const target = interactions.find(interaction => interaction.id === id);
+  if (target === undefined) throw notFound('No such pending interaction');
+  return target;
+}
+
 /**
- * Answers one pending interaction through the shared answer admission: a live turn takes the
- * answer directly, and an answer whose turn already settled is admitted as a continuation under
- * the same payer balance and capacity rules a prompt uses. Success is reported only when the
- * answer reached the session.
+ * Sends one reply through the shared answer admission. A live turn takes it directly; a reply
+ * whose turn already settled is admitted as a continuation, and `beforeContinuation` requires
+ * what a billable turn needs before that happens.
+ */
+async function answerPendingInteraction(input: {
+  env: Env;
+  auth: V1Auth;
+  chat: ChatHandle;
+  reply: ControlPlaneAnswerReply;
+  beforeContinuation?: () => Promise<void>;
+  executionCtx?: SecretsExecutionContext;
+}): Promise<AnswerAdmissionOutcome> {
+  return await answerWithAdmission({
+    env: input.env,
+    ...(input.executionCtx === undefined ? {} : { ctx: input.executionCtx }),
+    userId: input.auth.principal.userId,
+    authToken: input.auth.token,
+    cloudAgentSessionId: input.chat.cloudAgentSessionId,
+    resolvedPayer: { organizationId: input.auth.principal.orgId },
+    reply: input.reply,
+    ...(input.beforeContinuation === undefined
+      ? {}
+      : { beforeContinuation: input.beforeContinuation }),
+  });
+}
+
+/**
+ * Answers one pending interaction. Success is reported only when the answer reached the session,
+ * so a continuation or a full queue is never reported as a delivered reply.
  */
 export async function replyInteraction(
   env: Env,
@@ -436,48 +474,48 @@ export async function replyInteraction(
   answers: string[][],
   executionCtx?: SecretsExecutionContext
 ): Promise<void> {
-  const interactions = await getInteractions(chat);
-  const target = interactions.find(interaction => interaction.id === id);
-  if (target === undefined) throw notFound('No such pending interaction');
-  const outcome = await answerWithAdmission({
+  const target = await pendingInteraction(chat, id);
+  const outcome = await answerPendingInteraction({
     env,
-    ...(executionCtx === undefined ? {} : { ctx: executionCtx }),
-    userId: auth.principal.userId,
-    authToken: auth.token,
-    cloudAgentSessionId: chat.cloudAgentSessionId,
-    resolvedPayer: { organizationId: auth.principal.orgId },
+    auth,
+    chat,
     reply:
       target.kind === 'permission'
         ? { action: 'permission', permissionId: id, response: 'once' }
         : { action: 'answer', questionId: id, answers },
+    ...(executionCtx === undefined ? {} : { executionCtx }),
   });
   if (outcome.outcome !== 'sent') throw interactionRefusal(outcome);
 }
 
+/**
+ * Rejects one pending interaction. A rejection of a live turn queues nothing, so it stays
+ * available after entitlement loss. A rejection whose turn already settled queues a billable
+ * continuation, so it requires the workspace's compute entitlement first; the shared answer
+ * admission requires the payer balance before it admits that turn.
+ */
 export async function rejectInteraction(
   env: Env,
   auth: V1Auth,
   chat: ChatHandle,
   id: string,
+  workspace: WorkspaceSpecRecord | null,
   executionCtx?: SecretsExecutionContext
 ): Promise<void> {
-  const interactions = await getInteractions(chat);
-  const target = interactions.find(interaction => interaction.id === id);
-  if (target === undefined) throw notFound('No such pending interaction');
-  const outcome = await answerWithAdmission({
+  const target = await pendingInteraction(chat, id);
+  const outcome = await answerPendingInteraction({
     env,
-    ...(executionCtx === undefined ? {} : { ctx: executionCtx }),
-    userId: auth.principal.userId,
-    authToken: auth.token,
-    cloudAgentSessionId: chat.cloudAgentSessionId,
-    resolvedPayer: { organizationId: auth.principal.orgId },
+    auth,
+    chat,
     reply:
       target.kind === 'permission'
         ? { action: 'permission', permissionId: id, response: 'reject' }
         : { action: 'reject', questionId: id },
+    beforeContinuation: () => assertWorkspaceEntitled(env, auth.principal, workspace),
+    ...(executionCtx === undefined ? {} : { executionCtx }),
   });
-  // A reject queues nothing, so a settled turn refuses it as "nothing to send" while the
-  // interaction still waits. Report that as a refusal to reject instead of an empty reply.
+  // A reject queues nothing by itself, so a settled turn refuses it as "nothing to send" while
+  // the interaction still waits. Report that as a refusal to reject instead of an empty reply.
   if (outcome.outcome === 'invalid')
     throw invalid('interaction_not_accepted', 'The interaction can no longer be rejected');
   if (outcome.outcome !== 'sent') throw interactionRefusal(outcome);

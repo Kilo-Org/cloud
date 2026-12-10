@@ -60,6 +60,8 @@ describe('a /v1 interaction reply', () => {
         reply: { action: 'permission', permissionId: 'i-1', response: 'once' },
       })
     );
+    // A reply already runs the route's entitlement check; it adds no continuation gate.
+    expect(vi.mocked(answerWithAdmission).mock.calls[0]?.[0].beforeContinuation).toBeUndefined();
   });
 
   const refusals: Array<{
@@ -124,12 +126,15 @@ describe('a /v1 interaction reply', () => {
 
   it('maps a settled question rejection through the same admission', async () => {
     vi.mocked(answerWithAdmission).mockResolvedValue({ outcome: 'invalid' });
-    const failure = await rejectInteraction(env, auth, chat('question'), 'i-1').catch(
+    const failure = await rejectInteraction(env, auth, chat('question'), 'i-1', null).catch(
       (error: unknown) => error
     );
     expect(failure).toMatchObject({ status: 400, code: 'interaction_not_accepted' });
     expect(answerWithAdmission).toHaveBeenCalledWith(
-      expect.objectContaining({ reply: { action: 'reject', questionId: 'i-1' } })
+      expect.objectContaining({
+        reply: { action: 'reject', questionId: 'i-1' },
+        beforeContinuation: expect.any(Function),
+      })
     );
   });
 });

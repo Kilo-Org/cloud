@@ -126,3 +126,61 @@ it('pages more output only after the client takes the previous frame', async () 
     await reader.cancel();
   }
 });
+
+it('does not queue heartbeats while the client stream is full', async () => {
+  vi.useFakeTimers();
+  try {
+    const control = {
+      readWorkspaceProcessOutput: vi.fn(async ({ fromSeq }: { fromSeq: number }) => ({
+        ok: true as const,
+        chunks: [{ seq: fromSeq, stream: 'stdout' as const, data: btoa('page') }],
+      })),
+      getWorkspaceProcesses: vi.fn(async () => [process('running')]),
+    };
+    const response = streamExec(control, credentials(Date.now() / 1000 + 60), pid);
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    // The start frame fills the one free slot, so a heartbeat that fired now would only grow
+    // the buffer the producer is holding back.
+    await vi.advanceTimersByTimeAsync(16_000);
+    const first = await reader.read();
+    expect(JSON.parse(new TextDecoder().decode(first.value)).type).toBe('start');
+    await vi.advanceTimersByTimeAsync(100);
+    const second = await reader.read();
+    expect(JSON.parse(new TextDecoder().decode(second.value)).type).toBe('output');
+    await reader.cancel();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('rechecks authorization after a capacity wait before sending retained output', async () => {
+  vi.useFakeTimers();
+  try {
+    const control = {
+      readWorkspaceProcessOutput: vi.fn(async ({ fromSeq }: { fromSeq: number }) => ({
+        ok: true as const,
+        chunks: [{ seq: fromSeq, stream: 'stdout' as const, data: btoa('retained') }],
+      })),
+      getWorkspaceProcesses: vi.fn(async () => [process('running')]),
+    };
+    const revalidate = vi.fn(async () => false);
+    // The page is read while the credential is valid; the client takes it only after expiry.
+    const response = streamExec(control, credentials(Date.now() / 1000 + 5, revalidate), pid);
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    await vi.advanceTimersByTimeAsync(6_000);
+    const first = await reader.read();
+    expect(JSON.parse(new TextDecoder().decode(first.value)).type).toBe('start');
+    await vi.advanceTimersByTimeAsync(100);
+    const second = await reader.read();
+    expect(JSON.parse(new TextDecoder().decode(second.value))).toEqual({
+      type: 'exit',
+      exitCode: null,
+      error: 'unauthorized',
+    });
+    await reader.cancel();
+  } finally {
+    vi.useRealTimers();
+  }
+});

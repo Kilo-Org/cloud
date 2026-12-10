@@ -928,7 +928,15 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const auth = requireAuth(c);
       parseBody(rejectInteractionSchema, await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES));
       const chat = await requireChat(c.env, auth, id);
-      await rejectInteraction(c.env, auth, chat, iid, requestContext(c));
+      const row = await requireSandbox(c.env, auth, chat.worktreeId);
+      await rejectInteraction(
+        c.env,
+        auth,
+        chat,
+        iid,
+        row.runtime?.workspace ?? null,
+        requestContext(c)
+      );
       return json({ rejected: true });
     },
 

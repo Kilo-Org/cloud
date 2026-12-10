@@ -83,15 +83,26 @@ async function endUtsBrowserSessionsFor(
  * The confirmed revocation's answer also expires this request's NextAuth session cookies, so the
  * caller needs no second, unbound NextAuth sign-out request: between the two requests another tab
  * could sign in, and the second request would then discard that newer session's cookie. The
- * `x-kilo-session-cleared` header tells a current caller the cookie is already gone.
+ * `x-kilo-session-cleared` header tells a current caller no second NextAuth sign-out is needed.
  */
-function revokedBrowserSessionResponse(cookieHeader: string | null, revoked = true): NextResponse {
-  const response = NextResponse.json(successResult({ revoked }));
+function revokedBrowserSessionResponse(cookieHeader: string | null): NextResponse {
+  const response = NextResponse.json(successResult({ revoked: true }));
   for (const setCookie of retiredNextAuthSessionCookies(cookieHeader)) {
     response.headers.append('set-cookie', setCookie);
   }
   response.headers.set('x-kilo-session-cleared', '1');
   return response;
+}
+
+/**
+ * A bound local-only retry that found no live session: mark the sign-out settled without emitting
+ * `Set-Cookie` expirations so a late response can never delete a newer tab's replacement cookie by
+ * fixed NextAuth cookie name.
+ */
+function localNoSessionResponse(): NextResponse {
+  return NextResponse.json(successResult({ revoked: false }), {
+    headers: { 'x-kilo-session-cleared': '1' },
+  });
 }
 
 export async function POST(request: Request) {
@@ -144,7 +155,7 @@ export async function POST(request: Request) {
           if (!auth.user) {
             if (localOnly) {
               attempt.failureReason = 'no_session';
-              return revokedBrowserSessionResponse(cookie, false);
+              return localNoSessionResponse();
             }
             return refused();
           }
@@ -247,12 +258,12 @@ export async function POST(request: Request) {
         return revokedBrowserSessionResponse(cookie);
       }
       // No live session existed to revoke; answer `revoked: false` so callers distinguish an empty
-      // revocation from a confirmed global sign-out. For a bound local-only retry, also retire any
-      // dead NextAuth cookies and mark the session cleared (a mismatching live user already got
-      // 409 above) so the client finishes cleanly without falling through to unbound NextAuth.
+      // revocation from a confirmed global sign-out. For a bound local-only retry, settle without
+      // emitting `Set-Cookie` expirations so a late response cannot clear a replacement NextAuth
+      // cookie from another tab.
       attempt.failureReason = 'no_session';
       if (localOnly) {
-        return revokedBrowserSessionResponse(cookie, false);
+        return localNoSessionResponse();
       }
       return NextResponse.json(successResult({ revoked: false }));
     }

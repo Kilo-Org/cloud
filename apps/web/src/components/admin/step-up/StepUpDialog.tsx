@@ -140,11 +140,13 @@ export function StepUpCeremonyContent({
   const statusKnown = statusQuery.isSuccess;
   const statusFailed = statusQuery.isError;
   const unavailable = statusQuery.data?.unavailable === true;
+  const sessionUnbound =
+    current.code === 'SESSION_UNBOUND' || (statusKnown && statusQuery.data?.sessionBound === false);
   const needsSignIn =
-    current.code === 'SESSION_UNBOUND' ||
-    current.code === 'BEARER_NOT_ALLOWED' ||
-    current.code === 'REAUTH_REQUIRED' ||
-    (statusKnown && statusQuery.data?.sessionBound === false);
+    sessionUnbound || current.code === 'BEARER_NOT_ALLOWED' || current.code === 'REAUTH_REQUIRED';
+  const description = sessionUnbound
+    ? stepUpDialogDescription({ code: 'SESSION_UNBOUND' })
+    : stepUpDialogDescription(current);
 
   // An account without a passkey adds one first, with a code from its email,
   // then verifies with it. The dialog stays busy from the enrollment through
@@ -251,9 +253,9 @@ export function StepUpCeremonyContent({
         )}
       </div>
       {headings === 'dialog' ? (
-        <DialogDescription>{stepUpDialogDescription(current)}</DialogDescription>
+        <DialogDescription>{description}</DialogDescription>
       ) : (
-        <p className="text-sm text-muted-foreground">{stepUpDialogDescription(current)}</p>
+        <p className="text-sm text-muted-foreground">{description}</p>
       )}
 
       {!statusKnown && !statusFailed ? (
@@ -279,13 +281,7 @@ export function StepUpCeremonyContent({
       ) : (
         <div className="mt-6 flex flex-wrap justify-end gap-2">
           {needsSignIn ? (
-            <StepUpSignInAgainButton
-              size="default"
-              revokeAllBrowsers={
-                current.code === 'SESSION_UNBOUND' ||
-                (statusKnown && statusQuery.data?.sessionBound === false)
-              }
-            />
+            <StepUpSignInAgainButton size="default" revokeAllBrowsers={sessionUnbound} />
           ) : (
             <Button
               onClick={() =>

@@ -49,12 +49,16 @@ function dayString(value: string | Date): string {
   return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
 }
 
-/** The start of the UTC day, ISO week (Monday) or month a day falls in, as an ISO timestamp. */
+/**
+ * The UTC day, ISO week (Monday) or month a day falls in, labelled as PostgreSQL prints the raw
+ * query's `DATE(created_at)` and `DATE_TRUNC(...)` under a UTC session.
+ */
 function bucketStart(day: string, dimension: TimeDimension): string {
+  if (dimension === 'day') return day;
   const date = new Date(`${day}T00:00:00.000Z`);
   if (dimension === 'week') date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
   if (dimension === 'month') date.setUTCDate(1);
-  return date.toISOString();
+  return `${date.toISOString().slice(0, 10)} 00:00:00+00`;
 }
 
 function compareNullsLast(a: string | null, b: string | null): number {
@@ -103,7 +107,8 @@ async function readDailyGroups({
       })
   );
 
-  const groups = new Map<string, GroupedData>();
+  // Cost is summed in microdollars and converted once, so it rounds as the raw query's sum does.
+  const groups = new Map<string, GroupedData & { costMicrodollars: number }>();
   for (const day of days) {
     const time = bucketStart(dayString(day.date as string | Date), timeDimension);
     const model = groupByModel ? (day.model ?? null) : undefined;
@@ -114,22 +119,28 @@ async function readDailyGroups({
         groups: groupByModel ? { [timeDimension]: time, model } : { [timeDimension]: time },
         count: 0,
         costDollars: 0,
+        costMicrodollars: 0,
         inputTokens: 0,
         outputTokens: 0,
       };
       groups.set(key, group);
     }
     group.count += day.request_count;
-    group.costDollars += day.total_cost / 1_000_000;
+    group.costMicrodollars += day.total_cost;
     group.inputTokens += day.total_input_tokens;
     group.outputTokens += day.total_output_tokens;
   }
 
-  return [...groups.values()].sort(
-    (a, b) =>
-      compareNullsLast(b.groups[timeDimension] ?? null, a.groups[timeDimension] ?? null) ||
-      compareNullsLast(a.groups.model ?? null, b.groups.model ?? null)
-  );
+  return [...groups.values()]
+    .map(({ costMicrodollars, ...group }) => ({
+      ...group,
+      costDollars: costMicrodollars / 1_000_000,
+    }))
+    .sort(
+      (a, b) =>
+        compareNullsLast(b.groups[timeDimension] ?? null, a.groups[timeDimension] ?? null) ||
+        compareNullsLast(a.groups.model ?? null, b.groups.model ?? null)
+    );
 }
 
 export async function GET(request: NextRequest): Promise<NextResponse<HeuristicAnalysisResponse>> {

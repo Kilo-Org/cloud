@@ -1038,6 +1038,58 @@ describe('POST /api/fim/completions', () => {
       await reader?.cancel();
     });
 
+    it('archives the id accounting read when the client leaves after a keep-alive, before any event', async () => {
+      let upstreamStream: ReadableStreamDefaultController<Uint8Array> | undefined;
+      const encoder = new TextEncoder();
+      mockedFetch.mockResolvedValue(
+        new Response(
+          new ReadableStream<Uint8Array>({ start: controller => (upstreamStream = controller) }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } }
+        )
+      );
+      const { handleFimCompletionsRequest } = await import('./fim-completions');
+      const response = await handleFimCompletionsRequest(makeRequest(undefined, true) as never);
+      const reader = response.body?.getReader();
+
+      upstreamStream?.enqueue(encoder.encode(': keep-alive\n\n'));
+      const keepAlive = await reader?.read();
+      expect(new TextDecoder().decode(keepAlive?.value)).toBe(': KILO PROCESSING\n\n');
+      await reader?.cancel();
+
+      upstreamStream?.enqueue(
+        encoder.encode(
+          sseChunk({ choices: [{ index: 0, text: ' completion', finish_reason: 'stop' }] }) +
+            sseChunk({ choices: [], usage }) +
+            'data: [DONE]\n\n'
+        )
+      );
+      upstreamStream?.close();
+      await flushAfter();
+
+      const usageId = recordedUsageId();
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toEqual({
+        schema_version: 1,
+        usage_id: usageId,
+        created_at: expect.any(String),
+        upstream_id: 'cmpl-upstream',
+      });
+    });
+
+    it('archives the header id accounting recovered for a body that is not JSON', async () => {
+      const { response, text } = await fim(
+        new Response('<html>not json</html>', {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-generation-id': 'cmpl-from-header' },
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(text).toBe('<html>not json</html>');
+      expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')).toMatchObject({
+        upstream_id: 'cmpl-from-header',
+      });
+    });
+
     it('answers normally when the archive upload fails', async () => {
       jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 is down'));
 

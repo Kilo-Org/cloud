@@ -392,7 +392,10 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     upstreamErrorResponse ??
     (await rewriteModelResponse_Fim({
       response: proxyRes,
-      responseIds: archivedResponseIds(usageId),
+      responseIds: archivedResponseIds(
+        usageId,
+        accounting.statsPromise.then(stats => stats.messageId)
+      ),
     }))
   );
 }

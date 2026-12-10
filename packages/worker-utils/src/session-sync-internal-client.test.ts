@@ -288,6 +288,32 @@ describe('Session Sync internal client', () => {
       message: 'The Session Sync response timed out',
     });
 
+    const forbiddenBrokenBody = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      fetch: (async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error('peer reset mid-body'));
+            },
+          }),
+          { status: 403 }
+        )) as unknown as typeof fetch,
+    });
+    await expect(
+      forbiddenBrokenBody.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: 403,
+      code: 'http_error',
+      message: 'The service answered 403',
+    });
+
     const badUtf8 = client(new Response(new Uint8Array([0xff, 0xfe]), { status: 200 }));
     await expect(
       badUtf8.api.getSessionSummaries('user-1', {

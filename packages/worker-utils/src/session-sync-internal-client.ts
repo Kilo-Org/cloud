@@ -138,6 +138,9 @@ async function call<T>(
         return refusal(response.status, 'invalid_response', 'The response is too large');
       bytes = read.bytes;
     } catch (error) {
+      if (response.status >= 400 && response.status < 500) {
+        return refusal(response.status, 'http_error', `The service answered ${response.status}`);
+      }
       if (isTimeoutError(error, signal)) {
         return refusal(null, 'timeout', 'The Session Sync response timed out');
       }

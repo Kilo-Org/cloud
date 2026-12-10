@@ -903,6 +903,7 @@ it('counts bearer-only grants only while their access credentials can still affe
     outcome: 'issued',
     refreshExpiresAt: null,
   });
+  const next = await consentCode(accountId, clientId, consent.consentId);
   await owner.query(
     `INSERT INTO uts.third_party_grant_families
        (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at)
@@ -910,7 +911,6 @@ it('counts bearer-only grants only while their access credentials can still affe
      FROM uts.third_party_grant_families CROSS JOIN generate_series(1, 29) WHERE id = $1`,
     [first.grantId]
   );
-  const next = await consentCode(accountId, clientId, consent.consentId);
   expect(await grants.exchangeCode(next)).toEqual({ outcome: 'grant_limit', feedEntries: [] });
   await owner.query(
     `UPDATE uts.third_party_grant_families SET created_at = now() - interval '45 minutes',

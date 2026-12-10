@@ -87,7 +87,6 @@ environments: [staging]
 identity:
   kind: worker-binding
 secrets: []
-audiences: [runtime-target]
 scopes: ['runtime-target:probe.read']
 `,
     },
@@ -410,7 +409,6 @@ identity:
 secrets: []
 environmentGrants:
   preview:
-    audiences: [runtime-target]
     scopes: ['runtime-target:probe.read']
 `,
         },

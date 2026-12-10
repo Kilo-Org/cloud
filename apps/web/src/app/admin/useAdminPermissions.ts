@@ -8,6 +8,7 @@ type AdminPermissionData = {
   canViewSessions: boolean;
   canManageCredits: boolean;
   canExportApiRequestLogs: boolean;
+  canExportOrgUsage: boolean;
 };
 
 export function deriveAdminPermissions(
@@ -21,6 +22,7 @@ export function deriveAdminPermissions(
       canViewSessions: false,
       canManageCredits: false,
       canExportApiRequestLogs: false,
+      canExportOrgUsage: false,
     };
   }
 
@@ -30,6 +32,7 @@ export function deriveAdminPermissions(
     canViewSessions: query.data.canViewSessions,
     canManageCredits: query.data.canManageCredits,
     canExportApiRequestLogs: query.data.canExportApiRequestLogs,
+    canExportOrgUsage: query.data.canExportOrgUsage,
   };
 }
 

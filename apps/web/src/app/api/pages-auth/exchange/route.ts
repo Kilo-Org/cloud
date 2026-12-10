@@ -12,7 +12,6 @@ import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-poli
 import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { PAGES_AUTH_EXCHANGE_GRANT, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
-import { pagesAuthAcceptMode } from '@/lib/pages-auth/pages-auth-accept';
 import { pagesAuthDeployment } from '@/lib/pages-auth/pages-auth-clients';
 import { PAGES_AUTH_STATE_PATTERN, verifyPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { verifyPagesDevUtsToken } from '@/lib/pages-auth/pages-auth-uts';
@@ -153,9 +152,6 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * revocation feed. Sign-in codes and Pages tokens do not carry a UTS session.
  */
 export const POST = withRestTiming('/api/pages-auth/exchange', async (request: Request) => {
-  // An unknown acceptance mode is a configuration fault: refuse every request before reading a
-  // body, so it can never fold into a 400.
-  if (pagesAuthAcceptMode() === null) return refuse(503, 'temporarily_unavailable');
   const body: unknown = await request.json().catch(() => null);
   const exchange = parseExchange(body);
   if (!exchange) return refuse(400, 'invalid_request');

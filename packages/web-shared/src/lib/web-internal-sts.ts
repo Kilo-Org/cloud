@@ -1,6 +1,6 @@
 import 'server-only';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
-import { LOCAL_STS_ISSUER, type StsEnvironment } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { SenderAuthSchema } from '@kilocode/worker-utils/sts-sender';
 import {
   isConfirmedProductionRuntime,
@@ -8,6 +8,7 @@ import {
   WEB_INTERNAL_SENDER_AUTH,
 } from '@kilocode/web-shared/lib/config.server';
 import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment';
 
 /**
  * The credential `apps/ai-gateway` presents to the web app's own `/api/internal/*` routes (design
@@ -20,7 +21,7 @@ import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-token
  * - absent, empty or `legacy`: the route's legacy `x-internal-api-key`, exactly as before this
  *   switch existed. The switch to `sts` is a later config change, once the receiver accepts both.
  * - `sts`: an STS service token minted from this deployment's own STS environment
- *   (`stsEnvironmentOfDeployment`) with its Vercel identity, in `Authorization: Bearer`. The
+ *   (`stsEnvironmentOfRuntime`) with its Vercel identity, in `Authorization: Bearer`. The
  *   internal secret is never read. Only the `ai-gateway` workload can hold these scopes, since
  *   STS refuses a token for the caller's own audience: a build without `KILO_STS_WORKLOAD=ai-gateway`
  *   (inlined by `apps/ai-gateway/next.config.mjs`) sends nothing rather than ask for one.
@@ -48,7 +49,7 @@ export type WebInternalSenderFailure =
   | 'origin_mismatch'
   /** `sts` outside the `ai-gateway` build: `kilocode-app` is the audience itself. */
   | 'not_ai_gateway'
-  /** This deployment has no STS environment (`stsEnvironmentOfDeployment` refused it). */
+  /** This deployment has no STS environment (`stsEnvironmentOfRuntime` refused it). */
   | 'no_sts_environment'
   /** STS or the Vercel identity gave no token, or none within the caller's `tokenWait`. */
   | 'token_unavailable'
@@ -109,16 +110,8 @@ async function webInternalStsCredential(
   options: WebInternalSenderOptions
 ): Promise<WebInternalSenderCredential> {
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') return unavailable(target, 'not_ai_gateway');
-  // Loaded only under `sts`, so a `legacy` deployment never evaluates the token client, the
-  // secrets transport or the Vercel OIDC exchange.
-  const { stsEnvironmentOfDeployment } =
-    await import('@kilocode/web-shared/lib/sts-secret-transport');
-  let environment: StsEnvironment;
-  try {
-    environment = stsEnvironmentOfDeployment(process.env);
-  } catch {
-    return unavailable(target, 'no_sts_environment');
-  }
+  const environment = stsEnvironmentOfRuntime(process.env);
+  if (environment === null) return unavailable(target, 'no_sts_environment');
   // The destination is pinned before any mint: the canonical web origin of this deployment's STS
   // environment, or the loopback web app of a process that names the loopback STS issuer. A URL
   // with userinfo, a query or a fragment names another target and is refused.

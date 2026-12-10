@@ -1,15 +1,59 @@
-import { env, SELF } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { env, fetchMock, SELF } from 'cloudflare:test';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { STS_ISSUERS, STS_USER_DATA_EXPORT_DISPATCH } from '@kilocode/sts-contracts';
 import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { gunzipSync } from 'node:zlib';
 import { uploadGzipStream } from '../src/gzip';
 import { workerTestSecrets } from './sts-fixture';
 
+const SERVICE_HEADER = INTERNAL_SERVICE_AUTHORIZATION_HEADER;
+
 describe('user-data-export worker', () => {
-  const { INTERNAL_API_SECRET: internalApiKey, NEXTAUTH_SECRET: nextAuthSecret } =
-    workerTestSecrets;
+  const { NEXTAUTH_SECRET: nextAuthSecret } = workerTestSecrets;
+  let signingKey: CryptoKey;
+  let kid: string;
+
+  /** A Web STS service token for the dispatch route by default. */
+  async function serviceToken(scope = STS_USER_DATA_EXPORT_DISPATCH.scope): Promise<string> {
+    const now = Math.floor(Date.now() / 1000);
+    return new SignJWT({
+      iss: STS_ISSUERS.production,
+      aud: STS_USER_DATA_EXPORT_DISPATCH.audience,
+      sub: 'service:web',
+      client_id: 'web',
+      exp: now + 300,
+      iat: now,
+      jti: crypto.randomUUID(),
+      scope,
+      req: 'web',
+      env: 'production',
+    })
+      .setProtectedHeader({ typ: 'at+jwt', kid, alg: 'EdDSA' })
+      .sign(signingKey);
+  }
+
+  beforeAll(async () => {
+    const pair = await generateKeyPair('EdDSA', { extractable: true });
+    signingKey = pair.privateKey;
+    const key = await exportJWK(pair.publicKey);
+    kid = await calculateJwkThumbprint(key);
+    const keySet = { keys: [{ ...key, kid, alg: 'EdDSA', use: 'sig' }] };
+    fetchMock.activate();
+    fetchMock.disableNetConnect();
+    fetchMock
+      .get(STS_ISSUERS.production)
+      .intercept({ path: '/.well-known/jwks.json' })
+      .reply(200, keySet, { headers: { 'content-type': 'application/json' } })
+      .persist();
+  });
+
+  afterAll(() => {
+    fetchMock.deactivate();
+  });
 
   async function userAssertion(options?: {
     audience?: string;
@@ -43,7 +87,7 @@ describe('user-data-export worker', () => {
     return result.token;
   }
 
-  it('keeps health public and rejects missing or incorrect internal API keys', async () => {
+  it('keeps health public and rejects a missing or malformed service token', async () => {
     const health = await SELF.fetch('https://worker.local/health');
     expect(health.status).toBe(200);
     const denied = await SELF.fetch('https://worker.local/internal/exports/dispatch', {
@@ -51,26 +95,27 @@ describe('user-data-export worker', () => {
       body: '{}',
     });
     expect(denied.status).toBe(401);
-    const incorrectKey = await SELF.fetch('https://worker.local/internal/exports/dispatch', {
+    const malformed = await SELF.fetch('https://worker.local/internal/exports/dispatch', {
       method: 'POST',
-      headers: { 'x-internal-api-key': 'wrong-token' },
+      headers: { [SERVICE_HEADER]: 'Bearer wrong-token' },
       body: '{}',
     });
-    expect(incorrectKey.status).toBe(401);
+    expect(malformed.status).toBe(401);
   });
 
   it.each([false, true])(
-    'requires the internal API key and user assertion (modern=%s)',
+    'requires the STS service token and user assertion (modern=%s)',
     async modern => {
       const assertion = await userAssertion({ modern });
+      const service = await serviceToken();
       const missingAssertion = await SELF.fetch('https://worker.local/internal/exports/dispatch', {
         method: 'POST',
-        headers: { 'x-internal-api-key': internalApiKey },
+        headers: { [SERVICE_HEADER]: `Bearer ${service}` },
         body: '{}',
       });
       expect(missingAssertion.status).toBe(401);
 
-      const missingInternalKey = await SELF.fetch(
+      const missingServiceToken = await SELF.fetch(
         'https://worker.local/internal/exports/dispatch',
         {
           method: 'POST',
@@ -78,23 +123,23 @@ describe('user-data-export worker', () => {
           body: '{}',
         }
       );
-      expect(missingInternalKey.status).toBe(401);
+      expect(missingServiceToken.status).toBe(401);
 
-      const wrongInternalKey = await SELF.fetch('https://worker.local/internal/exports/dispatch', {
+      const wrongScope = await SELF.fetch('https://worker.local/internal/exports/dispatch', {
         method: 'POST',
         headers: {
           authorization: `Bearer ${assertion}`,
-          'x-internal-api-key': 'wrong-token',
+          [SERVICE_HEADER]: `Bearer ${await serviceToken('user-data-export:exports.download')}`,
         },
         body: '{}',
       });
-      expect(wrongInternalKey.status).toBe(401);
+      expect(wrongScope.status).toBe(403);
 
       const response = await SELF.fetch('https://worker.local/internal/exports/dispatch', {
         method: 'POST',
         headers: {
           authorization: `bearer ${assertion}`,
-          'x-internal-api-key': internalApiKey,
+          [SERVICE_HEADER]: `Bearer ${service}`,
         },
         body: '{}',
       });
@@ -113,7 +158,7 @@ describe('user-data-export worker', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${assertion}`,
-          'x-internal-api-key': internalApiKey,
+          [SERVICE_HEADER]: `Bearer ${await serviceToken()}`,
         },
         body: '{}',
       });
@@ -126,7 +171,7 @@ describe('user-data-export worker', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${await userAssertion()}`,
-        'x-internal-api-key': internalApiKey,
+        [SERVICE_HEADER]: `Bearer ${await serviceToken()}`,
       },
       body: 'x'.repeat(16_385),
     });

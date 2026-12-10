@@ -38,7 +38,12 @@ import {
   createInvalidateAuth,
   type InvalidateCredentialEnv,
 } from './session-access-invalidate-auth';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token.test-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;

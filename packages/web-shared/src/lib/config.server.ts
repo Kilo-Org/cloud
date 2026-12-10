@@ -480,14 +480,6 @@ export const SECURITY_AUTO_ANALYSIS_WORKER_URL =
 
 // Agent observability ingest service
 export const O11Y_SERVICE_URL = getEnvVariable('O11Y_SERVICE_URL') || '';
-// o11y accepts only STS. Both senders read these switches directly rather than through
-// `resolveServiceSenderAuth`, so this export carries the production pin itself.
-export const O11Y_API_METRICS_SENDER_AUTH = productionPinnedSenderAuth(
-  getEnvVariable('O11Y_API_METRICS_SENDER_AUTH')
-);
-export const O11Y_ALERTING_SENDER_AUTH = productionPinnedSenderAuth(
-  getEnvVariable('O11Y_ALERTING_SENDER_AUTH')
-);
 // The only proxy origin that may receive an STS service token. Unset or another origin
 // refuses the forward before any token read.
 export const SECURE_PROXY_EXPECTED_ORIGIN = getEnvVariable('SECURE_PROXY_EXPECTED_ORIGIN');

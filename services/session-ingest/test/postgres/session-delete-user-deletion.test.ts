@@ -40,7 +40,7 @@ vi.mock('../../src/services/session-local-state', () => ({
 import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
 import type { Env } from '../../src/env';
 import { app } from '../../src/app';
-import { serviceClaims, signToken, testSigner } from '../../src/sts-token.test-fixture';
+import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 import { api } from '../../src/routes/api';
 import { clearSessionLocalState } from '../../src/services/session-local-state';
 import { beforeEach as clearCounters } from 'vitest';

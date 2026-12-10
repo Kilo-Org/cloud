@@ -14,10 +14,6 @@ identity:
   kind: worker-binding
 secrets:
   - CODE_REVIEW_CALLBACK_TOKEN_SECRET
-audiences:
-  - web
-  - cloud-agent-next
-  - uts
 scopes:
   - web:code-review.status-callback
   - cloud-agent-next:session.prepare

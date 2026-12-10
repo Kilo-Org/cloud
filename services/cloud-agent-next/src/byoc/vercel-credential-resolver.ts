@@ -18,8 +18,10 @@ import type {
 import type { Env } from '../types.js';
 import { logger } from '../logger.js';
 import {
-  WEB_BYOC_CREDENTIALS_READ,
-  WEB_BYOC_CREDENTIALS_WRITE,
+  STS_WEB_BYOC_CREDENTIALS_READ,
+  STS_WEB_BYOC_CREDENTIALS_WRITE,
+} from '@kilocode/sts-contracts';
+import {
   prefetchWebInternalTokens,
   webInternalCredential,
   webSenderAuth,
@@ -32,7 +34,7 @@ const BYOC_VERCEL_ENVELOPE_SCHEME =
   'byoc-vercel-credential-rsa-aes-256-gcm' satisfies VercelComputeCredentialEnvelope['scheme'];
 const BYOC_VERCEL_ENVELOPE_KEY_ID = 'agent-env-vars-v1';
 
-type ByocToken = typeof WEB_BYOC_CREDENTIALS_READ | typeof WEB_BYOC_CREDENTIALS_WRITE;
+type ByocToken = typeof STS_WEB_BYOC_CREDENTIALS_READ | typeof STS_WEB_BYOC_CREDENTIALS_WRITE;
 
 const EnvelopeSchema = z.object({
   scheme: z.literal(BYOC_VERCEL_ENVELOPE_SCHEME),
@@ -232,7 +234,7 @@ export async function fetchByocVercelCredential(
       ? `organizationId=${encodeURIComponent(input.organizationId)}`
       : `userId=${encodeURIComponent(input.userId)}`;
   const url = `${backendUrl(env)}/api/internal/byoc/vercel-credentials/${encodeURIComponent(input.credentialId)}?${ownerQuery}`;
-  const headers = await byocRouteHeaders(env, url, WEB_BYOC_CREDENTIALS_READ, ctx);
+  const headers = await byocRouteHeaders(env, url, STS_WEB_BYOC_CREDENTIALS_READ, ctx);
   let response: Response;
   try {
     response = await fetch(url, {
@@ -283,7 +285,7 @@ async function fetchByocVercelEnrollmentForOwner(
   ctx?: SecretsExecutionContext
 ): Promise<ByocVercelEnrollment> {
   const url = `${backendUrl(env)}/api/internal/byoc/vercel-credentials/${path}/${encodeURIComponent(ownerId(owner))}`;
-  const headers = await byocRouteHeaders(env, url, WEB_BYOC_CREDENTIALS_READ, ctx);
+  const headers = await byocRouteHeaders(env, url, STS_WEB_BYOC_CREDENTIALS_READ, ctx);
   let response: Response;
   try {
     response = await fetch(url, {
@@ -314,7 +316,7 @@ export async function projectByocVercelStatus(
   ctx?: SecretsExecutionContext
 ): Promise<boolean> {
   const url = `${backendUrl(env)}/api/internal/byoc/vercel-credentials/${encodeURIComponent(input.credentialId)}`;
-  const headers = await byocRouteHeaders(env, url, WEB_BYOC_CREDENTIALS_WRITE, ctx);
+  const headers = await byocRouteHeaders(env, url, STS_WEB_BYOC_CREDENTIALS_WRITE, ctx);
   let response: Response;
   try {
     response = await fetch(url, {
@@ -348,7 +350,7 @@ export async function projectByocVercelSnapshotMissing(
     auth: webSenderAuth(env, 'BYOC_LOOKUP_SENDER_AUTH'),
     sts: env.STS,
     url: backendUrl(env),
-    tokens: [WEB_BYOC_CREDENTIALS_READ, WEB_BYOC_CREDENTIALS_WRITE],
+    tokens: [STS_WEB_BYOC_CREDENTIALS_READ, STS_WEB_BYOC_CREDENTIALS_WRITE],
     ctx,
   });
   const credential = await fetchByocVercelCredential(env, input, ctx);

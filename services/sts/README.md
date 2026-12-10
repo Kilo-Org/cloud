@@ -2,11 +2,11 @@
 
 STS serves each workload one bundle of runtime secrets read from Infisical Cloud EU, it mints
 short-lived service tokens (Ed25519 JWTs, one audience and one scope each) for the audiences a
-workload's policy grants, it brokers database leases from Infisical's dynamic PostgreSQL engine
-for the lease grants a policy lists, it mints Cloudflare deploy tokens of up to 1 hour for the GitHub
-deploy jobs a policy names, and it mints GitHub App installation tokens (GitHub's own one-hour
+workload's policy grants, it mints Cloudflare deploy tokens of up to 1 hour for the GitHub
+deploy jobs a policy names, it mints GitHub App installation tokens (GitHub's own one-hour
 life) for the repositories and permissions a policy grants, signing the App JWT itself so the App
-private key never reaches a job. It records every delivery, mint, lease, deploy token and key change in
+private key never reaches a job, and it brokers short-lived database logins for CI migration jobs
+whose policy holds a migration-lease grant. It records every delivery, mint and key change in
 audit logs that a queue relays to the audit pipeline. The audit queue consumer is not part of this
 Worker.
 
@@ -65,9 +65,10 @@ Worker.
   Infisical request has an 8-second timeout, so a fill fits the secrets client's 25-second
   first-load window.
 
-Routes: `POST /v1/bundle`, `POST /v1/token` (service tokens), `POST /v1/lease` and
-`POST /v1/lease/revoke` (database leases), `POST /v1/ci/cloudflare-deploy-token` and its `/revoke`
+Routes: `POST /v1/bundle`, `POST /v1/token` (service tokens),
+`POST /v1/ci/cloudflare-deploy-token` and its `/revoke`
 (Cloudflare deploy tokens), `POST /v1/ci/github-app-token` (GitHub App installation tokens),
+`POST /v1/ci/db-migration-lease` and its `/revoke` (CI database migration leases),
 `GET /.well-known/jwks.json` (the service-token key
 set), `GET /manager-auth/.well-known/jwks.json` (the manager login key set), `POST /manager-webhook`
 (Infisical `secrets.modified`). Production is `https://sts.kiloapps.io`, staging is
@@ -414,17 +415,16 @@ Before downgrading to an STS version without reference support:
 
 ### Internal Durable Objects
 
-`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`, `TokenKeySetDO`, `LeaseDO`,
-`DeployTokenDO` and `GithubAppTokenDO` are internal. Their methods skip the policy check and the
-audit row that `SecretsBroker` performs
-(the token signer signs what STS's policy check allowed, the lease and deploy-token objects lease
-and mint what it allowed), so no other Worker may reach them: a
+`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`, `TokenKeySetDO`,
+`DeployTokenDO`, `GithubAppTokenDO`, `DbMigrationLeaseDO` and `SecretCrudDO` are internal. Their
+methods skip the policy check and the audit row that `SecretsBroker` performs (the token signer
+signs what STS's policy check allowed, the deploy-token, installation-token, migration-lease and
+secret-CRUD objects mint and write what it allowed), so no other Worker may reach them: a
 `durable_objects.bindings[].script_name`, workflow `script_name`, migration `from_script` or export
 `transfer_from` naming `sts`, `sts-staging` or `sts-local`, an `unsafe` binding, or an STS service
 binding at any entrypoint other than `SecretsBroker` fails `test/repo/worker-configs.test.ts`. A
-config outside `services/sts/` that binds a class named `BundleDO`, `RefresherDO`, `DenialDO`,
-`TokenSignerDO`, `TokenKeySetDO`, `LeaseDO`, `DeployTokenDO` or `GithubAppTokenDO` fails too
-(`SignerDO` is also the audit relay's own class name).
+config outside `services/sts/` that binds one of those class names fails too (`SignerDO` is also
+the audit relay's own class name).
 
 ## Configuration
 
@@ -437,26 +437,34 @@ at the start of each entry.
 | `STS_ISSUER` | Public base URL, `https://sts.kiloapps.io` in production. |
 | `MANAGER_BASE_URL` | Infisical Cloud base URL, `https://eu.infisical.com`. |
 | `MANAGER_PROJECT_ID` | The Infisical project `kilo`. |
-| `MANAGER_PROJECT_SLUG` | The same project's slug, which the lease API takes instead of its id. Empty: this environment has no lease, and every lease request answers `unavailable` ([Database leases](#database-leases)). |
 | `MANAGER_ENVIRONMENT_SLUG` | `staging` or `production`. |
 | `MANAGER_IDENTITY_ID` | The Infisical machine identity STS logs in as, one per environment. |
-| `MINTING_MANAGER_IDENTITY_ID` | The Infisical machine identity the deploy-token and GitHub App token objects read `/ci/minting` as, one per environment (`sts-minting-production`, `sts-minting-staging`). Non-empty: `SignerDO` signs for that identity from the deploy that sets it, even while the mode below is `off`. Empty: those reads log in as `MANAGER_IDENTITY_ID` with the refresher subject, the pre-split behavior ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). |
-| `MINTING_MANAGER_IDENTITY_MODE` | `off` or `on`: whether the mint objects log in as `MINTING_MANAGER_IDENTITY_ID`. `off` keeps the refresher login while the minting one is already staged, so the id and the switch are separate deploys ([deploy-token cutover](#cloudflare-deploy-tokens)). `on` with an empty id is refused at config load. |
+| `MINTING_MANAGER_IDENTITY_ID` | The Infisical machine identity the deploy-token and GitHub App token objects read `/ci/minting` as, one per environment (`sts-minting-production`, `sts-minting-staging`) ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). |
+| `CRUD_MANAGER_IDENTITY_ID` | The Infisical machine identity self-serve secret CRUD logs in as. Empty: every secret-crud route answers `503 not_configured`. Its role must deny `/ci/minting`. |
+| `SECRET_CRUD_SUPER_ADMINS` | Comma list of UTS subjects that may approve a production secret change. Empty: nobody can approve (fail closed). |
+| `SECRET_CRUD_STAFF` | Comma list of UTS subjects that may use secret CRUD at all, in addition to the super admins. Empty (with the super admins empty): nobody. |
+| `AXIOM_QUERY_TOKEN` | Axiom query token for the secret-delete gate's 30-day zero-read proof. Empty fails deletes closed. |
+| `AXIOM_EDGE_URL` | Axiom regional edge query endpoint, `https://us-east-1.aws.edge.axiom.co/v1/query/_apl`. |
+| `AXIOM_AUDIT_DATASET` | Explicit delete-gate Axiom dataset override. Empty derives it from the deployment, so a local `staging`-named run never queries hosted staging. |
+| `AXIOM_RELAY_SCRIPT` | Explicit delete-gate audit-relay script override, derived as above when empty. |
 | `DO_JURISDICTION` | `eu` in production and staging, `none` locally. |
 | `TOKEN_SIGNING_KIDS_REVOKED` | Comma list of service-token signing kids taken out of service; empty by default (runbook above). |
-| `GITHUB_APP_RELAY_URL` | Base URL of `services/github-app-relay` for Kilo Maintainer GitHub App calls, `https://github-app-relay.kiloapps.io/sts-github-app` in production ([GitHub App installation tokens](#github-app-installation-tokens)). Empty in staging, local dev, and tests (`https://api.github.com` directly). |
-| `LEASE_REPLICA_SWEEP_BINDINGS` | Comma list of the Hyperdrive bindings (`LEASE_SWEEP_<NAME>`) of the read replicas the lease object sweeps once a minute ([Replica sessions](#database-leases)); empty sweeps none. Each name must be a `hyperdrive` binding of the same block (repo check); the binding holds the sweeper login, at Cloudflare, not here. |
 | `CF_DEPLOY_ACCOUNT_ID` | The Cloudflare account STS mints CI deploy tokens in (32 hexadecimal characters). Empty: this environment mints none, and every deploy-token request answers `unavailable` ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). Not a credential. |
+| `DB_MIGRATION_LEASE_TARGETS` | JSON map of the migration-lease targets this environment may issue for (`app`, `uts`, `app-readonly`, `app-dml`), each `hyperdrive` (binding, client host, port, database) or `direct` (host, port, user, password secret), and an SSL mode. Empty: no target is enabled ([Database migration leases](#database-migration-leases)). |
+| `GITHUB_APP_RELAY_URL` | Base URL of `services/github-app-relay` for Kilo Maintainer GitHub App calls, `https://github-app-relay.kiloapps.io/sts-github-app` in production ([GitHub App installation tokens](#github-app-installation-tokens)). Empty in staging, local dev, and tests (`https://api.github.com` directly). |
+| `JWKS_SNAPSHOT_KEY_VERSION` | The `kid` that signs `/.well-known/jwks-snapshot`. Empty or absent: this environment serves no signed snapshot. |
+| `JWKS_SNAPSHOT_PUBLIC_KEY` | The pinned Ed25519 public key the key-set object checks its bootstrap private key against. A fresh or rebuilt object cannot sign without it, so set it beside `JWKS_SNAPSHOT_KEY_VERSION`. |
 
 Wrangler inherits no vars into an env block, so every block sets each var, and
 `test/repo/worker-configs.test.ts` checks that each STS block passes the same schema `readConfig`
 uses and that its `STS_ISSUER` equals `STS_ISSUERS` in `@kilocode/sts-contracts`.
 
-Bindings: `AUDIT_QUEUE` (queue producer), the Hyperdrive bindings `LEASE_REPLICA_SWEEP_BINDINGS` names, `STS_BUNDLE_DO`, `STS_REFRESHER_DO`, `STS_SIGNER_DO`,
-`STS_DENIAL_DO`, `STS_TOKEN_SIGNER_DO` (migration `v3`), `STS_LEASE_DO` (migration `v4`),
-`STS_DEPLOY_TOKEN_DO` (migration `v5`), `STS_TOKEN_KEY_SET_DO` (migration `v6`),
-`STS_GITHUB_APP_TOKEN_DO` (migration `v7`). Trigger: cron
-`*/5 * * * *` in production and staging, `[]` in the local block.
+Bindings: `AUDIT_QUEUE` (queue producer), the Hyperdrive bindings `DB_MIGRATION_LEASE_TARGETS`
+names, `STS_BUNDLE_DO`, `STS_REFRESHER_DO`, `STS_SIGNER_DO`, `STS_DENIAL_DO`,
+`STS_TOKEN_SIGNER_DO` (migration `v3`), `STS_DEPLOY_TOKEN_DO` (migration `v5`),
+`STS_TOKEN_KEY_SET_DO` (migration `v6`), `STS_GITHUB_APP_TOKEN_DO` (migration `v7`),
+`STS_DB_MIGRATION_LEASE_DO` (migration `v8`) and `STS_SECRET_CRUD_DO` (migration `v10`).
+Trigger: cron `*/5 * * * *` in production and staging, `[]` in the local block.
 
 **Rolling back the key-set object.** Once migration `v6` has run, a plain revert of the change
 that added `TokenKeySetDO` fails to deploy: the class is gone but its migration is applied. Roll
@@ -506,8 +514,8 @@ Identity kinds:
   service-account token's verified email must match the lowercase email pin, and both `sub` and
   `azp` must match the subject pin. The token must name this STS issuer as its sole audience.
 
-Token grants: `audiences` lists the services a workload may mint for and `scopes` the scopes it may
-hold; both default to empty, so a policy without them mints nothing. Every scope must be in
+Token grants: `scopes` lists the scopes a workload may hold; each scope's prefix is the audience
+it may mint for, so a policy without `scopes` mints nothing. Every scope must be in
 `STS_SCOPE_REGISTRY` (`@kilocode/sts-contracts`: the canary scopes `web:sts.canary` and
 `usage-ingest:sts.canary`, the reserved `canary:denied-probe`, `uts-feed:revocation.read`,
 under `uts` the scopes `uts:subjects.revoke`, `uts:browser-sessions.end`,
@@ -518,25 +526,23 @@ scopes `bouncer:decide`,
 service scopes, and the phase 2 C1 scopes listed in the grant table below, under `web`,
 `webhook-agent-ingest`, `security-auto-analysis`, `code-review`, `session-ingest`,
 `model-eval-ingest`, `session-sync`, `notifications`, `auto-routing` and
-`auto-routing-benchmark`) and belong
-to a listed audience, every audience needs at least one scope, and no audience may be the workload
+`auto-routing-benchmark`) under its own audience, and no audience may be the workload
 itself. A reserved scope
 (`STS_RESERVED_SCOPES`, today `canary:denied-probe`) and its audience fail the load whatever the
 registry says: no policy may grant them (see [Alerts on token denials](#alerts-on-token-denials)).
-`dynamic` lists the database lease grants the workload may request
-([Database leases](#database-leases)), its Cloudflare deploy-token grant
+`dynamic` lists the CI database migration lease grants the workload may request
+([Database migration leases](#database-migration-leases)), its Cloudflare deploy-token grant
 ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)) and its GitHub App installation-token
 grant ([GitHub App installation tokens](#github-app-installation-tokens)); it defaults to empty,
-so a policy without it leases and mints nothing. No policy may name a minting credential
+so a policy without it requests nothing. No policy may name a minting credential
 (`CLOUDFLARE_MINTING_TOKEN`, `KILOCODE_MAINTAINER_APP_PRIVATE_KEY`) in `secrets`, whatever its
 identity.
 
 ```yaml
-audiences: [web]
 scopes: ['web:sts.canary']
 ```
 
-`environmentGrants` lists `audiences`, `scopes` and `secrets` for one environment only. For
+`environmentGrants` lists `scopes`, `secrets` and `dynamic` for one environment only. For
 Worker, Fly and GitHub identities, `staging` and `production` add to the top-level lists, and
 each key must be in the policy's `environments`. For a Vercel identity, the top-level lists and
 `environmentGrants.production` apply to production. On staging STS, each Vercel target gets
@@ -548,7 +554,6 @@ each response contains only the verified target's secrets.
 ```yaml
 environmentGrants:
   custom:env_ExampleStaging:
-    audiences: [uts-feed]
     scopes: ['uts-feed:revocation.read']
     secrets: [UTS_KILO_WEB_CLIENT_KEY]
 ```
@@ -578,29 +583,8 @@ The `ai.kilo.sts.policy.changed` event records additions and removals of alias a
 the existing workload, secret, token and dynamic changes. The last audited alias approvals are
 stored separately so an older worker can still read the policy snapshot after a downgrade.
 
-Adding a file also means adding it to `src/policy/registry.ts`; the typed import map in
-`src/policy/index.ts` makes the two disagree at typecheck, and `test/repo/policy-files.test.ts`
-checks the directory itself.
-
-A registration file reserves a workload name before its policy exists. It holds exactly three
-fields, and the strict schema refuses any other field, any secret, and `registered` other than
-`true`:
-
-```yaml
-workload: kilo-mcp
-registered: true
-secrets: []
-```
-
-A file that sets `registered` is always read as a registration. Its name must be `<workload>.yaml`
-and no policy may declare the same workload. The loader keeps registrations out of every read STS
-makes: `all`, `has`, `get`, `forEnvironment`, `snapshot`, `hash` and `workloadHash` answer as if the
-file did not exist. A registered name therefore matches no token, gets no bundle, refresher push or
-grant, is refused as `unknown_workload`, and changes no `policy.changed` event, stored snapshot or
-hash. `registered()` lists the names for the repository checks only. The workload's own change turns
-its file into a policy, and then every policy and Worker binding check applies, as for a new file;
-a config here that binds STS under a registered name still fails, because that name has no
-`worker-binding` policy.
+Adding a file also means adding its typed import to the map in `src/policy/index.ts`;
+`test/repo/policy-files.test.ts` checks the directory against that map.
 
 Token and secret grants (secrets of the Worker-binding workloads are in their files):
 
@@ -635,7 +619,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `cloudflare-security-sync` | `web`: `web:security-notifications.dispatch` | in its file | production |
 | `auto-routing-benchmark` | `web`: `web:auto-routing.pool-pins.write`, `web:usage.receipts.read`, `web:auto-routing.production-profile.read`, `web:usage.benchmark-grader.record` | in its file | production |
 | `auto-routing` | `web`: `web:usage.classifier.record`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read` | in its file | production |
-| `cloud-agent-next` | `web`: `web:byoc-credentials.read`, `web:byoc-credentials.write`, `web:hosted-workspace-pull-requests.refresh`, `web:bot-session.callback`, `web:security-analysis.callback`, `web:code-review.agent-callback`; `webhook-agent-ingest`: `webhook-agent-ingest:execution.callback`; `security-auto-analysis`: `security-auto-analysis:analysis.callback`, `security-auto-analysis:remediation.callback`; `session-sync`: `session-sync:hosted-lifecycle.write`, `session-sync:summaries.read` | in its file | production |
+| `cloud-agent-next` | `web`: `web:byoc-credentials.read`, `web:byoc-credentials.write`, `web:hosted-workspace-pull-requests.refresh`, `web:bot-session.callback`, `web:security-analysis.callback`, `web:code-review.agent-callback`; `webhook-agent-ingest`: `webhook-agent-ingest:execution.callback`; `session-sync`: `session-sync:hosted-lifecycle.write`, `session-sync:summaries.read` | in its file | production |
 | `kilo-code-review-worker` | `web`: `web:code-review.status-callback`; `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.update`, `cloud-agent-next:balance.bypass` | in its file | production |
 
 For the Web proof, staging grants `web` only the UTS feed read scope and the current client key.
@@ -1206,472 +1190,6 @@ has a GitHub policy (360 a day per environment; a 304 when nothing changed), and
 push per GitHub policy per refresh: with the 8 kilocode policies, 8 `BundleDO` calls every 4
 minutes, or 2,880 a day in production.
 
-## Database leases
-
-STS brokers one PostgreSQL role per request from Infisical's dynamic PostgreSQL engine (design 4.5,
-6.1 job 3). The role exists only for its lease: Infisical creates it with a random password and a
-`VALID UNTIL` expiry, and runs the revocation statement (end the role's sessions, drop it) when the
-caller revokes it or the lease expires. STS never stores the username or the password; they pass
-through the lease object to the caller once.
-
-| Grant | Who may hold it | Infisical dynamic secret | Ceiling | The role | Target STS returns |
-|---|---|---|---|---|---|
-| `replica-read` | A `worker-binding` policy (bouncer-watch) | `replica-read` in `/dynamic/replica-read` | 8 hours, 4 active | Member of `kilo_lease_replica_read`: explicit `SELECT` grants on approved `public` relations, plus any effective access from role membership or `PUBLIC` (see Risks) | None: the consumer keeps its own replica host |
-
-Each dynamic secret sits alone in its folder because an Infisical `dynamic-secrets` permission is
-scoped by environment and folder and cannot name a secret.
-
-**Policy.** `dynamic` lists one entry per grant:
-
-```yaml
-workload: bouncer-watch
-environments: [staging, production]
-identity:
-  kind: worker-binding
-secrets: [BOUNCER_WATCH_AXIOM_QUERY_TOKEN]
-dynamic:
-  - grant: replica-read
-    maxTtlSeconds: 9000 # the daily run's 150 minutes
-    defaultTtlSeconds: 3600 # the hourly run's 60 minutes
-    maxActive: 2 # the hourly and daily runs overlap
-```
-
-The loader refuses an unknown grant or field, a grant listed twice, a `maxTtlSeconds` above the grant's ceiling
-(8 hours), a `defaultTtlSeconds` above `maxTtlSeconds` or below 5 minutes, a `maxActive` above the
-grant's ceiling (4), and `replica-read` on any identity but `worker-binding`. A policy without
-`dynamic` leases nothing. No lease is served over HTTP: `/v1/lease` and `/v1/lease/revoke` are
-gone, since no identity but a Worker binding can hold a grant.
-
-**Calling it.** A Worker calls its binding; the answer is `LeaseResultSchema` in
-`@kilocode/sts-contracts`:
-
-```ts
-const lease = await env.STS.lease({ grant: 'replica-read', ttlSeconds: 3600 });
-if (lease.status !== 'ok') throw new Error(`no lease: ${lease.status}`);
-try {
-  // lease.username, lease.password, lease.expiresAt; keep them in memory only
-} finally {
-  await env.STS.revokeLease(lease.leaseId);
-}
-```
-
-| Answer | Meaning |
-|---|---|
-| `ok` | `leaseId`, `grant`, `username`, `password`, `expiresAt`, `ttlSeconds`, `clamped` (the request asked for more than the policy maximum) |
-| `denied` | `identity_rejected` (the binding carries no valid props), `unknown_workload`, `environment_mismatch`, `grant_not_allowed` |
-| `limited` | `too_many_active` (the policy's `maxActive` of this grant, a creation in progress included) or `rate_limited` (4 creations by this workload in the last minute, whatever their outcome), with `retryAfterSeconds` |
-| `invalid_request` | Not `LeaseRequestSchema`: an unknown grant, a lifetime under 5 minutes or above a day |
-| `unavailable` | Infisical refused or failed, the lease object failed or did not answer in 25 seconds, or the environment has no `MANAGER_PROJECT_SLUG` |
-
-Revoke answers `revoked` for the caller's own lease once STS has revoked it (no Infisical call
-then), `unavailable` without an Infisical call once STS stopped its revocation as `unconfirmed`,
-and `not_found` for any lease id STS did not hand to this workload, another workload's included.
-An expired lease still goes to Infisical, which answers 404 once its own expiry revocation
-succeeded: expiry stops new logins, not open sessions.
-
-**How a lease is made.** The Worker checks the caller (its binding's props) and the policy grant,
-takes the request's lifetime or the policy default, and shortens it to the
-policy maximum. Then one call to `LeaseDO`, one object per environment, bounded at 25 seconds and
-never retried (a creation changes the database). The call carries the time STS made it, and the
-object's 20-second budget runs from then, so a slow start of the object counts. The object:
-
-1. Refuses a request that reached it after its budget, with no Infisical call. Refuses the
-   request at the workload's limits. A creation in progress holds its slot as a `pending` row, so
-   concurrent requests cannot pass the limit together.
-2. Logs in to Infisical (the 10-minute access token is kept in the object) and calls
-   `POST /api/v1/dynamic-secrets/leases` with `dynamicSecretName`, `projectSlug`,
-   `environmentSlug`, `path` and `ttl` (https://infisical.com/docs/api-reference/endpoints/dynamic-secrets/create-lease).
-   The answer is checked with zod; the SQL provider returns `DB_USERNAME` and `DB_PASSWORD`.
-3. Revokes the lease at once and answers `unavailable` when it cannot hand it over: the budget ran
-   out before or right after the `lease.created` row was written (`late`), Infisical's expiry is
-   more than 2 minutes off the lifetime asked for (`expiry_mismatch`), or the `lease.created` row
-   could not be written (`audit_failed`). The password never leaves the object.
-4. Otherwise writes `lease.created` and marks the row active in the same output gate, and returns.
-
-Infisical confirms a revocation only with a 200 whose lease row carries no `status`, or with its
-404 for a lease it does not have (`Dynamic secret lease with ID '…' not found`). A 200 whose row
-says `Failed to delete` (the revocation statement failed at the database; Infisical keeps the
-lease and retries it itself every few hours), any other 404 (a missing folder or project), a
-malformed answer, a 5xx, a timeout or another refusal leaves the revocation owed on the lease row;
-no answer body is logged or kept. The first failure writes `lease.revoked` with result
-`revoke_failed` (if that append fails, the next failure writes it), and the object's alarm retries
-until Infisical confirms it (a second `lease.revoked` row), also after the lease expired, since
-`VALID UNTIL` refuses new logins but ends no open session. A failure after the expiry logs an
-error that says the sessions may still be open. A day after the expiry the object stops: it writes
-`lease.revoked` with result `unconfirmed`, logs an error naming the lease id, for a person to end
-the role's sessions by hand (Risks below), and ends a delivered lease's row in state `unconfirmed`,
-so a later revoke does not make it owed again; if that row cannot be written, it tries again 30
-seconds later. A 404 after a recorded `revoke_failed` is `gone`: trial check 3 showed (staging,
-2026-11-26) that Infisical keeps a lease whose revocation failed, answering every later revoke with
-200 and the kept row, until a revocation succeeds, and that the 200 of that success still carries
-the stale `Failed to delete` status; the 404 that follows is the confirmation. Its row carries
-`detail: gone_after_failure` and the object logs a warning (not an error, so it pages no one),
-because a forced delete at Infisical answers the same 404 (Risks). Only a 404 whose message names
-exactly the lease id asked for counts; one naming another id keeps the revocation owed. The alarm
-takes at most 5 leases, least recently tried first, so leases that keep failing cannot hold back a
-newer one; it retries a lease no sooner than
-30 seconds after its last attempt, the caller's included, or after Infisical's `Retry-After` on a
-429 when that is longer. A caller's revoke then answers `unavailable`, and the caller may retry
-too. A creation that times out may still have made a role at the database. Its password reached no
-one, and Infisical drops it at expiry. Rows are deleted a day after their lease ended; a row whose
-revocation is still owed stays until the object stops it.
-
-**Audit.** On the `sts:<environment>:leases` stream: `ai.kilo.sts.lease.created` (workload,
-identity, channel, grant, lease id, `ttlSeconds`, `requestedTtlSeconds` when given, `clamped`,
-`expiresAt`) and
-`ai.kilo.sts.lease.revoked` (`cause`: `caller`, `late`, `expiry_mismatch` or `audit_failed`;
-`result`: `revoked`, `gone` when Infisical no longer had it (with `detail: gone_after_failure`
-when an earlier attempt had failed), `revoke_failed` when Infisical did not confirm it, or
-`unconfirmed` when the object stopped a day after the expiry; the last two with
-outcome `failure`). Refusals of an identified caller become
-`ai.kilo.sts.lease.denied` through the denial object, merged per minute: the answer's reason, or
-for a revoke the caller heard as `not_found`, `not_owner` (another workload's lease) or
-`unknown_lease`. `ai.kilo.sts.lease.replica_swept` records one sweep
-of one replica that changed something (Replica sessions below): `replica` (the Hyperdrive binding
-name) and `result` `ended` with `sessions` and `afterFailures` (a sweep that ended sessions, or the
-first to succeed after failures), or `failed` with `consecutiveFailures` and `detail` (the error's
-name and code) and outcome `failure` (the first failure of a streak, and the 15th). No row carries
-a username, a password or a host. Infisical's own audit log records each lease and revocation, the
-expiry revocation included.
-
-**Replica sessions (design decision Q63).** Infisical creates and drops the role on the primary,
-through its direct endpoint; no dynamic engine can write to a standby. The role reaches the replica
-through replication, so a consumer that logs in right after the lease is created may have to retry
-for the replication delay. The same login also works on the primary: Supabase gives no per-role
-host rule (no `pg_hba.conf` access), so nothing stops a `replica-read` holder from connecting to
-the primary instead. On the primary, the revocation (and the expiry revocation) ends the role's
-sessions, and every later revocation of the same template also ends the sessions of lease roles
-whose `VALID UNTIL` has passed. Neither reaches a replica: a session open there stays connected
-after its role is dropped (its next statement fails with `invalid role OID`, an idle one lingers),
-and the role settings `statement_timeout` (60 s), `idle_in_transaction_session_timeout` (60 s) and
-`idle_session_timeout` (15 min) protect an honest consumer only: a session can change any of them
-with `SET`.
-
-The lease object's sweep ends them. Once a minute its alarm connects to each replica that
-`LEASE_REPLICA_SWEEP_BINDINGS` names, through that replica's Hyperdrive binding, as
-`kilo_lease_sweeper`, and runs `SELECT kilo_lease.sweep_sessions()` (`setup-replica-sweeper.sql`).
-That `SECURITY DEFINER` function ends, on the node it runs on, the sessions of every lease role
-`kilo_lease.lease_role` recorded, of either template, that no longer exists, has no login (a
-revocation blocked it) or is past `VALID UNTIL` (an expiry whose revocation did not run or failed).
-It ends nothing else: not a live lease, `postgres`, a superuser, an admin login or an application
-role, and not a dropped role that was never a lease; a role that still exists counts only while it
-is a member of its row's template. It takes no role name, so it also covers Infisical's own
-expiry, which never calls STS (and STS never stores a lease username). The row of a dropped lease
-role stays 7 days after the role went (`setup.sql`'s `end_sessions` forgot it at the next
-revocation, possibly before the replica's next sweep), so a sweep that could not reach a replica
-for less than 7 days still finds its sessions.
-
-- **Bound.** Each alarm starts the sweep before any other work (the audit relay, owed revocations
-  and pruning run beside it, and a throw in them can skip neither the sweep nor the next alarm),
-  and a replica's next sweep is due 60 seconds after the alarm that swept it fired. So a replica
-  session of a revoked, blocked or expired lease ends at most 60 seconds plus the sweep's own time
-  (at most 10 seconds: 5 to connect, 5 for the statement, and the sweeper login's
-  `statement_timeout` of 5 seconds) after the role change reaches the replica, plus however late
-  the platform runs the alarm, while the replica answers. `replica-sweep-check.ts` measured 55 and
-  60 seconds through STS (Tests).
-- **Failures.** Each replica gets one attempt per minute and no retry inside the minute; a failure
-  is a warning, the 15th in a row (15 minutes) is logged as an error once per streak, and the next
-  sweep retries. A listed name without a Hyperdrive binding counts as a failing sweep.
-- **Start.** The cron (every 5 minutes) calls `LeaseDO.ensureSweeping` while replicas are
-  configured, so the loop runs with no lease call and comes back if the object lost its alarm.
-- **Audit.** `ai.kilo.sts.lease.replica_swept` above. A sweep that ended nothing writes no row (it
-  would be 1,440 rows a day per replica that change nothing); its failures are audited. A replica
-  that flaps (fails, answers, fails) writes two rows per flap, a `failed` row and the `ended` row of
-  the recovery: at most one row per replica per minute, 1,440 a day, in the worst case.
-- **Why this mechanism.** A call per revocation would miss Infisical's own expiry; pg_cron runs no
-  job while a server is in hot standby (https://github.com/citusdata/pg_cron, Setting up
-  pg_cron); the lease object already has the alarm, the audit stream and the environment's
-  config. Hyperdrive, not a direct socket: a Worker's TLS socket accepts only publicly trusted
-  certificates, and Supabase's database certificates chain to Supabase's own CA (the dashboard's
-  SSL certificate; a Worker build of a Postgres driver fails the handshake against it,
-  https://github.com/porsager/postgres/issues/1213), so a Worker cannot verify a direct
-  connection. Hyperdrive verifies it (`--sslmode verify-full` with the uploaded Supabase CA,
-  https://developers.cloudflare.com/hyperdrive/configuration/tls-ssl-certificates-for-hyperdrive/)
-  and holds the sweeper password itself, so no STS code or storage sees it.
-
-While a block's `LEASE_REPLICA_SWEEP_BINDINGS` is empty nothing ends a replica session: what bounds
-it is the consumer's own run deadline (bouncer-watch: 55 and 130 minutes, under the 60 and
-150-minute leases); `VALID UNTIL` and the dropped role refuse a new login on both nodes. So no
-policy grants `replica-read` in an environment before its block names every replica (design
-decision Q63). `check.sh` shows on a streaming replica that the revocation leaves the replica
-session open and that the sweep ends it, after a revocation, a half-done revocation and an expiry,
-and never ends the others.
-
-**Risks.**
-
-- Never force-delete an STS lease or its dynamic secret at Infisical (the lease's or the dynamic
-  secret's "force delete" in the dashboard or API). Infisical then drops the lease without running
-  the revocation statement, so the role, its login and its sessions stay at the database, and STS
-  hears the same 404 as for a confirmed revocation (`gone`, with `detail: gone_after_failure` when
-  an earlier attempt failed). To end a lease whose revocation keeps failing, fix the cause (the
-  failure's `statusDetails` in the Infisical dashboard) and let STS's retry or a normal revoke run;
-  to remove a dynamic secret, first revoke every lease it holds. If a forced delete happened, end
-  the role's sessions and drop it by hand as its admin login (`revoke.sql` with the role's name).
-- `postgres` administers every role it created, through the ADMIN grant PostgreSQL gives the
-  creator, and only a superuser can remove that grant. A role in between does not help: ADMIN
-  follows memberships (`check.sh` shows it). So `postgres`, and any session acting as it, can
-  reset the password of `kilo_lease_replica_admin`; whoever holds `postgres` already holds every
-  right a `replica-read` lease has. The login lives only in its dynamic secret's configuration; the
-  break-glass owner enters it once, and Terraform ignores the field (design 4.2).
-- The admin login cannot end another role's session: it holds no `pg_signal_backend`. The
-  revocation calls `kilo_lease.end_sessions`, a `SECURITY DEFINER` function with a fixed
-  `search_path`, owned by `postgres` (which Supabase makes a member of `pg_signal_backend`). It
-  ends only the sessions of the lease roles, as `kilo_lease.lease_role` records them by
-  OID at creation: the one being revoked, blocked or expired ones, and dropped ones. A session of a
-  dropped role that was never a lease is left alone (PostgreSQL keeps an ordinary role's sessions
-  open when the role is dropped). A leaked login can still create roles and use up connections:
-  each lease role has a connection limit of 4 (at most 16 at the policy's `maxActive`), but the
-  login sets the limit itself when it creates a role, so only `max_connections` caps a leaked
-  login. The login's own `CONNECTION LIMIT 4` caps its sessions, not the roles it makes.
-- The sweeper login `kilo_lease_sweeper` holds `USAGE` on `kilo_lease`, `EXECUTE` on
-  `kilo_lease.sweep_sessions` and what PUBLIC holds (the reach `report.sql` lists for a lease,
-  without its `SELECT` on `public`). Its sweep ends only sessions of leases that already ended; it
-  cannot end a live lease's session or any other one, directly or through another `kilo_lease`
-  function (`check.sh`). It logs in on both nodes (no per-role host rule), with `CONNECTION LIMIT
-  5`: Hyperdrive may keep up to 5 sweeper connections open and idle on each replica, and they
-  count against that replica's `max_connections`. Its password sits in each replica's Hyperdrive
-  configuration and in Infisical `/admin`; `postgres` created it and can reset it.
-- What the sweep does not bound: a session of an ended lease lives until the next sweep that
-  reaches its replica (at most 70 seconds after the role change reaches the replica, plus however
-  late the platform runs the alarm). While a replica stays
-  unreachable or its replication lags, longer: the error after 15 failed sweeps is the signal, and
-  a person ends the sessions by hand (`SELECT kilo_lease.sweep_sessions()` as the sweeper, or
-  `pg_terminate_backend` as `postgres`). A replica that `LEASE_REPLICA_SWEEP_BINDINGS` does not name
-  is not swept. The row of a role gone over 7 days is forgotten, so a replica the sweep could not
-  reach for that long keeps that role's sessions until someone ends them.
-- A `replica-read` role is read-only by grant only. The role setting
-  `default_transaction_read_only` stops accidental writes; a session can turn it off. Beyond its
-  `SELECT` grants, a role holds what PostgreSQL and the installed extensions grant to PUBLIC.
-  `setup.sql` removes PUBLIC's `EXECUTE` on the `SECURITY DEFINER` functions that `postgres` owns
-  in `public`, and changes the default for functions `postgres` creates later. That default is
-  database-wide: it applies in every schema, so a function a later migration adds that PUBLIC
-  (or Supabase's Auth hooks) must run needs its own `GRANT`. Invoker functions keep PUBLIC's
-  `EXECUTE`: they run with the lease's own rights. It cannot remove what other roles own or
-  granted. `report.sql` lists the rest (it counts a volatile function only when it is not SQL or
-  PL/pgSQL, such as an extension's C function); on Supabase it is (Supabase knowledge base,
-  "Custom role inherits privileges that were not explicitly granted"):
-  - `CONNECT` and `TEMPORARY` on the `postgres` database, and `CONNECT` on `template1`: Supabase's
-    services need both, so they stay. A lease can make temporary tables, which end with the
-    session.
-  - The large-object functions: a lease on the primary can create large objects. The revocation
-    drops the ones in the `postgres` database. One in `template1` stops the drop: the role then
-    stays without login, `report.sql` lists it, and someone drops it by hand, as its admin login
-    (`GRANT "<role>" TO <admin> WITH INHERIT TRUE, SET FALSE; DROP OWNED BY "<role>"` in that
-    database, then `revoke.sql` again).
-  - Advisory locks: a lease on the primary can take the application's advisory lock keys, and
-    with an open transaction it can hold a table lock that makes a migration wait. The revocation
-    and the expiry end its sessions there.
-  - `pg_net`, when enabled: `USAGE` on schema `net`, every right on its request queue (which holds
-    the request headers, API keys included) and `EXECUTE` on `net.http_*`, which sends HTTP
-    requests. Supabase owns these grants, so they cannot be removed: before the first lease,
-    confirm that `pg_net` is off, or accept this.
-  - No `USAGE` on `auth`, `storage`, `extensions`, `vault` or `cron`.
-- A login checks the committed catalog, so a `NOLOGIN` in the transaction that also drops the role
-  would leave a gap: a login landing between the last session scan and the commit would keep a
-  session. So `revoke.sql` is two transactions in Infisical's one call
-  (it runs the parts split on `;` on one connection, between its own `BEGIN` and `COMMIT`): the
-  first commits `NOLOGIN` and `VALID UNTIL -infinity` and ends the sessions; the second refuses a
-  role that still has its login, waits one second for a login that passed its checks before that
-  commit to show in `pg_stat_activity`, ends the sessions, drops what the role owns, ends them
-  again and drops the role. `check.sh` runs a reconnect loop through a revocation (3
-  `replica-read` rounds) and finds no session left, of the role or of a
-  dropped one, and shows that a one-transaction revocation statement is refused. What remains: a
-  login stalled for over a second between its role check and its `pg_stat_activity` entry, which a
-  later revocation of the template ends.
-- The admin logins hold no lease role's rights. `kilo_lease.revoke_lease` grants the lease role to
-  its admin, for `DROP OWNED`, only inside the revocation transaction that drops it (undone if the
-  drop fails).
-- Infisical puts the generated password into the creation statement as a literal: its PostgreSQL
-  engine has no bind parameters. The statement it sends is `SELECT kilo_lease.create_lease(...)`,
-  and each admin login carries role settings that keep its statements out of the server log
-  whatever the server-wide settings: `log_statement = 'none'`, `log_min_duration_statement = -1`,
-  `log_min_error_statement = 'panic'`, and `pgaudit.log = 'none'` and
-  `auto_explain.log_min_duration = -1` when those modules are loaded at setup. Supabase lets
-  `postgres` set them per role (supautils); the login cannot change them. A failed `CREATE ROLE`
-  is raised again without its text, so the error and its context carry no password, and a failed
-  creation rolls back, so a password in any error belongs to a role that never existed.
-  `check.sh` shows that with the server at `log_statement = 'all'` and
-  `log_min_duration_statement = 0`, and with a failed creation. While the call runs,
-  `pg_stat_activity` shows the statement to roles that read other sessions' queries
-  (`pg_read_all_stats`, which `postgres` holds through `pg_monitor`). After `setup.sql` alone, they
-  are `postgres` and the superusers, who can already create such a role. A pgaudit object audit
-  (`pgaudit.role`) that covers the `kilo_lease` functions, or
-  a module enabled after setup, still could log it; the trial checks for both before the first
-  lease.
-- The setup files never put an admin login's password into a top-level DDL statement either:
-  `setup.sql` and `setup-replica-sweeper.sql` pass it in a transaction-local setting
-  (`SELECT set_config(...)`) to a `DO` block that runs the `CREATE ROLE` through `EXECUTE` and
-  clears the setting, so `log_statement = 'ddl'` logs neither admin password (`check.sh` runs both
-  files with the server at `ddl` and greps the log). The same settings as for a lease password
-  still log it, and an admin password lives until someone rotates it, so the trial checks them
-  before setup runs.
-
-**Database setup, per environment (staging first).** On the primary's direct endpoint
-(`db.<project ref>.supabase.co:5432`, not Supavisor), PostgreSQL 16 or later, as `postgres`:
-
-```sh
-psql "<primary direct URL>" -v ON_ERROR_STOP=1 \
-  -v replica_admin_password="$(openssl rand -base64 36)" \
-  -f services/sts/sql/leases/setup.sql
-```
-
-Then, as `postgres` too, right after it, the replica sweep's
-part (Replica sessions above; the password goes into Infisical `/admin` as
-`LEASE_REPLICA_SWEEPER_PASSWORD` and into each replica's Hyperdrive configuration, below):
-
-```sh
-psql "<primary direct URL>" -v ON_ERROR_STOP=1 \
-  -v sweeper_password="$(openssl rand -hex 32)" \
-  -f services/sts/sql/leases/setup-replica-sweeper.sql
-```
-
-Generate the password into the break-glass owner's session only (or into a variable) and enter it
-into the dynamic secret below. `setup.sql` ends with `report.sql`, one row per finding and a
-`summary` row. Every count in the summary must be 0 (Risks lists the rows that remain by design).
-The report also lists the `public` relations the lease role can read. A zero summary does not prove
-the browser-table denials in step 6. Run the report again after a migration adds a function or an
-extension.
-
-What the setup guarantees. `postgres` owns the `kilo_lease` schema, its table and its functions
-and administers the replica login, so whoever holds `postgres` could change them; no lease acts as
-`postgres`, and `postgres` already holds every right a `replica-read` lease has.
-`setup-replica-sweeper.sql` adds the `gone_since` column (the 7-day row retention), replaces
-`kilo_lease.end_sessions` with the version that keeps those rows, and creates
-`kilo_lease.sweep_sessions` and the sweeper login.
-
-**Removing the ci-migration trial.** The `ci-migration` grant is gone (design Q64a), but an
-environment where the trial's `setup-ci-migration.sql` ran still holds its roles, and
-`report.sql` lists each as a `leftover` (`role of the removed ci-migration trial`) until they are
-dropped. `sql/leases/remove-ci-migration-trial.sql` does it, in this order (`check.sh` runs it):
-
-1. Read-only listing of `kilo_lease_migration_admin`, `kilo_lease_migration`, the `lease_cm_*`
-   roles and `kilo_lease_owner`:
-   `psql "<primary direct URL>" -v ON_ERROR_STOP=1 -v list_only=1 -f services/sts/sql/leases/remove-ci-migration-trial.sql`.
-   Nothing listed: stop here.
-2. Run it again without `list_only`, as a superuser while `kilo_lease_owner` exists (else as
-   `postgres`), in one transaction: `REASSIGN OWNED BY kilo_lease_owner TO postgres`; then for each
-   `lease_cm_*` role, `kilo_lease_migration_admin`, `kilo_lease_migration` and last
-   `kilo_lease_owner`: `DROP OWNED BY` and `DROP ROLE`.
-3. Before it commits, it checks that `postgres` owns the `kilo_lease` schema, its table and every
-   function again, and rolls back otherwise; then it runs `report.sql`, whose summary must show
-   `leftover=0`.
-
-Then remove the Infisical side: the `ci-migration` dynamic secret and `/dynamic/ci-migration`, and
-the STS role's `lease` rule for that folder.
-
-**Infisical setup, per environment (staging first).**
-
-1. Folder `/dynamic/replica-read` in the environment.
-2. Dynamic secret `replica-read` in `/dynamic/replica-read`: service PostgreSQL; host, port 5432
-   and database `postgres` of the primary's direct endpoint; user `kilo_lease_replica_admin` with
-   its password; the Supabase CA, SSL reject unauthorized on; default TTL `1h`; max TTL `8h`;
-   username template `lease_rr_{{lowercase (random 20)}}`, so every name is `lease_rr_` and 20 of
-   `[a-z0-9]` (`kilo_lease.check_username` refuses any other name before the creation statement
-   quotes it); creation statement `sql/leases/replica-read.create.sql`, revocation statement
-   `sql/leases/revoke.sql`, renew statement `sql/leases/renew.sql`, pasted as they are. Infisical
-   splits each on `;` and runs the parts in one transaction, so the creation and renew statements
-   hold no other semicolon, and the revocation statement's `COMMIT;BEGIN;` commits its first part
-   (the login block) before the second (Risks).
-3. The STS identity's project role in that environment gains `dynamic-secrets` action `lease` with
-   the conditions `environment` equal to the environment and `secretPath` equal to
-   `/dynamic/replica-read`; nothing else on
-   `dynamic-secrets`, so STS cannot read or change the root credential. `lease` covers create,
-   renew and revoke.
-4. Network: if the Supabase project restricts addresses, allow Infisical Cloud EU's egress
-   addresses (https://infisical.com/docs/documentation/setup/networking).
-5. A lease from the Infisical dashboard (trial check 3): create, log in through the replica,
-   renew, then let one expire with a session open on the primary and see it ended and the role
-   dropped. Revoke one from the dashboard with a session open and see in the Postgres log that the
-   two parts ran as two transactions (the role has no login after the first commit). Check that
-   neither admin login's statements reach the Postgres log (`select rolname, rolconfig from
-   pg_roles where rolname like 'kilo_lease_%admin'` shows the settings) and that no pgaudit
-   object audit covers schema `kilo_lease`. Force a revocation failure (for example, revoke
-   `EXECUTE` on `kilo_lease.revoke_lease` from the admin login for the test) and check that every
-   later revoke answers 200 with the kept row (`status` `Failed to delete`) and never a 404 until a
-   revocation succeeds (confirmed on staging on 2026-11-26: the successful revoke's 200 still
-   carried `Failed to delete`, and the next revoke got the 404; STS reads that 404 as `gone`).
-6. STS: set `MANAGER_PROJECT_SLUG` (Infisical → project settings) in that environment's block of
-   `wrangler.jsonc` and deploy. Do not add a `replica-read` policy grant until the replica sweep
-   runs and the database owner records the access readback for that environment.
-
-   Both `public.web_browser_authorities` and `public.web_browser_continuations` must exist. For
-   each table, check `has_table_privilege` and `has_any_column_privilege` for
-   `kilo_lease_replica_read` with `SELECT`. Both results must be false. These checks include
-   inherited grants and grants to `PUBLIC`. A missing table or missing result blocks enablement.
-
-   If setup, bootstrap, or restore reapplies a broad lease grant, keep `replica-read` disabled.
-   Require approval to restore the two-table denial, then repeat the access readback before
-   enablement.
-
-   When a new table needs approved lease access, put the explicit, reviewed `SELECT` grant in the
-   versioned migration that creates the table. Guard the grant on `kilo_lease_replica_read`
-   existing. First-time setup handles eligible relations that already exist. Do not replay setup
-   or add a default grant to give the lease role access to a new table.
-
-**Replica sweep setup, per environment (staging first).** After `setup-replica-sweeper.sql`:
-
-1. Infisical `/admin` (human-only, no STS role reads it): `LEASE_REPLICA_SWEEPER_PASSWORD`, the
-   password the setup used, so a secret admin can rebuild a Hyperdrive configuration.
-2. Cloudflare, once per account: upload Supabase's CA (dashboard → Database settings → SSL
-   configuration) with `npx wrangler cert upload certificate-authority --ca-cert
-   supabase-ca.crt --name supabase-ca`.
-3. One Hyperdrive configuration per read replica of the project, with the replica's direct
-   connection string (dashboard → Connect, source: the replica) and the sweeper login:
-   `npx wrangler hyperdrive create sts-<environment>-lease-sweep-<replica> --connection-string
-   "postgres://kilo_lease_sweeper:<password>@<replica host>:5432/postgres" --ca-certificate-id
-   <id> --sslmode verify-full --caching-disabled --origin-connection-limit 5`. `--caching-disabled`
-   is load-bearing: the sweep's statement is a `SELECT`, and a cached answer would come back
-   without running it, so no session would end.
-4. Check each configuration: `npx wrangler hyperdrive get <config id>` shows caching disabled and
-   `sslmode` `verify-full` with the uploaded CA.
-5. In that environment's block of `wrangler.jsonc`, a `hyperdrive` binding per replica
-   (`{ "binding": "LEASE_SWEEP_<REPLICA>", "id": "<config id>" }`) and their names in
-   `LEASE_REPLICA_SWEEP_BINDINGS`; deploy. The repo check refuses a listed name without its binding.
-6. Trial: with a lease from the Infisical dashboard, open a session on the replica, revoke the
-   lease, and see the session end within 70 seconds and an
-   `ai.kilo.sts.lease.replica_swept` row with `sessions` 1 in Axiom. Repeat at once with a second
-   lease, so that two sweeps in a row each end a session (a cached sweep would end only the first);
-   no `failed` row in the next 15 minutes. Then add `replica-read` grants.
-
-**Cost.** One lease is one `LeaseDO` call and one Infisical create, plus a login and one `SignerDO`
-call when the object's 10-minute token has lapsed (leases are sparse, so assume it has), and one
-`lease.created` row; one revocation is the same with a delete and one `lease.revoked` row. A
-revocation Infisical does not confirm adds one `lease.revoked` row and, until Infisical confirms
-it or a day after the lease's expiry, at most one Infisical delete per 30 seconds per lease: the
-alarm skips a lease whose last attempt (a caller's included) is under 30 seconds old, and waits
-out a longer `Retry-After`. A caller retrying faster than 30 seconds adds its own deletes. A lease
-still unconfirmed a day after its expiry adds one `unconfirmed` row. Worst case, the alarm makes 10
-deletes a minute (5 per alarm) whatever the number of owed leases, plus each caller's retries
-and, when every call gets 401/403, one login per delete. A refusal costs no
-Infisical call; a limit refusal also costs its `LeaseDO` call. At the database, a lease is one
-`SELECT kilo_lease.create_lease` (one `CREATE ROLE`, its role settings and one row in
-`kilo_lease.lease_role`), a revocation two transactions with three `pg_stat_activity` scans, a
-one-second wait, one `DROP OWNED` and one `DROP ROLE`, all on the primary; a revocation holds an
-admin connection for about a second. bouncer-watch runs 24 hourly and 1 daily run a day;
-sized at twice that for retried runs, 48 and 2 leases, each revoked at the end of its run, it
-makes 100 `LeaseDO` calls, at most 200 Infisical requests (against 600 a minute), 100 `SignerDO`
-calls and 100 audit rows a day. CI: 2 `LeaseDO` calls, at most 4 Infisical requests, 2 `SignerDO`
-calls and 2 audit rows per migration job.
-
-The replica sweep costs about 1,440 `LeaseDO` alarm runs a day per environment while a replica is
-configured (one a minute, whatever the replica and lease counts), and per replica one Hyperdrive
-connection and one `SELECT kilo_lease.sweep_sessions()` a minute; Hyperdrive may keep up to 5 idle
-sweeper connections open on each replica, which count against its `max_connections`. The
-statement scans `pg_stat_activity` (one row per connection) joined with `kilo_lease.lease_role`,
-which holds the live leases plus the leases that ended in the last 7 days: up to about 7 times the
-daily lease count (bouncer-watch at its sized 50 leases a day: about 350 rows). It writes an audit
-row only when it ended sessions or failed, and the cron adds one `LeaseDO` call every 5 minutes
-while a replica is configured.
-
-Only a workload whose policy lists a `dynamic` grant makes leases; no client or Vercel request
-path does. So lease volume is the same at 10,000, 50,000 or 200,000 clients, at any number of
-Vercel instances and releases. Denials: each isolate sends at most one denial-object hop per
-distinct denial per minute (reason, grant or lease id, and the caller's claims), and counts the
-rest. A workload at its limits on its one grant has two distinct refusals (`too_many_active`,
-`rate_limited`), so at most 2 hops per isolate per minute. The worst case is a caller that revokes
-many unknown lease ids: one hop per distinct id, until 100 distinct denials in the minute, after
-which the isolate counts the rest as one overflow row per reason.
-
 ## GitHub App installation tokens
 
 `POST /v1/ci/github-app-token`: a GitHub Actions job posts its GitHub OIDC token (audience: this
@@ -1792,8 +1310,8 @@ instead of holding a long-lived database credential such as `POSTGRES_URL`.
 Other Workers in this repository reach Supabase Postgres in two ways:
 
 - **Hyperdrive (`pg.Client` with `env.<BINDING>.connectionString`, caching disabled):** used by
-  `services/uts`, `services/auto-routing`, `services/ai-attribution`, and STS's own replica
-  sweeper (`src/leases/replica-sweep.ts`).
+  `services/uts`, `services/auto-routing`, `services/ai-attribution`, and STS's migration-lease
+  issuer when its target is configured with a Hyperdrive binding.
 - **Direct TCP via `cloudflare:sockets` (`pg.Client` under `nodejs_compat`):** used by
   `services/uts/src/rotation/postgres.ts`. As documented in `services/uts/README.md` ("Login
   rotation", precondition 1), workerd's `cloudflare:sockets` verifies TLS only against Cloudflare's
@@ -2650,10 +2168,9 @@ it stores or resolves anything, a bundle resolves only `/ci/<workload>` (a GitHu
 any policy's `secrets`. The value is never written to storage, a log or an audit row: it lives in
 the object's memory and in the `Authorization` header of its Cloudflare calls. Error details carry
 status codes only, never a response body. Both identities are served by the same `SignerDO` key
-set, and the minting identity's access token is cached in the deploy-token object alone. The login
-follows `MINTING_MANAGER_IDENTITY_MODE`: `SignerDO` prepares the minting login from the first deploy
-that sets `MINTING_MANAGER_IDENTITY_ID`, and the read keeps using the refresher's until a later
-deploy sets the mode to `on` ([cutover](#infisical-setup-per-environment)).
+set, and the minting identity's access token is cached in the deploy-token object alone. The read
+logs in as `MINTING_MANAGER_IDENTITY_ID` alone: `SignerDO` signs for that identity, and no
+deploy-token login uses the refresher subject.
 
 **Audit.** On the `sts:<environment>:deploy-tokens` stream, with flat attributes and never a
 token value or the minting credential: `ai.kilo.sts.deploy_token.minted` (workload, identity,
@@ -2718,32 +2235,12 @@ first; the production deploy policy (step 5) follows the staging proof.
 4. **Infisical.** Store the minting token as `CLOUDFLARE_MINTING_TOKEN` in `/ci/minting` of the
    environment. The `minting` identity's `readValue` on `/ci/minting` covers it
    ([Infisical setup](#infisical-setup-per-environment)); the refresher identity keeps the `/ci/**`
-   grant every GitHub policy needs with a deny on `/ci/minting/**`, so its recursive `/ci` read no
-   longer carries the value. No other identity, role or person except the break-glass owner may
-   read `/ci/minting`; the STS deploy job's identity reads `/sts-deploy` only. The deny lands only
-   after STS serves minting from `sts-minting-<environment>`, and is removed again before a
-   rollback to `MINTING_MANAGER_IDENTITY_MODE=off`: the zero-downtime order is below.
-
-   **Minting identity cutover.** No step may leave a login that the deployed `MINTING_*` pair does
-   not match, in either order of Worker versions:
-   1. Create `sts-minting-{staging,production}` with their roles, set
-      `MINTING_MANAGER_IDENTITY_ID` to the environment's id and keep
-      `MINTING_MANAGER_IDENTITY_MODE="off"`, then deploy. `SignerDO` now signs both logins; the
-      deploy-token object still logs in as the refresher, so a new or old `DeployTokenDO` works
-      against either `SignerDO` version and minting never stops.
-   2. Wait for step 1's deployment to converge on the live `SignerDO` instance (Cloudflare deferred
-      Durable Object updates can keep an active `SignerDO` on an older version or skip intermediate
-      deploys; verify in Cloudflare deployment status/logs that the step 1 version is serving
-      `SignerDO` before proceeding, and do not deploy step 2 while step 1 is still un-converged).
-   3. Only after `SignerDO` is confirmed on step 1's version, flip
-      `MINTING_MANAGER_IDENTITY_MODE="on"` and deploy. A new `DeployTokenDO` now logs in as
-      `sts-minting-<environment>` and reads `/ci/minting` with it; confirm a fresh mint succeeds
-      and the Infisical audit log shows `sts-minting-<environment>` reading `/ci/minting`, not the
-      refresher.
-   4. Only then apply the inverted `/ci/minting` deny to `sts-runtime-reader-<environment>`. To
-      roll back, restore that grant first, deploy `MINTING_MANAGER_IDENTITY_MODE="off"` and wait
-      for `DeployTokenDO` to converge before ever clearing `MINTING_MANAGER_IDENTITY_ID`: every
-      order of the two versions still has a working login.
+   grant every GitHub policy needs with a deny on `/ci/minting/**`, so its recursive `/ci` read
+   never carries the value. No other identity, role or person except the break-glass owner may
+   read `/ci/minting`; the STS deploy job's identity reads `/sts-deploy` only. Apply the deny only
+   with the deploy that reads `/ci/minting` as `MINTING_MANAGER_IDENTITY_ID`; a rollback restores
+   the grant before it deploys the older Worker, so no Worker version logs in with a subject its
+   Infisical identity does not serve.
 5. **STS.** `CF_DEPLOY_ACCOUNT_ID` and the pins went in with step 3, in one change with two
    throwaway proof policies. After the staging proof passed, the production deploy policy
    (`ci-deploy-bouncer`) lands in its own change and deploys. The proof policies were removed
@@ -3112,10 +2609,8 @@ and token lifetimes; only its audience and subject differ:
 | Subject | `sts:production:minting` (staging: `sts:staging:minting`) |
 
 Its project role grants `describeSecret` and `readValue` on `/ci/minting` of its own environment,
-and nothing else. The identity and `MINTING_MANAGER_IDENTITY_ID` deploy first with
-`MINTING_MANAGER_IDENTITY_MODE=off`; a second deploy flips the mode to `on` once the staging mint
-works, and the refresher's `/ci/minting` deny lands only after that
-([cutover](#infisical-setup-per-environment)).
+and nothing else. The refresher's `/ci/minting` deny lands with the deploy that reads
+`/ci/minting` as this identity ([deploy tokens](#cloudflare-deploy-tokens)).
 
 Every value is exact, with no `*`. STS signs the login JWT (2-minute lifetime, a fresh `jti`) with an
 ECDSA P-256 (`ES256`) key generated inside `SignerDO`; the private half never leaves that object.
@@ -3139,9 +2634,6 @@ policy reaches an environment, the role also grants both on `/ci/**` there, and 
 refreshes as usual. `/ci` holds the CI bundles (`/ci/ci-<job>`); `/ci/minting` belongs to the
 `sts-minting-<environment>` identity alone. The STS deploy job's own token lives outside it, under
 `/sts-deploy` (design 4.2).
-Before the first lease in an environment, the role also grants `dynamic-secrets` `lease` on
-`/dynamic/replica-read` there ([Database leases](#database-leases));
-the lease object uses the same identity and login subject as the refresher.
 
 **Webhook.** One `secrets.modified` webhook per environment, scoped to that environment, of type
 General, to `https://sts.kiloapps.io/manager-webhook` (staging: `https://sts-staging.kiloapps.io/manager-webhook`),
@@ -3197,6 +2689,15 @@ and `MANAGER_ENVIRONMENT_SLUG` are `staging`, and it logs in as the `sts-staging
 `STS_ISSUER` is its own loopback address, `http://localhost:8825`: the tokens it mints carry that
 issuer and its own key set, served at `http://localhost:8825/.well-known/jwks.json`, so a local
 receiver loads the keys it actually signed with.
+
+Local policies are not checked in. `src/local.ts` derives every Worker workload's grants from
+`policy/<workload>.yaml` (the union of its environment grants, under the `worker-binding` identity
+and `staging` environment the local block serves) and overlays `dev/local/auth/workloads.json` for
+the local-only drivers (`dev-stack`, `git-token-service-dev`, `kilo-chat-local`) and the extra
+scopes and secrets a local Worker reads beside its bundle. A GitHub policy is skipped: it serves a
+CI job's `/ci/<workload>` bundle, which no local Worker can assume. The local manager serves
+fixtures for the same derived set, so a policy change reaches local development without a copy to
+update.
 
 A local manager (Infisical) login has one real limitation. The `sts-staging` identity's JWT Auth
 trusts only the hosted staging key set
@@ -3280,14 +2781,8 @@ acceptance and outages per provider against locally generated key sets, policy s
 grants, bundle delivery, ETags, policy narrowing, fills, relay and pruning, the refresher against a
 mocked Infisical: login, folder reads, resolution, references, backoff, webhooks; the key-ring
 timeline with an injected clock, the token signer, mint over both entry points and token denials;
-leases over both entry points against a mocked Infisical lease API: lifetimes, clamping, the
-active and per-minute limits, owner-only revocation, undelivered leases, pruning, lease denials;
-the replica sweep with a fake sweep function: one attempt per replica per minute through its own
-binding, the audit rows (ended sessions, the first and 15th failure, the recovery), warnings until
-the one error, a listed name without a binding, no sweep and no alarm without replicas, and the
-cron's `ensureSweeping` call only while replicas are configured, and the sweep running first, due
-one interval after the alarm fired, while an owed revocation hangs and then throws, with the next
-alarm still scheduled;
+DB migration lease issuance and revocation against a mocked Postgres target; the minting identity's
+separate login;
 Cloudflare deploy tokens over HTTP against a fake Cloudflare API and a fake `/ci/minting`: the
 request Cloudflare gets, the limits, owner- and run-bound revocation, failed and retried
 deletions, the reaper and the sweep, the window check of scripts and routes with its timing,
@@ -3355,30 +2850,11 @@ that no audit row carries a value. It needs empty local state: a bundle kept fro
 skips the refresher read, so run `rm -rf test/fixtures/e2e/.wrangler/state` before
 `wrangler dev`.
 
-**Local end-to-end check of database leases.** The probe policy also holds `replica-read`
-(maximum 9000 seconds, 2 active). `lease-check.ts` serves
-a fake Infisical lease API on port 8830, so it and `ci-bundle-check.ts`
-run one at a time:
-
-```sh
-cd services/sts
-../../node_modules/.bin/tsx test/fixtures/e2e/lease-check.ts
-# in another shell
-npx wrangler dev -c test/fixtures/e2e/wrangler.probe.jsonc -c test/fixtures/e2e/wrangler.sts.jsonc
-```
-
-It checks that the probe gets a 60-minute `replica-read` lease over its binding (and the request
-Infisical received), that an 8-hour request is clamped to 9000 seconds, that a third concurrent
-lease is refused `too_many_active` with no Infisical call, that `POST /v1/lease` and
-`/v1/lease/revoke` answer 404, that a lease id STS never issued cannot be revoked while the probe
-revokes its own, and that the `lease.created`, `lease.revoked` and `lease.denied` rows reach the
-queue with no username or password.
-
 **Local end-to-end check of Cloudflare deploy tokens.** The test build also carries two deploy
 policies, `ci-e2e-deploy` (1-hour tokens, account and zone groups) and `ci-e2e-deploy-short`
 (5-minute tokens, another repository). `deploy-token-check.ts` serves the fake GitHub issuer, a
 fake Infisical with a synthetic `/ci/minting` credential and a fake Cloudflare account token API
-that records every request, on port 8830, so it runs alone like the other two:
+that records every request, on port 8830, so it runs alone like the bundle check:
 
 ```sh
 cd services/sts
@@ -3420,59 +2896,6 @@ and give-up), the credential hold (no call or read during it, the sweep held wit
 doubling, a 403 that fails one request alone), and the
 identity denial row. The mutation script that removes each rule in turn and runs its test is kept
 with the PR's proof, not in the repository.
-
-**Local check of the lease SQL.** `sql/leases/check.sh` starts a throwaway PostgreSQL in Docker
-(`PG_IMAGE`, default `postgres:16`; `PG_PORT`, default 55432) shaped like Supabase (`postgres` a
-non-superuser owner of the database and `public`, member of `pg_signal_backend`; a stand-in for
-`pg_net`'s PUBLIC grants; `dblink` in `extensions`), and a second container that is a streaming
-hot standby of it (`PG_REPLICA_PORT`, default `PG_PORT` + 1). It runs `setup.sql` and
-`setup-replica-sweeper.sql` as `postgres`, and each
-statement file the way Infisical does. It
-proves that the setup report lists what PUBLIC reaches and that `setup.sql` removed PUBLIC's
-`EXECUTE` on definer functions in `public`; that under `log_statement = 'ddl'` neither admin
-password (both setup files) reaches the server log; that with the server at `log_statement =
-'all'` and `log_min_duration_statement = 0` no lease password does, nor that of a failed creation,
-whose error carries none; that `postgres` can reset the replica admin's password; that a malformed
-username is refused; that a `replica-read` role reads and cannot write, create or run a definer
-function even with read-only mode turned off; that the admin login cannot end an application
-session; that renewal moves `VALID UNTIL`; that an expired role
-cannot log in while its open session lives on until a revocation of any lease ends it; that
-revocation ends open sessions, drops what the role owned (a large object, a temporary table) and
-the role, and is idempotent; that a client reconnecting through a revocation keeps no session and
-leaves none of a dropped role, and that a one-transaction
-revocation statement is refused; that a role revocation cannot drop (an object in `template1`, a
-right `postgres` granted) stays without login and is listed; that `DROP ROLE` alone
-would leave a session open and unnamed, which the next revocation ends for a lease role; and that
-no revocation ends the session of a dropped role that was never a lease. On the replica it proves
-that the revocation on the primary leaves the lease's idle replica session open (Q63), and that
-`kilo_lease.sweep_sessions()` as `kilo_lease_sweeper` ends it, and the replica sessions of an
-expired lease whose revocation did not run, of a lease blocked by a half-done revocation, and of a
-lease dropped before a later revocation of its template
-(whose row now stays 7 days, then goes); that no sweep ends the replica sessions of `app_pool`,
-`postgres`, the superuser, a live lease, the sweeper or a dropped role that was
-never a lease; and that the sweeper login cannot end a session directly, call `end_sessions` or
-read a table, and its sweep on the primary ends nothing live.
-
-**Local end-to-end check of the replica sweep.** `test/fixtures/e2e/replica-sweep-check.ts` runs
-on its own (Docker, psql, and ports 8827 and 8830 free; `PG_IMAGE`, default `postgres:16`):
-
-```sh
-cd services/sts
-PG_IMAGE=postgres:17 ../../node_modules/.bin/tsx test/fixtures/e2e/replica-sweep-check.ts
-```
-
-It starts a primary and a streaming replica in Docker shaped like Supabase, runs the three setup
-files, serves a fake Infisical whose lease API runs the real statement files on the primary as the
-replica admin and runs its own expiry revocation without STS, and starts the test build of STS and
-the probe sweeping the replica through the `LEASE_SWEEP_REPLICA_E2E` Hyperdrive binding (a
-temporary copy of `wrangler.sts.jsonc` names it and the sweeper's local connection string). It
-checks that a replica session of a lease revoked through STS stays open right after the
-revocation and ends within 80 seconds; that the replica sessions of a lease Infisical revoked at
-its expiry and of one whose expiry revocation failed end within 80 seconds of the expiry, with no
-STS revoke; that live leases keep their sessions through several sweeps; that the sessions of
-`app_pool`, `postgres` and a dropped role that was never a lease survive every sweep; that a
-paused replica gives a `failed` row and its return an `ended` row with `afterFailures`; and that
-no sweep row or log line carries a lease username, a password or a host.
 
 ### Signed JWKS snapshot
 

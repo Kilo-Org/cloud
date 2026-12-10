@@ -21,17 +21,12 @@ export const SECRET_CREATION_ATTESTATIONS: readonly string[] = [
   'Checked Infisical first: Dynamic Secrets, Automated Rotation, and Secret Syncs do not fit, or I requested super-admin setup',
 ];
 
-export function SecretCreationGuidance(props: {
-  keyName: string;
-  requireAttestation: boolean;
-  attestation?: SecretCreationAttestation;
-  onAttestationChange?: (index: number, checked: boolean) => void;
-}) {
-  const hints = analyzeNewSecretKey(props.keyName);
-  const attestation = props.attestation ?? [false, false, false];
-
+export function SecretCreationAdvisory() {
   return (
-    <section aria-label="Secret creation guidance" className="flex flex-col gap-3">
+    <section
+      aria-label="Secret creation guidance"
+      className="flex flex-col gap-3 rounded-md border bg-card px-4 py-3 text-card-foreground"
+    >
       <div>
         <h3 className="font-semibold">Before you create a secret</h3>
         <ol className="mt-1 list-decimal space-y-1 pl-5 text-sm">
@@ -53,21 +48,6 @@ export function SecretCreationGuidance(props: {
           </li>
         </ol>
       </div>
-
-      {hints.length > 0 ? (
-        <div className="flex flex-col gap-2">
-          {hints.map(hint => (
-            <Alert
-              key={hint.code}
-              variant={hint.severity === 'error' ? 'destructive' : 'warning'}
-              data-hint-code={hint.code}
-            >
-              <AlertTitle>{hint.title}</AlertTitle>
-              <AlertDescription>{hint.detail}</AlertDescription>
-            </Alert>
-          ))}
-        </div>
-      ) : null}
 
       <Collapsible>
         <CollapsibleTrigger asChild>
@@ -112,26 +92,51 @@ export function SecretCreationGuidance(props: {
           </div>
         </CollapsibleContent>
       </Collapsible>
-
-      {props.requireAttestation ? (
-        <fieldset className="flex flex-col gap-2">
-          <legend className="text-sm font-semibold">
-            Confirm all three before submitting a new production secret
-          </legend>
-          {SECRET_CREATION_ATTESTATIONS.map((label, index) => (
-            <div key={label} className="flex items-start gap-2">
-              <Checkbox
-                id={`secret-attestation-${index}`}
-                checked={attestation[index] === true}
-                onCheckedChange={checked => props.onAttestationChange?.(index, checked === true)}
-              />
-              <Label htmlFor={`secret-attestation-${index}`} className="text-sm font-normal">
-                {label}
-              </Label>
-            </div>
-          ))}
-        </fieldset>
-      ) : null}
     </section>
+  );
+}
+
+export function SecretKeyHints(props: { keyName: string }) {
+  const hints = analyzeNewSecretKey(props.keyName);
+  if (hints.length === 0) return null;
+
+  return (
+    <div className="flex flex-col gap-2">
+      {hints.map(hint => (
+        <Alert
+          key={hint.code}
+          variant={hint.severity === 'error' ? 'destructive' : 'warning'}
+          data-hint-code={hint.code}
+        >
+          <AlertTitle>{hint.title}</AlertTitle>
+          <AlertDescription>{hint.detail}</AlertDescription>
+        </Alert>
+      ))}
+    </div>
+  );
+}
+
+export function SecretCreationAttestations(props: {
+  attestation: SecretCreationAttestation;
+  onAttestationChange: (index: number, checked: boolean) => void;
+}) {
+  return (
+    <fieldset className="flex flex-col gap-2">
+      <legend className="text-sm font-semibold">
+        Confirm all three before submitting a new production secret
+      </legend>
+      {SECRET_CREATION_ATTESTATIONS.map((label, index) => (
+        <div key={label} className="flex items-start gap-2">
+          <Checkbox
+            id={`secret-attestation-${index}`}
+            checked={props.attestation[index] === true}
+            onCheckedChange={checked => props.onAttestationChange(index, checked === true)}
+          />
+          <Label htmlFor={`secret-attestation-${index}`} className="text-sm font-normal">
+            {label}
+          </Label>
+        </div>
+      ))}
+    </fieldset>
   );
 }

@@ -7,7 +7,7 @@ import {
   parseInternalServiceEndpoint,
   parseInternalServiceUrl,
 } from '@kilocode/web-shared/lib/internal-service-url';
-import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-secret-transport';
+import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 const scope = STS_WEB_BOT_LINK_VALIDATE;

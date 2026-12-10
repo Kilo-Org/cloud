@@ -1053,7 +1053,6 @@ describe('webhook trigger variant inputs', () => {
     beforeEach(() => {
       restoreEnv = jest.replaceProperty(process, 'env', {
         ...process.env,
-        WEBHOOK_SANDBOX_SELECTION_ISSUER: 'uts',
       }).restore;
       mockSelectWhere.mockResolvedValue([{ id: organizationId }]);
     });
@@ -1160,7 +1159,6 @@ describe('webhook trigger variant inputs', () => {
   it('keeps personal capabilities disabled when the organization issuer is selected', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      WEBHOOK_SANDBOX_SELECTION_ISSUER: 'uts',
     });
     try {
       await expect(createCaller({ user }).capabilities({})).resolves.toEqual({

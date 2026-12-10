@@ -30,8 +30,6 @@ jest.mock('@kilocode/cloud-agent-profile', () => {
   return { ...actual, getEnvironment: (...args: unknown[]) => mockGetEnvironment(...args) };
 });
 
-const flag = 'CLOUD_AGENT_ENVIRONMENT_SETUP_READ_TOKEN_ISSUER';
-const originalFlag = process.env[flag];
 const user = { id: 'synthetic-user' } as User;
 const owner = { type: 'user', id: user.id } as const;
 const sessionId = 'workspace_84e4feae-4ad1-417d-8174-d733b7452a2f';
@@ -93,7 +91,6 @@ const ctx = context();
 
 beforeEach(() => {
   jest.resetAllMocks();
-  process.env[flag] = 'uts';
   mockGetEnvironment.mockResolvedValue(null);
   mockLegacyMint.mockResolvedValue({ token: 'legacy-control-token' });
   mockCreateClient.mockReturnValue({ getSession: mockLegacyGetSession });
@@ -103,8 +100,6 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.restoreAllMocks();
-  if (originalFlag === undefined) delete process.env[flag];
-  else process.env[flag] = originalFlag;
 });
 
 it('takes the agent state from the scoped read when the flag selects it', async () => {

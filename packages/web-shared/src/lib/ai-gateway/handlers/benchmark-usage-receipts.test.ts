@@ -23,7 +23,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 const internalApiSecret = 'benchmark-receipts-test-secret';
 const originalEnv = process.env;
 let pausePoolBenchmark: typeof AdminClient.pausePoolBenchmark;
-/** The handler as the web route serves it under its legacy credential. */
+/** The handler as the route serves it, with the route's STS authorization replaced by a stub. */
 let handleBenchmarkUsageReceipts: (request: Request) => Promise<Response>;
 
 beforeAll(async () => {
@@ -38,7 +38,7 @@ beforeAll(async () => {
     await import('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client'));
   const receipts = await import('./benchmark-usage-receipts');
   handleBenchmarkUsageReceipts = request =>
-    receipts.handleBenchmarkUsageReceipts(request, receipts.authorizeBenchmarkUsageReceiptsLegacy);
+    receipts.handleBenchmarkUsageReceipts(request, async () => null);
 });
 
 beforeEach(() => {
@@ -108,11 +108,6 @@ const ORG_PAYER_ID = 'c3333333-3333-4333-8333-333333333333';
 
 describe('handleBenchmarkUsageReceipts', () => {
   const projectId = benchmarkProjectId({ scope: 'user', slug: 'p', routerId: ROUTER_ID });
-
-  it('rejects a request without the internal secret', async () => {
-    const response = await handleBenchmarkUsageReceipts(request({ usageIds: [RECORDED_ID] }));
-    expect(response.status).toBe(401);
-  });
 
   it('rejects an invalid body', async () => {
     const response = await handleBenchmarkUsageReceipts(authorized({ usageIds: [] }));

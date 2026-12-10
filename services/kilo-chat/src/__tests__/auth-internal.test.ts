@@ -5,7 +5,12 @@ import { STS_ISSUERS, isRegisteredStsScope } from '@kilocode/sts-contracts';
 import type { AuthContext } from '../auth';
 import { POST_AS_USER_STS } from '../auth-internal';
 import { registerInternalRoutes } from '../routes/internal';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 const SECRET = 'test-internal-value';
 const ISSUER = STS_ISSUERS.production;

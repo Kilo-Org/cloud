@@ -157,7 +157,7 @@ describe('structured live and additional integrations', () => {
     const text = LIVE_INFISICAL_FEATURES.map(path => `${path.title} ${path.detail}`).join(' ');
     expect(text).toContain('Dynamic Secrets');
     expect(text).toContain('PostgreSQL');
-    expect(text).toContain('POST /v1/lease');
+    expect(text).toContain('POST /v1/ci/db-migration-lease');
     expect(text).toContain('Automated Secret Rotation');
     expect(text).toContain('GCP service account');
     expect(text).toContain('Secret Syncs');
@@ -230,6 +230,65 @@ describe('formatSecretCrudRefusal', () => {
     expect(formatSecretCrudRefusal('reference_not_allowed', '/workloads/web')).toContain(
       'reference'
     );
+  });
+
+  it('explains a settled approval instead of asking for a new slot', () => {
+    for (const reason of ['slot_expired', 'slot_consumed']) {
+      const message = formatSecretCrudRefusal(reason, '/workloads/web').toLowerCase();
+      expect(message).toContain('submit a new production change request');
+      expect(message).not.toContain('open a new slot');
+    }
+  });
+
+  it('sends an invalid slot back to the still-active approval instead of a new request', () => {
+    const message = formatSecretCrudRefusal('slot_invalid', '/workloads/web').toLowerCase();
+    expect(message).toContain('refresh the page');
+    expect(message).toContain('still-active approval');
+    expect(message).not.toContain('submit a new production change request');
+  });
+
+  it('distinguishes settled writes from released deletes on incomplete_visibility', () => {
+    const writeMessage = formatSecretCrudRefusal(
+      'incomplete_visibility',
+      '/workloads/web',
+      'write'
+    );
+    expect(writeMessage).toContain('settled this approval as failed');
+    expect(writeMessage).toContain('/shared visibility');
+    expect(writeMessage).toContain('submit a new production change request');
+
+    const deleteMessage = formatSecretCrudRefusal(
+      'incomplete_visibility',
+      '/workloads/web',
+      'delete'
+    );
+    expect(deleteMessage).toContain('released the delete claim');
+    expect(deleteMessage).toContain('stays active');
+    expect(deleteMessage).not.toContain('submit a new production change request');
+  });
+
+  it('fits the not_requester wording to writes and deletes', () => {
+    expect(formatSecretCrudRefusal('not_requester', '/workloads/web')).toContain(
+      'Only the person who submitted this request can execute it'
+    );
+  });
+
+  it('explains pre-claim refusals that keep the blind-write form open', () => {
+    expect(formatSecretCrudRefusal('identity_rejected', '/workloads/web').toLowerCase()).toContain(
+      'sign in again'
+    );
+    expect(formatSecretCrudRefusal('invalid_request', '/workloads/web').toLowerCase()).toContain(
+      'before changing any approval'
+    );
+    const revoked = formatSecretCrudRefusal('approver_revoked', '/workloads/web').toLowerCase();
+    expect(revoked).toContain('revoke approval');
+    expect(revoked).toContain('fresh request');
+    expect(formatSecretCrudRefusal('operation_mismatch', '/workloads/web').toLowerCase()).toContain(
+      'matching action'
+    );
+    expect(
+      formatSecretCrudRefusal('uts_step_up_required', '/workloads/web').toLowerCase()
+    ).toContain('step-up');
   });
 
   it('passes unknown reasons through unchanged', () => {

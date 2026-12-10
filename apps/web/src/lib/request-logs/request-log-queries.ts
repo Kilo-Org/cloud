@@ -35,6 +35,7 @@ import { CLAUDE_BILLING_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { readAiProviderMetadata } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
+import { isUpstreamIdRecord } from '@kilocode/web-shared/lib/r2/upstream-id';
 import { and, desc, eq, gt, inArray, isNull, lte, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
@@ -133,6 +134,8 @@ export async function readRequestLogMetadata(usageId: string): Promise<RequestLo
   try {
     const object = await readAiProviderMetadata(usageId, LOG_SOURCE);
     if (object.status !== 'found') return { status: object.status };
+    // Requests without a routing decision, such as embeddings, archive only their upstream id.
+    if (isUpstreamIdRecord(object.body)) return { status: 'not-found' };
     const routing = parseRoutingDetails(object.body);
     return routing ? { status: 'available', routing } : { status: 'unreadable' };
   } catch (error) {

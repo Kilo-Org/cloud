@@ -9,12 +9,13 @@ import {
   aiProviderMetadataBucketName,
   scheduleAiProviderMetadataArchive,
 } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
+import type { UpstreamIdCapture } from '@kilocode/web-shared/lib/r2/upstream-id';
 import { createVercelProviderMetadataCollector } from '@kilocode/web-shared/lib/r2/vercel-provider-metadata';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 const LOG_SOURCE = 'kilo-routing-decision';
 
-export type AiProviderMetadataCapture = {
+export type AiProviderMetadataCapture = UpstreamIdCapture & {
   captureRoutingDecision: (decision: ProviderRoutingDecision) => void;
   captureVercelMetadata: (value: unknown) => void;
   /** Called at upload time, after the response. */
@@ -35,6 +36,7 @@ export function createAiProviderMetadataCapture(
   let parsing: Promise<void> | undefined;
   let enkryptReport: (() => Promise<EnkryptGuardrailReport | null>) | undefined;
   let byokFailoverAttempts: (() => Promise<readonly ByokFailoverAttempt[]>) | undefined;
+  let upstreamId: string | undefined;
   const readReport = async <T>(name: string, report: (() => Promise<T>) | undefined) =>
     report?.().catch((error: unknown) => {
       errorExceptInTest(`[${LOG_SOURCE}] ${name} failed; archived without it`, {
@@ -67,6 +69,7 @@ export function createAiProviderMetadataCapture(
           ]);
           return JSON.stringify({
             ...record,
+            ...(upstreamId !== undefined ? { upstream_id: upstreamId } : {}),
             ...(metadata ? { vercel: { metadata } } : {}),
             ...(enkrypt ? { enkrypt } : {}),
             ...(failoverAttempts?.length ? { byok_failover_attempts: failoverAttempts } : {}),
@@ -82,6 +85,9 @@ export function createAiProviderMetadataCapture(
     },
     captureByokFailoverAttempts(attempts) {
       byokFailoverAttempts = () => attempts;
+    },
+    captureUpstreamId(id) {
+      upstreamId ??= id;
     },
     waitFor(promise) {
       parsing = promise.then(

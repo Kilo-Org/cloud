@@ -399,6 +399,11 @@ export const KiloRoutingDecisionRecordSchema = ProviderRoutingDecisionSchema.ext
   enkrypt_output: EnkryptOutputGuardrailReportSchema.optional(),
   /** Every upstream attempt, in order, when a failing BYOK key failed over to the owner's next key. */
   byok_failover_attempts: z.array(ByokFailoverAttemptSchema).optional(),
+  /**
+   * The id the upstream provider gave its response, such as an OpenRouter `gen-…` id. The client
+   * saw `usage_id` instead. Absent when the response carried none and on older records.
+   */
+  upstream_id: z.string().optional(),
 });
 
 export type KiloRoutingDecisionRecord = z.infer<typeof KiloRoutingDecisionRecordSchema>;

@@ -35,9 +35,30 @@ export type RequestLogCapture = {
   setReadError(error: unknown, partialBody?: string): void;
 };
 
+/**
+ * Clients see the request's usage id, the `microdollar_usage.id` it is recorded under, as the
+ * response id instead of the upstream provider's id. `onUpstreamId` receives every upstream id the
+ * rewrite replaces, so it can be archived; see `UpstreamIdCapture`.
+ */
+export type ResponseIdRewrite = {
+  usageId: string;
+  onUpstreamId: (upstreamId: string) => void;
+};
+
+/**
+ * Replaces the upstream response id in `value.id` with the usage id. A value without an id gets
+ * none. Only response ids go through here, never tool call, content block or output item ids.
+ */
+export function rewriteResponseId(value: { id?: unknown }, ids: ResponseIdRewrite) {
+  if (typeof value.id !== 'string' || value.id === '') return;
+  ids.onUpstreamId(value.id);
+  value.id = ids.usageId;
+}
+
 export type RewriteResponseParams = {
   response: Response;
   usageContext: ResponseUsageContext;
+  responseIds: ResponseIdRewrite;
   capture: RequestLogCapture | null;
   vercelRequestId: string | null;
   reasoningEffort: string | null;
@@ -76,6 +97,8 @@ export type ResponseMetadata = {
   model?: string;
   provider_metadata?: VercelProviderMetaData;
   providerMetadata?: VercelProviderMetaData;
+  /** Vercel's generation id, a second copy of the upstream response id. */
+  generationId?: string;
 };
 
 export function rewriteResponseMetadata(value: ResponseMetadata, context: ResponseUsageContext) {
@@ -87,6 +110,7 @@ export function rewriteResponseMetadata(value: ResponseMetadata, context: Respon
     delete value.provider_metadata;
     delete value.providerMetadata;
   }
+  delete value.generationId;
 }
 
 export type ResponseReadError = {

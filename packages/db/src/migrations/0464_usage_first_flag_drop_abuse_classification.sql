@@ -1,4 +1,5 @@
--- Hand-written from the generated DDL so that no statement queues traffic behind a lock:
+-- Hand-written from the generated DDL so that traffic waits behind a lock for at most one short
+-- lock timeout per attempt:
 --
 -- 1. `kilocode_users.has_usage` is added with a catalog-only `ADD COLUMN ... DEFAULT false NOT NULL`
 --    in its own short transaction, retried on a short lock timeout, as in 0412.

@@ -1,4 +1,7 @@
 import { beforeAll, describe, expect, jest, test } from '@jest/globals';
+import { eq } from 'drizzle-orm';
+import { microdollar_usage } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { saveUsageRelatedDataLocally as saveUsageRelatedDataLocallyType } from './processUsage';
 import type {
   defineMicrodollarUsage as defineMicrodollarUsageType,
@@ -109,7 +112,7 @@ describe('first-usage analytics for a redelivered usage write', () => {
 });
 
 describe('first-usage flag', () => {
-  test('marks a free user on the first write and skips the check afterwards', async () => {
+  test('marks a free user on the first write and trusts the flag afterwards', async () => {
     posthogCapture.mockClear();
     const user = await insertTestUser({
       id: 'test-first-usage-flag-free-user',
@@ -125,6 +128,8 @@ describe('first-usage flag', () => {
       0,
       distinctId
     );
+    // With no rows left, only the flag can keep the next write from reporting a first usage.
+    await db.delete(microdollar_usage).where(eq(microdollar_usage.kilo_user_id, user.id));
     const second = await defineMicrodollarUsage();
     const secondOutcome = await saveUsageRelatedDataLocally(
       { ...second.core, kilo_user_id: user.id, cost: 0 },

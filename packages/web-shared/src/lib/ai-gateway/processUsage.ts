@@ -1330,9 +1330,10 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${routingLookupId(sql`routing_table_version`, routingKeys.routing_table_version)},
               ${metadataFields.parent_session_id ?? null}
           )
-          -- Probes for earlier usage only until the user's flag is set, which is once per user.
-          -- Every CTE reads the statement's snapshot, so this sees neither this insert nor the
-          -- flag that balance_update sets below.
+          -- Probes for earlier usage only until the user's flag is set. Every CTE reads the
+          -- statement's snapshot, so this sees neither this insert nor the flag that balance_update
+          -- sets below. Concurrent first writes with different usage ids can both report a first
+          -- usage, as the separate pre-insert query could.
           , first_usage AS (
             SELECT NOT EXISTS (
               SELECT 1 FROM microdollar_usage WHERE kilo_user_id = ${coreUsageFields.kilo_user_id}

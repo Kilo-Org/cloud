@@ -11,10 +11,7 @@ const stsCredential = {
   authorization: `Bearer ${stsStandInToken('web', 'web:usage.record')}`,
 };
 
-it.each([
-  { mode: 'production', env: undefined },
-  { mode: 'staging', env: 'staging' },
-])(
+it.each([{ mode: 'production', env: undefined }])(
   'processes $mode through Queues and the real HTTP writer client',
   async ({ env }) => {
     const calls: {

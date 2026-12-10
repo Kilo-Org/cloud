@@ -1,18 +1,13 @@
-# Local overrides for `wrangler dev --env staging`. Run
+# Local overrides for `wrangler dev`. Run
 # `pnpm dev:env -y cloudflare-scim-sync` to generate `.dev.vars` from this
 # file; it is gitignored, this template is not.
 #
 # `.dev.vars` overrides `wrangler.jsonc`'s `vars`. It does **not** shadow a
-# `secrets_store_secrets` binding, so the three secrets this Worker binds
-# (`WORKOS_API_KEY`, `WORKOS_CLIENT_ID`, `INTERNAL_API_SECRET`) still resolve
-# from the local Secrets Store and have to be seeded there — see README.md
-# "Secrets". They are listed below anyway because `wrangler.test.jsonc`
-# declares them as plain vars, so the values carry into a test run.
+# `secrets_store_secrets` binding, so local development reads secrets from
+# `.dev.vars` or the local STS stack — see README.md "Secrets".
 #
-# What this file does decide is `BACKEND_API_URL`, and that one matters:
-# without the override below, `--env staging` points at `staging-app.kilo.ai`,
-# so a local poll with a working WorkOS key would apply directory state to
-# staging's database rather than yours.
+# `BACKEND_API_URL` below points at local Next.js so local runs never target
+# production `app.kilo.ai`.
 
 # The app whose `/api/internal/scim/*` endpoints this Worker calls. Local
 # Next.js, so every organization, user and membership the dispatcher writes

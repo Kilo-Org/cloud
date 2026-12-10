@@ -31,7 +31,7 @@ const localValues = new WeakMap<SecretBinding, string>();
 const encoder = new TextEncoder();
 
 /**
- * Staging and raw local development keep their existing bindings and cache rules. Production
+ * Raw local development keeps its existing bindings and cache rules. Production
  * and the isolated dev renderer read only STS. `ctx` keeps bundle revalidation alive.
  */
 export async function readSessionSyncSecret(
@@ -40,10 +40,7 @@ export async function readSessionSyncSecret(
   ctx?: SecretsExecutionContext,
   minBytes?: number
 ): Promise<string> {
-  if (
-    env.ENVIRONMENT === 'staging' ||
-    (env.ENVIRONMENT === 'development' && env.SESSION_SYNC_LOCAL_SECRET_BINDINGS === 'true')
-  ) {
+  if (env.ENVIRONMENT === 'development' && env.SESSION_SYNC_LOCAL_SECRET_BINDINGS === 'true') {
     const bindingName = BINDINGS[name];
     const value = env[bindingName];
     if (value === undefined) throw new Error(`${bindingName} is not configured`);
@@ -68,7 +65,7 @@ export async function readSessionSyncSecret(
 /**
  * The key of the privacy-safe client network hash. Absent until the secret is provisioned (and
  * granted in services/sts/policy/session-sync.yaml): the log line then omits `clientIpHash`
- * rather than falling back to a publicly enumerable digest. A local or staging binding reads the
+ * rather than falling back to a publicly enumerable digest. A local binding reads the
  * same value; a missing one never fails the request it describes.
  */
 export async function clientGeoHashKey(

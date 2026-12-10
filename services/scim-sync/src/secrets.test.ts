@@ -58,20 +58,6 @@ describe('readScimSyncSecret', () => {
     expect(sts.getBundle).not.toHaveBeenCalled();
   });
 
-  it.each<ScimSyncSecretName>([...NAMES, 'INTERNAL_API_SECRET'])(
-    'reads %s from the existing staging binding without calling STS',
-    async name => {
-      const sts = stsBinding();
-      const env = {
-        ENVIRONMENT: 'staging',
-        [name]: { get: async () => 'staging-value' },
-        STS: sts.binding,
-      };
-      expect(await readScimSyncSecret(env, name)).toBe('staging-value');
-      expect(sts.getBundle).not.toHaveBeenCalled();
-    }
-  );
-
   it('reads the legacy internal secret from its binding in development', async () => {
     const sts = stsBinding(okBundle({ WORKOS_API_KEY: 'bundle-workos' }));
     const env = {

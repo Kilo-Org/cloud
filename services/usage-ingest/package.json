@@ -4,12 +4,12 @@
   "type": "module",
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev --env staging",
+    "dev": "wrangler dev",
     "types": "wrangler types --include-runtime=false --env-interface CloudflareEnv worker-configuration.d.ts",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/usage-ingest/src services/usage-ingest/scripts",
     "test": "node --test scripts/*.test.mjs && vitest run",
-    "queues:prepare": "node scripts/provision-queues.mjs staging",
+    "queues:prepare": "node scripts/provision-queues.mjs production",
     "test:queues": "node --test scripts/*.test.mjs"
   },
   "devDependencies": {

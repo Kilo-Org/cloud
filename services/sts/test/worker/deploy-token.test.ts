@@ -1989,7 +1989,7 @@ describe('mint', () => {
     expect(cloudflare.creates()).toHaveLength(4);
   });
 
-  it('does not retry a Cloudflare 503 when Retry-After exceeds remaining mint budget', async () => {
+  it('does not retry a Cloudflare 503 when Retry-After exceeds remaining mint budget and holds subsequent mints', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     cloudflare.queueCreateResponse(
@@ -1998,6 +1998,11 @@ describe('mint', () => {
     const res = await mint();
     expect(res.status).toBe(503);
     expect(res.result).toMatchObject({ status: 'unavailable', retryAfterSeconds: 45 });
+    expect(cloudflare.creates()).toHaveLength(1);
+    // Subsequent mints honour the shared Cloudflare hold instead of calling POST /tokens again.
+    const held = await mint();
+    expect(held.status).toBe(503);
+    expect(held.result).toMatchObject({ status: 'unavailable' });
     expect(cloudflare.creates()).toHaveLength(1);
   });
 });

@@ -350,7 +350,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     }
     return { status: 'unavailable', detail: read.detail };
   });
-  /** No Cloudflare call before this time: Cloudflare answered 429 with `Retry-After`. */
+  /** No Cloudflare call before this time: Cloudflare answered 429 or create 503 with `Retry-After`. */
   #cloudflareHoldUntil = 0;
   /**
    * The stored credential hold (`deploy_token_credential_hold`): after Cloudflare refused the
@@ -536,12 +536,15 @@ export class DeployTokenDO extends DurableObject<Env> {
       if (outcome.retryDelayMs === null || attempt >= DEPLOY_TOKEN_CREATE_MAX_RETRIES) {
         return outcome.result;
       }
-      if (deadline - Date.now() < outcome.retryDelayMs + DEPLOY_TOKEN_CREATE_RETRY_MIN_BUDGET_MS) {
+      const wakeAt = Math.max(Date.now() + outcome.retryDelayMs, this.#cloudflareHoldUntil);
+      if (deadline - wakeAt < DEPLOY_TOKEN_CREATE_RETRY_MIN_BUDGET_MS) {
         return outcome.result;
       }
-      const wait = Promise.withResolvers<void>();
-      setTimeout(() => wait.resolve(), outcome.retryDelayMs);
-      await wait.promise;
+      while (Date.now() < wakeAt) {
+        const wait = Promise.withResolvers<void>();
+        setTimeout(() => wait.resolve(), Math.max(1, wakeAt - Date.now()));
+        await wait.promise;
+      }
     }
     return UNAVAILABLE;
   }
@@ -612,6 +615,9 @@ export class DeployTokenDO extends DurableObject<Env> {
         .where(eq(schema.deployToken.slot, slot))
         .run();
       await this.#auditMintFailed(caller, grant.permissionSet, slot, 'unknown', null);
+      if (created.retryAfterMs !== null) {
+        this.#noteFailure({ credentialRefused: false, retryAfterMs: created.retryAfterMs });
+      }
       const isRetryable5xx =
         created.httpStatus !== null && created.httpStatus >= 500 && created.httpStatus < 600;
       const retryDelayMs = isRetryable5xx
@@ -1303,7 +1309,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     }
     if (Date.now() < this.#cloudflareHoldUntil) {
       return {
-        detail: 'cloudflare asked to wait (429)',
+        detail: 'cloudflare asked to wait (Retry-After)',
         credentialRefused: false,
         retryAfterMs: this.#cloudflareHoldUntil - Date.now(),
       };

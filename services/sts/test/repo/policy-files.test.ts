@@ -75,15 +75,25 @@ describe('policy files', () => {
     }
   });
 
-  it('flags a NEXT_PUBLIC_* alias target', () => {
+  it('flags NEXT_PUBLIC_* names across every policy branch', () => {
     expect(
       publicSecretNamesInPolicy({
-        secrets: [],
+        secrets: ['NEXT_PUBLIC_TOP'],
+        localOnlySecrets: ['next_public_local'],
         environmentGrants: {
-          production: { secrets: [], aliases: { APP_TOKEN: 'NEXT_PUBLIC_APP_TOKEN' } },
+          production: {
+            secrets: ['NEXT_PUBLIC_ENV'],
+            aliases: { NEXT_PUBLIC_ALIAS_KEY: 'NEXT_PUBLIC_ALIAS_VALUE', NORMAL_NAME: 'fine' },
+          },
         },
       })
-    ).toEqual(['NEXT_PUBLIC_APP_TOKEN']);
+    ).toEqual([
+      'NEXT_PUBLIC_TOP',
+      'next_public_local',
+      'NEXT_PUBLIC_ENV',
+      'NEXT_PUBLIC_ALIAS_KEY',
+      'NEXT_PUBLIC_ALIAS_VALUE',
+    ]);
   });
 });
 

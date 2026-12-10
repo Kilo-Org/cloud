@@ -45,6 +45,7 @@ export function actorsFromRows(
 
 /** `Name (email)` when both differ, else the email, else the raw subject. */
 export function formatSecretActor(sub: string, actors: SecretRequestActors): string {
+  if (!Object.hasOwn(actors, sub)) return sub;
   const actor = actors[sub];
   if (actor === undefined) return sub;
   const name = actor.name.trim();

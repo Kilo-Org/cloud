@@ -30,6 +30,8 @@ let mockValidateKind: 'success' | 'refusal' | 'retryable' | 'loading' | 'stepup'
 let mockRequests: MockRequest[] = [];
 let mockRequestsLoading = false;
 let mockRequestsError: string | null = null;
+let mockExecuteDeleteError = 'recent_reads_in_axiom';
+let mockOpenSlotCount = 0;
 let mockActors: Record<string, { name: string; email: string }> = {};
 let mockDevSecrets: Array<{
   folder: string;
@@ -135,7 +137,7 @@ jest.mock('@tanstack/react-query', () => ({
           | undefined;
         onSuccess?.(
           {
-            slotToken: 's'.repeat(40),
+            slotToken: `slot-token-${(mockOpenSlotCount += 1)}-`.padEnd(40, 'x'),
             request: { slotExpiresAt: new Date(Date.now() + 3_600_000).toISOString() },
           },
           variables
@@ -143,7 +145,7 @@ jest.mock('@tanstack/react-query', () => ({
       }
       if (options.__mockKind === 'executeDelete') {
         const onError = options.onError as ((error: Error, variables: unknown) => void) | undefined;
-        onError?.(new Error('recent_reads_in_axiom'), variables);
+        onError?.(new Error(mockExecuteDeleteError), variables);
       }
     },
   }),
@@ -238,6 +240,8 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockValidateKind = 'success';
     mockValidateCalls.length = 0;
     mockMutateCalls.length = 0;
+    mockExecuteDeleteError = 'recent_reads_in_axiom';
+    mockOpenSlotCount = 0;
     mockRequests = [];
     mockRequestsLoading = false;
     mockRequestsError = null;
@@ -674,6 +678,8 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(textSecurity(reset)).toBe('disc');
     typeIntoTextarea(reset, '  second padded\n');
     expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(false);
+    submitFormContaining('Submit blind write (single use)');
+    expect(lastMutateVariables('executeWrite')).toMatchObject({ value: 'second padded' });
   });
 
   it('dev value shows no whitespace notice when clean and submits the exact value', () => {
@@ -810,6 +816,8 @@ describe('AdminSecretsPage production creation guidance', () => {
     typeIntoTextarea(textareaByLabel('Value'), '   ');
     typeIntoTextarea(textareaByLabel('Value'), '  padded once more\n');
     expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(false);
+    submitFormContaining('Create / update');
+    expect(lastMutateVariables('devWrite')).toMatchObject({ value: 'padded once more' });
   });
 
   it('hides Approve, Reject, and Revoke approval buttons from non-super-admins', () => {
@@ -924,5 +932,55 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(mockToastError).toHaveBeenCalledWith(
       expect.stringContaining('request state refreshed; do not retry blindly')
     );
+  });
+
+  it('reopening the same request with a fresh slot token after discard resets the draft', () => {
+    mockRequests = [approvedRequest('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'REOPEN_KEY')];
+    renderPage();
+    goProduction();
+    openSlotForKey('REOPEN_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), '  draft value\n');
+    toggleCheckbox(checkboxInLabel('Show while editing'));
+    expect(textSecurity(textareaByLabel('Secret value'))).toBe('none');
+    toggleCheckbox(checkboxInLabel('Keep leading/trailing whitespace'));
+    expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(true);
+    toggleCheckbox(
+      checkboxInLabel('Proceed even if a /shared secret already holds the same value')
+    );
+    expect(
+      checkboxInLabel('Proceed even if a /shared secret already holds the same value').checked
+    ).toBe(true);
+
+    act(() => buttonByText('Discard open slot').click());
+    openSlotForKey('REOPEN_KEY');
+
+    const reset = textareaByLabel('Secret value');
+    expect(reset.value).toBe('');
+    expect(textSecurity(reset)).toBe('disc');
+    expect(
+      checkboxInLabel('Proceed even if a /shared secret already holds the same value').checked
+    ).toBe(false);
+    typeIntoTextarea(reset, '  fresh draft\n');
+    expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(false);
+    submitFormContaining('Submit blind write (single use)');
+    expect(lastMutateVariables('executeWrite')).toMatchObject({ value: 'fresh draft' });
+  });
+
+  it('surfaces the re-authenticate banner when executeDelete needs step-up', () => {
+    mockExecuteDeleteError = 'uts_step_up_required';
+    mockRequests = [
+      pendingRequest({
+        id: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+        key: 'DELETE_KEY',
+        status: 'approved_awaiting_write',
+        operation: 'delete',
+        approvals: 1,
+      }),
+    ];
+    renderPage();
+    goProduction();
+    act(() => buttonByText('Execute delete').click());
+
+    expect(container.textContent).toContain('Re-authenticate with UTS Passkey');
   });
 });

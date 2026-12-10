@@ -39,7 +39,7 @@ export function SecretCreationGuidance(props: {
             <strong>Secret values only.</strong> Infisical stores secret values, not environment
             config. URLs without embedded credentials, hosts, domains, ports, regions, flags,
             timeouts, model names, and project or org IDs belong in Vercel env or wrangler.jsonc;
-            keep credential-bearing connection URLs and secret webhook URLs in Infisical.,
+            keep credential-bearing connection URLs and secret webhook URLs in Infisical.
           </li>
           <li>
             <strong>Tokenless access first.</strong> Prefer OIDC / GCP Workload Identity Federation,

@@ -604,7 +604,7 @@ function ProdTab({
     setBlindValue('');
     setKeepExactWhitespace(false);
     setAckDuplicate(false);
-  }, [slotRequestId]);
+  }, [slotRequestId, slotToken]);
   useEffect(() => {
     if (!hasEdgeWhitespace(blindValue) || isWhitespaceOnlySecret(blindValue)) {
       setKeepExactWhitespace(false);
@@ -702,6 +702,7 @@ function ProdTab({
     trpc.admin.secrets.executeDelete.mutationOptions({
       ...onDone('Delete executed'),
       onError: (error, variables) => {
+        if (errorMessage(error) === 'uts_step_up_required') setStepUpNeeded(true);
         const targetFolder =
           allRequests.find(request => request.id === variables.requestId)?.folder ?? '';
         toast.error(
@@ -1093,7 +1094,7 @@ function ProdTab({
               · request {slotRequestId}
             </p>
             <MaskedSecretTextarea
-              key={slotRequestId}
+              key={`${slotRequestId}:${slotToken}`}
               value={blindValue}
               onChange={setBlindValue}
               placeholder="Paste the secret value"

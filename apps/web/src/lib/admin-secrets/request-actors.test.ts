@@ -85,6 +85,11 @@ describe('formatSecretActor', () => {
     expect(formatSecretActor('oauth/google:legacy', actors)).toBe('oauth/google:legacy');
     expect(formatSecretActor('user-5', actors)).toBe('user-5');
   });
+
+  it('falls back to the raw subject for prototype-named subjects', () => {
+    expect(formatSecretActor('toString', {})).toBe('toString');
+    expect(formatSecretActor('constructor', {})).toBe('constructor');
+  });
 });
 
 describe('formatRequestActors', () => {

@@ -1841,17 +1841,11 @@ describe('end, end-all and device revoke', () => {
     expect(await sessions.listDevices(firstInput)).toEqual({ outcome: 'assertion_replay' });
 
     // A prepared authority hold masks the active account as retryable temporarily_unavailable.
-    await owner.query(`UPDATE uts.accounts SET status = 'blocked' WHERE id = $1`, [accountId]);
-    await owner.query(
-      `INSERT INTO uts.authority_holds (subject, operation_id, state, saved_status, expires_at)
-       VALUES ($1, $2, 'prepared', 'active', now() + interval '5 minutes')`,
-      [accountId, randomUUID()]
-    );
+    const held = await prepareCredentialRemoval(accountId);
     expect(await sessions.listDevices(handleInput(handle))).toEqual({
       outcome: 'temporarily_unavailable',
     });
-    await owner.query(`DELETE FROM uts.authority_holds WHERE subject = $1`, [accountId]);
-    await owner.query(`UPDATE uts.accounts SET status = 'active' WHERE id = $1`, [accountId]);
+    await abortCredentialRemoval(accountId, held);
 
     // Revoking a listed grant omits it from the next list without affecting siblings or foreign grants.
     expect(await sessions.revokeDevice({ ...handleInput(handle), sid: cli.grantId })).toMatchObject(

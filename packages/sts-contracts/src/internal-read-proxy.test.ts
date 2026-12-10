@@ -121,6 +121,16 @@ describe('internal-read-proxy contracts', () => {
         sampleEvent({
           data: {
             ...sampleEvent().data,
+            actor: { kind: 'user', id: 'kilo_irp_db_leaked_in_actor' },
+          },
+        })
+      )
+    ).toBe(false);
+    expect(
+      isInternalReadProxyAuditEvent(
+        sampleEvent({
+          data: {
+            ...sampleEvent().data,
             attributes: {
               ...sampleEvent().data.attributes,
               sqlPreview: 'SELECT kilo_irp_db_secret',

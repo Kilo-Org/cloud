@@ -522,7 +522,7 @@ BEGIN
   ) acl
   WHERE d.datname = current_database()
     AND acl.grantee = proxy_oid
-    AND acl.privilege_type = 'TEMP';
+    AND acl.privilege_type = 'TEMPORARY';
   IF direct_temp_grants > 0 THEN
     RAISE EXCEPTION '% holds direct TEMP grant on database %', proxy_role, current_database();
   END IF;
@@ -577,6 +577,10 @@ BEGIN
           proxy_role, priv, rel.fqname, rel.root_relname;
       END IF;
     END LOOP;
+    IF pg_catalog.has_any_column_privilege(proxy_role, rel.fqname, 'SELECT, INSERT, UPDATE, REFERENCES') THEN
+      RAISE EXCEPTION '% holds column privilege on excluded relation % (root: %)',
+        proxy_role, rel.fqname, rel.root_relname;
+    END IF;
   END LOOP;
 
   -- Every excluded column (on the parent or any partition of a column-excluded parent) must have
@@ -637,9 +641,24 @@ BEGIN
     END IF;
   END LOOP;
 
+  -- Zero effective table privileges on Supabase's `pgsodium` schema (where PUBLIC holds USAGE).
+  FOR rel IN
+    SELECT c.oid::regclass AS fqname
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'pgsodium'
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+  LOOP
+    IF pg_catalog.has_table_privilege(proxy_role, rel.fqname, 'SELECT')
+      OR pg_catalog.has_any_column_privilege(proxy_role, rel.fqname, 'SELECT') THEN
+      RAISE EXCEPTION '% holds SELECT on pgsodium relation %', proxy_role, rel.fqname;
+    END IF;
+  END LOOP;
+
   -- Zero callable EXECUTE on SECURITY DEFINER routines across all non-system schemas (requiring
-  -- both schema USAGE and routine EXECUTE, and refusing any direct grant on Supabase's `pgsodium`
-  -- helpers which otherwise enforce `pgsodium_key*` membership internally).
+  -- both schema USAGE and routine EXECUTE). Supabase's `pgsodium` ships PUBLIC-executable key-
+  -- metadata helpers (e.g. `valid_key` metadata without `raw_key`; write helpers are blocked by
+  -- read-only sessions and the replica), so `pgsodium` refuses any direct grant to `proxy_role`.
   FOR fn IN
     SELECT p.oid, p.oid::regprocedure AS sig, n.nspname, p.proacl, p.proowner
     FROM pg_catalog.pg_proc p

@@ -450,8 +450,49 @@ function suiteFor(label: string, superUrl: string | undefined) {
           );
           await admin.query('COMMIT');
         });
+        // Fail-closed drift check 5: column-level PUBLIC grant on an excluded table fails setup.
+        await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
+          await admin.query('BEGIN');
+          await admin.query('SET LOCAL ROLE kilocode_app');
+          await admin.query('GRANT SELECT (id) ON TABLE public.byok_api_keys TO PUBLIC');
+          await admin.query('COMMIT');
+        });
+        expect(() => runSetupSql(conn)).toThrow();
+        await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
+          await admin.query('BEGIN');
+          await admin.query('SET LOCAL ROLE kilocode_app');
+          await admin.query('REVOKE SELECT (id) ON TABLE public.byok_api_keys FROM PUBLIC');
+          await admin.query('COMMIT');
+        });
 
+        // Clean-slate check 6: direct TEMP grant on database (`aclexplode` reports 'TEMPORARY')
+        // is stripped by re-running setup.
+        await withClient(superUrl, async superAdmin => {
+          await superAdmin.query(
+            `GRANT TEMP ON DATABASE ${dbName} TO kilocode_internal_read_proxy`
+          );
+          const before = await superAdmin.query<{ cnt: string }>(
+            `SELECT count(*)::text AS cnt FROM pg_database d
+             CROSS JOIN LATERAL aclexplode(d.datacl) acl
+             WHERE d.datname = $1
+               AND acl.grantee = 'kilocode_internal_read_proxy'::regrole
+               AND acl.privilege_type = 'TEMPORARY'`,
+            [dbName]
+          );
+          expect(before.rows[0]?.cnt).toBe('1');
+        });
         runSetupSql(conn);
+        await withClient(superUrl, async superAdmin => {
+          const after = await superAdmin.query<{ cnt: string }>(
+            `SELECT count(*)::text AS cnt FROM pg_database d
+             CROSS JOIN LATERAL aclexplode(d.datacl) acl
+             WHERE d.datname = $1
+               AND acl.grantee = 'kilocode_internal_read_proxy'::regrole
+               AND acl.privilege_type = 'TEMPORARY'`,
+            [dbName]
+          );
+          expect(after.rows[0]?.cnt).toBe('0');
+        });
       } finally {
         await withClient(superUrl, async superAdmin => {
           await superAdmin.query(

@@ -394,6 +394,8 @@ function containsForbiddenSecretValue(value: unknown): boolean {
 export function isInternalReadProxyAuditEvent(event: AuditEvent): boolean {
   if (!Object.hasOwn(INTERNAL_READ_PROXY_AUDIT_TYPES, event.type)) return false;
   if (event.data.outcomeDetail !== undefined) return false;
+  if (containsForbiddenSecretValue(event.data.actor.id)) return false;
+  if (containsForbiddenSecretValue(event.data.actor.kind)) return false;
   const schema = AUDIT_ATTRS_BY_TYPE[event.type as InternalReadProxyAuditEventType];
   if (!schema.safeParse(event.data.attributes).success) return false;
   for (const value of Object.values(event.data.attributes)) {

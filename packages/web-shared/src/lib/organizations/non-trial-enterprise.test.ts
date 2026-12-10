@@ -29,12 +29,12 @@ const mockedRedisGet = jest.mocked(redisClient.get);
 const mockedRedisSet = jest.mocked(redisClient.set);
 const mockedDeferredRedisSet = jest.mocked(deferredRedisClient.set);
 const mockedAfter = jest.mocked(after);
-let afterTasks: Array<() => unknown> = [];
+let afterTasks: Array<Promise<unknown>> = [];
 
 async function runAfterTasks() {
   const tasks = afterTasks;
   afterTasks = [];
-  for (const task of tasks) await task();
+  await Promise.all(tasks);
 }
 
 async function check(organizationId: string) {
@@ -85,31 +85,34 @@ describe('isNonTrialEnterpriseOrganization', () => {
     afterTasks = [];
     mockedAfter.mockReset();
     mockedAfter.mockImplementation(task => {
-      afterTasks.push(task as () => unknown);
+      afterTasks.push(task as Promise<unknown>);
     });
   });
 
-  it('writes the cache after the response, never on the request client', async () => {
+  it('answers without waiting for the cache write, which after() keeps alive', async () => {
     const organizationId = await createOrganization({ require_seats: false });
+    let finishWrite: () => void = () => undefined;
+    mockedDeferredRedisSet.mockImplementation(
+      (() => new Promise<'OK'>(resolve => (finishWrite = () => resolve('OK')))) as never
+    );
 
     expect(await isNonTrialEnterpriseOrganization(organizationId)).toBe(true);
-    expect(mockedDeferredRedisSet).not.toHaveBeenCalled();
-
-    await runAfterTasks();
     expect(mockedDeferredRedisSet).toHaveBeenCalledTimes(1);
     expect(mockedRedisSet).not.toHaveBeenCalled();
+    expect(afterTasks).toHaveLength(1);
+
+    finishWrite();
+    await runAfterTasks();
   });
 
-  it('still answers outside a request scope', async () => {
+  it('still answers and writes the cache outside a request scope', async () => {
     const organizationId = await createOrganization({ require_seats: false });
     mockedAfter.mockImplementation(() => {
       throw new Error('after was called outside a request scope');
     });
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     expect(await isNonTrialEnterpriseOrganization(organizationId)).toBe(true);
-    expect(warn).toHaveBeenCalledTimes(1);
-    warn.mockRestore();
+    expect(mockedDeferredRedisSet).toHaveBeenCalledTimes(1);
   });
 
   it('caches the result in Redis for an hour', async () => {

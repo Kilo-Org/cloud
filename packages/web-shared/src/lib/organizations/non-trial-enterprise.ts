@@ -23,24 +23,25 @@ async function readCachedResult(organizationId: string): Promise<boolean | null>
 }
 
 // A write goes to the fra1 primary, so from an sfo1 gateway it is a transatlantic round trip that
-// would also risk the request client's timeout. Nothing needs it before the response.
+// would also risk the request client's timeout. Nothing waits for it, but it starts now rather than
+// after the response: a streamed response can last minutes, and later requests should hit the cache.
 function writeCachedResult(organizationId: string, result: boolean): void {
   const warn = (error: unknown) =>
     console.warn('Non-trial enterprise cache write failed', { organizationId, error });
+  const write = (async () => {
+    try {
+      const redis = await getDeferredRedisClient();
+      await redis.set(nonTrialEnterpriseRedisKey(organizationId), String(result), {
+        ex: CACHE_TTL_SECONDS,
+      });
+    } catch (error) {
+      warn(error);
+    }
+  })();
   try {
-    after(async () => {
-      try {
-        const redis = await getDeferredRedisClient();
-        await redis.set(nonTrialEnterpriseRedisKey(organizationId), String(result), {
-          ex: CACHE_TTL_SECONDS,
-        });
-      } catch (error) {
-        warn(error);
-      }
-    });
-  } catch (error) {
-    // `after()` throws outside a request scope; the cache is optional.
-    warn(error);
+    after(write);
+  } catch {
+    // `after()` throws outside a request scope; the write still runs, unawaited.
   }
 }
 

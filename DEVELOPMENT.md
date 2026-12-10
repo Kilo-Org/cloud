@@ -935,7 +935,7 @@ The connection string used by the app is `postgres://postgres:postgres@localhost
 
 ### Missing `.env.local`
 
-The dev server won't start without environment variables. Set the needed local values in `.env.local` by hand (or use `pnpm dev:start` with the local development STS stack).
+The dev server won't start without environment variables. Set the needed values in `.env.local` by hand.
 
 ### `pnpm install` fails with engine mismatch
 

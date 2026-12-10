@@ -25,18 +25,14 @@ export function isConfirmedVercelProductionSts(runtime: StsDeploymentRuntime): b
 
 /**
  * The STS environment whose secrets this deployment may read and whose tokens its receivers
- * verify: Vercel production is production, and the `staging` custom environment, a preview and a
- * process outside Vercel all read staging. Any other pair has none (`null`), so the caller refuses
- * rather than defaulting to an environment. Production here requires both labels `production`, so
- * production can never resolve to the loopback issuer.
+ * verify: Vercel production is production, and a process outside Vercel (local development) reads
+ * the local loopback environment. Previews and any other pair have none (`null`), so the caller
+ * refuses rather than defaulting to an environment. Production here requires both labels
+ * `production`, so production can never resolve to the loopback issuer.
  */
 export function stsEnvironmentOfRuntime(runtime: StsDeploymentRuntime): StsEnvironment | null {
   if (isConfirmedVercelProductionSts(runtime)) return 'production';
-  const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
-  if (environment === 'preview' && (target === 'staging' || target === 'preview')) {
-    return 'staging';
-  }
-  if (environment === undefined && target === undefined) return 'staging';
+  if (isOutsideVercel(runtime)) return 'staging';
   return null;
 }
 

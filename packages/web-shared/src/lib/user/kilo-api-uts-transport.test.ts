@@ -52,7 +52,7 @@ afterEach(() => {
 describe('UTS deployment selection', () => {
   test.each([
     [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, 'production'],
-    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, 'staging'],
+    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, null],
     [{ NODE_ENV: 'development' }, 'development'],
     [
       { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development', NODE_ENV: 'development' },

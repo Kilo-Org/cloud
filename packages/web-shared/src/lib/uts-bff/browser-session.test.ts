@@ -183,15 +183,13 @@ describe('setup', () => {
       redirectUri: 'https://app.kilo.ai/api/auth/uts/callback',
       appOrigin: 'https://app.kilo.ai',
     });
-    const staging = browserSessionSetup({
-      UTS_BROWSER_SESSIONS: 'on',
-      VERCEL_ENV: 'preview',
-      VERCEL_TARGET_ENV: 'staging',
-    });
-    expect(staging).toMatchObject({
-      issuer: 'https://uts-staging.kiloapps.io',
-      redirectUri: 'https://staging-app.kilo.ai/api/auth/uts/callback',
-    });
+    expect(
+      browserSessionSetup({
+        UTS_BROWSER_SESSIONS: 'on',
+        VERCEL_ENV: 'preview',
+        VERCEL_TARGET_ENV: 'staging',
+      })
+    ).toBeNull();
     expect(browserSessionSetup({})).toBeNull();
     expect(
       browserSessionSetup({

@@ -95,9 +95,6 @@ function environmentOf(runtime: ReceiptsRuntime): CredentialIssuanceEnvironment 
   const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
   if (environment === undefined && target === undefined) return 'development';
   if (environment === 'production' && target === 'production') return 'production';
-  if (environment === 'preview' && (target === 'staging' || target === 'preview')) {
-    return 'staging';
-  }
   return null;
 }
 

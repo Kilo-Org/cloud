@@ -10,7 +10,6 @@ import {
   resourceOriginOf,
   UTS_ENDPOINTS,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
-  UtsEnvironmentSchema,
 } from '@kilocode/uts-contracts';
 import { WEB_BASE_URL } from '@/lib/config';
 
@@ -105,9 +104,11 @@ function scopesNameIssuerServices(): boolean {
   });
 }
 
+const ALLOWED_MOBILE_ENVIRONMENTS = ['production', 'development'] as const;
+
 export function mobileUtsConfig() {
   const environment =
-    UtsEnvironmentSchema.options.find(
+    ALLOWED_MOBILE_ENVIRONMENTS.find(
       candidate =>
         (__DEV__ || candidate !== 'development') &&
         resourceOriginOf(candidate, KILO_API_AUDIENCE) === WEB_BASE_URL

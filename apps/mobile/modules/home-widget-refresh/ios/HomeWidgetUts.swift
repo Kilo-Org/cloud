@@ -24,7 +24,6 @@ enum HomeWidgetUts {
       environment = String(parts[1])
       switch environment {
       case "production": (issuer, web) = ("https://uts.kiloapps.io", "https://app.kilo.ai")
-      case "staging": (issuer, web) = ("https://uts-staging.kiloapps.io", "https://staging-app.kilo.ai")
       case "development": (issuer, web) = ("http://localhost:8800", "http://localhost:3000")
       default: return nil
       }
@@ -81,9 +80,30 @@ enum HomeWidgetUts {
     return true
   }
 
+  static func isRetiredStagingKey(_ key: String) -> Bool {
+    let parts = key.split(separator: ":")
+    guard parts.count == 3, parts[0] == "native", parts[1] == "staging",
+          let id = UUID(uuidString: String(parts[2])),
+          id.uuidString.lowercased() == parts[2] else { return false }
+    return true
+  }
+
   static func deleteKey(_ id: String) throws {
-    guard let target = Target(key: id) else { throw Failure.unavailable }
-    let status = SecItemDelete(target.keyQuery as CFDictionary)
+    let query: [String: Any]
+    if let target = Target(key: id) {
+      query = target.keyQuery
+    } else if isRetiredStagingKey(id) {
+      query = [
+        kSecClass as String: kSecClassKey,
+        kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+        kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+        kSecAttrApplicationTag as String: Data(id.utf8),
+        kSecAttrAccessGroup as String: HomeWidgetRefreshStore.accessGroup ?? "",
+      ]
+    } else {
+      throw Failure.unavailable
+    }
+    let status = SecItemDelete(query as CFDictionary)
     if status != errSecSuccess && status != errSecItemNotFound {
       throw HomeWidgetRefreshStore.KeychainError(status: status)
     }
@@ -139,7 +159,10 @@ enum HomeWidgetUts {
   }
 
   static func revoke(_ grant: [String: Any]) async -> Bool {
-    guard let id = grant["key"] as? String, let target = Target(key: id),
+    guard let id = grant["key"] as? String else { return false }
+    // Retired staging keys cannot dial the removed issuer; discard them locally without retrying.
+    if isRetiredStagingKey(id) { return true }
+    guard let target = Target(key: id),
           let token = grant["refreshToken"] as? String,
           var request = post(target, path: "/revoke", fields: [
             URLQueryItem(name: "token", value: token), URLQueryItem(name: "token_type_hint", value: "refresh_token"),

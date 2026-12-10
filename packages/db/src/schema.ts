@@ -2949,7 +2949,8 @@ export const microdollar_usage = pgTable(
     requested_model: text(),
     /**
      * OBSOLETE: OpenRouter's cache discount, only ever known from its generation lookup. Nothing
-     * reads or writes it. Drop it in a later migration.
+     * writes it anymore, so it stays null on new rows. It is kept rather than dropped because
+     * database objects outside these migrations depend on it.
      */
     cache_discount: bigint({ mode: 'number' }),
     has_error: boolean().default(false).notNull(),
@@ -3558,7 +3559,7 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   requested_model: text(),
   system_prompt_length: integer(),
   http_user_agent: text(),
-  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
+  /** OBSOLETE: null on new rows; see `microdollar_usage.cache_discount`. */
   cache_discount: bigint({ mode: 'number' }),
   max_tokens: bigint({ mode: 'number' }),
   has_error: boolean().notNull(),

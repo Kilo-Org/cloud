@@ -2,11 +2,11 @@
 
 Next.js app that serves the AI gateway API on its own. It deploys to the
 `kilocode-ai-gateway` Vercel project, whose functions run in `fra1` and `sfo1`
-(`vercel.mjs`), at `ai-gateway.kilo.ai` and `staging-ai-gateway.kilo.ai`.
+(`vercel.mjs`), at `ai-gateway.kilo.ai`.
 
 This app is the only server of the gateway API. `apps/web` has no gateway routes;
 it rewrites its legacy gateway paths here (`apps/web/ai-gateway-rewrites.mjs`) in
-every environment: the matching gateway on Vercel's production and staging targets,
+every environment: the production gateway on Vercel's production target,
 `AI_GATEWAY_URL` when set, and otherwise the local app on its `dev:start` port.
 `apps/web/ai-gateway-rewrites.test.mjs` checks that every route here is reachable
 through those paths and that no `apps/web` route is shadowed by a rewrite.
@@ -34,8 +34,8 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   cookie. The Jest setup applies the same value to this app's tests.
   `NEXTAUTH_SECRET` must stay granted in `services/sts/policy/ai-gateway.yaml` and enrolled in
   `packages/web-shared/src/lib/ai-gateway/production-secret-names.ts`: the exact production
-  target reads it from the STS bundle to verify HS256 bearer tokens. The deployed staging and
-  preview targets keep the `kilocode-ai-gateway` project's environment value; local development
+  target reads it from the STS bundle to verify HS256 bearer tokens. Preview
+  targets keep the `kilocode-ai-gateway` project's environment value; local development
   reads the web app's env files through `scripts/dev.sh`, which links `apps/web`'s `.env*` files
   (repo-root fallback) and lets an exported variable win. It is no longer checked at boot, so a
   missing value shows up as every bearer token being refused.
@@ -64,7 +64,7 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   `src/instrumentation.ts` with the `kilocode-ai-gateway` service name. The app
   has no client or Edge runtime code, so it has no client or Edge Sentry config.
 - Runtime secret reads come from STS on the exact production target for every name enrolled in
-  `src/instrumentation.ts`; there is no per-project source selector. The staging target keeps its
+  `src/instrumentation.ts`; there is no per-project source selector. Previews keep their
   environment values. Before promoting code that enrolls more names, verify the deployed STS
   policy serves a complete bundle for `src/instrumentation.ts`. The first request read rejects an
   incomplete bundle without env fallback; `sts_secret_read_failed` reports the failure reason.

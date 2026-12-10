@@ -662,9 +662,15 @@ function ProdTab({
       },
       onError: (error, variables) => {
         const message = errorMessage(error);
-        // `reference_not_allowed` refuses before the claim and `not_requester` writes nothing, so
-        // the form stays usable for both. Every other error settles the request and closes it.
-        const keepsForm = message === 'reference_not_allowed' || message === 'not_requester';
+        // `reference_not_allowed`, `slot_invalid` and `uts_step_up_required` refuse before the
+        // claim, and `not_requester` writes nothing, so the form stays usable for all four.
+        // Every other error settles the request and closes it.
+        if (message === 'uts_step_up_required') setStepUpNeeded(true);
+        const keepsForm =
+          message === 'reference_not_allowed' ||
+          message === 'slot_invalid' ||
+          message === 'uts_step_up_required' ||
+          message === 'not_requester';
         onChanged();
         if (!keepsForm) {
           // A late error from an older form must not close the form another request opened.
@@ -936,7 +942,9 @@ function ProdTab({
                 Enter secret value
               </Button>
             ) : null}
-            {request.status === 'approved_awaiting_write' && request.operation === 'delete' ? (
+            {request.status === 'approved_awaiting_write' &&
+            request.operation === 'delete' &&
+            request.requesterSub === viewerSub ? (
               <Button
                 size="sm"
                 variant="destructive"

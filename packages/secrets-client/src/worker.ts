@@ -57,10 +57,11 @@ function validSecretsSource(value: string | undefined): SecretsSource | undefine
 
 /**
  * The source a deployment's selector variables fix, or `undefined` when they name no source.
- * Production always reads the bundle. `WORKER_ENV=development` honors an `sts` selector and
- * otherwise reads the store; any other `WORKER_ENV` value refuses. `ENVIRONMENT=development`
- * honors a valid selector and refuses an invalid one; any other `ENVIRONMENT` value decides
- * only through a valid selector. Callers fail closed on `undefined`.
+ * Production always reads the bundle. `WORKER_ENV=development` reads the store when
+ * `SECRETS_SOURCE` is absent and validates an explicit value, refusing anything but `sts` or
+ * `secrets-store`; any other `WORKER_ENV` value refuses. `ENVIRONMENT=development` decides the
+ * same way, and any other `ENVIRONMENT` value decides only through a valid selector. Callers
+ * fail closed on `undefined`.
  */
 export function secretsSource(env: SecretsSourceEnv): SecretsSource | undefined {
   if (env.WORKER_ENV !== undefined) {

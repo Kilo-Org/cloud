@@ -21,7 +21,7 @@ export type SecureProxySenderFailure =
   | 'not_ai_gateway'
   /** The proxy URL's origin is not `SECURE_PROXY_EXPECTED_ORIGIN`, or that is unset. */
   | 'proxy_origin_mismatch'
-  /** This deployment has no STS environment (`stsEnvironmentOfDeployment` refused it). */
+  /** This deployment has no STS environment (`stsEnvironmentOfRuntime` refused it). */
   | 'no_sts_environment'
   /** No token arrived within the cold wait; the in-flight mint runs on under `waitUntil`. */
   | 'credential_not_held'

@@ -233,13 +233,30 @@ describe('formatSecretCrudRefusal', () => {
   });
 
   it('explains a settled approval instead of asking for a new slot', () => {
-    for (const reason of ['slot_expired', 'slot_consumed', 'slot_invalid']) {
+    for (const reason of ['slot_expired', 'slot_consumed']) {
       const message = formatSecretCrudRefusal(reason, '/workloads/web').toLowerCase();
       expect(message).toContain('submit a new production change request');
       expect(message).not.toContain('open a new slot');
     }
+  });
+
+  it('sends an invalid slot back to the still-active approval instead of a new request', () => {
+    const message = formatSecretCrudRefusal('slot_invalid', '/workloads/web').toLowerCase();
+    expect(message).toContain('refresh the page');
+    expect(message).toContain('still-active approval');
+    expect(message).not.toContain('submit a new production change request');
+  });
+
+  it('resolves /shared visibility before a new request when it was incomplete', () => {
+    const message = formatSecretCrudRefusal('incomplete_visibility', '/workloads/web');
+    expect(message).toContain('settled this approval as failed');
+    expect(message).toContain('/shared visibility');
+    expect(message).toContain('submit a new production change request');
+  });
+
+  it('fits the not_requester wording to writes and deletes', () => {
     expect(formatSecretCrudRefusal('not_requester', '/workloads/web')).toContain(
-      'Only the staff member who submitted this request'
+      'Only the person who submitted this request can execute it'
     );
   });
 

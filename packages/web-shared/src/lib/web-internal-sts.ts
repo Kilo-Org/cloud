@@ -21,7 +21,7 @@ import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment
  * - absent, empty or `legacy`: the route's legacy `x-internal-api-key`, exactly as before this
  *   switch existed. The switch to `sts` is a later config change, once the receiver accepts both.
  * - `sts`: an STS service token minted from this deployment's own STS environment
- *   (`stsEnvironmentOfDeployment`) with its Vercel identity, in `Authorization: Bearer`. The
+ *   (`stsEnvironmentOfRuntime`) with its Vercel identity, in `Authorization: Bearer`. The
  *   internal secret is never read. Only the `ai-gateway` workload can hold these scopes, since
  *   STS refuses a token for the caller's own audience: a build without `KILO_STS_WORKLOAD=ai-gateway`
  *   (inlined by `apps/ai-gateway/next.config.mjs`) sends nothing rather than ask for one.
@@ -49,7 +49,7 @@ export type WebInternalSenderFailure =
   | 'origin_mismatch'
   /** `sts` outside the `ai-gateway` build: `kilocode-app` is the audience itself. */
   | 'not_ai_gateway'
-  /** This deployment has no STS environment (`stsEnvironmentOfDeployment` refused it). */
+  /** This deployment has no STS environment (`stsEnvironmentOfRuntime` refused it). */
   | 'no_sts_environment'
   /** STS or the Vercel identity gave no token, or none within the caller's `tokenWait`. */
   | 'token_unavailable'

@@ -201,7 +201,7 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
   invalid_reference_value:
     'The value looks like a reference but is not a valid one. Paste the real secret value, or reference the shared secret by name.',
   incomplete_visibility:
-    'STS could not confirm the full visibility of this secret. Wait a moment and retry, or ask a super-admin if it keeps failing.',
+    'STS settled this approval as failed because it could not confirm the full visibility of this secret. Resolve the /shared visibility, then submit a new production change request.',
   historical_index_warming_up:
     'STS is still warming up its historical index for this check. Wait a moment and retry.',
   axiom_unavailable:
@@ -211,9 +211,8 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
   slot_consumed:
     'This approval already carried its blind write. If the value still needs to be written, submit a new production change request and have it approved again.',
   slot_invalid:
-    'This approval can no longer carry a blind write. Submit a new production change request and have it approved again.',
-  not_requester:
-    'Only the staff member who submitted this request can enter its value. Ask the requester to submit it; this form cannot complete someone else\u2019s request.',
+    'This approval can no longer carry a blind write. Refresh the page and retry submitting the value on the still-active approval.',
+  not_requester: 'Only the person who submitted this request can execute it.',
   request_not_pending:
     'This request is no longer pending. Refresh the page and check its current state before retrying.',
   request_not_awaiting_write:

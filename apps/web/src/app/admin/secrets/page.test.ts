@@ -1224,8 +1224,70 @@ describe('AdminSecretsPage production creation guidance', () => {
 
     expect(textareaByLabel('Secret value').value).toBe('requester draft');
     expect(mockToastError).toHaveBeenCalledWith(
-      expect.stringContaining('Only the staff member who submitted this request')
+      expect.stringContaining('Only the person who submitted this request can execute it')
     );
+    expect(mockToastError).not.toHaveBeenCalledWith(
+      expect.stringContaining('do not retry blindly')
+    );
+  });
+
+  it('does not offer the delete to a staff member who did not submit the request', () => {
+    mockViewerSub = 'sub-other-staff';
+    mockRequests = [
+      pendingRequest({
+        id: '28282828-2828-4828-8828-282828282828',
+        key: 'FOREIGN_DELETE_KEY',
+        status: 'approved_awaiting_write',
+        operation: 'delete',
+        approvals: 1,
+      }),
+    ];
+    renderPage();
+    goProduction();
+
+    const section = sectionByHeading('Pending approvals');
+    expect(section.textContent).toContain('/FOREIGN_DELETE_KEY');
+    expect(
+      Array.from(section.querySelectorAll('button')).some(
+        candidate => candidate.textContent?.trim() === 'Execute delete'
+      )
+    ).toBe(false);
+  });
+
+  it('asks for re-authentication and keeps the draft when executeWrite needs step-up', () => {
+    mockDeferredWriteError = new Error('write_failed');
+    mockRequests = [approvedRequest('29292929-2929-4929-8929-292929292929', 'STEP_UP_KEY')];
+    renderPage();
+    goProduction();
+    enterSecretValueForKey('STEP_UP_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'step-up draft');
+    submitFormContaining('Submit blind write (single use)');
+    const variables = mockPendingWriteVariables as Record<string, unknown>;
+
+    act(() => mockPendingWriteOnError?.(new Error('uts_step_up_required'), variables));
+
+    expect(container.textContent).toContain('Re-authenticate with UTS Passkey');
+    expect(textareaByLabel('Secret value').value).toBe('step-up draft');
+    expect(container.textContent).toContain('Blind write — value is sent once');
+    expect(mockToastError).not.toHaveBeenCalledWith(
+      expect.stringContaining('do not retry blindly')
+    );
+  });
+
+  it('keeps the blind-write draft when the approval slot is invalid', () => {
+    mockDeferredWriteError = new Error('write_failed');
+    mockRequests = [approvedRequest('31313131-3131-4131-8131-313131313131', 'INVALID_SLOT_KEY')];
+    renderPage();
+    goProduction();
+    enterSecretValueForKey('INVALID_SLOT_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'invalid slot draft');
+    submitFormContaining('Submit blind write (single use)');
+    const variables = mockPendingWriteVariables as Record<string, unknown>;
+
+    act(() => mockPendingWriteOnError?.(new Error('slot_invalid'), variables));
+
+    expect(textareaByLabel('Secret value').value).toBe('invalid slot draft');
+    expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('still-active approval'));
     expect(mockToastError).not.toHaveBeenCalledWith(
       expect.stringContaining('do not retry blindly')
     );

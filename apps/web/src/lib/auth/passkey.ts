@@ -831,11 +831,10 @@ export async function deletePasskey(
         })
         .where(eq(kilocode_users.id, kiloUserId))
         .returning({
-          isAdmin: kilocode_users.is_admin,
           canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
           generation: kilocode_users.internal_read_proxy_generation,
         });
-      if (bumped && (bumped.isAdmin || bumped.canUseReadProxy || bumped.generation > 2)) {
+      if (bumped && (bumped.canUseReadProxy || bumped.generation > 2)) {
         await executor.insert(internal_read_proxy_revocations).values({
           user_id: kiloUserId,
           target_generation: bumped.generation,
@@ -914,11 +913,10 @@ export async function removeHeldPasskey(params: {
           })
           .where(eq(kilocode_users.id, userId))
           .returning({
-            isAdmin: kilocode_users.is_admin,
             canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
             generation: kilocode_users.internal_read_proxy_generation,
           });
-        if (bumped && (bumped.isAdmin || bumped.canUseReadProxy || bumped.generation > 2)) {
+        if (bumped && (bumped.canUseReadProxy || bumped.generation > 2)) {
           await tx.insert(internal_read_proxy_revocations).values({
             user_id: userId,
             target_generation: bumped.generation,

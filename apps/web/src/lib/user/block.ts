@@ -111,12 +111,11 @@ async function applyBlock(tx: DrizzleTransaction, params: BlockUsersParams) {
     .where(and(params.where, unblockedUserCondition))
     .returning({
       id: kilocode_users.id,
-      isAdmin: kilocode_users.is_admin,
       canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
       generation: kilocode_users.internal_read_proxy_generation,
     });
   const ids = rows.map(row => row.id);
-  const readProxyRows = rows.filter(row => row.isAdmin || row.canUseReadProxy || row.generation > 2);
+  const readProxyRows = rows.filter(row => row.canUseReadProxy || row.generation > 2);
   if (readProxyRows.length > 0) {
     await tx.insert(internal_read_proxy_revocations).values(
       readProxyRows.map(row => ({

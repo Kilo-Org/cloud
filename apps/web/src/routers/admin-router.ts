@@ -626,6 +626,7 @@ async function revokeInternalReadProxyAccess(
   userId: string,
   reason: 'admin_demoted' | 'permission_revoked' | 'account_blocked' | 'account_deleted'
 ) {
+  const [bumped] = await tx
     .update(kilocode_users)
     .set({
       internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,

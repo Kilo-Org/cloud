@@ -3263,6 +3263,13 @@
       "when": 1796925114807,
       "tag": "0465_admin_org_usage_export_permission",
       "breakpoints": true
+    },
+    {
+      "idx": 466,
+      "version": "7",
+      "when": 1796945900210,
+      "tag": "0466_internal_read_proxy_permissions_and_revocations",
+      "breakpoints": true
     }
   ]
 }

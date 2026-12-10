@@ -8,6 +8,7 @@ import {
   kilocode_users,
   native_attested_keys,
 } from '@kilocode/db/schema';
+import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
@@ -43,12 +44,11 @@ export async function disableUserAccessForDeletion(
     })
     .where(eq(kilocode_users.id, params.userId))
     .returning({
-      isAdmin: kilocode_users.is_admin,
       canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
       generation: kilocode_users.internal_read_proxy_generation,
     });
 
-  if (updated && (updated.isAdmin || updated.canUseReadProxy || updated.generation > 2)) {
+  if (updated && (updated.canUseReadProxy || updated.generation > 2)) {
     await tx.insert(internal_read_proxy_revocations).values({
       user_id: params.userId,
       target_generation: updated.generation,

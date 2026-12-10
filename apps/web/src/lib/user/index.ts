@@ -62,6 +62,7 @@ import {
   payment_methods,
   kilocode_users,
   auto_routing_usage_hourly,
+  user_affiliate_attributions,
   user_affiliate_events,
   user_admin_notes,
   user_auth_provider,
@@ -1727,11 +1728,7 @@ export async function anonymizeCloudUserData(
     })
     .where(eq(kilocode_users.id, userId));
 
-  if (
-    user.is_admin ||
-    user.can_use_internal_read_proxy ||
-    user.internal_read_proxy_generation > 1
-  ) {
+  if (user.can_use_internal_read_proxy || user.internal_read_proxy_generation > 1) {
     await tx.insert(internal_read_proxy_revocations).values({
       user_id: userId,
       target_generation: user.internal_read_proxy_generation + 1,

@@ -1,7 +1,8 @@
 import 'server-only';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { eq, and, inArray, sql } from 'drizzle-orm';
+import { eq, and, inArray, or, gt, sql } from 'drizzle-orm';
 import {
+  internal_read_proxy_revocations,
   kilocode_users,
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -285,8 +286,66 @@ export async function captureDeletedUserAuthority(
   }
 }
 
+/**
+ * Atomically advances `internal_read_proxy_generation` and enqueues durable revocation rows
+ * whenever any UTS subject-wide revocation, credential removal (provider unlink / passkey delete),
+ * or primary mailbox move is committed for a user who holds (or previously held) read-proxy access.
+ * This guarantees dormant 7d/30d proxy tokens stay revoked past the 70-minute UTS feed window.
+ */
+export async function revokeInternalReadProxyOnAuthorityEvents(
+  tx: DrizzleTransaction,
+  events: readonly UserAuthorityInput[]
+): Promise<void> {
+  const reasonBySubject = new Map<
+    string,
+    'account_blocked' | 'account_deleted' | 'permission_revoked'
+  >();
+  for (const ev of events) {
+    if (ev.kind !== 'revoke' && ev.kind !== 'credential-removal' && ev.kind !== 'email') continue;
+    const reason =
+      ev.kind === 'revoke' && ev.body.reason === 'account_deleted'
+        ? 'account_deleted'
+        : ev.kind === 'revoke' && ev.body.reason === 'access_block'
+          ? 'account_blocked'
+          : 'permission_revoked';
+    const prev = reasonBySubject.get(ev.subject);
+    if (prev === undefined || reason === 'account_deleted') {
+      reasonBySubject.set(ev.subject, reason);
+    }
+  }
+  if (reasonBySubject.size === 0) return;
+  const subjects = [...reasonBySubject.keys()];
+  const bumped = await tx
+    .update(kilocode_users)
+    .set({
+      internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
+    })
+    .where(
+      and(
+        inArray(kilocode_users.id, subjects),
+        or(
+          eq(kilocode_users.can_use_internal_read_proxy, true),
+          gt(kilocode_users.internal_read_proxy_generation, 1)
+        )
+      )
+    )
+    .returning({
+      id: kilocode_users.id,
+      generation: kilocode_users.internal_read_proxy_generation,
+    });
+  if (bumped.length === 0) return;
+  await tx.insert(internal_read_proxy_revocations).values(
+    bumped.map(row => ({
+      user_id: row.id,
+      target_generation: row.generation,
+      reason: reasonBySubject.get(row.id) ?? 'permission_revoked',
+    }))
+  );
+}
+
 async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInput[]) {
   if (input.length === 0) return [];
+  await revokeInternalReadProxyOnAuthorityEvents(tx, input);
   const events = input;
   const legacy = legacyWebAuthorityEnabled();
   if (legacy) requireWebAuthorityWriter(tx);

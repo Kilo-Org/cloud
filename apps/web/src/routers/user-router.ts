@@ -1499,14 +1499,10 @@ export const userRouter = createTRPCRouter({
           })
           .where(eq(kilocode_users.id, ctx.user.id))
           .returning({
-            isAdmin: kilocode_users.is_admin,
             canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
             generation: kilocode_users.internal_read_proxy_generation,
           });
-        if (
-          resetUser &&
-          (resetUser.isAdmin || resetUser.canUseReadProxy || resetUser.generation > 2)
-        ) {
+        if (resetUser && (resetUser.canUseReadProxy || resetUser.generation > 2)) {
           await tx.insert(internal_read_proxy_revocations).values({
             user_id: ctx.user.id,
             target_generation: resetUser.generation,

@@ -99,11 +99,7 @@ export function saveToken(token, { service = 'db', origin = DEFAULT_ORIGIN } = {
     throw new Error(`Refusing to overwrite symlink: ${file}`);
   }
   const tmpFile = join(dir, `.token-${service}-${randomBytes(8).toString('hex')}.tmp`);
-  const fd = openSync(
-    tmpFile,
-    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
-    0o600
-  );
+  const fd = openSync(tmpFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
   try {
     writeSync(fd, `${trimmed}\n`, 0, 'utf8');
   } catch (err) {

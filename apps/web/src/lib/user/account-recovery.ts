@@ -68,12 +68,11 @@ export async function resetAccountToMagicLink(
       .where(eq(kilocode_users.id, kiloUserId))
       .returning({
         id: kilocode_users.id,
-        isAdmin: kilocode_users.is_admin,
         canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
         generation: kilocode_users.internal_read_proxy_generation,
       });
     if (!user) return null;
-    if (user.isAdmin || user.canUseReadProxy || user.generation > 2) {
+    if (user.canUseReadProxy || user.generation > 2) {
       await tx.insert(internal_read_proxy_revocations).values({
         user_id: kiloUserId,
         target_generation: user.generation,

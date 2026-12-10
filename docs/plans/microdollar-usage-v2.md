@@ -4,21 +4,21 @@ Status: proposal. This document changes no schema, migration or code.
 
 ## Decision
 
-Move the inference usage ledger to new tables, `microdollar_usage_v2` and
-`microdollar_usage_metadata_v2`. Both are range-partitioned by month on
-`created_at`, and both use the primary key `(id, created_at)`. The model is
-`enkrypt_usage_v2`.
+Move the inference usage ledger to one new table, `microdollar_usage_v2`. It
+holds today's `microdollar_usage` and `microdollar_usage_metadata` columns in a
+single row. It is range-partitioned by month on `created_at`, with primary key
+`(id, created_at)`. The model is `enkrypt_usage_v2`.
 
 There is no history copy into v2 and the old table is never attached as a
 partition:
 
-1. Create the empty v2 tables. Monthly partitions start at the cutover month.
+1. Create the empty v2 table. Monthly partitions start at the cutover month.
 2. Ship writers that route each row by its `created_at`:
    - `created_at < C` goes to the old tables.
    - `created_at >= C` goes to v2.
 
    `C` is 00:00 UTC on the first day of a month, set in code. Ship readers with
-   the same change that read both tables with the same predicates.
+   the same change that read the old tables and v2 with the same predicates.
 3. Move readers that need full raw history to rollups or to a per-account
    checkpoint.
 4. Freeze the old tables once nothing can still write to them, at `C` plus the
@@ -59,6 +59,9 @@ partition:
 - **Smaller rows and indexes.** Numeric user and organization ids, lookup ids
   for repeated text, and no obsolete columns (details in
   [Schema](#schema-for-microdollar_usage_v2)).
+- **One row per request.** It drops a second tuple header, the duplicated id
+  and `created_at`, and the metadata indexes. There is no join (see
+  [One table](#one-table-for-usage-and-metadata)).
 - **Retention is a metadata operation.** `DETACH PARTITION CONCURRENTLY`, then
   export, then `DROP`, instead of deleting rows from a single table.
 - **Cheaper vacuum and freeze.** Old months stop changing and stay frozen. Only
@@ -81,7 +84,7 @@ partition:
 | Sales demo seeding writes rows backdated up to 30 days. | `apps/web/src/lib/organizations/sales-demo-usage.ts` | Under routing by `created_at`, the old tables receive demo rows until `C + 30 days`. |
 | Usage ids are UUIDv7, minted at request start, before `created_at`. | `packages/worker-utils/src/usage-id.ts` | For gateway-minted v7 ids, the id timestamp is a lower bound on `created_at`, so lookups by id can prune partitions. It is not a bound for every row: sales demo seeding mints a v7 id now and stores a backdated `created_at`, and grader ids are not time-based. Lookups therefore pass the stored `created_at` where they have it and keep an id-only fallback. |
 | Monthly partitions are already created by the `usage-partition-maintenance` cron, for 3 months ahead, with no default partition. | `apps/web/src/lib/usage-partitions.ts` | Add v2 to that cron. |
-| Partitioned parents are analyzed weekly, within one shared 720 s budget. | `apps/web/src/lib/analyze-partitioned-tables.ts` | The v2 tables have to fit that budget (see [Partition management](#partition-management)). |
+| Partitioned parents are analyzed weekly, within one shared 720 s budget. | `apps/web/src/lib/analyze-partitioned-tables.ts` | The v2 table has to fit that budget (see [Partition management](#partition-management)). |
 
 ## Schema for `microdollar_usage_v2`
 
@@ -97,7 +100,10 @@ value is clear.
 | Drop the `organization_id` single-column partial index and `idx_created_at` | **Yes** | The `(organization, created_at)` index covers the first. The created_at-leading rollup index covers the second. |
 | Token columns as `integer` instead of `bigint` | **No** | It would save 16 bytes per row. However, the wire contract (`@kilocode/usage-contracts`) allows any safe integer, so a malformed provider report would make a billable row fail to insert. Revisit only with a contract change and clamping. |
 | `has_error` as a status code | **No** | It is already a 1-byte boolean. |
-| Foreign keys from v2 | **No** | This follows the `usage_hourly` and `enkrypt_usage_v2` convention: ids are logical references, so an insert does no extra lookups. |
+| Merge the metadata columns into the same row | **Yes** | See [One table](#one-table-for-usage-and-metadata). |
+| `session_id` and `parent_session_id` as `bigint` ids pointing to `usage_session` | **Yes** | Most rows carry long session ids. A `bigint` shrinks the heap and the session index, as in `enkrypt_usage_v2`. Readers that filter by session resolve the id once: request logs, the code review billing summary, the agent briefing reconciliation, the admin provider-metadata download and the benchmark scoreboard. |
+| `message_id` nullable instead of the `'<missing>'` sentinel | **Yes** | The ledger convention is null for unknown values. |
+| Foreign keys from v2, including today's metadata lookup foreign keys (`http_user_agent` and the others) | **No** | This follows the `usage_hourly` and `enkrypt_usage_v2` convention: ids are logical references, so an insert does no extra lookups. |
 
 ### Proposed columns
 
@@ -115,13 +121,19 @@ Columns are ordered widest alignment first, as in `enkrypt_usage_v2`.
 | `provider_id`, `inference_provider_id` | `integer` | null | Point to `usage_provider`. |
 | `project_id` | `integer` | null | Points to `usage_project`. |
 | `has_error` | `boolean` | not null | |
+| Today's metadata columns | as today | null | They keep their types and lookup ids, ordered by alignment, except as listed above: session ids become `usage_session` ids and `message_id` becomes nullable. `created_at` and `id` are not repeated. |
 
-At roughly 125 bytes, a row is about half the current size. Text widths vary,
-so measure with `pg_column_size` on staging before Phase 1 merges.
+The core columns take roughly 125 bytes, about half of today's
+`microdollar_usage` row. Merged rows also hold what is now a separate metadata
+row, minus its tuple header, duplicated id, `created_at`, and two of its three
+indexes. Text and JSON widths vary, so measure today's usage and metadata rows with
+`pg_column_size` on staging before Phase 1 merges.
+
+Columns added later go at the end of the physical row, as they do today.
 
 Anonymous rows lose the client IP that `kilo_user_id` (`anon:{ip}`) carries
-today. The IP stays in the metadata row's `http_ip_id`. No reader filters
-ledger rows by an anonymous id.
+today. The IP stays in the same row's `http_ip_id`. No reader filters ledger
+rows by an anonymous id.
 
 An organization that cannot be resolved must make the write fail and retry, as
 in `recordEnkryptUsageLocally`. It must never be stored as null, which would
@@ -139,49 +151,45 @@ parent, so it cascades to every partition.
 | `(user_numeric_id, created_at)` | Balance recomputation, profile usage, personal request logs, Kilo Pass period usage, autocomplete metrics, `hasGatewayUsage`, the first-usage probe. |
 | `(organization_numeric_id, created_at) WHERE organization_numeric_id IS NOT NULL` | Organization request logs, reports and usage stats, organization balance recomputation, sales demo reset, the organization tail of the interactions chart. |
 | `(created_at, user_numeric_id, organization_numeric_id, cost)` | Index-only spend-alert sweep, every 5 minutes. Also serves rollup time slices, `/api/up`, and the daily-rollup repair's day sums. |
+| `(session_numeric_id) WHERE session_numeric_id IS NOT NULL` | Session filters: request logs, the code review billing summary, the briefing reconciliation, the provider-metadata download and the scoreboard. |
 
-This is four indexes instead of today's six (counting the primary key).
+This is five indexes instead of today's nine across both tables, counting both
+primary keys and the metadata `created_at` index.
 
-### `microdollar_usage_metadata_v2`
+### One table for usage and metadata
 
-Move the metadata in the same cutover:
+Every metadata row is written in the same statement as its usage row, with
+the same id and `created_at`, so v2 stores them as one row:
 
-- **Ordering.** Every metadata row is written in the same statement as its usage
-  row and has the same `created_at`, so both tables can share partition bounds.
-- **Joins.** The rollup, request logs, code review, briefing and scoreboard
-  joins can join on `(id, created_at)` and prune partitions on both sides.
-- **End state.** Leaving metadata in place would keep an ever-growing,
-  unpartitioned table that has to be cut over later anyway.
+- **Joins.** PostgreSQL cannot tell that two tables' `created_at` values are
+  equal. A join of two partitioned tables on `id` alone probes every partition
+  of the other side. Joining on `(id, created_at)` needs
+  `enable_partitionwise_join`, which is off by default.
+  - The readers that join today are the rollup source, request logs, the code
+    review summary, the briefing reconciliation, the benchmark profile and the
+    scoreboard.
+  - On one table, none of them needs a join.
+- **Column placement.** Features add columns often, and today each one has to
+  pick a table. Moving a column between tables later means rewriting every
+  partition. One table removes that decision.
+- **Writes and storage.** One heap tuple, one primary key and no metadata
+  `created_at` index per request. The writer's statement has one insert
+  instead of two.
+- **Simpler edge cases.** The sales demo `metadataById` path disappears. It
+  exists only because demo metadata rows have no `created_at`.
 
-Changes from today's table:
+The trade-off is a wider row for readers that need only core columns:
 
-- `created_at` is `NOT NULL` and part of the primary key. Sales demo seeding
-  must set it; the `metadataById` read path exists only because demo metadata
-  has no `created_at`.
-- `session_id` and `parent_session_id` text become `bigint` ids pointing to
-  `usage_session`, as in `enkrypt_usage_v2`.
-  - Session ids are present on most rows and are long, so this shrinks the heap
-    and the session index.
-  - Readers that filter by session resolve the id once. They are request logs,
-    the code review billing summary, the agent briefing reconciliation, the
-    admin provider-metadata download and the benchmark scoreboard.
-- The lookup foreign keys (`http_user_agent` and the others) are dropped. Per the
-  ledger convention, ids are logical references.
-- **Indexes.**
+- The spend-alert sweep, the hottest of them, is index-only and unaffected.
+- Balance recomputation, the Kilo Pass period sums and the daily-rollup repair
+  fetch one heap tuple per matching row. A user's rows are scattered across
+  pages anyway, so row width barely changes the pages they read.
 
-  | Index | Purpose |
-  |---|---|
-  | PK `(id, created_at)` | Primary key. |
-  | BRIN on `created_at` | Rollup and recent-window scans. Rows arrive in near `created_at` order, as in `usage_hourly`. It replaces the B-tree `created_at` index. |
-  | `(session_numeric_id) WHERE session_numeric_id IS NOT NULL` | Session filters. |
-
-- Leave the other columns unchanged. Narrowing metadata further is separate work
-  with its own byte measurements.
-
-A single merged table was considered and rejected. The hot readers (spend
-alerts, balance recomputation, the daily-rollup repair) read only core columns.
-A narrow core table keeps their heap and index-only scans small, while metadata
-carries JSON and many nullable columns.
+The widest metadata column is `routing_candidates` (`jsonb`), which only
+auto-routed requests carry. TOAST moves large values out of line, so it does
+not widen ordinary rows. If staging measurements show it dominates, a sparse
+side table holding only the rows that have candidates, keyed by
+`(id, created_at)`, is the fallback. It is not part of this plan.
 
 ## Inventory
 
@@ -198,9 +206,9 @@ Test files and local-only seeds are listed separately.
 
 | Writer | Location | Tables | Plan |
 |---|---|---|---|
-| Usage writer `insertUsageAndMetadataWithBalanceUpdate` (via `insertUsageRecord`) | `packages/web-shared/src/lib/ai-gateway/processUsage.ts` | usage + metadata INSERT, `kilocode_users` UPDATE, repair enqueue | Route by `created_at`. Use the v2 insert and pre-check described in [Cutover mechanics](#cutover-mechanics). Callers: the gateway (direct and SFO handoff), `/api/internal/usage/record` (usage-ingest consumer, auto-routing classifier, benchmark grader), the admin dev insert route, `scripts/usage/benchmark-worker.ts`. |
-| Sales demo seeding | `apps/web/src/lib/organizations/sales-demo-usage.ts` | usage + metadata INSERT, `microdollar_usage_daily` upsert | Route by `created_at`, and set metadata `created_at`. |
-| Sales demo reset | `apps/web/src/lib/organizations/sales-demo.ts` (`sales-demo-reset` cron) | metadata + usage DELETE by organization | Delete from both tables until the old ones are dropped. |
+| Usage writer `insertUsageAndMetadataWithBalanceUpdate` (via `insertUsageRecord`) | `packages/web-shared/src/lib/ai-gateway/processUsage.ts` | usage + metadata INSERT, `kilocode_users` UPDATE, repair enqueue | Route by `created_at`. Below `C`, keep both inserts; at or above `C`, insert one v2 row. Use the v2 insert and pre-check described in [Cutover mechanics](#cutover-mechanics). Callers: the gateway (direct and SFO handoff), `/api/internal/usage/record` (usage-ingest consumer, auto-routing classifier, benchmark grader), the admin dev insert route, `scripts/usage/benchmark-worker.ts`. |
+| Sales demo seeding | `apps/web/src/lib/organizations/sales-demo-usage.ts` | usage + metadata INSERT, `microdollar_usage_daily` upsert | Route by `created_at`. Write one v2 row per usage, with the metadata columns. |
+| Sales demo reset | `apps/web/src/lib/organizations/sales-demo.ts` (`sales-demo-reset` cron) | metadata + usage DELETE by organization | Delete from the old tables and v2 until the old ones are dropped. |
 | Dev consume credits | `apps/web/src/app/api/dev/consume-credits/route.ts` | usage INSERT | Dev only. Write v2. |
 | Local seeds and scripts | `dev/seed/usage/usage-rows.ts`, `dev/seed/app/org-request-logs.ts`, `apps/web/src/scripts/db/seed-fake-usage-for-org.ts`, `apps/web/src/scripts/usage/lib/generate-mock-usage.ts`, `apps/web/src/scripts/usage/benchmark-insert-usage.ts`, `dev/seed/app/usage-evidence.ts` (reader) | INSERT, DELETE, TRUNCATE, SELECT | Switch to v2 when the old tables are dropped. |
 | Test helper | `packages/web-shared/src/tests/helpers/microdollar-usage.helper.ts` | INSERT | Parameterize by table during the transition. |
@@ -326,7 +334,7 @@ Joins through them should add a `created_at` bound so v2 can prune.
 
 | Rollup | Built from | Effect of the cutover |
 |---|---|---|
-| `usage_hourly` | Raw usage + metadata in 5-minute slices. Hours older than 3 h with no `usage_hourly_hours` row are built newest first, from `USAGE_HOURLY_START`. | The request-source helper emits id-keyed rows from both tables. The old branch joins `usage_model`, `usage_provider` and `usage_project` (after the existing missing-value insert) and `kilocode_users`/`organizations`. The v2 branch reads ids directly. |
+| `usage_hourly` | Raw usage + metadata in 5-minute slices. Hours older than 3 h with no `usage_hourly_hours` row are built newest first, from `USAGE_HOURLY_START`. | The request-source helper emits id-keyed rows from both tables. The old branch joins `usage_model`, `usage_provider` and `usage_project` (after the existing missing-value insert) and `kilocode_users`/`organizations`. The v2 branch reads ids directly from one table, with no metadata join. |
 | `usage_daily` | `usage_hourly` only | None. |
 | `auto_routing_usage_hourly` | Same source helper, routing cohort | Same as `usage_hourly`. It still takes the account-erasure lock. |
 | `spend_alert_hourly` | Raw usage `created_at` range, plus `compute_usage_charge` | Union both tables. The v2 branch keys by numeric ids and maps them back to the scope keys the alert tables store, or the scope key changes in the same PR. |
@@ -349,7 +357,7 @@ clock:
 | Row's `created_at` | Destination |
 |---|---|
 | `< C` | old `microdollar_usage` and `microdollar_usage_metadata` |
-| `>= C` | `microdollar_usage_v2` and `microdollar_usage_metadata_v2` |
+| `>= C` | `microdollar_usage_v2` (one row) |
 
 Readers never filter by `C`. They read both tables with the requested window,
 so routing can change, for example on rollback, without hiding committed rows.
@@ -430,8 +438,8 @@ changes apply:
      runs as its own statement while the advisory lock is held.
    - `ON CONFLICT` stays as a backstop for writers that do not take the lock,
      such as seeds and tests.
-   - The metadata insert and the balance update in the same statement read the
-     `RETURNING` row.
+   - The row carries the metadata columns, so there is no second insert. The
+     balance update in the same statement reads the `RETURNING` row.
    - The steps after the statement run only when a row was inserted: the
      daily-rollup repair enqueue, the Bouncer outbox enqueue and the
      organization consumption or usage mutation.
@@ -513,21 +521,20 @@ guarantee and the age bound.
   - The month-aligned invariant no longer holds for `[C, C')`. Re-establish it
     before the optional copy: move those v2 rows back, or choose the copy
     boundary after `C'`.
-- **Phase 1 schema rollback.** Drop the empty v2 tables. Re-adding the FK is
+- **Phase 1 schema rollback.** Drop the empty v2 table. Re-adding the FK is
   possible with `NOT VALID` and then `VALIDATE`, but only if no v2 ids were
   enqueued.
 
 ## Partition management
 
 - **Partitions.**
-  - Names: `microdollar_usage_v2_YYYY_MM` and
-    `microdollar_usage_metadata_v2_YYYY_MM`.
+  - Names: `microdollar_usage_v2_YYYY_MM`.
   - Bounds: UTC with an explicit `+00` offset, as in migration `0437`.
   - No default partition. One would block `DETACH PARTITION CONCURRENTLY`, and
     the cron already keeps three months ahead.
 - **Creation.**
   - The Phase 1 migration creates `month(C)` and the two months after it.
-  - Add both tables to `apps/web/src/lib/usage-partitions.ts`.
+  - Add `microdollar_usage_v2` to `apps/web/src/lib/usage-partitions.ts`.
   - The cron runs `CREATE TABLE ... PARTITION OF`, which briefly takes
     `ACCESS EXCLUSIVE` on the parent, and today it sets no `lock_timeout`. On
     this hot table, add `SET lock_timeout` with bounded retries, or create a
@@ -547,15 +554,15 @@ guarantee and the age bound.
   that STS Stage 2 already tracks. v2 adds no new kind of problem but doubles
   the exposure.
 - **`ANALYZE`.**
-  - On PostgreSQL 15, `ANALYZE` on each parent re-samples every partition, up
+  - On PostgreSQL 15, `ANALYZE` on the parent re-samples every partition, up
     to `300 × default_statistics_target` pages each, within one shared weekly
     720 s budget and a 300 s per-statement cap.
-  - Phase 1 must measure both parents on staging. The cost grows by one
-    partition a month for each table.
+  - Phase 1 must measure the parent on staging. The cost grows by one
+    partition a month.
   - If it outgrows the budget, there are three options:
     - give the ledger its own cron run
     - analyze the partitions directly (autovacuum already does) and accept
-      default estimates on the parents, since PostgreSQL 15 has no
+      default estimates on the parent, since PostgreSQL 15 has no
       `ANALYZE ONLY`
     - rely on retention to keep the partition count bounded
   - Rollup and report readers filter by partition key, so stale parent
@@ -577,7 +584,7 @@ Every step follows `packages/db/AGENTS.md`.
 
 | Step | Locks | Replica and WAL impact | Safeguard |
 |---|---|---|---|
-| Create v2 parents, partitions and indexes | Only new objects | Negligible (empty tables) | First-transaction `DO` block that skips when the first object exists. Plain `CREATE INDEX` on the empty parent. |
+| Create the v2 parent, partitions and indexes | Only new objects | Negligible (empty tables) | First-transaction `DO` block that skips when the first object exists. Plain `CREATE INDEX` on the empty parent. |
 | Drop the repair FK | `microdollar_usage_daily_repairs` and `microdollar_usage` | None | Own transaction, `SET LOCAL lock_timeout`, bounded retry, `IF EXISTS` (as `0438_drop_legacy_enkrypt_usage.sql`). |
 | Monthly partition creation | `ACCESS EXCLUSIVE` on the parent, briefly | Negligible | `lock_timeout` with retry, or standalone table plus `ATTACH`. |
 | `has_usage` backfill | Row locks on `kilocode_users` | Proportional to the number of users | Batches keyed by user id, sleeps between batches, watch `pg_stat_replication` replay lag, resumable. |
@@ -591,9 +598,10 @@ Run this only if a reader needs N months of raw rows after the archive. Start
 after `C + W`, so the old table is frozen. Work newest first, from `month(C) - 1`:
 
 1. `CREATE TABLE microdollar_usage_v2_YYYY_MM (LIKE microdollar_usage_v2)` with
-   the storage parameters. Do the same for metadata.
-2. Load the month with `INSERT ... SELECT` from the old tables in throttled
-   `(created_at, id)` batches, resolving numeric and lookup ids. Pause while
+   the storage parameters.
+2. Load the month with `INSERT ... SELECT` from the old usage table, left-joined
+   to old metadata on `id` with the same month's `created_at` window. Work in
+   throttled `(created_at, id)` batches, resolving numeric and lookup ids. Pause while
    replica replay lag is above a threshold.
 3. Build the primary key and every index of the parent after loading. They
    must be equivalent to the parent's indexes, because `ATTACH` builds any
@@ -636,8 +644,8 @@ These PRs change no schema:
 
 One migration PR:
 
-- Create `microdollar_usage_v2` and `microdollar_usage_metadata_v2`, with their
-  partitions from `month(C)`, storage parameters and indexes.
+- Create `microdollar_usage_v2`, with its partitions from `month(C)`, storage
+  parameters and indexes.
 - Drop the repair FK in its own transaction.
 - Add partition provisioning to the `usage-partition-maintenance` cron.
 - Extend `schema.test.ts` with the partition key, primary key names, storage

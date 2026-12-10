@@ -1,14 +1,14 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
-import { handleTRPCRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
+import { handleOrganizationCatalogRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
 import { handleOrganizationModelValidationRequest } from './organization-model-validation';
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-settings-route-handler', () => ({
-  handleTRPCRequest: jest.fn(),
+  handleOrganizationCatalogRequest: jest.fn(),
 }));
 
-const mockedHandleTRPCRequest = jest.mocked(handleTRPCRequest);
+const mockedHandleTRPCRequest = jest.mocked(handleOrganizationCatalogRequest);
 const listAvailableModels = jest.fn();
 
 function makeModel(id: string): OpenRouterCatalogModel {

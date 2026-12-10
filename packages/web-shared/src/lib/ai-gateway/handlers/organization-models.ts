@@ -14,7 +14,7 @@ import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { decodeJwt } from 'jose';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
-import { handleTRPCRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
+import { handleOrganizationCatalogRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
 import { addAutoRoutingModels } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
@@ -24,6 +24,7 @@ import { CATALOG_CACHE_HEADERS } from './catalog-cache-headers';
 import { authorizeBotCatalog } from './bot-catalog-auth';
 import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 
 const AudienceSchema = z.enum(ORGANIZATION_MODEL_AUDIENCES).optional();
 
@@ -103,9 +104,6 @@ async function handleCiBotCatalog(
       { status: 403, headers }
     );
   }
-  // Lazy, like the bearer's own verifier: keep the STS/feed transport unloaded on catalog
-  // routes until a CI bot bearer actually arrives.
-  const { resolveGatewayBearer, getGatewayUserFromAuth } = await import('./gateway-bearer');
   const bearer = await resolveGatewayBearer(request.headers, 'ci-chat');
   if (bearer.kind === 'refused') {
     // Preserve the verifier's refusal as-is (in particular a 503 with its Retry-After hint),
@@ -263,7 +261,7 @@ export async function handleOrganizationModelsRequest(
       );
     }
   }
-  return handleTRPCRequest<OpenRouterModelsResponse>(
+  return handleOrganizationCatalogRequest<OpenRouterModelsResponse>(
     request,
     async caller => {
       const result = await caller.organizations.settings.listAvailableModels({

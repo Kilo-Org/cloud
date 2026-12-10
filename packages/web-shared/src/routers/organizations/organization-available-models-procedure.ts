@@ -17,6 +17,7 @@ import {
   OrganizationIdInputSchema,
   organizationMemberProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 
 /**
  * The model list an organization member may choose from, with the organization's
@@ -73,28 +74,39 @@ export async function loadAvailableModelsForOrganization(params: {
 // Its own module so the gateway's organization model routes can mount this
 // procedure without the rest of the settings router, and so `models.selectorList`
 // can answer the same list over the shell's tRPC entry point.
-export const listAvailableModelsProcedure = organizationMemberProcedure
-  .meta({
-    uts: KILO_API_UTS_SCOPES.organizationsRead,
-    utsOrganizationBound: true,
-  })
-  .input(
-    OrganizationIdInputSchema.extend({
-      audience: z.enum(ORGANIZATION_MODEL_AUDIENCES).default('member'),
+export function createListAvailableModelsProcedure(
+  beforeLoad?: (ctx: TRPCContext, organizationId: string) => Promise<void>
+) {
+  return organizationMemberProcedure
+    .meta({
+      uts: KILO_API_UTS_SCOPES.organizationsRead,
+      utsOrganizationBound: true,
     })
-  )
-  .output(z.custom<OpenRouterModelsResponse>())
-  .query(async ({ input, ctx }) =>
-    loadAvailableModelsForOrganization({
-      userId: ctx.user.id,
-      organizationId: input.organizationId,
-      audience: input.audience,
-      headersList: ctx.headersList,
-      fromDb: ctx.fromDb,
-    }).catch((error: unknown) => {
-      if (error instanceof OrganizationFeaturesUnavailableError) {
-        throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', cause: error, message: error.message });
-      }
-      throw error;
-    })
-  );
+    .input(
+      OrganizationIdInputSchema.extend({
+        audience: z.enum(ORGANIZATION_MODEL_AUDIENCES).default('member'),
+      })
+    )
+    .output(z.custom<OpenRouterModelsResponse>())
+    .query(async ({ input, ctx }) => {
+      if (beforeLoad) await beforeLoad(ctx, input.organizationId);
+      return loadAvailableModelsForOrganization({
+        userId: ctx.user.id,
+        organizationId: input.organizationId,
+        audience: input.audience,
+        headersList: ctx.headersList,
+        fromDb: ctx.fromDb,
+      }).catch((error: unknown) => {
+        if (error instanceof OrganizationFeaturesUnavailableError) {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            cause: error,
+            message: error.message,
+          });
+        }
+        throw error;
+      });
+    });
+}
+
+export const listAvailableModelsProcedure = createListAvailableModelsProcedure();

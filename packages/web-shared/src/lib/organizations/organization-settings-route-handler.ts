@@ -1,28 +1,43 @@
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { createTRPCRouteHandler } from '@kilocode/web-shared/lib/trpc/route-handler';
-import { listAvailableModelsProcedure } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
+import { createListAvailableModelsProcedure } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import { TRPCError } from '@trpc/server';
 import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { refuseVerifiedLegacyGatewayOrganization } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import type { NextResponse } from 'next/server';
 
-// Mounts listAvailableModels at its root-router path, so callers keep using
-// `caller.organizations.settings.listAvailableModels` without importing every router.
-const organizationSettingsRouter = createTRPCRouter({
+class LegacyGatewayOrganizationRefusal extends TRPCError {
+  constructor(readonly response: NextResponse<{ error: string }>) {
+    super({ code: response.status === 503 ? 'SERVICE_UNAVAILABLE' : 'FORBIDDEN' });
+  }
+}
+
+const listAvailableModels = createListAvailableModelsProcedure(async (ctx, organizationId) => {
+  if (!ctx.authViaToken || ctx.userBearerFamily === 'uts') return;
+  if (!ctx.headersList?.get(ORGANIZATION_ID_HEADER)?.trim()) return;
+  const refusal = await refuseVerifiedLegacyGatewayOrganization(organizationId);
+  if (refusal) throw new LegacyGatewayOrganizationRefusal(refusal.authFailedResponse);
+});
+
+// Both REST callers retain the root-router procedure path and use the replica.
+const router = createTRPCRouter({
   organizations: createTRPCRouter({
-    settings: createTRPCRouter({ listAvailableModels: listAvailableModelsProcedure }),
+    settings: createTRPCRouter({ listAvailableModels }),
   }),
 });
 
-// The AI gateway's organization model routes call this facade in `sfo1`, so the
-// shared catalog procedure loads its snapshot through the replica.
-export const handleTRPCRequest = createTRPCRouteHandler(
-  createCallerFactory(organizationSettingsRouter),
+export const handleOrganizationCatalogRequest = createTRPCRouteHandler(
+  createCallerFactory(router),
   {
     fromDb: readDb,
-    mapError: error =>
-      error instanceof TRPCError && error.cause instanceof OrganizationFeaturesUnavailableError
-        ? temporarilyUnavailableResponse()
-        : undefined,
+    mapError: error => {
+      if (error instanceof LegacyGatewayOrganizationRefusal) return error.response;
+      if (error instanceof TRPCError && error.cause instanceof OrganizationFeaturesUnavailableError)
+        return temporarilyUnavailableResponse();
+      return undefined;
+    },
   }
 );

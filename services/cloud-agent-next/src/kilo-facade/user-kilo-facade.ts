@@ -5,7 +5,6 @@ import {
   cloudAgentWorktreeIdSchema,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
   validateKiloSdkMessagesCursor,
-  type CloudAgentRootSessionSummary,
 } from '@kilocode/session-ingest-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { TRPCError } from '@trpc/server';
@@ -1234,25 +1233,6 @@ async function readOwnedKiloSession(params: {
   });
 }
 
-async function listRootSessionsForFacade(
-  env: Env,
-  params: { userId: string; organizationId: string | null; limit?: number; start?: number }
-): Promise<{ items: CloudAgentRootSessionSummary[] } | null> {
-  // Production binds Session Sync and its STS credential. A local Workers fixture binds neither,
-  // so the retired ingest binding keeps the persisted-read facade exercisable without a network
-  // stack. A tenant-bound request never falls back: the retired list is user-scoped only.
-  if (env.SESSION_SYNC !== undefined && env.STS !== undefined) {
-    return listHostedRootSessions(env, undefined, params);
-  }
-  if (params.organizationId !== null) return null;
-  const page = await env.SESSION_INGEST.listCloudAgentRootSessions({
-    kiloUserId: params.userId,
-    ...(params.limit === undefined ? {} : { limit: params.limit }),
-    ...(params.start === undefined ? {} : { start: params.start }),
-  });
-  return { items: page.items };
-}
-
 export async function handleKiloFacadeRequest(params: {
   request: Request;
   env: Env;
@@ -1287,7 +1267,7 @@ export async function handleKiloFacadeRequest(params: {
     if (query instanceof Response) {
       return query;
     }
-    const sessions = await listRootSessionsForFacade(env, {
+    const sessions = await listHostedRootSessions(env, ctx, {
       userId,
       organizationId: tenant?.organizationId ?? null,
       ...query,

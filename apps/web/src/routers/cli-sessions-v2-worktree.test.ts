@@ -160,7 +160,8 @@ jest.mock('@/lib/cloud-agent/session-events', () => ({
 }));
 
 // A manifest-only workspace takes its titles and status from Session Sync; this suite fixes the
-// answer so the database shape stays the subject.
+// answer so the database shape stays the subject. A test may override it to model a chat the
+// summary index has not adopted.
 jest.mock('@/lib/cloud-agent/session-sync-summaries', () => {
   const actual = jest.requireActual('@/lib/cloud-agent/session-sync-summaries') as Record<
     string,
@@ -168,7 +169,7 @@ jest.mock('@/lib/cloud-agent/session-sync-summaries', () => {
   >;
   return {
     ...actual,
-    getHostedSessionSummaries: async (_scope: unknown, ids: readonly string[]) => ({
+    getHostedSessionSummaries: jest.fn(async (_scope: unknown, ids: readonly string[]) => ({
       ok: true,
       value: ids.map(id => ({
         sessionID: id,
@@ -182,7 +183,7 @@ jest.mock('@/lib/cloud-agent/session-sync-summaries', () => {
         cloudAgentSessionId: null,
         createdOnPlatform: 'cloud-agent-web',
       })),
-    }),
+    })),
   };
 });
 
@@ -1012,6 +1013,55 @@ describe('cliSessionsV2 latest run outcomes', () => {
         }),
       ],
     });
+  });
+
+  it('keeps a PG-only backfilled chat with its legacy status and workspace title', async () => {
+    const backfilledWorktreeId = newWorktreeId();
+    const backfilledSessionId = 'ses_dddddddddddddddddddddddddd';
+    const backfilledCloudId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: backfilledWorktreeId,
+      kilo_user_id: user.id,
+      name: 'Backfilled workspace',
+      git_url: 'https://github.com/o/r',
+      git_branch: 'feature/backfill',
+      session_manifest: [
+        {
+          sessionId: backfilledSessionId,
+          cloudAgentSessionId: backfilledCloudId,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+    // The manifest names the chat but Session Sync never adopted it, so only its scoped legacy
+    // row carries the title and status the sidebar already shows.
+    await insertSession({
+      session_id: backfilledSessionId,
+      cloud_agent_session_id: backfilledCloudId,
+      cloud_agent_worktree_id: backfilledWorktreeId,
+      status: 'idle',
+      title: 'Delta legacy title',
+    });
+    // This suite registers its module mocks before it imports the router, so the mock module is
+    // read through the registry rather than a static import that would load the real one.
+    jest
+      .requireMock<{
+        getHostedSessionSummaries: jest.Mock<
+          (scope: unknown, ids: readonly string[]) => Promise<{ ok: true; value: unknown[] }>
+        >;
+      }>('@/lib/cloud-agent/session-sync-summaries')
+      .getHostedSessionSummaries.mockResolvedValueOnce({ ok: true, value: [] });
+
+    const details = await createCaller({ user }).worktreeDetails({
+      worktreeIds: [backfilledWorktreeId],
+      organizationId: null,
+    });
+
+    const worktree = details.worktrees[backfilledWorktreeId];
+    expect(worktree.sessions).toEqual([
+      expect.objectContaining({ sessionId: backfilledSessionId, sessionStatus: 'idle' }),
+    ]);
+    expect(worktree.defaultTitle).toBe('Delta legacy title');
   });
 
   it('keeps an older legacy root beside a newer manifest chat on a partially backfilled workspace', async () => {

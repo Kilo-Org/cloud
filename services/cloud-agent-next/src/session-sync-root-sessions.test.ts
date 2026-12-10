@@ -5,7 +5,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const pgResults = vi.hoisted(() => ({ rows: [] as unknown[][], error: null as Error | null }));
 const pgConditions = vi.hoisted(() => ({ values: [] as unknown[], joins: [] as unknown[] }));
 const warn = vi.hoisted(() => vi.fn());
-const summaries = vi.hoisted(() => ({ value: [] as unknown[], fail: false }));
+const summaries = vi.hoisted(() => ({
+  value: [] as unknown[],
+  fail: false,
+  requests: [] as Array<Record<string, unknown>>,
+}));
 
 vi.mock('./db/pg.js', () => ({
   getPgDb: () => ({
@@ -37,10 +41,12 @@ vi.mock('@kilocode/worker-utils/sts-sender', () => ({
 
 vi.mock('@kilocode/worker-utils/session-sync-internal-client', () => ({
   createSessionSyncInternalClient: () => ({
-    listSessionSummaries: async () =>
-      summaries.fail
+    listSessionSummaries: async (_userID: string, request: Record<string, unknown>) => {
+      summaries.requests.push(request);
+      return summaries.fail
         ? { ok: false, code: 'transport_error' }
-        : { ok: true, value: { summaries: summaries.value, nextCursor: null } },
+        : { ok: true, value: { summaries: summaries.value, nextCursor: null } };
+    },
   }),
 }));
 
@@ -88,9 +94,49 @@ beforeEach(() => {
   warn.mockReset();
   summaries.value = [summary()];
   summaries.fail = false;
+  summaries.requests = [];
 });
 
 describe('listHostedRootSessions discovery', () => {
+  it('reads the personal index only when no organization is bound', async () => {
+    pgResults.rows = [[], []];
+
+    await listHostedRootSessions(env, undefined, {
+      userId: USER_ID,
+      organizationId: null,
+      limit: 100,
+    });
+
+    expect(summaries.requests).toEqual([
+      {
+        version: 1,
+        tenant: { type: 'user', id: USER_ID },
+        cloudAgentOnly: true,
+        limit: 200,
+      },
+    ]);
+  });
+
+  it('reads only the bound organization index, never the personal one', async () => {
+    const ORG_ID = '11111111-1111-4111-8111-111111111111';
+    pgResults.rows = [[], []];
+
+    await listHostedRootSessions(env, undefined, {
+      userId: USER_ID,
+      organizationId: ORG_ID,
+      limit: 100,
+    });
+
+    expect(summaries.requests).toEqual([
+      {
+        version: 1,
+        tenant: { type: 'organization', id: ORG_ID },
+        cloudAgentOnly: true,
+        limit: 200,
+      },
+    ]);
+  });
+
   it('drops an unsafe repository URL and an invalid branch from the retired row', async () => {
     pgResults.rows = [
       [],

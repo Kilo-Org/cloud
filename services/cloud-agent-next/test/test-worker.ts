@@ -20,6 +20,10 @@ import type {
   SendCloudAgentSessionNotificationResult,
 } from '../src/notifications-binding.js';
 import { createTestSessionIngestDouble } from './integration/helpers/session-ingest-double.js';
+import {
+  createTestSessionSyncDouble,
+  createTestStsDouble,
+} from './integration/helpers/session-sync-double.js';
 import { isSandboxControlId } from '../src/sandbox-control/stub';
 import { admitSandboxWrapperUpgrade } from '../src/sandbox-control/socket-admission.js';
 import { admitPreviewTunnelUpgrade } from '../src/preview-tunnel/tunnel-admission.js';
@@ -67,10 +71,17 @@ const notificationsStub = createNotificationsStub();
 
 // The Workers-runtime suite binds no `SESSION_INGEST` service and no Postgres,
 // so replace the binding with a storage-backed double. Integration tests seed it
-// through `runInDurableObject` on this same Durable Object.
+// through `runInDurableObject` on this same Durable Object. `SESSION_SYNC` and
+// `STS` are replaced the same way so `/kilo/session` reads its tenant from a
+// Session Sync double instead of taking a production fallback.
 export class UserKiloFacade extends RealUserKiloFacade {
   constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, { ...env, SESSION_INGEST: createTestSessionIngestDouble(ctx.storage) });
+    super(ctx, {
+      ...env,
+      SESSION_INGEST: createTestSessionIngestDouble(ctx.storage),
+      SESSION_SYNC: createTestSessionSyncDouble(ctx.storage),
+      STS: createTestStsDouble(),
+    });
   }
 }
 

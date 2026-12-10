@@ -1066,6 +1066,34 @@ function rowOrderValue(
   return new Date(value).toISOString();
 }
 
+type ScopedActivitySession = WorktreeDetail['sessions'][number];
+
+/**
+ * The status of one manifest chat. A summary that reports a status is Session Sync's lifecycle
+ * and wins, matching the sidebar read model so the two cannot disagree. A chat the manifest names
+ * before Session Sync adopts it (a PostgreSQL-only backfill, or a pending precreate) has a summary
+ * without a status, or no summary at all; its scoped legacy row still carries the dual-written
+ * pair, so that row stands in.
+ */
+function manifestChatStatus(
+  summary:
+    | { status: string | null; statusUpdatedAt: number | null; cloudAgentSessionId: string | null }
+    | undefined,
+  legacy: ScopedActivitySession | undefined
+): Pick<ScopedActivitySession, 'sessionStatus' | 'sessionStatusUpdatedAt'> {
+  if (summary !== undefined && summary.status !== null) {
+    return {
+      sessionStatus: summary.status,
+      sessionStatusUpdatedAt:
+        summary.statusUpdatedAt === null ? null : new Date(summary.statusUpdatedAt).toISOString(),
+    };
+  }
+  return {
+    sessionStatus: legacy?.sessionStatus ?? null,
+    sessionStatusUpdatedAt: legacy?.sessionStatusUpdatedAt ?? null,
+  };
+}
+
 /**
  * Router for cli_sessions_v2 table operations.
  * Used by cloud-agent-next for session storage and retrieval.
@@ -1269,41 +1297,47 @@ export const cliSessionsV2Router = createTRPCRouter({
           manifestRows.flatMap(row => row.manifest.map(entry => entry.cloudAgentSessionId))
         );
         for (const row of manifestRows) {
-          const chats = row.manifest.flatMap(entry => {
+          const legacySessions = activityByWorktree.get(row.worktreeId) ?? [];
+          const legacyById = new Map(legacySessions.map(session => [session.sessionId, session]));
+          // Every manifest entry is a chat, whether or not Session Sync has adopted it yet: a
+          // PG-only backfill puts a pre-manifest chat in the manifest with no summary. Its scoped
+          // legacy row still carries the dual-written title, status and activity.
+          const chats = row.manifest.map(entry => {
             const summary = summaryById.get(entry.sessionId);
-            if (summary === undefined) return [];
+            const legacy = legacyById.get(entry.sessionId);
             const run = runs.get(entry.cloudAgentSessionId);
-            return [
-              {
-                sessionId: entry.sessionId,
-                sessionStatus: summary.status,
-                sessionStatusUpdatedAt:
-                  summary.statusUpdatedAt === null
-                    ? null
-                    : new Date(summary.statusUpdatedAt).toISOString(),
-                latest_run_status: run?.latestRunStatus ?? null,
-                latest_run_failure_kind: run?.latestRunFailureKind ?? null,
-                latest_run_terminal_at: run?.latestRunTerminalAt ?? null,
-                updatedAt: new Date(summary.updatedAt).toISOString(),
-              },
-            ];
+            const status = manifestChatStatus(summary, legacy);
+            return {
+              sessionId: entry.sessionId,
+              sessionStatus: status.sessionStatus,
+              sessionStatusUpdatedAt: status.sessionStatusUpdatedAt,
+              latest_run_status: run?.latestRunStatus ?? null,
+              latest_run_failure_kind: run?.latestRunFailureKind ?? null,
+              latest_run_terminal_at: run?.latestRunTerminalAt ?? null,
+              updatedAt:
+                summary === undefined
+                  ? (legacy?.updatedAt ?? entry.createdAt)
+                  : new Date(summary.updatedAt).toISOString(),
+            };
           });
           const firstSummary = row.manifest
             .map(entry => summaryById.get(entry.sessionId))
             .find(summary => summary !== undefined);
+          const manifestFirstTitle =
+            firstSummary?.title?.trim() && !isDefaultSessionTitle(firstSummary.title)
+              ? firstSummary.title
+              : null;
           // A partially backfilled workspace keeps its pre-manifest chats: one new manifest entry
           // must not hide the older chats that still exist only in the retired root rows. The
-          // manifest (and Session Sync) entry wins for a chat present in both sources.
-          const manifestSessionIds = new Set(row.manifest.map(entry => entry.sessionId));
-          const legacySessions = (activityByWorktree.get(row.worktreeId) ?? []).filter(
-            session => !manifestSessionIds.has(session.sessionId)
+          // manifest (and Session Sync) entry wins for a chat present in both sources, so only the
+          // legacy rows of chats this projection did not emit are added.
+          const projectedSessionIds = new Set(chats.map(chat => chat.sessionId));
+          const extraLegacySessions = legacySessions.filter(
+            session => !projectedSessionIds.has(session.sessionId)
           );
           worktrees[row.worktreeId] = {
             name: row.name,
-            defaultTitle:
-              firstSummary?.title?.trim() && !isDefaultSessionTitle(firstSummary.title)
-                ? firstSummary.title
-                : null,
+            defaultTitle: manifestFirstTitle ?? worktrees[row.worktreeId]?.defaultTitle ?? null,
             branch: row.gitBranch ?? prSessions.get(row.worktreeId)?.git_branch ?? null,
             folderId: row.folderId,
             sidebarPosition: row.sidebarPosition,
@@ -1311,7 +1345,7 @@ export const cliSessionsV2Router = createTRPCRouter({
             baseBranch: row.baseBranch,
             baseSha: row.baseSha,
             createdAt: row.createdAt,
-            sessions: [...chats, ...legacySessions].sort((left, right) =>
+            sessions: [...chats, ...extraLegacySessions].sort((left, right) =>
               left.sessionId.localeCompare(right.sessionId)
             ),
             prSession: prSessions.get(row.worktreeId) ?? null,

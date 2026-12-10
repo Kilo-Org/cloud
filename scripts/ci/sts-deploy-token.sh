@@ -17,9 +17,9 @@
 # script tag) instead of the account-wide `Workers Scripts Write`. A policy that maps `scriptTags`
 # requires it: without it the mint answers `denied` `script_not_allowed` and makes no token. A job
 # of a dedicated policy that maps no tags (o11y's `ci-deploy-o11y`) leaves it unset.
-# By default mint is one attempt, except that a transient 503 unavailable refusal (retry time at
-# most 60 s) is waited out once and retried once, and a rate-limited refusal (the hourly
-# run-attempt cap) with a retry time of at most 600 s is waited out once and retried once. Revoke
+# By default mint is one attempt, except that a rate-limited refusal (the hourly run-attempt cap)
+# with a retry time of at most 420 s is waited out once and retried once. Ambiguous 503
+# unavailable mint answers are never retried because a creation may have reached Cloudflare. Revoke
 # retries a transient 503 unavailable refusal (at most 60 s) up to twice because revoke is
 # idempotent. The runtime publisher uses STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT=1 to wait for a
 # confirmed active-slot refusal to clear. Needs bash, curl and jq.
@@ -50,7 +50,7 @@ readonly ACTIVE_SLOT_WAIT_SECONDS=600
 readonly ACTIVE_SLOT_POLL_SECONDS=30
 # The hourly run-attempt cap frees a slot when enough earlier creations leave the trailing hour.
 # A refusal within this retry time is waited out once; STS's own answer stays the source of truth.
-readonly RATE_LIMIT_RETRY_AFTER_SECONDS=600
+readonly RATE_LIMIT_RETRY_AFTER_SECONDS=420
 readonly RATE_LIMIT_RETRY_MARGIN_SECONDS=5
 readonly UNAVAILABLE_RETRY_AFTER_SECONDS=60
 readonly UNAVAILABLE_RETRY_MARGIN_SECONDS=2
@@ -210,20 +210,6 @@ is_retryable_unavailable() {
   ' <<<"$BODY" >/dev/null
 }
 
-# A transient 503 unavailable refusal names when the caller may try again. Waits that time out
-# once, with a short margin, then mints once more with a fresh OIDC token.
-retry_unavailable_mint() {
-  if ! is_retryable_unavailable; then
-    return 0
-  fi
-  local wait_seconds
-  wait_seconds=$(printf '%s' "$BODY" |
-    jq -r --argjson margin "$UNAVAILABLE_RETRY_MARGIN_SECONDS" '.retryAfterSeconds + $margin')
-  printf 'STS deploy token service is unavailable; waiting %s s, then retrying once\n' "$wait_seconds"
-  sleep "$wait_seconds"
-  mint_with_active_slot_wait
-}
-
 # A rate-limited refusal names when enough earlier run attempts leave the trailing hour. Waits that
 # time out once, with a margin, then mints once more through the normal path: a second refusal is
 # final. Longer retry times and every other refusal fail at once, unchanged.
@@ -246,7 +232,6 @@ retry_rate_limited_mint() {
 mint() {
   [[ -n ${GITHUB_OUTPUT:-} ]] || fail "GITHUB_OUTPUT is not set"
   mint_with_active_slot_wait
-  retry_unavailable_mint
   retry_rate_limited_mint
   local token token_id
   # Any one-line token is masked first, whatever the rest of the answer: a minted token whose id

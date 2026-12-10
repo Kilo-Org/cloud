@@ -206,10 +206,10 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
   assert.ok(configure?.run);
   for (const setting of [
     'pnpm_config_store_dir=$GITHUB_WORKSPACE/node_modules/.pnpm-store',
-    'pnpm_config_fetch_retries=5',
-    'pnpm_config_fetch_timeout=180000',
+    'pnpm_config_fetch_retries=4',
+    'pnpm_config_fetch_timeout=90000',
     'pnpm_config_fetch_retry_mintimeout=5000',
-    'pnpm_config_fetch_retry_maxtimeout=30000',
+    'pnpm_config_fetch_retry_maxtimeout=20000',
   ]) {
     assert.ok(configure.run.includes(setting), `missing ${setting}`);
   }

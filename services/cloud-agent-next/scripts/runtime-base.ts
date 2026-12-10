@@ -45,11 +45,16 @@ export async function runtimeBaseInputId(packageRoot: string): Promise<string> {
   );
 }
 
-export function runRuntimeTool(command: string, args: string[], cwd: string): string {
+export function runRuntimeTool(
+  command: string,
+  args: string[],
+  cwd: string,
+  timeoutMs = 20 * 60_000
+): string {
   const result = spawnSync(command, args, {
     cwd,
     encoding: 'utf8',
-    timeout: 20 * 60_000,
+    timeout: timeoutMs,
     killSignal: 'SIGKILL',
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -201,13 +206,47 @@ async function linkRuntimeDockerPlugins(sourceDirectory: string, directory: stri
 }
 
 /** Keep temporary registry credentials out of the user's Docker configuration. */
+function parseSafeOption(
+  name: string,
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  const resolved = value ?? fallback;
+  if (!Number.isSafeInteger(resolved) || resolved < min || resolved > max) {
+    throw new RangeError(`Invalid ${name}: must be an integer in [${min}, ${max}]`);
+  }
+  return resolved;
+}
+
 export async function withRuntimeRegistry<T>(
   packageRoot: string,
   run: () => Promise<T>,
-  options?: { maxLoginAttempts?: number; retryDelayMs?: number }
+  options?: {
+    maxLoginAttempts?: number;
+    retryDelayMs?: number;
+    commandTimeoutMs?: number;
+    authDeadlineMs?: number;
+  }
 ): Promise<T> {
-  const maxAttempts = Math.max(1, options?.maxLoginAttempts ?? 3);
-  const retryDelayMs = Math.max(0, options?.retryDelayMs ?? 2_000);
+  const maxAttempts = parseSafeOption('maxLoginAttempts', options?.maxLoginAttempts, 3, 1, 10);
+  const retryDelayMs = parseSafeOption('retryDelayMs', options?.retryDelayMs, 2_000, 0, 30_000);
+  const commandTimeoutMs = parseSafeOption(
+    'commandTimeoutMs',
+    options?.commandTimeoutMs,
+    30_000,
+    1,
+    120_000
+  );
+  const authDeadlineMs = parseSafeOption(
+    'authDeadlineMs',
+    options?.authDeadlineMs,
+    120_000,
+    1,
+    300_000
+  );
+  const deadline = Date.now() + authDeadlineMs;
   const previous = process.env.DOCKER_CONFIG;
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'kilo-runtime-registry-'));
   process.env.DOCKER_CONFIG = directory;
@@ -218,18 +257,38 @@ export async function withRuntimeRegistry<T>(
     );
     let lastError: Error | undefined;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        lastError ??= new Error('Runtime registry authentication deadline exceeded');
+        break;
+      }
+      const credTimeoutMs = Math.min(commandTimeoutMs, remainingMs);
+      let credentials: { username: string; password: string } | undefined;
       try {
-        const credentials = z
-          .object({ username: z.string().min(1), password: z.string().min(1) })
-          .parse(
-            JSON.parse(
-              runRuntimeTool(
-                'pnpm',
-                ['exec', 'wrangler', 'containers', 'registries', 'credentials', '--pull', '--json'],
-                packageRoot
-              )
-            )
-          );
+        const raw = runRuntimeTool(
+          'pnpm',
+          ['exec', 'wrangler', 'containers', 'registries', 'credentials', '--pull', '--json'],
+          packageRoot,
+          credTimeoutMs
+        );
+        try {
+          credentials = z
+            .object({ username: z.string().min(1), password: z.string().min(1) })
+            .parse(JSON.parse(raw));
+        } catch {
+          // Never forward JSON/Zod parse errors: raw stdout may contain the registry password.
+          lastError = new Error('Runtime registry credentials response was invalid');
+        }
+      } catch (error) {
+        lastError =
+          error instanceof Error ? error : new Error('Runtime registry credential fetch failed');
+      }
+      if (credentials !== undefined) {
+        const loginRemainingMs = deadline - Date.now();
+        if (loginRemainingMs <= 0) {
+          lastError = new Error('Runtime registry authentication deadline exceeded');
+          break;
+        }
         const login = spawnSync(
           'docker',
           [
@@ -243,7 +302,7 @@ export async function withRuntimeRegistry<T>(
             input: credentials.password,
             encoding: 'utf8',
             cwd: packageRoot,
-            timeout: 30_000,
+            timeout: Math.min(commandTimeoutMs, loginRemainingMs),
             killSignal: 'SIGKILL',
           }
         );
@@ -265,11 +324,11 @@ export async function withRuntimeRegistry<T>(
             ? `Runtime registry authentication failed (${detail})`
             : 'Runtime registry authentication failed'
         );
-      } catch (error) {
-        lastError = error instanceof Error ? error : new Error(String(error));
       }
-      if (attempt < maxAttempts && retryDelayMs > 0) {
-        await sleep(retryDelayMs * attempt);
+      const afterFailureMs = deadline - Date.now();
+      if (attempt < maxAttempts && afterFailureMs > 0) {
+        const waitMs = Math.min(retryDelayMs * attempt, afterFailureMs);
+        if (waitMs > 0) await sleep(waitMs);
       }
     }
     if (lastError) throw lastError;

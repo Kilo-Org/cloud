@@ -305,25 +305,44 @@ async function deploy() {
   const inputs = containerInputs();
   const migrationNames = readdirSync(migrationsDirectory).filter(name => name.endsWith('.sql'));
   let d1Ready = false;
-  const d1AuthDeadline = startedAt + authReadyTimeoutMs;
-  const execute = async (sql, timeoutMs, signal = abort.signal, retryUntil = d1AuthDeadline) => {
+  let d1AuthDeadline;
+  const authDeadline = () => (d1AuthDeadline ??= Date.now() + authReadyTimeoutMs);
+  const execute = async (
+    sql,
+    timeoutMs,
+    signal = abort.signal,
+    retryUntil = undefined,
+    hardDeadline = undefined
+  ) => {
+    const effectiveRetryUntil =
+      retryUntil === undefined ? authDeadline() : Math.min(authDeadline(), retryUntil);
     while (true) {
+      const attemptTimeoutMs =
+        hardDeadline === undefined ? timeoutMs : Math.min(timeoutMs, hardDeadline - Date.now());
+      if (attemptTimeoutMs <= 0) throw new DeploymentError('command_timeout');
       try {
-        const rows = await executeOnce(sql, timeoutMs, signal);
+        const rows = await executeOnce(sql, attemptTimeoutMs, signal);
         d1Ready = true;
         return rows;
       } catch (error) {
+        const remainingRetryMs = effectiveRetryUntil - Date.now();
         if (
           d1Ready ||
           signal.aborted ||
           !isD1AuthPropagationError(error) ||
-          Date.now() >= retryUntil
+          remainingRetryMs <= 0
         ) {
           throw error;
         }
-        const waitMs = Math.min(pollMs, 2_000, Math.max(1, retryUntil - Date.now()));
+        const waitMs = Math.min(pollMs, 2_000, remainingRetryMs);
         report('d1_auth_retry', { waitMs });
         await sleep(waitMs, undefined, { signal });
+        if (
+          Date.now() >= effectiveRetryUntil ||
+          (hardDeadline !== undefined && Date.now() >= hardDeadline)
+        ) {
+          throw error;
+        }
       }
     }
   };
@@ -339,7 +358,7 @@ async function deploy() {
     if (!intentSet) return;
     intentSet = false;
     try {
-      await execute(
+      await executeOnce(
         `UPDATE scheduler_dispatch_lock SET token = NULL, lease_until = 0
         WHERE id = ${DEPLOY_INTENT_ID} AND token = ${sqlString(intentToken)}`,
         commandTimeoutMs,
@@ -413,7 +432,8 @@ async function deploy() {
         sql,
         Math.min(commandTimeoutMs, remainingMs),
         abort.signal,
-        Math.min(d1AuthDeadline, deadline)
+        deadline,
+        deadline
       );
     } catch (error) {
       if (
@@ -758,7 +778,7 @@ async function deploy() {
     if (attempted && pauseToken === undefined) {
       phase = 'release';
       try {
-        const rows = await execute(
+        const rows = await executeOnce(
           `UPDATE scheduler_dispatch_lock SET token = NULL, lease_until = 0
           WHERE id = 1 AND token = '${token}' RETURNING id`,
           commandTimeoutMs,

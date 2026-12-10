@@ -1371,15 +1371,41 @@ test('fails fast on D1 authentication error once D1 has already accepted the tok
 
 test('stops retrying initial D1 authentication errors once the auth-ready budget expires', async t => {
   const state = fixture(t, {
-    BENCHMARK_DEPLOY_AUTH_READY_TIMEOUT_MS: '120',
-    BENCHMARK_DEPLOY_POLL_INTERVAL_MS: '30',
+    BENCHMARK_DEPLOY_AUTH_READY_TIMEOUT_MS: '600',
+    BENCHMARK_DEPLOY_POLL_INTERVAL_MS: '50',
     BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAILURES: '99',
   });
   const result = await state.start();
   assert.equal(result.code, 1);
+  const events = result.stdout
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line));
+  const retries = events.filter(entry => entry.event === 'benchmark_deploy_d1_auth_retry').length;
+  assert.ok(retries >= 1, `expected at least one retry, saw ${retries}`);
   assert.ok(
-    state.count('d1_auth_10000') >= 2,
-    `expected retries, saw ${state.count('d1_auth_10000')}`
+    state.count('d1_auth_10000') >= retries + 1,
+    `expected failed attempts >= retries + 1, saw ${state.count('d1_auth_10000')}`
   );
   assert.match(result.stderr, /Authentication error \[code: 10000\]/);
+});
+
+test('does not retry D1 authentication errors during cleanup after SIGTERM', async t => {
+  const state = fixture(t, {
+    BENCHMARK_DEPLOY_AUTH_READY_TIMEOUT_MS: '30000',
+    BENCHMARK_DEPLOY_POLL_INTERVAL_MS: '1500',
+    BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAILURES: '99',
+  });
+  const running = state.start();
+  await state.waitFor('d1_auth_10000', 1);
+  const started = Date.now();
+  state.signal('SIGTERM');
+  const result = await running;
+  const elapsedMs = Date.now() - started;
+  assert.equal(result.code, 1);
+  assert.ok(elapsedMs < 3_000, `cleanup hung for ${elapsedMs}ms`);
+  assert.ok(
+    state.count('release') <= 1,
+    `expected at most one release attempt, saw ${state.count('release')}`
+  );
 });

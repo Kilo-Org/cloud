@@ -193,6 +193,45 @@ it('retries transient registry login failures and surfaces sanitized status afte
   }
 });
 
+it('rejects non-finite retry options and sanitizes malformed credential parse errors', async () => {
+  await expect(
+    withRuntimeRegistry(os.tmpdir(), async () => 'skipped', { maxLoginAttempts: Number.NaN })
+  ).rejects.toThrow(RangeError);
+  await expect(
+    withRuntimeRegistry(os.tmpdir(), async () => 'skipped', {
+      maxLoginAttempts: Number.POSITIVE_INFINITY,
+    })
+  ).rejects.toThrow(RangeError);
+
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-parse-'));
+  const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+  try {
+    const bin = path.join(root, 'bin');
+    await fs.mkdir(bin);
+    await fs.writeFile(
+      path.join(bin, 'pnpm'),
+      '#!' +
+        process.execPath +
+        '\nprocess.stdout.write("{\\"password\\":\\"secret-parse-pw\\",broken");',
+      { mode: 0o755 }
+    );
+    process.env.PATH = bin + path.delimiter + saved.PATH;
+    const failure = await withRuntimeRegistry(root, async () => 'unreachable', {
+      maxLoginAttempts: 1,
+      retryDelayMs: 0,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('Runtime registry credentials response was invalid');
+    expect((failure as Error).message).not.toContain('secret-parse-pw');
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it('checks the published image for every required base command and no baked runtime', () => {
   const script = runtimeBaseCheckScript();
   expect(script).toContain(baseBinaryCheckScript());

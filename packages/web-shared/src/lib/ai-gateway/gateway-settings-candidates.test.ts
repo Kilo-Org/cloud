@@ -711,6 +711,23 @@ describe('gatewaySettingsIneligibleCandidates', () => {
       ).resolves.toEqual([US_ONLY]);
     });
 
+    it('propagates request zdr: true to Vercel endpoint checks', async () => {
+      jest
+        .mocked(getCachedVercelLanguageModelEndpointsForModel)
+        .mockImplementation(async vercelModelId =>
+          vercelModelId === US_ONLY
+            ? [{ providerId: 'moonshotai', hasNoTraining: true, hasZdr: false, regions: new Set() }]
+            : [{ providerId: 'moonshotai', hasNoTraining: false, hasZdr: true, regions: new Set() }]
+        );
+
+      await expect(
+        offIneligible([US_ONLY, IN_REGION], {
+          requestProvider: { zdr: true },
+          effectivePrivacy: { zdr: true },
+        })
+      ).resolves.toEqual([US_ONLY]);
+    });
+
     describe('under the provider routing settings', () => {
       it.each([
         [

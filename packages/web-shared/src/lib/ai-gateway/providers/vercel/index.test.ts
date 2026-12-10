@@ -813,6 +813,22 @@ describe('canRouteToVercel', () => {
       ).resolves.toBe(false);
     });
 
+    it('accepts asymmetric privacy guarantees when the requested policy alone is satisfied', async () => {
+      const noTrainingOnly = await loadCanRouteToVercel(
+        ['anthropic'],
+        [{ providerId: 'anthropic', hasNoTraining: true, hasZdr: false }]
+      );
+      await expect(
+        noTrainingOnly('anthropic/claude-sonnet-4.5', { data_collection: 'deny' })
+      ).resolves.toBe(true);
+
+      const zdrOnly = await loadCanRouteToVercel(
+        ['anthropic'],
+        [{ providerId: 'anthropic', hasNoTraining: false, hasZdr: true }]
+      );
+      await expect(zdrOnly('anthropic/claude-sonnet-4.5', { zdr: true })).resolves.toBe(true);
+    });
+
     it('accepts data_collection: allow even when Vercel endpoints lack has_no_training', async () => {
       const canRouteToVercel = await loadCanRouteToVercel(
         ['anthropic'],
@@ -889,8 +905,11 @@ describe('canRouteToVercel', () => {
       ).resolves.toBe(false);
     });
 
-    it('fails closed when endpoint privacy metadata is unavailable', async () => {
-      const canRouteToVercel = await loadCanRouteToVercel(['anthropic'], null);
+    it.each([
+      ['unavailable (null)', null],
+      ['empty ([])', []],
+    ] as const)('fails closed when endpoint privacy metadata is %s', async (_label, endpoints) => {
+      const canRouteToVercel = await loadCanRouteToVercel(['anthropic'], endpoints);
 
       await expect(
         canRouteToVercel('anthropic/claude-sonnet-4.5', { data_collection: 'deny' })

@@ -18,7 +18,11 @@ async function verifyWorktreeAccess(
   organizationId: string | null
 ): Promise<boolean> {
   const [worktree] = await fromDb
-    .select({ sessionManifest: cloud_agent_worktrees.session_manifest })
+    .select({
+      sessionManifest: cloud_agent_worktrees.session_manifest,
+      deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
+      deletionCompletedAt: cloud_agent_worktrees.deletion_completed_at,
+    })
     .from(cloud_agent_worktrees)
     .where(
       and(
@@ -29,14 +33,15 @@ async function verifyWorktreeAccess(
           : and(
               eq(cloud_agent_worktrees.organization_id, organizationId),
               activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, userId) as SQL
-            ),
-        isNull(cloud_agent_worktrees.deletion_started_at),
-        isNull(cloud_agent_worktrees.deletion_completed_at)
+            )
       )
     )
     .limit(1);
-  if (worktree !== undefined && readWorktreeSessionManifest(worktree.sessionManifest).length > 0) {
-    return true;
+  if (worktree !== undefined) {
+    // A workspace being deleted is never reachable, even while its retired rows still exist: the
+    // fallback below is for a workspace with no registry row, not for one the registry denies.
+    if (worktree.deletionStartedAt !== null || worktree.deletionCompletedAt !== null) return false;
+    if (readWorktreeSessionManifest(worktree.sessionManifest).length > 0) return true;
   }
 
   // No workspace row, or a manifest the backfill has not reached: a root chat row in the same

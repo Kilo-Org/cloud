@@ -1064,6 +1064,70 @@ describe('cliSessionsV2 latest run outcomes', () => {
     expect(worktree.defaultTitle).toBe('Delta legacy title');
   });
 
+  it('titles a workspace from its earliest chat, not from a later summarized one', async () => {
+    const titledWorktreeId = newWorktreeId();
+    const firstSessionId = 'ses_dddddddddddddddddddddddddd';
+    const laterSessionId = 'ses_eeeeeeeeeeeeeeeeeeeeeeeeee';
+    const firstCloudId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddd01';
+    const laterCloudId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddd02';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: titledWorktreeId,
+      kilo_user_id: user.id,
+      git_url: 'https://github.com/o/r',
+      git_branch: 'feature/title',
+      session_manifest: [
+        {
+          sessionId: firstSessionId,
+          cloudAgentSessionId: firstCloudId,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          sessionId: laterSessionId,
+          cloudAgentSessionId: laterCloudId,
+          createdAt: '2026-01-02T00:00:00.000Z',
+        },
+      ],
+    });
+    await insertSession({
+      session_id: firstSessionId,
+      cloud_agent_session_id: firstCloudId,
+      cloud_agent_worktree_id: titledWorktreeId,
+      status: 'idle',
+      title: 'First legacy title',
+    });
+    // Only the later chat has a summary; the earliest chat is still waiting for its own.
+    jest
+      .requireMock<{
+        getHostedSessionSummaries: jest.Mock<
+          (scope: unknown, ids: readonly string[]) => Promise<{ ok: true; value: unknown[] }>
+        >;
+      }>('@/lib/cloud-agent/session-sync-summaries')
+      .getHostedSessionSummaries.mockResolvedValueOnce({
+        ok: true,
+        value: [
+          {
+            sessionID: laterSessionId,
+            tenant: { type: 'user', id: 'user-1' },
+            title: 'Later chat title',
+            status: 'idle',
+            statusUpdatedAt: null,
+            createdAt: 2,
+            updatedAt: 3,
+            lastActivityAt: 3,
+            cloudAgentSessionId: laterCloudId,
+            createdOnPlatform: 'cloud-agent-web',
+          },
+        ],
+      });
+
+    const details = await createCaller({ user }).worktreeDetails({
+      worktreeIds: [titledWorktreeId],
+      organizationId: null,
+    });
+
+    expect(details.worktrees[titledWorktreeId].defaultTitle).toBe('First legacy title');
+  });
+
   it('keeps an older legacy root beside a newer manifest chat on a partially backfilled workspace', async () => {
     const manifestWorktreeId = newWorktreeId();
     const manifestSessionId = 'ses_cccccccccccccccccccccccccc';

@@ -33,6 +33,8 @@ const DEFAULT_READ_TIMEOUT_MS = 5_000;
 /** A bound on one complete list read: the index caps a page, so callers follow `nextCursor`. */
 export const HOSTED_SUMMARY_LIST_MAX_ROWS = 2_000;
 export const HOSTED_SUMMARY_LIST_MAX_PAGES = 20;
+/** How many exact-id chunks one caller sends to the tenant Durable Object at a time. */
+const CONCURRENT_SUMMARY_BATCHES = 4;
 
 /** A tenant read that could not answer. `reason` is a fixed code, never a message. */
 export type HostedSummaryFailure = {
@@ -271,7 +273,7 @@ export async function listHostedSessionSummaries(
 /**
  * One batched read for the exact ids the caller already knows. Ids the tenant no longer has
  * (deleted or never created) are simply absent from the answer. Chunked to the contract's per-call
- * bound, and the chunks run in parallel.
+ * bound, and only a few chunks are in flight at a time.
  */
 export async function getHostedSessionSummaries(
   scope: HostedSummaryScope,
@@ -289,19 +291,27 @@ export async function getHostedSessionSummaries(
   for (let index = 0; index < ids.length; index += SESSION_SYNC_SUMMARY_IDS_MAX) {
     chunks.push(ids.slice(index, index + SESSION_SYNC_SUMMARY_IDS_MAX));
   }
-  const results = await Promise.all(
-    chunks.map(chunk =>
-      resolved.client.getSessionSummaries(scope.userId, { version: 1, tenant, sessionIds: chunk })
-    )
-  );
   const summaries: SessionSummary[] = [];
-  for (const result of results) {
-    if (!result.ok) {
-      const failure = failureOf(result);
-      logDegraded('get', failure, scope);
-      return { ok: false, failure };
+  // A workspace read passes every chat id the account owns, so the chunks run a few at a time:
+  // one tenant Durable Object must not receive dozens of simultaneous five-second reads.
+  for (let index = 0; index < chunks.length; index += CONCURRENT_SUMMARY_BATCHES) {
+    const batch = await Promise.all(
+      chunks.slice(index, index + CONCURRENT_SUMMARY_BATCHES).map(chunk =>
+        resolved.client.getSessionSummaries(scope.userId, {
+          version: 1,
+          tenant,
+          sessionIds: chunk,
+        })
+      )
+    );
+    for (const result of batch) {
+      if (!result.ok) {
+        const failure = failureOf(result);
+        logDegraded('get', failure, scope);
+        return { ok: false, failure };
+      }
+      summaries.push(...result.value.summaries);
     }
-    summaries.push(...result.value.summaries);
   }
   return { ok: true, value: summaries };
 }

@@ -165,6 +165,17 @@ describe('hosted list and search tenant scope', () => {
     expect(result.cliSessions.map(row => row.session_id)).toEqual([PERSONAL_SESSION]);
   });
 
+  it('keeps a dual-written hosted row whose Session Sync summary is missing', async () => {
+    mockCandidates.mockResolvedValueOnce({ ok: true, candidates: [] });
+    const caller = await createCallerForUser(user.id);
+
+    const result = await caller.cliSessionsV2.list({ organizationId: null });
+
+    // The row exists in the manifest and in cli_sessions_v2 but not yet in the summary index;
+    // excluding every hosted row from the SQL arm would drop it from the list entirely.
+    expect(result.cliSessions.map(row => row.session_id)).toEqual([PERSONAL_SESSION]);
+  });
+
   it('searches only personal hosted rows for a UTS bearer', async () => {
     const caller = await createUtsBearerCallerForUser(user.id);
     const result = await caller.cliSessionsV2.search({ search_string: 'Hosted' });

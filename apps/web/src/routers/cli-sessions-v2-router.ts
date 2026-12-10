@@ -1320,9 +1320,11 @@ export const cliSessionsV2Router = createTRPCRouter({
                   : new Date(summary.updatedAt).toISOString(),
             };
           });
-          const firstSummary = row.manifest
-            .map(entry => summaryById.get(entry.sessionId))
-            .find(summary => summary !== undefined);
+          // The workspace title is the earliest chat's title, as in the legacy read: a later chat
+          // must not title the workspace when the first entry has no summary yet.
+          const firstEntry = row.manifest[0];
+          const firstSummary =
+            firstEntry === undefined ? undefined : summaryById.get(firstEntry.sessionId);
           const manifestFirstTitle =
             firstSummary?.title?.trim() && !isDefaultSessionTitle(firstSummary.title)
               ? firstSummary.title
@@ -1733,7 +1735,14 @@ export const cliSessionsV2Router = createTRPCRouter({
         logHostedSummaryFallback('session_list', hostedScope);
       }
       if (hosted?.ok === true) {
-        whereConditions.push(isNull(cli_sessions_v2.cloud_agent_session_id));
+        // Session Sync answers for a chat it knows; a dual-written hosted row whose summary is
+        // still missing (a PostgreSQL-only backfill, or a pending index write) would otherwise be
+        // excluded from both arms and drop out of the list. Keep those rows in the Postgres arm
+        // and exclude only the chats Session Sync answered for.
+        const hostedSessionIds = hosted.candidates.map(candidate => candidate.summary.sessionID);
+        if (hostedSessionIds.length > 0) {
+          whereConditions.push(notInArray(cli_sessions_v2.session_id, hostedSessionIds));
+        }
       }
 
       const pgResults = await db
@@ -1914,7 +1923,12 @@ export const cliSessionsV2Router = createTRPCRouter({
         logHostedSummaryFallback('session_search', hostedScope);
       }
       if (hosted?.ok === true) {
-        whereConditions.push(isNull(cli_sessions_v2.cloud_agent_session_id));
+        // The same union as `list`: a hosted chat Session Sync cannot answer for yet keeps its
+        // legacy row in the search arm instead of disappearing from both sources.
+        const hostedSessionIds = hosted.candidates.map(candidate => candidate.summary.sessionID);
+        if (hostedSessionIds.length > 0) {
+          whereConditions.push(notInArray(cli_sessions_v2.session_id, hostedSessionIds));
+        }
       }
 
       const baseWhere = and(...whereConditions);

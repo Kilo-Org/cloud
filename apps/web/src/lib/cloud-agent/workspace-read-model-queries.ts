@@ -591,7 +591,7 @@ function manifestChatOf(
       rawCreatedAt: manifestCreatedAt,
       latestRunFailureKind: run?.latestRunFailureKind ?? null,
       latestRunTerminalAt: run?.latestRunTerminalAt ?? null,
-      hasOpenRun: false,
+      hasOpenRun: openRun,
     };
   }
   return {
@@ -1024,14 +1024,17 @@ async function manifestDirectory(
   options: WorkspaceDirectoryFilters & { directoryIds?: readonly string[]; search?: string }
 ): Promise<WorkspaceDirectoryRow[]> {
   const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
-  const manifestRows = registry.filter(row => row.manifest.length > 0);
+  const selected = options.directoryIds === undefined ? null : new Set(options.directoryIds);
+  // A detail read names its workspaces: hydrate only those, not every manifest workspace the
+  // account owns. The full registry still decides parent visibility and stack membership.
+  const manifestRows = registry.filter(
+    row => row.manifest.length > 0 && (selected === null || selected.has(row.worktreeId))
+  );
   if (manifestRows.length === 0) return [];
   const visibleWorktreeIds = new Set(registry.map(row => row.worktreeId));
   const loaded = await loadManifestWorkspaces(scope, registry, manifestRows);
-  const selected = options.directoryIds === undefined ? null : new Set(options.directoryIds);
   const needle = options.search ?? '';
   return loaded.flatMap(item => {
-    if (selected !== null && !selected.has(item.row.worktreeId)) return [];
     if (!manifestGitUrlMatches(item, options)) return [];
     const row = manifestDirectoryRow(item, needle, options, visibleWorktreeIds);
     return row === null ? [] : [row];

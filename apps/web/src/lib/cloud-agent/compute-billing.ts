@@ -1,6 +1,6 @@
 import 'server-only';
 import { computeMemberIdSql } from '@kilocode/worker-utils/compute-member';
-import { and, asc, desc, eq, gte, inArray, isNull, lt, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import {
   cli_sessions_v2,
   cloud_billing_sku,
@@ -89,9 +89,11 @@ export async function readSessionComputeCharges(
   }
   if (!cloudAgentSessionId) return null;
 
-  // The sandbox bill belongs to every chat the workspace manifest names, whether or not a retired
-  // session row still exists for it. A workspace whose manifest is still empty keeps the retired
-  // sibling query, so its total does not shrink to the selected chat.
+  // The sandbox bill belongs to every chat the workspace manifest names and to every chat still
+  // recorded under the workspace, whether or not a manifest entry exists yet: a workspace the
+  // backfill has only partly reached must not lose the intervals of its older chats. A workspace
+  // whose manifest is still empty therefore keeps the retired sibling query, and a partial one
+  // unions both.
   let manifestRuntimeIds: string[] = [];
   if (worktreeId !== null) {
     const [workspace] = await readWorkspaceRegistryRows(
@@ -102,7 +104,7 @@ export async function readSessionComputeCharges(
     manifestRuntimeIds = workspace?.manifest.map(entry => entry.cloudAgentSessionId) ?? [];
   }
   const legacySiblingSessions =
-    worktreeId !== null && manifestRuntimeIds.length === 0
+    worktreeId !== null
       ? database
           .select({ id: cli_sessions_v2.cloud_agent_session_id })
           .from(cli_sessions_v2)
@@ -137,11 +139,16 @@ export async function readSessionComputeCharges(
     )
     .where(
       and(
-        manifestRuntimeIds.length > 0
-          ? inArray(interval.session_id, manifestRuntimeIds)
-          : legacySiblingSessions !== null
-            ? inArray(interval.session_id, legacySiblingSessions)
-            : eq(interval.session_id, cloudAgentSessionId),
+        worktreeId === null
+          ? eq(interval.session_id, cloudAgentSessionId)
+          : or(
+              manifestRuntimeIds.length > 0
+                ? inArray(interval.session_id, manifestRuntimeIds)
+                : undefined,
+              legacySiblingSessions === null
+                ? undefined
+                : inArray(interval.session_id, legacySiblingSessions)
+            ),
         input.organizationId === null
           ? eq(charge.user_id, input.userId)
           : and(

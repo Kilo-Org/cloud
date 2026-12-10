@@ -161,7 +161,22 @@ export async function readHostedSessionCandidates(
 
   const index = new Map<
     string,
-    { worktreeId: string; gitUrl: string | null; gitBranch: string | null }
+    {
+      worktreeId: string;
+      gitUrl: string | null;
+      gitBranch: string | null;
+      cloudAgentSessionId: string;
+    }
+  >();
+  /** The same placement by Kilo session id, for a summary that has not adopted its runtime id. */
+  const indexBySession = new Map<
+    string,
+    {
+      worktreeId: string;
+      gitUrl: string | null;
+      gitBranch: string | null;
+      cloudAgentSessionId: string;
+    }
   >();
   const prByWorktree = new Map<string, WorkspacePullRequest>();
   for (const scope of scopes) {
@@ -175,34 +190,45 @@ export async function readHostedSessionCandidates(
       const pr = prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch));
       if (pr !== undefined) prByWorktree.set(row.worktreeId, pr);
       for (const entry of row.manifest) {
-        index.set(entry.cloudAgentSessionId, {
+        const placement = {
           worktreeId: row.worktreeId,
           gitUrl: row.gitUrl,
           gitBranch: row.gitBranch,
-        });
+          cloudAgentSessionId: entry.cloudAgentSessionId,
+        };
+        index.set(entry.cloudAgentSessionId, placement);
+        indexBySession.set(entry.sessionId, placement);
       }
     }
   }
 
-  const runs = await readLatestSessionRuns(
-    database,
-    [...summaries.values()].flatMap(summary =>
-      summary.cloudAgentSessionId === null ? [] : [summary.cloudAgentSessionId]
-    )
-  );
+  const runtimeIdOf = (summary: SessionSummary): string | null =>
+    summary.cloudAgentSessionId ??
+    indexBySession.get(summary.sessionID)?.cloudAgentSessionId ??
+    null;
+  const runs = await readLatestSessionRuns(database, [
+    ...new Set(
+      [...summaries.values()].flatMap(summary => {
+        const runtimeId = runtimeIdOf(summary);
+        return runtimeId === null ? [] : [runtimeId];
+      })
+    ),
+  ]);
 
   return {
     ok: true,
     candidates: [...summaries.values()].map(summary => {
       const placement =
-        summary.cloudAgentSessionId === null ? undefined : index.get(summary.cloudAgentSessionId);
+        summary.cloudAgentSessionId === null
+          ? indexBySession.get(summary.sessionID)
+          : index.get(summary.cloudAgentSessionId);
+      const runtimeId = runtimeIdOf(summary);
       return {
         summary,
         worktreeId: placement?.worktreeId ?? null,
         gitUrl: placement?.gitUrl ?? null,
         gitBranch: placement?.gitBranch ?? null,
-        run:
-          summary.cloudAgentSessionId === null ? undefined : runs.get(summary.cloudAgentSessionId),
+        run: runtimeId === null ? undefined : runs.get(runtimeId),
         pr: placement === undefined ? null : (prByWorktree.get(placement.worktreeId) ?? null),
       };
     }),

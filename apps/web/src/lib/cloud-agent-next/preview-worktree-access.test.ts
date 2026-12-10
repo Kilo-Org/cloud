@@ -47,7 +47,9 @@ const manifest = [
 
 describe('personal preview worktree access', () => {
   it('allows a workspace whose manifest still names a chat', async () => {
-    const fake = fakeDb([[{ sessionManifest: manifest }]]);
+    const fake = fakeDb([
+      [{ sessionManifest: manifest, deletionStartedAt: null, deletionCompletedAt: null }],
+    ]);
 
     await expect(verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID)).resolves.toBe(true);
     expect(fake.limit).toHaveBeenCalledWith(1);
@@ -56,13 +58,30 @@ describe('personal preview worktree access', () => {
     expect(sql).toContain('"cloud_agent_worktrees"."worktree_id" =');
     expect(sql).toContain('"cloud_agent_worktrees"."kilo_user_id" =');
     expect(sql).toContain('"cloud_agent_worktrees"."organization_id" is null');
-    expect(sql).toContain('"cloud_agent_worktrees"."deletion_started_at" is null');
-    expect(sql).toContain('"cloud_agent_worktrees"."deletion_completed_at" is null');
     expect(params).toContain(USER_ID);
   });
 
+  it('denies a workspace that is being deleted instead of falling back to its legacy rows', async () => {
+    const fake = fakeDb([
+      [
+        {
+          sessionManifest: manifest,
+          deletionStartedAt: '2026-08-26T00:00:00.000Z',
+          deletionCompletedAt: null,
+        },
+      ],
+    ]);
+
+    await expect(verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID)).resolves.toBe(false);
+    // The registry row decides: no legacy proof runs for a workspace the registry denies.
+    expect(fake.limit).toHaveBeenCalledTimes(1);
+  });
+
   it('denies a workspace whose manifest has no chat left', async () => {
-    const fake = fakeDb([[{ sessionManifest: [] }], []]);
+    const fake = fakeDb([
+      [{ sessionManifest: [], deletionStartedAt: null, deletionCompletedAt: null }],
+      [],
+    ]);
 
     await expect(verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID)).resolves.toBe(false);
     expect(fake.limit).toHaveBeenCalledTimes(2);
@@ -88,7 +107,9 @@ describe('personal preview worktree access', () => {
 
 describe('organization preview worktree access', () => {
   it('requires the exact organization and a live membership condition', async () => {
-    const fake = fakeDb([[{ sessionManifest: manifest }]]);
+    const fake = fakeDb([
+      [{ sessionManifest: manifest, deletionStartedAt: null, deletionCompletedAt: null }],
+    ]);
 
     await expect(
       verifyOrgOwnsPreviewWorktree(fake.db, ORGANIZATION_ID, USER_ID, WORKTREE_ID)

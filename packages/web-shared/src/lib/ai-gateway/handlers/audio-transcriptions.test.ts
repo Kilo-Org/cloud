@@ -238,8 +238,8 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
     storeKeys();
     jest.mocked(countAndStoreTranscriptionUsage).mockReturnValue({
-      // Metrics are mocked, so the parsed stats never need to settle.
-      statsPromise: new Promise<MicrodollarUsageStats>(() => {}),
+      // Metrics are mocked, so the parsed stats are only what the archive reads.
+      statsPromise: Promise.resolve({ messageId: null } as MicrodollarUsageStats),
       usagePromise: Promise.resolve(null),
     });
   });
@@ -848,6 +848,41 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       expect(response.headers.has('x-generation-id')).toBe(false);
       expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
         upstream_id: 'gen-from-header',
+      });
+    });
+
+    it('archives the id accounting read for a body that is not JSON', async () => {
+      jest.mocked(countAndStoreTranscriptionUsage).mockReturnValue({
+        statsPromise: Promise.resolve({
+          messageId: 'gen-from-accounting',
+        } as MicrodollarUsageStats),
+        usagePromise: Promise.resolve(null),
+      });
+      const upstream = new Response('<html>not json</html>', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+
+      const { text } = await transcribeWith(upstream);
+
+      expect(text).toBe('<html>not json</html>');
+      expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
+        upstream_id: 'gen-from-accounting',
+      });
+    });
+
+    it('keeps the id the rewrite captured over the one accounting read', async () => {
+      jest.mocked(countAndStoreTranscriptionUsage).mockReturnValue({
+        statsPromise: Promise.resolve({
+          messageId: 'gen-from-accounting',
+        } as MicrodollarUsageStats),
+        usagePromise: Promise.resolve(null),
+      });
+
+      await transcribeWith(makeUpstreamResponse(upstreamBody));
+
+      expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
+        upstream_id: upstreamBody.id,
       });
     });
 

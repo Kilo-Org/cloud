@@ -41,9 +41,13 @@ import {
 import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
 import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
-import { logMicrodollarUsageAndReportToBouncer } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
+import {
+  logMicrodollarUsageAndReportToBouncer,
+  processTokenData,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
+import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type * as UsageAccounting from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
@@ -1486,6 +1490,46 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect(response.headers.has('x-generation-id')).toBe(false);
       expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')).toMatchObject({
         upstream_id: 'gen-from-header',
+      });
+    });
+
+    it('archives the header id of a body that is not JSON', async () => {
+      mockedFetch.mockResolvedValue(
+        new Response('<html>not json</html>', {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-generation-id': 'gen-from-header' },
+        })
+      );
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      const text = await response.text();
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+
+      expect(text).toBe('<html>not json</html>');
+      expect(response.headers.has('x-generation-id')).toBe(false);
+      // An unpriceable body is billed through the generation lookup, keyed by the same usage id.
+      expect(processTokenData).toHaveBeenCalledTimes(1);
+      const usageId = jest.mocked(processTokenData).mock.calls[0]?.[1].usageId;
+      expect(usageId).toMatch(USAGE_ID_PATTERN);
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
+        upstream_id: 'gen-from-header',
+      });
+    });
+
+    it('archives the id accounting read when the response carries none the rewrite can see', async () => {
+      jest.mocked(countAndStoreEmbeddingUsage).mockImplementation((...args) => ({
+        ...actualUsageAccounting.countAndStoreEmbeddingUsage(...args),
+        statsPromise: Promise.resolve({
+          messageId: 'gen-from-accounting',
+        } as MicrodollarUsageStats),
+      }));
+      const { id: _id, ...bodyWithoutId } = upstreamBody;
+      const { json } = await runEmbeddings(bodyWithoutId);
+
+      expect(json).not.toHaveProperty('id');
+      expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')).toMatchObject({
+        upstream_id: 'gen-from-accounting',
       });
     });
 

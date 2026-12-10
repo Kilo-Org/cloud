@@ -1,16 +1,17 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 import { microdollar_usage, type User } from '@kilocode/db/schema';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db, type DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { demoOrganizationSettings } from '@/lib/organizations/sales-demo-settings';
-import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
+import { readProfileUsage } from '@/lib/profile-usage';
+import { clearUsageCoverageCacheForTest, getUsageCoverage } from '@/lib/usage-analytics/coverage';
 import { rebuildUsageDailyDay, usageDailyDaysToBuild } from '@/lib/usage-daily-rollup';
 import { rebuildUsageHourlyHour } from '@/lib/usage-hourly-rollup';
 import { recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
@@ -191,12 +192,14 @@ async function referenceUsage({
   period,
   groupByModel,
   credential,
+  database = db,
 }: {
   kiloUserId: string;
   viewType: string;
   period: Period;
   groupByModel: boolean;
   credential: Credential;
+  database?: Pick<DrizzleDatabase, 'select'>;
 }) {
   const conditions = [eq(microdollar_usage.kilo_user_id, kiloUserId)];
   const personalRowsOnly =
@@ -211,7 +214,7 @@ async function referenceUsage({
   const model = sql<
     string | null
   >`COALESCE(${microdollar_usage.requested_model}, ${microdollar_usage.model})`;
-  return db
+  return database
     .select({
       date: sql<string>`DATE(${microdollar_usage.created_at})`,
       ...(groupByModel && { model }),
@@ -258,7 +261,29 @@ describe('GET /api/profile/usage over the usage rollups', () => {
     jest.resetAllMocks();
     jest.spyOn(console, 'log').mockImplementation(() => {});
 
-    const now = Date.now();
+    // The clock stands still, so the route and the reference read the same period thresholds and
+    // the rows placed a minute either side of them stay there however long setup takes. It is
+    // 12:30 UTC, so a threshold falls mid-hour and the built hours end inside a UTC day.
+    const now = Math.floor(Date.now() / DAY_MS) * DAY_MS - 11.5 * HOUR_MS;
+    jest.useFakeTimers({
+      now,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        'requestIdleCallback',
+        'cancelIdleCallback',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
     const hourStart = Math.floor(now / HOUR_MS) * HOUR_MS;
     builtFrom = hourStart - 40 * DAY_MS;
     builtUntil = hourStart - 5 * HOUR_MS;
@@ -342,6 +367,10 @@ describe('GET /api/profile/usage over the usage rollups', () => {
       created_at: iso(now - 35 * DAY_MS + 1),
     });
     await rebuildUsageHourlyHour(iso(Math.floor((now - 35 * DAY_MS) / HOUR_MS) * HOUR_MS), { db });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
   });
 
   async function expectEveryViewToMatchReference() {
@@ -479,6 +508,133 @@ describe('GET /api/profile/usage over the usage rollups', () => {
     } finally {
       await db.execute(sql`ALTER TABLE usage_hourly_hours_hidden RENAME TO usage_hourly_hours`);
     }
+  });
+
+  it('reads raw usage only under a session time zone other than UTC', async () => {
+    const coverage = await getUsageCoverage();
+    expect(coverage).not.toBeNull();
+    await db.transaction(async tx => {
+      // Far from UTC, so `DATE(created_at)` falls on another day than the rollups' UTC day.
+      await tx.execute(sql`SET LOCAL TIME ZONE 'Pacific/Kiritimati'`);
+      for (const groupByModel of [false, true]) {
+        const actual = await readProfileUsage(tx as unknown as DrizzleDatabase, {
+          userId: rollupUserId,
+          scope: { kind: 'all' },
+          since: null,
+          groupByModel,
+          coverage,
+          timeoutMs: 5_000,
+        });
+        const expected = await referenceUsage({
+          kiloUserId: rollupUserId,
+          viewType: 'all',
+          period: 'all',
+          groupByModel,
+          credential: 'legacy',
+          database: tx,
+        });
+        expect(JSON.stringify(actual)).toBe(JSON.stringify(expected));
+      }
+    });
+  });
+
+  it('reads raw usage for an account without a user row', async () => {
+    const accountlessId = `anon:${randomUUID()}`;
+    await db.insert(microdollar_usage).values(
+      [builtFrom + 2 * HOUR_MS, builtUntil - HOUR_MS, builtUntil + 1].map((time, index) => ({
+        kilo_user_id: accountlessId,
+        cost: 100 + index,
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 0,
+        created_at: iso(time),
+      }))
+    );
+    authenticateAs('legacy', accountlessId);
+
+    const actual = (await routeUsage('period=all&viewType=all')) as { total_cost: number }[];
+
+    expect(actual.reduce((sum, row) => sum + row.total_cost, 0)).toBe(100 + 101 + 102);
+    expect(JSON.stringify(actual)).toBe(
+      JSON.stringify(
+        await referenceUsage({
+          kiloUserId: accountlessId,
+          viewType: 'all',
+          period: 'all',
+          groupByModel: false,
+          credential: 'legacy',
+        })
+      )
+    );
+  });
+
+  it('reads raw usage when deciding to read the rollups times out', async () => {
+    authenticateAs('legacy', rollupUserId);
+    const query = 'period=all&viewType=all&groupByModel=true';
+    // Loads the coverage cache, so only the rollup plan reads the markers below.
+    await routeUsage(query);
+    await db.execute(sql`UPDATE usage_hourly SET cost_microdollars = cost_microdollars * 1000`);
+    const log = jest.mocked(console.log);
+    log.mockClear();
+
+    let usage: unknown[] = [];
+    await db.transaction(async tx => {
+      await tx.execute(sql`LOCK TABLE usage_hourly_hours IN ACCESS EXCLUSIVE MODE`);
+      usage = await routeUsage(query);
+    });
+
+    expect(JSON.stringify(usage)).toBe(
+      JSON.stringify(
+        await referenceUsage({
+          kiloUserId: rollupUserId,
+          viewType: 'all',
+          period: 'all',
+          groupByModel: true,
+          credential: 'legacy',
+        })
+      )
+    );
+    expect(log.mock.calls.map(([entry]) => String(entry))).toContainEqual(
+      JSON.stringify({
+        type: 'profile_usage_rollup_fallback',
+        route: 'profile/usage',
+        postgresCode: '57014',
+      })
+    );
+  });
+
+  it('labels a model longer than the rollups store once a day, as the rollups store it', async () => {
+    const longModel = `provider/${'x'.repeat(300)}`;
+    await db.insert(microdollar_usage).values(
+      [builtUntil - 30 * 60 * 1000, builtUntil + 10 * 60 * 1000].map(time => ({
+        kilo_user_id: rollupUserId,
+        model: longModel,
+        cost: 1,
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 0,
+        created_at: iso(time),
+      }))
+    );
+    await rebuildUsageHourlyHour(iso(builtUntil - HOUR_MS), { db });
+    authenticateAs('legacy', rollupUserId);
+
+    const usage = (await routeUsage('period=week&viewType=personal&groupByModel=true')) as {
+      date: string;
+      model: string | null;
+      request_count: number;
+    }[];
+
+    const longRows = usage.filter(row => row.model?.startsWith('provider/x'));
+    expect(longRows).toEqual([
+      expect.objectContaining({
+        date: iso(builtUntil).slice(0, 10),
+        model: longModel.slice(0, 256),
+        request_count: 2,
+      }),
+    ]);
   });
 
   it('reads raw usage when the snapshot misses a built hour of the cached coverage', async () => {

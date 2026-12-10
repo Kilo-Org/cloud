@@ -1,8 +1,10 @@
 import { sql, type SQL } from 'drizzle-orm';
 
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
+import { DIMENSION_MAX_LENGTH } from '@/lib/usage-analytics/request-source';
 import {
   loadDailyDays,
   planRollupSegments,
@@ -12,6 +14,14 @@ import {
 } from '@/lib/usage-analytics/query';
 
 const HOUR_MS = 60 * 60 * 1000;
+
+// The share of the statement timeout the statements that decide whether to read the rollups
+// may use. They only gate an optimization, so they never take the main statement's budget.
+const ROLLUP_PLAN_TIMEOUT_SHARE = 0.2;
+
+// Failures of those statements after which reading raw usage only can still answer: statement
+// timeout, lock timeout, and a replica's recovery conflict.
+const ROLLUP_PLAN_FALLBACK_SQLSTATES: ReadonlySet<string> = new Set(['57014', '55P03', '40001']);
 
 /** Which of a user's usage rows a profile usage read sums. */
 export type ProfileUsageScope =
@@ -70,7 +80,7 @@ export function profileUsageRollupWindow(
     since === null ? coverageStartMs : Math.ceil(Date.parse(since) / HOUR_MS) * HOUR_MS;
   const startMs = Math.max(sinceHourMs, coverageStartMs);
   const endMs = Date.parse(coverage.endDate);
-  if (startMs >= endMs) return null;
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs) return null;
   return { start: new Date(startMs).toISOString(), end: new Date(endMs).toISOString() };
 }
 
@@ -89,7 +99,7 @@ type RollupScope = {
  * window, as on a replica behind the one the cached coverage came from.
  */
 async function resolveRollupScope(
-  tx: DrizzleDatabase,
+  tx: Pick<DrizzleDatabase, 'execute'>,
   userId: string,
   scope: ProfileUsageScope,
   window: HourWindow
@@ -154,20 +164,26 @@ function andSql(conditions: SQL[]): SQL {
   return sql.join(conditions, sql` AND `);
 }
 
-/** One group per day (and model) of raw usage rows in the scope that match `conditions`. */
+/**
+ * One group per day (and model) of raw usage rows in the scope that match `conditions`.
+ * `truncateModel` cuts the model to the length the rollups store, so a read that combines raw
+ * and rollup rows labels a long model the same way in both.
+ */
 function rawUsageSql(
   userId: string,
   scope: ProfileUsageScope,
   groupByModel: boolean,
-  conditions: SQL[]
+  conditions: SQL[],
+  { truncateModel = false }: { truncateModel?: boolean } = {}
 ): SQL {
+  const model = sql`COALESCE(mu.requested_model, mu.model)`;
   const where = [sql`mu.kilo_user_id = ${userId}`, ...conditions];
   if (scope.kind === 'personal') where.push(sql`mu.organization_id IS NULL`);
   if (scope.kind === 'organization') where.push(sql`mu.organization_id = ${scope.organizationId}`);
   return sql`
     SELECT
       DATE(mu.created_at) AS date,
-      ${groupByModel ? sql`COALESCE(mu.requested_model, mu.model) AS model,` : sql``}
+      ${groupByModel ? sql`${truncateModel ? sql`left(${model}, ${DIMENSION_MAX_LENGTH})` : model} AS model,` : sql``}
       SUM(mu.cost) AS total_cost,
       COUNT(*) AS request_count,
       SUM(mu.input_tokens) AS total_input_tokens,
@@ -221,6 +237,47 @@ function rollupUsageSql(
     ${groupByModel ? sql`LEFT JOIN usage_model model ON model.usage_model_id = agg.model_id` : sql``}`;
 }
 
+type RollupPlan = { ids: RollupScope; segments: RollupSegment[] };
+
+/**
+ * The rollup runs and ids a read uses, or null when it reads raw usage only. The statements
+ * that decide it run in a savepoint under a share of `timeoutMs`; when one times out or
+ * conflicts with recovery, the read falls back to raw usage instead of failing.
+ */
+async function planRollupRead(
+  tx: DrizzleDatabase,
+  userId: string,
+  scope: ProfileUsageScope,
+  window: HourWindow,
+  timeoutMs: number
+): Promise<RollupPlan | null> {
+  // A 0 timeout is no timeout, so a positive one is never rounded down to it.
+  const planTimeoutMs =
+    timeoutMs === 0 ? 0 : Math.max(1, Math.trunc(timeoutMs * ROLLUP_PLAN_TIMEOUT_SHARE));
+  try {
+    return await tx.transaction(async savepoint => {
+      await savepoint.execute(sql.raw(`SET LOCAL statement_timeout = '${planTimeoutMs}'`));
+      const ids = await resolveRollupScope(savepoint, userId, scope, window);
+      if (!ids) return null;
+      return { ids, segments: planRollupSegments(window, await loadDailyDays(savepoint, window)) };
+    });
+  } catch (error) {
+    const code = getPostgresErrorCode(error);
+    if (code === null || !ROLLUP_PLAN_FALLBACK_SQLSTATES.has(code)) throw error;
+    console.log(
+      JSON.stringify({
+        type: 'profile_usage_rollup_fallback',
+        route: 'profile/usage',
+        postgresCode: code,
+      })
+    );
+    return null;
+  } finally {
+    // A released savepoint keeps its `SET LOCAL`; the main statement gets the whole timeout.
+    await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${timeoutMs}'`));
+  }
+}
+
 /**
  * A user's usage per day, and per model with `groupByModel`, since `since`
  * (all of it when null), newest day first.
@@ -243,33 +300,36 @@ export async function readProfileUsage(
     since,
     groupByModel,
     coverage,
+    timeoutMs,
   }: {
     userId: string;
     scope: ProfileUsageScope;
     since: string | null;
     groupByModel: boolean;
     coverage: UsageCoverage | null;
+    timeoutMs: number;
   }
 ): Promise<ProfileUsageRow[]> {
   const sinceConditions = since === null ? [] : [sql`mu.created_at >= ${since}::timestamptz`];
   const window = profileUsageRollupWindow(since, coverage);
-  const rollupScope = window && (await resolveRollupScope(tx, userId, scope, window));
+  const plan = window && (await planRollupRead(tx, userId, scope, window, timeoutMs));
   let branches: SQL[];
-  if (!window || !rollupScope) {
+  if (!window || !plan) {
     branches = [rawUsageSql(userId, scope, groupByModel, sinceConditions)];
   } else {
-    const segments = planRollupSegments(window, await loadDailyDays(tx, window));
     const start = sql`${window.start}::timestamptz`;
     const end = sql`${window.end}::timestamptz`;
+    const raw = (conditions: SQL[]) =>
+      rawUsageSql(userId, scope, groupByModel, conditions, { truncateModel: true });
     branches = [
-      rawUsageSql(userId, scope, groupByModel, [...sinceConditions, sql`mu.created_at < ${start}`]),
-      rollupUsageSql(segments, scope, rollupScope, groupByModel),
-      rawUsageSql(userId, scope, groupByModel, [sql`mu.created_at >= ${end}`]),
+      raw([...sinceConditions, sql`mu.created_at < ${start}`]),
+      rollupUsageSql(plan.segments, scope, plan.ids, groupByModel),
+      raw([sql`mu.created_at >= ${end}`]),
     ];
-    if (rollupScope.salesDemoOrganizationIds.length > 0) {
+    if (plan.ids.salesDemoOrganizationIds.length > 0) {
       branches.push(
-        rawUsageSql(userId, scope, groupByModel, [
-          sql`mu.organization_id = ANY(${sql.param(rollupScope.salesDemoOrganizationIds)}::uuid[])`,
+        raw([
+          sql`mu.organization_id = ANY(${sql.param(plan.ids.salesDemoOrganizationIds)}::uuid[])`,
           sql`mu.created_at >= ${start}`,
           sql`mu.created_at < ${end}`,
         ])

@@ -9,7 +9,7 @@ import {
 import { ROUTING_CLASSIFIER_MODEL } from './routing-usage-cohort';
 
 // Matches the cap in the usage_hourly dictionaries.
-const DIMENSION_MAX_LENGTH = 256;
+export const DIMENSION_MAX_LENGTH = 256;
 
 function knownCode(column: SQL, codes: Record<string, number>): SQL {
   return sql`CASE WHEN ${column} = ANY(${sql.param(Object.values(codes))}::smallint[]) THEN ${column} END`;

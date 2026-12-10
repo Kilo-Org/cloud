@@ -55,13 +55,14 @@ export async function GET(request: NextRequest) {
       omitErrorMessage: userBearerFamily === 'uts',
       snapshot: true,
     },
-    tx =>
+    (tx, { timeoutMs }) =>
       readProfileUsage(tx, {
         userId: user.id,
         scope,
         since,
         groupByModel,
         coverage,
+        timeoutMs,
       })
   );
 

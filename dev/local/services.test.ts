@@ -469,13 +469,15 @@ test('starts the git-token worker whenever the web app starts', () => {
   assert.equal(worker.port, 8802 + portOffset);
 });
 
-test('keeps kilo-mcp out of the default cloud-agent start', () => {
-  assert.ok(!resolveTargets(['cloud-agent']).includes('kilo-mcp'));
+test('starts kilo-mcp with the default cloud-agent start', () => {
+  // A subagent-enabled session calls the MCP server through
+  // CLOUD_AGENT_MCP_URL_OVERRIDE, which the dev-vars example and the
+  // public-tunnels profile point at the local kilo-mcp.
+  assert.ok(resolveTargets(['cloud-agent']).includes('kilo-mcp'));
   assert.ok(resolveTargets(['kilo-mcp']).includes('kilo-mcp'));
-  assert.ok(resolveTargets(['cloud-agent-extras']).includes('kilo-mcp'));
 
   const worker = getService('kilo-mcp');
-  assert.equal(worker.group, 'cloud-agent-extras');
+  assert.equal(worker.group, 'cloud-agent');
   assert.equal(worker.type, 'worker');
   assert.equal(worker.dir, 'services/kilo-mcp');
   assert.equal(worker.port, 8815 + portOffset);
@@ -516,14 +518,9 @@ test('keeps auto routing package dev script compatible with local launcher flags
 test('keeps optional cloud-agent companions out of the default start', () => {
   // A Cloud Agent turn reads none of these. They used to start with the
   // cloud-agent group (or, for SCIM sync, with every core start), which made
-  // a local QA session pay for four Workers it never called.
+  // a local QA session pay for three Workers it never called.
   const targets = resolveTargets(['cloud-agent']);
-  const optional = [
-    'cloudflare-scim-sync',
-    'cloudflare-webhook-agent-ingest',
-    'event-service',
-    'kilo-mcp',
-  ];
+  const optional = ['cloudflare-scim-sync', 'cloudflare-webhook-agent-ingest', 'event-service'];
   for (const name of optional) {
     assert.ok(
       !targets.includes(name),
@@ -534,12 +531,7 @@ test('keeps optional cloud-agent companions out of the default start', () => {
 
   // Each one stays reachable by name, and the extras group starts them together.
   const extras = resolveTargets(['cloud-agent-extras']);
-  for (const name of [
-    'cloudflare-scim-sync',
-    'cloudflare-webhook-agent-ingest',
-    'event-service',
-    'kilo-mcp',
-  ]) {
+  for (const name of ['cloudflare-scim-sync', 'cloudflare-webhook-agent-ingest', 'event-service']) {
     assert.equal(getService(name).group, 'cloud-agent-extras');
     assert.ok(resolveTargets([name]).includes(name));
     assert.ok(extras.includes(name));

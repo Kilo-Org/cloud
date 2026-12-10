@@ -39,9 +39,9 @@ const groups: ServiceGroup[] = [
     groupDependsOn: ['git-token-service', 'notifications'],
   },
   // Companions a Cloud Agent turn does not call: SCIM directory sync, GitHub
-  // webhook agents, the event service and the kilo MCP server. Keeping them out
-  // of the default stack removes four Workers from every local session; start
-  // them by name or with `dev:start cloud-agent-extras`.
+  // webhook agents and the event service. Keeping them out of the default stack
+  // removes three Workers from every local session; start them by name or with
+  // `dev:start cloud-agent-extras`.
   { id: 'cloud-agent-extras', label: 'Cloud Agent Extras', alwaysOn: false },
   {
     id: 'cloud-agent-next-http',
@@ -277,7 +277,9 @@ const serviceMeta: Record<string, ServiceMeta> = {
     dir: 'services/event-service',
   },
   'kilo-mcp': {
-    group: 'cloud-agent-extras',
+    // Subagent-enabled sessions call this through CLOUD_AGENT_MCP_URL_OVERRIDE,
+    // which the dev-vars example and the public-tunnels profile point here.
+    group: 'cloud-agent',
     dependsOn: ['uts-feed'],
     dir: 'services/kilo-mcp',
   },

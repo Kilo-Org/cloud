@@ -263,8 +263,8 @@ env_default() {
   env_default AGENT_BROWSER_DEFAULT_TIMEOUT 120000
   # The full agents stack does not fit the sandbox budget; git tokens are not
   # needed for fake-LLM sessions on public repositories. The other optional
-  # companions (SCIM sync, webhook ingest, event service, kilo-mcp) are already
-  # outside the default cloud-agent group.
+  # companions (SCIM sync, webhook ingest, event service) are already outside
+  # the default cloud-agent group.
   env_default KILO_DEV_WITHOUT cloudflare-git-token-service
   # Bound the web dev server's Turbopack memory. The cgroup cap sits below the
   # sandbox's MemTotal, so Turbopack's OS pressure feedback never sees the cap

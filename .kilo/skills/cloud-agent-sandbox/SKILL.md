@@ -129,7 +129,7 @@ pnpm dev:stop
 
 - `KILO_DEV_WITHOUT` in the env file skips the agents service that fake-LLM
   sessions on public repositories do not need: git-token-service. SCIM sync,
-  webhook ingest, the event service and kilo-mcp are opt-in companions
+  webhook ingest and the event service are opt-in companions
   (`dev:start cloud-agent-extras` or by service name), not part of the default
   stack. The usage meter must run: compute admission fails closed without it,
   even for fake inference. Add services back with `--without=<smaller list>`.

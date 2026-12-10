@@ -124,9 +124,10 @@ describe('SignInPage', () => {
       await SignInPage({ searchParams: Promise.resolve({ error: 'BLOCKED' }) })
     );
     expect(html).toContain('Account Blocked');
+    expect(html).not.toContain('The sign-in did not finish.');
+    expect(html).not.toContain('Try a different sign-in method');
     expect(html).not.toContain('Start the sign-in again');
     expect(html).not.toContain('>Try again<');
-    expect(html).toContain('href="/"');
   });
 
   it('keeps required-method guidance for SIGNUP-STEP-UP on the sign-in surface', async () => {

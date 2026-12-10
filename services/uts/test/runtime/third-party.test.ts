@@ -1995,4 +1995,56 @@ describe('prompt=consent review-only retries', () => {
     expect(html).not.toContain('href="/authorize');
     expect(html).toContain('/users/sign_in');
   });
+
+  it('carries a submitted organization through a failed grant into the review retry', async () => {
+    const orgA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const orgB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const organizations = [
+      { id: orgA, name: 'A Org', lastConsented: false },
+      { id: orgB, name: 'B Org', lastConsented: false },
+    ];
+    const failing = fakeStore({
+      grantConsent: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const deps = {
+      config,
+      thirdParty: failing.access,
+      scopes: testScopes,
+      organizationPickerEnabled: true,
+    };
+    const confirmation = await confirmationFor(session);
+    const failedPost = await consentStep(deps, noSignInMethods)(
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        organization: orgB,
+        confirmation,
+      }),
+      pending,
+      session
+    );
+    if (failedPost.status !== 'interaction') throw new Error('expected a page');
+    expect(failedPost.response.status).toBe(503);
+    const failedHtml = await failedPost.response.text();
+    expect(failedHtml).toContain('prompt=consent');
+    expect(failedHtml).toContain(`retry_org=${orgB}`);
+
+    const retryStore = fakeStore({
+      findConsent: async () => CONSENT_ID,
+      consentOrganizations: async () => organizations,
+      hasFreshGateStepUp: async () => false,
+      exactConsentedOrganizations: async () => new Set<string | null>(),
+    });
+    const retry = await consentStep({ ...deps, thirdParty: retryStore.access }, noSignInMethods)(
+      new Request(`${authorizeUrl}&prompt=consent&retry_org=${orgB}`),
+      pending,
+      session
+    );
+    if (retry.status !== 'interaction') throw new Error('expected the consent page, not a code');
+    expect(retry.response.status).toBe(200);
+    const retryHtml = await retry.response.text();
+    expect(retryHtml).toContain(`value="${orgB}" selected`);
+  });
 });

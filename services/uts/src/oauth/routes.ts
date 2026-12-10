@@ -523,16 +523,15 @@ export async function handleOAuthRequest(
       if (device === 'unavailable') {
         if (request.method === 'GET') {
           const url = new URL(request.url);
-          // Preserve a validated tab flow code: the retry must hand the typed code back to the
-          // device page (src/signin/device/continuation.ts owns the same format).
-          const flow = url.searchParams.get('flow');
-          if (flow !== null && isDeviceFlow(flow)) {
-            return unavailablePage(true, `${UTS_DEVICE_VERIFICATION_PATH}?flow=${flow}`);
-          }
-          // A legacy admitted `?user_code=` link mints a continuation (no secret needed) so the
-          // raw code never appears in the page, its retry URL, or asset Referer headers.
-          const site = request.headers.get('Sec-Fetch-Site');
           const rawCode = url.searchParams.get('user_code');
+          const withReferrer = (response: Response): Response => {
+            if (rawCode !== null) response.headers.set('Referrer-Policy', 'no-referrer');
+            return response;
+          };
+          // A legacy admitted `user_code` wins over a flow code, as on the healthy path: mint
+          // its continuation (no secret needed) so the raw code never appears in the page, its
+          // retry URL, or asset Referer headers.
+          const site = request.headers.get('Sec-Fetch-Site');
           const normalized = rawCode === null ? null : normalizeUserCode(rawCode);
           if (normalized !== null && (site === 'none' || site === 'same-origin')) {
             const next = newContinuation(normalized);
@@ -543,14 +542,15 @@ export async function handleOAuthRequest(
               UTS_DEVICE_VERIFICATION_PATH
             );
             response.headers.append('Set-Cookie', next.cookie);
-            response.headers.set('Referrer-Policy', 'no-referrer');
-            return response;
+            return withReferrer(response);
           }
-          if (rawCode !== null) {
-            const response = unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
-            response.headers.set('Referrer-Policy', 'no-referrer');
-            return response;
+          const flow = url.searchParams.get('flow');
+          if (flow !== null && isDeviceFlow(flow)) {
+            return withReferrer(
+              unavailablePage(true, `${UTS_DEVICE_VERIFICATION_PATH}?flow=${flow}`)
+            );
           }
+          return withReferrer(unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH));
         }
         return unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
       }

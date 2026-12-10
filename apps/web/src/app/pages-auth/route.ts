@@ -36,10 +36,9 @@ function unavailable(): NextResponse {
   return new NextResponse(
     renderUtsHtmlPage({
       title: 'Sign-in not configured',
-      message: 'This sign-in is temporarily unavailable.',
+      message: 'This deployment is not configured to accept sign-ins.',
       tone: 'error',
-      detail:
-        'This deployment is not configured to accept sign-ins. Contact the deployment owner, or return to Kilo.',
+      detail: 'Contact the deployment owner to finish setup, or return to Kilo.',
       primaryAction: { kind: 'link', label: 'Return to Kilo', href: '/' },
     }),
     { status: 503, headers: utsHtmlSecurityHeaders() }

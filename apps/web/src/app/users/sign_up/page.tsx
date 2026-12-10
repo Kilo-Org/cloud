@@ -9,6 +9,7 @@ import { utsStartPath } from '@/lib/auth/uts-start-path';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
 import { NextAuthSignInPage } from '@/components/auth/NextAuthSignInPage';
 import { AuthErrorNotification } from '@/components/auth/AuthErrorNotification';
+import { BlockedNotification } from '@/components/auth/BlockedNotification';
 import { SIGNUP_STEP_UP_METHODS_PARAM } from '@/lib/auth/redirect-urls';
 import { Button } from '@/components/ui/button';
 import React from 'react';
@@ -42,6 +43,15 @@ export default async function SignUpPage({
 
   if (params.error !== undefined) {
     const errorCode = typeof params.error === 'string' ? params.error : '';
+    if (errorCode === 'BLOCKED') {
+      return (
+        <AuthPageLayout>
+          <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">
+            <BlockedNotification />
+          </div>
+        </AuthPageLayout>
+      );
+    }
     const appError = [
       'BLOCKED',
       'DIFFERENT-OAUTH',

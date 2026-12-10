@@ -8,6 +8,7 @@ import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { utsStartPath } from '@/lib/auth/uts-start-path';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
 import { AuthErrorNotification } from '@/components/auth/AuthErrorNotification';
+import { BlockedNotification } from '@/components/auth/BlockedNotification';
 import { NextAuthSignInPage } from '@/components/auth/NextAuthSignInPage';
 import SignUpPage from '@/app/users/sign_up/page';
 import { SIGNUP_STEP_UP_METHODS_PARAM } from '@/lib/auth/redirect-urls';
@@ -121,6 +122,16 @@ export default async function SignInPage({
 
   if (params.error !== undefined) {
     const errorCode = typeof params.error === 'string' ? params.error : '';
+    if (errorCode === 'BLOCKED') {
+      return (
+        <AuthPageLayout>
+          <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">
+            {localSignOut && <LocalSignOutNotice />}
+            <BlockedNotification />
+          </div>
+        </AuthPageLayout>
+      );
+    }
     const appError = [
       'BLOCKED',
       'DIFFERENT-OAUTH',

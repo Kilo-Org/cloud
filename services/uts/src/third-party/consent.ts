@@ -62,6 +62,9 @@ export type ConsentDeps = {
 /** Design 5.11: a tier B approval accepts a sign-in this recent, or a passkey step-up. */
 const TIER_B_RECENT_SIGN_IN_MS = 10 * 60 * 1000;
 
+/** The validated organization a review-only retry (`prompt=consent`) pre-selects in the picker. */
+const RETRY_ORG_PARAM = 'retry_org';
+
 /**
  * Whether allowing needs a passkey step-up first. This mirrors the store's tier B gate
  * (`auth_time > now() - interval '10 minutes' AND auth_time <= now()`): an older sign-in, or one
@@ -192,19 +195,27 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           })
         );
       } catch (error) {
-        return failed(error);
+        return failed(error, submitted);
       }
     };
-    const failed = (error: unknown): HandoffResult => {
+    const failed = (error: unknown, retryOrg?: string | null): HandoffResult => {
       if (classifyFailure(error, 'consent') !== 'retryable') {
         return interaction(
           unavailablePage(false, null, null, appSignInHref(deps.config.environment))
         );
       }
       // Retry the authorization request itself, but a POST retry must review again
-      // (`prompt=consent`) instead of replaying as a bare GET that could auto-approve.
+      // (`prompt=consent`) instead of replaying as a bare GET that could auto-approve. The
+      // submitted organization rides along so the review pre-selects it without approving it.
       const url = new URL(request.url);
-      if (request.method === 'POST') url.searchParams.set('prompt', 'consent');
+      if (request.method === 'POST') {
+        url.searchParams.set('prompt', 'consent');
+        if (retryOrg !== undefined) {
+          url.searchParams.set(RETRY_ORG_PARAM, retryOrg === null ? PERSONAL_ORG_VALUE : retryOrg);
+        } else {
+          url.searchParams.delete(RETRY_ORG_PARAM);
+        }
+      }
       return interaction(
         unavailablePage(
           true,
@@ -252,7 +263,16 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     };
 
     if (request.method !== 'POST') {
-      if (new URL(request.url).searchParams.get('prompt') === 'consent') return await view('ask');
+      if (new URL(request.url).searchParams.get('prompt') === 'consent') {
+        const retryOrgRaw = new URL(request.url).searchParams.get(RETRY_ORG_PARAM);
+        const retrySubmitted =
+          retryOrgRaw === null
+            ? undefined
+            : retryOrgRaw === PERSONAL_ORG_VALUE
+              ? null
+              : z.uuid().safeParse(retryOrgRaw).data;
+        return await view('ask', retrySubmitted);
+      }
       let consentId: string | null;
       try {
         consentId = await existing();
@@ -356,7 +376,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         })
       );
     } catch (error) {
-      return failed(error);
+      return failed(error, orgField.status === 'present' ? submittedOrg : undefined);
     }
     switch (granted.outcome) {
       case 'granted':

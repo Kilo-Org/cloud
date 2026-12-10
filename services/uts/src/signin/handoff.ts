@@ -395,6 +395,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     // connection's own authorization URL without the hint, and the picker must show even for a
     // browser that holds a live issuer session: the employee is switching away from that account.
     const explicitChoice = url.searchParams.has(UTS_SIGNIN_CHOICE_PARAM);
+    const forceConfirm = url.searchParams.get('prompt') === 'consent';
     const namedConnection = explicitChoice ? undefined : pending.ssoConnectionId;
     // A browser that already holds the named connection's live SSO session verifies its GET return
     // without an anonymous lookup window, so a shared egress address never blocks a completed
@@ -417,7 +418,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       const address = requestNetwork(request).clientIp;
       if (cardPost) return anonymousWriteRetryAfter(address, 'sso_connection_confirm') === null;
       return (
-        (request.method === 'GET' && matchingSession) ||
+        (request.method === 'GET' && matchingSession && !forceConfirm) ||
         anonymousWriteRetryAfter(address, 'sso_connection_lookup') === null
       );
     };
@@ -441,7 +442,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     const signUpMode = modes.length === 1 && modes[0] === UTS_SIGNIN_MODE_SIGNUP;
     if (!signUpMode) url.searchParams.delete(UTS_SIGNIN_MODE_PARAM);
     const reuse =
-      ordinaryOnly || (cardPost && choice !== null)
+      ordinaryOnly || ((cardPost || forceConfirm) && choice !== null)
         ? false
         : namedConnection === undefined
           ? true

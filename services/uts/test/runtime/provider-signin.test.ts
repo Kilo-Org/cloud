@@ -1937,6 +1937,30 @@ describe('IdP-initiated SSO', () => {
     expect(calls).toEqual([]);
   });
 
+  it('shows the card for a matching SSO session when prompt=consent forces review', async () => {
+    const { handoff, calls } = handoffWith(
+      { ssoConnectionCard: async () => card },
+      {
+        sessionId: 'session-1',
+        accountId: 'account-1',
+        authTime: new Date(),
+        amr: ['sso'],
+        ssoConnectionId: CONNECTION,
+        ssoOrganizationId: 'org_1',
+      }
+    );
+    const request = new Request(`${authorizeUrl()}&prompt=consent`, {
+      headers: { Cookie: `__Host-uts_session=${SESSION_COOKIE}` },
+    });
+    const result = await handoff(request, webPending());
+    if (result.status !== 'interaction') throw new Error('expected the confirmation card');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(html).toContain('idp-confirm');
+    expect(html).toContain('already signed in to Kilo');
+    expect(calls).toEqual([]);
+  });
+
   it('shows the card when a live session did not sign in through the named connection', async () => {
     const { handoff, calls } = handoffWith(
       { ssoConnectionCard: async () => card },

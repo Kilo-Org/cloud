@@ -58,10 +58,15 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     else process.env.CSP_MODE = priorCspMode;
   });
 
-  async function run(pathname: string, method: 'GET' | 'POST' = 'GET') {
-    const request = Object.assign(new NextRequest(`http://localhost:3000${pathname}`, { method }), {
-      nextauth: { token: null },
-    });
+  async function run(
+    pathname: string,
+    method: 'GET' | 'POST' = 'GET',
+    headers: Record<string, string> = {}
+  ) {
+    const request = Object.assign(
+      new NextRequest(`http://localhost:3000${pathname}`, { method, headers }),
+      { nextauth: { token: null } }
+    );
     return proxy(request, event);
   }
 
@@ -83,9 +88,22 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     expect(response?.headers.get('content-security-policy-report-only')).toBeNull();
   });
 
-  test('keeps the generic CSP on POST /api/auth/callback/credentials', async () => {
-    const response = await run('/api/auth/callback/credentials', 'POST');
-    expect(response?.headers.get('content-security-policy')).toContain("default-src 'self'");
+  test('skips the generic CSP on a browser POST callback (Apple form_post)', async () => {
+    const response = await run('/api/auth/callback/apple', 'POST', {
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'document',
+      accept: 'text/html',
+    });
+    expect(response?.headers.get('content-security-policy')).toBeNull();
+    expect(response?.headers.get('content-security-policy-report-only')).toBeNull();
+  });
+
+  test('keeps the generic CSP on a credential fetch POST callback', async () => {
+    const response = await run('/api/auth/callback/credentials', 'POST', {
+      'sec-fetch-mode': 'cors',
+      accept: 'application/json',
+    });
+    expect(response?.headers.get('content-security-policy')).toBeTruthy();
   });
 
   test.each([

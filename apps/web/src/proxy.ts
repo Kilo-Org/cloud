@@ -22,6 +22,16 @@ const UTS_SELF_CONTAINED_HTML_PATHS: Record<string, true> = {
   '/pages-auth': true,
 };
 
+/** A POST browser navigation (`form_post` callbacks such as Apple), not a fetch/XHR POST. */
+function isBrowserDocumentPost(request: NextRequestWithAuth): boolean {
+  if (request.method !== 'POST') return false;
+  const mode = request.headers.get('sec-fetch-mode')?.trim().toLowerCase();
+  const dest = request.headers.get('sec-fetch-dest')?.trim().toLowerCase();
+  if (mode === 'navigate' || dest === 'document') return true;
+  const accept = request.headers.get('accept')?.toLowerCase() ?? '';
+  return accept.includes('text/html') && !accept.includes('application/json');
+}
+
 function baseProxy(request: NextRequestWithAuth) {
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set('x-pathname', request.nextUrl.pathname);
@@ -45,7 +55,8 @@ function baseProxy(request: NextRequestWithAuth) {
   const normalizedPath = request.nextUrl.pathname.replace(/\/+$/, '') || '/';
   const skipGenericCsp =
     UTS_SELF_CONTAINED_HTML_PATHS[normalizedPath] ||
-    (request.method === 'GET' && /^\/api\/auth\/callback(?:\/|$)/.test(normalizedPath));
+    ((request.method === 'GET' || isBrowserDocumentPost(request)) &&
+      /^\/api\/auth\/callback(?:\/|$)/.test(normalizedPath));
   const cspHeaderName = skipGenericCsp
     ? null
     : getContentSecurityPolicyHeaderName(getContentSecurityPolicyMode());

@@ -435,16 +435,6 @@ function accountDeps(
   };
 }
 
-/**
- * The mint Worker's fetch handler. Placement runs it next to the identity store's primary, which
- * applies to fetch handlers only, not to RPC methods or named entrypoints (design 5.2). It serves
- * the issuer metadata; the OAuth endpoints, the sign-in pages, the device grant and the tickets
- * once the identity store is bound (src/oauth/routes.ts); the `/internal/` routes of the web app's
- * outbox (src/subjects/routes.ts), which answer 503 until the identity store exists; the bot-token
- * mint (src/bot-token/route.ts), off unless `BOT_TOKEN_POLICIES` lists policies; and the
- * account API once its identity-store config is bound. PAT and org bot key lookups are served
- * only over the scoped HTTPS routes.
- */
 /** Paths a machine caller negotiates as JSON even when the request looks like a browser navigation. */
 function isMachinePath(pathname: string): boolean {
   return (
@@ -470,6 +460,16 @@ function isMachinePath(pathname: string): boolean {
   );
 }
 
+/**
+ * The mint Worker's fetch handler. Placement runs it next to the identity store's primary, which
+ * applies to fetch handlers only, not to RPC methods or named entrypoints (design 5.2). It serves
+ * the issuer metadata; the OAuth endpoints, the sign-in pages, the device grant and the tickets
+ * once the identity store is bound (src/oauth/routes.ts); the `/internal/` routes of the web app's
+ * outbox (src/subjects/routes.ts), which answer 503 until the identity store exists; the bot-token
+ * mint (src/bot-token/route.ts), off unless `BOT_TOKEN_POLICIES` lists policies; and the
+ * account API once its identity-store config is bound. PAT and org bot key lookups are served
+ * only over the scoped HTTPS routes.
+ */
 export async function handleRequest(
   request: Request,
   env: Env,

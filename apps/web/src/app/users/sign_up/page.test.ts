@@ -98,6 +98,8 @@ describe('SignUpPage', () => {
       await SignUpPage({ searchParams: Promise.resolve({ error: 'BLOCKED' }) })
     );
     expect(html).toContain('Account Blocked');
+    expect(html).not.toContain('The sign-up did not finish.');
+    expect(html).not.toContain('Try a different sign-in method');
     expect(html).not.toContain('Start the sign-up again');
     expect(html).not.toContain('>Try again<');
   });

@@ -238,10 +238,12 @@ function retryPage(
   // existing consent: `prompt=consent` forces the user to review it again (src/third-party/consent.ts).
   if (request.method === 'POST') retryUrl.searchParams.set('prompt', 'consent');
   const retryHref = `${UTS_AUTHORIZE_PATH}${retryUrl.search}`;
+  const minutes = Math.floor(retryAfterSeconds / 60);
+  const seconds = retryAfterSeconds % 60;
   const wait =
     retryAfterSeconds >= 60
-      ? `Wait ${Math.floor(retryAfterSeconds / 60)} minute(s)${retryAfterSeconds % 60 === 0 ? '' : ` and ${retryAfterSeconds % 60} second(s)`}, then try again.`
-      : `Wait ${retryAfterSeconds} second(s), then try again.`;
+      ? `Wait ${minutes} minute${minutes === 1 ? '' : 's'}${seconds === 0 ? '' : ` and ${seconds} second${seconds === 1 ? '' : 's'}`}, then try again.`
+      : `Wait ${retryAfterSeconds} second${retryAfterSeconds === 1 ? '' : 's'}, then try again.`;
   const response = page(
     'Sign-in unavailable',
     'message',

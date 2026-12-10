@@ -179,7 +179,7 @@ describe('/authorize HTML negotiation', () => {
     expect(response.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
     const html = await response.text();
     expect(html).toContain('Try again');
-    expect(html).toContain('Wait 7 second(s), then try again.');
+    expect(html).toContain('Wait 7 seconds, then try again.');
     expect(html).toContain(`href="/authorize?${clientIdHref}`);
     expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
     expect(response.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
@@ -208,7 +208,7 @@ describe('/authorize HTML negotiation', () => {
     expect(response.headers.get('Retry-After')).toBe('42');
     const html429 = await response.text();
     expect(html429).toContain('Try again');
-    expect(html429).toContain('Wait 42 second(s), then try again.');
+    expect(html429).toContain('Wait 42 seconds, then try again.');
   });
 
   it('answers a refused third-party client in HTML without a redirect', async () => {
@@ -567,5 +567,42 @@ describe('review findings round 2', () => {
     const postHtml = await post?.text();
     expect(postHtml).not.toContain('href="/signin/oauth/apple/callback');
     expect(postHtml).toContain('/users/sign_in');
+  });
+
+  it('checks user_code before flow and keeps Referer off every outage response', async () => {
+    const deps = oauthDeps(fakeGrants().access, { device: { status: 'unavailable' } });
+    const response = await handleOAuthRequest(
+      new Request(`${ISSUER}/device?flow=${'a'.repeat(32)}&user_code=BCDF-GHJK`, {
+        headers: { 'Sec-Fetch-Site': 'none' },
+      }),
+      '/device',
+      deps
+    );
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(response?.headers.get('Set-Cookie') ?? '').toContain('uts_device_');
+    const html = await response?.text();
+    expect(html).not.toContain('BCDF-GHJK');
+    expect(html).not.toContain(`flow=${'a'.repeat(32)}`);
+    expect(html).toContain('href="/device?flow=');
+  });
+
+  it('pluralizes a minute-scale retry wait', async () => {
+    const response = await authorize(
+      authorizeRequest(
+        {
+          client_id: THIRD_PARTY,
+          redirect_uri: 'https://client.example.com/cb',
+          response_type: 'code',
+          code_challenge: Buffer.alloc(32, 1).toString('base64url'),
+          code_challenge_method: 'S256',
+          state: 'state-1',
+        },
+        { headers: HTML }
+      ),
+      async () => ({ kind: 'unavailable', retryAfterSeconds: 65 })
+    );
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain('Wait 1 minute and 5 seconds, then try again.');
   });
 });

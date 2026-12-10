@@ -107,9 +107,10 @@ describe('GET /pages-auth', () => {
       const response = await enter(query);
       expect(response.status).toBe(503);
       const html = await response.text();
-      expect(html).toContain('temporarily unavailable');
-      expect(html).toContain('not configured to accept sign-ins');
-      expect(html).toContain('Contact the deployment owner');
+      expect(html).toContain('This deployment is not configured to accept sign-ins.');
+      expect(html).toContain('Sign-in not configured');
+      expect(html).not.toContain('temporarily unavailable');
+      expect(html).toContain('Contact the deployment owner to finish setup');
       expect(html).not.toContain('Try again');
       expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
       expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");

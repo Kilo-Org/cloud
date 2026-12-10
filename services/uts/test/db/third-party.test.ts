@@ -309,6 +309,10 @@ describe('third-party device approval and redemption', () => {
           'SELECT id FROM uts.third_party_grant_families WHERE id = $1 FOR UPDATE NOWAIT',
           [approval.deviceCodeId]
         );
+        await owner.query(
+          'UPDATE uts.third_party_clients SET cache_expires_at = clock_timestamp() WHERE client_id = $1',
+          [clientId]
+        );
       } else {
         await owner.query(
           'UPDATE uts.device_codes SET expires_at = clock_timestamp() WHERE id = $1',

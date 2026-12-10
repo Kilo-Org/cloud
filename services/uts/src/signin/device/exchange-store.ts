@@ -447,7 +447,8 @@ async function exchangeThirdPartyDeviceCode(
         eq(familyTable.status, 'active'),
         gt(familyTable.expiresAt, sql`clock_timestamp()`),
         eq(thirdPartyClients.status, 'active'),
-        gt(thirdPartyClients.cacheExpiresAt, sql`clock_timestamp()`),
+        // A live metadata admission does not expire while redemption waits for quota.
+        gt(thirdPartyClients.cacheExpiresAt, now),
         declaresDeviceGrant,
         eq(thirdPartyConsents.status, 'active')
       )

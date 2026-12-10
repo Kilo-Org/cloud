@@ -156,11 +156,14 @@ export function resolveFeedStart(input: {
   hasCursor: (cursor: number) => boolean;
 }): { after: number; expired: boolean } {
   if (input.cursor === null) return { after: 0, expired: false };
-  const { mutationCursor, epoch } = input.cursor;
+  const { mutationCursor, epoch, prunedThrough: issuedAt } = input.cursor;
   if (epoch !== input.epoch || mutationCursor > Math.max(input.updateCursor, input.prunedThrough)) {
     return { after: 0, expired: true };
   }
-  if (mutationCursor < input.prunedThrough && !input.hasCursor(mutationCursor)) {
+  if (mutationCursor >= input.prunedThrough) return { after: mutationCursor, expired: false };
+  // The cursor is below the current watermark. It is valid only when it was issued against
+  // this same retained history and its row survived; a later prune crosses it.
+  if (issuedAt !== input.prunedThrough || !input.hasCursor(mutationCursor)) {
     return { after: 0, expired: true };
   }
   return { after: mutationCursor, expired: false };

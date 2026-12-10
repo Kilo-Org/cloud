@@ -89,6 +89,18 @@ describe('resolveFeedStart', () => {
     });
   });
 
+  it('expires a retained cursor issued before a later prune', () => {
+    const cursor = { mutationCursor: 9, prunedThrough: 10, epoch: 'e1' };
+    expect(
+      resolveFeedStart({
+        ...base,
+        prunedThrough: 12,
+        cursor,
+        hasCursor: value => value === 9,
+      })
+    ).toEqual({ after: 0, expired: true });
+  });
+
   it.each([
     ['another epoch', { mutationCursor: 20, prunedThrough: 0, epoch: 'e0' }],
     ['a cursor ahead of the log', { mutationCursor: 51, prunedThrough: 0, epoch: 'e1' }],
@@ -342,8 +354,9 @@ describe('pollChatEvents across pruned ranges', () => {
       cursor: { mutationCursor: 1 },
       cursorExpired: false,
     });
+    if (first.type !== 'page') throw new Error('expected a page');
     const second = await pollChatEvents(feed.deps, {
-      cursor: { mutationCursor: 1, prunedThrough: 1, epoch: 'epoch-1' },
+      cursor: first.cursor,
       waitMs: 0,
       limit: 1,
     });

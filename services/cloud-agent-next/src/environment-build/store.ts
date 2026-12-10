@@ -111,10 +111,10 @@ export class BuildStore {
   }
 
   /** The build one accepted request id resolved to, coalesced requests included. */
-  requestReceipt(requestId: string): { build_id: string } | null {
+  requestReceipt(requestId: string): { build_id: string; created_at: number } | null {
     return (
       this.db
-        .select({ build_id: buildRequests.build_id })
+        .select({ build_id: buildRequests.build_id, created_at: buildRequests.created_at })
         .from(buildRequests)
         .where(eq(buildRequests.request_id, requestId))
         .get() ?? null

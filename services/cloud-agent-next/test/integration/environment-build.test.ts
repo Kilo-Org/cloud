@@ -66,6 +66,7 @@ type Harness = {
   currentImage: string | null;
   alarms: number[];
   gitUnavailable?: boolean;
+  logs: Array<{ message: string; fields: Record<string, unknown> }>;
   /** The live `/v1` entitlement recheck; unset means it always allows. */
   sandboxV1Admission?: NonNullable<CoordinatorDeps['sandboxV1Admission']>;
   billingAdmission?: (allocation: BuilderAllocation) => Promise<void>;
@@ -121,6 +122,7 @@ async function setup(): Promise<Harness> {
     },
     currentImage: 'registry.example/runtime-free:1',
     alarms: [],
+    logs: [],
     unsupportedReason: null,
   };
   const provider: BuilderProvider = {
@@ -235,7 +237,7 @@ async function setup(): Promise<Harness> {
       }),
       builderSandboxId: 'sbx-' + '0'.repeat(48),
       unsupportedReason: () => harness.unsupportedReason,
-      log: () => undefined,
+      log: (message, fields) => harness.logs.push({ message, fields }),
     };
     host.coordinator = new EnvironmentBuildCoordinator(environmentId, deps);
     await state.storage.deleteAlarm();
@@ -514,6 +516,10 @@ describe('sandbox v1 build admission', () => {
     await tick(harness);
     expect(harness.launches).toHaveLength(0);
     expect((await status(harness)).activeBuild?.state).toBe('preparing');
+    expect(harness.logs).toContainEqual({
+      message: 'Environment build entitlement check is unavailable; retrying',
+      fields: expect.objectContaining({ reason: 'billing_policy_unavailable' }),
+    });
     harness.sandboxV1Admission = async () => ({ ok: true });
     await tick(harness);
     expect(harness.launches).toHaveLength(1);
@@ -595,14 +601,14 @@ describe('sandbox v1 build admission', () => {
     ).resolves.toEqual({ kind: 'accepted', buildId: v1.buildId });
   });
 
-  it('expires a request receipt after the reconciliation window', async () => {
+  it('expires a request receipt on lookup, without another build', async () => {
     const harness = await setup();
     const requestId = crypto.randomUUID();
     await runInDurableObject(harness.stub, async instance => {
       const store = (instance as unknown as { store: BuildStore }).store;
       store.insertRequestReceipt(requestId, crypto.randomUUID(), Date.now() - 25 * 60 * 60 * 1000);
     });
-    await manualBuild(harness);
+    // No later build request: the lookup itself must enforce the window.
     await expect(
       harness.stub.acceptedBuild({ environmentId: harness.environmentId, requestId })
     ).resolves.toEqual({ kind: 'none' });

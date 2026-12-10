@@ -26,6 +26,7 @@ const {
   parentSpawnContextMock,
   parentMetadataMock,
   balanceMock,
+  recordEnvironmentSecretReadMock,
 } = vi.hoisted(() => ({
   db: { mockedDb: true },
   mergeProfileConfigurationMock: vi.fn(),
@@ -42,6 +43,7 @@ const {
   parentSpawnContextMock: vi.fn(),
   parentMetadataMock: vi.fn(),
   balanceMock: vi.fn(),
+  recordEnvironmentSecretReadMock: vi.fn(),
 }));
 
 vi.mock('@kilocode/cloud-agent-profile', async importActual => {
@@ -103,6 +105,9 @@ vi.mock('../../control-plane/workspace/workspace-stub.js', async () => {
   };
 });
 vi.mock('../../balance-validation.js', () => ({ validateBalanceOnly: balanceMock }));
+vi.mock('../../environment-secret-reads.js', () => ({
+  recordEnvironmentSecretRead: recordEnvironmentSecretReadMock,
+}));
 
 import {
   preflightSessionCreation,
@@ -162,6 +167,7 @@ describe('session creation preflight', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
     getBuiltinAgentSettingsMock.mockResolvedValue({});
     getModelContextLimitsMock.mockResolvedValue({});
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
@@ -786,6 +792,102 @@ describe('session creation preflight', () => {
       expect(resolved.profile?.resolved?.environmentSetupCommandCount).toBe(1);
       expect(resolved.environment).toEqual(environmentLoad({}, environmentId).reference);
       expect(resolved.environmentSandboxAllocation).toBe('cloudflare-containers-standard-4');
+    });
+
+    it('refuses a start whose AWS reference was cleaned up after it was read', async () => {
+      const awsLayer = {
+        networkSecrets: {
+          TOKEN: {
+            allowedHosts: ['example.com'],
+            locations: ['header'],
+            aws: {
+              installation: '123e4567-e89b-12d3-a456-426614174000',
+              parameter:
+                '/kilo/123e4567-e89b-12d3-a456-426614174000/secrets/123e4567-e89b-12d3-a456-426614174001',
+              version: 1,
+            },
+          },
+        },
+      };
+      loadEnvironmentForSessionMock
+        .mockResolvedValueOnce({
+          status: 'match',
+          environment: environmentLoad(awsLayer, environmentId),
+        })
+        // The cleanup deleted the environment between the first read and the marker commit.
+        .mockResolvedValueOnce({ status: 'requested-not-found' });
+
+      await expect(
+        preflightSessionCreation(
+          request({ repository: githubRepository, options: webOptions }),
+          context,
+          'prepareSession'
+        )
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(recordEnvironmentSecretReadMock).toHaveBeenCalledWith(db, environmentId);
+    });
+
+    it('refuses a start when the AWS protection marker cannot be recorded', async () => {
+      const awsLayer = {
+        networkSecrets: {
+          TOKEN: {
+            allowedHosts: ['example.com'],
+            locations: ['header'],
+            aws: {
+              installation: '123e4567-e89b-12d3-a456-426614174000',
+              parameter:
+                '/kilo/123e4567-e89b-12d3-a456-426614174000/secrets/123e4567-e89b-12d3-a456-426614174001',
+              version: 1,
+            },
+          },
+        },
+      };
+      loadEnvironmentForSessionMock.mockResolvedValueOnce({
+        status: 'match',
+        environment: environmentLoad(awsLayer, environmentId),
+      });
+      recordEnvironmentSecretReadMock.mockRejectedValueOnce(new Error('database unavailable'));
+
+      await expect(
+        preflightSessionCreation(
+          request({ repository: githubRepository, options: webOptions }),
+          context,
+          'prepareSession'
+        )
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(loadEnvironmentForSessionMock).toHaveBeenCalledOnce();
+    });
+
+    it('accepts a start whose AWS reference is unchanged after the marker', async () => {
+      const awsLayer = {
+        networkSecrets: {
+          TOKEN: {
+            allowedHosts: ['example.com'],
+            locations: ['header'],
+            aws: {
+              installation: '123e4567-e89b-12d3-a456-426614174000',
+              parameter:
+                '/kilo/123e4567-e89b-12d3-a456-426614174000/secrets/123e4567-e89b-12d3-a456-426614174001',
+              version: 1,
+            },
+          },
+        },
+      };
+      const load = {
+        status: 'match' as const,
+        environment: environmentLoad(awsLayer, environmentId),
+      };
+      loadEnvironmentForSessionMock.mockResolvedValueOnce(load).mockResolvedValueOnce(load);
+
+      const resolved = await preflightSessionCreation(
+        request({ repository: githubRepository, options: webOptions }),
+        context,
+        'prepareSession'
+      );
+
+      expect(recordEnvironmentSecretReadMock).toHaveBeenCalledWith(db, environmentId);
+      expect(loadEnvironmentForSessionMock).toHaveBeenCalledTimes(2);
+      expect(resolved.environment?.environmentId).toBe(environmentId);
     });
 
     it('carries an explicit zero environment setup boundary', async () => {
@@ -1468,6 +1570,7 @@ describe('user built-in agent overrides', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
     getBuiltinAgentSettingsMock.mockResolvedValue({});
     getModelContextLimitsMock.mockResolvedValue({});
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
@@ -1564,6 +1667,7 @@ describe('user model context limits', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
     getBuiltinAgentSettingsMock.mockResolvedValue({});
     getModelContextLimitsMock.mockResolvedValue({});
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
@@ -1693,6 +1797,7 @@ describe('environment setup sessions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     loadSetupRunForSessionMock.mockResolvedValue(null);
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
@@ -2151,6 +2256,7 @@ describe('scoped child network policy', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
     getBuiltinAgentSettingsMock.mockResolvedValue({});
     getModelContextLimitsMock.mockResolvedValue({});
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });

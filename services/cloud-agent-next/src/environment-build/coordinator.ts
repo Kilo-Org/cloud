@@ -356,6 +356,12 @@ export class EnvironmentBuildCoordinator {
   ): { kind: 'none' } | { kind: 'accepted'; buildId: string } | { kind: 'pruned' } {
     const receipt = this.deps.store.requestReceipt(requestId);
     if (receipt === null) return { kind: 'none' };
+    // The idempotency window is enforced on lookup too: an idle coordinator never expires
+    // receipts, so a very old retry must not resolve one.
+    if (receipt.created_at < this.deps.now() - BUILD_REQUEST_RECEIPT_TTL_MS) {
+      this.deps.store.pruneRequestReceipts(this.deps.now() - BUILD_REQUEST_RECEIPT_TTL_MS);
+      return { kind: 'none' };
+    }
     const build = this.deps.store.build(receipt.build_id);
     return build === null ? { kind: 'pruned' } : { kind: 'accepted', buildId: build.id };
   }
@@ -386,6 +392,13 @@ export class EnvironmentBuildCoordinator {
       this.beginStopping(build.id, [build.state], 'failed', { reason: check.reason });
       await this.deps.armAlarm(this.deps.now());
     } else if (check.kind === 'unavailable') {
+      // A retry is not a silent preparation delay: Axiom records the stable reason.
+      this.deps.log('Environment build entitlement check is unavailable; retrying', {
+        environmentId: this.environmentId,
+        buildId: build.id,
+        reason: check.reason,
+        retryInMs: V1_ADMISSION_RETRY_MS,
+      });
       await this.deps.armAlarm(this.deps.now() + V1_ADMISSION_RETRY_MS);
     }
     return check;

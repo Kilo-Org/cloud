@@ -97,15 +97,16 @@ describe('policy files', () => {
     expect(() => loadPolicies({ [KWF_FILE]: source })).toThrow(/does not match the policy schema/);
   });
 
-  it.each(['not-an-email', 'bot@fixture.invalid', 'bot..job@fixture.iam.gserviceaccount.com'])(
-    'refuses a malformed service-account email (%s)',
-    email => {
-      const source = KWF_SOURCE.replace(KWF_EMAIL, email);
-      expect(() => loadPolicies({ [KWF_FILE]: source })).toThrow(
-        /does not match the policy schema/
-      );
-    }
-  );
+  it.each([
+    'not-an-email',
+    'bot@fixture.invalid',
+    'bot..job@fixture.iam.gserviceaccount.com',
+    'BOT@fixture.iam.gserviceaccount.com',
+    'bot@Fixture.iam.gserviceaccount.com',
+  ])('refuses a malformed service-account email (%s)', email => {
+    const source = KWF_SOURCE.replace(KWF_EMAIL, email);
+    expect(() => loadPolicies({ [KWF_FILE]: source })).toThrow(/does not match the policy schema/);
+  });
 
   it('refuses a Google identity field that would let policy override the key endpoint', () => {
     const source = KWF_SOURCE.replace(

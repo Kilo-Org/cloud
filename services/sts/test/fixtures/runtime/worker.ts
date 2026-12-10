@@ -614,6 +614,9 @@ async function authorityOverRpc(env: ProbeEnv): Promise<Response> {
   }
 }
 
+// Both mint probes override isolate globals and restore them before another probe can start.
+let mintProbeRunning = false;
+
 export default {
   async fetch(request: Request, env: ProbeEnv, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -645,9 +648,16 @@ export default {
       case '/cold-tokens':
         return await coldTokens(env);
       case '/vercel-mint':
-        return await probeVercelMint(env, url.searchParams.get('fault'));
       case '/gcp-mint':
-        return await probeGcpMint(env, ctx);
+        if (mintProbeRunning) return new Response('mint probe already running', { status: 409 });
+        mintProbeRunning = true;
+        try {
+          return url.pathname === '/gcp-mint'
+            ? await probeGcpMint(env, ctx)
+            : await probeVercelMint(env, url.searchParams.get('fault'));
+        } finally {
+          mintProbeRunning = false;
+        }
       case '/mint-authority':
         return await authorityOverRpc(env);
       default:

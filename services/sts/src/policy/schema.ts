@@ -284,7 +284,7 @@ const GcpIdentitySchema = z.strictObject({
   serviceAccountEmail: z
     .email()
     .max(254)
-    .regex(/\.gserviceaccount\.com$/),
+    .regex(/^[a-z0-9._-]+@[a-z0-9.-]+\.gserviceaccount\.com$/),
   // IAM uniqueIds exceed the integer precision of YAML numbers. Require canonical decimal text.
   subject: z.string().regex(/^[1-9][0-9]{0,31}$/),
 });

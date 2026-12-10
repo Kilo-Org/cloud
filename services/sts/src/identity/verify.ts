@@ -56,7 +56,16 @@ const GoogleJwksSchema = z.object({
         oth: z.never().optional(),
       })
     )
-    .min(1),
+    .min(1)
+    .refine(keys => {
+      const kids = new Set<string>();
+      for (const { alg, kid } of keys) {
+        if (alg !== undefined && !ALGORITHMS.includes(alg)) continue;
+        if (kids.has(kid)) return false;
+        kids.add(kid);
+      }
+      return true;
+    }, 'Duplicate signing key ID'),
 });
 
 export type IdentityProvider = 'fly' | 'github' | 'vercel' | 'gcp';

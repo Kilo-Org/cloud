@@ -5,7 +5,7 @@ import {
   type JWTHeaderParameters,
   type JWTPayload,
 } from 'jose';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { loadPolicies } from '../../src/policy/load';
 import {
@@ -206,6 +206,13 @@ async function googleFixture(
 }
 
 describe('Google service-account identity', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('accepts a pinned account for the configured issuer and caches only the pinned key set', async () => {
     const { fetcher, verify, sign } = await googleFixture();
     const iat = Math.floor(Date.now() / 1000) + 60;
@@ -328,15 +335,18 @@ describe('Google service-account identity', () => {
   });
 
   it('refuses another signing algorithm even when the pinned key set contains its signing key', async () => {
-    const { fetcher, verify, sign, kid } = await googleFixture();
+    const { fetcher, verify, sign, provider } = await googleFixture();
     const { privateKey, publicKey } = await generateKeyPair('PS256', { extractable: true });
-    fetcher.mockImplementation(async () =>
-      Response.json({ keys: [{ ...(await exportJWK(publicKey)), kid, alg: 'PS256', use: 'sig' }] })
-    );
+    const kid = 'ps256';
+    const jwk = { ...(await exportJWK(publicKey)), kid, alg: 'PS256', use: 'sig' };
+    fetcher.mockImplementation(async () => Response.json({ keys: [...provider.jwks.keys, jwk] }));
+    // Load both public keys via a successful RS256 verification, then exercise the alg allowlist.
+    expect(await verify(await sign())).toMatchObject({ status: 'verified' });
     expect(await verify(await sign({}, { alg: 'PS256', kid }, privateKey))).toEqual({
       status: 'denied',
       reason: 'identity_rejected',
     });
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a wrong signature and ignores header-supplied keys and URLs', async () => {
@@ -395,11 +405,13 @@ describe('Google service-account identity', () => {
       async (provider: TestProvider) =>
         Response.json({
           keys: [
+            ...provider.jwks.keys,
             {
               ...(await exportJWK(provider.privateKey)),
-              kid: `${provider.issuer}-key`,
+              kid: 'private-key',
               alg: 'RS256',
               use: 'sig',
+              key_ops: ['verify'],
             },
           ],
         }),
@@ -408,6 +420,11 @@ describe('Google service-account identity', () => {
       'a malformed matching key',
       (provider: TestProvider) =>
         Response.json({ keys: provider.jwks.keys.map(key => ({ ...key, n: undefined })) }),
+    ],
+    [
+      'duplicate signing key IDs',
+      (provider: TestProvider) =>
+        Response.json({ keys: [...provider.jwks.keys, ...provider.jwks.keys] }),
     ],
     [
       'a network failure',
@@ -438,20 +455,15 @@ describe('Google service-account identity', () => {
     const kid = 'rotated';
     const newToken = await sign({}, { alg: 'RS256', kid }, privateKey);
     expect(await verify(oldToken)).toMatchObject({ status: 'verified' });
-    const now = Date.now();
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 31_000);
-    try {
-      fetcher.mockImplementation(async () =>
-        Response.json({
-          keys: [{ ...(await exportJWK(publicKey)), kid, alg: 'RS256', use: 'sig' }],
-        })
-      );
-      expect(await verify(newToken)).toMatchObject({ status: 'verified' });
-      expect(await verify(oldToken)).toEqual({ status: 'denied', reason: 'identity_rejected' });
-      expect(fetcher.mock.calls.map(([url]) => url)).toEqual([GOOGLE_JWKS, GOOGLE_JWKS]);
-    } finally {
-      clock.mockRestore();
-    }
+    vi.setSystemTime(Date.now() + 31_000);
+    fetcher.mockImplementation(async () =>
+      Response.json({
+        keys: [{ ...(await exportJWK(publicKey)), kid, alg: 'RS256', use: 'sig' }],
+      })
+    );
+    expect(await verify(newToken)).toMatchObject({ status: 'verified' });
+    expect(await verify(oldToken)).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([GOOGLE_JWKS, GOOGLE_JWKS]);
   });
 });
 

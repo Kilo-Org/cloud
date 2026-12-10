@@ -284,13 +284,13 @@ async function dataCollectionRequiredCandidates(
   const memo = options.memo ?? (policy ? createPolicyEvaluationMemo(policy) : null);
   const privacy = zdr ? { zdr } : { data_collection: 'deny' as const };
   const requestOnly = requestProvider?.only?.length
-    ? new Set(requestProvider.only.map(normalizeInferenceProviderId))
+    ? new Set(requestProvider.only.map(provider => normalizeInferenceProviderId(provider)))
     : undefined;
   // Endpoint-specific ignores such as `deepinfra/turbo` leave the provider's other endpoints eligible.
   const requestIgnored = new Set(
     (requestProvider?.ignore ?? [])
       .filter(provider => !provider.includes('/'))
-      .map(normalizeInferenceProviderId)
+      .map(provider => normalizeInferenceProviderId(provider))
   );
   const requestIgnoredVercel = new Set(
     [...requestIgnored].map(openRouterToVercelInferenceProviderId)

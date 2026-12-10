@@ -42,6 +42,8 @@ const mockGetAgentConfig = jest.fn<Promise<unknown>, unknown[]>();
 const mockCouncilEntitled = jest.fn<Promise<boolean>, unknown[]>();
 const mockAssertAuthorized = jest.fn<Promise<void>, unknown[]>();
 const mockResolveRouting = jest.fn<Promise<unknown>, unknown[]>();
+const mockIsAutomatedReviewAdmissionBlocked = jest.fn<Promise<boolean>, unknown[]>();
+const mockLogAutomatedReviewAdmissionSkipped = jest.fn();
 
 jest.mock('@/lib/agent-config/db/agent-configs', () => ({
   getAgentConfigForOwner: (...args: unknown[]) => mockGetAgentConfig(...args),
@@ -103,6 +105,13 @@ jest.mock('./retry-review', () => {
 // stubbed so an added call stays a stub rather than a live lookup.
 jest.mock('@/lib/code-reviews/core/council-entitlement', () => ({
   isCouncilEntitledForOwner: (...args: unknown[]) => mockCouncilEntitled(...args),
+}));
+
+jest.mock('@/lib/code-reviews/core/organization-admission', () => ({
+  isAutomatedReviewAdmissionBlocked: (...args: unknown[]) =>
+    mockIsAutomatedReviewAdmissionBlocked(...args),
+  logAutomatedReviewAdmissionSkipped: (...args: unknown[]) =>
+    mockLogAutomatedReviewAdmissionSkipped(...args),
 }));
 
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
@@ -319,6 +328,7 @@ beforeEach(() => {
   mockCouncilEntitled.mockResolvedValue(false);
   mockAssertAuthorized.mockResolvedValue();
   mockResolveRouting.mockResolvedValue({ status: 'workflow' });
+  mockIsAutomatedReviewAdmissionBlocked.mockResolvedValue(false);
   handlerVerdict = 'started';
   mockHandlePullRequestCodeReview.mockClear();
 });
@@ -705,6 +715,49 @@ describe('recoverMissedReviews', () => {
     expect(mockHandlePullRequestCodeReview).not.toHaveBeenCalled();
   });
 
+  it('skips an access-blocked organization before restarting its failed review', async () => {
+    mockGetAgentConfig.mockResolvedValue({ config: { model_slug: 'kilo/test' }, is_enabled: true });
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'assistant_timeout',
+      trigger_source: 'webhook',
+    });
+    mockIsAutomatedReviewAdmissionBlocked.mockResolvedValue(true);
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({
+      reviewsRetried: 0,
+      reviewsStarted: 0,
+      skippedRetryRefused: 1,
+      providerFailures: 0,
+    });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+    expect(mockLogAutomatedReviewAdmissionSkipped).toHaveBeenCalledWith('github');
+  });
+
+  it('restarts a review that failed because the organization was unavailable once it can run', async () => {
+    mockGetAgentConfig.mockResolvedValue({ config: { model_slug: 'kilo/test' }, is_enabled: true });
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'organization_unavailable',
+      trigger_source: 'webhook',
+    });
+    mockIsAutomatedReviewAdmissionBlocked.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    const blocked = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(blocked).toMatchObject({ reviewsRetried: 0, skippedRetryRefused: 1 });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+
+    const renewed = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(renewed).toMatchObject({ reviewsRetried: 1 });
+    expect(mockRetryFailedCodeReview).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves a review that failed on a cause a restart cannot fix', async () => {
     mockFindExistingReview.mockResolvedValue({
       id: 'review-1',
@@ -930,6 +983,26 @@ describe('recoverMissedReviews', () => {
 
     expect(summary).toMatchObject({ reviewsRetried: 1, skippedRetryRefused: 0 });
     expect(mockRetryFailedCodeReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips an access-blocked manual review before its restart', async () => {
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'organization_unavailable',
+      manual_config: {
+        agentConfig: { review_style: 'balanced', focus_areas: [], model_slug: 'kilo/test' },
+        instructions: null,
+        outputMode: 'kilo',
+      },
+    });
+    mockIsAutomatedReviewAdmissionBlocked.mockResolvedValue(true);
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({ reviewsRetried: 0, skippedRetryRefused: 1 });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+    expect(mockLogAutomatedReviewAdmissionSkipped).toHaveBeenCalledWith('github');
   });
 
   it('does not restart a configuration that cannot be read', async () => {

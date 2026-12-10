@@ -18,6 +18,8 @@ const mockFindLatestCheckRunId = jest.fn();
 const mockGetPRHeadCommit = jest.fn();
 const mockIsCouncilEntitledForOwner = jest.fn();
 const mockLogBranchExclusionSkip = jest.fn();
+const mockIsAutomatedReviewAdmissionBlocked = jest.fn();
+const mockLogAutomatedReviewAdmissionSkipped = jest.fn();
 
 jest.mock('@/lib/code-reviews/core/branch-exclusion-log', () => ({
   logBranchExclusionSkip: (...args: unknown[]) => mockLogBranchExclusionSkip(...args),
@@ -35,6 +37,13 @@ jest.mock('@/lib/agent-config/db/agent-configs', () => ({
 
 jest.mock('@/lib/code-reviews/core/council-entitlement', () => ({
   isCouncilEntitledForOwner: (...args: unknown[]) => mockIsCouncilEntitledForOwner(...args),
+}));
+
+jest.mock('@/lib/code-reviews/core/organization-admission', () => ({
+  isAutomatedReviewAdmissionBlocked: (...args: unknown[]) =>
+    mockIsAutomatedReviewAdmissionBlocked(...args),
+  logAutomatedReviewAdmissionSkipped: (...args: unknown[]) =>
+    mockLogAutomatedReviewAdmissionSkipped(...args),
 }));
 
 jest.mock('@/lib/code-reviews/db/code-reviews', () => {
@@ -144,6 +153,7 @@ beforeEach(() => {
   mockFindLatestCheckRunId.mockResolvedValue(undefined);
   mockGetPRHeadCommit.mockResolvedValue('abc123');
   mockIsCouncilEntitledForOwner.mockResolvedValue(false);
+  mockIsAutomatedReviewAdmissionBlocked.mockResolvedValue(false);
 });
 
 describe('resolvePullRequestCheckoutRef', () => {
@@ -227,6 +237,51 @@ describe('handlePullRequest', () => {
       'code-review'
     );
     expect(mockGetAgentConfigForOwner).not.toHaveBeenCalled();
+  });
+
+  it('skips an access-blocked organization before creating a review', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: {},
+    });
+    mockIsAutomatedReviewAdmissionBlocked.mockResolvedValue(true);
+    const integration = platformIntegration();
+
+    const response = await handlePullRequest(pullRequestPayload(), integration);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      message: 'Organization trial has expired. Code review skipped.',
+    });
+    expect(mockIsAutomatedReviewAdmissionBlocked).toHaveBeenCalledWith({
+      type: 'org',
+      id: integration.owned_by_organization_id,
+      userId: 'bot-user-1',
+    });
+    expect(mockLogAutomatedReviewAdmissionSkipped).toHaveBeenCalledWith('github');
+    expect(mockCreateCodeReviewIfAbsent).not.toHaveBeenCalled();
+    expect(mockCreateCheckRun).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+  });
+
+  it('admits the review after the organization regains access', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: {},
+    });
+    mockIsAutomatedReviewAdmissionBlocked.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    const skipped = await handlePullRequest(pullRequestPayload(), platformIntegration());
+
+    expect(skipped.status).toBe(200);
+    expect(mockCreateCodeReviewIfAbsent).not.toHaveBeenCalled();
+
+    const admitted = await handlePullRequest(pullRequestPayload(), platformIntegration());
+
+    expect(admitted.status).toBe(202);
+    expect(mockCreateCodeReviewIfAbsent).toHaveBeenCalledTimes(1);
   });
 
   it('passes the integration GitHub app type when cancelling an orphaned check run', async () => {

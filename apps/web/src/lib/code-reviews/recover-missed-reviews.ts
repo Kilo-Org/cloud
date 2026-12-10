@@ -53,6 +53,10 @@ import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { isCouncilEntitledForOwner } from '@/lib/code-reviews/core/council-entitlement';
 import {
+  isAutomatedReviewAdmissionBlocked,
+  logAutomatedReviewAdmissionSkipped,
+} from '@/lib/code-reviews/core/organization-admission';
+import {
   automatedReviewBranchExclusion,
   type BranchExclusionScope,
 } from '@/lib/code-reviews/core/branch-exclusions';
@@ -499,7 +503,9 @@ type RestartRefusalReason =
   /** The owner asks the sweep to skip bot-authored pull requests. */
   | 'bot_pull_request'
   /** The current configuration would run this pull request as a standard review. */
-  | 'review_type_not_selected';
+  | 'review_type_not_selected'
+  /** The organization's trial is access-blocked, so a restart could not run. */
+  | 'organization_access_blocked';
 
 type RestartAdmission =
   /** The current configuration admits the restart; the row saves it a read. */
@@ -576,6 +582,17 @@ async function admitRestart(params: {
   review: CloudAgentCodeReview;
   pull: OpenPullRequest;
 }): Promise<RestartAdmission> {
+  // The webhook path skips a fresh delivery for an access-blocked organization;
+  // an existing review's restart is the same admission and must not spend a run
+  // on a session the Worker will refuse. This runs before the manual-config
+  // branch because a manual review is still an unattended restart here, and the
+  // retry policy would otherwise spend its attempts on a session that cannot
+  // run. The next sweep re-reads the plan, so renewal needs no stored state.
+  if (await isAutomatedReviewAdmissionBlocked(params.owner)) {
+    logAutomatedReviewAdmissionSkipped(PLATFORM.GITHUB);
+    return { admitted: false, reason: 'organization_access_blocked' };
+  }
+
   if (getManualCodeReviewConfig(params.review) !== null) {
     return { admitted: true, agentConfig: null };
   }
@@ -721,7 +738,9 @@ async function recoverPullRequest(params: {
         summary.skippedRetryRefused += 1;
         if (admission.reason === 'branch_excluded') {
           logBranchExclusionSkip(scope, admission.exclusionScope);
-        } else {
+        } else if (admission.reason !== 'organization_access_blocked') {
+          // The access-blocked admission logged its own skip event; every other
+          // refusal has only this line.
           logExceptInTest('[recoverMissedReviews] Restart refused by the current configuration', {
             reviewId: existingReview.id,
             reason: admission.reason,

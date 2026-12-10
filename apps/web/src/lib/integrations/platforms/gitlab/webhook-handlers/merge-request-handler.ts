@@ -49,6 +49,11 @@ import {
   getValidGitLabProjectAccessToken,
 } from '@/lib/integrations/gitlab-service';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import {
+  isAutomatedReviewAdmissionBlocked,
+  logAutomatedReviewAdmissionSkipped,
+} from '@/lib/code-reviews/core/organization-admission';
+import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { GitLabCredentialActor } from '../credential-broker-client';
 
 const SUPERSEDED_BY_NEW_PUSH_REASON = 'Superseded by new push';
@@ -287,6 +292,17 @@ export async function handleMergeRequestCodeReview(
     logExceptInTest(
       `Project ${project.path_with_namespace} (ID: ${project.id}) is in allowed list, proceeding with review`
     );
+
+    // An access-blocked organization cannot run the review's session, so the
+    // delivery is skipped before a review row, commit status or session exists.
+    // The next merge-request event re-evaluates the current plan state.
+    if (await isAutomatedReviewAdmissionBlocked(owner)) {
+      logAutomatedReviewAdmissionSkipped('gitlab');
+      return NextResponse.json(
+        { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
+        { status: 200 }
+      );
+    }
 
     const headSha = mr.last_commit?.id;
     if (!headSha) {

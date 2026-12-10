@@ -57,6 +57,10 @@ import {
   type WorkspaceSpawnConfiguration,
 } from '../../cloud-agent-authority.js';
 import { validateBalanceOnly } from '../../balance-validation.js';
+import {
+  assertOrganizationAutomationAdmitted,
+  automationAdmissionOrigin,
+} from '../../session/organization-admission.js';
 import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../../internal-service-auth.js';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { isRepositoryAgentOrigin } from '../../shared/agent-modes.js';
@@ -749,6 +753,27 @@ export async function preflightSessionCreation(
   if (organizationId) {
     db = getPgDb(ctx.env);
     await assertOrganizationMembership(db, ctx.userId, organizationId);
+    const automationOrigin = automationAdmissionOrigin({
+      ...(ctx.internalServiceWorkload === undefined
+        ? {}
+        : { internalServiceWorkload: ctx.internalServiceWorkload }),
+      ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+      ...(request.options?.createdOnPlatform === undefined
+        ? {}
+        : { createdOnPlatform: request.options.createdOnPlatform }),
+    });
+    // An automation run for an access-blocked organization would register a
+    // session the runtime profile cannot serve, and its first turn would fail
+    // with organization_unavailable after a sandbox existed. The gate reads the
+    // current plan on every creation, so renewal needs no stored state.
+    if (automationOrigin !== null) {
+      await assertOrganizationAutomationAdmitted({
+        db,
+        organizationId,
+        origin: automationOrigin,
+        procedure,
+      });
+    }
   }
 
   if (policyOptions?.hostedAdditionalRepositoryIds?.length) {

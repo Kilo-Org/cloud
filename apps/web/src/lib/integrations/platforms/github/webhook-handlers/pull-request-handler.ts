@@ -28,6 +28,11 @@ import {
   type AutomatedReviewPrFacts,
 } from '@kilocode/worker-utils/code-review-council';
 import { isCouncilEntitledForOwner } from '@/lib/code-reviews/core/council-entitlement';
+import {
+  isAutomatedReviewAdmissionBlocked,
+  logAutomatedReviewAdmissionSkipped,
+} from '@/lib/code-reviews/core/organization-admission';
+import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { Owner } from '@/lib/code-reviews/core';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
@@ -177,6 +182,17 @@ export async function handlePullRequestCodeReview(
 
       logExceptInTest(
         `Repository ${repository.full_name} (ID: ${repository.id}) is in allowed list, proceeding with review`
+      );
+    }
+
+    // An access-blocked organization cannot run the review's session, so the
+    // delivery is skipped before a review row or check run exists. The next
+    // delivery, or the recovery sweep, re-evaluates the current plan state.
+    if (await isAutomatedReviewAdmissionBlocked(owner)) {
+      logAutomatedReviewAdmissionSkipped('github');
+      return NextResponse.json(
+        { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
+        { status: 200 }
       );
     }
 

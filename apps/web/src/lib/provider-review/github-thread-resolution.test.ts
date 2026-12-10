@@ -1,3 +1,4 @@
+const mockConstructed = jest.fn();
 const mockRequest = jest.fn();
 const mockListReviewComments = jest.fn();
 const mockListReviews = jest.fn();
@@ -5,20 +6,28 @@ const mockPullsGet = jest.fn();
 const mockGetReviewComment = jest.fn();
 const mockCompareCommits = jest.fn();
 const mockGetGitHubAppBotUserId = jest.fn(() => '4242');
+const mockEgressForInstallation = jest.fn();
 
 jest.mock('@octokit/rest', () => ({
-  Octokit: jest.fn().mockImplementation(() => ({
-    request: (...args: unknown[]) => mockRequest(...args),
-    pulls: {
-      listReviewComments: (...args: unknown[]) => mockListReviewComments(...args),
-      listReviews: (...args: unknown[]) => mockListReviews(...args),
-      get: (...args: unknown[]) => mockPullsGet(...args),
-      getReviewComment: (...args: unknown[]) => mockGetReviewComment(...args),
-    },
-    repos: {
-      compareCommits: (...args: unknown[]) => mockCompareCommits(...args),
-    },
-  })),
+  Octokit: jest.fn().mockImplementation((options: unknown) => {
+    mockConstructed(options);
+    return {
+      request: (...args: unknown[]) => mockRequest(...args),
+      pulls: {
+        listReviewComments: (...args: unknown[]) => mockListReviewComments(...args),
+        listReviews: (...args: unknown[]) => mockListReviews(...args),
+        get: (...args: unknown[]) => mockPullsGet(...args),
+        getReviewComment: (...args: unknown[]) => mockGetReviewComment(...args),
+      },
+      repos: {
+        compareCommits: (...args: unknown[]) => mockCompareCommits(...args),
+      },
+    };
+  }),
+}));
+
+jest.mock('@/lib/integrations/platforms/github/egress', () => ({
+  gitHubEgressFetchForInstallation: (...args: unknown[]) => mockEgressForInstallation(...args),
 }));
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
@@ -145,12 +154,52 @@ async function readState() {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockEgressForInstallation.mockReset().mockResolvedValue(null);
   mockPullsGet.mockResolvedValue({
     data: { state: 'open', merged: false, draft: false, head: { sha: PINNED } },
   });
   mockListReviewComments.mockResolvedValue({ data: [comment()] });
   mockListReviews.mockResolvedValue({ data: [review()] });
   mockThreads([thread()]);
+});
+
+describe('GitHub egress routing', () => {
+  it('keeps the direct client when the installation has no egress route', async () => {
+    await readState();
+
+    expect(mockEgressForInstallation).toHaveBeenCalledWith('inst-1');
+    expect(mockConstructed).toHaveBeenCalledWith({ auth: 'installation-token' });
+  });
+
+  it('builds an egress client for an enrolled organization and never the plain client', async () => {
+    const egress = async () => Response.json({});
+    mockEgressForInstallation.mockResolvedValue(egress);
+
+    await readState();
+
+    expect(mockConstructed).toHaveBeenCalledWith({
+      auth: 'installation-token',
+      request: { fetch: egress },
+    });
+    expect(mockConstructed).not.toHaveBeenCalledWith({ auth: 'installation-token' });
+  });
+
+  it('routes the resolve mutation through the egress client', async () => {
+    const egress = async () => Response.json({});
+    mockEgressForInstallation.mockResolvedValue(egress);
+
+    await resolveGitHubThread({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+      threadId: 'THREAD_1',
+    });
+
+    expect(mockConstructed).toHaveBeenCalledWith({
+      auth: 'installation-token',
+      request: { fetch: egress },
+    });
+  });
 });
 
 describe('readGitHubThreadResolutionState', () => {

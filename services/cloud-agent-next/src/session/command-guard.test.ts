@@ -52,6 +52,13 @@ describe('code-review command guard policy', () => {
     expect(bashPermissions['glab api --method POST *merge_requests/*/discussions*']).toBe('allow');
 
     expect(bashPermissions['gh pr diff']).toBe('allow');
+    expect(bashPermissions['gh api repos/*/pulls/*']).toBe('allow');
+    expect(bashPermissions['gh api repos/*/pulls/* *']).toBe('allow');
+    expect(bashPermissions['gh api repos/*/pulls/*?--input*']).toBe('deny');
+    expect(bashPermissions['gh api repos/*/pulls/*?*>*']).toBe('deny');
+    for (const mutationFlag of ['--method*', '-X*', '-f*', '-F*', '--field*', '--raw-field*']) {
+      expect(bashPermissions[`gh api repos/*/pulls/*?${mutationFlag}`]).toBe('deny');
+    }
     expect(bashPermissions['gh api repos/*/pulls/*/reviews']).toBe('allow');
     expect(bashPermissions['gh api repos/*/pulls/*/reviews *']).toBe('allow');
     expect(bashPermissions['gh api repos/*/pulls/*/comments']).toBe('allow');
@@ -344,6 +351,86 @@ describe('code-review command guard policy', () => {
       'glab api --method POST projects/o%2Fr/merge_requests/7/notes',
     ]) {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('allow');
+    }
+  });
+
+  it('allows read-only REST pull metadata reads and refuses every write form', () => {
+    const policy = getCommandGuardPolicy('code-review');
+    if (!policy) throw new Error('Expected code-review command guard policy');
+    const permissions = buildCommandGuardBashPermissions(policy);
+
+    // The pull metadata read, with the read-only flags the other review reads
+    // already use. The review reads this form when the GraphQL `gh pr view`
+    // call fails.
+    for (const command of [
+      'gh api repos/o/r/pulls/7',
+      'gh api repos/o/r/pulls/7 --jq .head.sha',
+      "gh api repos/o/r/pulls/7 --jq '{head: .head.sha, base: .base.sha, number: .number}'",
+      // The exact form the review skill names as the REST fallback.
+      "gh api repos/o/r/pulls/7 --jq '{number,title,body,state,draft,base_ref:.base.ref,base_sha:.base.sha,head_ref:.head.ref,head_sha:.head.sha,html_url}'",
+      'gh api repos/o/r/pulls/7 --paginate',
+      'gh api repos/o/r/pulls/7\t--jq .head.sha',
+      "gh api repos/o/r/pulls/7 -H 'Accept: application/vnd.github+json'",
+      "gh api repos/o/r/pulls/7/files --paginate --jq '.[].filename'",
+      'gh api repos/o/r/pulls/comments/31',
+      'gh api repos/o/r/pulls/7/reviews --input -',
+    ]) {
+      expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('allow');
+    }
+
+    for (const command of [
+      'gh api repos/o/r/pulls/7 -X PATCH',
+      'gh api repos/o/r/pulls/7 -XPATCH',
+      'gh api repos/o/r/pulls/7 --method PATCH',
+      'gh api repos/o/r/pulls/7 --method=POST',
+      'gh api repos/o/r/pulls/7 --input -',
+      'gh api repos/o/r/pulls/7 --input=body.json',
+      'gh api repos/o/r/pulls/7 -f body=x',
+      'gh api repos/o/r/pulls/7 -fbody=x',
+      'gh api repos/o/r/pulls/7 -F body=@body.json',
+      'gh api repos/o/r/pulls/7 --field body=x',
+      'gh api repos/o/r/pulls/7 --raw-field body=x',
+      'gh api repos/o/r/pulls/7/merge -X PUT',
+      "gh api repos/o/r/pulls/7/requested_reviewers -f 'reviewers[]=user-1'",
+      'gh api repos/o/r/pulls/comments/31 -X PATCH',
+      'gh api repos/o/r/pulls/7/comments --input -',
+      // The publication endpoint stays a read unless it carries `--input`; a
+      // method alone is refused there too.
+      'gh api repos/o/r/pulls/7/reviews -X POST',
+      'gh api repos/o/r/pulls/7/reviews --method POST',
+      'gh api repos/o/r/pulls/7 > pr.json',
+      "gh api repos/o/r/pulls/7 --jq '.number' > pr.json",
+      'gh api repos/o/r/pulls/7\t-X PATCH',
+      'gh api repos/o/r/pulls/7\t--input -',
+      'gh api repos/o/r/pulls/7\t--field body=x',
+      'gh api repos/o/r/pulls/7\t> pr.json',
+    ]) {
+      expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('deny');
+    }
+
+    // A review body can name a short option or a method. The publication
+    // allowance decides the whole command, after the write rules, so the body
+    // cannot refuse it.
+    const reviewBody = [
+      '{',
+      '  "body": "Use `gh api -X GET`, not `curl -F` or `sort -f`.",',
+      '  "event": "COMMENT"',
+      '}',
+    ].join('\n');
+    expect(
+      resolveCommandGuardBashPermission(
+        permissions,
+        `gh api repos/o/r/pulls/7/reviews --input - << 'EOF'\n${reviewBody}\nEOF`
+      )
+    ).toBe('allow');
+
+    // A method flag before the endpoint matches no allow rule, so the command
+    // takes no decision and the review session rejects the prompt.
+    for (const command of [
+      'gh api -X PATCH repos/o/r/pulls/7',
+      'gh api --method DELETE repos/o/r/pulls/7',
+    ]) {
+      expect(resolveCommandGuardBashPermission(permissions, command), command).toBeUndefined();
     }
   });
 

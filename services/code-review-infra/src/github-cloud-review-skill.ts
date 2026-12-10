@@ -1,5 +1,5 @@
 export const GITHUB_CLOUD_REVIEW_SKILL_NAME = 'github-cloud-review';
-export const GITHUB_CLOUD_REVIEW_SKILL_VERSION = '3';
+export const GITHUB_CLOUD_REVIEW_SKILL_VERSION = '4';
 
 const rawMarkdown = `---
 name: github-cloud-review
@@ -21,6 +21,7 @@ Use only these allowed command forms for GitHub state:
 
 \`\`\`bash
 gh pr view <PR> --repo <OWNER>/<REPO> --json number,title,body,author,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,url
+gh api repos/<OWNER>/<REPO>/pulls/<PR> --jq '{number,title,body,state,draft,base_ref:.base.ref,base_sha:.base.sha,head_ref:.head.ref,head_sha:.head.sha,html_url}'
 gh pr diff <PR> --repo <OWNER>/<REPO> --name-only
 gh pr diff <PR> --repo <OWNER>/<REPO> --patch --color never
 gh api repos/<OWNER>/<REPO>/pulls/<PR>/comments --paginate --jq '.[] | {id,path,subject_type,line,side,original_line,position,commit_id,original_commit_id,in_reply_to_id,user:.user.login,body}'
@@ -29,6 +30,8 @@ gh api repos/<OWNER>/<REPO>/pulls/<PR>/reviews --paginate --jq '.[] | {id,state,
 \`\`\`
 
 Every list read uses --paginate. Never assume the first 30 results are complete.
+
+\`gh pr view\` reads through GraphQL. When it fails with an HTTP 502 or another gateway error, read the same fields with the \`gh api\` pull form above.
 
 ## Reconcile Findings
 

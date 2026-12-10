@@ -64,7 +64,7 @@ const CatalogSchema = z.object({
       opencode: z
         .object({
           prompt: z.string().nullish(),
-          ai_sdk_provider: z.string().nullish(),
+          ai_sdk_provider: z.string().nullable().catch(null).optional(),
           reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
           variants: z
             .record(

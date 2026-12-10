@@ -151,6 +151,7 @@ describe('platform catalog expansion', () => {
           id: 'vendor/malformed',
           opencode: {
             reasoning_options: 'nope',
+            ai_sdk_provider: 7,
             variants: { high: { reasoning: { effort: 'high' } } },
           },
         },

@@ -47,6 +47,7 @@ import {
   publicCustomRouterDecision,
 } from './custom-router-decision';
 import {
+  findConfiguredUnavailableModelIds,
   findServingCustomRouter,
   findCustomRouterById,
   type CustomRouterOwner,
@@ -203,19 +204,25 @@ export const publicDecideHandler = publicHandler(async c => {
       })
     ),
   ];
-  const policyDeniedModelIds =
-    caller.organizationId === null
-      ? []
-      : await deniedOrganizationModelIds(
-          c.env,
-          {
-            userId: caller.userId,
-            organizationId: caller.organizationId,
-            modelIds: gatewayModelIds,
-            ...(caller.organizationBot ? { organizationBot: true } : {}),
-          },
-          requestContext(c)
-        );
+  let policyDeniedModelIds: readonly string[] | null;
+  if (caller.organizationId === null) {
+    if (gatewayModelIds.length === 0) {
+      policyDeniedModelIds = [];
+    } else {
+      const unavailable = new Set(await findConfiguredUnavailableModelIds(c.env));
+      policyDeniedModelIds = gatewayModelIds.filter(id => unavailable.has(id));
+    }
+  } else {
+    policyDeniedModelIds = await deniedOrganizationModelIds(
+      c.env,
+      {
+        userId: caller.userId,
+        organizationId: caller.organizationId,
+        modelIds: gatewayModelIds,
+      },
+      requestContext(c)
+    );
+  }
   // An unreadable policy admits no gateway entry. The listed client entries can still serve;
   // without one the request is retryable, not a permanently unavailable router.
   if (

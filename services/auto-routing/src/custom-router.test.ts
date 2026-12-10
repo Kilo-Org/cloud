@@ -58,6 +58,7 @@ import { STS_ENV, stsBearer, stsJwks } from './test-support/sts-request-auth';
 const findCustomRouter = vi.hoisted(() => vi.fn());
 const findServingCustomRouter = vi.hoisted(() => vi.fn());
 const findCustomRouterById = vi.hoisted(() => vi.fn());
+const findConfiguredUnavailableModelIds = vi.hoisted(() => vi.fn());
 const classifyNormalizedInput = vi.hoisted(() => vi.fn());
 const findEffectiveOrganizationMemberRole = vi.hoisted(() => vi.fn());
 const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
@@ -85,6 +86,7 @@ vi.mock('./custom-router-store', async importOriginal => ({
   findCustomRouter,
   findServingCustomRouter,
   findCustomRouterById,
+  findConfiguredUnavailableModelIds,
 }));
 
 vi.mock('./model-classifier', async importOriginal => ({
@@ -532,6 +534,7 @@ beforeEach(() => {
     return router ? { router, aliasTargets: new Map([[ALIAS, NEW_TARGET]]) } : null;
   });
   findCustomRouterById.mockReset().mockResolvedValue(customRouter());
+  findConfiguredUnavailableModelIds.mockReset().mockResolvedValue([]);
   findEffectiveOrganizationMemberRole.mockReset().mockResolvedValue('member');
   admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
   findOrganizationMemberBalanceRow.mockReset().mockResolvedValue(memberBalanceRow());
@@ -768,6 +771,13 @@ describe('public custom router decide', () => {
       subtaskType: null,
       tableVersion: 'custom-table-1',
     });
+  });
+
+  it('filters configured unavailable models from personal CLI custom router decisions', async () => {
+    findConfiguredUnavailableModelIds.mockResolvedValue([SONNET]);
+    const { decision } = await decisionOf(await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody()));
+    expect(decision.model).not.toBe(SONNET);
+    expect(decision.entry.kind).toBe('gateway');
   });
 
   it('serves the live alias with the fallback marker when the pinned target retired', async () => {

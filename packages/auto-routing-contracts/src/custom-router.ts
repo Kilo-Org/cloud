@@ -1255,7 +1255,6 @@ export const AutoRoutingDeniedModelsRequestSchema = z.object({
   userId: z.string().trim().min(1),
   organizationId: z.uuid(),
   modelIds: z.array(ModelIdSchema).max(MAX_DENIED_MODEL_CANDIDATES),
-  organizationBot: z.boolean().optional(),
 });
 export type AutoRoutingDeniedModelsRequest = z.infer<typeof AutoRoutingDeniedModelsRequestSchema>;
 

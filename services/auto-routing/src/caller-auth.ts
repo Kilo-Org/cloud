@@ -89,7 +89,6 @@ export type Caller = {
   // The request's organization context; null for a personal request.
   organizationId: string | null;
   organizationRole: OrganizationRole | null;
-  organizationBot?: boolean;
   userBalanceMicrodollars: number;
   db: WorkerDb;
 };
@@ -262,7 +261,6 @@ export async function authenticateCaller(
     userId,
     organizationId,
     organizationRole,
-    ...(legacyPayload?.botId === 'organization-bot-key' ? { organizationBot: true } : {}),
     userBalanceMicrodollars: accountBalanceMicrodollars(user),
     db,
   };

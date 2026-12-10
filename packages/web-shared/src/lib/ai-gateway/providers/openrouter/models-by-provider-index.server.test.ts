@@ -9,7 +9,7 @@ import type {
 import {
   buildDataCollectionRequiredModelIds,
   buildModelIdToProviderSlugsIndex,
-  buildModelPrivacyProviderSlugsIndex,
+  buildModelNonTrainingProviderSlugsIndex,
   createModelsByProviderIndexLoader,
   getEndpointProviderSlugs,
   narrowProviderSlugsToVariant,
@@ -194,8 +194,8 @@ describe('buildDataCollectionRequiredModelIds', () => {
   });
 });
 
-describe('buildModelPrivacyProviderSlugsIndex', () => {
-  it('tracks non-training and ZDR provider slugs separately per model variant', () => {
+describe('buildModelNonTrainingProviderSlugsIndex', () => {
+  it('tracks non-training provider slugs per model variant and skips byokOnly providers', () => {
     const snapshot = makeSnapshot();
     snapshot.providers = [
       {
@@ -232,20 +232,11 @@ describe('buildModelPrivacyProviderSlugsIndex', () => {
       },
     ];
 
-    const index = buildModelPrivacyProviderSlugsIndex(snapshot);
+    const index = buildModelNonTrainingProviderSlugsIndex(snapshot);
 
-    expect(index.get('vendor/mixed')).toEqual({
-      nonTraining: new Set(['deepinfra']),
-      zdr: new Set(),
-    });
-    expect(index.get('vendor/zdr-ok')).toEqual({
-      nonTraining: new Set(['fireworks']),
-      zdr: new Set(['fireworks']),
-    });
-    expect(index.get('vendor/all-train')).toEqual({
-      nonTraining: new Set(),
-      zdr: new Set(),
-    });
+    expect(index.get('vendor/mixed')).toEqual(new Set(['deepinfra']));
+    expect(index.get('vendor/zdr-ok')).toEqual(new Set(['fireworks']));
+    expect(index.get('vendor/all-train')).toEqual(new Set());
   });
 });
 

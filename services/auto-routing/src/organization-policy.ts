@@ -136,12 +136,7 @@ export async function deniedOrganizationModelIds(
     return null;
   }
   const modelIds = [...new Set(request.modelIds)].sort();
-  const key = JSON.stringify([
-    request.organizationId,
-    request.userId,
-    Boolean(request.organizationBot),
-    modelIds,
-  ]);
+  const key = JSON.stringify([request.organizationId, request.userId, modelIds]);
   const now = Date.now();
   const hit = deniedModelsCache.get(key);
   if (hit && hit.expiresAt > now) return hit.value;

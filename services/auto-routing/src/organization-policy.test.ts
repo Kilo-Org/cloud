@@ -202,15 +202,4 @@ describe('organization policy cache', () => {
     expect(await deniedOrganizationModelIds(env, request)).toEqual([]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
-
-  it('separates organizationBot cache entries from member entries for the same userId', async () => {
-    fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer(['member/denied']));
-    fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer(['bot/denied']));
-
-    await expect(deniedOrganizationModelIds(env, request)).resolves.toEqual(['member/denied']);
-    await expect(
-      deniedOrganizationModelIds(env, { ...request, organizationBot: true })
-    ).resolves.toEqual(['bot/denied']);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
 });

@@ -10,14 +10,17 @@ import {
   getWorkerDb,
   type AutoRoutingCustomRouter,
 } from '@kilocode/db';
-import { LatestAliasTargetsConfigSchema } from '@kilocode/db/schema-types';
+import {
+  GatewayModelListConfigSchema,
+  LatestAliasTargetsConfigSchema,
+} from '@kilocode/db/schema-types';
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 
 // The web app owns writes; a saved edit reaches every isolate within this TTL.
 const CUSTOM_ROUTER_CACHE_TTL_MS = 30_000;
 const CUSTOM_ROUTER_CACHE_LIMIT = 2_000;
-
+const UNAVAILABLE_MODELS_CACHE_TTL_MS = 60_000;
 export type CustomRouterOwner = { type: OwnerType; id: string };
 
 type CacheEntry = {
@@ -30,11 +33,15 @@ type CacheEntry = {
 };
 
 const cache = new Map<string, CacheEntry>();
+let unavailableModelsCache: { expiresAt: number; value: readonly string[] } | undefined;
+let unavailableModelsInFlight: Promise<readonly string[]> | undefined;
 
 let readSequence = 0;
 
 export function clearCustomRouterCache(): void {
   cache.clear();
+  unavailableModelsCache = undefined;
+  unavailableModelsInFlight = undefined;
 }
 
 export function toCustomRouterDefinition(row: AutoRoutingCustomRouter): CustomRouterDefinition {
@@ -260,4 +267,43 @@ export function findCustomRouterById(
   return cached(`id:${routerId}`, () =>
     queryRouter(env, eq(auto_routing_custom_routers.id, routerId))
   );
+}
+
+/**
+ * Operator-configured unavailable gateway model ids from `ai_gateway_config.unavailable_models`.
+ * Fails open to `[]` if the config row is absent, invalid, or temporarily unreadable so personal
+ * CLI decisions do not stall on an optional config table; gateway redemption still enforces it.
+ */
+export async function findConfiguredUnavailableModelIds(
+  env: Pick<Env, 'HYPERDRIVE'>
+): Promise<readonly string[]> {
+  const now = Date.now();
+  if (unavailableModelsCache && unavailableModelsCache.expiresAt > now) {
+    return unavailableModelsCache.value;
+  }
+  if (unavailableModelsInFlight) return unavailableModelsInFlight;
+  unavailableModelsInFlight = (async () => {
+    try {
+      const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 });
+      const [row] = await db
+        .select({ unavailableModels: ai_gateway_config.unavailable_models })
+        .from(ai_gateway_config)
+        .where(eq(ai_gateway_config.id, 1))
+        .limit(1);
+      const parsed = row?.unavailableModels
+        ? GatewayModelListConfigSchema.safeParse(row.unavailableModels)
+        : null;
+      const value = parsed?.success ? parsed.data.models : [];
+      unavailableModelsCache = {
+        expiresAt: Date.now() + UNAVAILABLE_MODELS_CACHE_TTL_MS,
+        value,
+      };
+      return value;
+    } catch {
+      return unavailableModelsCache?.value ?? [];
+    } finally {
+      unavailableModelsInFlight = undefined;
+    }
+  })();
+  return unavailableModelsInFlight;
 }

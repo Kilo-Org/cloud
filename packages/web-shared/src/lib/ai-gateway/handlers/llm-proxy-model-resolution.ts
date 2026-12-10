@@ -262,6 +262,7 @@ async function autoRoutingDenials(
             zdr: ctx.effectivePrivacy.zdr === true,
             policy: groupPolicy,
             requestProvider: ctx.request.body.provider,
+            apiKind: ctx.request.kind,
             memo,
           })
         : [],

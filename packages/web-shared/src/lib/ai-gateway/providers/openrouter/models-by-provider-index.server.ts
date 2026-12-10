@@ -18,28 +18,18 @@ import {
   openRouterToVercelInferenceProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
-import {
-  modelRetainsPrompts,
-  modelTrains,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
+import { modelTrains } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { desc } from 'drizzle-orm';
 
 export type ModelIdToProviderSlugsIndex = ReadonlyMap<string, ReadonlySet<string>>;
 
-export type ModelPrivacyProviderSlugs = {
-  /** Kilo-route provider slugs that serve the model without prompt training. */
-  nonTraining: ReadonlySet<string>;
-  /** Kilo-route provider slugs that serve the model with ZDR (no training and no prompt retention). */
-  zdr: ReadonlySet<string>;
-};
-
-export type ModelPrivacyProviderSlugsIndex = ReadonlyMap<string, ModelPrivacyProviderSlugs>;
+export type ModelNonTrainingProviderSlugsIndex = ReadonlyMap<string, ReadonlySet<string>>;
 
 type ProviderIndexCacheState = {
   expiresAtMs: number;
   index: ModelIdToProviderSlugsIndex;
-  modelPrivacyProviderSlugs: ModelPrivacyProviderSlugsIndex;
+  modelNonTrainingProviderSlugs: ModelNonTrainingProviderSlugsIndex;
   dataCollectionRequiredModelIds: ReadonlySet<string>;
 };
 
@@ -127,27 +117,28 @@ export function buildModelIdToProviderSlugsIndex(
 
 /**
  * Per exact gateway model variant id, the Kilo-route provider slugs that guarantee
- * no prompt training and zero data retention. Models present in the snapshot with no
- * compliant providers have an empty set, distinguishing them from unindexed models.
+ * no prompt training. Models present in the snapshot with no non-training providers
+ * have an empty set, distinguishing them from unindexed models.
+ *
+ * Note: `models_by_provider` merges standard and ZDR endpoints under worst-case
+ * `retainsPrompts` semantics (see `withWorstProviderDataPolicy`), so snapshot
+ * `retainsPrompts` cannot be used to exclude ZDR-capable providers.
  */
-export function buildModelPrivacyProviderSlugsIndex(
+export function buildModelNonTrainingProviderSlugsIndex(
   snapshot: NormalizedOpenRouterResponse
-): Map<string, ModelPrivacyProviderSlugs> {
-  const index = new Map<string, { nonTraining: Set<string>; zdr: Set<string> }>();
+): Map<string, Set<string>> {
+  const index = new Map<string, Set<string>>();
   for (const provider of getKiloRouteProviders(snapshot)) {
     const providerSlug = normalizeInferenceProviderId(provider.slug);
     for (const model of provider.models) {
       const modelId = getSnapshotModelVariantId(model);
-      let entry = index.get(modelId);
-      if (!entry) {
-        entry = { nonTraining: new Set(), zdr: new Set() };
-        index.set(modelId, entry);
+      let slugs = index.get(modelId);
+      if (!slugs) {
+        slugs = new Set();
+        index.set(modelId, slugs);
       }
-      const trains = modelTrains(model, provider.dataPolicy.training);
-      const retains = modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts);
-      if (!trains) {
-        entry.nonTraining.add(providerSlug);
-        if (!retains) entry.zdr.add(providerSlug);
+      if (!modelTrains(model, provider.dataPolicy.training)) {
+        slugs.add(providerSlug);
       }
     }
   }
@@ -161,11 +152,9 @@ export function buildModelPrivacyProviderSlugsIndex(
 export function buildDataCollectionRequiredModelIds(
   snapshot: NormalizedOpenRouterResponse
 ): Set<string> {
-  const privacyIndex = buildModelPrivacyProviderSlugsIndex(snapshot);
+  const nonTrainingIndex = buildModelNonTrainingProviderSlugsIndex(snapshot);
   return new Set(
-    [...privacyIndex]
-      .filter(([, slugs]) => slugs.nonTraining.size === 0)
-      .map(([modelId]) => modelId)
+    [...nonTrainingIndex].filter(([, slugs]) => slugs.size === 0).map(([modelId]) => modelId)
   );
 }
 
@@ -187,18 +176,18 @@ export function createModelsByProviderIndexLoader(options: ProviderIndexLoaderOp
       try {
         const snapshot = await options.fetchSnapshot().catch(() => undefined);
 
-        const modelPrivacyProviderSlugs = snapshot
-          ? buildModelPrivacyProviderSlugsIndex(snapshot)
-          : new Map<string, ModelPrivacyProviderSlugs>();
+        const modelNonTrainingProviderSlugs = snapshot
+          ? buildModelNonTrainingProviderSlugsIndex(snapshot)
+          : new Map<string, ReadonlySet<string>>();
         return {
           // A failed read retries on the next call so an empty data-collection
           // set does not stick for the TTL; callers fall back to best-effort checks.
           expiresAtMs: snapshot ? options.nowMs() + options.ttlMs : options.nowMs(),
           index: snapshot ? buildModelIdToProviderSlugsIndex(snapshot) : new Map(),
-          modelPrivacyProviderSlugs,
+          modelNonTrainingProviderSlugs,
           dataCollectionRequiredModelIds: new Set(
-            [...modelPrivacyProviderSlugs]
-              .filter(([, slugs]) => slugs.nonTraining.size === 0)
+            [...modelNonTrainingProviderSlugs]
+              .filter(([, slugs]) => slugs.size === 0)
               .map(([modelId]) => modelId)
           ),
         };
@@ -219,8 +208,8 @@ export function createModelsByProviderIndexLoader(options: ProviderIndexLoaderOp
     return (await loadState()).dataCollectionRequiredModelIds;
   }
 
-  async function getModelPrivacyProviderSlugsIndex(): Promise<ModelPrivacyProviderSlugsIndex> {
-    return (await loadState()).modelPrivacyProviderSlugs;
+  async function getModelNonTrainingProviderSlugsIndex(): Promise<ModelNonTrainingProviderSlugsIndex> {
+    return (await loadState()).modelNonTrainingProviderSlugs;
   }
 
   async function getProviderSlugsForModels(
@@ -283,7 +272,7 @@ export function createModelsByProviderIndexLoader(options: ProviderIndexLoaderOp
     getProviderSlugsForModel,
     getProviderSlugsForModels,
     getDataCollectionRequiredModelIds,
-    getModelPrivacyProviderSlugsIndex,
+    getModelNonTrainingProviderSlugsIndex,
   };
 }
 
@@ -327,6 +316,6 @@ export async function getDataCollectionRequiredModelIds(): Promise<ReadonlySet<s
   return defaultLoader.getDataCollectionRequiredModelIds();
 }
 
-export async function getModelPrivacyProviderSlugsIndex(): Promise<ModelPrivacyProviderSlugsIndex> {
-  return defaultLoader.getModelPrivacyProviderSlugsIndex();
+export async function getModelNonTrainingProviderSlugsIndex(): Promise<ModelNonTrainingProviderSlugsIndex> {
+  return defaultLoader.getModelNonTrainingProviderSlugsIndex();
 }

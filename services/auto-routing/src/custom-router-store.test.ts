@@ -9,6 +9,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import {
   clearCustomRouterCache,
+  findConfiguredUnavailableModelIds,
   findCustomRouter,
   findServingCustomRouter,
   hasGatewayAlias,
@@ -18,6 +19,7 @@ const state = vi.hoisted(() => ({
   rows: [] as unknown[],
   observedAtMs: 1_766_000_000_000 as number | null,
   aliasTargets: null as unknown,
+  unavailableModels: null as unknown,
   selections: [] as unknown[],
   reads: 0,
   /** Held until resolved so a test can decide which read finishes first. */
@@ -41,12 +43,22 @@ vi.mock('@kilocode/db', async importOriginal => {
       return {
         select: (fields?: unknown) => {
           state.selections.push(fields);
-          const freshness = fields !== undefined;
+          const isUnavailableRead =
+            fields !== undefined &&
+            typeof fields === 'object' &&
+            fields !== null &&
+            'unavailableModels' in fields;
+          const freshness = fields !== undefined && !isUnavailableRead;
           const joined = () => ({
             where: () => ({
               limit: async () => {
                 if (hold) await hold;
                 if (fail) throw fail;
+                if (isUnavailableRead) {
+                  return state.unavailableModels === null
+                    ? []
+                    : [{ unavailableModels: state.unavailableModels }];
+                }
                 return rows.map(item =>
                   freshness
                     ? {
@@ -281,5 +293,19 @@ describe('serving definition read', () => {
     state.rows = [storedRow([aliasEntry])];
     state.observedAtMs = null;
     await expect(findServingCustomRouter(env, OWNER, 'mine')).rejects.toThrow('no database clock');
+  });
+});
+
+describe('findConfiguredUnavailableModelIds', () => {
+  it('reads, caches within TTL, and fails open on database errors', async () => {
+    state.unavailableModels = { models: ['inception/mercury-3'] };
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['inception/mercury-3']);
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['inception/mercury-3']);
+    expect(state.reads).toBe(1);
+
+    clearCustomRouterCache();
+    state.unavailableModels = null;
+    state.failRead = new Error('db unavailable');
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual([]);
   });
 });

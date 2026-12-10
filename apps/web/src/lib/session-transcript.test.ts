@@ -538,6 +538,7 @@ describe('readSessionTranscriptForDisplay', () => {
       incompleteMessageCount: 3,
     });
     expect(read.failures.map(failure => failure.source)).toEqual([]);
+    expect(fetchCloudAgentSessionHistory).toHaveBeenCalled();
     expect(fetchSessionMessagesPage).toHaveBeenCalled();
   });
 
@@ -550,11 +551,11 @@ describe('readSessionTranscriptForDisplay', () => {
     ]);
     jest.mocked(fetchCloudAgentSessionHistory).mockResolvedValue({
       messages: [],
-      omittedItemCount: 2,
+      omittedItemCount: 3,
     } as never);
     jest.mocked(fetchSessionMessagesPage).mockResolvedValue({
       kiloSessionId: session.sessionId,
-      history: { messages: [], nextCursor: null, omittedItemCount: 3 },
+      history: { messages: [], nextCursor: null, omittedItemCount: 2 },
     } as never);
 
     const read = await readSessionTranscriptForDisplay(readSession);
@@ -604,6 +605,9 @@ describe('readSessionTranscriptForDisplay', () => {
   });
 
   it('keeps the omitted count when every mirror fails or reports omissions only', async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ error: { code: 'session_not_found' } }, { status: 404 })
+    );
     jest.mocked(fetchSessionSnapshot).mockRejectedValue(new Error('export unavailable'));
     jest.mocked(fetchCloudAgentSessionHistory).mockResolvedValue({
       messages: [],

@@ -3745,6 +3745,7 @@ describe('codeReviewRouter.getSessionMessages V2 authorization', () => {
       kiloSessionId: 'ses_omitted_only',
       history: { messages: [], nextCursor: null, omittedItemCount: 2 },
     });
+    mockLogExceptInTest.mockClear();
     const caller = await createCallerForUser(memberUser.id);
 
     const result = await caller.codeReviews.getSessionMessages({ reviewId: review.id });
@@ -3755,6 +3756,15 @@ describe('codeReviewRouter.getSessionMessages V2 authorization', () => {
         { eventType: 'status', message: 'Transcript incomplete: 2 messages have missing content.' },
       ],
     });
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      [
+        JSON.stringify({
+          event: 'code_review_session_log_read',
+          outcome: 'incomplete',
+          failedSources: ['transcript'],
+        }),
+      ],
+    ]);
   });
 
   it('denies outsiders and rechecks viewer membership on every transcript read', async () => {

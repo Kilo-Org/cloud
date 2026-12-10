@@ -132,7 +132,10 @@ export type SessionTranscriptReadFailure = {
 export type SessionTranscriptRead = {
   /** Display messages in conversation order. Empty only when no mirror has messages. */
   messages: SessionMessage[];
-  /** The largest missing-content count any mirror reported; 0 when none. */
+  /**
+   * Missing-content count to show. When a mirror returns messages, that mirror's
+   * count; otherwise the largest count any mirror reported. 0 when none.
+   */
   incompleteMessageCount: number;
   /** Which mirror answered; `empty` when no readable mirror had messages. */
   source: 'sync' | 'ingest' | 'cloud-agent' | 'ingest-history' | 'empty';
@@ -150,7 +153,8 @@ export type SessionTranscriptRead = {
  * Cloud Agent DO (`workspace_` sessions) and then the bounded paged Session
  * Ingest history the web transcript uses. An answer that reports omitted content
  * without messages keeps its count and does not end the chain, because another
- * mirror can still hold the rows. `null` is a Session Sync tombstone and stays
+ * mirror can still hold the rows; if no mirror returns messages, the largest
+ * count seen is returned. `null` is a Session Sync tombstone and stays
  * empty: a deleted session is never resurrected from another mirror.
  */
 export async function readSessionTranscriptForDisplay(

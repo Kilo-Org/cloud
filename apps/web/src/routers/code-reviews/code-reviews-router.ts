@@ -911,6 +911,19 @@ export const codeReviewRouter = createTRPCRouter({
               )}`
             );
           }
+          if (
+            read.messages.length === 0 &&
+            read.incompleteMessageCount > 0 &&
+            read.failures.length > 0
+          ) {
+            logExceptInTest(
+              JSON.stringify({
+                event: 'code_review_session_log_read',
+                outcome: 'incomplete',
+                failedSources: read.failures.map(failure => failure.source),
+              })
+            );
+          }
           if (read.source === 'cloud-agent' || read.source === 'ingest-history') {
             logExceptInTest(
               JSON.stringify({

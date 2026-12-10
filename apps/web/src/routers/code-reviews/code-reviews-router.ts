@@ -5,7 +5,7 @@
  * Supports both organization and personal user code reviews.
  */
 
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES, KWF_INTERNAL_BOT_GRANT } from '@kilocode/uts-contracts';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import {
   organizationMemberProcedure,
@@ -636,7 +636,12 @@ export const codeReviewRouter = createTRPCRouter({
       try {
         const review = await getCodeReviewById(input.reviewId);
 
-        if (!review) {
+        if (
+          !review ||
+          (ctx.userBearerClientId === KWF_INTERNAL_BOT_GRANT.workload &&
+            ctx.signedOrganizationId !== undefined &&
+            review.owned_by_organization_id !== ctx.signedOrganizationId)
+        ) {
           throw new TRPCError({
             code: 'NOT_FOUND',
             message: 'Code review not found',

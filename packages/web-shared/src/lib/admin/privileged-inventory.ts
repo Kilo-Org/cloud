@@ -1188,6 +1188,10 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' },
+      {
+        snippet: 'if(internalBot&&user&&(!user.is_bot||user.is_admin||user.is_super_admin))',
+        use: 'guard',
+      },
     ],
   },
   {

@@ -152,27 +152,22 @@ export async function verifyGatewayUtsBearer(
   return decideGatewayUtsAccess(
     result,
     scope,
-    chat && {
-      requestedOrganizationId: chat.requestedOrganizationId,
-      allowBot: chat.allowBot,
-      allowBotRuntime: chat.allowBotRuntime,
-      allowCi: chat.allowCi,
-      allowCiBot: chat.allowCiBot,
-      watch: chat.watch,
-    },
-    chat && {
-      requestedOrganizationId: chat.requestedOrganizationId,
-      attest: async (userId, authorizationId, resourceId) =>
-        chat.proof !== null &&
-        verifyRuntimeProxyAttestation({
-          value: chat.proof,
-          secret: await readNextAuthSecret(),
-          audience: KILO_GATEWAY_AUDIENCE,
-          userId,
-          authorizationId,
-          resourceId,
-          bearer: chat.bearer,
-        }),
-    }
+    chat,
+    chat && chat.allowBotRuntime !== false
+      ? {
+          requestedOrganizationId: chat.requestedOrganizationId,
+          attest: async (userId, authorizationId, resourceId) =>
+            chat.proof !== null &&
+            verifyRuntimeProxyAttestation({
+              value: chat.proof,
+              secret: await readNextAuthSecret(),
+              audience: KILO_GATEWAY_AUDIENCE,
+              userId,
+              authorizationId,
+              resourceId,
+              bearer: chat.bearer,
+            }),
+        }
+      : undefined
   );
 }

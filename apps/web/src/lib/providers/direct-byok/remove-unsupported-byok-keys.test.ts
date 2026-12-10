@@ -32,24 +32,31 @@ describe('removeUnsupportedByokKeys', () => {
     return rows.map(row => row.provider_id).sort();
   }
 
-  test('deletes user-managed keys of removed providers and keeps supported, private, and coding plan keys', async () => {
+  test('deletes user-managed keys of removed providers and keeps supported, private, coding plan, and recent keys', async () => {
     const organization = await createTestOrganization('Org', userId, 0);
-    await db.insert(byok_api_keys).values([
-      { kilo_user_id: userId, provider_id: 'anthropic', created_by: userId },
-      { kilo_user_id: userId, provider_id: 'zai-coding', created_by: userId },
-      { kilo_user_id: userId, provider_id: 'codestral', created_by: userId },
-      { kilo_user_id: userId, provider_id: 'openrouter', created_by: userId },
-      { kilo_user_id: userId, provider_id: 'removed-provider', created_by: userId },
-      {
-        kilo_user_id: userId,
-        provider_id: 'removed-plan-provider',
-        management_source: 'coding_plan',
-        created_by: userId,
-      },
-      { organization_id: organization.id, provider_id: 'private-a1b2c3d4e5', created_by: userId },
-      { organization_id: organization.id, provider_id: 'vercel-ai-gateway', created_by: userId },
-      { organization_id: organization.id, provider_id: 'removed-provider', created_by: userId },
-    ]);
+    const created_at = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+    await db.insert(byok_api_keys).values(
+      [
+        { kilo_user_id: userId, provider_id: 'anthropic' },
+        { kilo_user_id: userId, provider_id: 'zai-coding' },
+        { kilo_user_id: userId, provider_id: 'codestral' },
+        { kilo_user_id: userId, provider_id: 'openrouter' },
+        { kilo_user_id: userId, provider_id: 'removed-provider' },
+        {
+          kilo_user_id: userId,
+          provider_id: 'removed-plan-provider',
+          management_source: 'coding_plan' as const,
+        },
+        { organization_id: organization.id, provider_id: 'private-a1b2c3d4e5' },
+        { organization_id: organization.id, provider_id: 'vercel-ai-gateway' },
+        { organization_id: organization.id, provider_id: 'removed-provider' },
+      ].map(row => ({ ...row, created_at, created_by: userId }))
+    );
+    await db.insert(byok_api_keys).values({
+      kilo_user_id: userId,
+      provider_id: 'recent-removed-provider',
+      created_by: userId,
+    });
 
     await expect(removeUnsupportedByokKeys()).resolves.toEqual([
       'removed-provider',
@@ -60,6 +67,7 @@ describe('removeUnsupportedByokKeys', () => {
       'anthropic',
       'codestral',
       'openrouter',
+      'recent-removed-provider',
       'removed-plan-provider',
       'zai-coding',
     ]);

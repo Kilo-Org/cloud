@@ -250,6 +250,145 @@ describe('session live-state publications', () => {
     });
   });
 
+  it('settles a cancelled status reopen and does not open it again', async () => {
+    const { stub } = await fixture();
+    await runInDurableObject(stub, async (instance, state) => {
+      const chat = new WebSocketPair();
+      state.acceptWebSocket(chat[1], ['stream']);
+      const statusStreamFetches: string[] = [];
+      let sandboxSide: WebSocket | null = null;
+      (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
+        fetch: async (request: Request) => {
+          statusStreamFetches.push(request.url);
+          const upstream = new WebSocketPair();
+          sandboxSide = upstream[1];
+          sandboxSide.accept();
+          return new Response(null, { status: 101, webSocket: upstream[0] });
+        },
+        getStatusSnapshot: async () => unavailableSnapshot,
+      });
+      const session = instance as unknown as {
+        openSandboxStatusSubscription: () => Promise<void>;
+        closeSandboxStatusSubscriptionIfIdle: () => void;
+        sandboxStatusSubscription: WebSocket | null;
+        sandboxStatusRetryTimer: ReturnType<typeof setTimeout> | null;
+        sandboxStatusRetryResolve: ((fire: boolean) => void) | null;
+      };
+
+      await session.openSandboxStatusSubscription();
+      expect(statusStreamFetches).toHaveLength(1);
+
+      // The sandbox closes the proxy while the chat socket is still open: one reopen is armed.
+      if (sandboxSide === null) throw new Error('Missing sandbox side socket');
+      (sandboxSide as WebSocket).close(1000, 'proxy closed');
+      await waitFor(async () => session.sandboxStatusRetryTimer !== null, 'the reopen timer');
+
+      // Wrap the promise's own resolver, so a cancel that only clears the timer is visible.
+      let settledWith: boolean | undefined;
+      const settle = session.sandboxStatusRetryResolve;
+      if (settle === null) throw new Error('Missing reopen resolver');
+      session.sandboxStatusRetryResolve = fire => {
+        settledWith = fire;
+        settle(fire);
+      };
+
+      // The last chat socket closes inside the reopen delay.
+      chat[1].close(1000, 'chat closed');
+      session.closeSandboxStatusSubscriptionIfIdle();
+
+      expect(settledWith).toBe(false);
+      expect(session.sandboxStatusRetryTimer).toBeNull();
+      expect(session.sandboxStatusRetryResolve).toBeNull();
+
+      await new Promise(resolve => setTimeout(resolve, 2_200));
+      expect(statusStreamFetches).toHaveLength(1);
+    });
+  }, 15_000);
+
+  it('settles a pending status reopen on session teardown', async () => {
+    const { stub } = await fixture();
+    const statusStreamFetches: string[] = [];
+    await runInDurableObject(stub, async (instance, state) => {
+      const chat = new WebSocketPair();
+      state.acceptWebSocket(chat[1], ['stream']);
+      let sandboxSide: WebSocket | null = null;
+      (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
+        fetch: async (request: Request) => {
+          statusStreamFetches.push(request.url);
+          const upstream = new WebSocketPair();
+          sandboxSide = upstream[1];
+          sandboxSide.accept();
+          return new Response(null, { status: 101, webSocket: upstream[0] });
+        },
+        getStatusSnapshot: async () => unavailableSnapshot,
+        release: async () => undefined,
+        getAcceptedHandleIssuerLocator: async () => null,
+      });
+      const session = instance as unknown as {
+        openSandboxStatusSubscription: () => Promise<void>;
+        sandboxStatusSubscription: WebSocket | null;
+        sandboxStatusRetryTimer: ReturnType<typeof setTimeout> | null;
+        sandboxStatusRetryResolve: ((fire: boolean) => void) | null;
+      };
+
+      await session.openSandboxStatusSubscription();
+      if (sandboxSide === null) throw new Error('Missing sandbox side socket');
+      (sandboxSide as WebSocket).close(1000, 'proxy closed');
+      await waitFor(async () => session.sandboxStatusRetryTimer !== null, 'the reopen timer');
+
+      let settledWith: boolean | undefined;
+      const settle = session.sandboxStatusRetryResolve;
+      if (settle === null) throw new Error('Missing reopen resolver');
+      session.sandboxStatusRetryResolve = fire => {
+        settledWith = fire;
+        settle(fire);
+      };
+
+      await expect(instance.deleteSession()).resolves.toBe('deleted');
+
+      expect(settledWith).toBe(false);
+      expect(session.sandboxStatusRetryTimer).toBeNull();
+      expect(session.sandboxStatusRetryResolve).toBeNull();
+
+      await new Promise(resolve => setTimeout(resolve, 2_200));
+      expect(statusStreamFetches).toHaveLength(1);
+    });
+  }, 15_000);
+
+  it('reopens the status proxy once when the reopen delay elapses', async () => {
+    const { stub } = await fixture();
+    await runInDurableObject(stub, async (instance, state) => {
+      const chat = new WebSocketPair();
+      state.acceptWebSocket(chat[1], ['stream']);
+      const statusStreamFetches: string[] = [];
+      let sandboxSide: WebSocket | null = null;
+      (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
+        fetch: async (request: Request) => {
+          statusStreamFetches.push(request.url);
+          const upstream = new WebSocketPair();
+          sandboxSide = upstream[1];
+          sandboxSide.accept();
+          return new Response(null, { status: 101, webSocket: upstream[0] });
+        },
+        getStatusSnapshot: async () => unavailableSnapshot,
+      });
+      const session = instance as unknown as {
+        openSandboxStatusSubscription: () => Promise<void>;
+        sandboxStatusSubscription: WebSocket | null;
+        sandboxStatusRetryTimer: ReturnType<typeof setTimeout> | null;
+      };
+
+      await session.openSandboxStatusSubscription();
+      if (sandboxSide === null) throw new Error('Missing sandbox side socket');
+      (sandboxSide as WebSocket).close(1000, 'proxy closed');
+      await waitFor(async () => session.sandboxStatusRetryTimer !== null, 'the reopen timer');
+
+      await waitFor(async () => statusStreamFetches.length === 2, 'the reopen');
+      expect(session.sandboxStatusSubscription).not.toBeNull();
+      expect(session.sandboxStatusRetryTimer).toBeNull();
+    });
+  }, 15_000);
+
   it('does not arm an alarm for a due activity window without a registration', async () => {
     const { stub } = await fixture();
     await runInDurableObject(stub, async (instance, state) => {

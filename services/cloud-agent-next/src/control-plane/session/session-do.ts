@@ -1127,6 +1127,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private sandboxStatusSubscription: WebSocket | null = null;
   private sandboxStatusSubscriptionOpening = false;
   private sandboxStatusRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Settles the reopen task when its timer is cancelled; `false` skips the reopen. */
+  private sandboxStatusRetryResolve: ((fire: boolean) => void) | null = null;
   private sandboxStatusReopenAttempted = false;
   /** The Kilo v2 root's session card summary, published with the list status. */
   private readonly nativeLiveSummary: NativeLiveSummary;
@@ -5920,10 +5922,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.publishWakeupEnd(wakeup.id);
       this.publishWakeupState();
     }
-    if (this.sandboxStatusRetryTimer !== null) {
-      clearTimeout(this.sandboxStatusRetryTimer);
-      this.sandboxStatusRetryTimer = null;
-    }
+    this.cancelSandboxStatusReopen();
     this.sandboxStatusSubscription?.close(1001, 'Session deleted');
     this.sandboxStatusSubscription = null;
     for (const socket of this.ctx.getWebSockets())
@@ -6381,13 +6380,30 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.sandboxStatusRetryTimer !== null) return;
     if (!this.hasAttendingSandboxSocket()) return;
     this.sandboxStatusReopenAttempted = true;
-    const retry = new Promise<void>(resolve => {
+    const retry = new Promise<boolean>(resolve => {
+      this.sandboxStatusRetryResolve = resolve;
       this.sandboxStatusRetryTimer = setTimeout(() => {
         this.sandboxStatusRetryTimer = null;
-        resolve();
+        this.sandboxStatusRetryResolve = null;
+        resolve(true);
       }, SANDBOX_STATUS_REOPEN_DELAY_MS);
     });
-    this.ctx.waitUntil(retry.then(() => this.openSandboxStatusSubscription({ reopen: true })));
+    this.ctx.waitUntil(
+      retry.then(fire => (fire ? this.openSandboxStatusSubscription({ reopen: true }) : undefined))
+    );
+  }
+
+  /**
+   * Cancels the pending reopen and settles its waitUntil task. The timer is the
+   * only other resolver, so a cleared timer would leave that task pending.
+   */
+  private cancelSandboxStatusReopen(): void {
+    if (this.sandboxStatusRetryTimer === null) return;
+    clearTimeout(this.sandboxStatusRetryTimer);
+    this.sandboxStatusRetryTimer = null;
+    const resolve = this.sandboxStatusRetryResolve;
+    this.sandboxStatusRetryResolve = null;
+    resolve?.(false);
   }
 
   private onSandboxStatusFrame(data: unknown): void {
@@ -6432,10 +6448,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private closeSandboxStatusSubscriptionIfIdle(): void {
     if (this.hasAttendingSandboxSocket()) return;
-    if (this.sandboxStatusRetryTimer !== null) {
-      clearTimeout(this.sandboxStatusRetryTimer);
-      this.sandboxStatusRetryTimer = null;
-    }
+    this.cancelSandboxStatusReopen();
     const socket = this.sandboxStatusSubscription;
     this.sandboxStatusSubscription = null;
     socket?.close(1000, 'No attending workspace client');

@@ -25,7 +25,6 @@ export const usage: UsageRecordRequest = {
   metadata: {
     ...RoutingUsageMetadataSchema.parse({}),
     id: '3f2504e0-4f89-11d3-9a0c-0305e82c3301',
-    message_id: 'msg-1',
     created_at: '2026-08-05T10:11:12.945Z',
     http_x_forwarded_for: null,
     http_x_vercel_ip_city: null,

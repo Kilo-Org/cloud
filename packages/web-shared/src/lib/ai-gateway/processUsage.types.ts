@@ -291,7 +291,6 @@ export type UsageAccountingResult = {
 export type UsageMetaData = SharedUsageRecordFields &
   RoutingUsageMetadata & {
     id: string;
-    message_id: string;
     created_at: string;
     http_x_forwarded_for: string | null;
     http_x_vercel_ip_city: string | null;

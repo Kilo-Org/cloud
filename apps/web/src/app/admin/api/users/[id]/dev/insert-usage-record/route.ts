@@ -80,7 +80,6 @@ export const POST = auditedAdminRoute(
     const metadataFields: UsageMetaData = {
       ...RoutingUsageMetadataSchema.parse({}),
       id,
-      message_id: id,
       created_at,
       http_x_forwarded_for: null,
       http_x_vercel_ip_city: null,

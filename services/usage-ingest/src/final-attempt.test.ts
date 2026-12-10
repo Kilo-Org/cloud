@@ -101,7 +101,7 @@ describe('final delivery attempt', () => {
       delivery_attempts: 21,
       reason: 'http_error',
     });
-    for (const value of [usage.core.kilo_user_id, usage.metadata.message_id, WRITER_TEST_TOKEN]) {
+    for (const value of [usage.core.kilo_user_id, WRITER_TEST_TOKEN]) {
       expect(lines()[0]).not.toContain(value);
     }
   });

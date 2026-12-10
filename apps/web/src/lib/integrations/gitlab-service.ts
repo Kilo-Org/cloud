@@ -1216,49 +1216,7 @@ async function gitlabPrimaryCredential(
     : null;
 }
 
-/** The typed answer for a provider that rejects the connection's own credential. */
-const GITLAB_CREDENTIAL_REJECTED_MESSAGE =
-  'GitLab rejected the connected credential. Reconnect the GitLab integration and try again.';
-
-/**
- * A provider 401 anywhere in project credential provisioning is a reconnect problem, not a
- * server fault: the connection's own credential must be replaced before any provider call in
- * this path can succeed. Mapping it once, around the whole path, keeps every provider call — the
- * access-level pre-check and the token create and rotate calls — on the same typed answer.
- */
 async function provisionGitLabProjectAccessToken(
-  integration: PlatformIntegration,
-  projectId: string | number,
-  actor: GitLabCredentialActor,
-  enrollment: boolean,
-  assertLeaseOwned?: () => void,
-  signal?: AbortSignal
-): Promise<{ token: string; credentialId: string; credentialVersion: number }> {
-  try {
-    return await provisionGitLabProjectAccessTokenFromConnection(
-      integration,
-      projectId,
-      actor,
-      enrollment,
-      assertLeaseOwned,
-      signal
-    );
-  } catch (error) {
-    // The run's deadline is not a provider refusal: never classify it as one.
-    if (signal?.aborted || !(error instanceof GitLabAuthenticationError)) throw error;
-    logExceptInTest('[getOrCreateProjectAccessToken] GitLab rejected the connection credential', {
-      projectId,
-      status: error.statusCode,
-    });
-    throw new TRPCError({
-      code: 'UNAUTHORIZED',
-      message: GITLAB_CREDENTIAL_REJECTED_MESSAGE,
-      cause: error,
-    });
-  }
-}
-
-async function provisionGitLabProjectAccessTokenFromConnection(
   integration: PlatformIntegration,
   projectId: string | number,
   actor: GitLabCredentialActor,
@@ -1481,10 +1439,14 @@ async function provisionGitLabProjectAccessTokenFromConnection(
         if (error instanceof Error && error.name === 'GitLabRecoveryBusyError') throw error;
         // The run's deadline is not a provider refusal: start no replacement or settlement.
         if (signal?.aborted) throw error;
-        // A rejected connection credential is terminal: creating a replacement token needs the
-        // same credential, so never fall through to the settlement and create below. The
-        // provisioning wrapper maps it to the typed reconnect answer.
-        if (error instanceof GitLabAuthenticationError) throw error;
+        if (error instanceof GitLabAuthenticationError) {
+          throw new TRPCError({
+            code: 'UNAUTHORIZED',
+            message:
+              'GitLab rejected the connected credential. Reconnect the GitLab integration and try again.',
+            cause: error,
+          });
+        }
         if (error instanceof GitLabProjectAccessTokenPermissionError) {
           throw new TRPCError({
             code: 'FORBIDDEN',
@@ -1560,12 +1522,28 @@ async function provisionGitLabProjectAccessTokenFromConnection(
   const userToken = await getValidGitLabToken(integration, actor, signal);
   // Minting needs the connection's own credential to hold Maintainer on the project, so a caller
   // can never widen the connection to a project it does not administer.
-  const accessLevel = await fetchGitLabProjectAccessLevel(
-    userToken,
-    projectIdStr,
-    instanceUrl,
-    signal
-  );
+  let accessLevel: number | null;
+  try {
+    accessLevel = await fetchGitLabProjectAccessLevel(userToken, projectIdStr, instanceUrl, signal);
+  } catch (error) {
+    // A provider 401 while enrolling means the connection's own credential must be replaced
+    // before enabling can succeed. Only enrolment answers it here, and only for 401: a 403 is a
+    // role verdict that keeps its existing classification, and the runtime webhook path keeps
+    // its own answers unchanged.
+    if (enrollment && error instanceof GitLabAuthenticationError && error.statusCode === 401) {
+      logExceptInTest('[getOrCreateProjectAccessToken] GitLab rejected the connection credential', {
+        projectId,
+        status: error.statusCode,
+      });
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message:
+          'GitLab rejected the connected credential. Reconnect the GitLab integration and try again.',
+        cause: error,
+      });
+    }
+    throw error;
+  }
   signal?.throwIfAborted();
   if (accessLevel === null || accessLevel < GITLAB_ACCESS_LEVELS.MAINTAINER) {
     throw new TRPCError({
@@ -1658,6 +1636,14 @@ async function provisionGitLabProjectAccessTokenFromConnection(
   } catch (error) {
     // The run's deadline is not a provider refusal: never classify or settle around it.
     if (signal?.aborted) throw error;
+    if (error instanceof GitLabAuthenticationError) {
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message:
+          'GitLab rejected the connected credential. Reconnect the GitLab integration and try again.',
+        cause: error,
+      });
+    }
     if (error instanceof GitLabProjectAccessTokenPermissionError) {
       throw new TRPCError({
         code: 'FORBIDDEN',

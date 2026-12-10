@@ -48,11 +48,13 @@ const TIME_WINDOWS: TimeWindow[] = ['7d', '30d', '90d', 'all'];
 // Usage without a feature has no metadata row.
 const FEATURES = ['vscode-extension', 'cli', null, 'cloud-agent'];
 
-// The raw query's time expressions, whose PostgreSQL output the route returned as labels.
+// The raw query's time buckets, pinned to UTC, labelled as PostgreSQL printed them under a UTC
+// session.
 const TIME_SQL = {
-  day: 'DATE(mu.created_at)',
-  week: "DATE_TRUNC('week', mu.created_at)",
-  month: "DATE_TRUNC('month', mu.created_at)",
+  day: "to_char(mu.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')",
+  week: "to_char(date_trunc('week', mu.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') || ' 00:00:00+00'",
+  month:
+    "to_char(date_trunc('month', mu.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') || ' 00:00:00+00'",
 } as const;
 
 const OTHER_SQL = { model: 'mu.model', feature: 'f.feature' } as const;

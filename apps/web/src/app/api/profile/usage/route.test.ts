@@ -240,9 +240,10 @@ async function referenceUsage({
   const model = sql<
     string | null
   >`COALESCE(${microdollar_usage.requested_model}, ${microdollar_usage.model})`;
+  const utcDay = sql<string>`(${microdollar_usage.created_at} AT TIME ZONE 'UTC')::date`;
   return db
     .select({
-      date: sql<string>`DATE(${microdollar_usage.created_at})`,
+      date: utcDay,
       ...(groupByModel && { model }),
       total_cost: sql<number>`SUM(${microdollar_usage.cost})::float`,
       request_count: sql<number>`COUNT(*)::float`,
@@ -253,8 +254,8 @@ async function referenceUsage({
     })
     .from(microdollar_usage)
     .where(and(...conditions))
-    .groupBy(sql`DATE(${microdollar_usage.created_at})`, ...(groupByModel ? [model] : []))
-    .orderBy(desc(sql`DATE(${microdollar_usage.created_at})`), ...(groupByModel ? [model] : []));
+    .groupBy(utcDay, ...(groupByModel ? [model] : []))
+    .orderBy(desc(utcDay), ...(groupByModel ? [model] : []));
 }
 
 async function routeUsage(query: string): Promise<unknown[]> {

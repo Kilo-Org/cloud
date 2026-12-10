@@ -31,17 +31,12 @@ const CODE_REVIEW_ALLOWED_COMMANDS = [
   'jq',
   'gh pr diff',
   'gh pr view',
-  // The pull read covers every endpoint in the pull tree, because the matcher
-  // has no path-segment boundary. A plain `gh api` request is a GET, and the
-  // flags that carry a method or a request body are refused below, so only the
-  // read form of that tree resolves to allow. The review reads the PR metadata
-  // through this form when the GraphQL `gh pr view` call fails.
-  'gh api repos/*/pulls/*',
   'gh api repos/*/pulls/*/reviews',
   'gh api repos/*/pulls/*/comments',
   'gh api repos/*/issues/*/comments',
   'gh api repos/*/issues/*/comments --input*',
   'gh api repos/*/issues/comments/* -X PATCH*',
+  'gh api repos/*/pulls/*/reviews --input*',
   'glab mr diff',
   'glab mr view',
   'glab api --method POST *merge_requests/*/notes*',
@@ -57,6 +52,24 @@ const CODE_REVIEW_ALLOWED_COMMANDS = [
   'mkdir',
   'touch',
 ];
+
+export type GitHubPullRequestReadTarget = {
+  repo: string;
+  number: number;
+};
+
+// The pull read carries no argument. A rule is anchored at both ends of the
+// whole command text and has no argument boundary, so a rule with a trailing
+// wildcard would also admit a write flag, including a short-option bundle that
+// `gh` parses apart. The rule is therefore one exact command for the session's
+// own pull request, and any added argument matches no rule.
+const GITHUB_REPOSITORY_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+function githubPullRequestReadCommand(target: GitHubPullRequestReadTarget): string | undefined {
+  if (!GITHUB_REPOSITORY_NAME.test(target.repo)) return undefined;
+  if (!Number.isSafeInteger(target.number) || target.number <= 0) return undefined;
+  return `gh api repos/${target.repo}/pulls/${target.number}`;
+}
 
 const BITBUCKET_CODE_REVIEW_SHELL_SYNTAX_DENIES = [
   '*$*',
@@ -202,24 +215,6 @@ const CODE_REVIEW_DENIED_COMMAND_PATTERNS = [
   'gh api repos/*/pulls/*/comments --field*',
   'gh api repos/*/pulls/*/comments --raw-field*',
   'gh api repos/*/pulls/*/comments --input*',
-  // The pull read allows the whole pull tree, so these rules refuse the write
-  // forms for every endpoint in it. `--input` is the one flag that sends a
-  // request body without a method flag, so it is refused here, before the review
-  // publication form is allowed again; that allowance covers the publication
-  // command whatever its body holds. A `?` stands in for the single separator
-  // before a flag, so a tab is refused as well as a space.
-  'gh api repos/*/pulls/*?--input*',
-  'gh api repos/*/pulls/*?--method*',
-  'gh api repos/*/pulls/*?-X*',
-  'gh api repos/*/pulls/*?-f*',
-  'gh api repos/*/pulls/*?-F*',
-  'gh api repos/*/pulls/*?--field*',
-  'gh api repos/*/pulls/*?--raw-field*',
-  // A redirect on the read writes a file, and the review policy grants no file
-  // write. This rule runs before the review publication form is allowed again,
-  // because its pattern also covers that command and a review body often
-  // carries a `>`.
-  'gh api repos/*/pulls/*?*>*',
   'gh api repos/*/issues/*/comments --method*',
   'gh api repos/*/issues/*/comments -X*',
   'gh api repos/*/issues/*/comments -f*',
@@ -326,21 +321,12 @@ const CODE_REVIEW_GIT_DIR_REDIRECT_DENIED_PATTERNS = [
   '*> ./.git/*',
 ];
 
-// The pull read installs its own redirect refusal before the review publication
-// is allowed again, so its redirect rule is not generated here. See
-// getCommandGuardPolicy.
-const CODE_REVIEW_EARLY_REDIRECT_DENIED_COMMANDS = new Set(['gh api repos/*/pulls/*']);
-
 // The policy denies the edit tool, so a review session writes no file. An output
 // redirect on an allow-listed command is the one write form a pattern can name,
 // and it is refused for every command the policy allows, except the publication
 // commands above.
 const CODE_REVIEW_WRITE_REDIRECT_DENIED_PATTERNS = [
-  ...CODE_REVIEW_ALLOWED_COMMANDS.filter(
-    command =>
-      !CODE_REVIEW_PUBLICATION_COMMANDS.has(command) &&
-      !CODE_REVIEW_EARLY_REDIRECT_DENIED_COMMANDS.has(command)
-  ),
+  ...CODE_REVIEW_ALLOWED_COMMANDS.filter(command => !CODE_REVIEW_PUBLICATION_COMMANDS.has(command)),
   ...CODE_REVIEW_GIT_READ_SUBCOMMANDS.map(subcommand => `git ${subcommand}`),
 ].map(command => `${command} *>*`);
 
@@ -778,7 +764,8 @@ export type CommandGuardPolicy = {
 export function getCommandGuardPolicy(
   createdOnPlatform?: string,
   platform?: 'github' | 'gitlab' | 'bitbucket',
-  bitbucketReviewId?: string
+  bitbucketReviewId?: string,
+  githubPullRequest?: GitHubPullRequestReadTarget
 ): CommandGuardPolicy | null {
   if (createdOnPlatform === 'security-remediation') {
     return {
@@ -815,21 +802,21 @@ export function getCommandGuardPolicy(
         defaultDeny: true,
       };
     }
+    const pullRequestRead =
+      platform === 'github' && githubPullRequest !== undefined
+        ? githubPullRequestReadCommand(githubPullRequest)
+        : undefined;
     return {
       policyName: 'code-review-read-only',
       allowed: CODE_REVIEW_ALLOWED_COMMANDS,
+      exactAllowed: pullRequestRead === undefined ? [] : [pullRequestRead],
       denied: [...DEFAULT_DENIED_COMMAND_PATTERNS, ...CODE_REVIEW_DENIED_COMMAND_PATTERNS, 'git'],
       // The read set is installed after the git denial, and the last matching
-      // rule wins. The review publication form is installed here too, because
-      // the pull read refuses `--input` for the whole pull tree before this
-      // rule, and a review body is sent on stdin.
-      allowedAfterDenied: [
-        ...CODE_REVIEW_GIT_READ_SUBCOMMANDS.flatMap(subcommand => [
-          `git ${subcommand}`,
-          `git ${subcommand} *`,
-        ]),
-        'gh api repos/*/pulls/*/reviews --input*',
-      ],
+      // rule wins. The denied read options are installed after them.
+      allowedAfterDenied: CODE_REVIEW_GIT_READ_SUBCOMMANDS.flatMap(subcommand => [
+        `git ${subcommand}`,
+        `git ${subcommand} *`,
+      ]),
       deniedAfterAllowedOverrides: [
         ...CODE_REVIEW_GIT_READ_DENIED_OPTION_PATTERNS,
         ...CODE_REVIEW_WRITE_REDIRECT_DENIED_PATTERNS,

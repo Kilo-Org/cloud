@@ -334,10 +334,15 @@ export function buildControlPlaneSessionRegistration(
   const bitbucketReviewId = readOnlyBitbucketReview
     ? (codeReviewIdFromCallbackTarget(metadata.callback?.target) ?? undefined)
     : undefined;
+  const githubPullRequest =
+    metadata.repository?.type === 'github' && metadata.repository.pullRequestNumber !== undefined
+      ? { repo: metadata.repository.repo, number: metadata.repository.pullRequestNumber }
+      : undefined;
   const commandGuard = getCommandGuardPolicy(
     createdOnPlatform,
     payload.git?.platform,
-    bitbucketReviewId
+    bitbucketReviewId,
+    githubPullRequest
   );
   if (payload.directory === undefined)
     throw new RegistrationBuilderValidationError('Session attach payload requires a directory');

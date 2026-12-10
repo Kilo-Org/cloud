@@ -243,7 +243,7 @@ export type BouncerUsageContext = {
   spendWatch?: boolean;
 };
 
-/** A `microdollar_usage` row as usage accounting records it, without the retired columns. */
+/** A `microdollar_usage` row as usage accounting records it, without the obsolete `cache_discount`. */
 export type CoreUsage = Omit<MicrodollarUsage, 'cache_discount'>;
 
 export type CoreUsageWithMetaData = {

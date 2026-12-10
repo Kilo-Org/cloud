@@ -42,6 +42,23 @@ describe('policy files', () => {
       scopes: expect.arrayContaining(['uts:token-exchange', 'uts:delegation-renew']),
     });
   });
+
+  it('declares no NEXT_PUBLIC_* secret name or alias in any shipped policy', () => {
+    const publicName = /^NEXT_PUBLIC_/i;
+    for (const { file, document } of shippedPolicyDocuments()) {
+      const parsed = PolicySchema.safeParse(document);
+      if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
+      const names: string[] = [...parsed.data.secrets, ...(parsed.data.localOnlySecrets ?? [])];
+      for (const grants of Object.values(parsed.data.environmentGrants)) {
+        if (!grants) continue;
+        names.push(...grants.secrets, ...Object.keys(grants.aliases ?? {}));
+      }
+      const offenders = names.filter(name => publicName.test(name));
+      expect(offenders, `${file} declares public browser names: ${offenders.join(', ')}`).toEqual(
+        []
+      );
+    }
+  });
 });
 
 describe('registration files', () => {

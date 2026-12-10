@@ -1,4 +1,7 @@
+import { kilocode_users } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { TRPCError } from '@trpc/server';
+import { inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
@@ -36,6 +39,11 @@ import {
   callStsSecretCrud,
   utsConfirmUrl,
 } from '@/lib/admin-secrets/sts-secret-crud-client';
+import {
+  actorsFromRows,
+  collectRequestActorSubs,
+  type SecretRequestActors,
+} from '@/lib/admin-secrets/request-actors';
 
 /**
  * `/admin/secrets` BFF (Step 14). Thin proxy: staff admission (SSO, network allowlist,
@@ -153,10 +161,25 @@ export const adminSecretsRouter = createTRPCRouter({
     .query(async ({ input }) => {
       const result = await call(STS_SECRET_CRUD_LIST_REQUESTS_PATH, { ...input });
       if (result.status !== 'ok') {
-        return { requests: [], activeHasMore: false, activeCursor: null };
+        return { requests: [], actors: {}, activeHasMore: false, activeCursor: null };
+      }
+      const requests = result.requests ?? [];
+      const uniqueSubs = collectRequestActorSubs(requests);
+      let actors: SecretRequestActors = {};
+      if (uniqueSubs.length > 0) {
+        const rows = await db
+          .select({
+            id: kilocode_users.id,
+            email: kilocode_users.google_user_email,
+            name: kilocode_users.google_user_name,
+          })
+          .from(kilocode_users)
+          .where(inArray(kilocode_users.id, uniqueSubs));
+        actors = actorsFromRows(rows);
       }
       return {
-        requests: result.requests ?? [],
+        requests,
+        actors,
         activeHasMore: result.activeHasMore ?? false,
         activeCursor: result.activeCursor ?? null,
       };

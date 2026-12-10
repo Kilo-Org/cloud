@@ -96,8 +96,9 @@ export function deleteGateApl(
 
 /**
  * Relay Worker logs that make zero Axiom reads inconclusive: terminal delivery and hole
- * signals across the 744 h audit window, plus custody registration failures in the 2 h
- * sweep window. A failed registration can hide retained custody from a sweep until retry.
+ * signals across the 744 h audit window, plus custody registration failures in the last
+ * 3 h (2 h sweep freshness + 1 h hourly sweep interval, so any invalidated sweep expires
+ * before the failure signal clears).
  */
 export function relaySignalsApl(stsEnvironment: string, scriptOverride?: string | null): string {
   return [
@@ -107,7 +108,7 @@ export function relaySignalsApl(stsEnvironment: string, scriptOverride?: string 
     `| project _time, Logs`,
     `| mv-expand Logs`,
     `| extend event = parse_json(tostring(Logs.Message[0]))`,
-    `| where (tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_dropped')) or (tostring(event.event) == 'audit_relay.custody_register_failed' and _time > ago(2h))`,
+    `| where (tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_dropped')) or (tostring(event.event) == 'audit_relay.custody_register_failed' and _time > ago(3h))`,
     `| where tostring(event.stream) startswith 'sts:${stsEnvironment}:bundle:'`,
     `| summarize signals = count()`,
   ].join(' ');

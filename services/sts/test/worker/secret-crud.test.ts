@@ -752,7 +752,7 @@ describe('axiom delete gate', () => {
     };
 
   it('refuses a fresh custody registration failure even when the latest sweep looks clean', async () => {
-    const freshFailure = `(tostring(event.event) == 'audit_relay.custody_register_failed' and _time > ago(2h))`;
+    const freshFailure = `(tostring(event.event) == 'audit_relay.custody_register_failed' and _time > ago(3h))`;
     const apl = relaySignalsApl('production');
     expect(apl).toContain(`| project _time, Logs`);
     expect(apl).toContain(freshFailure);

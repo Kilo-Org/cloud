@@ -1,5 +1,5 @@
 {
-  "id": "60d201ee-5c4e-450d-a9e0-b8c870e91b81",
+  "id": "65da477a-80e5-49c5-bf32-2febeed8cecf",
   "prevId": "9ea425f5-9030-40d8-8dd8-472630f40272",
   "version": "7",
   "dialect": "postgresql",
@@ -26249,10 +26249,6 @@
         "kilocode_users_can_export_api_request_logs_requires_admin_check": {
           "name": "kilocode_users_can_export_api_request_logs_requires_admin_check",
           "value": "NOT \"kilocode_users\".\"can_export_api_request_logs\" OR \"kilocode_users\".\"is_admin\""
-        },
-        "kilocode_users_can_export_org_usage_requires_admin_check": {
-          "name": "kilocode_users_can_export_org_usage_requires_admin_check",
-          "value": "NOT \"kilocode_users\".\"can_export_org_usage\" OR \"kilocode_users\".\"is_admin\""
         }
       },
       "isRLSEnabled": false

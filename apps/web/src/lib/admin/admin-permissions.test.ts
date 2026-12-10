@@ -55,7 +55,6 @@ describe('admin permissions', () => {
     await expect(
       insertTestUser({ is_admin: false, can_export_api_request_logs: true })
     ).rejects.toThrow();
-    await expect(insertTestUser({ is_admin: false, can_export_org_usage: true })).rejects.toThrow();
 
     const admin = await insertTestUser({
       is_admin: true,

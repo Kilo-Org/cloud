@@ -664,10 +664,6 @@ export const kilocode_users = pgTable(
       'kilocode_users_can_export_api_request_logs_requires_admin_check',
       sql`NOT ${table.can_export_api_request_logs} OR ${table.is_admin}`
     ),
-    check(
-      'kilocode_users_can_export_org_usage_requires_admin_check',
-      sql`NOT ${table.can_export_org_usage} OR ${table.is_admin}`
-    ),
     uniqueIndex('UQ_kilocode_users_openrouter_upstream_safety_identifier')
       .on(table.openrouter_upstream_safety_identifier)
       .where(sql`${table.openrouter_upstream_safety_identifier} IS NOT NULL`),

@@ -221,7 +221,8 @@ export function SignedInDevicesCard({
     }
   }
 
-  const pathname = typeof window === 'undefined' ? '/profile' : window.location.pathname;
+  const pathname =
+    typeof window === 'undefined' ? '/profile' : (window.location?.pathname ?? '/profile');
   const signInHref = credentialSignInPath(false, sessionRef, pathname, freshSetupPath);
   const pending = disconnect.status === 'pending';
 

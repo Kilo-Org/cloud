@@ -436,7 +436,9 @@ function suiteFor(label: string, superUrl: string | undefined) {
         await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
           await admin.query('BEGIN');
           await admin.query('SET LOCAL ROLE kilocode_app');
-          await admin.query('GRANT SELECT (api_token_pepper) ON TABLE public.kilocode_users TO PUBLIC');
+          await admin.query(
+            'GRANT SELECT (api_token_pepper) ON TABLE public.kilocode_users TO PUBLIC'
+          );
           await admin.query('COMMIT');
         });
         expect(() => runSetupSql(conn)).toThrow();

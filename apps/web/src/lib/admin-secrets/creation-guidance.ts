@@ -195,7 +195,7 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
   duplicate_pending_request:
     'A request for this key is already pending approval. Wait for that request to settle instead of opening a second one.',
   still_referenced_in_policy:
-    'This key is still referenced in services/sts/policy/*.yaml or by a stored ${...} secret reference in Infisical. Remove the policy declaration (via a reviewed PR) and any referencing secret before deleting it.',
+    'This key is still referenced in services/sts/policy/*.yaml or by a stored ${...} secret reference in Infisical. Remove the policy declaration (via a reviewed PR) and update any secret that references this key before deleting it.',
   imported_by_folder:
     'Another folder imports this secret. Change the importing folder to its own copy first, or ask a super-admin to move the import.',
   invalid_reference_value:

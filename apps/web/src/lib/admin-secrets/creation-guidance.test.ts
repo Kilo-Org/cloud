@@ -221,6 +221,7 @@ describe('formatSecretCrudRefusal', () => {
     expect(message).toContain('services/sts/policy/*.yaml');
     expect(message).toContain('${...} secret reference in Infisical');
     expect(message).toContain('via a reviewed PR');
+    expect(message).toContain('update any secret that references this key');
     expect(message).not.toContain('folder import');
   });
 

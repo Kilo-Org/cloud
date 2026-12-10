@@ -91,11 +91,18 @@ export async function bindSignupJa4(
   txHash: Uint8Array,
   binderHash: Uint8Array
 ): Promise<boolean> {
+  // Cross-domain 303 redirect from app.kilo.ai to uts.kiloapps.io binds immediately on arrival;
+  // cap the unbound window to 60s while preserving the 10m expires_at TTL once bound.
   const result = await db
     .update(signal)
     .set({ binderHash: bytes(binderHash), boundAt: now })
     .where(
-      and(eq(signal.txHash, bytes(txHash)), isNull(signal.binderHash), gt(signal.expiresAt, now))
+      and(
+        eq(signal.txHash, bytes(txHash)),
+        isNull(signal.binderHash),
+        gt(signal.expiresAt, now),
+        gt(signal.createdAt, sql`now() - interval '60 seconds'`)
+      )
     );
   return result.rowCount === 1;
 }
@@ -119,6 +126,21 @@ export async function readSignupJa4(
 }
 
 const SIGNAL_DEADLINE_MS = 500;
+const MAX_IN_FLIGHT_REGISTRATIONS = 16;
+const MAX_IN_FLIGHT_BINDS = 8;
+const MAX_IN_FLIGHT_READS = 16;
+
+let inFlightRegistrations = 0;
+let inFlightBinds = 0;
+let inFlightReads = 0;
+
+/** Raised when this isolate's bounded registration pool is full; route answers 503. */
+export class SignupJa4SaturatedError extends Error {
+  constructor() {
+    super('signup JA4 registration concurrency cap reached');
+    this.name = 'SignupJa4SaturatedError';
+  }
+}
 
 export type SignupJa4BrowserAccess = {
   bind(txHash: Uint8Array, binderHash: Uint8Array): Promise<boolean>;
@@ -126,17 +148,49 @@ export type SignupJa4BrowserAccess = {
 };
 
 export function signupJa4Access(connectionString: string, context: WaitUntil) {
-  // A held optional query cannot pin the connection that must write the create card.
+  // Bound both the connection wait and Postgres statement execution to 500ms so an optional
+  // signal lookup can never pin a primary Hyperdrive connection past the UI deadline.
   const run = <T>(work: (db: UtsDb) => Promise<T>) =>
-    withIdentityStore(connectionString, context, store => store.transaction(work), {
-      connectionTimeoutMillis: SIGNAL_DEADLINE_MS,
-    });
+    withIdentityStore(
+      connectionString,
+      context,
+      store =>
+        store.transaction(async tx => {
+          await tx.execute(sql`SET LOCAL statement_timeout = '500ms'`);
+          return await work(tx);
+        }),
+      { connectionTimeoutMillis: SIGNAL_DEADLINE_MS }
+    );
   return {
-    register: (txHash: Uint8Array, ja4: string) => run(db => registerSignupJa4(db, txHash, ja4)),
-    bind: (txHash: Uint8Array, binderHash: Uint8Array) =>
-      run(db => bindSignupJa4(db, txHash, binderHash)),
-    read: (txHash: Uint8Array, binderHash: Uint8Array) =>
-      run(db => readSignupJa4(db, txHash, binderHash)),
+    register: async (txHash: Uint8Array, ja4: string) => {
+      if (inFlightRegistrations >= MAX_IN_FLIGHT_REGISTRATIONS) {
+        throw new SignupJa4SaturatedError();
+      }
+      inFlightRegistrations += 1;
+      try {
+        await run(db => registerSignupJa4(db, txHash, ja4));
+      } finally {
+        inFlightRegistrations -= 1;
+      }
+    },
+    bind: async (txHash: Uint8Array, binderHash: Uint8Array) => {
+      if (inFlightBinds >= MAX_IN_FLIGHT_BINDS) return false;
+      inFlightBinds += 1;
+      try {
+        return await run(db => bindSignupJa4(db, txHash, binderHash));
+      } finally {
+        inFlightBinds -= 1;
+      }
+    },
+    read: async (txHash: Uint8Array, binderHash: Uint8Array) => {
+      if (inFlightReads >= MAX_IN_FLIGHT_READS) return undefined;
+      inFlightReads += 1;
+      try {
+        return await run(db => readSignupJa4(db, txHash, binderHash));
+      } finally {
+        inFlightReads -= 1;
+      }
+    },
   };
 }
 

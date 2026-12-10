@@ -8,7 +8,7 @@ import { failureResponse, temporarilyUnavailable } from '../../oauth/errors';
 import { readBoundedText } from '../../request-body';
 import { jsonResponse } from '../../responses';
 import type { ServiceTokenVerifier } from '../../subjects/service-tokens';
-import { signupJa4Hash } from './ja4';
+import { SignupJa4SaturatedError, signupJa4Hash } from './ja4';
 
 export async function handleSignupJa4Registration(
   request: Request,
@@ -46,6 +46,7 @@ export async function handleSignupJa4Registration(
     if (hash === null) return temporarilyUnavailable();
     await register(await hash, ja4);
   } catch (error) {
+    if (error instanceof SignupJa4SaturatedError) return temporarilyUnavailable();
     return failureResponse(error, 'signup_ja4_register');
   }
   return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });

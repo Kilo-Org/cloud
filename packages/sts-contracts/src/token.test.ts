@@ -316,6 +316,7 @@ describe('STS scope registry', () => {
           'uts:pats.lookup',
           'uts:bot-keys.lookup',
           'uts:selected-organization-grants.current',
+          'uts:signup-ja4.write',
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },

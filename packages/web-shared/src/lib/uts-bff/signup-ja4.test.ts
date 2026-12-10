@@ -344,4 +344,20 @@ describe('registerSignupJa4', () => {
     ).resolves.toBeUndefined();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
+
+  test('skips nondefault development loopback callbacks that UTS registration does not bind', async () => {
+    const setup = {
+      ...setupFor('development'),
+      redirectUri: 'http://localhost:3001/api/auth/uts/callback',
+    };
+    const { mint, fetchImpl } = standIns();
+    await registerSignupJa4(
+      browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+      authorizeUrl(setup),
+      setup,
+      { runtime: DEVELOPMENT_RUNTIME, mint, fetchImpl }
+    );
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 });

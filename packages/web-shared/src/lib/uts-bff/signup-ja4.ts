@@ -7,9 +7,9 @@ import {
   UTS_SIGNUP_JA4_PATH,
   UTS_SIGNUP_JA4_TRANSACTION_VALUE_RE,
   UtsSignupJa4RequestSchema,
+  firstPartyClient,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsBrowserSessionServingEnvironment } from './browser-session-config';
 
 /**
@@ -97,6 +97,13 @@ function signupJa4Body(
   if (authorize.origin !== issuer.origin) return null;
   const issuerPath = issuer.pathname.replace(/\/+$/, '');
   if (authorize.pathname !== `${issuerPath}${UTS_AUTHORIZE_PATH}`) return null;
+  const webClient = firstPartyClient(KILO_WEB_CLIENT_ID);
+  const registeredCallback =
+    webClient?.kind === 'confidential_web' &&
+    webClient.redirectUris[setup.environment].length === 1
+      ? webClient.redirectUris[setup.environment][0]
+      : undefined;
+  if (registeredCallback === undefined || setup.redirectUri !== registeredCallback) return null;
   const params = authorize.searchParams;
   if (single(params, 'client_id') !== KILO_WEB_CLIENT_ID) return null;
   if (single(params, 'redirect_uri') !== setup.redirectUri) return null;

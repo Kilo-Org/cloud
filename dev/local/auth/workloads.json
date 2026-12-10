@@ -132,6 +132,7 @@
       "uts:token-exchange",
       "uts:workflow-token.mint",
       "uts:discord-stream.issue",
+      "uts:signup-ja4.write",
       "user-data-export:internal.dispatch",
       "user-data-export:internal.download",
       "model-eval-ingest:internal.call",

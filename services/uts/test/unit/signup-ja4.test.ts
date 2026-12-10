@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
 import { provedSignupJa4 } from '../../src/signin/flows';
 import { handleSignupJa4Registration } from '../../src/signin/signup/ja4-route';
-import { signupJa4CookieName, signupJa4HashOfReturn } from '../../src/signin/signup/ja4';
+import { SignupJa4SaturatedError, signupJa4CookieName, signupJa4HashOfReturn } from '../../src/signin/signup/ja4';
 import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
 import { sha256 } from '../../src/token/credentials';
 import { config, env, noSignInMethods } from '../runtime/test-env';
@@ -89,6 +89,19 @@ describe('Web JA4 registration', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(await response.text()).toBe('');
     expect(register).toHaveBeenCalledExactlyOnceWith(await hashOf(returnPath()), body.ja4);
+  });
+
+  it('answers 503 without echoing data when the isolate registration cap is saturated', async () => {
+    const register = vi.fn(async () => {
+      throw new SignupJa4SaturatedError();
+    });
+    const response = await handleSignupJa4Registration(
+      registration(JSON.stringify(body)),
+      config,
+      auth,
+      register
+    );
+    expect(response.status).toBe(503);
   });
 });
 

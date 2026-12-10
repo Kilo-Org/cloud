@@ -321,7 +321,8 @@ async function signInInteraction(
   if (
     request.method === 'GET' &&
     pending.client.kind === 'confidential_web' &&
-    store !== undefined
+    store !== undefined &&
+    anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'signup_ja4_bind') === null
   ) {
     const cookie = await bindSignupJa4Cookie(store, deps.config, returnTo);
     if (cookie !== undefined) response.headers.append('Set-Cookie', cookie);

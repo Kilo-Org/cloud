@@ -580,6 +580,8 @@ function ProdTab({
   const activeSlot = slotRequestId === null ? undefined : slots[slotRequestId];
   const slotToken =
     activeSlot !== undefined && activeSlot.expiresAt > Date.now() ? activeSlot.slotToken : null;
+  const slotTokenRef = useRef(slotToken);
+  slotTokenRef.current = slotToken;
   const [blindValue, setBlindValue] = useState('');
   const [keepExactWhitespace, setKeepExactWhitespace] = useState(false);
   const [ackDuplicate, setAckDuplicate] = useState(false);
@@ -733,11 +735,15 @@ function ProdTab({
       onSuccess: (_data, variables) => {
         toast.success('Blind write executed');
         setSlots(previous => {
+          if (previous[variables.requestId]?.slotToken !== variables.slotToken) return previous;
           const next = { ...previous };
           delete next[variables.requestId];
           return next;
         });
-        if (slotRequestIdRef.current === variables.requestId) {
+        if (
+          slotRequestIdRef.current === variables.requestId &&
+          slotTokenRef.current === variables.slotToken
+        ) {
           setBlindValue('');
           setKeepExactWhitespace(false);
           setSlotRequestId(null);
@@ -751,12 +757,18 @@ function ProdTab({
         onChanged();
         if (message !== 'reference_not_allowed') {
           setSlots(previous => {
+            if (previous[variables.requestId]?.slotToken !== variables.slotToken) return previous;
             const next = { ...previous };
             delete next[variables.requestId];
             return next;
           });
           // A late error from an older form must not close the form another request opened.
-          setSlotRequestId(current => (current === variables.requestId ? null : current));
+          if (
+            slotRequestIdRef.current === variables.requestId &&
+            slotTokenRef.current === variables.slotToken
+          ) {
+            setSlotRequestId(null);
+          }
         }
         toast.error(`${message} — request state refreshed; do not retry blindly`);
       },

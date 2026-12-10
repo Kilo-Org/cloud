@@ -32,6 +32,9 @@ let mockRequestsLoading = false;
 let mockRequestsError: string | null = null;
 let mockExecuteDeleteError = 'recent_reads_in_axiom';
 let mockOpenSlotCount = 0;
+let mockDeferredWriteError: Error | null = null;
+let mockPendingWriteOnError: ((error: Error, variables: unknown) => void) | null = null;
+let mockPendingWriteVariables: unknown = null;
 let mockActors: Record<string, { name: string; email: string }> = {};
 let mockDevSecrets: Array<{
   folder: string;
@@ -147,6 +150,12 @@ jest.mock('@tanstack/react-query', () => ({
         const onError = options.onError as ((error: Error, variables: unknown) => void) | undefined;
         onError?.(new Error(mockExecuteDeleteError), variables);
       }
+      if (options.__mockKind === 'executeWrite' && mockDeferredWriteError !== null) {
+        mockPendingWriteOnError =
+          (options.onError as ((error: Error, variables: unknown) => void) | undefined) ?? null;
+        mockPendingWriteVariables = variables;
+        mockDeferredWriteError = null;
+      }
     },
   }),
 }));
@@ -242,6 +251,9 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockMutateCalls.length = 0;
     mockExecuteDeleteError = 'recent_reads_in_axiom';
     mockOpenSlotCount = 0;
+    mockDeferredWriteError = null;
+    mockPendingWriteOnError = null;
+    mockPendingWriteVariables = null;
     mockRequests = [];
     mockRequestsLoading = false;
     mockRequestsError = null;
@@ -982,5 +994,33 @@ describe('AdminSecretsPage production creation guidance', () => {
     act(() => buttonByText('Execute delete').click());
 
     expect(container.textContent).toContain('Re-authenticate with UTS Passkey');
+  });
+
+  it('keeps the replacement slot and draft when an old executeWrite refusal arrives late', () => {
+    mockDeferredWriteError = new Error('slot_consumed');
+    mockRequests = [approvedRequest('12121212-1212-4212-8212-121212121212', 'DEFERRED_KEY')];
+    renderPage();
+    goProduction();
+    openSlotForKey('DEFERRED_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'old draft');
+    submitFormContaining('Submit blind write (single use)');
+    expect(mockPendingWriteOnError).not.toBeNull();
+    const firstVariables = mockPendingWriteVariables as Record<string, unknown>;
+
+    act(() => buttonByText('Discard open slot').click());
+    openSlotForKey('DEFERRED_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), '  replacement draft\n');
+    toggleCheckbox(checkboxInLabel('Show while editing'));
+    expect(textSecurity(textareaByLabel('Secret value'))).toBe('none');
+
+    act(() => mockPendingWriteOnError?.(new Error('slot_consumed'), firstVariables));
+
+    const replacement = textareaByLabel('Secret value');
+    expect(replacement.value).toBe('  replacement draft\n');
+    expect(textSecurity(replacement)).toBe('none');
+    submitFormContaining('Submit blind write (single use)');
+    const secondVariables = lastMutateVariables('executeWrite');
+    expect(secondVariables).toMatchObject({ value: 'replacement draft' });
+    expect(secondVariables['slotToken']).not.toBe(firstVariables['slotToken']);
   });
 });

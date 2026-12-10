@@ -226,7 +226,7 @@ it('exchanges a Google attestation using the shipped policy, audits it, and fail
   const worker = await start(false, [], 'production');
   const response = await worker.fetch('http://probe.test/gcp-mint');
   const observation = await response.json();
-  const workload = 'kwf-bot-token-refresh';
+  const workload = 'kwf-drain';
   const audience = 'uts';
   const scope = 'uts:bot-token.mint';
   expect(observation).toMatchObject({

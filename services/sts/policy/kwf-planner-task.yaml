@@ -1,0 +1,17 @@
+workload: kwf-planner-task
+environments:
+  - production
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-planner-task@kilocode.iam.gserviceaccount.com
+  subject: '109085722379455860275'
+secrets:
+  - KWF_CLOUD_DEV_ENV
+  - KWF_FORGE_BITBUCKET_TOKENS
+  - KWF_FORGE_GITHUB_APP
+  - KWF_FORGE_GITLAB_TOKEN
+  - KWF_FORGE_RELAY_GITLAB_PATH
+  - KWF_GITHUB_REPO_TOKEN
+  - KWF_LANE_SECRET
+scopes:
+  - uts:bot-token.mint

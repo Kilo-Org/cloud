@@ -1,0 +1,11 @@
+workload: kwf-janitor
+environments:
+  - production
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-janitor@kilocode.iam.gserviceaccount.com
+  subject: '118171906541744520125'
+secrets:
+  - KWF_GITHUB_REPO_TOKEN
+scopes:
+  - uts:bot-token.mint

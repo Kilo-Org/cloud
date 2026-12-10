@@ -73,7 +73,7 @@ describe('GET /api/cron/cleanup-webhook-events', () => {
   it('deletes expired events and preserves recent events', async () => {
     const user = await insertTestUser();
     await db.insert(webhook_events).values(
-      [61, 59].map((age, index) => ({
+      [31, 29].map((age, index) => ({
         owned_by_user_id: user.id,
         platform: 'github',
         event_type: 'push',
@@ -108,7 +108,7 @@ describe('GET /api/cron/cleanup-webhook-events', () => {
         payload: {},
         headers: {},
         event_signature: `cleanup-batch-${index}`,
-        created_at: daysAgo(61),
+        created_at: daysAgo(31),
       }))
     );
 
@@ -132,7 +132,7 @@ describe('GET /api/cron/cleanup-webhook-events', () => {
         payload: {},
         headers: {},
         event_signature: `cleanup-max-${index}`,
-        created_at: daysAgo(61),
+        created_at: daysAgo(31),
       }))
     );
 
@@ -150,7 +150,7 @@ describe('GET /api/cron/cleanup-webhook-events', () => {
     // A day in 2020 is far past retention, so this run must detach and drop it.
     await provisionWebhookEventPartitions(db, new Date('2020-01-10T00:00:00.000Z'));
     await db.insert(webhook_event_signatures).values(
-      [61, 1].map(age => ({
+      [31, 1].map(age => ({
         event_signature: `cron-signature-${age}`,
         webhook_event_id: crypto.randomUUID(),
         webhook_event_created_at: daysAgo(age),

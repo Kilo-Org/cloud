@@ -576,7 +576,7 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: x
     permissionGroups:
-      - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
+      - { id: bdbcd690c763475a985e8641dddc09f7, name: Workers Containers Write, scope: account }
 ${lists}    maxActive: 2
     maxPerHour: 12
 `;
@@ -730,12 +730,12 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: x
     permissionGroups:
-      - { id: e086da7e2179491d91ee5f35b3ca210a, name: ${groupName}, scope: account }
+      - { id: bdbcd690c763475a985e8641dddc09f7, name: ${groupName}, scope: account }
     maxActive: 2
     maxPerHour: 12
 `;
     const base = loadPolicies({
-      'ci-deploy-x.yaml': deploy('Workers Scripts Write'),
+      'ci-deploy-x.yaml': deploy('Workers Containers Write'),
     });
     const renamed = loadPolicies({
       'ci-deploy-x.yaml': deploy('Workers Routes Write'),

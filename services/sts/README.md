@@ -2211,29 +2211,15 @@ deploy job proves itself with its GitHub OIDC token; STS creates the token with 
 credential that only STS reads, for the permission set the job's policy names, for at most 1 hour.
 Cloudflare does not federate GitHub OIDC, so this replaces a stored long-lived deploy token.
 
-**What the token can do, and what it cannot be limited to.** STS cannot limit a minted token to
-named Workers. Cloudflare has documented tokens scoped to "Specified Workers" (the `Individual
-Workers Admin` and `Editor` groups, account-owned tokens) since 2026-09-15
-(https://developers.cloudflare.com/changelog/post/2026-09-15-granular-worker-permissions/), but
-creating one fails with `"com.cloudflare.edge.worker.script" is not a supported resource type`,
-in the dashboard as through the API (reports from 2026-09-28 to 2026-10-15, for example
-https://community.cloudflare.com/t/cannot-create-api-token-scoped-to-one-worker/963400), the
-create-token docs still name only the User, Account and Zone resource types
-(https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/), and no script
-resource key is published. Custom Domains have no per-Worker roles, and creating a new Worker
-needs product-level Admin (https://developers.cloudflare.com/workers/authorization/workers/).
-Setup check 6 tries such a token; until it works, a token with `Workers Scripts Write` can change
-every Worker in the account for its hour, and a token with zone `Workers Routes Write` every route
-of its zones. This is the fallback that the bouncer integration design accepts (section 4): an
-account-wide deploy right, only for a job of one repository's protected GitHub environment on
-`main`, for 1 hour. While staging and production share one
-account (below), the loader holds every `cloudflare-deploy` grant, in every environment, to
-`refs/heads/main` alone (`CLOUDFLARE_ACCOUNT_SHARED_ACROSS_ENVIRONMENTS` in `src/constants.ts`), so
-the gate is `main` whichever environment's policy minted the token. `main` is not the whole gate:
-while the account is shared, a staging job on `main` gets production-Worker rights without the
-production GitHub environment's protection rules, so the staging deploy environment must carry
-the same rules (setup step 6 checks it). A policy's `intendedScripts` lists the Workers the job
-deploys, for review and audit only; STS does not and cannot enforce it.
+**What the token can do.** A tagged grant limits Worker edits to the script tags it selects.
+An account-wide exception with `Workers Scripts Write` can change any Worker in the account.
+`Workers Routes Write` can change any route in each granted zone; `intendedRoutes` lists the zone
+patterns for review and audit, not for individual route authorization.
+
+Staging and production share one Cloudflare account (below). The loader holds every
+`cloudflare-deploy` grant to `refs/heads/main`, even in staging. To keep staging jobs from gaining
+production access under weaker protection, its GitHub deploy environment needs the same
+protection rules as production (setup step 6).
 An account-wide deploy right also lets its holder deploy a Worker that binds STS with any
 `props.caller` and so read that workload's bundle (design 6.4, deploy-level trust): for its hour,
 a minted token is as strong as the stored deploy token it replaces (design decision Q65). That
@@ -2247,14 +2233,11 @@ deploy token reaches it, closes this; that is an open owner decision with the st
 
 The hour bounds the token, not what it leaves behind. A misused token can deploy or replace a
 Worker, and that Worker keeps running after the token expired: one that binds STS with any
-`props.caller` keeps reading that workload's bundle until someone finds and removes it. Staging
-and production share one Cloudflare account (the single `account_id` in `wrangler.jsonc`), so a
-token minted by staging STS for a staging deploy job can also overwrite production Workers for its
-hour; the `sts-<environment>-` name prefix separates only STS's own bookkeeping (the sweep), not
-what a token can reach. That is the same reach as the stored deploy token it replaces. A separate
-Cloudflare account for staging would close it, and would let the `main`-only rule above relax for
-staging; that is an open owner decision (design Q65). The detective control is the window check
-below: about 2 minutes after each token's hour ends, STS lists the account's Worker scripts and
+`props.caller` keeps reading that workload's bundle until someone finds and removes it.
+Staging and production share one Cloudflare account. The `sts-<environment>-` name prefix
+separates bookkeeping, not permissions. Separate Cloudflare accounts would isolate production
+and staging and allow a different ref rule for staging (design Q65). About 2 minutes after each
+token's hour ends, the window check lists the account's Worker scripts and
 its zones' Workers routes, and writes `deploy_token.unexpected_script` or
 `deploy_token.unexpected_route` for a change that no token live at the time intended. It cannot
 see a Worker created and deleted inside the window. Nor can it see a change to the STS Worker of
@@ -2264,8 +2247,8 @@ monitor outside STS covers that (setup step 7).
 **Residual risk, accepted.** A create-tokens credential in STS can mint any permission and roll
 all account tokens; accepted by Igor 2026-11-26. Staging check 6 showed it: the account-owned
 minting token's own policy is no ceiling, and it reads, rolls and deletes every account token. So
-whoever reads `/ci/minting`, or replaces the STS Worker (which any minted deploy token can, above),
-controls every account token, not only one hour of deploy rights. Igor declined the alternatives
+whoever reads `/ci/minting` or uses a deploy token to replace the STS Worker controls every account
+token, not only one hour of deploy rights. Igor declined the alternatives
 (STS in its own Cloudflare account; a dedicated member with a restricted role) on 2026-11-26
 (design Q65). The detective controls are the window check's `unexpected_script` and
 `unexpected_route` rows and the monitor of the STS Worker outside STS (setup step 7). The minting
@@ -2292,14 +2275,14 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-deploy
     permissionGroups: # ids from GET /accounts/<account>/tokens/permission_groups (setup step 3)
-      - { id: 'e086da7e2179491d91ee5f35b3ca210a', name: Workers Scripts Write, scope: account }
       - { id: 'bdbcd690c763475a985e8641dddc09f7', name: Workers Containers Write, scope: account }
       - { id: '28f4b596e7d643029c524985477ae49a', name: Workers Routes Write, scope: zone }
     zones: ['9f7103cbcadbe93a052c120f231e8507'] # kiloapps.io
     intendedScripts: [bouncer, bouncer-watch]
-    scriptTags: # optional: each Worker's script tag, for a mint that names that one Worker
+    scriptTags:
       bouncer: '<32-hex script tag from GET /accounts/<account>/workers/scripts>'
       bouncer-watch: '<32-hex script tag>'
+    allowAllScripts: true # one request without a script mints for both Workers
     intendedRoutes: [] # zone route patterns the job may add or change; bouncer uses a Custom Domain
     ttlSeconds: 900 # 300 to 3600; the default is 3600
     maxActive: 2 # unexpired tokens at once
@@ -2335,24 +2318,25 @@ for members). So the pins and the runtime check of the returned token are what k
 provisioning, and any group beyond the deploy groups, out of a minted token; setup check 6
 confirms the minting token's fixed policy bounds it too.
 
-**Per-Worker scope (`scriptTags`).** A grant may map a Worker of `intendedScripts` to its
-Cloudflare script tag: `scriptTags: { <worker>: '<32-hex tag>' }`, read once from
-`GET /accounts/<account>/workers/scripts` (non-secret resource ids, like the zone ids). A mint whose
-body names one of those Workers (`{"script":"<worker>"}`) replaces the account-wide `Workers
-Scripts Write` group with `Individual Workers Editor`
-(`CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup`) on
-`{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`, and
-keeps every other declared group. Cloudflare's returned policies must carry exactly that nested
-resource and that group's name, or STS deletes the token (`grant_mismatch`). A request that names a
-Worker its grant does not map, or a grant that no longer declares the account-wide group, answers
-`denied` `script_not_allowed` (403, not retryable) and calls nothing. A grant that maps `scriptTags`
-requires the body's `script`: a mint without one answers `script_not_allowed`, and the object checks
-its own policy bundle as well as the grant it was handed, so an HTTP isolate still serving the
-previous bundle cannot mint the account-wide set for a mapped Worker. A grant that maps no tags
-mints the declared account-wide set. If Cloudflare refuses a scoped create with 403, the mint
-answers `unavailable`; the minting token then needs a group that covers the per-Worker scope.
+**Worker scope (`scriptTags`).** Map every `intendedScripts` Worker to its immutable `tag` from
+`GET /accounts/<account>/workers/scripts`. Those tags are resource IDs, not user-defined labels.
+By default a mint must name a Worker (`{"script":"<worker>"}`). A grant for two or more Workers
+can set `allowAllScripts: true` to mint for every mapped Worker from an empty request. A named
+request still selects just one. Bouncer opts in because its job deploys both Workers with one token.
 
-**One account-wide exception: o11y.** `o11y`'s version upload carries two Basin Pipelines bindings
+The token carries `Individual Workers Editor` only on the selected nested resources,
+`{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`.
+It does not carry account-wide `Workers Scripts Write`; it keeps every other declared group.
+Cloudflare must return exactly the selected resources and permission groups, or STS deletes the
+token (`grant_mismatch`). A missing required script name or an unmapped name returns
+`script_not_allowed` (403, not retryable) without calling Cloudflare. The deploy-token object uses
+its own policy bundle rather than any grant on the request. If Cloudflare refuses a scoped create
+with 403, STS answers `unavailable`; check that the minting credential covers the Worker scopes.
+
+**Account-wide exceptions.** STS refuses `Workers Scripts Write` without `scriptTags` except for
+the pinned production identities and Worker lists of o11y and kilo-bench.
+
+`o11y`'s version upload carries two Basin Pipelines bindings
 (`services/o11y/wrangler.jsonc`), and Cloudflare refuses that upload under `Individual Workers
 Editor` with `You do not have permission to perform this Pipelines operation. [code: 10164]`
 (production runs `48223046301` and `48227509027`, the second already holding `Pipelines Write`,
@@ -2364,6 +2348,11 @@ the parallel matrix and its manual path, calls `deploy-o11y.yml` after STS, and
 `worker-version-deploy.yml` sends an `o11y` pin there instead of `deploy-workers.yml`. Return o11y
 to `ci-deploy-cloud.yaml` and delete this policy once Cloudflare scopes a Pipelines binding to a
 per-Worker role.
+
+`kilo-bench`'s `deploy-prod.yml` uses one token for D1 migrations and both Worker deploys.
+Cloudflare has `kilo-bench-dashboard` (`f29106504f8a4673860a1ea6483e33b6`) but returns `10007`
+for `kilo-bench-ingest`. Once the first ingest deploy creates its tag, remove the exception,
+drop `Workers Scripts Write`, and scope the empty request to both tags with `allowAllScripts`.
 
 **Per-run limits (`maxPerRun`).** A grant that sets `maxPerRun` counts `maxActive` and
 `maxPerHour` in GitHub run attempts (run id and attempt) instead of tokens, and allows each run
@@ -2390,7 +2379,7 @@ workflow; changing a credential selector does not affect them.
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|
-| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts, Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io`, `kiloapps.ai`, `kilosessions.ai`, `kilousercontent.com` | 1 h, 2 runs, 12 runs/h, 40 per run |
+| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor; Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on the listed zones | 1 h, 2 runs, 12 runs/h, 40 per run |
 | `ci-deploy-o11y` | production | `production` | `deploy-o11y.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 6/h, 2 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
@@ -2424,14 +2413,17 @@ workflow; changing a credential selector does not affect them.
   GitHub environment admits `main` only. Done 2026-11-27: the five new group ids match Cloudflare's
   list; the `kiloapps.ai` zone, `1417bcc629d528e478b1da6615ea3799`, is pinned for production and in
   `ci-deploy-cloud`; and a Super Administrator added Queues Write to `sts-minting-staging` and the
-  new groups and the zone to `sts-minting-production` (17:40-17:42Z). Setup step 2 lists only the
-  bouncer groups, so a recreated minting token needs these again. A STS deploy rides the sts path
+  new groups and the zone to `sts-minting-production` (17:40-17:42Z). The bootstrap
+  groups in setup step 2 do not include these additional grants. A STS deploy rides the sts path
   too: if a broken STS cannot mint, set the variable to `secret`.
-- **Production Worker routes and domains.** Wrangler uses Zone Read to resolve the committed
-  zone names and Workers Routes Write to publish route and custom-domain changes. A first
-  production rollout must exercise an ordinary deploy of the configured routes and domains,
-  including `kilosessions.ai` and `kilousercontent.com`. A direct dispatch of `deploy-workers.yml`
-  off `main`, or a redeploy of a commit without `scripts/ci/`, needs the legacy `secret` source.
+- **Production Worker routes and domains.** Cloudflare [requires Workers Routes Write on each
+  affected zone](https://developers.cloudflare.com/workers/authorization/#use-granular-permissions-with-wrangler)
+  for `wrangler deploy` to change Routes or Custom Domains. Wrangler uses a separate API for
+  Custom Domains, but that does not remove its zone permission requirement. Bouncer, o11y, STS,
+  UTS, and UTS Feed keep the grant on `kiloapps.io` alone until domain reconciliation runs
+  separately from code deploys. Other grants with Workers Routes Write must list zone patterns in
+  `intendedRoutes`. A direct dispatch of `deploy-workers.yml` off `main`, or a redeploy of a commit
+  without `scripts/ci/`, needs the legacy `secret` source.
 - **cloud-agent-next's two tokens.** Its runtime preparation can wait up to 45 minutes for the
   runtime handoff, so it gets a token of its own (revoked right after it) and read-only R2
   credentials, and the job mints its deploy token after the wait. Only the runtime publisher's
@@ -2487,7 +2479,7 @@ curl -sS -X POST https://sts.kiloapps.io/v1/ci/cloudflare-deploy-token/revoke \
 | Answer | HTTP | Meaning |
 |---|---|---|
 | `ok` | 200 | `token` (`cfat_...`), `tokenId`, `expiresAt`, `ttlSeconds`, `permissionSet` |
-| `denied` | 401 or 403 | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps), `script_not_allowed` (the grant maps `scriptTags` and the body names no Worker or one they do not map, or the grant no longer declares the account-wide script group) |
+| `denied` | 401 or 403 | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps), `script_not_allowed` (the request omits a required Worker name or names a Worker the grant does not map) |
 | `limited` | 429, `Retry-After` | `too_many_active` (the policy's `maxActive` unexpired tokens, one being made or one whose deletion failed included; run attempts holding one under `maxPerRun`), `rate_limited` (`maxPerHour` mint requests in the last hour; run attempts under `maxPerRun`), `run_limit` (this run attempt made `maxPerRun` mint requests in the last hour) or `account_limit` (this environment holds 100 tokens that may exist at Cloudflare: being made, unexpired, owed a deletion, possibly left by a creation whose outcome is unknown (not one Cloudflare refused or that was never sent), or found by the sweep and not yet deleted; two environments then hold at most 200 of the account's 500, 5 minutes) |
 | `invalid_request` | 400 (413 above 1 KB) | A body other than empty, `{}`, or `{"script":"<worker>"}` |
 | `unavailable` | 503, `Retry-After` | No minting credential, Cloudflare refused or failed (a 429's `Retry-After` is passed on), the object did not answer in 35 seconds, or the environment has no `CF_DEPLOY_ACCOUNT_ID` |

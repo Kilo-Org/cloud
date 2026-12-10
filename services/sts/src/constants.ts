@@ -282,6 +282,8 @@ export const CLOUDFLARE_ACCOUNT_SHARED_ACROSS_ENVIRONMENTS = true;
 /** A Cloudflare permission group a deploy grant may list, and the resource it applies to. */
 export type CloudflareDeployGroupPin = { id: string; scope: 'account' | 'zone' };
 
+export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID = '28f4b596e7d643029c524985477ae49a';
+
 /**
  * What every Cloudflare deploy grant is checked against, by id, copied from `GET
  * /accounts/<account>/tokens/permission_groups` and the dashboard in setup step 3 (README
@@ -295,11 +297,11 @@ export type CloudflareDeployGroupPin = { id: string; scope: 'account' | 'zone' }
  *   Workers AI Read and Write on the account).
  * - `allowedZones`: per STS environment, the only zones a grant of that environment may list.
  *   `kiloapps.io` is shared; the remaining zones are in production only.
- * - `scriptsWriteGroupId`: the account-wide `Workers Scripts Write` group. A mint that names one
- *   Worker replaces this group with `perWorkerScriptsGroup` on that Worker's script tag.
+ * - `scriptsWriteGroupId`: the account-wide `Workers Scripts Write` group. A scoped mint omits
+ *   this group and uses `perWorkerScriptsGroup` on the selected script tags instead.
  * - `perWorkerScriptsGroup`: Cloudflare's `Individual Workers Editor` group, whose resource is
  *   `{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`.
- *   It is never declared by a policy, so it is not in `allowedGroups`; only the mint adds it.
+ *   A policy declares tags, not this group, so only the mint adds it.
  * While `forbiddenGroupIds` or `allowedGroups` is empty the deploy-token object mints nothing
  * once `CF_DEPLOY_ACCOUNT_ID` is set, so setup step 5 cannot take effect before step 3.
  */
@@ -328,7 +330,7 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
   allowedGroups: [
     { id: 'e086da7e2179491d91ee5f35b3ca210a', scope: 'account' }, // Workers Scripts Write
     { id: 'bdbcd690c763475a985e8641dddc09f7', scope: 'account' }, // Workers Containers Write
-    { id: '28f4b596e7d643029c524985477ae49a', scope: 'zone' }, // Workers Routes Write
+    { id: CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID, scope: 'zone' }, // Workers Routes Write
     { id: '2072033d694d415a936eaeb94e6405b8', scope: 'zone' }, // Workers Routes Read
     { id: 'c8fed203ed3043cba015a93ad1616f1f', scope: 'zone' }, // Zone Read
     // Kilo-Org/cloud's deploys (README "Cloudflare deploy tokens", cloud deploy policies). Taken

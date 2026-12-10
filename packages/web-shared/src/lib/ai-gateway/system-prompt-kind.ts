@@ -4,26 +4,9 @@
  * apostrophe normalization. Prompts change between releases and users can replace them, so the
  * result is a best guess and null when no client is a clear match.
  *
- * Updating the heuristic (notes for a future agent):
- * - Pick clients by real traffic, not only coding agents. The app leaderboards at
- *   https://openrouter.ai/rankings?view=day#apps and https://vercel.com/ai-gateway/leaderboards/apps
- *   list the most-used apps, including chat apps, personal assistants, roleplay, writing and
- *   agent frameworks. Skip apps that only proxy requests, such as gateways like Portkey, because
- *   they forward their callers' prompts and add none of their own.
- * - Take phrases from the client's actual prompt source, preferably its public repository (pin the
- *   commit in the PR description), then its published package, then collections of captured
- *   prompts. Never guess a phrase. Leave a client out when no reliable source exists.
- * - Prefer an identity sentence that names the product ("You are Kilo,"). Add markers that only
- *   that client sends, such as its docs URL, config directory or tool names. Avoid generic text
- *   shared through forks and conventions, such as `<available_skills>` or Cline-style `TOOL USE`
- *   sections.
- * - Clients rewrite their prompts often, and older versions stay in use, so keep old identity
- *   phrases next to new ones instead of replacing them.
- * - When a client embeds another client's text, such as a fork or a Claude subscription sign-in,
- *   add the relationship to `DOMINATES`.
- * - New kinds are additive: the column and wire field are plain text, so only append to
- *   `SYSTEM_PROMPT_KINDS` and never rename a stored kind. Add a case per prompt variant to
- *   `system-prompt-kind.test.ts`, including a null case for any near miss.
+ * Follow the `system-prompt-kind` skill (`.kilo/skills/system-prompt-kind/SKILL.md`) when changing
+ * the signals. Kinds are stored as plain text: only append to `SYSTEM_PROMPT_KINDS`, never rename
+ * one, and keep phrases that newer client releases dropped.
  */
 export const SYSTEM_PROMPT_KINDS = [
   'kilo',
@@ -38,6 +21,11 @@ export const SYSTEM_PROMPT_KINDS = [
   'strix',
   'deepseek_harness',
   'command_code',
+  'openhands',
+  'goose',
+  'codebuff',
+  'zcode',
+  'roo_code',
 ] as const;
 
 export type SystemPromptKind = (typeof SYSTEM_PROMPT_KINDS)[number];
@@ -67,17 +55,31 @@ const SIGNALS: Record<SystemPromptKind, SystemPromptSignals> = {
       'you are opencode,',
       'your name is opencode',
       'running in opencode, a coding agent harness',
+      'you are running in opencode through the claude code harness',
     ],
-    markers: ['opencode.ai/docs', 'github.com/anomalyco/opencode', 'github.com/sst/opencode'],
+    markers: [
+      'opencode.ai/docs',
+      'github.com/anomalyco/opencode',
+      'github.com/sst/opencode',
+      '# agent role (from opencode)',
+    ],
   },
   cline: {
     identity: ['you are cline,'],
-    markers: ['act mode v.s. plan mode', 'plan_mode_respond', 'docs.cline.bot', '.clinerules'],
+    markers: [
+      'act mode v.s. plan mode',
+      'plan_mode_respond',
+      'docs.cline.bot',
+      '.clinerules',
+      '# plan / act modes',
+      'switch_to_act_mode',
+    ],
   },
   claude_code: {
     identity: [
       "claude code, anthropic's official cli for claude",
       "you are a claude agent, built on anthropic's claude agent sdk",
+      'you are claude code, an ai assistant that orchestrates software engineering tasks',
     ],
     markers: [
       'x-anthropic-billing-header: cc_version=',
@@ -100,6 +102,7 @@ const SIGNALS: Record<SystemPromptKind, SystemPromptSignals> = {
       'pi documentation (read only when the user asks about',
       'always read pi .md files completely',
       'when reading pi docs or examples',
+      'before implementing harness changes, read the relevant docs and examples in full',
     ],
   },
   omp: {
@@ -108,7 +111,16 @@ const SIGNALS: Record<SystemPromptKind, SystemPromptSignals> = {
       'inside oh my pi',
       'in oh my pi coding harness',
     ],
-    markers: ['⁂ runtime', '⁂ tool policy', '§ role', 'skill://', 'rfc 2119'],
+    markers: [
+      '⁂ runtime',
+      '⁂ tool policy',
+      '⁂ role',
+      '⁂ coop',
+      '⁂ completion',
+      '§ role',
+      'skill://',
+      'rfc 2119',
+    ],
   },
   hermes_agent: {
     identity: ['you are hermes agent,'],
@@ -125,6 +137,8 @@ const SIGNALS: Record<SystemPromptKind, SystemPromptSignals> = {
       '<<<begin_openclaw_internal_context>>>',
       'npm install -g openclaw',
       'openclaw loads below as project context',
+      '## workspace files (injected)',
+      '## openclaw control',
     ],
   },
   strix: {
@@ -154,15 +168,70 @@ const SIGNALS: Record<SystemPromptKind, SystemPromptSignals> = {
       "you're a confident pair programmer, not a formal assistant",
     ],
   },
+  openhands: {
+    identity: ['you are openhands agent,'],
+    markers: [
+      'docs.openhands.dev',
+      'openhands@all-hands.dev',
+      'previous local openhands conversation',
+    ],
+  },
+  goose: {
+    identity: [
+      'you are a general-purpose ai agent called goose',
+      'you are a specialized subagent within the goose ai framework',
+    ],
+    markers: [
+      'goose is being developed as an open-source software project',
+      'because you dynamically load extensions, your conversation history may refer to interactions with extensions',
+    ],
+  },
+  // Freebuff is Codebuff rebranded and shares its prompts. A bare "you are buffy," is left out
+  // because roleplay personas share the name.
+  codebuff: {
+    identity: [
+      'you are buffy, the strategic coding assistant',
+      'you are buffy, the coding agent behind freebuff',
+      'you are buffy, the coding agent behind codebuff',
+      'you are buffy, the freebuff cloud project planner',
+      'you are buffy, the auto-run agent behind freebuff desktop',
+      'you are buffy, the project-understanding agent behind freebuff',
+      'you are buffy, a strategic assistant that orchestrates complex coding tasks',
+      'you are the ai agent behind the product, freebuff',
+    ],
+    markers: [
+      'freebuff.com',
+      'codebuff.com/docs',
+      '# freebuff meta-information',
+      'spawn context-gathering agents (file pickers, code searchers',
+    ],
+  },
+  zcode: {
+    identity: [
+      'you are zcode,',
+      'you are an interactive zcode agent',
+      'you are an agent for zcode cli',
+    ],
+    markers: [
+      '# zcode desktop context',
+      '.zcode/agent-memory',
+      'zcode attached this context automatically',
+    ],
+  },
+  roo_code: {
+    identity: ['you are roo,'],
+    markers: ['# rules from .roo directories', '.roo/rules', '.roorules'],
+  },
 };
 
 /**
  * A client that embeds another client's identity text. Kilo forked opencode and kept a few
- * opencode-branded prompts, omp forked pi, and clients that sign in with a Claude subscription
- * prepend Claude Code's identity line. The dominating client wins when both match.
+ * opencode-branded prompts, the legacy Kilo extension forked Roo Code, omp forked pi, and clients
+ * that sign in with a Claude subscription prepend Claude Code's identity line. The dominating
+ * client wins when both match.
  */
 const DOMINATES: Partial<Record<SystemPromptKind, readonly SystemPromptKind[]>> = {
-  kilo: ['opencode', 'claude_code'],
+  kilo: ['opencode', 'roo_code', 'claude_code'],
   opencode: ['claude_code'],
   omp: ['pi', 'claude_code'],
   pi: ['claude_code'],

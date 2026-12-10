@@ -537,6 +537,30 @@ describe('turn manager submission', () => {
     expect(h.client(spec).prompts).toHaveLength(1);
   });
 
+  it('fails a turn as a user configuration error when the runtime rejects the agent', async () => {
+    const h = createHarness();
+    h.setDispatchObservation(false);
+    const spec = routeSpec({ createdOnPlatform: 'scheduled' });
+    h.registerRoute(spec);
+    h.client(spec).setPromptImpl(() =>
+      Promise.reject(Object.assign(new Error('Agent not found: "foreman".'), { status: 404 }))
+    );
+    h.manager.submit(SESSION_ID, {
+      ...promptPayload('m1'),
+      agent: { mode: 'foreman', model: 'test/model' },
+    });
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      {
+        status: 'failed',
+        reason: 'Agent "foreman" was not found in the repository or profile',
+        assistantReason: 'invalid_request',
+        lastMessageId: 'm1',
+      },
+    ]);
+    expect(h.manager.hasPendingWork()).toBe(false);
+  });
+
   it('does not fail an unobserved prompt for an unrelated missing-agent event', async () => {
     const h = createHarness();
     h.setDispatchObservation(false);

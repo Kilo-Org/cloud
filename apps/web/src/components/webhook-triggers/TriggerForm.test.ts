@@ -192,7 +192,7 @@ jest.mock('@/components/shared/RepositoryCombobox', () => ({
     ),
 }));
 jest.mock('@/components/shared/ModeCombobox', () => ({
-  LEGACY_MODE_OPTIONS: ['architect', 'code', 'ask', 'debug', 'orchestrator'].map(value => ({
+  NEXT_MODE_OPTIONS: ['code', 'plan', 'debug', 'orchestrator', 'ask'].map(value => ({
     value,
     label: value,
     description: value,

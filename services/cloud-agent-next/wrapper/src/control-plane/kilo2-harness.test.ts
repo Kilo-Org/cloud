@@ -1023,3 +1023,53 @@ describe('Kilo v2 full-tree drain', () => {
     expect(await drained?.catch(cause => cause)).toBeInstanceOf(Error);
   });
 });
+
+describe('Kilo v2 agent selection', () => {
+  const input = {
+    sessionId: `ses_${'d'.repeat(26)}`,
+    directory,
+    messageId: `msg_${'e'.repeat(26)}`,
+    model: 'test-model',
+    prompt: 'hello',
+  };
+
+  it.each([
+    ['architect', 'plan'],
+    ['build', 'code'],
+    ['custom', 'code'],
+    ['ask', 'ask'],
+  ])('selects %s as the runtime agent %s', async (agent, runtimeAgent) => {
+    const stub = startStub(withModelCatalog(() => new Response(null, { status: 204 })));
+    await createHarness(stub.url).submit({ ...input, agent });
+    expect(stub.requests.find(request => request.pathname.endsWith('/agent'))?.body).toEqual({
+      agent: runtimeAgent,
+    });
+    expect(stub.requests.filter(request => request.pathname.endsWith('/prompt'))).toHaveLength(1);
+  });
+
+  it('keeps the native refusal for an agent the runtime does not register', async () => {
+    const stub = startStub(() =>
+      Response.json(
+        { type: 'unknown', message: 'Agent not found: "missing-agent"' },
+        { status: 404 }
+      )
+    );
+    const failure = await createHarness(stub.url)
+      .submit({ ...input, agent: 'missing-agent' })
+      .catch(cause => cause);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure.message).toBe('Agent not found: "missing-agent".');
+    expect(failure).toMatchObject({ status: 404 });
+    expect(stub.requests.some(request => request.pathname.endsWith('/prompt'))).toBe(false);
+  });
+
+  it('drops unrecognized native error text from the failure message', async () => {
+    const stub = startStub(() =>
+      Response.json({ type: 'unknown', message: 'private server detail' }, { status: 404 })
+    );
+    const failure = await createHarness(stub.url)
+      .submit({ ...input, agent: 'missing-agent' })
+      .catch(cause => cause);
+    expect(failure.message).toBe(`Kilo v2 /api/session/${input.sessionId}/agent failed: HTTP 404`);
+  });
+});

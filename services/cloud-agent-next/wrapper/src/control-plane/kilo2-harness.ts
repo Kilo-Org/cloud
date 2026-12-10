@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { boundSlashCommandCatalog } from '../../../src/shared/slash-commands.js';
 import { createMessageId } from '../../../src/shared/message-id.js';
+import { normalizeAgentMode } from '../../../src/shared/agent-modes.js';
 import { fetchKiloServer, type KiloServer } from '../kilo-server-auth.js';
 import { DrainSessionError, isKiloServerUnreachableError } from '../kilo-api.js';
 import { logToFile } from '../utils.js';
@@ -80,7 +81,9 @@ export function createKilo2Harness(options: {
     if (input.agent)
       await post(
         `${kilo2SessionPath(input.sessionId)}/agent`,
-        { agent: input.agent },
+        // The runtime registers `code` and `plan`, not the accepted Cloud Agent
+        // aliases, and it has no synthetic `custom` agent.
+        { agent: normalizeAgentMode(input.agent) },
         input.signal
       );
     if (input.model) {

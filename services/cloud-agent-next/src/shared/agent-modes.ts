@@ -2,8 +2,9 @@ import { z } from 'zod';
 
 // === Agent Modes ===
 /**
- * Internal agent modes used by the kilo CLI.
- * These are the actual modes passed to `kilo run --agent <mode>`.
+ * Cloud Agent mode names for a session, including the one-off `custom` mode.
+ * The Kilo runtime agent id a mode dispatches as is owned by
+ * `normalizeAgentMode`, not by this list.
  */
 export const InternalAgentModes = [
   'code',
@@ -18,9 +19,10 @@ export type InternalAgentMode = (typeof InternalAgentModes)[number];
 /**
  * Input agent modes accepted by the API.
  * These include backward-compatible aliases:
- * - build: maps to 'code'
- * - architect: maps to 'plan'
- * All other modes pass through 1:1 to the CLI.
+ * - build: dispatches as 'code'
+ * - architect: dispatches as 'plan'
+ * `custom` is accepted for stored sessions but has no Kilo v2 agent, so it
+ * dispatches as 'code'. All other modes pass through 1:1 to the CLI.
  */
 export const AgentModes = [
   'code',
@@ -42,9 +44,13 @@ export type BuiltinAgentMode = (typeof AgentModes)[number];
 export const AgentModeSchema = z.enum(AgentModes);
 
 /**
- * Maps input agent modes to internal modes used by kilo CLI. Built-ins are
- * aliased (build → code, architect → plan); any non-built-in slug (from a
- * runtimeMode) is passed through unchanged.
+ * Maps an input agent mode to the agent id the pinned Kilo v2 runtime registers.
+ *
+ * `build` and `architect` are accepted Cloud Agent aliases for the runtime's
+ * `code` and `plan` agents. `custom` has no Kilo v2 agent: Cloud Agent's
+ * appended system prompt is not materialized into the runtime, so the mode runs
+ * as `code` instead of failing the turn. Every other slug passes through
+ * unchanged, including a runtime agent from the session profile.
  */
 export function normalizeAgentMode(mode: string): string {
   switch (mode) {
@@ -52,9 +58,16 @@ export function normalizeAgentMode(mode: string): string {
       return 'code';
     case 'architect':
       return 'plan';
+    case 'custom':
+      return 'code';
     default:
       return mode;
   }
+}
+
+/** True when the input mode is not the runtime agent id it dispatches as. */
+export function isMappedAgentMode(mode: string): boolean {
+  return normalizeAgentMode(mode) !== mode;
 }
 
 /** Built-in mode slugs recognized by the CLI. */

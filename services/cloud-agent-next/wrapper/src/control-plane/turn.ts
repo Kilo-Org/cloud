@@ -754,7 +754,13 @@ export function createTurnManager(deps: TurnManagerDeps) {
       .catch(error => {
         const message = error instanceof Error ? error.message : String(error);
         log(`turn: prompt submission failed - ${message}`);
-        if (turns.get(turn.route.sessionId) === turn) {
+        if (turns.get(turn.route.sessionId) !== turn) return;
+        // An agent the runtime does not register is the caller's own
+        // configuration. Report it with its specific message so the turn is
+        // attributed to the user, not to a delivery failure of the platform.
+        if (missingAgentSlug(error) !== undefined) {
+          onKiloError(turn, { error });
+        } else {
           sendOutcome(turn, 'failed', 'prompt_failed');
         }
       });

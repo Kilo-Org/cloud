@@ -31,6 +31,8 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { dispatchedKilocodeModelId } from '../persistence/model-utils.js';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from '../sandbox-containers/instance-size.js';
 import { createMessageId } from './message-id.js';
+import { isMappedAgentMode, normalizeAgentMode } from '../shared/agent-modes.js';
+import { logger } from '../logger.js';
 import {
   buildSessionMetadataFromRegistration,
   type GroupedRegisterSessionInput,
@@ -151,6 +153,19 @@ export function buildControlPlanePromptPayload(input: {
           arguments: input.turn.arguments,
         };
   const dispatchedModel = dispatchedKilocodeModelId(input.agent.model);
+  // One owner decides how an accepted mode dispatches on the pinned runtime;
+  // an alias or the agent-less `custom` mode is recorded here so the use of a
+  // compatibility path stays countable.
+  const runtimeAgent = normalizeAgentMode(input.agent.mode);
+  if (isMappedAgentMode(input.agent.mode)) {
+    logger
+      .withFields({
+        logTag: 'cloud_agent_mode_mapped',
+        mode: input.agent.mode,
+        runtimeAgent,
+      })
+      .info('Cloud Agent mode dispatches as a Kilo v2 agent');
+  }
   return {
     messageId: input.messageId,
     ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
@@ -168,7 +183,7 @@ export function buildControlPlanePromptPayload(input: {
       : {}),
     turn,
     agent: {
-      mode: input.agent.mode,
+      mode: runtimeAgent,
       ...(dispatchedModel === undefined ? {} : { model: dispatchedModel }),
       ...(input.agent.variant === undefined ? {} : { variant: input.agent.variant }),
     },

@@ -204,7 +204,7 @@ export const publicDecideHandler = publicHandler(async c => {
       })
     ),
   ];
-  let policyDeniedModelIds: readonly string[] | null;
+  let policyDeniedModelIds: string[] | null;
   if (caller.organizationId === null) {
     if (gatewayModelIds.length === 0) {
       policyDeniedModelIds = [];

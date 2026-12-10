@@ -24,7 +24,7 @@ import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import {
   createDirectByokReferenceResolver,
-  getDirectByokCatalogServing,
+  getDirectByokCatalogModelIds,
   getDirectByokModel,
   supportsCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
@@ -87,7 +87,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'),
-  getDirectByokCatalogServing: jest.fn(async () => new Map()),
+  getDirectByokCatalogModelIds: jest.fn(async () => new Set()),
   getDirectByokModel: jest.fn(async () => null),
   supportsCatalogMode: jest.fn(() => false),
   createDirectByokReferenceResolver: jest.fn(() => async (modelId: string) => modelId),
@@ -264,15 +264,13 @@ describe('deniedAutoRoutingCandidates with organization inference provider keys'
     jest.mocked(isNonTrialEnterpriseOrganization).mockResolvedValue(true);
     jest.mocked(getOrganizationByokProviderIds).mockClear().mockResolvedValue(['openai']);
     jest
-      .mocked(getDirectByokCatalogServing)
+      .mocked(getDirectByokCatalogModelIds)
       .mockClear()
       .mockImplementation(async (_owner, isServingAllowed) => {
-        const served = new Map();
+        const served = new Set<string>();
         for (const [modelId, providerId] of catalogServingProviders) {
           if (await isServingAllowed?.(modelId, { kind: 'provider', providerSlug: providerId })) {
-            served.set(modelId, [
-              { chatApis: ['chat_completions'], clientApi: 'chat_completions' },
-            ]);
+            served.add(modelId);
           }
         }
         return served;
@@ -290,7 +288,7 @@ describe('deniedAutoRoutingCandidates with organization inference provider keys'
 
   afterEach(() => {
     jest.mocked(getOrganizationByokProviderIds).mockResolvedValue([]);
-    jest.mocked(getDirectByokCatalogServing).mockReset().mockResolvedValue(new Map());
+    jest.mocked(getDirectByokCatalogModelIds).mockReset().mockResolvedValue(new Set());
     jest.mocked(hasInferenceProviderUserByokForModel).mockResolvedValue(false);
   });
 
@@ -306,7 +304,7 @@ describe('deniedAutoRoutingCandidates with organization inference provider keys'
 
     expect(denied.sort()).toEqual(['deepseek/deepseek-v4', 'openai/o3']);
     expect(jest.mocked(getOrganizationByokProviderIds).mock.calls).toEqual([[readDb, 'org-1']]);
-    expect(getDirectByokCatalogServing).toHaveBeenCalledWith(
+    expect(getDirectByokCatalogModelIds).toHaveBeenCalledWith(
       { type: 'organization', id: 'org-1' },
       expect.any(Function)
     );
@@ -485,7 +483,7 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
   beforeEach(() => {
     jest.mocked(getModelNonTrainingProviderSlugsIndex).mockResolvedValue(new Map());
     jest.mocked(getConfiguredUnavailableModelIdSet).mockResolvedValue(new Set());
-    jest.mocked(getDirectByokCatalogServing).mockResolvedValue(new Map());
+    jest.mocked(getDirectByokCatalogModelIds).mockResolvedValue(new Set());
     jest.mocked(getStoredByokKeys).mockResolvedValue({
       keys: [],
       decrypt: jest.fn(),
@@ -643,7 +641,7 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
     ).resolves.toEqual([]);
   });
 
-  it('matches Vercel provider spellings in request provider.only against OpenRouter snapshot slugs', async () => {
+  it('matches Vercel provider spellings in request provider.only and provider.ignore against OpenRouter snapshot slugs', async () => {
     jest.mocked(getModelNonTrainingProviderSlugsIndex).mockResolvedValue(
       nonTrainingIndexOf({
         'vendor/together-only': ['together'],
@@ -655,9 +653,14 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
         requestProvider: { only: ['togetherai'] },
       })
     ).resolves.toEqual([]);
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['vendor/together-only'], {
+        requestProvider: { ignore: ['togetherai'] },
+      })
+    ).resolves.toEqual(['vendor/together-only']);
   });
 
-  it('denies a model when byok_only_providers removes the only non-training provider on Kilo routes', async () => {
+  it('denies a model when byok_only_providers removes the only non-training provider on Kilo routes unless an org Vercel BYOK key serves it', async () => {
     jest.mocked(getModelNonTrainingProviderSlugsIndex).mockResolvedValue(
       nonTrainingIndexOf({
         'openai/gpt-5': ['amazon-bedrock'],
@@ -670,57 +673,66 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
     await expect(
       dataCollectionRequiredAutoRoutingCandidates(['openai/gpt-5'], { policy: orgPolicy })
     ).resolves.toEqual(['openai/gpt-5']);
+
+    // A direct-BYOK catalog key never rescues a privacy-filtered model (it strips `provider`).
+    jest.mocked(getStoredByokKeys).mockResolvedValue({
+      keys: [
+        { providerId: 'synthetic', isEnabled: true, serveCatalogModels: true } as ByokKeyState,
+      ],
+      decrypt: jest.fn(),
+    } as unknown as StoredByokKeys);
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['openai/gpt-5'], {
+        policy: orgPolicy,
+        zdr: true,
+      })
+    ).resolves.toEqual(['openai/gpt-5']);
+
+    // An org Vercel inference-provider BYOK key for Bedrock preserves `data_collection`/`zdr`.
+    jest.mocked(getModelInferenceUserByokProviders).mockResolvedValueOnce(['bedrock']);
+    jest.mocked(getStoredByokKeys).mockResolvedValue({
+      keys: [{ providerId: 'bedrock', isEnabled: true } as ByokKeyState],
+      decrypt: jest.fn(),
+    } as unknown as StoredByokKeys);
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['openai/gpt-5'], {
+        policy: orgPolicy,
+        apiKind: 'chat_completions',
+      })
+    ).resolves.toEqual([]);
   });
 
-  it('rescues a model with no compliant Kilo providers under data_collection deny only when an org direct-BYOK key serves the request API, and never under zdr: true', async () => {
+  it('keeps a candidate when request provider.only excludes managed providers but an org Vercel BYOK key serves a non-training provider', async () => {
+    jest.mocked(getModelNonTrainingProviderSlugsIndex).mockResolvedValue(
+      nonTrainingIndexOf({
+        'vendor/together-only': ['together'],
+      })
+    );
+    jest.mocked(getModelInferenceUserByokProviders).mockResolvedValueOnce(['togetherai']);
+    jest.mocked(getStoredByokKeys).mockResolvedValue({
+      keys: [{ providerId: 'togetherai', isEnabled: true } as ByokKeyState],
+      decrypt: jest.fn(),
+    } as unknown as StoredByokKeys);
+    const orgPolicy = policy({ memberGrant: { mode: 'organization_baseline' } });
+
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['vendor/together-only'], {
+        policy: orgPolicy,
+        requestProvider: { only: ['anthropic'] },
+        apiKind: 'chat_completions',
+      })
+    ).resolves.toEqual([]);
+  });
+
+  it('never rescues a model with zero non-training managed providers via direct BYOK', async () => {
     jest.mocked(getModelNonTrainingProviderSlugsIndex).mockResolvedValue(
       nonTrainingIndexOf({
         'minimax/minimax-m4': [],
       })
     );
-    jest
-      .mocked(getDirectByokCatalogServing)
-      .mockResolvedValue(
-        new Map([['minimax/minimax-m4', [{ chatApis: ['messages'], clientApi: 'messages' }]]])
-      );
+    jest.mocked(getDirectByokCatalogModelIds).mockResolvedValue(new Set(['minimax/minimax-m4']));
     const orgPolicy = policy({ memberGrant: { mode: 'organization_baseline' } });
 
-    // Rescued when request API matches the key's supported APIs.
-    await expect(
-      dataCollectionRequiredAutoRoutingCandidates(['minimax/minimax-m4'], {
-        policy: orgPolicy,
-        apiKind: 'messages',
-      })
-    ).resolves.toEqual([]);
-
-    // Not rescued when the key does not serve the request's chat API.
-    await expect(
-      dataCollectionRequiredAutoRoutingCandidates(['minimax/minimax-m4'], {
-        policy: orgPolicy,
-        apiKind: 'chat_completions',
-      })
-    ).resolves.toEqual(['minimax/minimax-m4']);
-
-    // Never rescued under zdr: true because direct BYOK drops the provider ZDR constraint.
-    await expect(
-      dataCollectionRequiredAutoRoutingCandidates(['minimax/minimax-m4'], {
-        policy: orgPolicy,
-        apiKind: 'messages',
-        zdr: true,
-      })
-    ).resolves.toEqual(['minimax/minimax-m4']);
-
-    // Never rescued when the direct-BYOK provider declares training: true (e.g. OrcaRouter).
-    jest
-      .mocked(getDirectByokCatalogServing)
-      .mockResolvedValue(
-        new Map([
-          [
-            'minimax/minimax-m4',
-            [{ chatApis: ['messages'], clientApi: 'messages', trainsOnPrompts: true }],
-          ],
-        ])
-      );
     await expect(
       dataCollectionRequiredAutoRoutingCandidates(['minimax/minimax-m4'], {
         policy: orgPolicy,
@@ -855,16 +867,20 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
     jest
       .mocked(getConfiguredUnavailableModelIdSet)
       .mockResolvedValue(new Set(['minimax/minimax-m4']));
+    const provider = { id: 'synthetic' };
     jest
       .mocked(getDirectByokModel)
       .mockImplementation(async modelId =>
-        modelId === 'synthetic/minimax-m4' ? ({ provider: { id: 'synthetic' } } as never) : null
+        modelId === 'synthetic/minimax-m4' ? ({ provider } as never) : null
       );
-    jest.mocked(supportsCatalogMode).mockReturnValue(true);
+    jest.mocked(supportsCatalogMode).mockImplementation(p => p === (provider as never));
+    const storedKey = {
+      providerId: 'synthetic',
+      isEnabled: true,
+      serveCatalogModels: true,
+    } as ByokKeyState;
     jest.mocked(getStoredByokKeys).mockResolvedValue({
-      keys: [
-        { providerId: 'synthetic', isEnabled: true, serveCatalogModels: true } as ByokKeyState,
-      ],
+      keys: [storedKey],
       decrypt: jest.fn(),
     } as unknown as StoredByokKeys);
     jest
@@ -879,6 +895,13 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
         modelIds: ['synthetic/minimax-m4', 'anthropic/claude'],
       })
     ).resolves.toEqual(['synthetic/minimax-m4']);
+    expect(getStoredByokKeys).toHaveBeenCalledWith(readDb, {
+      type: 'organization',
+      id: member.organizationId,
+    });
+    expect(createDirectByokReferenceResolver).toHaveBeenCalledWith([
+      expect.objectContaining({ providerId: 'synthetic', serveCatalogModels: true }),
+    ]);
   });
 });
 
@@ -914,6 +937,12 @@ describe('deniedAutoRoutingModelIdsForMember with organization gateway settings'
     jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(policy());
     jest.mocked(getModelNonTrainingProviderSlugsIndex).mockResolvedValue(new Map());
     jest.mocked(getConfiguredUnavailableModelIdSet).mockResolvedValue(new Set());
+    jest.mocked(getDirectByokModel).mockReset().mockResolvedValue(null);
+    jest.mocked(supportsCatalogMode).mockReset().mockReturnValue(false);
+    jest
+      .mocked(createDirectByokReferenceResolver)
+      .mockReset()
+      .mockReturnValue(async modelId => modelId);
     jest.mocked(getStoredByokKeys).mockReset();
     jest.mocked(isNonTrialEnterpriseOrganization).mockClear();
     jest.mocked(gatewaySettingsIneligibleCandidates).mockReset();

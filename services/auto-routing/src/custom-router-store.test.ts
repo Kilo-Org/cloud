@@ -143,6 +143,7 @@ beforeEach(() => {
   clearCustomRouterCache();
   state.rows = [];
   state.aliasTargets = null;
+  state.unavailableModels = null;
   state.observedAtMs = 1_766_000_000_000;
   state.selections = [];
   state.reads = 0;
@@ -297,15 +298,53 @@ describe('serving definition read', () => {
 });
 
 describe('findConfiguredUnavailableModelIds', () => {
-  it('reads, caches within TTL, and fails open on database errors', async () => {
+  it('reads and caches within TTL, and prevents an older read from overwriting a newer one', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const held = Promise.withResolvers<void>();
+    state.holdRead = held.promise;
+    state.unavailableModels = { models: ['stale/model'] };
+    const slow = findConfiguredUnavailableModelIds(env);
+
+    state.unavailableModels = { models: ['fresh/model'] };
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['fresh/model']);
+    held.resolve();
+    await slow;
+
+    // Newer cached answer stands even though the earlier read finished later.
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['fresh/model']);
+    expect(state.reads).toBe(2);
+  });
+
+  it('preserves last-known-good on invalid config or DB errors and retries after backoff', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
     state.unavailableModels = { models: ['inception/mercury-3'] };
     expect(await findConfiguredUnavailableModelIds(env)).toEqual(['inception/mercury-3']);
-    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['inception/mercury-3']);
-    expect(state.reads).toBe(1);
 
-    clearCustomRouterCache();
-    state.unavailableModels = null;
+    // Advance past 60s TTL; invalid config must keep last-known-good without caching [].
+    clock += 61_000;
+    state.unavailableModels = { invalid: true };
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['inception/mercury-3']);
+    expect(warn).toHaveBeenCalled();
+
+    // Within 5s backoff window, no extra DB read runs.
+    const readsAfterInvalid = state.reads;
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['inception/mercury-3']);
+    expect(state.reads).toBe(readsAfterInvalid);
+
+    // After backoff expires, DB error still preserves last-known-good rather than failing open to [].
+    clock += 6_000;
+    state.unavailableModels = { models: ['should-not-be-read'] };
     state.failRead = new Error('db unavailable');
-    expect(await findConfiguredUnavailableModelIds(env)).toEqual([]);
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['inception/mercury-3']);
+    expect(state.reads).toBe(readsAfterInvalid + 1);
+
+    // After backoff expires again, recovery loads the updated list.
+    clock += 6_000;
+    state.unavailableModels = { models: ['recovered/model'] };
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['recovered/model']);
   });
 });

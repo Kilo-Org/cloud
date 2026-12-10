@@ -21,6 +21,7 @@ import { and, eq, sql, type SQL } from 'drizzle-orm';
 const CUSTOM_ROUTER_CACHE_TTL_MS = 30_000;
 const CUSTOM_ROUTER_CACHE_LIMIT = 2_000;
 const UNAVAILABLE_MODELS_CACHE_TTL_MS = 60_000;
+const UNAVAILABLE_MODELS_ERROR_BACKOFF_MS = 5_000;
 export type CustomRouterOwner = { type: OwnerType; id: string };
 
 type CacheEntry = {
@@ -33,12 +34,18 @@ type CacheEntry = {
 };
 
 const cache = new Map<string, CacheEntry>();
-let unavailableModelsCache: { expiresAt: number; value: readonly string[] } | undefined;
+type UnavailableModelsCacheEntry = {
+  expiresAt: number;
+  value: readonly string[];
+  sequence: number;
+};
+let unavailableModelsCache: UnavailableModelsCacheEntry | undefined;
 
 let readSequence = 0;
 
 export function clearCustomRouterCache(): void {
   cache.clear();
+  readSequence += 1;
   unavailableModelsCache = undefined;
 }
 
@@ -275,10 +282,26 @@ export function findCustomRouterById(
 export async function findConfiguredUnavailableModelIds(
   env: Pick<Env, 'HYPERDRIVE'>
 ): Promise<readonly string[]> {
-  const now = Date.now();
-  if (unavailableModelsCache && unavailableModelsCache.expiresAt > now) {
-    return unavailableModelsCache.value;
+  const started = unavailableModelsCache;
+  const startedAt = Date.now();
+  if (started && started.expiresAt > startedAt) {
+    return started.value;
   }
+  readSequence += 1;
+  const sequence = readSequence;
+  const storeIfCurrent = (entry: UnavailableModelsCacheEntry) => {
+    if (
+      unavailableModelsCache &&
+      unavailableModelsCache !== started &&
+      unavailableModelsCache.sequence > sequence
+    ) {
+      return;
+    }
+    if (readSequence > sequence && unavailableModelsCache === undefined && started !== undefined) {
+      return;
+    }
+    unavailableModelsCache = entry;
+  };
   // Never share a pending Hyperdrive read across requests: in workerd, cancelling the initiating
   // request aborts its request-bound I/O and would fail unrelated waiting requests.
   try {
@@ -288,16 +311,46 @@ export async function findConfiguredUnavailableModelIds(
       .from(ai_gateway_config)
       .where(eq(ai_gateway_config.id, 1))
       .limit(1);
-    const parsed = row?.unavailableModels
-      ? GatewayModelListConfigSchema.safeParse(row.unavailableModels)
-      : null;
-    const value = parsed?.success ? parsed.data.models : [];
-    unavailableModelsCache = {
-      expiresAt: Date.now() + UNAVAILABLE_MODELS_CACHE_TTL_MS,
-      value,
-    };
+    if (row?.unavailableModels === null || row?.unavailableModels === undefined) {
+      storeIfCurrent({
+        expiresAt: startedAt + UNAVAILABLE_MODELS_CACHE_TTL_MS,
+        value: [],
+        sequence,
+      });
+      return [];
+    }
+    const parsed = GatewayModelListConfigSchema.safeParse(row.unavailableModels);
+    if (!parsed.success) {
+      console.warn(
+        JSON.stringify({
+          event: 'auto_routing_unavailable_models_invalid',
+          error: parsed.error.message,
+        })
+      );
+      const fallback = unavailableModelsCache?.value ?? started?.value ?? [];
+      storeIfCurrent({
+        expiresAt: Date.now() + UNAVAILABLE_MODELS_ERROR_BACKOFF_MS,
+        value: fallback,
+        sequence,
+      });
+      return fallback;
+    }
+    const value = parsed.data.models;
+    storeIfCurrent({ expiresAt: startedAt + UNAVAILABLE_MODELS_CACHE_TTL_MS, value, sequence });
     return value;
-  } catch {
-    return unavailableModelsCache?.value ?? [];
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: 'auto_routing_unavailable_models_read_failed',
+        error: error instanceof Error ? error.message : String(error),
+      })
+    );
+    const fallback = unavailableModelsCache?.value ?? started?.value ?? [];
+    storeIfCurrent({
+      expiresAt: Date.now() + UNAVAILABLE_MODELS_ERROR_BACKOFF_MS,
+      value: fallback,
+      sequence,
+    });
+    return fallback;
   }
 }

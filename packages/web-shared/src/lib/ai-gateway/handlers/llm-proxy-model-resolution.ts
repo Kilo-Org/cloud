@@ -127,6 +127,8 @@ type ModelResolution =
        * concrete model. Kept for direct-BYOK ownership validation.
        */
       routingTarget: string | null;
+      /** Original signed pool entry model id when redemption rewrote an alias to its concrete target. */
+      signedEntryModel?: string;
       /**
        * Efficient/balanced, Frontier and custom routers pick from a pool, so a policy denial of the picked
        * model is an auto-routing failure rather than a plain model-not-allowed error.
@@ -325,11 +327,13 @@ async function resolveSignedDecision(
   if (check.kind === 'rejected') {
     return rejected({ kind: 'invalid_auto_decision', reason: check.reason });
   }
+  const signedEntryModel = ctx.request.body.model;
   applyResolvedModel(ctx.request, check.resolved);
   return {
     kind: 'routed',
     autoModel: check.routerModelId,
     routingTarget: null,
+    ...(signedEntryModel !== check.resolved.model ? { signedEntryModel } : {}),
     poolRouted: false,
     classifierCostUsd: 0,
     routingUsage: null,
@@ -515,6 +519,7 @@ async function resolveAutoModelId(
               zdr: ctx.effectivePrivacy.zdr === true,
               policy,
               requestProvider: ctx.request.body.provider,
+              apiKind: ctx.request.kind,
             })
           ).length > 0
         ) {

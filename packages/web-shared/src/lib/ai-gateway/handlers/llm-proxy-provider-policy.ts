@@ -391,9 +391,14 @@ export async function resolveProviderAndPolicy(
     const unavailableCheck =
       modelResolution.kind === 'direct' ? isUnavailableModel : isConfiguredUnavailableModel;
     const resolvedUnavailableTarget = await resolveOpenRouterModelAlias(model);
+    const signedEntryModel =
+      modelResolution.kind === 'routed' ? modelResolution.signedEntryModel : undefined;
     if (
       (await unavailableCheck(model)) ||
-      (resolvedUnavailableTarget !== model && (await unavailableCheck(resolvedUnavailableTarget)))
+      (resolvedUnavailableTarget !== model && (await unavailableCheck(resolvedUnavailableTarget))) ||
+      (signedEntryModel !== undefined &&
+        signedEntryModel !== model &&
+        (await unavailableCheck(signedEntryModel)))
     ) {
       console.warn(`Request resolved to unavailable model ${model}; rejecting.`);
       return unavailableModelResponse();

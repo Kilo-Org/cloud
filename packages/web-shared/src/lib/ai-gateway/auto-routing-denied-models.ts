@@ -11,7 +11,6 @@ import {
   byokOwner,
   enabledStoredByokKeys,
   getStoredByokKeys,
-  type DirectByokCatalogServing,
   type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
@@ -67,7 +66,7 @@ import {
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
-  getAllowedDirectByokCatalogServing,
+  getAllowedDirectByokCatalogModelIds,
   modelsServedByOrganizationInferenceProviderUserByok,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/organization-inference-provider-user-byok';
 
@@ -109,7 +108,7 @@ export function deniedModelIdsForCandidates(
 
 export type PolicyEvaluationMemo = {
   getDecision: (modelId: string) => Promise<EffectiveModelDecision>;
-  getDirectByokCatalogServing: () => Promise<DirectByokCatalogServing>;
+  getDirectByokCatalogModelIds: () => Promise<ReadonlySet<string>>;
 };
 
 /** Shares per-candidate policy decisions and direct-BYOK enumeration across concurrent denial branches. */
@@ -117,7 +116,7 @@ export function createPolicyEvaluationMemo(
   policy: EffectiveOrganizationModelPolicy
 ): PolicyEvaluationMemo {
   const decisions = new Map<string, Promise<EffectiveModelDecision>>();
-  let directByokCatalogServing: Promise<DirectByokCatalogServing> | undefined;
+  let directByokCatalogModelIds: Promise<ReadonlySet<string>> | undefined;
   return {
     getDecision: modelId => {
       let decision = decisions.get(modelId);
@@ -127,8 +126,8 @@ export function createPolicyEvaluationMemo(
       }
       return decision;
     },
-    getDirectByokCatalogServing: () =>
-      (directByokCatalogServing ??= getAllowedDirectByokCatalogServing(
+    getDirectByokCatalogModelIds: () =>
+      (directByokCatalogModelIds ??= getAllowedDirectByokCatalogModelIds(
         policy.customLlmGrantee.organizationId,
         policy
       )),
@@ -156,7 +155,8 @@ export async function collectDeniedAutoRoutingModelIds(
 type OrganizationKeyServingOptions = {
   apiKind?: GatewayChatApiKind;
   allowDirectByok?: boolean;
-  disallowTrainingDirectByok?: boolean;
+  allowGatewayByok?: boolean;
+  requestIgnoredProviders?: ReadonlySet<string>;
 };
 
 function organizationKeyServing(
@@ -164,7 +164,12 @@ function organizationKeyServing(
   organizationId: string,
   options: OrganizationKeyServingOptions = {}
 ) {
-  const { apiKind, allowDirectByok = true, disallowTrainingDirectByok = false } = options;
+  const {
+    apiKind,
+    allowDirectByok = true,
+    allowGatewayByok = true,
+    requestIgnoredProviders = new Set<string>(),
+  } = options;
   let storedKeys: Promise<StoredByokKeys> | undefined;
   return async (modelId: string, decision: EffectiveModelDecision): Promise<boolean> => {
     const eligibleProviderRoutes = decision.eligibleProviderRoutes;
@@ -188,16 +193,12 @@ function organizationKeyServing(
         eligibleProviderRoutes
           ? { only: withoutVirtualProvider([...eligibleProviderRoutes]) }
           : undefined,
-      requestIgnoredProviders: new Set(),
+      requestIgnoredProviders,
     });
     return plan.some(step => {
       if (!isKeyPlanStep(step)) return false;
-      if (step.route === 'direct-byok') {
-        if (!allowDirectByok) return false;
-        if (disallowTrainingDirectByok && step.provider.provider_listing?.dataPolicy.training) {
-          return false;
-        }
-      }
+      if (!allowDirectByok && step.route === 'direct-byok') return false;
+      if (!allowGatewayByok && step.route === 'gateway-byok') return false;
       if (apiKind) return step.decision === 'serves';
       return step.decision === 'serves' || step.decision === 'unsupported-api-kind';
     });
@@ -243,10 +244,10 @@ export async function deniedAutoRoutingCandidates(
       }
     })
   );
-  const directByokCatalogServing =
-    denied.length > 0 ? await memo.getDirectByokCatalogServing() : new Map();
+  const directByokCatalogModelIds =
+    denied.length > 0 ? await memo.getDirectByokCatalogModelIds() : new Set<string>();
   for (const modelId of denied) {
-    if (directByokCatalogServing.has(modelId)) allowed.add(modelId);
+    if (directByokCatalogModelIds.has(modelId)) allowed.add(modelId);
   }
   for (const modelId of await modelsServedByOrganizationInferenceProviderUserByok(
     policy.customLlmGrantee.organizationId,
@@ -267,10 +268,12 @@ export type PrivacyCandidateOptions = {
 
 /**
  * Denies candidates that cannot satisfy effective privacy (`data_collection: 'deny'` or `zdr: true`).
- * Under `zdr: true`, custom LLMs and free models are denied by `isDeniedByProviderPrivacy`, managed
- * candidates are intersected against non-training providers (downstream OpenRouter/Vercel `zdr: true`
- * enforces prompt retention because `models_by_provider` stores worst-case `retainsPrompts`), and
- * direct BYOK keys never rescue a candidate because direct BYOK strips `provider` flags.
+ * Under `zdr: true`, custom LLMs and free models are denied by `isDeniedByProviderPrivacy`, and
+ * managed candidates are intersected against non-training providers (downstream OpenRouter/Vercel
+ * `zdr: true` enforces prompt retention because `models_by_provider` stores worst-case
+ * `retainsPrompts`). Direct BYOK strips `provider` flags before sending upstream, so direct BYOK
+ * keys never rescue a privacy-denied candidate; only Vercel/gateway BYOK keys that preserve
+ * `provider` privacy flags can rescue a candidate when managed Kilo routes are filtered or exhausted.
  */
 async function dataCollectionRequiredCandidates(
   candidateIds: ReadonlyArray<string>,
@@ -289,6 +292,11 @@ async function dataCollectionRequiredCandidates(
       .filter(provider => !provider.includes('/'))
       .map(normalizeInferenceProviderId)
   );
+  const requestIgnoredVercel = new Set(
+    [...requestIgnored].map(openRouterToVercelInferenceProviderId)
+  );
+  const matchesProviderSet = (set: ReadonlySet<string>, provider: string) =>
+    set.has(provider) || set.has(openRouterToVercelInferenceProviderId(provider));
   const evaluatePolicyProviders = policy !== null && policyNeedsCandidateEvaluation(policy);
   let isNonTrialEnterprise: Promise<boolean> | undefined;
   const kiloRoutesExhausted = policy
@@ -300,34 +308,28 @@ async function dataCollectionRequiredCandidates(
           ))
       )
     : null;
-  const keyServing = policy
+  const vercelByokKeyServing = policy
     ? organizationKeyServing(policy, policy.customLlmGrantee.organizationId, {
         apiKind,
-        allowDirectByok: !zdr,
-        disallowTrainingDirectByok: true,
+        allowDirectByok: false,
+        allowGatewayByok: false,
+        requestIgnoredProviders: requestIgnoredVercel,
       })
     : null;
-  // Direct BYOK drops `provider` (including `zdr`) before sending upstream, so Kilo cannot verify
-  // or enforce zero data retention on a direct-BYOK key. Under `data_collection: 'deny'`, count a
-  // direct-BYOK rescue only when an allowed catalog-mode key does not train on prompts and supports
-  // `apiKind` when known.
-  const hasDirectByokCatalogModel = async (modelId: string) => {
-    if (zdr || !memo) return false;
-    const keys = (await memo.getDirectByokCatalogServing()).get(modelId);
-    if (!keys?.length) return false;
-    return keys.some(
-      key => key.trainsOnPrompts !== true && (!apiKind || key.chatApis.includes(apiKind))
-    );
-  };
+  const managedByokKeyServing = policy
+    ? organizationKeyServing(policy, policy.customLlmGrantee.organizationId, {
+        apiKind,
+        allowDirectByok: false,
+        requestIgnoredProviders: requestIgnoredVercel,
+      })
+    : null;
 
   const requiresDataCollection = await Promise.all(
     candidateIds.map(async modelId => {
       if (await isDeniedByProviderPrivacy(modelId, privacy)) return true;
       const compliantProviders = nonTrainingIndex.get(modelId);
       if (!compliantProviders) return false;
-      if (compliantProviders.size === 0) {
-        return !(await hasDirectByokCatalogModel(modelId));
-      }
+      if (compliantProviders.size === 0) return true;
       // Snapshot-only virtual models (e.g. `openrouter/auto`) have no concrete provider of their
       // own, so they cannot be intersected with provider allow-lists or request `only`/`ignore`.
       if (compliantProviders.has(VIRTUAL_PROVIDER.slug)) return false;
@@ -340,28 +342,34 @@ async function dataCollectionRequiredCandidates(
         }
       }
 
-      const surviving = [...compliantProviders].filter(
+      const policyCompliantNotIgnored = [...compliantProviders].filter(
         provider =>
-          (!policyOnly || policyOnly.has(provider)) &&
-          (!requestOnly ||
-            requestOnly.has(provider) ||
-            requestOnly.has(openRouterToVercelInferenceProviderId(provider))) &&
-          !requestIgnored.has(provider)
+          (!policyOnly || policyOnly.has(provider)) && !matchesProviderSet(requestIgnored, provider)
+      );
+      const surviving = policyCompliantNotIgnored.filter(
+        provider => !requestOnly || matchesProviderSet(requestOnly, provider)
       );
       if (surviving.length === 0) {
-        return !(await hasDirectByokCatalogModel(modelId));
+        // `applyVercelSettings` ignores request `provider.only` for an org's Vercel inference-provider
+        // BYOK key while still forwarding `data_collection` / `zdr`.
+        if (vercelByokKeyServing && policyCompliantNotIgnored.length > 0) {
+          return !(await vercelByokKeyServing(modelId, {
+            allowed: true,
+            eligibleProviderRoutes: new Set(policyCompliantNotIgnored),
+          }));
+        }
+        return true;
       }
       if (
         kiloRoutesExhausted &&
-        keyServing &&
+        managedByokKeyServing &&
         (await kiloRoutesExhausted(modelId, new Set(surviving)))
       ) {
-        if (await hasDirectByokCatalogModel(modelId)) return false;
         const servingDecision: EffectiveModelDecision = {
           allowed: true,
           eligibleProviderRoutes: new Set(surviving),
         };
-        return !(await keyServing(modelId, servingDecision));
+        return !(await managedByokKeyServing(modelId, servingDecision));
       }
       return false;
     })

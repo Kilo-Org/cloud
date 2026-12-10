@@ -551,8 +551,6 @@ export function isInferenceProviderUserByok(userByok: readonly BYOKResult[] | nu
 export type DirectByokCatalogServingKey = {
   chatApis: readonly GatewayChatApiKind[];
   clientApi: GatewayChatApiKind;
-  /** True when the direct provider's listing declares that it may train on prompts. */
-  trainsOnPrompts?: boolean;
 };
 
 /** The keys that serve each catalog id, by catalog id (see `getDirectByokCatalogServing`). */

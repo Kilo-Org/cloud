@@ -332,12 +332,12 @@ function newestFirst(scans: EnkryptGuardrailScan[], calls: CallUnit[]): EnkryptG
  * already failing, and with the usual TTL it would stay unscanned for days. With the short TTL it is
  * rescanned soon anyway.
  *
- * A call the Enkrypt rate limit refused is not cached: it sent nothing to Enkrypt, and a later
- * request asks the in-memory limiter again, which costs no call while the limit holds, and scans
- * the content as soon as there is room again.
+ * A call that was never made is not cached, whether the Enkrypt rate limit refused it or the
+ * request's deadline left no time to start it: it sent nothing to Enkrypt, so caching it spares
+ * Enkrypt nothing and only delays the scan. A later request that sends the content tries it again.
  */
 function isFailedAllow({ verdict, report }: EnkryptGuardrailScanResult): boolean {
-  if (report.error === 'rate_limited') return false;
+  if (report.attempts === 0) return false;
   if (verdict.action === 'fail_open') return true;
   return (
     verdict.action === 'allow' &&
@@ -951,7 +951,8 @@ async function planTools(
  * soon as it finishes, so a concurrent request of the organization, such as a parallel subagent
  * with the same system prompt and tools, can already use it while this scan goes on; the part's
  * result holds the same entry object. A call the deadline leaves no time to start is not made, and
- * fails like one that ran out of time. They all share one deadline, started
+ * fails like one that ran out of time, but caches nothing, so the next request tries it again; see
+ * `isFailedAllow`. They all share one deadline, started
  * before the lookups unless `deps.deadline` is given, so the part results arrive within
  * `deps.timeoutMs` plus the lookup.
  */

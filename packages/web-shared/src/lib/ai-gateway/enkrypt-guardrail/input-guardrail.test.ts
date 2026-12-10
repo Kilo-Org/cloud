@@ -1566,7 +1566,7 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
     expect(await guardrail.awaitVerdict()).toEqual({ action: 'fail_open' });
     expect((await guardrail.report())?.scans[0]).toMatchObject({
       verdict_cache: 'error',
-      verdict_cache_write: 'failed',
+      verdict_cache_write: 'skipped',
       decision: 'error_fail_open',
       error: 'timeout',
       attempts: 0,
@@ -1670,12 +1670,13 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
       ['log_only', 'system', 'error_logged', 'timeout', 0],
       ['log_only', 'conversation', 'error_logged', 'timeout', 0],
     ]);
-    expect(report?.scans.map(each => each.failed_calls_cached)).toEqual([12, 1, 1, 12, 1, 1]);
+    expect(report?.scans.map(each => each.failed_calls_cached)).toEqual([0, 0, 1, 0, 0, 0]);
     await runAfterTasks();
     expect(mockedRedisClient).toHaveBeenCalledTimes(readsBeforeTimeout);
     expect(readKey).toHaveBeenCalledTimes(1);
-    // Every call failed, so all of the request's content is cached as allowed only briefly.
-    expect(mockedRedisSet).toHaveBeenCalledTimes(2 * callsPerScanKind);
+    // Only the one call that was made failed mid-call, so only its content is cached, as allowed
+    // briefly. The calls with no time left to start are not cached and are tried again next request.
+    expect(mockedRedisSet).toHaveBeenCalledTimes(1);
     for (const [, , options] of mockedRedisSet.mock.calls) {
       expect(options).toEqual({ ex: ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS, nx: true });
     }

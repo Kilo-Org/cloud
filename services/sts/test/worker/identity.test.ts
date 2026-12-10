@@ -1,4 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import {
+  exportJWK,
+  generateKeyPair,
+  SignJWT,
+  type JWTHeaderParameters,
+  type JWTPayload,
+} from 'jose';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { loadPolicies } from '../../src/policy/load';
 import {
@@ -145,6 +152,355 @@ const AUTOMATION_CLAIMS = {
   sub: 'repo:acme@456/repo@123:environment:automation',
   environment: 'automation',
 };
+
+const GOOGLE_ISSUER = 'https://accounts.google.com';
+const GOOGLE_JWKS = 'https://www.googleapis.com/oauth2/v3/certs';
+const GOOGLE_SUBJECT = '123456789012345678901';
+const GOOGLE_RECREATED_SUBJECT = '123456789012345678902';
+const GOOGLE_EMAIL = 'runtime-renewal@fixture-project.iam.gserviceaccount.com';
+const GOOGLE_POLICY = `
+workload: runtime-renewal
+environments: [production]
+identity:
+  kind: gcp-oidc
+  subject: "${GOOGLE_SUBJECT}"
+  serviceAccountEmail: ${GOOGLE_EMAIL}
+secrets: []
+`;
+
+const GOOGLE_CLAIMS = {
+  iss: GOOGLE_ISSUER,
+  aud: STS_ISSUER,
+  sub: GOOGLE_SUBJECT,
+  azp: GOOGLE_SUBJECT,
+  email: GOOGLE_EMAIL,
+  email_verified: true,
+};
+
+async function googleFixture(
+  environment: 'production' | 'staging' = 'production',
+  source = GOOGLE_POLICY
+) {
+  const provider = await createProvider(GOOGLE_ISSUER, STS_ISSUER);
+  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+    Response.json(provider.jwks)
+  );
+  const verifier = new IdentityVerifier({
+    policies: source === '' ? [] : loadPolicies({ 'runtime-renewal.yaml': source }).all(),
+    environment,
+    audience: STS_ISSUER,
+    fetch: fetcher,
+  });
+  const kid = `${GOOGLE_ISSUER}-key`;
+  const sign = async (
+    overrides: JWTPayload = {},
+    header: JWTHeaderParameters = { alg: 'RS256', kid },
+    privateKey = provider.privateKey
+  ) => {
+    const now = Math.floor(Date.now() / 1000);
+    return await new SignJWT({ ...GOOGLE_CLAIMS, iat: now, exp: now + 600, ...overrides })
+      .setProtectedHeader(header)
+      .sign(privateKey);
+  };
+  return { fetcher, verify: (token: string) => verifier.verify(token), sign, kid, provider };
+}
+
+describe('Google service-account identity', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('accepts a pinned account for the configured issuer and caches only the pinned key set', async () => {
+    const { fetcher, verify, sign, provider } = await googleFixture();
+    fetcher.mockImplementation(async () =>
+      Response.json({ keys: provider.jwks.keys.map(key => ({ ...key, alg: undefined })) })
+    );
+    const iat = Math.floor(Date.now() / 1000) + 60;
+    const exp = iat + 3600;
+    const token = await sign({ iat, exp });
+    const accepted = {
+      status: 'verified',
+      workload: 'runtime-renewal',
+      provider: 'gcp',
+      attestationIat: iat,
+      attestationExp: exp,
+      run: null,
+    };
+    expect(await verify(token)).toEqual(accepted);
+    expect(await verify(token)).toEqual(accepted);
+    expect(fetcher.mock.calls).toEqual([
+      [GOOGLE_JWKS, expect.objectContaining({ redirect: 'manual' })],
+    ]);
+  });
+
+  it.each([
+    ['a wrong audience', { aud: 'https://uts.test' }],
+    ['a singleton audience array', { aud: [STS_ISSUER] }],
+    ['a multi-value audience array', { aud: [STS_ISSUER, 'https://other.test'] }],
+    ['no audience', { aud: undefined }],
+  ] satisfies Array<[string, JWTPayload]>)(
+    'refuses %s without an audit actor',
+    async (_, claims) => {
+      const { verify, sign } = await googleFixture();
+      expect(await verify(await sign(claims))).toEqual({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+    }
+  );
+
+  it.each([
+    ['unverified email', { email_verified: false }],
+    ['a string email-verification flag', { email_verified: 'true' }],
+    ['missing email verification', { email_verified: undefined }],
+    ['a different email', { email: 'arbitrary@fixture-project.iam.gserviceaccount.com' }],
+    ['a case-changed email', { email: GOOGLE_EMAIL.toUpperCase() }],
+    ['missing email', { email: undefined }],
+    ['a different authorized party', { azp: GOOGLE_RECREATED_SUBJECT }],
+    ['missing authorized party', { azp: undefined }],
+  ] satisfies Array<[string, JWTPayload]>)(
+    'refuses %s with only the pinned workload as actor',
+    async (_, claims) => {
+      const { verify, sign } = await googleFixture();
+      expect(await verify(await sign(claims))).toEqual({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { provider: 'gcp', actor: 'runtime-renewal', claims: {} },
+      });
+    }
+  );
+
+  it('refuses a different IAM subject even with the pinned authorized party and email', async () => {
+    const { verify, sign } = await googleFixture();
+    expect(await verify(await sign({ sub: GOOGLE_RECREATED_SUBJECT }))).toEqual({
+      status: 'denied',
+      reason: 'unknown_workload',
+      subject: { provider: 'gcp', actor: 'gcp', claims: {} },
+    });
+  });
+
+  it('refuses a recreated account with the same email without attributing it to the old workload', async () => {
+    const { verify, sign } = await googleFixture();
+    expect(
+      await verify(await sign({ sub: GOOGLE_RECREATED_SUBJECT, azp: GOOGLE_RECREATED_SUBJECT }))
+    ).toEqual({
+      status: 'denied',
+      reason: 'unknown_workload',
+      subject: { provider: 'gcp', actor: 'gcp', claims: {} },
+    });
+  });
+
+  it('uses the changed IAM pin, not the old subject', async () => {
+    const { verify, sign } = await googleFixture(
+      'production',
+      GOOGLE_POLICY.replace(GOOGLE_SUBJECT, GOOGLE_RECREATED_SUBJECT)
+    );
+    expect(await verify(await sign())).toMatchObject({
+      status: 'denied',
+      reason: 'unknown_workload',
+    });
+    expect(
+      await verify(await sign({ sub: GOOGLE_RECREATED_SUBJECT, azp: GOOGLE_RECREATED_SUBJECT }))
+    ).toMatchObject({ status: 'verified', workload: 'runtime-renewal' });
+  });
+
+  it('refuses the verified production-only workload on staging', async () => {
+    const { verify, sign } = await googleFixture('staging');
+    expect(await verify(await sign())).toEqual({
+      status: 'denied',
+      reason: 'environment_mismatch',
+      subject: { provider: 'gcp', actor: 'runtime-renewal', claims: {} },
+    });
+  });
+
+  const invalidTimes: Array<[string, (now: number) => JWTPayload]> = [
+    ['missing iat', () => ({ iat: undefined })],
+    ['missing exp', () => ({ exp: undefined })],
+    ['fractional iat', now => ({ iat: now + 0.5 })],
+    ['fractional exp', now => ({ exp: now + 60.5 })],
+    ['future iat beyond tolerance', now => ({ iat: now + 65 })],
+    ['exp in the past but within clock tolerance', now => ({ iat: now - 60, exp: now - 1 })],
+    ['exp equal to iat', now => ({ iat: now + 30, exp: now + 30 })],
+    ['exp before iat', now => ({ iat: now + 30, exp: now + 20 })],
+    ['lifetime longer than one hour', now => ({ iat: now, exp: now + 3601 })],
+    ['nbf beyond tolerance', now => ({ nbf: now + 65 })],
+  ];
+  it.each(invalidTimes)('refuses %s without an audit actor', async (_, times) => {
+    const { verify, sign } = await googleFixture();
+    const now = Math.floor(Date.now() / 1000);
+    expect(await verify(await sign(times(now)))).toEqual({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+  });
+
+  it('refuses another signing algorithm even when the pinned key set contains its signing key', async () => {
+    const { fetcher, verify, sign, provider } = await googleFixture();
+    const { privateKey, publicKey } = await generateKeyPair('PS256', { extractable: true });
+    const kid = 'ps256';
+    const jwk = { ...(await exportJWK(publicKey)), kid, alg: 'PS256', use: 'sig' };
+    fetcher.mockImplementation(async () => Response.json({ keys: [...provider.jwks.keys, jwk] }));
+    // Load both public keys via a successful RS256 verification, then exercise the alg allowlist.
+    expect(await verify(await sign())).toMatchObject({ status: 'verified' });
+    expect(await verify(await sign({}, { alg: 'PS256', kid }, privateKey))).toEqual({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a wrong signature and ignores header-supplied keys and URLs', async () => {
+    const { fetcher, verify, sign, kid } = await googleFixture();
+    const { privateKey, publicKey } = await generateKeyPair('RS256', { extractable: true });
+    const jwt = await sign(
+      {},
+      {
+        alg: 'RS256',
+        kid,
+        jwk: await exportJWK(publicKey),
+        jku: 'https://keys.invalid/jwks',
+        x5u: 'https://keys.invalid/cert',
+      },
+      privateKey
+    );
+    expect(await verify(jwt)).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([GOOGLE_JWKS]);
+  });
+
+  it.each(['accounts.google.com', 'https://accounts.google.com/', 'https://accounts.invalid'])(
+    'does not fetch for unlisted issuer %s',
+    async issuer => {
+      const { fetcher, verify, sign } = await googleFixture();
+      expect(await verify(await sign({ iss: issuer }))).toEqual({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+      expect(fetcher).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not fetch Google keys when no policy trusts Google', async () => {
+    const { fetcher, verify, sign } = await googleFixture('production', '');
+    expect(await verify(await sign())).toEqual({ status: 'denied', reason: 'unknown_workload' });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an HTTP 503', () => new Response(null, { status: 503 })],
+    ['a redirect', () => Response.redirect('https://keys.invalid/jwks')],
+    [
+      'a broken body',
+      () =>
+        new Response(new ReadableStream({ start: c => c.error(new Error('fixture body failed')) })),
+    ],
+    ['non-JSON', () => new Response('unavailable')],
+    ['an invalid key set', () => Response.json({ keys: [null] })],
+    [
+      'a key missing kty',
+      (provider: TestProvider) =>
+        Response.json({ keys: provider.jwks.keys.map(key => ({ ...key, kty: undefined })) }),
+    ],
+    [
+      'a private key in the set',
+      async (provider: TestProvider) =>
+        Response.json({
+          keys: [
+            ...provider.jwks.keys,
+            {
+              ...(await exportJWK(provider.privateKey)),
+              kid: 'private-key',
+              alg: 'RS256',
+              use: 'sig',
+              key_ops: ['verify'],
+            },
+          ],
+        }),
+    ],
+    [
+      'a malformed matching key',
+      (provider: TestProvider) =>
+        Response.json({ keys: provider.jwks.keys.map(key => ({ ...key, n: undefined })) }),
+    ],
+    [
+      'duplicate signing key IDs',
+      (provider: TestProvider) =>
+        Response.json({ keys: [...provider.jwks.keys, ...provider.jwks.keys] }),
+    ],
+    [
+      'a PS256-only key set',
+      (provider: TestProvider) =>
+        Response.json({ keys: provider.jwks.keys.map(key => ({ ...key, alg: 'PS256' })) }),
+    ],
+    [
+      'a 1024-bit RSA key',
+      async (provider: TestProvider) => {
+        const pair = await crypto.subtle.generateKey(
+          {
+            name: 'RSASSA-PKCS1-v1_5',
+            modulusLength: 1024,
+            publicExponent: new Uint8Array([1, 0, 1]),
+            hash: 'SHA-256',
+          },
+          true,
+          ['sign', 'verify']
+        );
+        if (!('publicKey' in pair)) throw new Error('RSA key generation returned a single key');
+        const key = await exportJWK(pair.publicKey);
+        return Response.json({
+          keys: [{ ...key, kid: `${provider.issuer}-key`, alg: 'RS256' }],
+        });
+      },
+    ],
+    [
+      'a 2047-bit RSA key with a 256-byte modulus',
+      (provider: TestProvider) =>
+        Response.json({
+          keys: provider.jwks.keys.map(key => ({ ...key, n: `f${key.n?.slice(1)}` })),
+        }),
+    ],
+    [
+      'a network failure',
+      () => {
+        throw new Error('fixture connection failed');
+      },
+    ],
+  ] satisfies Array<[string, (provider: TestProvider) => Response | Promise<Response>]>)(
+    'treats %s as a JWKS outage and recovers on the next key fetch',
+    async (_, response) => {
+      const { fetcher, verify, sign, provider } = await googleFixture();
+      fetcher.mockImplementationOnce(async () => response(provider));
+      const token = await sign();
+      expect(await verify(token)).toEqual({
+        status: 'unavailable',
+        stage: 'jwks',
+        outcome: 'unavailable',
+      });
+      expect(await verify(token)).toMatchObject({ status: 'verified' });
+      expect(fetcher.mock.calls.map(([url]) => url)).toEqual([GOOGLE_JWKS, GOOGLE_JWKS]);
+    }
+  );
+
+  it('refreshes the pinned JWKS after rotation and rejects the retired kid', async () => {
+    const { fetcher, verify, sign } = await googleFixture();
+    const oldToken = await sign();
+    const { privateKey, publicKey } = await generateKeyPair('RS256', { extractable: true });
+    const kid = 'rotated';
+    const newToken = await sign({}, { alg: 'RS256', kid }, privateKey);
+    expect(await verify(oldToken)).toMatchObject({ status: 'verified' });
+    vi.setSystemTime(Date.now() + 31_000);
+    fetcher.mockImplementation(async () =>
+      Response.json({
+        keys: [{ ...(await exportJWK(publicKey)), kid, alg: 'RS256', use: 'sig' }],
+      })
+    );
+    expect(await verify(newToken)).toMatchObject({ status: 'verified' });
+    expect(await verify(oldToken)).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([GOOGLE_JWKS, GOOGLE_JWKS]);
+  });
+});
 
 describe('Fly machine identity', () => {
   it('accepts a machine token bound to the policy org and app ids, with its exp and iat', async () => {

@@ -96,6 +96,7 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
+import { getGitLabMergeRequestCheckoutRef } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
 import { getManualCodeReviewConfig } from '../manual-config';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
@@ -757,8 +758,9 @@ export async function prepareReviewPayload(
     }
 
     // 4. Check for previous completed review (incremental review optimization).
-    // Keep previousHeadSha for prompt diff context, but disable GitHub session
-    // continuation because sendMessageV2 does not refetch refs/pull/<n>/head.
+    // Keep previousHeadSha for prompt diff context, but disable session continuation
+    // for synthetic review refs: sendMessageV2 does not refetch refs/pull/<n>/head
+    // or refs/merge-requests/<iid>/head.
     let previousHeadSha: string | null = null;
     let previousCloudAgentSessionId: string | undefined;
     try {
@@ -800,7 +802,17 @@ export async function prepareReviewPayload(
             );
             break;
           case PLATFORM.GITLAB:
-            previousCloudAgentSessionId = previousReview.session_id;
+            // A merge-request ref is a synthetic ref with no tracking branch, so a
+            // reused session cannot refresh it. The prompt diffs the previous head
+            // against a fresh checkout instead.
+            logExceptInTest(
+              '[prepareReviewPayload] Disabling GitLab session continuation for merge-request-ref checkout safety',
+              {
+                reviewId,
+                previousCloudAgentSessionId: previousReview.session_id,
+                upstreamBranch: getGitLabMergeRequestCheckoutRef(review.pr_number),
+              }
+            );
             break;
         }
       }
@@ -919,6 +931,9 @@ export async function prepareReviewPayload(
     const standardModel = config.model_slug || DEFAULT_CODE_REVIEW_MODEL;
     const gateThreshold = config.gate_threshold ?? 'off';
     const githubCheckoutRef = getGitHubPullRequestCheckoutRef(review.pr_number);
+    // GitLab keeps the merge-request ref after the source branch is deleted, so a
+    // review still checks out when the branch disappeared before dispatch.
+    const gitlabCheckoutRef = getGitLabMergeRequestCheckoutRef(review.pr_number);
     const sessionInput: SessionInput =
       outputMode === 'kilo'
         ? {
@@ -947,7 +962,7 @@ export async function prepareReviewPayload(
               mode: DEFAULT_CODE_REVIEW_MODE as 'code',
               model: standardModel,
               variant,
-              upstreamBranch: review.head_ref,
+              upstreamBranch: gitlabCheckoutRef,
               ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
               ...(sandboxAllocation ? { sandboxAllocation } : {}),
             }

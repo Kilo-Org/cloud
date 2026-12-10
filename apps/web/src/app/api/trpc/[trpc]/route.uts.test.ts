@@ -17,6 +17,11 @@ jest.mock('@/lib/cloud-agent-next/org-pending-interactions', () => ({
   queryOrgPendingInteractions: (...args: unknown[]) => mockOrgPendingRead(...args),
 }));
 
+// Keep review ownership, retry state and operation-key replay real. No fixture calls a review worker.
+jest.mock('@/lib/code-reviews/dispatch/dispatch-pending-reviews', () => ({
+  tryDispatchPendingReviews: jest.fn(),
+}));
+
 // The direct route calls below, and the UTS browser-session cookie read, use `headers()`; tRPC and
 // the REST wrapper otherwise pass their request.
 jest.mock('next/headers', () => ({
@@ -142,6 +147,9 @@ import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KWF_FACTORY_CONTROL_ACCOUNT_ID,
+  KWF_INTERNAL_BOT_GRANT,
   UTS_TOKEN_EXCHANGE_ACTOR,
 } from '@kilocode/uts-contracts';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
@@ -171,7 +179,9 @@ import {
   cli_sessions_v2,
   cliSessions,
   cloud_agent_code_reviews,
+  kilocode_users,
   organization_memberships,
+  organizations,
   user_activity_tokens,
   user_push_tokens,
 } from '@kilocode/db/schema';
@@ -179,7 +189,7 @@ import {
   directOrganizationMembershipCondition,
   hasEffectiveOrganizationAccess,
 } from '@kilocode/worker-utils/organization-membership';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   browserSessionCookieNames,
@@ -191,6 +201,8 @@ import type * as DrizzleOrm from 'drizzle-orm';
 import type * as EventService from '@kilocode/event-service';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { generateBotUserId } from '@/lib/bot-users/types';
+import { tryDispatchPendingReviews } from '@/lib/code-reviews/dispatch/dispatch-pending-reviews';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import jwt from 'jsonwebtoken';
 import { rootRouter } from '@/routers/root-router';
@@ -323,6 +335,31 @@ function useRegisteredPolicy(): void {
     prewarmFeedToken: () => {},
   });
 }
+function getSingle(path: string, token: string, input?: unknown) {
+  const headers = new Headers({ authorization: `Bearer ${token}` });
+  const url = new URL(`http://localhost:3000/api/trpc/${path}`);
+  if (input !== undefined) url.searchParams.set('input', JSON.stringify(input));
+  return trpcGet(new Request(url, { headers }));
+}
+
+function postSingle(
+  path: string,
+  input: unknown,
+  token: string,
+  headers: Record<string, string> = {}
+) {
+  return trpcPost(
+    new Request(`http://localhost:3000/api/trpc/${path}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${token}`,
+        ...headers,
+      },
+      body: JSON.stringify(input),
+    })
+  );
+}
 
 /** `httpBatchStreamLink`'s request: the JSONL adapter answers before any procedure settles. */
 const JSONL = { 'trpc-accept': 'application/jsonl' };
@@ -379,6 +416,207 @@ test('an undeclared procedure refuses a signed UTS bearer without running it', a
   const response = await trpcBatch(['user.getPaidCreditPolicy'], token);
   expect(response.status).toBe(401);
   expect(mockVerifierState).not.toHaveBeenCalled();
+});
+
+describe('purpose-bound internal bot tRPC bearers', () => {
+  const payer = KWF_INTERNAL_BOT_GRANT.organizationId;
+  const otherOrg = '10000000-0000-4000-8000-000000000033';
+  const factory = KWF_FACTORY_CONTROL_ACCOUNT_ID;
+  const otherBot = 'bot-internal-kwf-experiment-a';
+  const usage = KILO_API_UTS_SCOPES.usageAnalyticsSelfRead;
+  const dispatch = KILO_API_UTS_SCOPES.codeReviewsDispatch;
+  const table = 'usageAnalytics.getTable';
+  const retrigger = 'codeReviews.retrigger';
+  const config = 'organizations.reviewAgent.getReviewConfig';
+  const manual = 'organizations.reviewAgent.createManualReviewJob';
+  const ownReview = '10000000-0000-4000-8000-000000000034';
+  const foreignReview = '10000000-0000-4000-8000-000000000035';
+  const operationKey = 'accepted-manual-review';
+  const prUrl = 'https://github.com/example/repo/pull/1';
+
+  function botToken(scope: KiloApiUtsScope, overrides: Record<string, unknown> = {}) {
+    return policyFixture.token({
+      sub: factory,
+      org: payer,
+      scope,
+      bot_user: true,
+      client_id: KWF_INTERNAL_BOT_GRANT.workload,
+      req: KWF_INTERNAL_BOT_GRANT.workload,
+      ...overrides,
+    });
+  }
+
+  beforeAll(async () => {
+    await insertTestUser({ id: factory, is_bot: true });
+    await insertTestUser({ id: otherBot, is_bot: true });
+    await db.insert(organizations).values([
+      {
+        id: payer,
+        name: 'Bot payer fixture',
+        plan: 'enterprise',
+        require_seats: false,
+        settings: { is_sales_demo: true },
+      },
+      { id: otherOrg, name: 'Other bot org fixture', plan: 'enterprise', require_seats: false },
+    ]);
+    await db.insert(organization_memberships).values([
+      { organization_id: payer, kilo_user_id: factory, role: 'member' },
+      { organization_id: otherOrg, kilo_user_id: factory, role: 'member' },
+      { organization_id: payer, kilo_user_id: otherBot, role: 'member' },
+    ]);
+    const review = {
+      status: 'failed',
+      repo_full_name: 'example/repo',
+      pr_number: 1,
+      pr_url: prUrl,
+      pr_title: 'Fixture review',
+      pr_author: 'fixture',
+      base_ref: 'main',
+      head_ref: 'feature',
+      head_sha: 'test-sha',
+      manual_config: {
+        agentConfig: { review_style: 'balanced', focus_areas: [], model_slug: 'test-model' },
+        instructions: null,
+        outputMode: 'provider',
+      },
+    } satisfies typeof cloud_agent_code_reviews.$inferInsert;
+    await db.insert(cloud_agent_code_reviews).values([
+      {
+        ...review,
+        id: ownReview,
+        owned_by_organization_id: payer,
+        manual_operation_key: operationKey,
+      },
+      {
+        ...review,
+        id: foreignReview,
+        owned_by_organization_id: otherOrg,
+      },
+    ]);
+  });
+
+  beforeEach(() => {
+    useRegisteredPolicy();
+    jest.mocked(tryDispatchPendingReviews).mockReset();
+  });
+
+  afterAll(async () => {
+    await db.delete(organizations).where(inArray(organizations.id, [payer, otherOrg]));
+    await db
+      .delete(kilocode_users)
+      .where(
+        inArray(kilocode_users.id, [factory, otherBot, generateBotUserId(payer, 'code-review')])
+      );
+  });
+
+  test('reads empty self usage and refuses other tenant, user, and organization-wide selectors', async () => {
+    const now = Date.now();
+    const input = {
+      organizationId: payer,
+      viewAs: 'self',
+      startDate: new Date(now - 3_600_000).toISOString(),
+      endDate: new Date(now).toISOString(),
+      granularity: 'hour',
+      groupBy: ['feature'],
+    };
+    const token = await botToken(usage, { sub: otherBot });
+    const allowed = await getSingle(table, token, input);
+    expect(allowed.status).toBe(200);
+    await expect(allowed.json()).resolves.toEqual({
+      result: { data: { rows: [], effectiveGranularity: 'hour' } },
+    });
+    expect((await trpcBatch([table], token, {}, { 0: input })).status).toBe(403);
+    for (const override of [
+      { organizationId: otherOrg },
+      { organizationIds: [payer] },
+      { userIds: [otherBot] },
+      { excludedUserIds: [otherBot] },
+      { personalScope: 'include-orgs' },
+      { viewAs: 'org-wide' },
+      { viewAs: undefined },
+    ]) {
+      expect((await getSingle(table, token, { ...input, ...override })).status).toBe(403);
+    }
+  });
+
+  test('refuses wrong scope, subject, tenant, audience, paths, batches and wire methods at admission', async () => {
+    const token = await botToken(dispatch);
+    const input = { organizationId: payer, platform: 'github' };
+    const notAllowed = [
+      await getSingle('user.getMe', token),
+      await getSingle('usageAnalytics.getSummary', await botToken(usage), input),
+      await trpcBatch([config], token, {}, { 0: input }),
+      await trpcPostBatch([retrigger], [{ reviewId: ownReview }], token),
+      await postSingle(config, input, token, { 'x-http-method-override': 'GET' }),
+      await postSingle(retrigger, { reviewId: ownReview }, token, {
+        'x-http-method-override': 'POST',
+      }),
+      await getSingle(config, await botToken(dispatch, { sub: otherBot }), input),
+      await getSingle(config, await botToken(dispatch, { org: otherOrg }), input),
+      await getSingle(config, await botToken(dispatch, { req: 'other-workload' }), input),
+      await getSingle(config, await botToken(KILO_API_UTS_SCOPES.codeReviewsRead), input),
+      await getSingle(
+        config,
+        await botToken(dispatch, { aud: 'kilo-gateway', scope: KILO_GATEWAY_INFERENCE_SCOPE }),
+        input
+      ),
+    ];
+    for (const response of notAllowed) expect([401, 403, 405]).toContain(response.status);
+    expect(tryDispatchPendingReviews).not.toHaveBeenCalled();
+  });
+
+  test('reads review config and replays a manual start only for the payer', async () => {
+    const token = await botToken(dispatch);
+    const read = await getSingle(config, token, { organizationId: payer, platform: 'github' });
+    expect(read.status).toBe(200);
+    await expect(read.json()).resolves.toMatchObject({ result: { data: { isEnabled: false } } });
+    const input = {
+      organizationId: payer,
+      platform: 'github',
+      url: prUrl,
+      modelSlug: 'test-model',
+      operationKey,
+    };
+    const replay = await postSingle(manual, input, token);
+    expect(replay.status).toBe(200);
+    await expect(replay.json()).resolves.toMatchObject({
+      result: { data: { reviewId: ownReview } },
+    });
+    expect(
+      (await getSingle(config, token, { organizationId: otherOrg, platform: 'github' })).status
+    ).toBe(403);
+    expect((await postSingle(manual, { ...input, organizationId: otherOrg }, token)).status).toBe(
+      403
+    );
+    expect(tryDispatchPendingReviews).not.toHaveBeenCalled();
+  });
+
+  test('hides foreign reviews from dispatch bearers and retries a failed payer review once', async () => {
+    const token = await botToken(dispatch);
+    jest.mocked(tryDispatchPendingReviews).mockResolvedValue({
+      dispatched: 1,
+      notDispatched: 0,
+      activeCount: 1,
+    });
+    const missing = await postSingle(retrigger, { reviewId: crypto.randomUUID() }, token);
+    const foreign = await postSingle(retrigger, { reviewId: foreignReview }, token);
+    for (const response of [missing, foreign]) {
+      expect(response.status).toBe(404);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { message: 'Code review not found', data: { code: 'NOT_FOUND' } },
+      });
+    }
+    expect(tryDispatchPendingReviews).not.toHaveBeenCalled();
+    const allowed = await postSingle(retrigger, { reviewId: ownReview }, token);
+    expect(allowed.status).toBe(200);
+    await expect(allowed.json()).resolves.toMatchObject({ result: { data: { success: true } } });
+    expect((await postSingle(retrigger, { reviewId: ownReview }, token)).status).toBe(400);
+    expect(tryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+    const review = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, ownReview),
+    });
+    expect(review?.status).toBe('pending');
+  });
 });
 
 test('hosted organization inventory distinguishes a nonmember from an invalid sign-in', async () => {
@@ -1140,32 +1378,6 @@ describe('/api/trpc with an MCP invoke token', () => {
       exp: iat + 300,
       ...claims,
     });
-  }
-
-  function getSingle(path: string, token: string, input?: unknown) {
-    const headers = new Headers({ authorization: `Bearer ${token}` });
-    const url = new URL(`http://localhost:3000/api/trpc/${path}`);
-    if (input !== undefined) url.searchParams.set('input', JSON.stringify(input));
-    return trpcGet(new Request(url, { headers }));
-  }
-
-  function postSingle(
-    path: string,
-    input: unknown,
-    token: string,
-    headers: Record<string, string> = {}
-  ) {
-    return trpcPost(
-      new Request(`http://localhost:3000/api/trpc/${path}`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${token}`,
-          ...headers,
-        },
-        body: JSON.stringify(input),
-      })
-    );
   }
 
   test('one ordinary query answers its signed target', async () => {

@@ -249,6 +249,8 @@ export const KILO_API_UTS_SCOPES = {
   byokWrite: `${KILO_API_AUDIENCE}:byok.write`,
   codeReviewsRead: `${KILO_API_AUDIENCE}:code-reviews.read`,
   codeReviewsWrite: `${KILO_API_AUDIENCE}:code-reviews.write`,
+  codeReviewsDispatch: `${KILO_API_AUDIENCE}:code-reviews.dispatch`,
+  usageAnalyticsSelfRead: `${KILO_API_AUDIENCE}:usage-analytics.self.read`,
   kiloChatUse: `${KILO_API_AUDIENCE}:kilo-chat.use`,
   /** The model catalog and the caller's preferences: `modelPreferences.get`, `models.*`. */
   modelsRead: `${KILO_API_AUDIENCE}:models.read`,
@@ -443,7 +445,7 @@ function firstPartyScope(
   };
 }
 
-function botCatalogScope(audience: string): UtsScopeEntry {
+function orgBotMintScope(audience: string): UtsScopeEntry {
   return {
     ...firstPartyScope(audience, [], { requiresSession: false, orgRoles: ['owner', 'member'] }),
     issuance: 'bot_mint',
@@ -502,9 +504,9 @@ function kiloApiSessionScope(...clients: string[]): UtsScopeEntry {
 }
 
 export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
-  [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: botCatalogScope(KILO_GATEWAY_AUDIENCE),
-  [KILO_API_BENCHMARK_CATALOG_SCOPE]: botCatalogScope(KILO_API_AUDIENCE),
-  [KILO_API_WATCH_CATALOG_SCOPE]: botCatalogScope(KILO_API_AUDIENCE),
+  [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: orgBotMintScope(KILO_GATEWAY_AUDIENCE),
+  [KILO_API_BENCHMARK_CATALOG_SCOPE]: orgBotMintScope(KILO_API_AUDIENCE),
+  [KILO_API_WATCH_CATALOG_SCOPE]: orgBotMintScope(KILO_API_AUDIENCE),
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
   // Only the web BFF mints an organization bot key, and only for the organization its session
   // acts in. UTS no longer reads the organization membership mirror, so the BFF's own effective
@@ -593,6 +595,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_UTS_SCOPES.byokWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.codeReviewsRead]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.codeReviewsWrite]: kiloApiSessionScope(MOBILE),
+  [KILO_API_UTS_SCOPES.codeReviewsDispatch]: orgBotMintScope(KILO_API_AUDIENCE),
+  [KILO_API_UTS_SCOPES.usageAnalyticsSelfRead]: orgBotMintScope(KILO_API_AUDIENCE),
   [KILO_API_UTS_SCOPES.kiloChatUse]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.modelsRead]: kiloApiSessionScope(EXTENSION, MOBILE),
   [KILO_API_UTS_SCOPES.modelPreferencesRead]: kiloApiSessionScope(EXTENSION),

@@ -107,7 +107,7 @@ const ASSISTANT_REASON_REASONS = {
   structured_output: 'assistant_structured_output',
   insufficient_credits: 'billing',
   model_unavailable: 'model_not_found',
-  model_catalog_unavailable: 'assistant_failed',
+  model_catalog_unavailable: 'model_catalog_unavailable',
   chatgpt_usage_limit: 'assistant_chatgpt_usage_limit',
   organization_unavailable: 'organization_unavailable',
   variant_unsupported: 'model_variant_unsupported',
@@ -161,6 +161,7 @@ const ASSISTANT_MESSAGE_REASONS = new Map<string, CodeReviewTerminalReason>([
   ['Assistant request timed out', 'assistant_timeout'],
   ['Assistant request was not authorized', 'assistant_unauthorized'],
   ['Assistant request was invalid', 'assistant_invalid_request'],
+  ['The Kilo model catalog could not be loaded', 'model_catalog_unavailable'],
 ]);
 
 /**

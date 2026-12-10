@@ -4802,6 +4802,7 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   // pattern-matching the human-readable error_message in the admin router.
   // See apps/web/src/lib/code-reviews/terminal-reason-from-failure.ts.
   'assistant_failed',
+  'model_catalog_unavailable',
   // Rate limiting is the single largest failure bucket, and who was throttled
   // decides whether it is actionable. Split by the provider ownership
   // cloud-agent-next now reports; the unqualified value remains for payloads

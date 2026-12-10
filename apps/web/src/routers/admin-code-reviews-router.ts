@@ -103,6 +103,7 @@ const TERMINAL_REASON_LABELS: Record<string, string> = {
   billing: 'Billing',
   account_blocked: 'Account Blocked',
   model_not_found: 'Model Not Found',
+  model_catalog_unavailable: 'Model Catalog Unavailable',
   model_variant_unsupported: 'Model Variant Unsupported',
   organization_unavailable: 'Organization Unavailable',
   workspace_capacity: 'Sandbox Capacity',

@@ -208,6 +208,7 @@ describe('terminalReasonFromCloudAgentFailure', () => {
   it.each([
     ['chatgpt_usage_limit', 'assistant_chatgpt_usage_limit'],
     ['organization_unavailable', 'organization_unavailable'],
+    ['model_catalog_unavailable', 'model_catalog_unavailable'],
     ['variant_unsupported', 'model_variant_unsupported'],
   ] as const)('maps assistant reason %s to %s for every ownership', (assistantReason, expected) => {
     for (const providerOwnership of ['byok', 'managed', 'unknown', undefined] as const) {
@@ -236,6 +237,13 @@ describe('terminalReasonFromCloudAgentFailure', () => {
         message: 'Assistant service is unavailable',
       })
     ).toBe('assistant_unavailable');
+
+    expect(
+      terminalReasonFromCloudAgentFailure({
+        code: 'assistant_error',
+        message: 'The Kilo model catalog could not be loaded',
+      })
+    ).toBe('model_catalog_unavailable');
   });
 
   it('reads the assistant message from the callback errorMessage when absent on the failure', () => {

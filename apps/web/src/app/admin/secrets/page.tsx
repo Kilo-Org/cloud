@@ -574,14 +574,18 @@ function ProdTab({
   const [operation, setOperation] = useState<'create' | 'update' | 'delete'>('create');
   const [reasonCode, setReasonCode] = useState<(typeof REASON_CODES)[number]>('new_integration');
   const [ticketRef, setTicketRef] = useState('');
-  const [slotRequestId, setSlotRequestId] = useState<string | null>(null);
-  const slotRequestIdRef = useRef(slotRequestId);
-  slotRequestIdRef.current = slotRequestId;
+  const [selectedSlot, setSelectedSlot] = useState<{
+    requestId: string;
+    slotToken: string;
+  } | null>(null);
+  const slotRequestId = selectedSlot?.requestId ?? null;
   const activeSlot = slotRequestId === null ? undefined : slots[slotRequestId];
   const slotToken =
-    activeSlot !== undefined && activeSlot.expiresAt > Date.now() ? activeSlot.slotToken : null;
-  const slotTokenRef = useRef(slotToken);
-  slotTokenRef.current = slotToken;
+    activeSlot !== undefined &&
+    activeSlot.slotToken === selectedSlot?.slotToken &&
+    activeSlot.expiresAt > Date.now()
+      ? activeSlot.slotToken
+      : null;
   const [blindValue, setBlindValue] = useState('');
   const [keepExactWhitespace, setKeepExactWhitespace] = useState(false);
   const [ackDuplicate, setAckDuplicate] = useState(false);
@@ -725,7 +729,7 @@ function ProdTab({
           ...previous,
           [variables.requestId]: { slotToken: data.slotToken, expiresAt },
         }));
-        setSlotRequestId(variables.requestId);
+        setSelectedSlot({ requestId: variables.requestId, slotToken: data.slotToken });
       },
       onError: error => toast.error(errorMessage(error)),
     })
@@ -740,14 +744,13 @@ function ProdTab({
           delete next[variables.requestId];
           return next;
         });
-        if (
-          slotRequestIdRef.current === variables.requestId &&
-          slotTokenRef.current === variables.slotToken
-        ) {
-          setBlindValue('');
-          setKeepExactWhitespace(false);
-          setSlotRequestId(null);
-        }
+        setSelectedSlot(current =>
+          current !== null &&
+          current.requestId === variables.requestId &&
+          current.slotToken === variables.slotToken
+            ? null
+            : current
+        );
         onChanged();
       },
       onError: (error, variables) => {
@@ -763,12 +766,13 @@ function ProdTab({
             return next;
           });
           // A late error from an older form must not close the form another request opened.
-          if (
-            slotRequestIdRef.current === variables.requestId &&
-            slotTokenRef.current === variables.slotToken
-          ) {
-            setSlotRequestId(null);
-          }
+          setSelectedSlot(current =>
+            current !== null &&
+            current.requestId === variables.requestId &&
+            current.slotToken === variables.slotToken
+              ? null
+              : current
+          );
         }
         toast.error(`${message} — request state refreshed; do not retry blindly`);
       },
@@ -792,7 +796,9 @@ function ProdTab({
   useEffect(() => {
     const settled = settledRequestIds(allRequests);
     setSlots(previous => pruneSettledSlots(previous, settled));
-    setSlotRequestId(current => (current !== null && settled.has(current) ? null : current));
+    setSelectedSlot(current =>
+      current !== null && settled.has(current.requestId) ? null : current
+    );
   }, [allRequests, setSlots]);
   const activeHasMore =
     nextCursor === undefined ? (requests.data?.activeHasMore ?? false) : nextCursor !== null;
@@ -1031,7 +1037,14 @@ function ProdTab({
             ) : null}
             {request.status === 'approved_awaiting_write' && request.operation !== 'delete' ? (
               slots[request.id] !== undefined && slots[request.id].expiresAt > Date.now() ? (
-                <Button size="sm" onClick={() => setSlotRequestId(request.id)}>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    const existing = slots[request.id];
+                    if (existing)
+                      setSelectedSlot({ requestId: request.id, slotToken: existing.slotToken });
+                  }}
+                >
                   Continue blind write (slot open)
                 </Button>
               ) : (

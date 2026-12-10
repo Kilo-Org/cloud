@@ -1023,4 +1023,42 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(secondVariables).toMatchObject({ value: 'replacement draft' });
     expect(secondVariables['slotToken']).not.toBe(firstVariables['slotToken']);
   });
+
+  it('keeps the newly opened slot when opening B and a deferred A refusal land in one batch', () => {
+    mockDeferredWriteError = new Error('slot_consumed');
+    mockRequests = [
+      approvedRequest('13131313-1313-4313-8313-131313131313', 'ALPHA_KEY'),
+      approvedRequest('14141414-1414-4414-8414-141414141414', 'BETA_KEY'),
+    ];
+    renderPage();
+    goProduction();
+    openSlotForKey('ALPHA_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'alpha draft');
+    submitFormContaining('Submit blind write (single use)');
+    expect(mockPendingWriteOnError).not.toBeNull();
+    const firstVariables = mockPendingWriteVariables as Record<string, unknown>;
+
+    const section = sectionByHeading('Pending approvals');
+    const openBeta = Array.from(section.querySelectorAll('button')).find(
+      candidate =>
+        candidate.textContent?.startsWith('Open ') &&
+        candidate.closest('div')?.textContent?.includes('/BETA_KEY')
+    );
+    if (!openBeta) throw new Error('Open-slot button missing for BETA_KEY');
+    act(() => {
+      (openBeta as HTMLButtonElement).click();
+      mockPendingWriteOnError?.(new Error('slot_consumed'), firstVariables);
+    });
+
+    const betaForm = textareaByLabel('Secret value');
+    expect(container.textContent).toContain('/workloads/web/BETA_KEY');
+    typeIntoTextarea(betaForm, '  beta draft\n');
+    submitFormContaining('Submit blind write (single use)');
+    const secondVariables = lastMutateVariables('executeWrite');
+    expect(secondVariables).toMatchObject({
+      requestId: '14141414-1414-4414-8414-141414141414',
+      value: 'beta draft',
+    });
+    expect(secondVariables['slotToken']).not.toBe(firstVariables['slotToken']);
+  });
 });

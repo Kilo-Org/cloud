@@ -913,6 +913,9 @@ export const codeReviewRouter = createTRPCRouter({
                 event: 'code_review_session_log_read',
                 outcome: 'fallback',
                 source: read.source,
+                ...(read.failures.length > 0
+                  ? { failedSources: read.failures.map(failure => failure.source) }
+                  : {}),
               })
             );
           }

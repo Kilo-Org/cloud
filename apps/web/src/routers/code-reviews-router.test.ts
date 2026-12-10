@@ -3676,6 +3676,43 @@ describe('codeReviewRouter.getSessionMessages V2 authorization', () => {
     );
   });
 
+  it('logs the mirrors that failed when a later one answers the transcript read', async () => {
+    const { review, session } = await insertReviewWithSession({ status: 'completed' });
+    mockFetchSessionSnapshot.mockRejectedValue(new Error('Snapshot worker down'));
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: session.session_id,
+      history: {
+        messages: [
+          {
+            info: { id: 'msg_recovered', role: 'assistant', time: { created: 1 } },
+            parts: [{ id: 'part_recovered', type: 'text', text: 'Recovered transcript line' }],
+          },
+        ],
+        nextCursor: null,
+        omittedItemCount: 0,
+      },
+    });
+    mockLogExceptInTest.mockClear();
+    const caller = await createCallerForUser(memberUser.id);
+
+    const result = await caller.codeReviews.getSessionMessages({ reviewId: review.id });
+
+    expect(result).toMatchObject({
+      success: true,
+      entries: [{ eventType: 'text', message: 'Recovered transcript line' }],
+    });
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      [
+        JSON.stringify({
+          event: 'code_review_session_log_read',
+          outcome: 'fallback',
+          source: 'ingest-history',
+          failedSources: ['transcript'],
+        }),
+      ],
+    ]);
+  });
+
   it('returns a failure instead of an empty transcript when the mirrors cannot be read', async () => {
     const { review } = await insertReviewWithSession({ status: 'completed' });
     mockFetchSessionSnapshot.mockRejectedValue(new Error('Snapshot worker down'));

@@ -51,11 +51,10 @@ function mergeLocalGrants(left: LocalGrants, right: LocalGrants): LocalGrants {
 }
 
 /**
- * What a local run serves, for the Worker's policies and the local manager's fixtures. A GitHub
- * policy serves a CI job's `/ci/<workload>` bundle and no local Worker can assume its identity, so
- * it is skipped: rewriting one as a `worker-binding` policy would refuse a bundle folder its
- * workload name cannot use and emit a `/workloads/ci-*` fixture nothing reads. The overrides add
- * the local-only drivers and the scopes a local Worker mints.
+ * What a local run serves, for the Worker's policies and the local manager's fixtures. Only
+ * `worker-binding` and `vercel-oidc` workloads run in the local stack; external OIDC policies
+ * (`github-oidc`, `gcp-oidc`) are skipped so no local Worker rewrites them or emits unused
+ * `/workloads/*` fixtures. The overrides add local-only drivers and local-only scopes.
  */
 export function buildLocalWorkloads(
   policies: readonly Policy[],
@@ -63,7 +62,7 @@ export function buildLocalWorkloads(
 ): Record<string, LocalGrants> {
   const workloads = new Map<string, LocalGrants>();
   for (const policy of policies) {
-    if (policy.identity.kind !== 'github-oidc') {
+    if (policy.identity.kind === 'worker-binding' || policy.identity.kind === 'vercel-oidc') {
       workloads.set(policy.workload, localGrants(policy));
     }
   }

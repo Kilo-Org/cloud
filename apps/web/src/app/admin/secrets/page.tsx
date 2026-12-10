@@ -647,7 +647,7 @@ function ProdTab({
         const targetFolder =
           allRequests.find(request => request.id === variables.requestId)?.folder ?? '';
         toast.error(
-          `${formatSecretCrudRefusal(errorMessage(error), targetFolder)} — request state refreshed; do not retry blindly`
+          `${formatSecretCrudRefusal(errorMessage(error), targetFolder, 'delete')} — request state refreshed; do not retry blindly`
         );
         onChanged();
       },
@@ -678,7 +678,7 @@ function ProdTab({
         }
         const targetFolder =
           allRequests.find(request => request.id === variables.requestId)?.folder ?? '';
-        const guidance = formatSecretCrudRefusal(message, targetFolder);
+        const guidance = formatSecretCrudRefusal(message, targetFolder, 'write');
         toast.error(
           keepsForm ? guidance : `${guidance} — request state refreshed; do not retry blindly`
         );

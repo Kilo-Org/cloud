@@ -247,11 +247,20 @@ describe('formatSecretCrudRefusal', () => {
     expect(message).not.toContain('submit a new production change request');
   });
 
-  it('resolves /shared visibility before a new request when it was incomplete', () => {
-    const message = formatSecretCrudRefusal('incomplete_visibility', '/workloads/web');
-    expect(message).toContain('settled this approval as failed');
-    expect(message).toContain('/shared visibility');
-    expect(message).toContain('submit a new production change request');
+  it('distinguishes settled writes from released deletes on incomplete_visibility', () => {
+    const writeMessage = formatSecretCrudRefusal('incomplete_visibility', '/workloads/web', 'write');
+    expect(writeMessage).toContain('settled this approval as failed');
+    expect(writeMessage).toContain('/shared visibility');
+    expect(writeMessage).toContain('submit a new production change request');
+
+    const deleteMessage = formatSecretCrudRefusal(
+      'incomplete_visibility',
+      '/workloads/web',
+      'delete'
+    );
+    expect(deleteMessage).toContain('released the delete claim');
+    expect(deleteMessage).toContain('stays active');
+    expect(deleteMessage).not.toContain('submit a new production change request');
   });
 
   it('fits the not_requester wording to writes and deletes', () => {

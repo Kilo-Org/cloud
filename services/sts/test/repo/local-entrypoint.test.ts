@@ -66,13 +66,17 @@ describe('local policies', () => {
   );
   const workloads = buildLocalWorkloads(policyIndex.all(), overrides);
 
-  // A GitHub policy serves a CI job's `/ci/<workload>` bundle and no local Worker can assume its
-  // identity. Rewriting one as a Worker-binding policy refused the local STS bundle, so the local
-  // sources must never carry one, nor a `/workloads/ci-*` fixture nothing reads.
-  it('serves no GitHub policy as a local workload', () => {
-    expect(Object.keys(workloads).filter(workload => workload.startsWith('ci-'))).toEqual([]);
+  // External OIDC policies (`github-oidc`, `gcp-oidc`) never run as local Workers, so the local
+  // sources must never carry them or emit unused `/workloads/*` fixtures.
+  it('serves no GitHub or GCP OIDC policy as a local workload', () => {
+    const external = policyIndex
+      .all()
+      .filter(
+        policy => policy.identity.kind === 'github-oidc' || policy.identity.kind === 'gcp-oidc'
+      )
+      .map(policy => policy.workload);
+    expect(Object.keys(workloads).filter(workload => external.includes(workload))).toEqual([]);
   });
-
   it('loads every local policy and grants the local cloud-agent-next sandbox scopes', () => {
     const policies = loadPolicies(localPolicySources(workloads), {
       scopeRegistry: localScopeRegistry(LocalWorkloadOverridesSchema.parse(overrides)),

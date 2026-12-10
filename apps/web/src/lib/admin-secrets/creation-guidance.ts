@@ -232,12 +232,19 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
  * next steps. Unknown reasons pass through unchanged so callers never lose
  * the original failure text.
  */
-export function formatSecretCrudRefusal(reason: string, folder: string): string {
+export function formatSecretCrudRefusal(
+  reason: string,
+  folder: string,
+  operation?: 'write' | 'delete'
+): string {
   const code = Object.keys(REFUSAL_GUIDANCE).find(
     candidate => reason.trim() === candidate || reason.includes(candidate)
   );
   if (code === undefined) return reason;
-  const guidance = REFUSAL_GUIDANCE[code];
+  const guidance =
+    code === 'incomplete_visibility' && operation === 'delete'
+      ? 'STS could not confirm full visibility of this secret and released the delete claim, so this approval stays active. Resolve the visibility issue and retry deleting.'
+      : REFUSAL_GUIDANCE[code];
   if (guidance === undefined) return reason;
   const folderNote = folder.trim() === '' ? '' : ` Folder: ${folder.trim()}.`;
   return `${guidance}${folderNote}`;

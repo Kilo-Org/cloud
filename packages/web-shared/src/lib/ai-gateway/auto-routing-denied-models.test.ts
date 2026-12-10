@@ -643,6 +643,20 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
     ).resolves.toEqual([]);
   });
 
+  it('matches Vercel provider spellings in request provider.only against OpenRouter snapshot slugs', async () => {
+    jest.mocked(getModelNonTrainingProviderSlugsIndex).mockResolvedValue(
+      nonTrainingIndexOf({
+        'vendor/together-only': ['together'],
+      })
+    );
+
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['vendor/together-only'], {
+        requestProvider: { only: ['togetherai'] },
+      })
+    ).resolves.toEqual([]);
+  });
+
   it('denies a model when byok_only_providers removes the only non-training provider on Kilo routes', async () => {
     jest.mocked(getModelNonTrainingProviderSlugsIndex).mockResolvedValue(
       nonTrainingIndexOf({
@@ -693,6 +707,24 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
         policy: orgPolicy,
         apiKind: 'messages',
         zdr: true,
+      })
+    ).resolves.toEqual(['minimax/minimax-m4']);
+
+    // Never rescued when the direct-BYOK provider declares training: true (e.g. OrcaRouter).
+    jest
+      .mocked(getDirectByokCatalogServing)
+      .mockResolvedValue(
+        new Map([
+          [
+            'minimax/minimax-m4',
+            [{ chatApis: ['messages'], clientApi: 'messages', trainsOnPrompts: true }],
+          ],
+        ])
+      );
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['minimax/minimax-m4'], {
+        policy: orgPolicy,
+        apiKind: 'messages',
       })
     ).resolves.toEqual(['minimax/minimax-m4']);
   });

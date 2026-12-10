@@ -209,6 +209,9 @@ export const publicDecideHandler = publicHandler(async c => {
     if (gatewayModelIds.length === 0) {
       policyDeniedModelIds = [];
     } else {
+      // Personal CLI decisions do not call the gateway (no org policy and no worker-side
+      // catalog-mode provider catalog); gateway redemption still resolves catalog-mode bespoke
+      // entries and blocks unavailable targets before inference.
       const unavailable = new Set(await findConfiguredUnavailableModelIds(c.env));
       policyDeniedModelIds = gatewayModelIds.filter(id => unavailable.has(id));
     }

@@ -485,7 +485,11 @@ const allowEveryCatalogProvider: DirectByokCatalogServingCheck = async () => tru
 
 function servingKey({ provider, model }: DirectByokCatalogModel): DirectByokCatalogServingKey {
   const chatApis = getDirectByokModelChatApis(provider, model);
-  return { chatApis, clientApi: provider.getModelChatApi?.(model) ?? chatApis[0] };
+  return {
+    chatApis,
+    clientApi: provider.getModelChatApi?.(model) ?? chatApis[0],
+    ...(provider.provider_listing?.dataPolicy.training ? { trainsOnPrompts: true } : {}),
+  };
 }
 
 async function getCatalogModeServing(

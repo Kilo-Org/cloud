@@ -35,7 +35,10 @@ import { isDeniedByProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/i
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { ORGANIZATION_BOT_ID } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
-import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import {
+  normalizeInferenceProviderId,
+  openRouterToVercelInferenceProviderId,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
   getModelNonTrainingProviderSlugsIndex,
   type ModelNonTrainingProviderSlugsIndex,
@@ -150,13 +153,24 @@ export async function collectDeniedAutoRoutingModelIds(
  * routes, as `getProvider` would route it. The keys are read once, and only when asked. Without the
  * request's API, a key that serves the model over any API counts.
  */
-function organizationKeyServing(policy: EffectiveOrganizationModelPolicy, organizationId: string) {
+type OrganizationKeyServingOptions = {
+  apiKind?: GatewayChatApiKind;
+  allowDirectByok?: boolean;
+  disallowTrainingDirectByok?: boolean;
+};
+
+function organizationKeyServing(
+  policy: EffectiveOrganizationModelPolicy,
+  organizationId: string,
+  options: OrganizationKeyServingOptions = {}
+) {
+  const { apiKind, allowDirectByok = true, disallowTrainingDirectByok = false } = options;
   let storedKeys: Promise<StoredByokKeys> | undefined;
   return async (modelId: string, decision: EffectiveModelDecision): Promise<boolean> => {
     const eligibleProviderRoutes = decision.eligibleProviderRoutes;
     const plan = await planRoutes({
       requestedModel: modelId,
-      apiKind: 'chat_completions',
+      apiKind: apiKind ?? 'chat_completions',
       loadKeys: async () =>
         (
           await (storedKeys ??= getStoredByokKeys(readDb, {
@@ -176,11 +190,17 @@ function organizationKeyServing(policy: EffectiveOrganizationModelPolicy, organi
           : undefined,
       requestIgnoredProviders: new Set(),
     });
-    return plan.some(
-      step =>
-        isKeyPlanStep(step) &&
-        (step.decision === 'serves' || step.decision === 'unsupported-api-kind')
-    );
+    return plan.some(step => {
+      if (!isKeyPlanStep(step)) return false;
+      if (step.route === 'direct-byok') {
+        if (!allowDirectByok) return false;
+        if (disallowTrainingDirectByok && step.provider.provider_listing?.dataPolicy.training) {
+          return false;
+        }
+      }
+      if (apiKind) return step.decision === 'serves';
+      return step.decision === 'serves' || step.decision === 'unsupported-api-kind';
+    });
   };
 }
 
@@ -245,7 +265,13 @@ export type PrivacyCandidateOptions = {
   memo?: PolicyEvaluationMemo;
 };
 
-/** `zdr` also denies every custom LLM and non-ZDR catalog models; see `isDeniedByProviderPrivacy`. */
+/**
+ * Denies candidates that cannot satisfy effective privacy (`data_collection: 'deny'` or `zdr: true`).
+ * Under `zdr: true`, custom LLMs and free models are denied by `isDeniedByProviderPrivacy`, managed
+ * candidates are intersected against non-training providers (downstream OpenRouter/Vercel `zdr: true`
+ * enforces prompt retention because `models_by_provider` stores worst-case `retainsPrompts`), and
+ * direct BYOK keys never rescue a candidate because direct BYOK strips `provider` flags.
+ */
 async function dataCollectionRequiredCandidates(
   candidateIds: ReadonlyArray<string>,
   nonTrainingIndex: ModelNonTrainingProviderSlugsIndex,
@@ -275,16 +301,23 @@ async function dataCollectionRequiredCandidates(
       )
     : null;
   const keyServing = policy
-    ? organizationKeyServing(policy, policy.customLlmGrantee.organizationId)
+    ? organizationKeyServing(policy, policy.customLlmGrantee.organizationId, {
+        apiKind,
+        allowDirectByok: !zdr,
+        disallowTrainingDirectByok: true,
+      })
     : null;
   // Direct BYOK drops `provider` (including `zdr`) before sending upstream, so Kilo cannot verify
-  // or enforce zero data retention on a direct-BYOK key. When `apiKind` is known, only count a
-  // direct-BYOK rescue if at least one allowed catalog-mode key supports that chat API.
+  // or enforce zero data retention on a direct-BYOK key. Under `data_collection: 'deny'`, count a
+  // direct-BYOK rescue only when an allowed catalog-mode key does not train on prompts and supports
+  // `apiKind` when known.
   const hasDirectByokCatalogModel = async (modelId: string) => {
     if (zdr || !memo) return false;
     const keys = (await memo.getDirectByokCatalogServing()).get(modelId);
     if (!keys?.length) return false;
-    return apiKind ? keys.some(key => key.chatApis.includes(apiKind)) : true;
+    return keys.some(
+      key => key.trainsOnPrompts !== true && (!apiKind || key.chatApis.includes(apiKind))
+    );
   };
 
   const requiresDataCollection = await Promise.all(
@@ -310,7 +343,9 @@ async function dataCollectionRequiredCandidates(
       const surviving = [...compliantProviders].filter(
         provider =>
           (!policyOnly || policyOnly.has(provider)) &&
-          (!requestOnly || requestOnly.has(provider)) &&
+          (!requestOnly ||
+            requestOnly.has(provider) ||
+            requestOnly.has(openRouterToVercelInferenceProviderId(provider))) &&
           !requestIgnored.has(provider)
       );
       if (surviving.length === 0) {
@@ -365,6 +400,7 @@ export async function collectDataCollectionRequiredAutoRoutingModelIds(
 // data-collection setting can deny data-collection-required models.
 export type GatewayDeniedModelsRequest = AutoRoutingDeniedModelsRequest & {
   organizationBot?: boolean;
+  apiKind?: GatewayChatApiKind;
 };
 
 async function mayNameCatalogModeKeyModel(model: string): Promise<boolean> {
@@ -414,7 +450,11 @@ export async function deniedAutoRoutingModelIdsForMember(
       isDataCollectionExplicitlyDisallowed(
         getEffectiveProviderPrivacy(undefined, policy.dataCollection)
       )
-        ? dataCollectionRequiredAutoRoutingCandidates(uniqueServedIds, { policy, memo })
+        ? dataCollectionRequiredAutoRoutingCandidates(uniqueServedIds, {
+            policy,
+            apiKind: request.apiKind,
+            memo,
+          })
         : [],
       gatewaySettingsDeniedCandidatesForMember(
         request,

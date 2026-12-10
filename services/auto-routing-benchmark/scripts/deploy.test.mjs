@@ -1336,3 +1336,47 @@ test('production manual and automatic benchmark paths alone select the guarded p
   }
   assert.match(manifest.scripts.test, /pnpm run test:deploy/);
 });
+
+test('retries transient Cloudflare D1 authentication propagation errors before the first D1 success', async t => {
+  const state = fixture(t, {
+    BENCHMARK_DEPLOY_AUTH_READY_TIMEOUT_MS: '5000',
+    BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAILURES: '2',
+  });
+  const result = await state.start();
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(state.count('d1_auth_10000'), 2);
+  const events = result.stdout
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line));
+  assert.equal(events.filter(entry => entry.event === 'benchmark_deploy_d1_auth_retry').length, 2);
+  assert.equal(state.count('deploy_completed'), 1);
+});
+
+test('fails fast on D1 authentication error once D1 has already accepted the token', async t => {
+  const state = fixture(t, {
+    BENCHMARK_DEPLOY_AUTH_READY_TIMEOUT_MS: '5000',
+    BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAIL_KIND: 'acquire',
+  });
+  const result = await state.start();
+  assert.equal(result.code, 1);
+  assert.equal(state.count('d1_auth_kind_fail'), 1);
+  const events = result.stdout
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line));
+  assert.equal(events.filter(entry => entry.event === 'benchmark_deploy_d1_auth_retry').length, 0);
+  assert.match(result.stderr, /Authentication error \[code: 10000\]/);
+});
+
+test('stops retrying initial D1 authentication errors once the auth-ready budget expires', async t => {
+  const state = fixture(t, {
+    BENCHMARK_DEPLOY_AUTH_READY_TIMEOUT_MS: '120',
+    BENCHMARK_DEPLOY_POLL_INTERVAL_MS: '30',
+    BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAILURES: '99',
+  });
+  const result = await state.start();
+  assert.equal(result.code, 1);
+  assert.ok(state.count('d1_auth_10000') >= 2, `expected retries, saw ${state.count('d1_auth_10000')}`);
+  assert.match(result.stderr, /Authentication error \[code: 10000\]/);
+});

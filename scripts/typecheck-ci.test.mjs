@@ -202,11 +202,17 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
   assert.equal(existsSync(join(modules, '.modules.yaml')), false);
   assert.equal(existsSync(join(modules, '.bin')), false);
   assert.equal(existsSync(join(modules, 'stale-package')), false);
-  assert.ok(
-    action.runs.steps.some(step =>
-      step.run?.includes('pnpm_config_store_dir=$GITHUB_WORKSPACE/node_modules/.pnpm-store')
-    )
-  );
+  const configure = action.runs.steps.find(step => step.name === 'Configure pnpm store');
+  assert.ok(configure?.run);
+  for (const setting of [
+    'pnpm_config_store_dir=$GITHUB_WORKSPACE/node_modules/.pnpm-store',
+    'pnpm_config_fetch_retries=5',
+    'pnpm_config_fetch_timeout=180000',
+    'pnpm_config_fetch_retry_mintimeout=5000',
+    'pnpm_config_fetch_retry_maxtimeout=30000',
+  ]) {
+    assert.ok(configure.run.includes(setting), `missing ${setting}`);
+  }
 
   const missingMountWorkspace = mkdtempSync(join(tmpdir(), 'pnpm-cache-missing-mount-'));
   t.after(() => rmSync(missingMountWorkspace, { recursive: true, force: true }));

@@ -141,6 +141,60 @@ for (const withPlugins of [true, false])
     }
   });
 
+it('retries transient registry login failures and surfaces sanitized status after exhaustion', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-retry-'));
+  const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+  try {
+    const bin = path.join(root, 'bin');
+    const countFile = path.join(root, 'attempts');
+    await fs.mkdir(bin);
+    await fs.writeFile(
+      path.join(bin, 'pnpm'),
+      '#!' +
+        process.execPath +
+        '\nconsole.log(JSON.stringify({username:"temporary-user",password:"secret-registry-pw"}));',
+      { mode: 0o755 }
+    );
+    await fs.writeFile(
+      path.join(bin, 'docker'),
+      '#!' +
+        process.execPath +
+        `\nconst fs=require("node:fs");` +
+        `const n=fs.existsSync(${JSON.stringify(countFile)})?Number(fs.readFileSync(${JSON.stringify(countFile)},"utf8"))+1:1;` +
+        `fs.writeFileSync(${JSON.stringify(countFile)},String(n));` +
+        `if(n<2){process.stderr.write("secret-registry-pw");process.exit(1);}` +
+        `fs.writeFileSync(require("node:path").join(process.env.DOCKER_CONFIG,"config.json"),JSON.stringify({auths:{"registry.cloudflare.com":{auth:fs.readFileSync(0,"utf8")}}}));`,
+      { mode: 0o755 }
+    );
+    process.env.PATH = bin + path.delimiter + saved.PATH;
+    await expect(
+      withRuntimeRegistry(root, async () => 'recovered', { maxLoginAttempts: 3, retryDelayMs: 0 })
+    ).resolves.toBe('recovered');
+    expect(Number(await fs.readFile(countFile, 'utf8'))).toBe(2);
+
+    await fs.writeFile(
+      path.join(bin, 'docker'),
+      '#!' +
+        process.execPath +
+        '\nprocess.stderr.write("secret-registry-pw");process.exit(17);',
+      { mode: 0o755 }
+    );
+    const failure = await withRuntimeRegistry(root, async () => 'unreachable', {
+      maxLoginAttempts: 2,
+      retryDelayMs: 0,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('Runtime registry authentication failed (status=17)');
+    expect((failure as Error).message).not.toContain('secret-registry-pw');
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it('checks the published image for every required base command and no baked runtime', () => {
   const script = runtimeBaseCheckScript();
   expect(script).toContain(baseBinaryCheckScript());

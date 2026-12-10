@@ -450,8 +450,8 @@ const REFUSALS = [
     status: 429,
   },
   {
-    body: { retryAfterSeconds: 30, status: 'unavailable' },
-    detail: 'HTTP 503: unavailable, retry after 30 s',
+    body: { retryAfterSeconds: 61, status: 'unavailable' },
+    detail: 'HTTP 503: unavailable, retry after 61 s',
     status: 503,
   },
   { body: { status: 'invalid_request' }, detail: 'HTTP 400: invalid_request', status: 400 },
@@ -475,11 +475,11 @@ test('mint waits out a rate-limit refusal once, then mints again', async () => {
   const answers = stsAnswers(MINT_PATH, 200, ISSUED);
   let attempts = 0;
   answers[MINT_PATH] = () =>
-    ++attempts === 1 ? { body: rateLimited(300), status: 429 } : { body: ISSUED, status: 200 };
+    ++attempts === 1 ? { body: rateLimited(600), status: 429 } : { body: ISSUED, status: 200 };
   const result = await runAgainst(answers, ['mint'], { fastClock: true });
   assert.equal(result.code, 0, result.stdout);
   assert.equal(attempts, 2);
-  assert.match(result.stdout, /rate is limited; waiting 305 s, then retrying once/);
+  assert.match(result.stdout, /rate is limited; waiting 605 s, then retrying once/);
   assert.deepEqual(
     result.requests.map(request => request.path),
     ['/oidc', MINT_PATH, '/oidc', MINT_PATH, VERIFY_PATH]
@@ -489,13 +489,13 @@ test('mint waits out a rate-limit refusal once, then mints again', async () => {
 });
 
 test('mint fails at once on a rate-limit refusal longer than the retry limit', async () => {
-  const result = await runAgainst(stsAnswers(MINT_PATH, 429, rateLimited(301)), ['mint'], {
+  const result = await runAgainst(stsAnswers(MINT_PATH, 429, rateLimited(601)), ['mint'], {
     fastClock: true,
   });
   assert.equal(result.code, 1);
   assert.equal(
     errorLine(result.stdout),
-    '::error::STS issued no deploy token (HTTP 429: limited, rate_limited, retry after 301 s)'
+    '::error::STS issued no deploy token (HTTP 429: limited, rate_limited, retry after 601 s)'
   );
   assert.doesNotMatch(result.stdout, /retrying once/);
   assert.deepEqual(
@@ -507,13 +507,13 @@ test('mint fails at once on a rate-limit refusal longer than the retry limit', a
 });
 
 test('mint fails when the single retry is rate limited again', async () => {
-  const result = await runAgainst(stsAnswers(MINT_PATH, 429, rateLimited(300)), ['mint'], {
+  const result = await runAgainst(stsAnswers(MINT_PATH, 429, rateLimited(600)), ['mint'], {
     fastClock: true,
   });
   assert.equal(result.code, 1);
   assert.equal(
     errorLine(result.stdout),
-    '::error::STS issued no deploy token (HTTP 429: limited, rate_limited, retry after 300 s)'
+    '::error::STS issued no deploy token (HTTP 429: limited, rate_limited, retry after 600 s)'
   );
   assert.equal(result.stdout.match(/retrying once/g)?.length, 1);
   assert.deepEqual(
@@ -537,6 +537,66 @@ test('mint retries only a rate-limited answer', async () => {
     },
   ]) {
     const result = await runAgainst(stsAnswers(MINT_PATH, 429, body), ['mint'], {
+      fastClock: true,
+    });
+    assert.equal(result.code, 1, detail);
+    assert.equal(errorLine(result.stdout), `::error::STS issued no deploy token (${detail})`);
+    assert.doesNotMatch(result.stdout, /retrying once/);
+    assert.deepEqual(
+      result.requests.map(request => request.path),
+      ['/oidc', MINT_PATH]
+    );
+    assert.equal(result.written, '');
+    assertNoLeak(result);
+  }
+});
+
+function unavailable(retryAfterSeconds) {
+  return { retryAfterSeconds, status: 'unavailable' };
+}
+
+test('mint waits out a short 503 unavailable refusal once, then mints again', async () => {
+  const answers = stsAnswers(MINT_PATH, 200, ISSUED);
+  let attempts = 0;
+  answers[MINT_PATH] = () =>
+    ++attempts === 1 ? { body: unavailable(30), status: 503 } : { body: ISSUED, status: 200 };
+  const result = await runAgainst(answers, ['mint'], { fastClock: true });
+  assert.equal(result.code, 0, result.stdout);
+  assert.equal(attempts, 2);
+  assert.match(result.stdout, /service is unavailable; waiting 32 s, then retrying once/);
+  assert.deepEqual(
+    result.requests.map(request => request.path),
+    ['/oidc', MINT_PATH, '/oidc', MINT_PATH, VERIFY_PATH]
+  );
+  assert.equal(result.written, `token_id=${TOKEN_ID}\ntoken=${TOKEN}\n`);
+  assertNoLeak(result);
+});
+
+test('mint fails when the single 503 unavailable retry is unavailable again', async () => {
+  const result = await runAgainst(stsAnswers(MINT_PATH, 503, unavailable(30)), ['mint'], {
+    fastClock: true,
+  });
+  assert.equal(result.code, 1);
+  assert.equal(
+    errorLine(result.stdout),
+    '::error::STS issued no deploy token (HTTP 503: unavailable, retry after 30 s)'
+  );
+  assert.equal(result.stdout.match(/retrying once/g)?.length, 1);
+  assert.deepEqual(
+    result.requests.map(request => request.path),
+    ['/oidc', MINT_PATH, '/oidc', MINT_PATH]
+  );
+  assert.equal(result.written, '');
+  assertNoLeak(result);
+});
+
+test('mint fails at once on 503 unavailable outside the retry window', async () => {
+  for (const { body, detail } of [
+    { body: unavailable(61), detail: 'HTTP 503: unavailable, retry after 61 s' },
+    { body: unavailable(0), detail: 'HTTP 503: unavailable, retry after 0 s' },
+    { body: { status: 'unavailable' }, detail: 'HTTP 503: unavailable' },
+  ]) {
+    const result = await runAgainst(stsAnswers(MINT_PATH, 503, body), ['mint'], {
       fastClock: true,
     });
     assert.equal(result.code, 1, detail);
@@ -851,8 +911,8 @@ const REVOKE_FAILURES = [
     status: 401,
   },
   {
-    body: { retryAfterSeconds: 45, status: 'unavailable' },
-    detail: 'HTTP 503: unavailable, retry after 45 s',
+    body: { retryAfterSeconds: 61, status: 'unavailable' },
+    detail: 'HTTP 503: unavailable, retry after 61 s',
     status: 503,
   },
   {
@@ -872,6 +932,43 @@ for (const { body, detail, status } of REVOKE_FAILURES) {
     );
   });
 }
+
+test('revoke retries transient 503 unavailable up to twice with fresh OIDC and succeeds', async () => {
+  const answers = stsAnswers(REVOKE_PATH, 200, { status: 'revoked', tokenId: TOKEN_ID });
+  let attempts = 0;
+  answers[REVOKE_PATH] = () =>
+    ++attempts < 3
+      ? { body: unavailable(30), status: 503 }
+      : { body: { status: 'revoked', tokenId: TOKEN_ID }, status: 200 };
+  const result = await runAgainst(answers, ['revoke', TOKEN_ID], { fastClock: true });
+  assert.equal(result.code, 0, result.stdout);
+  assert.equal(attempts, 3);
+  assert.match(result.stdout, /revoke is unavailable; waiting 32 s, then retrying \(1\/2\)/);
+  assert.match(result.stdout, /revoke is unavailable; waiting 32 s, then retrying \(2\/2\)/);
+  assert.deepEqual(
+    result.requests.map(request => request.path),
+    ['/oidc', REVOKE_PATH, '/oidc', REVOKE_PATH, '/oidc', REVOKE_PATH]
+  );
+  assertNoLeak(result);
+});
+
+test('revoke fails after exhausting 503 unavailable retries', async () => {
+  const result = await runAgainst(
+    stsAnswers(REVOKE_PATH, 503, unavailable(30)),
+    ['revoke', TOKEN_ID],
+    { fastClock: true }
+  );
+  assert.equal(result.code, 1);
+  assert.equal(
+    errorLine(result.stdout),
+    `::error::STS did not revoke deploy token ${TOKEN_ID} (HTTP 503: unavailable, retry after 30 s)`
+  );
+  assert.deepEqual(
+    result.requests.map(request => request.path),
+    ['/oidc', REVOKE_PATH, '/oidc', REVOKE_PATH, '/oidc', REVOKE_PATH]
+  );
+  assertNoLeak(result);
+});
 
 const INVALID_IDS = [
   '',

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
 import { RUNTIME_BASE_ABI } from '../src/sandbox-control/runtime-release.js';
@@ -202,8 +203,11 @@ async function linkRuntimeDockerPlugins(sourceDirectory: string, directory: stri
 /** Keep temporary registry credentials out of the user's Docker configuration. */
 export async function withRuntimeRegistry<T>(
   packageRoot: string,
-  run: () => Promise<T>
+  run: () => Promise<T>,
+  options?: { maxLoginAttempts?: number; retryDelayMs?: number }
 ): Promise<T> {
+  const maxAttempts = Math.max(1, options?.maxLoginAttempts ?? 3);
+  const retryDelayMs = Math.max(0, options?.retryDelayMs ?? 2_000);
   const previous = process.env.DOCKER_CONFIG;
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'kilo-runtime-registry-'));
   process.env.DOCKER_CONFIG = directory;
@@ -212,30 +216,63 @@ export async function withRuntimeRegistry<T>(
       previous ? path.resolve(packageRoot, previous) : path.join(os.homedir(), '.docker'),
       directory
     );
-    const credentials = z
-      .object({ username: z.string().min(1), password: z.string().min(1) })
-      .parse(
-        JSON.parse(
-          runRuntimeTool(
-            'pnpm',
-            ['exec', 'wrangler', 'containers', 'registries', 'credentials', '--pull', '--json'],
-            packageRoot
-          )
-        )
-      );
-    const login = spawnSync(
-      'docker',
-      ['login', 'registry.cloudflare.com', '--username', credentials.username, '--password-stdin'],
-      {
-        input: credentials.password,
-        encoding: 'utf8',
-        cwd: packageRoot,
-        timeout: 30_000,
-        killSignal: 'SIGKILL',
+    let lastError: Error | undefined;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const credentials = z
+          .object({ username: z.string().min(1), password: z.string().min(1) })
+          .parse(
+            JSON.parse(
+              runRuntimeTool(
+                'pnpm',
+                ['exec', 'wrangler', 'containers', 'registries', 'credentials', '--pull', '--json'],
+                packageRoot
+              )
+            )
+          );
+        const login = spawnSync(
+          'docker',
+          [
+            'login',
+            'registry.cloudflare.com',
+            '--username',
+            credentials.username,
+            '--password-stdin',
+          ],
+          {
+            input: credentials.password,
+            encoding: 'utf8',
+            cwd: packageRoot,
+            timeout: 30_000,
+            killSignal: 'SIGKILL',
+          }
+        );
+        if (!login.error && login.status === 0) {
+          lastError = undefined;
+          break;
+        }
+        const detail = [
+          login.error && 'code' in login.error && login.error.code
+            ? `code=${String(login.error.code)}`
+            : undefined,
+          login.status !== null ? `status=${login.status}` : undefined,
+          login.signal !== null ? `signal=${login.signal}` : undefined,
+        ]
+          .filter(Boolean)
+          .join(', ');
+        lastError = new Error(
+          detail
+            ? `Runtime registry authentication failed (${detail})`
+            : 'Runtime registry authentication failed'
+        );
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
       }
-    );
-    if (login.error || login.status !== 0)
-      throw new Error('Runtime registry authentication failed');
+      if (attempt < maxAttempts && retryDelayMs > 0) {
+        await sleep(retryDelayMs * attempt);
+      }
+    }
+    if (lastError) throw lastError;
     return await run();
   } finally {
     if (previous === undefined) delete process.env.DOCKER_CONFIG;

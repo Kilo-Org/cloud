@@ -165,13 +165,32 @@ try {
       }
     }
     if (process.env.BENCHMARK_DEPLOY_FIXTURE_BAD_JSON === kind) output = 'malformed';
-    if (
+    const d1AuthFailures = Number(process.env.BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAILURES ?? 0);
+    const d1AuthFailKind = process.env.BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAIL_KIND;
+    if (d1AuthFailures > 0 && count('d1_auth_10000') < d1AuthFailures) {
+      event('d1_auth_10000');
+      output = 'd1_auth_10000';
+    } else if (d1AuthFailKind && kind === d1AuthFailKind && count('d1_auth_kind_fail') === 0) {
+      event('d1_auth_kind_fail');
+      output = 'd1_auth_10000';
+    } else if (
       kind === 'applied_migrations' &&
       process.env.BENCHMARK_DEPLOY_FIXTURE_APPLIED_MIGRATIONS === 'fail'
     ) {
       output = 'failure';
     }
-    if (output === 'failure') {
+    if (output === 'd1_auth_10000') {
+      process.stderr.write(
+        JSON.stringify({
+          error: {
+            text: 'A request to the Cloudflare API (/accounts/test/d1/database/test/query) failed.',
+            notes: [{ text: 'Authentication error [code: 10000]' }],
+            code: 10000,
+          },
+        }) + '\n'
+      );
+      process.exitCode = 1;
+    } else if (output === 'failure') {
       process.stderr.write('untrusted-stderr-canary');
       process.exitCode = 1;
     } else if (output === 'malformed') {

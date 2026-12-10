@@ -228,11 +228,15 @@ describe('SignedInDevicesCard', () => {
       await openAndConfirm();
       expect(container.textContent).toContain('Try again');
 
-      // 404 -> non-retryable without Try again
-      await openAndConfirm();
+      // Retrying via Try again -> 404 non-retryable without Try again
+      const retryBtn = [...container.querySelectorAll('button')].find(
+        btn => btn.textContent?.trim() === 'Try again'
+      );
+      await act(async () => {
+        retryBtn?.click();
+      });
       expect(container.textContent).toContain('Reload the page and check the list.');
       expect(container.textContent).not.toContain('Try again');
-
       // 401 uts_session_stale -> retires to stale
       await openAndConfirm();
       expect(container.textContent).toContain('Your session changed.');

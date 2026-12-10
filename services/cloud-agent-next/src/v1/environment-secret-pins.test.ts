@@ -17,13 +17,20 @@ const { collectEnvironmentSecretPins, environmentSecretPins } =
 
 const environmentId = '00000000-0000-4000-8000-000000000001';
 
-function dbOf(rows: Array<{ worktreeId: string; version: number }>): WorkerDb {
+function dbOf(
+  rows: Array<{ worktreeId: string; version: number }>,
+  standalone: Array<{ id: string }> = []
+): WorkerDb {
+  let query = 0;
   return {
-    select: () => ({
-      from: () => ({
-        where: () => ({ limit: async () => rows }),
-      }),
-    }),
+    select: () => {
+      const first = query++ === 0;
+      return {
+        from: () => ({
+          where: () => ({ limit: async () => (first ? standalone : rows) }),
+        }),
+      };
+    },
   } as never;
 }
 
@@ -90,6 +97,17 @@ describe('environmentSecretPins', () => {
       environmentId
     );
     expect(result.safe).toBe(false);
+  });
+
+  it('protects every candidate when a standalone session exists', async () => {
+    const result = await collectEnvironmentSecretPins(
+      env,
+      dbOf([], [{ id: 'session-1' }]),
+      owner,
+      environmentId
+    );
+    expect(result).toEqual({ safe: false, parameters: [] });
+    expect(pins).not.toHaveBeenCalled();
   });
 
   it('protects every candidate when the owner has too many live workspaces', async () => {

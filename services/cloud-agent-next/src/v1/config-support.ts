@@ -88,6 +88,22 @@ export function mapConfigServiceFailure(error: unknown): never {
   }
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A path id must be a UUID before any PostgreSQL UUID column compares it. */
+export function isUuid(value: string): boolean {
+  return UUID_PATTERN.test(value);
+}
+
+/** The shared services report a missing row as a TRPC NOT_FOUND. */
+export function isTrpcNotFound(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.name === 'TRPCError' &&
+    (error as { code?: unknown }).code === 'NOT_FOUND'
+  );
+}
+
 /** PostgreSQL unique-constraint violation, also when Drizzle wrapped the driver error. */
 export function uniqueViolation(error: unknown): boolean {
   let current: unknown = error;

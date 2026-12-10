@@ -68,7 +68,8 @@ export async function insertProfileRow(
   owner: ProfileOwner,
   createdByUserId: string,
   name: string,
-  description?: string
+  description?: string,
+  id?: string
 ): Promise<string> {
   await lockProfileCreation(db, owner);
   await assertOwnerProfileLimit(db, owner);
@@ -76,6 +77,7 @@ export async function insertProfileRow(
   const [profile] = await db
     .insert(agent_environment_profiles)
     .values({
+      ...(id === undefined ? {} : { id }),
       owned_by_organization_id: owner.type === 'organization' ? owner.id : null,
       owned_by_user_id: owner.type === 'user' ? owner.id : null,
       created_by_user_id: createdByUserId,

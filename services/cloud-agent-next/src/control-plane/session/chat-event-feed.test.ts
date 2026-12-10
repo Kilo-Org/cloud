@@ -65,7 +65,12 @@ describe('chat event waiters', () => {
 });
 
 describe('resolveFeedStart', () => {
-  const base = { epoch: 'e1', updateCursor: 50, prunedThrough: 10 };
+  const base = {
+    epoch: 'e1',
+    updateCursor: 50,
+    prunedThrough: 10,
+    hasCursor: () => false,
+  };
 
   it('starts at the beginning without a cursor', () => {
     expect(resolveFeedStart({ ...base, cursor: null })).toEqual({ after: 0, expired: false });
@@ -74,6 +79,14 @@ describe('resolveFeedStart', () => {
   it('resumes after a current cursor', () => {
     const cursor = { mutationCursor: 20, epoch: 'e1' };
     expect(resolveFeedStart({ ...base, cursor })).toEqual({ after: 20, expired: false });
+  });
+
+  it('resumes a cursor below the watermark while its row is retained', () => {
+    const cursor = { mutationCursor: 9, epoch: 'e1' };
+    expect(resolveFeedStart({ ...base, cursor, hasCursor: value => value === 9 })).toEqual({
+      after: 9,
+      expired: false,
+    });
   });
 
   it.each([
@@ -105,14 +118,17 @@ type Row = { cursor: number; item: ChatEventItem };
 /** A fake Session DO: rows by cursor, a text buffer that `flush` stores, and real waiters. */
 function fakeFeed() {
   const rows: Row[] = [];
+  const durable = new Set<number>();
   let cursor = 0;
+  let prunedThrough = 0;
   let buffered: string | null = null;
   let status: ChatFeedStatus = 'idle';
   let exists = true;
   let afterFirstRead: (() => void) | null = null;
   const waiters = createChatEventWaiters({ max: 8, onEvict: () => {} });
-  const add = (text: string) => {
+  const add = (text: string, keep = false) => {
     cursor += 1;
+    if (keep) durable.add(cursor);
     rows.push({
       cursor,
       item: { entityId: `e/${cursor}`, type: 'kilocode', timestamp: '', data: text },
@@ -127,7 +143,8 @@ function fakeFeed() {
     exists: () => exists,
     epoch: () => 'epoch-1',
     updateCursor: () => cursor,
-    prunedThrough: () => 0,
+    prunedThrough: () => prunedThrough,
+    hasCursor: value => rows.some(row => row.cursor === value),
     flush,
     read: (after, limit) => {
       const page = rows.filter(row => row.cursor > after);
@@ -153,6 +170,21 @@ function fakeFeed() {
     store(text: string) {
       add(text);
       waiters.wake('changed');
+    },
+    /** A durable entity: retention keeps it even when the watermark moves past it. */
+    storeDurable(text: string) {
+      add(text, true);
+      waiters.wake('changed');
+    },
+    /** Retention deletes prunable rows up to `through` and remembers the watermark. */
+    prune(through: number) {
+      prunedThrough = Math.max(prunedThrough, through);
+      for (let index = rows.length - 1; index >= 0; index -= 1) {
+        const row = rows[index];
+        if (row !== undefined && row.cursor <= through && !durable.has(row.cursor)) {
+          rows.splice(index, 1);
+        }
+      }
     },
     /** A live text delta: buffered only, with the wake that `broadcast` sends for id 0. */
     stream(text: string) {
@@ -292,5 +324,51 @@ describe('pollChatEvents', () => {
     for (let index = 0; index < 3; index += 1) feed.store(String(index));
     const page = await pollChatEvents(feed.deps, { cursor: null, waitMs: 0, limit: 2 });
     expect(page).toMatchObject({ items: [{}, {}], hasMore: true, cursor: { mutationCursor: 2 } });
+  });
+});
+
+describe('pollChatEvents across pruned ranges', () => {
+  it('pages a durable row below the watermark and then advances past it', async () => {
+    const feed = fakeFeed();
+    feed.storeDurable('kept');
+    feed.prune(2);
+    feed.store('later');
+    const first = await pollChatEvents(feed.deps, { cursor: null, waitMs: 0, limit: 1 });
+    expect(first).toMatchObject({
+      items: [{ data: 'kept' }],
+      cursor: { mutationCursor: 1 },
+      cursorExpired: false,
+    });
+    const second = await pollChatEvents(feed.deps, {
+      cursor: { mutationCursor: 1, epoch: 'epoch-1' },
+      waitMs: 0,
+      limit: 1,
+    });
+    expect(second).toMatchObject({
+      items: [{ data: 'later' }],
+      cursor: { mutationCursor: 2 },
+      cursorExpired: false,
+    });
+  });
+
+  it('issues a watermark continuation for an empty restart page', async () => {
+    const feed = fakeFeed();
+    feed.prune(5);
+    const first = await pollChatEvents(feed.deps, { cursor: null, waitMs: 0, limit: 1 });
+    expect(first).toMatchObject({
+      items: [],
+      cursor: { mutationCursor: 5 },
+      cursorExpired: false,
+    });
+    const second = await pollChatEvents(feed.deps, {
+      cursor: { mutationCursor: 5, epoch: 'epoch-1' },
+      waitMs: 0,
+      limit: 1,
+    });
+    expect(second).toMatchObject({
+      items: [],
+      cursor: { mutationCursor: 5 },
+      cursorExpired: false,
+    });
   });
 });

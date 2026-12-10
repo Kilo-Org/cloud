@@ -33,6 +33,10 @@ export type BuildOutcome = (typeof BUILD_OUTCOMES)[number];
 export const BUILD_TRIGGERS = ['manual', 'session'] as const;
 export type BuildTrigger = (typeof BUILD_TRIGGERS)[number];
 
+/** Who admitted a build's compute. A `sandbox_v1` build rechecks its entitlement while it runs. */
+export const BUILD_ADMISSIONS = ['sandbox_v1'] as const;
+export type BuildAdmission = (typeof BUILD_ADMISSIONS)[number];
+
 /**
  * One build. `state` is the single execution state; while `stopping`, `outcome`
  * holds the terminal state the build enters once cleanup is confirmed. Inputs
@@ -80,6 +84,8 @@ export const builds = sqliteTable(
     provider_state: text('provider_state'),
     /** JSON of a V2 build: the commit and branch each repository was cloned at, for display. */
     pin_group: text('pin_group'),
+    /** The `/v1` admission that entitled this build, or null for a legacy caller. */
+    admission: text('admission', { enum: BUILD_ADMISSIONS }),
     cleanup_attempts: integer('cleanup_attempts').notNull(),
     cleanup_error: text('cleanup_error'),
     next_cleanup_at: integer('next_cleanup_at'),
@@ -98,6 +104,17 @@ export const builds = sqliteTable(
     index('builds_created_at').on(table.created_at),
   ]
 );
+
+/**
+ * Every accepted build request, including a request coalesced onto an active build. The
+ * ledger's request id must find its build after a restart, a lost acknowledgement or the
+ * build's own history pruning.
+ */
+export const buildRequests = sqliteTable('build_requests', {
+  request_id: text('request_id').primaryKey(),
+  build_id: text('build_id').notNull(),
+  created_at: integer('created_at').notNull(),
+});
 
 /** Redacted output lines of one build, bounded per build. */
 export const buildLogs = sqliteTable(

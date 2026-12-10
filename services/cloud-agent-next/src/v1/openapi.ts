@@ -63,7 +63,6 @@ import {
 import {
   environmentBuildCancelResultSchema,
   environmentBuildLogsSchema,
-  environmentBuildRequestResultSchema,
   environmentBuildStatusSchema,
   environmentBuildSummarySchema,
 } from '../shared/environment-build-status.js';
@@ -74,6 +73,8 @@ type Success = {
   binary?: boolean;
   stream?: boolean;
   operationHeaders?: boolean;
+  /** The response carries the URL of the created or accepted resource. */
+  locationHeader?: boolean;
 };
 
 type Operation = {
@@ -84,6 +85,8 @@ type Operation = {
   accepted?: boolean;
   binaryInput?: boolean;
   idempotent?: boolean;
+  /** The operation refuses a request that carries no Idempotency-Key. */
+  idempotencyRequired?: boolean;
 };
 
 const OK_SANDBOX = { status: 200, schema: sandboxInfoSchema };
@@ -304,7 +307,9 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     summary:
       'Create a repository environment with its variables, secrets, setup commands and network secrets',
     input: createEnvironmentBodySchema,
-    success: { status: 201, schema: createEnvironmentResponseSchema },
+    success: { status: 201, schema: createEnvironmentResponseSchema, locationHeader: true },
+    idempotent: true,
+    idempotencyRequired: true,
   },
   'GET /v1/environments/:id': {
     summary: 'Read one environment. Secret values and envelopes are never returned',
@@ -322,10 +327,19 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   },
   'POST /v1/environments/:id/builds': {
     summary:
-      'Build the environment snapshot at an expected configuration revision. Requires a ready BYOC connection or paid managed compute, the $1 balance minimum, and an Idempotency-Key',
+      'Build the environment snapshot at an expected configuration revision. Requires a ready BYOC connection or paid managed compute, the $1 balance minimum, and an Idempotency-Key. A conflict answers 409 build_in_progress, build_revision_changed or build_cleanup_pending',
     input: requestEnvironmentBuildBodySchema,
-    success: { status: 202, schema: environmentBuildRequestResultSchema },
+    success: {
+      status: 202,
+      schema: z.strictObject({
+        status: z.literal('accepted'),
+        buildId: z.uuid(),
+        created: z.boolean(),
+      }),
+      locationHeader: true,
+    },
     idempotent: true,
+    idempotencyRequired: true,
   },
   'GET /v1/environments/:id/builds/current': {
     summary: 'Read the current and latest build, the published snapshot and its staleness',
@@ -351,7 +365,9 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'POST /v1/profiles': {
     summary: 'Create a profile with its variables and setup commands in one transaction',
     input: createProfileBodySchema,
-    success: { status: 201, schema: createProfileResponseSchema },
+    success: { status: 201, schema: createProfileResponseSchema, locationHeader: true },
+    idempotent: true,
+    idempotencyRequired: true,
   },
   'GET /v1/profiles/:id': {
     summary: 'Read one profile. Secret values are masked',
@@ -399,11 +415,11 @@ function successResponse(success: Success) {
   return {
     description: success.status === 202 ? 'Accepted for processing' : 'Success',
     ...(Object.keys(content).length === 0 ? {} : { content }),
-    ...(success.operationHeaders
+    ...(success.operationHeaders || success.locationHeader
       ? {
           headers: {
-            Location: { schema: { type: 'string' } },
-            'Retry-After': { schema: { type: 'integer' } },
+            ...(success.locationHeader ? { Location: { schema: { type: 'string' } } } : {}),
+            ...(success.operationHeaders ? { 'Retry-After': { schema: { type: 'integer' } } } : {}),
           },
         }
       : {}),
@@ -486,7 +502,7 @@ export function v1OpenApiDocument(): Record<string, unknown> {
       parameters.push({
         name: 'Idempotency-Key',
         in: 'header',
-        required: false,
+        required: operation.idempotencyRequired === true,
         description:
           route.id === 'DELETE /v1/chats/:id'
             ? 'Recommended for resumable chat deletion. Replays one answer for 24 hours. Use 1 to 255 printable ASCII characters.'

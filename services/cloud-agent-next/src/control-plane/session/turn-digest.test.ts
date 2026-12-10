@@ -98,14 +98,30 @@ describe('buildTurnDigest', () => {
     expect(result.text).not.toContain('step 0 ');
   });
 
-  it('counts the lines it leaves out of a partly read answer', () => {
+  it('fits part of the oldest line instead of dropping it', () => {
     const result = digest(
       [answer('msg_1', [text('a'.repeat(900)), text('b'.repeat(500)), text('c'.repeat(100))])],
       1000
     );
+    const lines = result.text.split('\n');
     expect(result.truncated).toBe(true);
-    expect(result.text.split('\n')[1]).toBe('… 1 earlier line left out');
+    expect(lines[1]).toMatch(/^agent: a+…$/);
+    expect(lines.slice(2)).toEqual([`agent: ${'b'.repeat(500)}`, `agent: ${'c'.repeat(100)}`]);
     expect(result.text.length).toBeLessThanOrEqual(1000);
+  });
+
+  it('keeps part of a newest answer that alone exceeds the budget', () => {
+    const result = digest([answer('msg_1', [text('z'.repeat(5000))])], 1000);
+    const lines = result.text.split('\n');
+    expect(result.truncated).toBe(true);
+    expect(lines[1]).toMatch(/^agent: z+…$/);
+    expect(result.text.length).toBeLessThanOrEqual(1000);
+  });
+
+  it('reports a line clipped below the budget as truncated', () => {
+    const result = digest([answer('msg_1', [text('q'.repeat(5000))])], 6000);
+    expect(result.truncated).toBe(true);
+    expect(result.text.length).toBeLessThanOrEqual(6000);
   });
 
   it('notes a batch answer and the failure', () => {

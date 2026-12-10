@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
   autoAttempts,
   buildLogs,
+  buildRequests,
   builds,
   environmentRecord,
   publishedSnapshot,
@@ -107,6 +108,25 @@ export class BuildStore {
 
   buildByRequest(requestId: string): BuildRow | null {
     return this.db.select().from(builds).where(eq(builds.request_id, requestId)).get() ?? null;
+  }
+
+  /** The build one accepted request id resolved to, coalesced requests included. */
+  requestReceipt(requestId: string): { build_id: string } | null {
+    return (
+      this.db
+        .select({ build_id: buildRequests.build_id })
+        .from(buildRequests)
+        .where(eq(buildRequests.request_id, requestId))
+        .get() ?? null
+    );
+  }
+
+  insertRequestReceipt(requestId: string, buildId: string, now: number): void {
+    this.db
+      .insert(buildRequests)
+      .values({ request_id: requestId, build_id: buildId, created_at: now })
+      .onConflictDoNothing()
+      .run();
   }
 
   latestTerminal(): BuildRow | null {

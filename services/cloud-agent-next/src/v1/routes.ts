@@ -976,6 +976,14 @@ const ROUTE_REFUSALS = new Set([
   'profile_exists',
   'profile_in_use',
   'build_unsupported',
+  'build_in_progress',
+  'build_revision_changed',
+  'build_cleanup_pending',
+  'build_repository_unauthorized',
+  'build_billing_blocked',
+  'build_container_limit_reached',
+  'build_network_secrets_require_cloudflare',
+  'build_network_secret_configuration_invalid',
 ]);
 
 function handleFailure(routeId: V1RouteId, error: unknown): Response {

@@ -14,9 +14,12 @@ import type { V1Auth } from './auth.js';
 import {
   agentPublicKeyForWrite,
   configDb,
+  isTrpcNotFound,
+  isUuid,
   mapConfigServiceFailure,
   uniqueViolation,
 } from './config-support.js';
+import { claimIdempotency, readIdempotencyKey, replayResponse } from './idempotency.js';
 import {
   createProfileBodySchema,
   createProfileResponseSchema,
@@ -48,6 +51,7 @@ async function requireProfileAccess(
   profileId: string,
   required: 'read' | 'manage'
 ): Promise<ProfileOwner> {
+  if (!isUuid(profileId)) throw notFound('No such profile');
   const owner = profileOwner(auth);
   if (owner.type === 'organization') {
     const access = await environmentActorAccess(
@@ -126,26 +130,66 @@ export const profileHandlers = {
         );
       }
     }
-    const publicKey = await agentPublicKeyForWrite(
-      c.env,
-      requestContext(c),
-      (body.vars ?? []).some(variable => variable.isSecret)
-    );
-    const created = await createProfileWithContent(
-      configDb(c.env),
-      publicKey,
-      owner,
-      auth.principal.userId,
-      body
-    ).catch(error => {
-      if (uniqueViolation(error)) {
-        throw conflict('profile_exists', 'A profile with this name already exists');
+    const key = readIdempotencyKey(c.req.raw);
+    if (key === null) {
+      throw invalid(
+        'idempotency_key_required',
+        'An Idempotency-Key header is required to create a profile'
+      );
+    }
+    const claim = await claimIdempotency(c.env, {
+      userId: auth.principal.userId,
+      orgId: auth.principal.orgId,
+      operation: 'profiles.create',
+      key,
+      intent: body,
+      activeForMs: 2 * 60_000,
+    });
+    if (claim.kind === 'replay') {
+      return replayResponse(
+        claim,
+        claim.status === 201 && claim.resourceId !== null
+          ? `/v1/profiles/${claim.resourceId}`
+          : undefined
+      );
+    }
+    try {
+      const database = configDb(c.env);
+      // A lost acknowledgement leaves the claimed id behind; the same request recovers it.
+      const existing = await getProfile(database, claim.resourceId, owner).catch(error => {
+        if (isTrpcNotFound(error)) return null;
+        throw error;
+      });
+      if (existing != null) {
+        const createdBody = { id: existing.id };
+        await claim.complete({ status: 201, body: createdBody, resourceId: existing.id });
+        return json(createdBody, 201, { location: `/v1/profiles/${existing.id}` });
       }
-      mapConfigServiceFailure(error);
-    });
-    return json(createProfileResponseSchema.parse(created), 201, {
-      location: `/v1/profiles/${created.id}`,
-    });
+      const publicKey = await agentPublicKeyForWrite(
+        c.env,
+        requestContext(c),
+        (body.vars ?? []).some(variable => variable.isSecret)
+      );
+      const created = await createProfileWithContent(
+        database,
+        publicKey,
+        owner,
+        auth.principal.userId,
+        { ...body, id: claim.resourceId }
+      ).catch(error => {
+        if (uniqueViolation(error)) {
+          throw conflict('profile_exists', 'A profile with this name already exists');
+        }
+        mapConfigServiceFailure(error);
+      });
+      await claim.complete({ status: 201, body: created, resourceId: created.id });
+      return json(createProfileResponseSchema.parse(created), 201, {
+        location: `/v1/profiles/${created.id}`,
+      });
+    } catch (error) {
+      await claim.fail();
+      throw error;
+    }
   },
 
   'GET /v1/profiles/:id': async c => {
@@ -170,7 +214,12 @@ export const profileHandlers = {
     await updateProfile(configDb(c.env), id, owner, {
       name: body.name,
       description: body.description,
-    }).catch(mapConfigServiceFailure);
+    }).catch(error => {
+      if (uniqueViolation(error)) {
+        throw conflict('profile_exists', 'A profile with this name already exists');
+      }
+      mapConfigServiceFailure(error);
+    });
     return json(successResponseSchema.parse({ success: true }));
   },
 

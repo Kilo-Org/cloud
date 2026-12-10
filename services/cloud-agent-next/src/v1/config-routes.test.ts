@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context } from 'hono';
 import type * as ProfileModule from '@kilocode/cloud-agent-profile';
 import type * as ConfigSupportModule from './config-support.js';
+import type * as IdempotencyModule from './idempotency.js';
 import type { HonoContext } from '../hono-context.js';
 import type { V1Auth } from './auth.js';
 import { V1Failure } from './errors.js';
@@ -30,6 +31,7 @@ const profile = {
 
 const access = vi.fn();
 const capabilities = vi.fn();
+const claimIdempotency = vi.fn();
 const publicKey = vi.fn(async () => 'public-key-base64');
 const environmentDeleted = vi.fn();
 
@@ -45,8 +47,12 @@ vi.mock('./config-support.js', async importOriginal => ({
   agentPublicKeyForWrite: publicKey,
   configDb: () => db,
 }));
+vi.mock('./idempotency.js', async importOriginal => ({
+  ...(await importOriginal<typeof IdempotencyModule>()),
+  claimIdempotency: (...args: unknown[]) => claimIdempotency(...args),
+}));
 
-const { environmentHandlers } = await import('./environments.js');
+const { assertAwsNetworkSecretEnrollment, environmentHandlers } = await import('./environments.js');
 const { profileHandlers } = await import('./profiles.js');
 
 const personal = { principal: { userId: 'user-1', orgId: null } } as unknown as V1Auth;
@@ -59,13 +65,16 @@ function context(
   params: Record<string, string>,
   auth: V1Auth = personal,
   body?: unknown,
-  env: Record<string, unknown> = {}
+  env: Record<string, unknown> = {},
+  headers: Record<string, string> = {}
 ): Context<HonoContext> {
   const raw = new Request(url, {
     method: 'POST',
-    ...(body === undefined
-      ? {}
-      : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    headers: {
+      ...headers,
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   rememberAuth(raw, auth);
   return {
@@ -155,6 +164,14 @@ beforeEach(() => {
   vi.clearAllMocks();
   db.transaction.mockImplementation(async (write: (tx: unknown) => Promise<unknown>) => write({}));
   access.mockResolvedValue('manage');
+  profile.getEnvironment.mockResolvedValue(undefined);
+  profile.getProfile.mockResolvedValue(undefined);
+  claimIdempotency.mockResolvedValue({
+    kind: 'fresh',
+    resourceId: '00000000-0000-4000-8000-0000000000e1',
+    complete: vi.fn().mockResolvedValue(undefined),
+    fail: vi.fn().mockResolvedValue(undefined),
+  });
   profile.networkSecretWrites.mockReturnValue({
     put: vi.fn(),
     retire: vi.fn(),
@@ -183,7 +200,16 @@ describe('POST /v1/environments', () => {
   it('creates the environment and answers 201 with its location', async () => {
     profile.createEnvironment.mockResolvedValue({ id: environmentResponse.id });
     const response = await create(
-      context('https://x.test/v1/environments', {}, personal, createBody)
+      context(
+        'https://x.test/v1/environments',
+        {},
+        personal,
+        createBody,
+        {},
+        {
+          'idempotency-key': 'k1',
+        }
+      )
     );
     expect(response.status).toBe(201);
     expect(response.headers.get('location')).toBe(`/v1/environments/${environmentResponse.id}`);
@@ -203,7 +229,18 @@ describe('POST /v1/environments', () => {
     const duplicate = Object.assign(new Error('duplicate key'), { code: '23505' });
     profile.createEnvironment.mockRejectedValue(duplicate);
     const error = await failure(
-      create(context('https://x.test/v1/environments', {}, personal, createBody))
+      create(
+        context(
+          'https://x.test/v1/environments',
+          {},
+          personal,
+          createBody,
+          {},
+          {
+            'idempotency-key': 'k1',
+          }
+        )
+      )
     );
     expect(error.status).toBe(409);
     expect(error.code).toBe('environment_exists');
@@ -318,10 +355,17 @@ describe('/v1/profiles', () => {
     access.mockResolvedValue('manage');
     profile.createProfileWithContent.mockResolvedValue({ id: profileResponse.id });
     const response = await profileHandlers['POST /v1/profiles'](
-      context('https://x.test/v1/profiles', {}, organization, {
-        name: 'default',
-        vars: [{ key: 'TOKEN', value: 'value', isSecret: true }],
-      })
+      context(
+        'https://x.test/v1/profiles',
+        {},
+        organization,
+        {
+          name: 'default',
+          vars: [{ key: 'TOKEN', value: 'value', isSecret: true }],
+        },
+        {},
+        { 'idempotency-key': 'k1' }
+      )
     );
     expect(response.status).toBe(201);
     expect(response.headers.get('location')).toBe(`/v1/profiles/${profileResponse.id}`);
@@ -372,5 +416,165 @@ describe('/v1/profiles', () => {
     );
     expect(error.status).toBe(409);
     expect(error.code).toBe('profile_in_use');
+  });
+});
+
+describe('idempotent configuration creates', () => {
+  it('replays a created environment with its Location', async () => {
+    claimIdempotency.mockResolvedValue({
+      kind: 'replay',
+      status: 201,
+      body: { id: environmentResponse.id },
+      resourceId: environmentResponse.id,
+    });
+    const response = await environmentHandlers['POST /v1/environments'](
+      context(
+        'https://x.test/v1/environments',
+        {},
+        personal,
+        createBody,
+        {},
+        {
+          'idempotency-key': 'k1',
+        }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/environments/${environmentResponse.id}`);
+    expect(profile.createEnvironment).not.toHaveBeenCalled();
+  });
+
+  it('recovers an environment whose acknowledgement was lost', async () => {
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: environmentResponse.id,
+      complete: vi.fn().mockResolvedValue(undefined),
+      fail: vi.fn(),
+    });
+    profile.getEnvironment.mockResolvedValue(environmentResponse);
+    const response = await environmentHandlers['POST /v1/environments'](
+      context(
+        'https://x.test/v1/environments',
+        {},
+        personal,
+        createBody,
+        {},
+        {
+          'idempotency-key': 'k1',
+        }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/environments/${environmentResponse.id}`);
+    expect(profile.createEnvironment).not.toHaveBeenCalled();
+  });
+
+  it('replays a created profile with its Location', async () => {
+    access.mockResolvedValue('manage');
+    claimIdempotency.mockResolvedValue({
+      kind: 'replay',
+      status: 201,
+      body: { id: profileResponse.id },
+      resourceId: profileResponse.id,
+    });
+    const response = await profileHandlers['POST /v1/profiles'](
+      context(
+        'https://x.test/v1/profiles',
+        {},
+        personal,
+        { name: 'default' },
+        {},
+        {
+          'idempotency-key': 'k1',
+        }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/profiles/${profileResponse.id}`);
+    expect(profile.createProfileWithContent).not.toHaveBeenCalled();
+  });
+
+  it('recovers a profile whose acknowledgement was lost', async () => {
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: profileResponse.id,
+      complete: vi.fn().mockResolvedValue(undefined),
+      fail: vi.fn(),
+    });
+    profile.getProfile.mockResolvedValue(profileResponse);
+    const response = await profileHandlers['POST /v1/profiles'](
+      context(
+        'https://x.test/v1/profiles',
+        {},
+        personal,
+        { name: 'default' },
+        {},
+        {
+          'idempotency-key': 'k1',
+        }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/profiles/${profileResponse.id}`);
+    expect(profile.createProfileWithContent).not.toHaveBeenCalled();
+  });
+});
+
+describe('AWS network secret enrollment', () => {
+  it('refuses a writer when the owner is not enrolled for AWS compute', () => {
+    expect(() =>
+      assertAwsNetworkSecretEnrollment({ BYOC_AWS_IDS: 'other-owner' } as never, {
+        type: 'user',
+        id: 'user-1',
+      })
+    ).toThrow(expect.objectContaining({ code: 'aws_compute_not_ready' }));
+  });
+
+  it('admits an enrolled owner', () => {
+    expect(() =>
+      assertAwsNetworkSecretEnrollment({ BYOC_AWS_IDS: 'user-1' } as never, {
+        type: 'user',
+        id: 'user-1',
+      })
+    ).not.toThrow();
+  });
+});
+
+describe('configuration id validation', () => {
+  it('refuses a non-UUID environment id before the database', async () => {
+    const error = await failure(
+      environmentHandlers['GET /v1/environments/:id'](
+        context('https://x.test/v1/environments/not-a-uuid', { id: 'not-a-uuid' })
+      )
+    );
+    expect(error.status).toBe(404);
+    expect(profile.readEnvironmentReference).not.toHaveBeenCalled();
+  });
+
+  it('refuses a non-UUID profile id before the database', async () => {
+    const error = await failure(
+      profileHandlers['GET /v1/profiles/:id'](
+        context('https://x.test/v1/profiles/not-a-uuid', { id: 'not-a-uuid' })
+      )
+    );
+    expect(error.status).toBe(404);
+    expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
+  });
+
+  it('maps a duplicate profile rename to 409', async () => {
+    profile.verifyProfileOwnership.mockResolvedValue(undefined);
+    profile.updateProfile.mockRejectedValue(Object.assign(new Error('dup'), { code: '23505' }));
+    const error = await failure(
+      profileHandlers['PATCH /v1/profiles/:id'](
+        context(
+          `https://x.test/v1/profiles/${profileResponse.id}`,
+          { id: profileResponse.id },
+          personal,
+          { name: 'taken' }
+        )
+      )
+    );
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('profile_exists');
   });
 });

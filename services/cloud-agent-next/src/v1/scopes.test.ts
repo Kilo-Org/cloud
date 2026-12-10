@@ -267,4 +267,35 @@ describe('the /v1 route-scope map', () => {
       },
     });
   });
+
+  it('documents required idempotency keys and the Location of configuration creates', () => {
+    const document = v1OpenApiDocument() as {
+      paths: Record<
+        string,
+        Record<
+          string,
+          {
+            parameters?: Array<Record<string, unknown>>;
+            responses: Record<string, { headers?: Record<string, unknown> }>;
+          }
+        >
+      >;
+    };
+    const build = document.paths['/v1/environments/{id}/builds']?.post;
+    expect(build?.parameters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: true }),
+      ])
+    );
+    expect(build?.responses['202']?.headers).toHaveProperty('Location');
+    for (const path of ['/v1/environments', '/v1/profiles']) {
+      const create = document.paths[path]?.post;
+      expect(create?.parameters).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: true }),
+        ])
+      );
+      expect(create?.responses['201']?.headers).toHaveProperty('Location');
+    }
+  });
 });

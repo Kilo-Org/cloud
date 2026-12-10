@@ -152,20 +152,34 @@ export const cancelEnvironmentBuild = protectedProcedure
   });
 
 /**
- * The AWS SSM parameters a live workspace still pins for this environment. The environment
- * router calls this before it deletes the environment's network secrets, so a running sandbox
- * keeps its resolvable parameters. A lookup the Worker cannot complete answers `safe: false`,
- * and the caller keeps every candidate.
+ * The AWS SSM parameters a live workspace still pins for the caller's tenant. The environment
+ * router calls this from `settle`, after the environment row and its variables are gone, so
+ * the read authorizes the tenant instead of a row and never returns a value. A lookup the
+ * Worker cannot complete answers `safe: false`, and the caller keeps every candidate.
  */
 export const getEnvironmentNetworkSecretPins = protectedProcedure
   .input(environmentScopeSchema)
   .output(environmentNetworkSecretPinsSchema)
   .query(async ({ input, ctx }) => {
-    const reference = await authorize(ctx, input, 'manage');
+    if (ctx.utsEnvironmentBuildReadUserId !== undefined) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Environment write access required' });
+    }
+    const owner: EnvironmentReference['owner'] = input.kilocodeOrganizationId
+      ? { type: 'organization', id: input.kilocodeOrganizationId }
+      : { type: 'user', id: ctx.userId };
+    if (owner.type === 'organization') {
+      const access = await environmentActorAccess(getPgDb(ctx.env), owner, ctx.userId);
+      if (access !== 'manage') {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Managing environment builds requires an organization owner or admin',
+        });
+      }
+    }
     return await collectEnvironmentSecretPins(
       ctx.env,
       getPgDb(ctx.env),
-      reference.owner,
+      owner,
       input.environmentId
     );
   });

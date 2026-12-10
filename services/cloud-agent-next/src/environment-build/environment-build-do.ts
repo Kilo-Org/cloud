@@ -51,8 +51,10 @@ import {
 import { mintRunnerCredential } from './runner-credential.js';
 import type { PublishedSnapshot } from './policy.js';
 import type { EnvironmentScope } from './reference.js';
-import type { BuildTrigger } from './sqlite-schema.js';
-import { BuildStore } from './store.js';
+import type { BuildAdmission, BuildTrigger } from './sqlite-schema.js';
+import { BuildStore, parseBuildInput } from './store.js';
+import { admitEnvironmentBuildTarget, sandboxV1Enabled } from '../v1/admission.js';
+import { V1Failure } from '../v1/errors.js';
 import migrations from './drizzle/migrations';
 import { networkSecretInfrastructureUrls } from '../network-secrets/grants.js';
 import { builderNetworkSecretEnvironmentId } from '../network-secrets/builder-scope.js';
@@ -211,6 +213,24 @@ export class EnvironmentBuild extends DurableObject<Env> {
         const secret = await signingSecret();
         return timingSafeEqual(await deriveRunnerCredential(secret, claims), credential);
       },
+      sandboxV1Admission: async ({ build, target }) => {
+        const reference = parseBuildInput(build).reference;
+        const owner = reference.owner;
+        const principal =
+          owner.type === 'organization'
+            ? { userId: build.actor_user_id, orgId: owner.id }
+            : { userId: owner.id, orgId: null };
+        if (!sandboxV1Enabled(env, principal)) {
+          return { ok: false as const, reason: 'sandbox_v1_not_enabled' };
+        }
+        try {
+          await admitEnvironmentBuildTarget(env, principal, target);
+          return { ok: true as const };
+        } catch (error) {
+          if (error instanceof V1Failure) return { ok: false as const, reason: error.code };
+          throw error;
+        }
+      },
       preparation: createBuilderPreparation({
         aws,
         gitSource: input => resolveBuilderGitSource(env, input),
@@ -254,10 +274,16 @@ export class EnvironmentBuild extends DurableObject<Env> {
     requestId: string;
     trigger: BuildTrigger;
     actorUserId: string;
-    expectedProvider?: EnvironmentBuildTarget['provider'];
+    expectedTarget?: EnvironmentBuildTarget;
+    admission?: BuildAdmission;
   }): Promise<EnvironmentBuildRequestResult> {
     const { environmentId, ...request } = input;
     return (await this.coordinatorFor(environmentId)).requestBuild(request);
+  }
+
+  /** The build an accepted request id resolved to, for a retry after a lost acknowledgement. */
+  async acceptedBuild(input: { environmentId: string; requestId: string }): Promise<string | null> {
+    return (await this.coordinatorFor(input.environmentId)).acceptedBuild(input.requestId);
   }
 
   async status(input: {

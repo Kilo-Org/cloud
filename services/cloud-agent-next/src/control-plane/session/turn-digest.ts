@@ -97,22 +97,32 @@ function toolInputText(tool: ToolItem): string {
   return typeof input === 'string' ? input : JSON.stringify(input);
 }
 
-function answerLines(message: Kilo2Message): string[] {
+function longerThan(text: string, max: number): boolean {
+  return singleLine(text).length > max;
+}
+
+function answerLines(message: Kilo2Message): { lines: string[]; clipped: boolean } {
   const lines: string[] = [];
+  let clipped = false;
   for (const item of message.content ?? []) {
     if (item.type === 'text' && typeof item.text === 'string' && item.text.trim().length > 0) {
+      clipped ||= longerThan(item.text, AGENT_CHARS);
       lines.push(`agent: ${clip(item.text, AGENT_CHARS)}`);
       continue;
     }
     if (item.type !== 'tool' || typeof item.id !== 'string') continue;
-    lines.push(`tool ${item.name ?? 'unknown'} ${clip(toolInputText(item), TOOL_INPUT_CHARS)}`);
+    const input = toolInputText(item);
+    clipped ||= longerThan(input, TOOL_INPUT_CHARS);
+    lines.push(`tool ${item.name ?? 'unknown'} ${clip(input, TOOL_INPUT_CHARS)}`);
     const ref = encodeToolRef(message.id, item.id);
     const status = item.state?.status;
     if (status === 'error') {
       const error = item.state?.error?.message ?? toolOutputText(item);
+      clipped ||= longerThan(error, TOOL_OUTPUT_CHARS);
       lines.push(`  error: ${clipStart(error, TOOL_OUTPUT_CHARS) || '(none)'} [ref=${ref}]`);
     } else if (status === 'completed') {
       const output = toolOutputText(item);
+      clipped ||= longerThan(output, TOOL_OUTPUT_CHARS);
       const shown = clipStart(output, TOOL_OUTPUT_CHARS);
       const full = shown === singleLine(output) ? '' : ` [full output: ref=${ref}]`;
       lines.push(`  output: ${shown || '(none)'}${full}`);
@@ -120,9 +130,11 @@ function answerLines(message: Kilo2Message): string[] {
       lines.push(`  status: running [ref=${ref}]`);
     }
   }
-  if (message.error !== undefined)
+  if (message.error !== undefined) {
+    clipped ||= longerThan(message.error.message, FAILURE_CHARS);
     lines.push(`failed: ${clip(message.error.message, FAILURE_CHARS)}`);
-  return lines;
+  }
+  return { lines, clipped };
 }
 
 export type TurnDigestInput = {
@@ -153,6 +165,7 @@ export function buildTurnDigest(input: TurnDigestInput): { text: string; truncat
   const tail: string[] = [];
   let leftOut = 0;
   let stoppedEarly = false;
+  let clippedLine = false;
   let read = 0;
   for (const message of input.answersNewestFirst) {
     if (budget <= 0 || read >= DIGEST_MAX_MESSAGES) {
@@ -160,11 +173,19 @@ export function buildTurnDigest(input: TurnDigestInput): { text: string; truncat
       break;
     }
     read += 1;
-    const lines = answerLines(message);
-    for (let index = lines.length - 1; index >= 0; index -= 1) {
-      const line = lines[index] ?? '';
+    const answer = answerLines(message);
+    if (answer.clipped) clippedLine = true;
+    for (let index = answer.lines.length - 1; index >= 0; index -= 1) {
+      const line = answer.lines[index] ?? '';
       if (budget - (line.length + 1) < 0) {
-        leftOut += index + 1;
+        // Fit part of the newest line rather than dropping it entirely; the rest of this
+        // message and every older line are left out.
+        const room = budget - 2;
+        if (room > 0 && line.length > 0) {
+          tail.unshift(`${line.slice(0, room)}…`);
+          clippedLine = true;
+        }
+        leftOut += index + (room > 0 ? 0 : 1);
         budget = 0;
         break;
       }
@@ -172,7 +193,7 @@ export function buildTurnDigest(input: TurnDigestInput): { text: string; truncat
       tail.unshift(line);
     }
   }
-  const truncated = leftOut > 0 || stoppedEarly;
+  const truncated = leftOut > 0 || stoppedEarly || clippedLine;
   const marker = stoppedEarly
     ? '… earlier lines left out'
     : leftOut > 0

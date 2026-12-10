@@ -136,22 +136,25 @@ export function chatFeedStatus(
 
 /**
  * Where a poll starts. A cursor from another epoch, ahead of the log, or behind deleted rows
- * restarts the feed at the beginning of the current log.
+ * restarts the feed at the beginning of the current log. A cursor below the pruned watermark
+ * is still valid when a retained row carries it: retention keeps durable entities whose
+ * cursors can sit below the watermark, and a small page can end on one of them.
  */
 export function resolveFeedStart(input: {
   cursor: ChatFeedCursor | null;
   epoch: string;
   updateCursor: number;
   prunedThrough: number;
+  hasCursor: (cursor: number) => boolean;
 }): { after: number; expired: boolean } {
   if (input.cursor === null) return { after: 0, expired: false };
   const { mutationCursor, epoch } = input.cursor;
-  if (
-    epoch !== input.epoch ||
-    mutationCursor > input.updateCursor ||
-    mutationCursor < input.prunedThrough
-  )
+  if (epoch !== input.epoch || mutationCursor > Math.max(input.updateCursor, input.prunedThrough)) {
     return { after: 0, expired: true };
+  }
+  if (mutationCursor < input.prunedThrough && !input.hasCursor(mutationCursor)) {
+    return { after: 0, expired: true };
+  }
   return { after: mutationCursor, expired: false };
 }
 
@@ -226,6 +229,8 @@ export type ChatEventPollDeps = {
   epoch: () => string;
   updateCursor: () => number;
   prunedThrough: () => number;
+  /** A retained row still carries this cursor (durable rows can survive below the watermark). */
+  hasCursor: (cursor: number) => boolean;
   /** Writes buffered streamed text, so the read sees it. */
   flush: () => void;
   read: (after: number, limit: number) => ReturnType<typeof readChatEventPage>;
@@ -244,11 +249,13 @@ export async function pollChatEvents(
 ): Promise<ChatEventPollResult> {
   if (!deps.exists()) return { type: 'not-found' };
   const epoch = deps.epoch();
+  const prunedThrough = deps.prunedThrough();
   const start = resolveFeedStart({
     cursor: input.cursor,
     epoch,
     updateCursor: deps.updateCursor(),
-    prunedThrough: deps.prunedThrough(),
+    prunedThrough,
+    hasCursor: deps.hasCursor,
   });
   const limit = Math.min(Math.max(1, Math.trunc(input.limit)), CHAT_EVENT_MAX_LIMIT);
   const page = (): ChatEventPage => {
@@ -257,7 +264,12 @@ export async function pollChatEvents(
     return {
       type: 'page',
       items: read.items,
-      cursor: { mutationCursor: read.lastCursor ?? start.after, epoch },
+      // An empty page must not issue a cursor behind the watermark it just started from, or the
+      // next request would reject the cursor the API just issued.
+      cursor: {
+        mutationCursor: read.lastCursor ?? Math.max(start.after, deps.prunedThrough()),
+        epoch,
+      },
       cursorExpired: start.expired,
       hasMore: read.hasMore,
       chatStatus: deps.status(),

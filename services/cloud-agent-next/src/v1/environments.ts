@@ -42,6 +42,7 @@ import {
   resolveAwsEc2ByocConfiguration,
 } from '../byoc/aws-credential-resolver.js';
 import { createAwsNetworkSecretWriter } from '../byoc/aws-network-secret-writer.js';
+import { enrolledByocOwner } from '../byoc/owner.js';
 import { requestContext } from '../request-context.js';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
@@ -49,9 +50,12 @@ import type { V1Auth } from './auth.js';
 import {
   agentPublicKeyForWrite,
   configDb,
+  isTrpcNotFound,
+  isUuid,
   mapConfigServiceFailure,
   uniqueViolation,
 } from './config-support.js';
+import { claimIdempotency, readIdempotencyKey, replayResponse } from './idempotency.js';
 import {
   createEnvironmentBodySchema,
   createEnvironmentResponseSchema,
@@ -97,6 +101,7 @@ export async function requireEnvironmentReference(
   auth: V1Auth,
   environmentId: string
 ): Promise<EnvironmentReference> {
+  if (!isUuid(environmentId)) throw notFound('No such environment');
   const reference = await readEnvironmentReference(configDb(env), environmentId);
   if (reference === null || !sameOwner(reference.owner, environmentOwner(auth))) {
     throw notFound('No such environment');
@@ -266,6 +271,9 @@ function awsNetworkSecretStore(env: Env, owner: EnvironmentOwner): AwsNetworkSec
   async function createWriter() {
     const source =
       owner.type === 'organization' ? { organizationId: owner.id } : { userId: owner.id };
+    // A ready connection alone is not entitlement: the owner must still be enrolled for AWS
+    // compute, exactly as the Web writer requires.
+    assertAwsNetworkSecretEnrollment(env, owner);
     const connection = await fetchAwsByocConnection(env, source).catch(() => null);
     if (connection === null || connection.setupStatus !== 'ready') {
       throw awsNotReady();
@@ -297,6 +305,21 @@ function awsNetworkSecretStore(env: Env, owner: EnvironmentOwner): AwsNetworkSec
       await writer.delete(parameters, timeout());
     },
   };
+}
+
+/**
+ * The BYOC enrollment gate the Web writer applies. A tenant removed from AWS enrollment keeps
+ * an existing connection row, but may not write new SSM secrets for it.
+ */
+export function assertAwsNetworkSecretEnrollment(
+  env: Pick<Env, 'BYOC_AWS_IDS'>,
+  owner: EnvironmentOwner
+): void {
+  const enrolled = enrolledByocOwner(
+    env.BYOC_AWS_IDS,
+    owner.type === 'organization' ? { orgId: owner.id } : { userId: owner.id }
+  );
+  if (enrolled === undefined) throw awsNotReady();
 }
 
 function awsNotReady(): V1Failure {
@@ -371,61 +394,102 @@ export const environmentHandlers = {
       throw invalid('invalid_repository', 'Provide either repository or repositories');
     }
     const owner = await requireManageForOwner(c.env, auth);
-    const selections = body.repositories ?? (body.repository ? [body.repository] : []);
-    if (body.repositories !== undefined) {
-      assertMultiRepositoryAllocation(body.sandboxAllocation);
-    }
-    const entries = await repositoryEntries(configDb(c.env), owner, selections);
-    if (body.sandboxAllocation) {
-      await assertEnvironmentAllocationOffered(
-        c.env,
-        auth,
-        entries.map(entry => entry.platform),
-        body.sandboxAllocation,
-        c
+    const key = readIdempotencyKey(c.req.raw);
+    if (key === null) {
+      throw invalid(
+        'idempotency_key_required',
+        'An Idempotency-Key header is required to create an environment'
       );
     }
-    const base: EnvironmentCreateBase = {
-      owner,
-      createdByUserId: auth.principal.userId,
-      name: body.name,
-      plainVars: body.plainVars,
-      secrets: body.secrets,
-      networkSecrets: body.networkSecrets,
-      commands: body.commands,
-      startCommands: body.startCommands,
-      sandboxAllocation: body.sandboxAllocation,
-      egressMode: body.egressMode,
-      egressAllowlist: body.egressAllowlist,
-    };
-    const input: EnvironmentCreateInput =
-      body.repositories !== undefined
-        ? { ...base, repositories: entries }
-        : (() => {
-            const entry = entries[0];
-            if (entry === undefined) throw invalid('invalid_repository', 'Provide a repository');
-            return v1Identity(base, entry);
-          })();
-    const database = configDb(c.env);
-    const writes = networkSecretWrites(awsNetworkSecretStore(c.env, owner));
-    const publicKey = await agentPublicKeyForWrite(
-      c.env,
-      requestContext(c),
-      Object.keys(body.secrets ?? {}).length > 0 || (body.networkSecrets ?? []).length > 0
-    );
-    const created = await writes
-      .settle(database, () =>
-        database.transaction(tx => createEnvironment(tx, publicKey, input, writes))
-      )
-      .catch(error => {
-        if (uniqueViolation(error)) {
-          throw conflict('environment_exists', DUPLICATE_ENVIRONMENT_MESSAGE);
-        }
-        mapConfigServiceFailure(error);
-      });
-    return json(createEnvironmentResponseSchema.parse(created), 201, {
-      location: `/v1/environments/${created.id}`,
+    const claim = await claimIdempotency(c.env, {
+      userId: auth.principal.userId,
+      orgId: auth.principal.orgId,
+      operation: 'environments.create',
+      key,
+      intent: body,
+      activeForMs: 2 * 60_000,
     });
+    if (claim.kind === 'replay') {
+      return replayResponse(
+        claim,
+        claim.status === 201 && claim.resourceId !== null
+          ? `/v1/environments/${claim.resourceId}`
+          : undefined
+      );
+    }
+    try {
+      const database = configDb(c.env);
+      // A lost acknowledgement leaves the claimed id behind; the same request recovers it.
+      const existing = await getEnvironment(database, claim.resourceId, owner).catch(error => {
+        if (isTrpcNotFound(error)) return null;
+        throw error;
+      });
+      if (existing != null) {
+        const createdBody = { id: existing.id };
+        await claim.complete({ status: 201, body: createdBody, resourceId: existing.id });
+        return json(createdBody, 201, { location: `/v1/environments/${existing.id}` });
+      }
+      const selections = body.repositories ?? (body.repository ? [body.repository] : []);
+      if (body.repositories !== undefined) {
+        assertMultiRepositoryAllocation(body.sandboxAllocation);
+      }
+      const entries = await repositoryEntries(configDb(c.env), owner, selections);
+      if (body.sandboxAllocation) {
+        await assertEnvironmentAllocationOffered(
+          c.env,
+          auth,
+          entries.map(entry => entry.platform),
+          body.sandboxAllocation,
+          c
+        );
+      }
+      const base: EnvironmentCreateBase = {
+        owner,
+        createdByUserId: auth.principal.userId,
+        name: body.name,
+        plainVars: body.plainVars,
+        secrets: body.secrets,
+        networkSecrets: body.networkSecrets,
+        commands: body.commands,
+        startCommands: body.startCommands,
+        sandboxAllocation: body.sandboxAllocation,
+        egressMode: body.egressMode,
+        egressAllowlist: body.egressAllowlist,
+      };
+      const input: EnvironmentCreateInput =
+        body.repositories !== undefined
+          ? { ...base, repositories: entries }
+          : (() => {
+              const entry = entries[0];
+              if (entry === undefined) throw invalid('invalid_repository', 'Provide a repository');
+              return v1Identity(base, entry);
+            })();
+      const writes = networkSecretWrites(awsNetworkSecretStore(c.env, owner));
+      const publicKey = await agentPublicKeyForWrite(
+        c.env,
+        requestContext(c),
+        Object.keys(body.secrets ?? {}).length > 0 || (body.networkSecrets ?? []).length > 0
+      );
+      const created = await writes
+        .settle(database, () =>
+          database.transaction(tx =>
+            createEnvironment(tx, publicKey, { ...input, id: claim.resourceId }, writes)
+          )
+        )
+        .catch(error => {
+          if (uniqueViolation(error)) {
+            throw conflict('environment_exists', DUPLICATE_ENVIRONMENT_MESSAGE);
+          }
+          mapConfigServiceFailure(error);
+        });
+      await claim.complete({ status: 201, body: created, resourceId: created.id });
+      return json(createEnvironmentResponseSchema.parse(created), 201, {
+        location: `/v1/environments/${created.id}`,
+      });
+    } catch (error) {
+      await claim.fail();
+      throw error;
+    }
   },
 
   'GET /v1/environments/:id': async c => {

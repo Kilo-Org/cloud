@@ -1,6 +1,6 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, isNotNull } from 'drizzle-orm';
 import type { WorkerDb } from '@kilocode/db/client';
-import { cloud_agent_worktrees } from '@kilocode/db/schema';
+import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import type { EnvironmentOwner } from '@kilocode/cloud-agent-profile';
 import { hashToSandboxId } from '../sandbox-id.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
@@ -34,6 +34,34 @@ export async function collectEnvironmentSecretPins(
   owner: EnvironmentOwner,
   environmentId: string
 ): Promise<EnvironmentSecretPins> {
+  const sessionScope =
+    owner.type === 'organization'
+      ? eq(cli_sessions_v2.organization_id, owner.id)
+      : and(eq(cli_sessions_v2.kilo_user_id, owner.id), isNull(cli_sessions_v2.organization_id));
+  let standalone: Array<{ id: string }>;
+  try {
+    standalone = await db
+      .select({ id: cli_sessions_v2.session_id })
+      .from(cli_sessions_v2)
+      .where(
+        and(
+          sessionScope,
+          isNull(cli_sessions_v2.cloud_agent_worktree_id),
+          isNull(cli_sessions_v2.parent_session_id),
+          isNotNull(cli_sessions_v2.cloud_agent_session_id)
+        )
+      )
+      .limit(1);
+  } catch {
+    logPinRefusal('standalone_lookup_failed');
+    return { safe: false, parameters: [] };
+  }
+  if (standalone.length > 0) {
+    // A supported standalone sandbox has no worktree row and is not reachable from here, so
+    // its pins cannot be ruled out.
+    logPinRefusal('standalone_session');
+    return { safe: false, parameters: [] };
+  }
   const workspaceScope = and(
     owner.type === 'organization'
       ? eq(cloud_agent_worktrees.organization_id, owner.id)

@@ -64,8 +64,8 @@ async function fixture() {
   });
   return {
     queries,
-    publish: (event: SandboxControlSessionEventInput, seed = false) =>
-      persistSessionEvent({ sessionId, queries, partText, event, seed }),
+    publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
+      persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
   };
 }
 
@@ -85,6 +85,45 @@ function assistantUpdate(id: string, text: string, parentID?: string, sessionID 
     },
   };
 }
+
+it('reports a buffered text delta before its text is stored', async () => {
+  const { queries, publish } = await fixture();
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_delta',
+        messageID: 'msg_delta',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'Hello',
+      },
+    },
+  });
+  let buffered = 0;
+  const stored = publish(
+    {
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_delta',
+        sessionID: kiloSessionId,
+        partID: 'prt_delta',
+        field: 'text',
+        delta: ' world',
+      },
+    },
+    false,
+    () => {
+      buffered += 1;
+    }
+  );
+  expect(buffered).toBe(1);
+  expect(stored?.id).toBeGreaterThan(0);
+  const row = queries.findByEntityId('part/msg_delta/prt_delta');
+  expect(JSON.parse(row?.payload ?? 'null')).toMatchObject({
+    properties: { part: { text: 'Hello' } },
+  });
+});
 
 it.each([
   { update: 'omitted', parentID: undefined },

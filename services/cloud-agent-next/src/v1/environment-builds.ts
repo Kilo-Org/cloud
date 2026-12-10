@@ -1,4 +1,5 @@
 import { loadEnvironmentBuildInput } from '@kilocode/cloud-agent-profile';
+import type { EnvironmentBuildRequestResult } from '../shared/environment-build-status.js';
 import {
   environmentBuildCancelResultSchema,
   environmentBuildLogsSchema,
@@ -9,7 +10,7 @@ import {
 import { resolveEnvironmentBuildTarget } from '../environment-build/target.js';
 import { requestContext } from '../request-context.js';
 import { admitEnvironmentBuildTarget, assertBillableBalance } from './admission.js';
-import { configDb, mapConfigServiceFailure } from './config-support.js';
+import { configDb, isUuid, mapConfigServiceFailure } from './config-support.js';
 import {
   requestEnvironmentBuildBodySchema,
   environmentBuildLogsQuerySchema,
@@ -24,11 +25,6 @@ const BUILD_CLAIM_MS = 2 * 60_000;
 
 function buildIdOf(c: { req: { param(name: string): string | undefined } }): string {
   return c.req.param('buildId') ?? '';
-}
-
-/** A build id is the coordinator's immutable UUID; anything else names no build. */
-function isBuildId(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 
 /**
@@ -63,17 +59,31 @@ export const environmentBuildHandlers = {
       intent: { expectedRevision: body.expectedRevision },
       activeForMs: BUILD_CLAIM_MS,
     });
+    const builds = c.env.ENVIRONMENT_BUILD.getByName(id);
     if (claim.kind === 'replay') {
-      // The first accepted answer carries the immutable build id; a replay must serve the same
-      // Location so a client that lost the response can follow it.
-      return replayResponse(
-        claim,
-        claim.status === 202 && claim.resourceId !== null
-          ? `/v1/environments/${id}/builds/${claim.resourceId}`
-          : undefined
-      );
+      // The first accepted answer carries the immutable build id; a replay serves the same
+      // Location. History pruning can remove that build, so a replay never advertises a dead id.
+      if (claim.status === 202 && claim.resourceId !== null) {
+        const existing = await builds.build({ environmentId: id, buildId: claim.resourceId });
+        if (existing === null) throw notFound('No such build');
+        return replayResponse(claim, `/v1/environments/${id}/builds/${claim.resourceId}`);
+      }
+      return replayResponse(claim);
     }
     try {
+      // A ledger claim whose acknowledgement was lost already accepted (or coalesced) a build.
+      // Recover that build before fresh balance and target admission.
+      const recovered = await builds.acceptedBuild({
+        environmentId: id,
+        requestId: claim.resourceId,
+      });
+      if (recovered !== null) {
+        const body = { status: 'accepted' as const, buildId: recovered, created: false };
+        await claim.complete({ status: 202, body, resourceId: recovered });
+        return json(body, 202, {
+          location: `/v1/environments/${id}/builds/${recovered}`,
+        });
+      }
       await assertBillableBalance(c.env, auth.token, auth.principal.orgId);
       const database = configDb(c.env);
       const input = await loadEnvironmentBuildInput(database, id).catch(mapConfigServiceFailure);
@@ -97,29 +107,22 @@ export const environmentBuildHandlers = {
       }
       await admitEnvironmentBuildTarget(c.env, auth.principal, target.target);
       const result = environmentBuildRequestResultSchema.parse(
-        await c.env.ENVIRONMENT_BUILD.getByName(id).requestBuild({
+        await builds.requestBuild({
           environmentId: id,
           owner: reference.owner,
           expectedRevision: body.expectedRevision,
           requestId: claim.resourceId,
           trigger: 'manual',
           actorUserId: auth.principal.userId,
-          expectedProvider: target.target.provider,
+          expectedTarget: target.target,
+          admission: 'sandbox_v1',
         })
       );
-      const status = result.status === 'accepted' ? 202 : 409;
-      await claim.complete({
-        status,
-        body: result,
-        ...(result.status === 'accepted' ? { resourceId: result.buildId } : {}),
+      if (result.status !== 'accepted') throw buildRefusal(result);
+      await claim.complete({ status: 202, body: result, resourceId: result.buildId });
+      return json(result, 202, {
+        location: `/v1/environments/${id}/builds/${result.buildId}`,
       });
-      return json(
-        result,
-        status,
-        result.status === 'accepted'
-          ? { location: `/v1/environments/${id}/builds/${result.buildId}` }
-          : {}
-      );
     } catch (error) {
       await claim.fail();
       throw error;
@@ -143,7 +146,8 @@ export const environmentBuildHandlers = {
     const id = c.req.param('id') ?? '';
     const buildId = buildIdOf(c);
     // The literal `current` route is registered first; this route only reads a real id.
-    if (!isBuildId(buildId)) throw notFound('No such build');
+    if (!isUuid(id)) throw notFound('No such environment');
+    if (!isUuid(buildId)) throw notFound('No such build');
     await requireEnvironmentAccess(c.env, auth, id, 'read');
     const build = await c.env.ENVIRONMENT_BUILD.getByName(id).build({
       environmentId: id,
@@ -156,11 +160,14 @@ export const environmentBuildHandlers = {
   'GET /v1/environments/:id/builds/:buildId/logs': async c => {
     const auth = requireAuth(c);
     const id = c.req.param('id') ?? '';
+    const buildId = buildIdOf(c);
+    if (!isUuid(id)) throw notFound('No such environment');
+    if (!isUuid(buildId)) throw notFound('No such build');
     await requireEnvironmentAccess(c.env, auth, id, 'manage');
     const query = parseQuery(environmentBuildLogsQuerySchema, new URL(c.req.url));
     const logs = await c.env.ENVIRONMENT_BUILD.getByName(id).logs({
       environmentId: id,
-      buildId: buildIdOf(c),
+      buildId,
       cursor: query.cursor,
       limit: query.limit,
     });
@@ -171,10 +178,13 @@ export const environmentBuildHandlers = {
   'POST /v1/environments/:id/builds/:buildId/cancel': async c => {
     const auth = requireAuth(c);
     const id = c.req.param('id') ?? '';
+    const buildId = buildIdOf(c);
+    if (!isUuid(id)) throw notFound('No such environment');
+    if (!isUuid(buildId)) throw notFound('No such build');
     await requireEnvironmentAccess(c.env, auth, id, 'manage');
     const result = await c.env.ENVIRONMENT_BUILD.getByName(id).cancel({
       environmentId: id,
-      buildId: buildIdOf(c),
+      buildId,
     });
     return json(environmentBuildCancelResultSchema.parse(result));
   },
@@ -188,5 +198,53 @@ export const environmentBuildHandlers = {
     V1Handler
   >
 >;
+
+/** The public refusal of a build the coordinator would not accept, with a stable code. */
+function buildRefusal(
+  result: Exclude<EnvironmentBuildRequestResult, { status: 'accepted' }>
+): V1Failure {
+  if (result.status === 'conflict') {
+    switch (result.reason) {
+      case 'build_in_progress':
+        return new V1Failure(409, 'build_in_progress', 'Another build is in progress', {
+          details: { buildId: result.buildId },
+        });
+      case 'revision_changed':
+        return new V1Failure(
+          409,
+          'build_revision_changed',
+          'The environment configuration changed'
+        );
+      case 'cleanup_pending':
+        return new V1Failure(409, 'build_cleanup_pending', 'The previous build is cleaning up', {
+          details: { buildId: result.buildId },
+        });
+    }
+  }
+  switch (result.reason) {
+    case 'not_found':
+      return new V1Failure(404, 'not_found', 'No such environment');
+    case 'unsupported_provider':
+      return new V1Failure(409, 'build_unsupported', 'The environment cannot build a snapshot');
+    case 'repository_unauthorized':
+      return new V1Failure(
+        409,
+        'build_repository_unauthorized',
+        'The repository is not authorized for this build'
+      );
+    case 'billing_blocked':
+      return new V1Failure(409, 'build_billing_blocked', 'The build was refused for billing');
+    case 'container_limit_reached':
+      return new V1Failure(
+        409,
+        'build_container_limit_reached',
+        'The build compute is at its limit'
+      );
+    default:
+      return new V1Failure(409, `build_${result.reason}`, 'The build was refused', {
+        details: { reason: result.reason },
+      });
+  }
+}
 
 export type EnvironmentBuildHandlers = typeof environmentBuildHandlers;

@@ -4362,6 +4362,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         epoch: () => chatFeedEpoch(this.ctx.storage.kv),
         updateCursor: () => this.eventQueries.getUpdateCursor(),
         prunedThrough: () => this.eventQueries.getPrunedThrough(),
+        hasCursor: cursor => this.eventQueries.hasCursor(cursor),
         flush: () => this.partText.flush(),
         read: (after, limit) =>
           readChatEventPage(this.db, this.ctx.storage, {
@@ -4608,6 +4609,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.recordRootStatus(event);
         const rootRename = this.nativeRootRename(event);
         // A retried batch can be partially applied; commit its receipt with the row mutation.
+        let buffered = false;
         const stored = this.partText.transaction(() =>
           this.ctx.storage.transactionSync(() => {
             const persisted = persistSessionEvent({
@@ -4615,6 +4617,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               event,
               queries: this.eventQueries,
               partText: this.partText,
+              onBuffered: () => {
+                buffered = true;
+              },
             });
             if (persisted !== null && persisted.id !== 0 && this.registration !== null)
               this.nativeLiveSummary.observe(event, this.registration.spec.kiloSessionId);
@@ -4625,7 +4630,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         if (stored !== null && stored.id !== 0 && TRANSCRIPT_EVENT_TYPES.has(event.type))
           this.transcriptActivityAt = Date.now();
         if (rootRename !== undefined) this.pendingRootRename = rootRename;
-        if (stored !== null) this.broadcast(stored);
+        if (stored !== null) this.broadcast(stored, buffered);
         if (event.type === 'session.created' && this.registration !== null) {
           const info = z
             .object({ id: z.string(), parentID: z.string() })
@@ -7487,8 +7492,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     };
   }
 
-  private broadcast(event: StoredEvent): void {
-    this.chatEventWaiters.wake(event.id > 0 ? 'changed' : 'delta');
+  private broadcast(event: StoredEvent, buffered = false): void {
+    // A buffered text delta names the stored row but has not written it, so it is a live
+    // update: the waiters coalesce it instead of flushing the buffer on every token.
+    this.chatEventWaiters.wake(buffered ? 'delta' : event.id > 0 ? 'changed' : 'delta');
     const stored =
       event.id > 0 && event.mutation_cursor === undefined
         ? this.eventQueries.findById(event.id)

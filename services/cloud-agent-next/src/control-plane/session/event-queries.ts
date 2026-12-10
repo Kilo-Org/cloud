@@ -364,6 +364,16 @@ export function createSessionEventQueries(
         yield row;
       }
     },
+    /** Whether a retained row still carries this mutation cursor. */
+    hasCursor(cursor: number): boolean {
+      return (
+        db
+          .select({ id: events.id })
+          .from(events)
+          .where(eq(events.mutation_cursor, cursor))
+          .get() !== undefined
+      );
+    },
     /** The highest mutation cursor retention has deleted, or 0. */
     getPrunedThrough: readPrunedThrough,
     getUpdateCursor(): number {

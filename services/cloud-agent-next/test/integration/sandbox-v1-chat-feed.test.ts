@@ -432,3 +432,54 @@ describe('turn digests and tool refs', () => {
     expect(other.sessionId).not.toBe(sessionId);
   });
 });
+
+describe('the chat event feed across pruned ranges', () => {
+  it('pages durable rows below the pruning watermark with limit 1', async () => {
+    const { stub, sessionId } = await setup();
+    await runInDurableObject(stub, instance => {
+      const queries = (
+        instance as unknown as {
+          eventQueries: {
+            upsert: (input: {
+              executionId: string;
+              sessionId: string;
+              streamEventType: string;
+              payload: string;
+              timestamp: number;
+              entityId: string;
+            }) => number | null;
+            pruneBeyondRetention: (keep: number, batch: number) => unknown;
+          };
+        }
+      ).eventQueries;
+      const row = (entityId: string) =>
+        queries.upsert({
+          executionId: '',
+          sessionId,
+          streamEventType: 'kilocode',
+          payload: '{}',
+          timestamp: 1,
+          entityId,
+        });
+      row('message/m1');
+      row('worktree-changes/w1');
+      row('worktree-changes/w2');
+      row('message/m2');
+      queries.pruneBeyondRetention(1, 100);
+    });
+
+    const ids: Array<string | null> = [];
+    let cursor: ChatFeedCursor | null = null;
+    for (let page = 0; page < 5; page += 1) {
+      const result = await runInDurableObject(stub, instance =>
+        instance.pollChatEvents({ cursor, waitMs: 0, limit: 1 })
+      );
+      if (result.type !== 'page') throw new Error('expected a page');
+      expect(result.cursorExpired).toBe(false);
+      ids.push(...result.items.map(item => item.entityId));
+      cursor = result.cursor;
+      if (result.items.length === 0) break;
+    }
+    expect(ids).toEqual(['message/m1', 'worktree-changes/w2', 'message/m2']);
+  });
+});

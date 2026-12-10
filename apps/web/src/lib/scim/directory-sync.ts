@@ -41,6 +41,7 @@ import {
   lockOrganizationMembershipMutation,
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { and, eq, inArray, isNotNull, isNull, ne, type SQL } from 'drizzle-orm';
 
 import { getWorkOsClient } from '@/lib/workos';
@@ -955,6 +956,11 @@ export async function upsertDirectorySubOrganization(
         `Sub-organization ${nameMatch.id} changed while binding directory group ${directoryGroupId}`
       );
     }
+    logExceptInTest('[scim] Adopted sub-organization by name for directory group', {
+      organizationId: nameMatch.id,
+      directoryGroupId,
+      directoryId: input.directoryId,
+    });
     return { id: nameMatch.id, created: false };
   }
 

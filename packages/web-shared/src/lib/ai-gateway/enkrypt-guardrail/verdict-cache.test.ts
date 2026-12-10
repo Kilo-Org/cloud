@@ -57,7 +57,7 @@ const config = {
 
 const logOnlyConfig = {
   status: 'ready',
-  detectors: { pii: { enabled: true, entities: ['secrets'] } },
+  detectors: { pii: { enabled: true, entities: ['api_key'] } },
   blockingDetectors: [],
 } satisfies EnkryptGuardrailRequest['config'];
 
@@ -611,7 +611,7 @@ describe('scanRequestWithVerdictCache', () => {
   it('returns only blocking detector IDs to cache for a genuine Enkrypt block of one segment', async () => {
     const mixedConfig = {
       ...config,
-      detectors: { ...config.detectors, pii: { enabled: true, entities: ['secrets'] } },
+      detectors: { ...config.detectors, pii: { enabled: true, entities: ['api_key'] } },
     } satisfies EnkryptGuardrailRequest['config'];
     const dependencies = deps(memoryStore(), () =>
       enkryptResponse(
@@ -3083,7 +3083,7 @@ describe('scanRequestWithVerdictCache', () => {
   describe('the tool definitions report', () => {
     const mixedConfig = {
       ...config,
-      detectors: { ...config.detectors, pii: { enabled: true, entities: ['secrets'] } },
+      detectors: { ...config.detectors, pii: { enabled: true, entities: ['api_key'] } },
     } satisfies EnkryptGuardrailRequest['config'];
 
     it('aggregates the tools and lists flagged ones, including a block, most severe first', async () => {

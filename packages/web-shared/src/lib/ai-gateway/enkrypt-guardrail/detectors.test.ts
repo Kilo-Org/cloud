@@ -16,9 +16,12 @@ import {
   createDefaultEnkryptInputDetectors,
   enabledEnkryptDetectorIds,
   ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
+  ENKRYPT_CREDENTIAL_ENTITIES,
+  ENKRYPT_PERSONAL_DATA_ENTITIES,
   ENKRYPT_DETECTOR_TYPES,
   ENKRYPT_SUMMARY_DETECTORS,
   enforcedEnkryptInputDetectors,
+  selectedPiiEntities,
   storableEnkryptInputDetectors,
 } from './detectors';
 
@@ -438,7 +441,10 @@ describe('buildEnkryptDetectRequestDetectors', () => {
   it('serializes every enabled detector without Kilo-only fields', () => {
     expect(buildEnkryptDetectRequestDetectors(allEnabled())).toEqual({
       injection_attack: { enabled: true, need_explanation: false },
-      pii: { enabled: true, entities: ['pii', 'secrets', 'ip_address', 'url'] },
+      pii: {
+        enabled: true,
+        entities: [...ENKRYPT_PERSONAL_DATA_ENTITIES, ...ENKRYPT_CREDENTIAL_ENTITIES, 'ip_address', 'url'],
+      },
       keyword_detector: { enabled: true, banned_keywords: ['Project Phoenix'] },
       topic_detector: { enabled: true, topic: ['weapons'] },
       policy_violation: {
@@ -487,12 +493,45 @@ describe('buildEnkryptDetectRequestDetectors', () => {
     });
   });
 
+  it('sends personal data and credentials as specific entities', () => {
+    const detectors = createDefaultEnkryptInputDetectors();
+    detectors.pii = { enabled: true, action: 'log', entities: ['secrets'] };
+    expect(buildEnkryptDetectRequestDetectors(detectors).pii).toEqual({
+      enabled: true,
+      entities: [
+        'api_tokens',
+        'aws_secret_key',
+        'password',
+        'api_key',
+        'access_token',
+        'recovery_code',
+      ],
+    });
+
+    detectors.pii.entities = ['pii'];
+    expect(buildEnkryptDetectRequestDetectors(detectors).pii).toEqual({
+      enabled: true,
+      entities: ['person_name', 'email_address', 'phone_number'],
+    });
+  });
+
   it('omits disabled detectors', () => {
     const detectors = createDefaultEnkryptInputDetectors();
     detectors.injection_attack.enabled = false;
     detectors.pii.enabled = false;
     detectors.nsfw.enabled = false;
     expect(buildEnkryptDetectRequestDetectors(detectors)).toEqual({});
+  });
+});
+
+describe('selectedPiiEntities', () => {
+  it('maps request entities back to the selection they were built from', () => {
+    expect(
+      selectedPiiEntities([...ENKRYPT_PERSONAL_DATA_ENTITIES, ...ENKRYPT_CREDENTIAL_ENTITIES, 'url'])
+    ).toEqual(['pii', 'secrets', 'url']);
+    expect(selectedPiiEntities(['password'])).toEqual(['secrets']);
+    expect(selectedPiiEntities(['email_address'])).toEqual(['pii']);
+    expect(selectedPiiEntities([])).toEqual([]);
   });
 });
 

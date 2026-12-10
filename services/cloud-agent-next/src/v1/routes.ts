@@ -42,6 +42,7 @@ import {
   changesFileQuerySchema,
   createChatSchema,
   createSandboxSchema,
+  chatListQuerySchema,
   execResultSchema,
   execSchema,
   fileListQuerySchema,
@@ -50,7 +51,6 @@ import {
   interactionsResponse,
   meSchema,
   optionsSchema,
-  paginationQuerySchema,
   sandboxListQuerySchema,
   sandboxListResponseSchema,
   workspaceChatListResponseSchema,
@@ -460,7 +460,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const auth = requireAuth(c);
       const body = parseBody(processCreateSchema, await readJsonBody(c.req.raw, EXEC_BODY_BYTES));
       const handle = await requireSandbox(c.env, auth, id);
-      await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
       const key = readIdempotencyKey(c.req.raw);
       const claim =
         key === null
@@ -475,6 +474,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
             });
       if (claim?.kind === 'replay') return replayResponse(claim);
       try {
+        await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
         const ready = await requireReady(c.env, auth, id, c.req.raw);
         const started = await ready.control.startWorkspaceProcess({
           ...processInput(body, claim?.resourceId),
@@ -562,7 +562,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const body = parseBody(execSchema, await readJsonBody(c.req.raw, EXEC_BODY_BYTES));
       const stream = (c.req.header('accept') ?? '').includes('application/x-ndjson');
       const handle = await requireSandbox(c.env, auth, id);
-      await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
       const key = readIdempotencyKey(c.req.raw);
       const claim =
         key === null
@@ -584,6 +583,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         });
       }
       try {
+        await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
         const ready = await requireReady(c.env, auth, id, c.req.raw);
         const input = {
           ...processInput(body, claim?.resourceId),
@@ -721,9 +721,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const body = parseBody(createChatSchema, await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES));
       if (body.model === undefined) throw invalid('model_required', 'A model is required');
       const handle = await requireSandbox(c.env, auth, id);
-      await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-      await assertAccountHealthy(c.env, auth.principal.userId);
-      await assertBalance(c.env, auth);
       const key = readIdempotencyKey(c.req.raw);
       const claim =
         key === null
@@ -743,6 +740,9 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         return replayResponse(claim);
       }
       try {
+        await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
+        await assertAccountHealthy(c.env, auth.principal.userId);
+        await assertBalance(c.env, auth);
         const created = await createChat(
           c.env,
           auth,
@@ -778,7 +778,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
 
     'GET /v1/chats': async c => {
       const auth = requireAuth(c);
-      const query = parseQuery(paginationQuerySchema, new URL(c.req.url));
+      const query = parseQuery(chatListQuerySchema, new URL(c.req.url));
       const items = await listChats(c.env, auth, query.limit ?? 25);
       return json({ items });
     },
@@ -846,8 +846,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       if (body.model === undefined) throw invalid('model_required', 'A model is required');
       const chat = await requireChat(c.env, auth, id);
       const row = await requireSandbox(c.env, auth, chat.worktreeId);
-      await assertWorkspaceEntitled(c.env, auth.principal, row.runtime?.workspace ?? null);
-      await assertBalance(c.env, auth);
       const key = readIdempotencyKey(c.req.raw);
       const claim =
         key === null
@@ -867,6 +865,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         return replayResponse(claim);
       }
       try {
+        await assertWorkspaceEntitled(c.env, auth.principal, row.runtime?.workspace ?? null);
+        await assertBalance(c.env, auth);
         const sent = await sendMessage(
           c.env,
           auth,

@@ -6,6 +6,7 @@ import {
   assertWorkspaceEntitled,
   managedComputeService,
 } from './admission.js';
+import { sizeOf } from './workspaces.js';
 import { V1Failure, v1Error } from './errors.js';
 import { canonicalJson, readIdempotencyKey, requestHash } from './idempotency.js';
 import { authenticateV1 } from './auth.js';
@@ -81,6 +82,19 @@ describe('the /v1 workspace placement gate', () => {
   it('derives the managed containers billing service from the allocation', () => {
     expect(typeof managedComputeService('cloudflare-containers-standard-3')).toBe('string');
     expect(typeof managedComputeService(undefined)).toBe('string');
+  });
+});
+
+describe('the /v1 size projection', () => {
+  it('reports the size class each allocation provisions', () => {
+    expect(sizeOf('aws-ec2-4g')).toBe('small');
+    expect(sizeOf('aws-ec2-8g')).toBe('medium');
+    expect(sizeOf('aws-ec2-16g')).toBe('large');
+    expect(sizeOf('vercel-small')).toBe('small');
+    expect(sizeOf('vercel-large')).toBe('large');
+    expect(sizeOf('cloudflare-containers-standard-3')).toBe('medium');
+    expect(sizeOf('cloudflare-containers-standard-4')).toBe('large');
+    expect(sizeOf('unknown')).toBeNull();
   });
 });
 

@@ -224,7 +224,7 @@ async function requireOrganization(
   routeId: V1RouteId,
   userId: string,
   orgId: string,
-  amr?: readonly string[]
+  credential?: { amr?: readonly string[]; org?: string; sso_org?: string }
 ): Promise<void> {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 });
   const refusal = await (async () => {
@@ -233,7 +233,14 @@ async function requireOrganization(
     ) {
       return 'organization_not_admitted';
     }
-    if (!(await admitsInteractiveOrganizationCredential(db, { organizationId: orgId, amr }))) {
+    if (
+      !(await admitsInteractiveOrganizationCredential(db, {
+        organizationId: orgId,
+        amr: credential?.amr,
+        ...(credential?.org === undefined ? {} : { tokenOrganizationId: credential.org }),
+        ...(credential?.sso_org === undefined ? {} : { ssoOrganizationId: credential.sso_org }),
+      }))
+    ) {
       return 'sso_required';
     }
     return null;
@@ -263,10 +270,10 @@ async function revalidateOrganization(
   routeId: V1RouteId,
   userId: string,
   orgId: string | null,
-  amr?: readonly string[]
+  credential?: { amr?: readonly string[]; org?: string; sso_org?: string }
 ): Promise<boolean> {
   if (orgId === null) return true;
-  return requireOrganization(env, routeId, userId, orgId, amr).then(
+  return requireOrganization(env, routeId, userId, orgId, credential).then(
     () => true,
     () => false
   );
@@ -384,7 +391,7 @@ async function verifyInteractive(
   }
   const { userId, org } = decision.caller;
   const claims = decision.claims;
-  if (org !== null) await requireOrganization(env, routeId, userId, org, claims.amr);
+  if (org !== null) await requireOrganization(env, routeId, userId, org, claims);
   const remaining = claims.exp - Math.floor(Date.now() / 1000);
   if (remaining <= 0) throw unauthorized('Invalid or expired token');
   const workerToken = await workerTokenFor(env, userId, org, remaining, routeId, ctx);
@@ -417,7 +424,7 @@ async function verifyInteractive(
         )
         .catch(() => null);
       return (
-        again?.ok === true && (await revalidateOrganization(env, routeId, userId, org, claims.amr))
+        again?.ok === true && (await revalidateOrganization(env, routeId, userId, org, claims))
       );
     },
   };
@@ -600,7 +607,7 @@ export async function revalidatePreviewCredential(
       'POST /v1/sandboxes/:id/previews',
       principal.userId,
       principal.orgId,
-      credential.kind === 'access_token' ? credential.amr : undefined
+      credential.kind === 'access_token' ? { amr: credential.amr } : undefined
     );
   }
   return true;

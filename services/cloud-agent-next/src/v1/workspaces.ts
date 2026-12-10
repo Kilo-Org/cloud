@@ -56,13 +56,13 @@ export function sizeOf(allocation: string | null): V1Size | null {
   switch (allocation) {
     case 'aws-ec2-4g':
     case 'vercel-small':
-    case 'cloudflare-containers-standard-3':
       return 'small';
     case 'aws-ec2-8g':
-    case 'vercel-large':
+    case 'cloudflare-containers-standard-3':
       return 'medium';
     case 'aws-ec2-16g':
     case 'aws-ec2-8g-4vcpu':
+    case 'vercel-large':
     case 'cloudflare-containers-standard-4':
       return 'large';
     default:
@@ -134,6 +134,8 @@ export type SandboxHandle = {
   status: SandboxInfo['status'];
   sandboxId: Awaited<ReturnType<typeof sandboxIdForWorktree>>;
   runtime: V1WorkspaceSummary | null;
+  /** True when the Durable Object summary could not be read; the runtime value is then unknown. */
+  summaryUnavailable: boolean;
 };
 
 /** Resolves one sandbox for its exact owner and tenant; any other caller sees `404`. */
@@ -152,17 +154,30 @@ export async function requireSandbox(
   }
   const sandboxId = await sandboxIdForWorktree(worktreeId);
   const control = getSandboxControlStub(env, sandboxId) as unknown as V1WorkspaceControl;
-  const runtime = await readSummary(control, row);
-  return { row, control, sandboxId, status: statusFromRuntime(runtime), runtime };
+  const summary = await readSummary(control, row);
+  return {
+    row,
+    control,
+    sandboxId,
+    status: statusFromRuntime(summary.runtime),
+    runtime: summary.runtime,
+    summaryUnavailable: summary.unavailable,
+  };
 }
 
+/** A summary read failure is not the same answer as a workspace that adopted no spec. */
 async function readSummary(
   control: V1WorkspaceControl,
   row: V1WorkspaceRow
-): Promise<V1WorkspaceSummary | null> {
-  const runtime = await control.getV1WorkspaceSummary().catch(() => null);
-  const workspace = runtime?.workspace;
-  if (workspace == null) return runtime;
+): Promise<{ runtime: V1WorkspaceSummary | null; unavailable: boolean }> {
+  let runtime: V1WorkspaceSummary;
+  try {
+    runtime = await control.getV1WorkspaceSummary();
+  } catch {
+    return { runtime: null, unavailable: true };
+  }
+  const workspace = runtime.workspace;
+  if (workspace == null) return { runtime, unavailable: false };
   if (
     workspace.workspaceId !== row.worktreeId ||
     workspace.contract !== 'sandbox_v1' ||
@@ -171,7 +186,7 @@ async function readSummary(
   ) {
     throw forbidden('workspace_not_programmable', 'The workspace identity does not match');
   }
-  return runtime;
+  return { runtime, unavailable: false };
 }
 
 /** The sandbox must be running for a mutation that cannot wake it. */
@@ -566,7 +581,7 @@ export async function listSandboxes(
       page.map(async row => {
         const sandboxId = await sandboxIdForWorktree(row.worktreeId);
         const control = getSandboxControlStub(env, sandboxId) as unknown as V1WorkspaceControl;
-        return sandboxInfo(row, await readSummary(control, row));
+        return sandboxInfo(row, (await readSummary(control, row)).runtime);
       })
     ),
     nextCursor:
@@ -597,7 +612,7 @@ export async function patchSandbox(
     .returning(sandboxWorkspaceFields);
   if (row === undefined)
     throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
-  return sandboxInfo(row, await readSummary(handle.control, row));
+  return sandboxInfo(row, (await readSummary(handle.control, row)).runtime);
 }
 
 /** Starts compute for a stopped workspace, re-establishing its persisted preparation. */
@@ -662,6 +677,16 @@ export async function stopSandbox(
 
 /** Deletes the whole workspace through the shared deletion journal. */
 export async function deleteSandbox(env: Env, auth: V1Auth, handle: SandboxHandle): Promise<void> {
+  // An unreadable summary cannot prove whether the workspace adopted a spec. Running the
+  // journal-only path would silently skip the Durable Object teardown, so the caller retries.
+  if (handle.summaryUnavailable) {
+    throw new V1Failure(
+      503,
+      'sandbox_summary_unavailable',
+      'The sandbox state is unavailable; retry the delete',
+      { retryable: true, retryAfterSeconds: 2 }
+    );
+  }
   if (handle.runtime?.workspace != null) {
     await handle.control.deleteWorkspaceSandbox({
       workspaceId: handle.row.worktreeId,

@@ -112,6 +112,11 @@ export const sandboxListQuerySchema = paginationQuerySchema.extend({
   cursor: z.uuid().optional(),
 });
 
+/** `GET /v1/chats` returns the newest page; the route does not page, so it takes no cursor. */
+export const chatListQuerySchema = paginationQuerySchema
+  .omit({ cursor: true })
+  .describe('The newest caller-owned chats');
+
 export const processStartSchema = z.strictObject({
   pid: z.uuid(),
   status: z.enum(['starting', 'running']),

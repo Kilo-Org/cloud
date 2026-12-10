@@ -196,6 +196,7 @@ it.each(['UTS', 'personal PAT', 'organization PAT'] as const)(
     expect(mocks.sso).toHaveBeenCalledWith(undefined, {
       organizationId: ORG_ID,
       amr: kind === 'UTS' ? ['sso'] : undefined,
+      ...(kind === 'UTS' ? { tokenOrganizationId: ORG_ID } : {}),
     });
     mocks.member.mockResolvedValue(false);
     expect(await admitted?.revalidate()).toBe(false);
@@ -213,6 +214,43 @@ it.each(['UTS', 'personal PAT', 'organization PAT'] as const)(
     });
   }
 );
+
+it('refuses an SSO session signed through another organization', async () => {
+  mocks.sso.mockImplementation(async (_db, params: { ssoOrganizationId?: string }) => {
+    return params.ssoOrganizationId === 'workos-own';
+  });
+  const mint = (ssoOrg: string) =>
+    fixture.mint({
+      sub: USER,
+      aud: 'cloud-agent-next',
+      scope: SANDBOX_V1_SCOPES.use,
+      org: ORG_ID,
+      amr: ['sso'],
+      sso_org: ssoOrg,
+    });
+
+  await expect(admit(await mint('workos-foreign'), ORG_ID)).rejects.toMatchObject({
+    status: 403,
+    code: 'sso_required',
+  });
+  expect(mocks.sso).toHaveBeenCalledWith(
+    undefined,
+    expect.objectContaining({
+      organizationId: ORG_ID,
+      amr: ['sso'],
+      tokenOrganizationId: ORG_ID,
+      ssoOrganizationId: 'workos-foreign',
+    })
+  );
+
+  const admitted = await admit(await mint('workos-own'), ORG_ID);
+  expect(admitted).toMatchObject({ principal: { userId: USER, orgId: ORG_ID } });
+  expect(await admitted?.revalidate()).toBe(true);
+  expect(mocks.sso).toHaveBeenLastCalledWith(
+    undefined,
+    expect.objectContaining({ ssoOrganizationId: 'workos-own' })
+  );
+});
 
 it('refuses a missing client address, legacy and bot credentials, and a missing account pepper', async () => {
   const { token } = await personalAccessToken();
@@ -423,6 +461,29 @@ it('uses one real sandbox use PAT for HTTP create, files, exec, chat and delete'
   expect((await http(token, 'GET', SANDBOX)).status).toBe(404);
 });
 
+it('replays a settled chat turn without re-running the balance or compute gates', async () => {
+  const { token } = await personalAccessToken();
+  installWorkspace();
+  mocks.claim.mockResolvedValueOnce({
+    kind: 'replay',
+    status: 200,
+    body: { messageId: 'message-1', delivery: 'queued' },
+    resourceId: 'message-1',
+  });
+  mocks.getTurn.mockResolvedValue({ messageId: 'message-1', status: 'completed' });
+  mocks.balance.mockResolvedValue({ success: false, status: 402 });
+  mocks.billing.mockResolvedValue('shadow');
+
+  const response = await http(token, 'POST', `${CHAT}/messages`, TURN, {
+    'idempotency-key': 'replay-1',
+  });
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('idempotent-replayed')).toBe('true');
+  expect(mocks.balance).not.toHaveBeenCalled();
+  expect(mocks.sendMessage).not.toHaveBeenCalled();
+});
+
 it('matches the HTTP request and response contract in OpenAPI', async () => {
   const { token } = await personalAccessToken();
   const { control } = installWorkspace();
@@ -446,6 +507,8 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
   const create = doc.paths['/v1/sandboxes'].post;
   const patch = doc.paths[base].patch;
   const removeChat = doc.paths['/v1/chats/{id}'].delete;
+  const listChats = doc.paths['/v1/chats'].get;
+  expect(listChats.parameters?.some(parameter => parameter.name === 'cursor')).toBe(false);
   expect(create.requestBody?.content['application/json'].schema).toMatchObject({
     additionalProperties: false,
     properties: {

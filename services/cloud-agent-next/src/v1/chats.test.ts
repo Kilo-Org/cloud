@@ -130,12 +130,9 @@ describe('a /v1 interaction reply', () => {
     expect(answerWithAdmission).not.toHaveBeenCalled();
   });
 
-  it('maps a settled question rejection through the same admission', async () => {
-    vi.mocked(answerWithAdmission).mockResolvedValue({ outcome: 'invalid' });
-    const failure = await rejectInteraction(env, auth, chat('question'), 'i-1').catch(
-      (error: unknown) => error
-    );
-    expect(failure).toMatchObject({ status: 400, code: 'interaction_not_accepted' });
+  it('gates a rejection continuation through the shared admission', async () => {
+    vi.mocked(answerWithAdmission).mockResolvedValue({ outcome: 'sent' });
+    await expect(rejectInteraction(env, auth, chat('question'), 'i-1')).resolves.toBeUndefined();
     expect(answerWithAdmission).toHaveBeenCalledWith(
       expect.objectContaining({
         reply: { action: 'reject', questionId: 'i-1' },

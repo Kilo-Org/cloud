@@ -520,10 +520,8 @@ export async function rejectInteraction(
     },
     ...(executionCtx === undefined ? {} : { executionCtx }),
   });
-  // A reject queues nothing by itself, so a settled turn refuses it as "nothing to send" while
-  // the interaction still waits. Report that as a refusal to reject instead of an empty reply.
-  if (outcome.outcome === 'invalid')
-    throw invalid('interaction_not_accepted', 'The interaction can no longer be rejected');
+  // A settled reject queues a continuation, which the gate above admits only for an entitled
+  // workspace; a live reject reaches the turn directly and queues nothing.
   if (outcome.outcome !== 'sent') throw interactionRefusal(outcome);
 }
 

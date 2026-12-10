@@ -87,7 +87,10 @@ const queueArtifact = vi.fn(
   async (input: { worktreeId: string; rowId: string; claimToken: string }) =>
     `v1-idempotency/${input.worktreeId}/${input.rowId}/${input.claimToken}.json`
 );
-
+const deleteSandboxControl = vi.fn(async () => ({
+  deleted: true as const,
+  cleanup: 'complete' as const,
+}));
 const adopt = vi.fn(
   async (sandboxId: string, input: Pick<WorkspaceSpecRecord, 'workspaceId' | 'spec'>) => {
     const workspace = {
@@ -176,6 +179,7 @@ const env = {
       },
       execWorkspaceCommand: exec,
       queueV1ReplayArtifactExpiry: queueArtifact,
+      deleteWorkspaceSandbox: deleteSandboxControl,
     }),
   },
   WORKSPACE_ARTIFACTS_BUCKET: {
@@ -314,7 +318,7 @@ it('resumes POST create from the adopted placement when a default changes within
   expect(info).toMatchObject({
     id: publicSandboxId(row.worktree_id),
     provider: managed.provider,
-    size: 'small',
+    size: 'medium',
   });
   expect(summaries.get(sandboxId)?.workspace?.spec.allocation).toBe(managed.allocation);
   expect(resolvePlacement).toHaveBeenCalledOnce();
@@ -520,6 +524,25 @@ it('scopes and pages version 2 rows, reading only the selected DO summaries in p
   });
   await expect(loadChat(env, auth, chat)).resolves.toMatchObject({ worktreeId: first });
   await expect(loadChat(env, { ...auth, principal: { userId, orgId } }, chat)).resolves.toBeNull();
+});
+
+it('answers a retryable 503 when the sandbox summary cannot be read on delete', async () => {
+  const worktree = workspaceId();
+  await client.db.insert(cloud_agent_worktrees).values({
+    worktree_id: worktree,
+    version: 2,
+    created_at: now,
+    kilo_user_id: userId,
+  });
+  readSummary.mockRejectedValueOnce(new Error('Sandbox state unavailable'));
+
+  const response = await http('DELETE', `/v1/sandboxes/${publicSandboxId(worktree)}`);
+
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({
+    error: { code: 'sandbox_summary_unavailable', retryable: true },
+  });
+  expect(deleteSandboxControl).not.toHaveBeenCalled();
 });
 
 it('checks environment and profile ownership before claiming an operation', async () => {

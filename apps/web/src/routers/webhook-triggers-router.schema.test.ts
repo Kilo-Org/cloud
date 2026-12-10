@@ -109,11 +109,14 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
             else if (table === cloud_agent_worktrees) result = mockSelectManifest();
             else if (table === cloud_agent_environment_vars) result = Promise.resolve([]);
             else result = mockSelectWhere(condition);
-            return {
+            const builder = {
               limit: () => result,
-              orderBy: () => result,
+              // `orderBy` keeps the chain: the owner/tenant-scoped manifest lookup orders before
+              // it limits, and the suite must model that builder shape.
+              orderBy: () => builder,
               then: result.then.bind(result),
             };
+            return builder;
           },
         }),
       }),

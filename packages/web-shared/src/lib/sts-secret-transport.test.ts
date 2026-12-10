@@ -11,8 +11,6 @@ import {
   createStsSecretReader,
   createVercelStsSecretReader,
   resetStsSecretClientsForTest,
-  stsEnvironmentOfDeployment,
-  stsIssuerOfDeployment,
 } from './sts-secret-transport';
 
 // The shipped wiring end to end in one process: `installStsSecretRead` loads the
@@ -87,63 +85,6 @@ afterEach(() => {
   global.fetch = realFetch;
   process.env = originalEnv;
   globalThis.__kilocodeServerSecretRead = undefined;
-});
-
-describe('stsEnvironmentOfDeployment', () => {
-  it.each([
-    ['production', 'production', 'production'],
-    ['preview', 'staging', 'staging'],
-    ['preview', 'preview', 'staging'],
-    [undefined, undefined, 'staging'],
-  ] as const)('maps VERCEL_ENV=%s VERCEL_TARGET_ENV=%s to %s', (environment, target, expected) => {
-    expect(stsEnvironmentOfDeployment({ VERCEL_ENV: environment, VERCEL_TARGET_ENV: target })).toBe(
-      expected
-    );
-  });
-
-  it.each([
-    ['production', 'staging'],
-    ['production', undefined],
-    ['preview', 'production'],
-    ['preview', 'qa'],
-    ['preview', undefined],
-    ['development', 'development'],
-    [undefined, 'production'],
-  ])('refuses VERCEL_ENV=%s VERCEL_TARGET_ENV=%s', (environment, target) => {
-    expect(() =>
-      stsEnvironmentOfDeployment({ VERCEL_ENV: environment, VERCEL_TARGET_ENV: target })
-    ).toThrow('This deployment environment has no STS environment');
-  });
-});
-
-describe('stsIssuerOfDeployment', () => {
-  const labels = (environment?: string, target?: string) => ({
-    VERCEL_ENV: environment,
-    VERCEL_TARGET_ENV: target,
-  });
-
-  it.each([
-    ['production', labels('production', 'production'), STS_ISSUERS.production],
-    ['staging', labels('preview', 'staging'), STS_ISSUERS.staging],
-    ['a local run naming staging STS', labels(), STS_ISSUERS.staging],
-    ['a local run naming the sts-local issuer', labels(), LOCAL_STS_ISSUER],
-  ] as const)('accepts %s', (_case, runtime, stsUrl) => {
-    expect(stsIssuerOfDeployment(runtime, stsUrl)).toBe(stsUrl);
-  });
-
-  it.each([
-    [
-      'production naming the sts-local issuer',
-      labels('production', 'production'),
-      LOCAL_STS_ISSUER,
-    ],
-    ['staging naming the sts-local issuer', labels('preview', 'staging'), LOCAL_STS_ISSUER],
-    ['a local run naming production STS', labels(), STS_ISSUERS.production],
-    ['a deployment naming no issuer', labels('production', 'production'), ''],
-    ['a local run naming no issuer', labels(), ''],
-  ] as const)('refuses %s', (_case, runtime, stsUrl) => {
-    expect(stsIssuerOfDeployment(runtime, stsUrl)).toBeNull();
-  });
 });
 
 describe('createStsSecretReader', () => {

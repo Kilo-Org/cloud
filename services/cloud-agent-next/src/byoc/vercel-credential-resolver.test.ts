@@ -9,7 +9,10 @@ import {
 import type { MintRequest } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
-import { WEB_BYOC_CREDENTIALS_READ, WEB_BYOC_CREDENTIALS_WRITE } from '../web-internal-auth.js';
+import {
+  STS_WEB_BYOC_CREDENTIALS_READ,
+  STS_WEB_BYOC_CREDENTIALS_WRITE,
+} from '@kilocode/sts-contracts';
 import {
   ByocCredentialResolverError,
   fetchByocVercelCredential,
@@ -546,7 +549,7 @@ describe('BYOC_LOOKUP_SENDER_AUTH=sts', () => {
 
     await expect(projectByocVercelStatus(test.env, projection)).resolves.toBe(true);
 
-    expect(test.STS.mintTokens).toHaveBeenCalledWith({ tokens: [WEB_BYOC_CREDENTIALS_WRITE] });
+    expect(test.STS.mintTokens).toHaveBeenCalledWith({ tokens: [STS_WEB_BYOC_CREDENTIALS_WRITE] });
     expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
       'content-type': 'application/json',
       authorization: `Bearer ${MINTED}`,
@@ -566,7 +569,7 @@ describe('BYOC_LOOKUP_SENDER_AUTH=sts', () => {
       )
     ).resolves.toBe(true);
 
-    expect(test.STS.mintTokens).toHaveBeenCalledWith({ tokens: [WEB_BYOC_CREDENTIALS_WRITE] });
+    expect(test.STS.mintTokens).toHaveBeenCalledWith({ tokens: [STS_WEB_BYOC_CREDENTIALS_WRITE] });
     expect(test.internal).not.toHaveBeenCalled();
   });
 
@@ -579,7 +582,7 @@ describe('BYOC_LOOKUP_SENDER_AUTH=sts', () => {
       fetchByocVercelEnrollmentForUser(test.env, personalIdentity.userId)
     ).rejects.toThrow();
 
-    expect(test.STS.mintTokens).toHaveBeenCalledWith({ tokens: [WEB_BYOC_CREDENTIALS_READ] });
+    expect(test.STS.mintTokens).toHaveBeenCalledWith({ tokens: [STS_WEB_BYOC_CREDENTIALS_READ] });
     expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({ authorization: `Bearer ${MINTED}` });
     expect(test.internal).not.toHaveBeenCalled();
   });

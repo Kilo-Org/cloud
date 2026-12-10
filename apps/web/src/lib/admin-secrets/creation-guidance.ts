@@ -59,7 +59,7 @@ export const LIVE_INFISICAL_FEATURES: readonly LiveTokenlessPath[] = [
   {
     title: 'Dynamic Secrets — PostgreSQL',
     detail:
-      'STS POST /v1/lease issues short-lived PostgreSQL credentials on demand, so no durable database password needs to be stored.',
+      'STS POST /v1/ci/db-migration-lease issues short-lived CI/operator PostgreSQL leases on demand, so no durable database password needs to be stored.',
   },
   {
     title: 'Automated Secret Rotation — GCP service account keys',
@@ -201,16 +201,18 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
   invalid_reference_value:
     'The value looks like a reference but is not a valid one. Paste the real secret value, or reference the shared secret by name.',
   incomplete_visibility:
-    'STS could not confirm the full visibility of this secret. Wait a moment and retry, or ask a super-admin if it keeps failing.',
+    'STS settled this approval as failed because it could not confirm the full visibility of this secret. Resolve the /shared visibility, then submit a new production change request.',
   historical_index_warming_up:
     'STS is still warming up its historical index for this check. Wait a moment and retry.',
   axiom_unavailable:
     'The usage check behind this decision is unavailable. Wait a moment and retry, or ask a super-admin if it keeps failing.',
   slot_expired:
-    'The blind-write slot expired before the value was submitted. Open a new slot and submit the value again.',
+    'The approval for this blind write expired before the value was submitted. Submit a new production change request and have it approved again.',
   slot_consumed:
-    'This blind-write slot was already used. Open a new slot if the value still needs to be written.',
-  slot_invalid: 'This blind-write slot is not valid. Open a new slot and submit the value again.',
+    'This approval already carried its blind write. If the value still needs to be written, submit a new production change request and have it approved again.',
+  slot_invalid:
+    'This approval can no longer carry a blind write. Refresh the page and retry submitting the value on the still-active approval.',
+  not_requester: 'Only the person who submitted this request can execute it.',
   request_not_pending:
     'This request is no longer pending. Refresh the page and check its current state before retrying.',
   request_not_awaiting_write:
@@ -223,6 +225,16 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
     'You already have 5 active production change requests. Wait for an existing request to settle (approved and executed, rejected, or expired) before submitting another one.',
   recent_reads_in_axiom:
     'This delete was blocked because a recent delivery was detected: either Axiom audit records (744-hour window: 720-hour silence proof plus 24-hour revalidation margin) or a workload\u2019s local BundleDO delivery tail (unrelayed deliveries plus the last 24 hours of relayed deliveries) shows this key was read recently. Stop every workload from reading it, then wait until it has been unread for the full window before deleting it.',
+  identity_rejected:
+    'STS rejected the staff session before accepting this request. Refresh the page or sign in again, then retry.',
+  invalid_request:
+    'STS rejected the request shape before changing any approval. Check your input and retry.',
+  approver_revoked:
+    'The original approver is no longer an active super-admin, so this approval cannot execute. Have an active super-admin use Revoke approval to release the key, then submit and approve a fresh request.',
+  operation_mismatch:
+    'This request does not match the selected action. Refresh the page and use the matching action for its operation.',
+  uts_step_up_required:
+    'Passkey step-up verification is required before executing this change. Complete step-up above, then retry.',
 };
 
 /**
@@ -230,12 +242,19 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
  * next steps. Unknown reasons pass through unchanged so callers never lose
  * the original failure text.
  */
-export function formatSecretCrudRefusal(reason: string, folder: string): string {
+export function formatSecretCrudRefusal(
+  reason: string,
+  folder: string,
+  operation?: 'write' | 'delete'
+): string {
   const code = Object.keys(REFUSAL_GUIDANCE).find(
     candidate => reason.trim() === candidate || reason.includes(candidate)
   );
   if (code === undefined) return reason;
-  const guidance = REFUSAL_GUIDANCE[code];
+  const guidance =
+    code === 'incomplete_visibility' && operation === 'delete'
+      ? 'STS could not confirm full visibility of this secret and released the delete claim, so this approval stays active. Resolve the visibility issue and retry deleting.'
+      : REFUSAL_GUIDANCE[code];
   if (guidance === undefined) return reason;
   const folderNote = folder.trim() === '' ? '' : ` Folder: ${folder.trim()}.`;
   return `${guidance}${folderNote}`;

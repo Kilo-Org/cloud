@@ -368,6 +368,7 @@ export type DeviceExchangeResult =
         | 'invalid_target'
         | 'dpop_replay';
       feedEntries: FeedEntry[];
+      deniedAudited?: true;
     };
 
 export type SignInStore = {

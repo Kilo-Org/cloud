@@ -83,6 +83,15 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   };
 });
 
+// The user-data-export sender is STS-only: it mints a scoped service token instead of reading the
+// shared secret. The user assertion (the bearer these tests decode) is unchanged.
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsCallerToken: jest.fn(async () => 'sts-user-data-export-fixture'),
+  stsTokenFailure: jest.requireActual<{ stsTokenFailure: unknown }>(
+    '@kilocode/web-shared/lib/sts-service-tokens'
+  ).stsTokenFailure,
+}));
+
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   deleteBitbucketWorkspaceWebhooksFromTokenService,
@@ -105,6 +114,12 @@ import {
 
 const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
 const originalBoundedTokenFlag = process.env[boundedTokenFlag];
+// The test env file sets VERCEL_ENV=development. The STS senders here read a process outside
+// Vercel (neither label) as local development, which is the deployment these tests exercise.
+const originalVercelLabels = {
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
 const userId = 'bounded-assertion-user';
 const organizationId = '11111111-1111-4111-8111-111111111111';
 const integrationId = '22222222-2222-4222-8222-222222222222';
@@ -355,7 +370,7 @@ const operations: WorkerOperation[] = [
     legacyAudience: true,
     url: `${mockConfig.exportWorkerUrl}/internal/exports/dispatch`,
     body: { version: 1, operation: 'generate', exportId: 'bounded-export', generation: 3 },
-    headers: { 'x-internal-api-key': mockConfig.internalApiSecret },
+    headers: { 'x-kilo-service-authorization': 'Bearer sts-user-data-export-fixture' },
     response: () => new Response(null, { status: 202 }),
     expectedResult: { kind: 'accepted' },
     invoke: () =>
@@ -367,7 +382,7 @@ const operations: WorkerOperation[] = [
     legacyAudience: true,
     url: `${mockConfig.exportWorkerUrl}/internal/exports/download`,
     body: { version: 1, exportId: 'bounded-export' },
-    headers: { 'x-internal-api-key': mockConfig.internalApiSecret },
+    headers: { 'x-kilo-service-authorization': 'Bearer sts-user-data-export-fixture' },
     response: () =>
       jsonResponse({
         downloadUrl: 'https://downloads.example.test/bounded-export.zip',
@@ -387,11 +402,17 @@ describe('bounded Worker assertions', () => {
 
   beforeEach(() => {
     process.env.INTERNAL_API_SECRET = mockConfig.internalApiSecret;
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
   });
 
   afterEach(() => {
     if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
     else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+    for (const [name, value] of Object.entries(originalVercelLabels)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   });
 
   afterEach(async () => {

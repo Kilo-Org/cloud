@@ -105,7 +105,6 @@ describe('notifications wrangler.jsonc', () => {
       NOTIFICATION_CHANNEL_BACKEND: 'sqlite',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
       INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
-      LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'sts-only',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://notifications.kiloapps.io',
       APNS_TOPIC: 'com.kilocode.kiloapp',

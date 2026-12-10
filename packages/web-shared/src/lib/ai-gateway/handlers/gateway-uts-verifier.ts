@@ -9,11 +9,8 @@ import { createVerifier, type Verifier } from '@kilocode/verify';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
-import {
-  localStsIssuer,
-  stsServiceToken,
-  stsServiceTokenFrom,
-} from '@kilocode/web-shared/lib/sts-service-tokens';
+import { localStsIssuerOf } from '@kilocode/web-shared/lib/sts-deployment';
+import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { httpsBotKeyLookup, httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
 import {
   utsBotKeyLookupPort,
@@ -54,7 +51,9 @@ function configureVerifier(): Verifier<true> | null {
   if (environment === 'development') {
     const configured = process.env.STS_URL;
     const botKeyIssuer =
-      configured === undefined || configured === '' ? LOCAL_STS_ISSUER : localStsIssuer();
+      configured === undefined || configured === ''
+        ? LOCAL_STS_ISSUER
+        : localStsIssuerOf(configured);
     if (botKeyIssuer === null) return null;
     botKeyToken = request => stsServiceTokenFrom(botKeyIssuer, request);
   } else {

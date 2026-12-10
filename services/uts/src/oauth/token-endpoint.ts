@@ -209,7 +209,11 @@ function logGrantRefusal(grantType: string, client: MintClient, outcome: GrantEr
 }
 
 /** A refusal before the grant statement runs (a malformed code or token): logged, not audited. */
-function refuseGrant(grantType: string, client: MintClient, outcome: GrantErrorOutcome): Response {
+export function refuseGrant(
+  grantType: string,
+  client: MintClient,
+  outcome: GrantErrorOutcome
+): Response {
   logGrantRefusal(grantType, client, outcome);
   return grantError(outcome);
 }
@@ -218,7 +222,7 @@ function refuseGrant(grantType: string, client: MintClient, outcome: GrantErrorO
  * A refusal of a stored grant: logged, and audited in the background unless its statement already
  * wrote the denial. The 400 answer never waits on the audit store.
  */
-function refuseStoredGrant(
+export function refuseStoredGrant(
   deps: Pick<TokenDeps, 'config' | 'refusals'>,
   grantType: string,
   client: MintClient,

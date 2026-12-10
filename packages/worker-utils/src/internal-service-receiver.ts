@@ -113,9 +113,12 @@ export type InternalRouteContract = {
    * `workloads`.
    */
   localWorkloads?: readonly string[];
-  /** The header the legacy check reads, so a request carrying both is refused. */
-  legacyHeader: string;
+  /** The header the legacy check reads, so a request carrying both is refused. Required by `admit()`. */
+  legacyHeader?: string;
 };
+
+/** A route `admit()` may receive: its mixed-credential guard needs the legacy header's name. */
+export type LegacyInternalRouteContract = InternalRouteContract & { legacyHeader: string };
 
 /** Metadata document overrides: advertise exactly `scopes` instead of the receiver's own. */
 export type MetadataOptions = {
@@ -297,7 +300,7 @@ export type InternalServiceReceiver = {
   admit: (
     request: Request,
     env: InternalReceiverEnv,
-    route: InternalRouteContract,
+    route: LegacyInternalRouteContract,
     legacy: LegacyCheck,
     options: AdmitOptions
   ) => Promise<Response | null>;
@@ -403,7 +406,11 @@ export function createInternalServiceReceiver(
     options: AdmitOptions
   ): Promise<Response | null> {
     const metadata = `resource_metadata="${sts.origin}${metadataPath}"`;
-    if (request.headers.has(authorizationHeader) && request.headers.has(route.legacyHeader)) {
+    if (
+      route.legacyHeader !== undefined &&
+      request.headers.has(authorizationHeader) &&
+      request.headers.has(route.legacyHeader)
+    ) {
       // Two credentials: answer neither, so no request is decided by the weaker one.
       return refused(
         route,

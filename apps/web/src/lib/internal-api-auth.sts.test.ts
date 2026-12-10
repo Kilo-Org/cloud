@@ -161,17 +161,12 @@ const mockStsConfig = jest.requireMock<{ STS_URL: string }>(
   '@kilocode/web-shared/lib/config.server'
 );
 const PRODUCTION_STRICT_SELECTORS = [
-  'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
-  'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
   'BYOC_CREDENTIALS_RECEIVER_AUTH',
-  'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
   'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
   'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
   'MODELS_HEALTH_RECEIVER_AUTH',
   'SCIM_SYNC_RECEIVER_AUTH',
   'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
-  'USAGE_RECEIPTS_RECEIVER_AUTH',
-  'USER_DATA_EXPORT_READY_RECEIVER_AUTH',
 ] as const;
 const SWITCHES = [
   ...PRODUCTION_STRICT_SELECTORS,
@@ -848,18 +843,15 @@ describe('strict SCIM verification', () => {
 });
 
 describe('the legacy secret as a bearer (production profile)', () => {
-  beforeEach(() => {
-    process.env.AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH = 'sts';
-  });
-
   const PROFILE = {
     workload: 'auto-routing-benchmark',
     scope: 'web:auto-routing.production-profile.read',
   };
 
   /**
-   * The route's legacy check, as `production-profile/route.ts` runs it: the bearer compared with
-   * the configured secret. `secret` stands in for that configured value.
+   * A legacy check shaped like one an edge that still keeps it runs: the bearer compared with the
+   * configured secret. The production-profile edge has no legacy arm, so this fixture stands in
+   * for the check an older client of the edge would have reached.
    */
   async function profile(headers: Record<string, string>, secret: string | Error) {
     const request = new Request(

@@ -249,15 +249,23 @@ async function bundleResultFor(response: Response): Promise<BundleAnswer> {
         { status: response.status }
       );
     }
-    return {
-      result: {
-        status: 'not_modified',
-        etag,
-        stale: staleHeader(stale),
-        fetchedAt: fetchedAtHeader(fetchedAt),
-      },
-      httpStatus: response.status,
+    const synthesized = {
+      status: 'not_modified' as const,
+      etag,
+      stale: staleHeader(stale),
+      fetchedAt: fetchedAtHeader(fetchedAt),
     };
+    // The headers are synthesized into a result here, so this transport validates that result
+    // once; the client then consumes it without parsing it a second time.
+    const parsed = BundleResultSchema.safeParse(synthesized);
+    if (!parsed.success) {
+      throw new SecretTransportError(
+        'malformed_response',
+        'STS answered 304 with fields that do not match the contract',
+        { status: response.status, cause: parsed.error }
+      );
+    }
+    return { result: parsed.data, httpStatus: response.status };
   }
 
   if (response.status >= 300 && response.status < 400) {

@@ -6,7 +6,5 @@ identity:
   serviceAccountEmail: kwf-bot-token-refresh@kilocode.iam.gserviceaccount.com
   subject: '110554538817887462695'
 secrets: []
-audiences:
-  - uts
 scopes:
   - uts:bot-token.mint

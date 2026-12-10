@@ -14,9 +14,6 @@ secrets:
   - NOTIFICATIONS_APNS_PRIVATE_KEY
   - NOTIFICATIONS_EXPO_ACCESS_TOKEN
   - NEXTAUTH_SECRET
-audiences:
-  - web
-  - uts
 scopes:
   - web:glanceable-snapshot.read
   - uts:grants.live.read

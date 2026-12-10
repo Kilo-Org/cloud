@@ -13,11 +13,8 @@ import type { Env } from '../types.js';
 import { readCloudAgentNextSecret, readCloudAgentNextStoreSecret } from '../secrets.js';
 import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/secrets-client';
 import { logger } from '../logger.js';
-import {
-  WEB_BYOC_CREDENTIALS_READ,
-  webInternalCredential,
-  webSenderAuth,
-} from '../web-internal-auth.js';
+import { STS_WEB_BYOC_CREDENTIALS_READ } from '@kilocode/sts-contracts';
+import { webInternalCredential, webSenderAuth } from '../web-internal-auth.js';
 
 export { ByocAwsProviderError } from './aws-errors.js';
 export { assumeAwsKiloRole } from './aws-account-access.js';
@@ -69,7 +66,7 @@ export async function fetchAwsByocConnection(
     stsIssuer: env.STS_ISSUER,
     production: env.ENVIRONMENT === 'production',
     url,
-    token: WEB_BYOC_CREDENTIALS_READ,
+    token: STS_WEB_BYOC_CREDENTIALS_READ,
     legacySecret: () => readCloudAgentNextStoreSecret(env, 'INTERNAL_API_SECRET', ctx),
     ctx,
   });

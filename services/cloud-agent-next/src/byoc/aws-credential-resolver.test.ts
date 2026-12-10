@@ -12,7 +12,7 @@ import {
   resolveAwsEc2ByocConfiguration,
 } from './aws-credential-resolver.js';
 import { byocOwnerKey, type ByocSource } from './owner.js';
-import { WEB_BYOC_CREDENTIALS_READ } from '../web-internal-auth.js';
+import { STS_WEB_BYOC_CREDENTIALS_READ } from '@kilocode/sts-contracts';
 
 const keys = generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -253,7 +253,7 @@ describe('AWS BYOC connection authority', () => {
       await expect(resolveAwsEc2ByocConfiguration(stsEnv, source)).resolves.toEqual(
         EC2_TEST_CONFIG
       );
-      expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [WEB_BYOC_CREDENTIALS_READ] });
+      expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [STS_WEB_BYOC_CREDENTIALS_READ] });
       expect(vi.mocked(fetch).mock.calls[0]?.[1]?.headers).toEqual({
         authorization: `Bearer ${MINTED}`,
       });
@@ -277,7 +277,7 @@ describe('AWS BYOC connection authority', () => {
         credentialId: source.credentialId,
         setupStatus: 'ready',
       });
-      expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [WEB_BYOC_CREDENTIALS_READ] });
+      expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [STS_WEB_BYOC_CREDENTIALS_READ] });
       expect(vi.mocked(fetch).mock.calls[0]?.[1]?.headers).toEqual({
         authorization: `Bearer ${MINTED}`,
       });

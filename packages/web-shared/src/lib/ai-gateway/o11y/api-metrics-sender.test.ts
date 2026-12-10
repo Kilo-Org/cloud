@@ -79,7 +79,6 @@ function setRuntime(values: Runtime): void {
  * that registry's `ServiceTokenError`, the class its STS module checks errors against.
  */
 async function loadSender(config: {
-  auth?: string;
   secret?: string;
   url?: string;
   runtime?: Runtime;
@@ -92,7 +91,6 @@ async function loadSender(config: {
   jest.resetModules();
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     O11Y_SERVICE_URL: config.url ?? PRODUCTION_URL,
-    O11Y_API_METRICS_SENDER_AUTH: config.auth ?? '',
     STS_URL: config.stsUrl ?? '',
   }));
   const sender = await import('./api-metrics.server');
@@ -143,48 +141,18 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe('O11Y_API_METRICS_SENDER_AUTH', () => {
+describe('api metrics sender resolution', () => {
   const url = new URL(`${PRODUCTION_URL}/ingest/api-metrics`);
 
-  test.each([undefined, ''])(
-    'with no endpoint and no switch (%j), is quietly unconfigured',
-    auth => {
-      expect(resolveApiMetricsSender({ auth, url: null, runtime: PRODUCTION })).toEqual({
-        kind: 'off',
-        reason: 'unconfigured',
-      });
-    }
-  );
-
-  test.each(['legacy', 'dual'])(
-    'with no endpoint but an explicit switch %j, still reports invalid_auth',
-    auth => {
-      expect(resolveApiMetricsSender({ auth, url: null, runtime: PRODUCTION })).toEqual({
-        kind: 'misconfigured',
-        reason: 'invalid_auth',
-      });
-    }
-  );
-
-  test.each([undefined, '', 'legacy'])('%j is the retired shared-secret switch', auth => {
-    expect(resolveApiMetricsSender({ auth, url, runtime: PRODUCTION })).toEqual({
-      kind: 'misconfigured',
-      reason: 'invalid_auth',
+  test('with no endpoint, is quietly unconfigured', () => {
+    expect(resolveApiMetricsSender({ url: null, runtime: PRODUCTION })).toEqual({
+      kind: 'off',
+      reason: 'unconfigured',
     });
   });
 
-  test.each(['dual', 'STS', 'Legacy', ' sts', 'sts ', 'true', 'legacy-and-sts', 'off'])(
-    'rejects %j and sends nothing',
-    auth => {
-      expect(resolveApiMetricsSender({ auth, url, runtime: PRODUCTION })).toEqual({
-        kind: 'misconfigured',
-        reason: 'invalid_auth',
-      });
-    }
-  );
-
-  test('sts on Vercel production sends only to the production o11y origin', () => {
-    expect(resolveApiMetricsSender({ auth: 'sts', url, runtime: PRODUCTION })).toEqual({
+  test('Vercel production sends only to the production o11y origin', () => {
+    expect(resolveApiMetricsSender({ url, runtime: PRODUCTION })).toEqual({
       kind: 'sts',
       url,
       environment: 'production',
@@ -196,7 +164,6 @@ describe('O11Y_API_METRICS_SENDER_AUTH', () => {
     ]) {
       expect(
         resolveApiMetricsSender({
-          auth: 'sts',
           url: new URL(other),
           runtime: PRODUCTION,
         })
@@ -209,8 +176,8 @@ describe('O11Y_API_METRICS_SENDER_AUTH', () => {
     ['a preview', PREVIEW],
     ['production with another target', { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'staging' }],
     ['Vercel development', { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' }],
-  ])('sts is production only: %s sends nothing', (_name, runtime) => {
-    expect(resolveApiMetricsSender({ auth: 'sts', url, runtime })).toEqual({
+  ])('is production only: %s sends nothing', (_name, runtime) => {
+    expect(resolveApiMetricsSender({ url, runtime })).toEqual({
       kind: 'off',
       reason: 'sts_production_only',
     });
@@ -218,12 +185,12 @@ describe('O11Y_API_METRICS_SENDER_AUTH', () => {
 
   test('a process outside Vercel maps to staging STS and the local o11y origin', () => {
     const local = new URL(`${LOCAL_URL}/ingest/api-metrics`);
-    expect(resolveApiMetricsSender({ auth: 'sts', url: local, runtime: LOCAL })).toEqual({
+    expect(resolveApiMetricsSender({ url: local, runtime: LOCAL })).toEqual({
       kind: 'sts',
       url: local,
       environment: 'staging',
     });
-    expect(resolveApiMetricsSender({ auth: 'sts', url, runtime: LOCAL })).toEqual({
+    expect(resolveApiMetricsSender({ url, runtime: LOCAL })).toEqual({
       kind: 'misconfigured',
       reason: 'origin_mismatch',
     });
@@ -234,7 +201,6 @@ describe('api metrics sender, sts', () => {
   test('sends only an o11y:api-metrics.write token from production STS, never the configured secret', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { sender } = await loadSender({
-      auth: 'sts',
       secret: SECRET,
       stsUrl: STS_ISSUERS.production,
     });
@@ -262,7 +228,7 @@ describe('api metrics sender, sts', () => {
 
   test('sends without the shared secret configured', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
-    const { sender } = await loadSender({ auth: 'sts', secret: '' });
+    const { sender } = await loadSender({ secret: '' });
     sender.emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());
     await runDeferred();
 
@@ -272,7 +238,6 @@ describe('api metrics sender, sts', () => {
   test('a local process naming the sts-local issuer mints from it for the local o11y origin', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { sender } = await loadSender({
-      auth: 'sts',
       url: LOCAL_URL,
       runtime: LOCAL,
       stsUrl: LOCAL_STS_ISSUER,
@@ -287,7 +252,6 @@ describe('api metrics sender, sts', () => {
   test('a local process naming staging STS keeps minting from staging', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { sender } = await loadSender({
-      auth: 'sts',
       url: LOCAL_URL,
       runtime: LOCAL,
       stsUrl: STS_ISSUERS.staging,
@@ -301,7 +265,7 @@ describe('api metrics sender, sts', () => {
 
   test('a local process naming no issuer mints from its environment STS', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
-    const { sender } = await loadSender({ auth: 'sts', url: LOCAL_URL, runtime: LOCAL });
+    const { sender } = await loadSender({ url: LOCAL_URL, runtime: LOCAL });
     sender.emitApiMetrics(params);
     await runDeferred();
 
@@ -312,7 +276,6 @@ describe('api metrics sender, sts', () => {
   test('Vercel production never mints from the loopback issuer', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { sender } = await loadSender({
-      auth: 'sts',
       runtime: PRODUCTION,
       stsUrl: LOCAL_STS_ISSUER,
     });
@@ -325,7 +288,7 @@ describe('api metrics sender, sts', () => {
 
   test('one token client serves every send of the process', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
-    const { sender } = await loadSender({ auth: 'sts' });
+    const { sender } = await loadSender({});
     sender.emitApiMetrics(params);
     sender.emitApiMetrics(params);
     await runDeferred();
@@ -338,7 +301,7 @@ describe('api metrics sender, sts', () => {
   test('a cold send does not wait for a mint: it drops the metric and renews in the background', async () => {
     const mint = Promise.withResolvers<string>();
     mockTokenGet.mockReturnValue(mint.promise);
-    const { sender } = await loadSender({ auth: 'sts' });
+    const { sender } = await loadSender({});
 
     sender.emitApiMetrics(params);
     const startedAt = performance.now();
@@ -381,7 +344,7 @@ describe('api metrics sender, sts', () => {
 
   test('a warm first token logs the first-token line once, with no drops', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
-    const { sender } = await loadSender({ auth: 'sts' });
+    const { sender } = await loadSender({});
     for (let i = 0; i < 3; i++) sender.emitApiMetrics(params);
     await runDeferred();
 
@@ -394,7 +357,7 @@ describe('api metrics sender, sts', () => {
   });
 
   test('a mint outage logs once on entry and once on recovery, with the count dropped', async () => {
-    const { sender, ServiceTokenError } = await loadSender({ auth: 'sts' });
+    const { sender, ServiceTokenError } = await loadSender({});
     mockTokenGet.mockRejectedValue(
       new ServiceTokenError(
         { reason: 'unavailable', retryAfterSeconds: 4 },
@@ -447,7 +410,7 @@ describe('api metrics sender, sts', () => {
   ] as const)(
     '%s fails closed: nothing sent, never the secret, no message logged',
     async (_name, kind) => {
-      const { sender, ServiceTokenError } = await loadSender({ auth: 'sts' });
+      const { sender, ServiceTokenError } = await loadSender({});
       const failure =
         kind === 'denied'
           ? new ServiceTokenError(
@@ -493,8 +456,8 @@ describe('api metrics sender, sts', () => {
 
 describe('api metrics sender, sends nothing', () => {
   test.each([
-    ['sts on staging', { auth: 'sts', runtime: STAGING }],
-    ['sts on a preview', { auth: 'sts', runtime: PREVIEW }],
+    ['on staging', { runtime: STAGING }],
+    ['on a preview', { runtime: PREVIEW }],
   ])('%s is a quiet off: one note on the first metric, not at load', async (_name, config) => {
     const { sender } = await loadSender(config);
     expect(consoleInfo).not.toHaveBeenCalled();
@@ -513,27 +476,21 @@ describe('api metrics sender, sends nothing', () => {
     );
   });
 
-  test.each([
-    ['an invalid switch value', { auth: 'dual' }, 'invalid_auth'],
-    ['sts to another origin', { auth: 'sts', url: 'https://o11y.example.test' }, 'origin_mismatch'],
-  ] as const)(
-    '%s sends nothing and says why once, on the first metric',
-    async (_name, config, reason) => {
-      const { sender } = await loadSender(config);
-      expect(consoleError).not.toHaveBeenCalled();
+  test('sts to another origin sends nothing and says why once, on the first metric', async () => {
+    const { sender } = await loadSender({ url: 'https://o11y.example.test' });
+    expect(consoleError).not.toHaveBeenCalled();
 
-      sender.emitApiMetrics(params);
-      sender.emitGatewayApiMetrics(params);
-      sender.emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());
+    sender.emitApiMetrics(params);
+    sender.emitGatewayApiMetrics(params);
+    sender.emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());
 
-      expect(await runDeferred()).toBe(0);
-      expect(mockFetch).not.toHaveBeenCalled();
-      expect(mockTokenGet).not.toHaveBeenCalled();
-      expect(consoleError).toHaveBeenCalledTimes(1);
-      expect(consoleError).toHaveBeenCalledWith(
-        'o11y api metrics: invalid sender configuration; sending nothing',
-        { reason }
-      );
-    }
-  );
+    expect(await runDeferred()).toBe(0);
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockTokenGet).not.toHaveBeenCalled();
+    expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledWith(
+      'o11y api metrics: invalid sender configuration; sending nothing',
+      { reason: 'origin_mismatch' }
+    );
+  });
 });

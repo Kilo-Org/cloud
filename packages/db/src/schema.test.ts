@@ -490,6 +490,16 @@ it('migration 0463 drops the unused abuse classification index', async () => {
   expect(result.rows).toEqual([{ index: null }]);
 });
 
+it('migration 0466 drops cache_discount from the usage table and view', async () => {
+  const result = await schemaTestDb.db.execute<{ table_name: string }>(sql`
+    SELECT table_name FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name IN ('microdollar_usage', 'microdollar_usage_view')
+      AND column_name = 'cache_discount'
+  `);
+  expect(result.rows).toEqual([]);
+});
+
 it('migration 0464 drops the abuse classification column and the index that carried it', async () => {
   const result = await schemaTestDb.db.execute<{
     agg_index: string | null;

@@ -93,55 +93,55 @@ describe('user data export Worker client', () => {
     expect(__test__.exportWorkerUrl(value) !== null).toBe(allowed);
   });
 
-  it.each(['http://127.0.0.1:8787', `${PRODUCTION_ORIGIN}:8443`])(
-    'keeps the legacy secret and the bounded assertion outside Vercel production at %s',
-    async baseUrl => {
-      mockWorkerUrl = baseUrl;
-      jest.replaceProperty(process, 'env', {
-        ...process.env,
-        VERCEL_ENV: undefined,
-        VERCEL_TARGET_ENV: undefined,
-        USER_DATA_EXPORT_SENDER_AUTH: 'legacy',
-      });
-      const fetchImpl = jest.fn().mockResolvedValue(new Response(null, { status: 202 }));
-      const response = await __test__.postExportWorker(
-        '/internal/exports/dispatch',
-        'user-id',
-        { exportId: 'id' },
-        fetchImpl
-      );
+  it('sends only the STS credential and the bounded assertion outside Vercel production', async () => {
+    mockWorkerUrl = 'http://127.0.0.1:8787';
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+    });
+    mockMint.mockResolvedValue('synthetic-service-proof');
+    const fetchImpl = jest.fn().mockResolvedValue(new Response(null, { status: 202 }));
+    const response = await __test__.postExportWorker(
+      '/internal/exports/dispatch',
+      'user-id',
+      { exportId: 'id' },
+      fetchImpl
+    );
 
-      const request = fetchImpl.mock.calls[0]?.[1] as RequestInit | undefined;
-      const authorization = new Headers(request?.headers).get('authorization');
-      expect(authorization).toMatch(/^Bearer /);
-      const decoded = jwt.decode(authorization?.slice(7) ?? '') as jwt.JwtPayload;
-      expect(decoded.kiloUserId).toBe('user-id');
-      expect(decoded.aud).toBe('user-data-export');
-      expect(decoded.exp! - decoded.iat!).toBe(300);
-      expect(JSON.parse(String(request?.body))).toEqual({ exportId: 'id' });
-      expect(fetchImpl).toHaveBeenCalledWith(
-        new URL('/internal/exports/dispatch', baseUrl),
-        expect.objectContaining({
-          redirect: 'error',
-          headers: expect.objectContaining({
-            authorization: expect.stringMatching(/^Bearer /),
-            'x-internal-api-key': 'test-secret',
-          }),
-          signal: expect.any(AbortSignal),
-        })
-      );
-      expect(response?.status).toBe(202);
-      expect(mockMint).not.toHaveBeenCalled();
-    }
-  );
+    expect(mockMint).toHaveBeenCalledWith('development', {
+      audience: 'user-data-export',
+      scope: 'user-data-export:internal.dispatch',
+    });
+    const request = fetchImpl.mock.calls[0]?.[1] as RequestInit | undefined;
+    const headers = new Headers(request?.headers);
+    expect(headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toBe(
+      `Bearer ${'synthetic-service-proof'}`
+    );
+    expect(headers.get('x-internal-api-key')).toBeNull();
+    const authorization = headers.get('authorization');
+    expect(authorization).toMatch(/^Bearer /);
+    const decoded = jwt.decode(authorization?.slice(7) ?? '') as jwt.JwtPayload;
+    expect(decoded.kiloUserId).toBe('user-id');
+    expect(decoded.aud).toBe('user-data-export');
+    expect(decoded.exp! - decoded.iat!).toBe(300);
+    expect(JSON.parse(String(request?.body))).toEqual({ exportId: 'id' });
+    expect(fetchImpl).toHaveBeenCalledWith(
+      new URL('/internal/exports/dispatch', 'http://127.0.0.1:8787'),
+      expect.objectContaining({
+        redirect: 'error',
+        signal: expect.any(AbortSignal),
+      })
+    );
+    expect(response?.status).toBe(202);
+  });
 
-  it('sends only the STS credential in Vercel production even with a legacy switch', async () => {
+  it('sends only the STS credential in Vercel production', async () => {
     mockWorkerUrl = PRODUCTION_ORIGIN;
     jest.replaceProperty(process, 'env', {
       ...process.env,
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
-      USER_DATA_EXPORT_SENDER_AUTH: 'legacy',
     });
     mockMint.mockResolvedValue('synthetic-service-proof');
     const fetchImpl = jest.fn().mockResolvedValue(new Response(null, { status: 202 }));
@@ -173,7 +173,6 @@ describe('user data export Worker client', () => {
         ...process.env,
         VERCEL_ENV: environment === 'production' ? 'production' : undefined,
         VERCEL_TARGET_ENV: environment === 'production' ? 'production' : undefined,
-        USER_DATA_EXPORT_SENDER_AUTH: 'sts',
       });
       const serviceProof = 'synthetic-service-proof';
       mockMint.mockResolvedValue(serviceProof);
@@ -208,7 +207,6 @@ describe('user data export Worker client', () => {
       ...process.env,
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
-      USER_DATA_EXPORT_SENDER_AUTH: 'sts',
     });
     mockMint.mockResolvedValue('synthetic-service-proof');
     const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
@@ -227,7 +225,6 @@ describe('user data export Worker client', () => {
       ...process.env,
       VERCEL_ENV: undefined,
       VERCEL_TARGET_ENV: undefined,
-      USER_DATA_EXPORT_SENDER_AUTH: 'sts',
     });
     mockMint.mockRejectedValue(new Error('synthetic unavailable issuer'));
     const fetchImpl = jest.fn();
@@ -239,6 +236,12 @@ describe('user data export Worker client', () => {
   });
 
   it('returns an unavailable result when the Worker defers signing', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+    });
+    mockMint.mockResolvedValue('synthetic-service-proof');
     const response = await __test__.postExportWorker(
       '/internal/exports/download',
       'user-id',
@@ -299,8 +302,6 @@ describe('personal export download from a UTS browser session', () => {
   beforeEach(() => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      USER_DATA_EXPORT_DOWNLOAD_TOKEN_ISSUER: 'uts',
-      USER_DATA_EXPORT_SENDER_AUTH: 'sts',
       VERCEL_ENV: undefined,
       VERCEL_TARGET_ENV: undefined,
     });
@@ -330,7 +331,6 @@ describe('personal export download from a UTS browser session', () => {
     const dispatchInput = { ...input, generation: 7 };
 
     it('sends the exact generation with a scoped bearer and an independent service proof', async () => {
-      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
       const token = await signedToken({ scope: dispatchScope });
       mockBrowserMint.mockResolvedValue({ kind: 'ok', value: token });
       const fetchImpl = jest
@@ -373,7 +373,6 @@ describe('personal export download from a UTS browser session', () => {
     });
 
     it('mints nothing when the account pepper rotated after the request authenticated', async () => {
-      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
       mockCurrentPepper.mockResolvedValue('rotated-after-authentication');
       const fetchImpl = jest
         .spyOn(globalThis, 'fetch')
@@ -389,7 +388,6 @@ describe('personal export download from a UTS browser session', () => {
     });
 
     it('mints nothing when the primary cannot be read', async () => {
-      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
       mockCurrentPepper.mockRejectedValue(new Error('primary unavailable'));
       const fetchImpl = jest.spyOn(globalThis, 'fetch');
 
@@ -401,7 +399,6 @@ describe('personal export download from a UTS browser session', () => {
     });
 
     it.each(['fixed cookie', 'no session'] as const)('keeps the legacy bearer: %s', async arm => {
-      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
       const browserSession =
         arm === 'fixed cookie'
           ? { ...dispatchInput.browserSession, scopedUtsBrowserSession: undefined }
@@ -428,7 +425,6 @@ describe('personal export download from a UTS browser session', () => {
       ['another owner', 0],
       ['receiver refusal', 1],
     ] as const)('never falls back to the legacy bearer after %s', async (fault, requests) => {
-      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
       if (fault === 'origin') mockWorkerUrl = LEGACY_WORKER_URL;
       if (fault === 'refused mint') mockBrowserMint.mockResolvedValue({ kind: 'invalid_session' });
       if (fault === 'download scope')

@@ -219,6 +219,7 @@ export async function exchangeDeviceCode(
     return {
       outcome: 'invalid_grant',
       feedEntries: revoked === null ? [] : await feedEntriesOfTransaction(tx),
+      ...(revoked !== null ? { deniedAudited: true as const } : {}),
     };
   }
 
@@ -406,7 +407,11 @@ async function exchangeThirdPartyDeviceCode(
         grantId: id,
       }
     );
-    return { outcome: 'invalid_grant', feedEntries: await feedEntriesOfTransaction(tx) };
+    return {
+      outcome: 'invalid_grant',
+      feedEntries: await feedEntriesOfTransaction(tx),
+      deniedAudited: true,
+    };
   }
   if (accountId === null) return { outcome: 'invalid_grant', feedEntries: [] };
   // Approval can hold the issuance lock while waiting for consent withdrawal, which locks families.

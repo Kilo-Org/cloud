@@ -25,7 +25,11 @@ import { authMiddleware, type AuthContext } from '../auth';
 import { POST_AS_USER_STS } from '../auth-internal';
 import { KiloChatService } from '../index';
 import { bootstrapConversationForTest, unwrap } from './helpers';
-import { serviceClaims, signToken as signAccessToken, testSigner } from './sts-token-fixture';
+import {
+  serviceClaims,
+  signToken as signAccessToken,
+  testSigner,
+} from '@kilocode/sts-contracts/testing';
 
 type MockEnv = {
   STS: Env['STS'];

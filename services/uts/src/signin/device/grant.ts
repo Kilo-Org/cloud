@@ -1,13 +1,14 @@
 import { requestClient } from '../../oauth/clients';
 import { oauthError } from '../../oauth/errors';
 import type { Params } from '../../oauth/params';
-import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from '../../oauth/proof';
+import { firstPartyProof, refuseThirdPartyProof } from '../../oauth/proof';
 import {
   type DeviceCodeGrant,
   type TokenDeps,
   completeMint,
   deviceContext,
-  grantError,
+  refuseGrant,
+  refuseStoredGrant,
   required,
   tokenEndpointUrl,
   tokenSelection,
@@ -62,7 +63,10 @@ async function firstPartyDeviceRefreshToken(
  * credential in the consent family; a repeated redemption revokes that family.
  */
 export function deviceCodeGrant(
-  tokenDeps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'publish' | 'recordMintCompletion'>,
+  tokenDeps: Pick<
+    TokenDeps,
+    'config' | 'sign' | 'scopes' | 'publish' | 'recordMintCompletion' | 'refusals'
+  >,
   signIn: SignInAccess,
   thirdPartyClients?: ThirdPartyClients
 ): DeviceCodeGrant {
@@ -90,7 +94,8 @@ export function deviceCodeGrant(
     if (identity.kind === 'first_party') {
       const device = deviceContext(request, params, identity.client);
       if (device instanceof Response) return device;
-      if (!isRandomCredential(deviceCode)) return grantError('invalid_grant');
+      if (!isRandomCredential(deviceCode))
+        return refuseGrant('device_code', mintClient, 'invalid_grant');
       const proof = await firstPartyProof(request, tokenEndpointUrl(tokenDeps.config));
       if (proof instanceof Response) return proof;
       const grantId = await grantIdOfCode(deviceCode);
@@ -99,7 +104,8 @@ export function deviceCodeGrant(
     } else {
       const refused = refuseThirdPartyProof(request);
       if (refused !== null) return refused;
-      if (!isRandomCredential(deviceCode)) return grantError('invalid_grant');
+      if (!isRandomCredential(deviceCode))
+        return refuseGrant('device_code', mintClient, 'invalid_grant');
       const client = await resolveDeviceClient(
         thirdPartyClients,
         clientId,
@@ -148,10 +154,14 @@ export function deviceCodeGrant(
       case 'access_denied':
       case 'expired_token':
         return oauthError(result.outcome, 400, PENDING_ERRORS[result.outcome]);
-      case 'dpop_replay':
-        return replayedDpopProof();
       default:
-        return grantError(result.outcome);
+        return refuseStoredGrant(
+          tokenDeps,
+          'device_code',
+          mintClient,
+          result.outcome,
+          result.deniedAudited === true
+        );
     }
   };
 }

@@ -78,7 +78,6 @@ describe('scoped continuation balance', () => {
   it('admits a funded exact scoped reply while browser issuance is off', async () => {
     const saved = jest.replaceProperty(process, 'env', {
       ...process.env,
-      CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER: 'legacy',
     });
     try {
       verified(['sso']);

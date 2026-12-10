@@ -161,7 +161,7 @@ export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClient
       // network's own allowance (`fetchRetryAfter` counts the fetch it allows). The network's
       // allowance goes next — a network that spent it starts no fetch, so it never draws down
       // the shared budget other networks depend on — and the budget is taken last, once both
-      // checks passed, in the same synchronous run so the peek cannot go stale in between.
+      // checks passed.
       const now = deps.now();
       const known = cached !== null;
       const budgetCheck = deps.budget.peek(now, known);
@@ -170,7 +170,10 @@ export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClient
           ? budgetCheck.retryAfterSeconds
           : deps.fetchRetryAfter(address);
       if (retryAfter !== null) return { kind: 'rate_limited', retryAfterSeconds: retryAfter };
-      deps.budget.take(now, known);
+      const taken = deps.budget.take(now, known);
+      if (taken.status === 'spent') {
+        return { kind: 'rate_limited', retryAfterSeconds: taken.retryAfterSeconds };
+      }
       const started = refresh(deps, clientId, cached);
       deps.inFlight.set(clientId, started);
       try {

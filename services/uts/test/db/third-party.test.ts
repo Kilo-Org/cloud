@@ -239,6 +239,68 @@ describe('third-party device approval and redemption', () => {
     expect(states.rows).toEqual([{ status: 'revoked', code: null, feed: null }]);
   });
 
+  it('refuses a blocked client even after the code allowance is spent', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionTokenHash = await browserSession(accountId);
+    const clientId = await client(true);
+    for (let granted = 0; granted < 10; granted++) {
+      const { approval } = await thirdPartyDevice(clientId, sessionTokenHash);
+      expect(await signIn.decideDeviceCode(approval)).toBe('approved');
+    }
+    const { approval } = await thirdPartyDevice(clientId, sessionTokenHash);
+    expect(await signIn.decideDeviceCode(approval)).toBe('rate_limited');
+    await owner.query(
+      `UPDATE uts.third_party_clients SET status = 'blocked' WHERE client_id = $1`,
+      [clientId]
+    );
+    expect(await signIn.decideDeviceCode(approval)).toBe('client_denied');
+  });
+
+  it('counts and revokes redeemed families by refresh liveness after device code cleanup', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionTokenHash = await browserSession(accountId);
+    const clientId = await client(true);
+    const { approval, exchange } = await thirdPartyDevice(clientId, sessionTokenHash);
+    expect(await signIn.decideDeviceCode(approval)).toBe('approved');
+    expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
+      outcome: 'issued',
+      refreshExpiresAt: expect.any(Date),
+    });
+    await ageDeviceCode(approval.deviceCodeId, 61);
+    await maintainRows(new IdentityStore(app), 'sign_in_rows');
+    const { rows } = await owner.query<{ consent_id: string }>(
+      `SELECT consent_id FROM uts.third_party_grant_families WHERE id = $1`,
+      [approval.deviceCodeId]
+    );
+    const consentId = rows[0].consent_id;
+    await owner.query(
+      `WITH seeded AS (
+         INSERT INTO uts.third_party_grant_families
+           (account_id, client_id, consent_id, scopes, auth_time, amr, created_at, expires_at)
+         SELECT account_id, client_id, consent_id, scopes, now() - interval '31 days', amr,
+                now() - interval '31 days', now() + interval '59 days'
+         FROM uts.third_party_grant_families CROSS JOIN generate_series(1, 29) WHERE id = $1
+         RETURNING id
+       )
+       INSERT INTO uts.third_party_refresh_tokens (family_id, token_hash, issued_at, idle_expires_at)
+       SELECT id, sha256(uuid_send(id)), now() - interval '31 days', now() - interval '1 day'
+       FROM seeded`,
+      [approval.deviceCodeId]
+    );
+    const { approval: next } = await thirdPartyDevice(clientId, sessionTokenHash);
+    expect(await signIn.decideDeviceCode(next)).toBe('approved');
+
+    expect(
+      await thirdParty.withdrawConsent({ environment, sessionTokenHash, consentId })
+    ).toMatchObject({
+      outcome: 'withdrawn',
+      endedFamilies: 31,
+      feedEntries: [
+        expect.objectContaining({ kind: 'third_party_family', id: approval.deviceCodeId }),
+      ],
+    });
+  });
+
   it.each(['withdrawal', 'client block'])(
     'adds no feed entry for an unredeemed code on %s',
     async action => {

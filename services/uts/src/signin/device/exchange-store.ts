@@ -37,7 +37,7 @@ import {
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
 } from '../../subjects/selected-sso';
-import { allowsRefreshGrant, declaresDeviceGrant } from '../../third-party/store';
+import { declaresDeviceGrant } from '../../third-party/store';
 import { base64url } from '../../token/credentials';
 import { accessTokenLifetimeSeconds } from '../../token/mint';
 import { bytes, col, requireInputs } from '../identity-settlement';
@@ -286,10 +286,12 @@ export async function exchangeDeviceCode(
     if (!(await grantIssuanceAllowed(tx, accountId, clientId))) {
       return { outcome: 'grant_limit', feedEntries: [] };
     }
-    await tx
+    const [consumed] = await tx
       .update(code)
       .set({ status: 'consumed', consumedAt: now, grantId, dpopJkt: jkt })
-      .where(eq(code.id, stored.id));
+      .where(and(eq(code.id, stored.id), gt(code.expiresAt, sql`clock_timestamp()`)))
+      .returning({ id: code.id });
+    if (!consumed) return { outcome: 'expired_token', feedEntries: [] };
     const s = deviceSessions;
     const {
       rows: [session],
@@ -434,7 +436,6 @@ async function exchangeThirdPartyDeviceCode(
       connection: familyTable.selectedSsoConnection,
       organization: familyTable.selectedSsoOrganization,
       activation: thirdPartyConsents.selectedSsoActivation,
-      refreshToken: allowsRefreshGrant,
     })
     .from(familyTable)
     .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, familyTable.clientId))
@@ -524,9 +525,8 @@ async function exchangeThirdPartyDeviceCode(
     .where(and(eq(code.id, id), gt(code.expiresAt, sql`clock_timestamp()`)))
     .returning({ id: code.id });
   if (!consumed) return { outcome: 'expired_token', feedEntries: [] };
-  const deadline = family.refreshToken
-    ? await createThirdPartyRefresh(tx, id, refreshTokenHash)
-    : null;
+  // Declaring the device grant also opts the client into refresh.
+  const deadline = await createThirdPartyRefresh(tx, id, refreshTokenHash);
   const tokenIds = chosen.scopes.map(() => crypto.randomUUID());
   await writeSignInAudit(
     tx,
@@ -563,6 +563,6 @@ async function exchangeThirdPartyDeviceCode(
     amr,
     tokenIds,
     scopes: chosen.scopes,
-    refreshExpiresAt: deadline === null ? null : new Date(deadline),
+    refreshExpiresAt: new Date(deadline),
   };
 }

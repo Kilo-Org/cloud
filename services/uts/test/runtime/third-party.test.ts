@@ -389,6 +389,28 @@ describe('the third-party client resolver', () => {
     expect(asked).toEqual([ADDRESS]);
   });
 
+  it('does not fetch when the budget refuses its final reservation', async () => {
+    const now = () => 1_000_000;
+    const budget = clientMetadataFetchBudget(1);
+    const store = fakeStore({ readClient: async () => null });
+    const resolve = thirdPartyClients(
+      resolverDeps(
+        store.access,
+        unusedFetch,
+        now,
+        () => {
+          budget.take(now(), false);
+          return null;
+        },
+        budget
+      )
+    );
+    expect(await resolve(CLIENT_ID, ADDRESS)).toEqual({
+      kind: 'rate_limited',
+      retryAfterSeconds: 60,
+    });
+  });
+
   it('runs one fetch for concurrent requests of one client id', async () => {
     let fetches = 0;
     const { promise: gate, resolve: release } = Promise.withResolvers<void>();

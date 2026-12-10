@@ -1,4 +1,4 @@
-import { and, eq, exists, gt, isNull, lte, ne, not, or, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, isNull, lte, ne, not, notExists, or, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   authorizationCodes,
@@ -19,39 +19,32 @@ export const grantFeedCutoff = sql`now() - interval '20 minutes'`;
 const bearerFeedCutoff = sql`${grantFeedCutoff} - make_interval(secs => ${BEARER_FAMILY_LIFETIME_SECONDS})`;
 const family = thirdPartyGrantFamilies;
 const deviceFamily = sql`'device_grant'::uts.auth_method = any(${family.amr})`;
-
-function familyCanHaveLiveTokens(tx: UtsDb, preserveUnknownRedemption: boolean) {
-  const token = thirdPartyRefreshTokens;
-  const hasRefresh = exists(
-    tx.select({ id: token.familyId }).from(token).where(eq(token.familyId, family.id))
-  );
-  const deviceCode = tx.select({ id: deviceCodes.id }).from(deviceCodes);
-  const redeemed = preserveUnknownRedemption
-    ? not(
-        exists(
-          deviceCode.where(and(eq(deviceCodes.id, family.id), ne(deviceCodes.status, 'consumed')))
-        )
-      )
-    : exists(
-        deviceCode.where(and(eq(deviceCodes.id, family.id), eq(deviceCodes.status, 'consumed')))
-      );
-  // An older maintenance run could already have deleted the refresh row of a long-lived family
-  // that just expired. Retain its full verifier grace rather than guessing it was bearer-only.
-  const expiredLegacyRefresh = preserveUnknownRedemption
-    ? and(
-        lte(family.expiresAt, sql`now()`),
-        gt(family.expiresAt, sql`${family.createdAt} + interval '1 day'`)
-      )
-    : undefined;
-  return or(
-    hasRefresh,
-    and(deviceFamily, redeemed),
-    and(not(deviceFamily), or(gt(family.createdAt, bearerFeedCutoff), expiredLegacyRefresh))
-  );
-}
+const familyWithinFeedGrace = gt(family.expiresAt, grantFeedCutoff);
 
 export function thirdPartyFamilyFeedEligible(tx: UtsDb) {
-  return and(gt(family.expiresAt, grantFeedCutoff), familyCanHaveLiveTokens(tx, true));
+  const token = thirdPartyRefreshTokens;
+  const refreshForFamily = eq(token.familyId, family.id);
+  const hasRefresh = exists(
+    tx
+      .select({ id: token.familyId })
+      .from(token)
+      .where(and(refreshForFamily, gt(token.idleExpiresAt, grantFeedCutoff)))
+  );
+  // An older maintenance run could already have deleted the refresh row of a long-lived family
+  // that just expired. Retain its full verifier grace rather than guessing it was bearer-only.
+  const expiredLegacyRefresh = and(
+    lte(family.expiresAt, sql`now()`),
+    gt(family.expiresAt, sql`${family.createdAt} + interval '1 day'`),
+    notExists(tx.select({ id: token.familyId }).from(token).where(refreshForFamily))
+  );
+  return and(
+    familyWithinFeedGrace,
+    or(
+      hasRefresh,
+      and(not(deviceFamily), gt(family.createdAt, bearerFeedCutoff)),
+      expiredLegacyRefresh
+    )
+  );
 }
 
 // Creation is serialized across clients and isolates. Revocation never needs these locks.
@@ -143,9 +136,8 @@ export async function grantIssuanceAllowed(
       and(
         eq(family.accountId, accountId),
         eq(family.status, 'active'),
-        gt(family.expiresAt, grantFeedCutoff),
         replacingApproval === undefined ? undefined : ne(family.id, replacingApproval),
-        or(activeApproval, familyCanHaveLiveTokens(tx, false))
+        or(and(familyWithinFeedGrace, activeApproval), thirdPartyFamilyFeedEligible(tx))
       )
     )
     .limit(GRANTS_PER_ACCOUNT);

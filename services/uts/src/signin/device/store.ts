@@ -366,7 +366,9 @@ export async function decideDeviceCode(
     );
     return 'gate_required';
   }
-  if (!(await codeIssuanceAllowed(tx, accountId, code.clientId))) return 'rate_limited';
+  if (!thirdParty && !(await codeIssuanceAllowed(tx, accountId, code.clientId))) {
+    return 'rate_limited';
+  }
   let consent: GrantConsentResult | undefined;
   let selectedSso: { connection: string; organization: string; activation: string } | null = null;
   if (thirdParty && input.thirdParty !== undefined) {
@@ -390,6 +392,7 @@ export async function decideDeviceCode(
     ) {
       return 'client_denied';
     }
+    if (!(await codeIssuanceAllowed(tx, accountId, code.clientId))) return 'rate_limited';
     if (
       ticked.length !== code.scopes.length ||
       !code.scopes.every(scope => ticked.includes(scope))

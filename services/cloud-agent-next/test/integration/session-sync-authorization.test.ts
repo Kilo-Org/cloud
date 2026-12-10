@@ -166,7 +166,7 @@ describe('Session Sync binding-only authorization', () => {
   });
   it('reports the interrupted step once when the authorization budget expires', async () => {
     const f = await fixture();
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
       let queryStarted: (() => void) | undefined;
       const started = new Promise<void>(resolve => {
@@ -204,6 +204,51 @@ describe('Session Sync binding-only authorization', () => {
           event: 'session_sync_upload_authorization_failed',
           step: 'deadline',
           pendingStep: 'ownership_owner_lookup',
+        },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('omits the interrupted step when the budget is spent between steps', async () => {
+    const f = await fixture();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      let queryStarted: (() => void) | undefined;
+      const started = new Promise<void>(resolve => {
+        queryStarted = resolve;
+      });
+      let resolveQuery: ((value: { rows: unknown[][] }) => void) | undefined;
+      getPgDb.mockReturnValue(
+        drizzle(
+          () =>
+            new Promise<{ rows: unknown[][] }>(resolve => {
+              queryStarted?.();
+              resolveQuery = resolve;
+            })
+        )
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const pending = f.service.authorizeUpload({
+        handle: f.handle,
+        sessionID: 'ses_syntheticchild',
+      });
+      const expired = expect(pending).rejects.toThrow('Native session ownership lookup timed out');
+      await started;
+      // Past the 4 s ownership budget but before the outer 4.5 s timeout: the query completes and
+      // the next step never starts, so no operation was interrupted.
+      await vi.advanceTimersByTimeAsync(4_100);
+      resolveQuery?.({ rows: [] });
+      await vi.advanceTimersByTimeAsync(0);
+      await expired;
+      const failures = warnings(warn).filter(
+        line => line['event'] === 'session_sync_upload_authorization_failed'
+      );
+      expect(failures).toEqual([
+        {
+          event: 'session_sync_upload_authorization_failed',
+          step: 'deadline',
+          errorName: 'Error',
         },
       ]);
     } finally {

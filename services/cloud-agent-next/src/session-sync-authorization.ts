@@ -82,12 +82,13 @@ function errorCode(error: unknown): string | undefined {
 /**
  * One diagnostic line per caller-visible rejection. The first outcome reports: a step that
  * rejects reports its own error, and a deadline that fires first keeps the losing step's later
- * rejection from adding a second line for the same request. A deadline also names the step it
- * interrupted, because the losing operation keeps running.
+ * rejection from adding a second line for the same request. A deadline names the step it
+ * interrupted only while that step is still in flight; a deadline that arrives between steps has
+ * no interrupted step to name.
  */
 function uploadAuthorizationTrace() {
   let reported = false;
-  let pending: UploadAuthorizationStep | undefined;
+  let inFlight: UploadAuthorizationStep | undefined;
 
   function report(step: UploadAuthorizationStep, error?: unknown): void {
     if (reported) return;
@@ -98,23 +99,27 @@ function uploadAuthorizationTrace() {
     console.warn({
       event: 'session_sync_upload_authorization_failed',
       step,
-      ...(step === 'deadline' && pending !== undefined ? { pendingStep: pending } : {}),
+      ...(step === 'deadline' && inFlight !== undefined ? { pendingStep: inFlight } : {}),
       ...(errorName === undefined ? {} : { errorName }),
       ...(code === undefined ? {} : { code }),
     });
   }
 
-  /** Runs one step under the budget and records which step a deadline would interrupt. */
+  /** Runs one step under the budget and records whether it is the step in flight. */
   async function run<T>(
     step: UploadAuthorizationStep,
     operation: () => PromiseLike<T>
   ): Promise<T> {
-    pending = step;
+    inFlight = step;
     try {
       return await operation();
     } catch (error) {
       report(step, error);
       throw error;
+    } finally {
+      // A timer callback cannot run between a step settling and this line, so a deadline that
+      // fires later sees no interrupted step.
+      inFlight = undefined;
     }
   }
 

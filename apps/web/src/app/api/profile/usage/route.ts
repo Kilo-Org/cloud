@@ -42,8 +42,11 @@ export async function GET(request: NextRequest) {
       : { kind: 'organization', organizationId: viewType };
 
   const since = getDateThreshold(period);
-  // Without coverage the read sums raw usage only, as it did before the rollups.
-  const coverage = await getUsageCoverage().catch(() => null);
+  // This is a legacy API that first-party clients no longer call, so it reads only the usage
+  // rollups and never raw `microdollar_usage`. The newest few hours, which the rollups have not
+  // built yet, are missing. That lag is acceptable here, and in exchange the read puts less load
+  // on the database and is much simpler.
+  const coverage = await getUsageCoverage();
   const usage = await timedUsageQuery(
     {
       db: readDb,
@@ -55,14 +58,13 @@ export async function GET(request: NextRequest) {
       omitErrorMessage: userBearerFamily === 'uts',
       snapshot: true,
     },
-    (tx, { timeoutMs }) =>
+    tx =>
       readProfileUsage(tx, {
         userId: user.id,
         scope,
         since,
-        groupByModel,
+        dimensions: groupByModel ? ['requestedModel'] : [],
         coverage,
-        timeoutMs,
       })
   );
 

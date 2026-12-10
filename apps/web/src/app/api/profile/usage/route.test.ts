@@ -2,15 +2,17 @@ import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, lt, sql, type SQL } from 'drizzle-orm';
 import { microdollar_usage, type User } from '@kilocode/db/schema';
-import { cleanupDbForTest, db, type DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { demoOrganizationSettings } from '@/lib/organizations/sales-demo-settings';
-import { readProfileUsage } from '@/lib/profile-usage';
+import {
+  demoOrganizationSettings,
+  isSalesDemoSettings,
+} from '@/lib/organizations/sales-demo-settings';
 import { clearUsageCoverageCacheForTest, getUsageCoverage } from '@/lib/usage-analytics/coverage';
 import { rebuildUsageDailyDay, usageDailyDaysToBuild } from '@/lib/usage-daily-rollup';
 import { rebuildUsageHourlyHour } from '@/lib/usage-hourly-rollup';
@@ -27,14 +29,16 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 
-const userId = `test-user-${randomUUID()}`;
-const organizationA = randomUUID();
-const organizationB = randomUUID();
+let userId: string;
+let organizationA: string;
+let organizationB: string;
 
 // Each row's cost is a distinct power of ten, so a total names exactly the rows the query read.
 const PERSONAL_COST = 1;
 const ORGANIZATION_A_COST = 10;
 const ORGANIZATION_B_COST = 100;
+
+const USAGE_TIME = '2026-11-01T12:00:00Z';
 
 async function insertUsage(kiloUserId: string, organizationId: string | null, cost: number) {
   await db.insert(microdollar_usage).values({
@@ -45,7 +49,7 @@ async function insertUsage(kiloUserId: string, organizationId: string | null, co
     output_tokens: 0,
     cache_write_tokens: 0,
     cache_hit_tokens: 0,
-    created_at: '2026-11-01T12:00:00Z',
+    created_at: USAGE_TIME,
   });
 }
 
@@ -74,11 +78,18 @@ describe('GET /api/profile/usage', () => {
     await cleanupDbForTest();
     clearUsageCoverageCacheForTest();
     jest.resetAllMocks();
+    const user = await insertTestUser();
+    const otherUser = await insertTestUser();
+    userId = user.id;
+    organizationA = (await createTestOrganization('Organization A', user.id, 0)).id;
+    organizationB = (await createTestOrganization('Organization B', user.id, 0)).id;
     await insertUsage(userId, null, PERSONAL_COST);
     await insertUsage(userId, organizationA, ORGANIZATION_A_COST);
     await insertUsage(userId, organizationB, ORGANIZATION_B_COST);
     // Another account's personal row, which no view of this user may read.
-    await insertUsage(`test-user-${randomUUID()}`, null, 1000);
+    await insertUsage(otherUser.id, null, 1000);
+    await rebuildUsageHourlyHour(USAGE_TIME, { db });
+    await recordUsageHours('2026-11-01T11:00:00Z', '2026-11-01T14:00:00Z');
   });
 
   it('limits a personal UTS bearer to personal rows in the all view', async () => {
@@ -128,9 +139,8 @@ describe('GET /api/profile/usage', () => {
   describe('when the usage query fails', () => {
     // An organization view that is not a UUID makes Postgres refuse the statement; the refused
     // value carries the account id, as a failed query's bound parameters do.
-    const failingViewType = `not-a-uuid-${userId}`;
-
     async function failedQueryLogEntry(credential: Credential): Promise<string> {
+      const failingViewType = `not-a-uuid-${userId}`;
       authenticateAs(credential);
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
       const error = jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -185,23 +195,34 @@ function iso(ms: number): string {
   return new Date(ms).toISOString();
 }
 
-/** The route's query before it read the rollups, kept as the reference its results must match. */
+/**
+ * The route's query before it read the rollups, restricted to what the rollups hold: whole built
+ * hours from the first hour at or after the period's start, of users with a row and of personal
+ * and non-demo organization usage. It is the reference the route's results must match.
+ */
 async function referenceUsage({
   kiloUserId,
   viewType,
   period,
   groupByModel,
   credential,
-  database = db,
 }: {
   kiloUserId: string;
   viewType: string;
   period: Period;
   groupByModel: boolean;
   credential: Credential;
-  database?: Pick<DrizzleDatabase, 'select'>;
 }) {
-  const conditions = [eq(microdollar_usage.kilo_user_id, kiloUserId)];
+  const coverage = await getUsageCoverage();
+  if (!coverage) return [];
+  const conditions = [
+    eq(microdollar_usage.kilo_user_id, kiloUserId),
+    sql`${microdollar_usage.kilo_user_id} IN (SELECT id FROM kilocode_users)`,
+    sql`(${microdollar_usage.organization_id} IS NULL OR ${microdollar_usage.organization_id} IN (
+      SELECT id FROM organizations WHERE NOT ${isSalesDemoSettings(sql`settings`)}
+    ))`,
+    lt(microdollar_usage.created_at, coverage.endDate),
+  ];
   const personalRowsOnly =
     viewType === 'personal' || (viewType === 'all' && credential === 'uts-bearer');
   if (personalRowsOnly) {
@@ -210,11 +231,16 @@ async function referenceUsage({
     conditions.push(eq(microdollar_usage.organization_id, viewType));
   }
   const dateThreshold = getDateThreshold(period);
-  if (dateThreshold) conditions.push(gte(microdollar_usage.created_at, dateThreshold));
+  const firstHourMs = dateThreshold
+    ? Math.ceil(Date.parse(dateThreshold) / HOUR_MS) * HOUR_MS
+    : -Infinity;
+  conditions.push(
+    gte(microdollar_usage.created_at, iso(Math.max(firstHourMs, Date.parse(coverage.startDate))))
+  );
   const model = sql<
     string | null
   >`COALESCE(${microdollar_usage.requested_model}, ${microdollar_usage.model})`;
-  return database
+  return db
     .select({
       date: sql<string>`DATE(${microdollar_usage.created_at})`,
       ...(groupByModel && { model }),
@@ -249,6 +275,7 @@ describe('GET /api/profile/usage over the usage rollups', () => {
   let rollupUserId: string;
   let organizationId: string;
   let salesDemoOrganizationId: string;
+  let unmappedOrganizationId: string;
   // Hours [builtFrom, builtUntil) are built; usage before and after is only in `microdollar_usage`.
   let builtFrom: number;
   let builtUntil: number;
@@ -319,11 +346,14 @@ describe('GET /api/profile/usage over the usage rollups', () => {
       await createTestOrganization('Sales Demo', user.id, 0, demoOrganizationSettings(new Date()))
     ).id;
 
+    // An organization without a row, whose usage the rollups skip.
+    unmappedOrganizationId = randomUUID();
     const owners: { kiloUserId: string; organizationId: string | null }[] = [
       { kiloUserId: user.id, organizationId: null },
       { kiloUserId: user.id, organizationId },
       { kiloUserId: user.id, organizationId: otherOrganizationId },
       { kiloUserId: user.id, organizationId: salesDemoOrganizationId },
+      { kiloUserId: user.id, organizationId: unmappedOrganizationId },
       { kiloUserId: otherUser.id, organizationId: null },
       { kiloUserId: otherUser.id, organizationId },
     ];
@@ -376,7 +406,13 @@ describe('GET /api/profile/usage over the usage rollups', () => {
   async function expectEveryViewToMatchReference() {
     let compared = 0;
     for (const period of ['week', 'month', 'year', 'all'] as const) {
-      for (const viewType of ['personal', 'all', organizationId, salesDemoOrganizationId]) {
+      for (const viewType of [
+        'personal',
+        'all',
+        organizationId,
+        salesDemoOrganizationId,
+        unmappedOrganizationId,
+      ]) {
         for (const groupByModel of [false, true]) {
           for (const credential of ['legacy', 'uts-bearer'] as const) {
             authenticateAs(credential, rollupUserId);
@@ -400,7 +436,7 @@ describe('GET /api/profile/usage over the usage rollups', () => {
         }
       }
     }
-    expect(compared).toBe(64);
+    expect(compared).toBe(80);
   }
 
   it('builds the fixture with usage in daily, hourly and unbuilt hours', async () => {
@@ -414,10 +450,10 @@ describe('GET /api/profile/usage over the usage rollups', () => {
     expect(stale).toBe(1);
     authenticateAs('legacy', rollupUserId);
     const usage = await routeUsage('period=all&viewType=all&groupByModel=true');
-    expect(usage.length).toBeGreaterThan(usageTimes.length);
+    expect(usage.length).toBeGreaterThan(20);
   });
 
-  it('returns what the raw query returns for every period, view and grouping', async () => {
+  it('returns what the raw query returns over the built hours for every period, view and grouping', async () => {
     await expectEveryViewToMatchReference();
   });
 
@@ -425,12 +461,10 @@ describe('GET /api/profile/usage over the usage rollups', () => {
     authenticateAs('legacy', rollupUserId);
     const query = 'period=all&viewType=all&groupByModel=true';
     const before = await routeUsage(query);
-    // Sales demo usage stays: the rollups leave it out, so it is always read raw.
     await db.execute(sql`
       DELETE FROM microdollar_usage
       WHERE created_at >= ${iso(builtFrom)}::timestamptz
         AND created_at < ${iso(builtUntil)}::timestamptz
-        AND organization_id IS DISTINCT FROM ${salesDemoOrganizationId}::uuid
     `);
     // Days held current in `usage_daily` are read from it, not from their hours.
     await db.execute(sql`
@@ -443,21 +477,101 @@ describe('GET /api/profile/usage over the usage rollups', () => {
     expect(await routeUsage(query)).toEqual(before);
   });
 
-  it('keeps sales demo usage in the all view after the user left that organization', async () => {
-    // What the usage writer's daily rollup repairs record for the user's paid usage there.
-    await db.execute(sql`
-      INSERT INTO microdollar_usage_daily (kilo_user_id, organization_id, usage_date, total_cost_microdollars)
-      SELECT kilo_user_id, organization_id, (created_at AT TIME ZONE 'UTC')::date, sum(cost)
-      FROM microdollar_usage
-      WHERE kilo_user_id = ${rollupUserId} AND organization_id = ${salesDemoOrganizationId}::uuid
-      GROUP BY 1, 2, 3
-    `);
-    await db.execute(sql`
-      DELETE FROM organization_memberships
-      WHERE organization_id = ${salesDemoOrganizationId}::uuid AND kilo_user_id = ${rollupUserId}
-    `);
+  it('counts neither unbuilt hours, history before built coverage nor sales demo usage', async () => {
+    authenticateAs('legacy', rollupUserId);
+    const rawTotal = async (condition: SQL) =>
+      (
+        await db.execute<{ total: number }>(sql`
+          SELECT COALESCE(SUM(cost), 0)::float AS total
+          FROM microdollar_usage
+          WHERE kilo_user_id = ${rollupUserId} AND ${condition}
+        `)
+      ).rows[0].total;
+    const builtRange = sql`created_at >= ${iso(builtFrom)}::timestamptz AND created_at < ${iso(builtUntil)}::timestamptz`;
+    const owned = sql`(organization_id IS NULL OR organization_id IN (
+      SELECT id FROM organizations WHERE NOT ${isSalesDemoSettings(sql`settings`)}
+    ))`;
+    const expected = await rawTotal(sql`${builtRange} AND ${owned}`);
 
-    await expectEveryViewToMatchReference();
+    const total = (usage: unknown[]) =>
+      (usage as { total_cost: number }[]).reduce((sum, row) => sum + row.total_cost, 0);
+    expect(total(await routeUsage('period=all&viewType=all'))).toBe(expected);
+
+    // Each kind of usage the route leaves out exists in the fixture.
+    expect(await rawTotal(sql`created_at >= ${iso(builtUntil)}::timestamptz`)).toBeGreaterThan(0);
+    expect(await rawTotal(sql`created_at < ${iso(builtFrom)}::timestamptz`)).toBeGreaterThan(0);
+    expect(
+      await rawTotal(sql`${builtRange} AND organization_id = ${salesDemoOrganizationId}::uuid`)
+    ).toBeGreaterThan(0);
+    expect(
+      await rawTotal(sql`${builtRange} AND organization_id = ${unmappedOrganizationId}::uuid`)
+    ).toBeGreaterThan(0);
+    expect(await routeUsage(`period=all&viewType=${salesDemoOrganizationId}`)).toEqual([]);
+    expect(await routeUsage(`period=all&viewType=${unmappedOrganizationId}`)).toEqual([]);
+  });
+
+  it('starts a period at the first whole hour after its start', async () => {
+    authenticateAs('legacy', rollupUserId);
+    const weekStart = Date.parse(getDateThreshold('week') as string);
+    const firstHour = Math.ceil(weekStart / HOUR_MS) * HOUR_MS;
+    // A row in the partial hour before the first whole hour, which the rollups cannot split.
+    const partialHour = firstHour - 20 * 60 * 1000;
+    expect(partialHour).toBeGreaterThanOrEqual(weekStart);
+    await db.insert(microdollar_usage).values({
+      kilo_user_id: rollupUserId,
+      cost: 123_456_789,
+      input_tokens: 1,
+      output_tokens: 1,
+      cache_write_tokens: 0,
+      cache_hit_tokens: 0,
+      created_at: iso(partialHour),
+    });
+    await rebuildUsageHourlyHour(iso(Math.floor(partialHour / HOUR_MS) * HOUR_MS), { db });
+
+    const usage = (await routeUsage('period=week&viewType=personal')) as {
+      total_cost: number;
+    }[];
+
+    expect(usage.map(row => row.total_cost)).not.toContain(123_456_789);
+    expect(JSON.stringify(usage)).toBe(
+      JSON.stringify(
+        await referenceUsage({
+          kiloUserId: rollupUserId,
+          viewType: 'personal',
+          period: 'week',
+          groupByModel: false,
+          credential: 'legacy',
+        })
+      )
+    );
+  });
+
+  it('returns no usage for an account without a user row', async () => {
+    const accountlessId = `anon:${randomUUID()}`;
+    await db.insert(microdollar_usage).values(
+      [builtFrom + 2 * HOUR_MS, builtUntil - HOUR_MS].map((time, index) => ({
+        kilo_user_id: accountlessId,
+        cost: 100 + index,
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 0,
+        created_at: iso(time),
+      }))
+    );
+    await rebuildUsageHourlyHour(iso(builtFrom + 2 * HOUR_MS), { db });
+    await rebuildUsageHourlyHour(iso(builtUntil - HOUR_MS), { db });
+    authenticateAs('legacy', accountlessId);
+
+    expect(await routeUsage('period=all&viewType=all')).toEqual([]);
+  });
+
+  it('returns no usage while nothing is built', async () => {
+    await db.execute(sql`DELETE FROM usage_hourly_hours`);
+    clearUsageCoverageCacheForTest();
+    authenticateAs('legacy', rollupUserId);
+
+    expect(await routeUsage('period=all&viewType=all')).toEqual([]);
   });
 
   it('logs no database error message for a UTS bearer when the rollup read fails', async () => {
@@ -487,127 +601,26 @@ describe('GET /api/profile/usage over the usage rollups', () => {
     });
   });
 
-  it('reads raw usage when the coverage lookup fails', async () => {
+  it('fails the request when the coverage lookup fails', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     await db.execute(sql`ALTER TABLE usage_hourly_hours RENAME TO usage_hourly_hours_hidden`);
     try {
-      await db.execute(sql`UPDATE usage_hourly SET cost_microdollars = cost_microdollars * 1000`);
       authenticateAs('legacy', rollupUserId);
-      const query = 'period=all&viewType=all&groupByModel=true';
-      expect(JSON.stringify(await routeUsage(query))).toBe(
-        JSON.stringify(
-          await referenceUsage({
-            kiloUserId: rollupUserId,
-            viewType: 'all',
-            period: 'all',
-            groupByModel: true,
-            credential: 'legacy',
-          })
-        )
-      );
+
+      const failure: unknown = await GET(
+        new NextRequest('http://localhost:3000/api/profile/usage?period=all&viewType=all')
+      ).catch((caught: unknown) => caught);
+
+      expect(failure).toBeInstanceOf(TRPCError);
     } finally {
       await db.execute(sql`ALTER TABLE usage_hourly_hours_hidden RENAME TO usage_hourly_hours`);
     }
   });
 
-  it('reads raw usage only under a session time zone other than UTC', async () => {
-    const coverage = await getUsageCoverage();
-    expect(coverage).not.toBeNull();
-    await db.transaction(async tx => {
-      // Far from UTC, so `DATE(created_at)` falls on another day than the rollups' UTC day.
-      await tx.execute(sql`SET LOCAL TIME ZONE 'Pacific/Kiritimati'`);
-      for (const groupByModel of [false, true]) {
-        const actual = await readProfileUsage(tx as unknown as DrizzleDatabase, {
-          userId: rollupUserId,
-          scope: { kind: 'all' },
-          since: null,
-          groupByModel,
-          coverage,
-          timeoutMs: 5_000,
-        });
-        const expected = await referenceUsage({
-          kiloUserId: rollupUserId,
-          viewType: 'all',
-          period: 'all',
-          groupByModel,
-          credential: 'legacy',
-          database: tx,
-        });
-        expect(JSON.stringify(actual)).toBe(JSON.stringify(expected));
-      }
-    });
-  });
-
-  it('reads raw usage for an account without a user row', async () => {
-    const accountlessId = `anon:${randomUUID()}`;
-    await db.insert(microdollar_usage).values(
-      [builtFrom + 2 * HOUR_MS, builtUntil - HOUR_MS, builtUntil + 1].map((time, index) => ({
-        kilo_user_id: accountlessId,
-        cost: 100 + index,
-        input_tokens: 1,
-        output_tokens: 1,
-        cache_write_tokens: 0,
-        cache_hit_tokens: 0,
-        created_at: iso(time),
-      }))
-    );
-    authenticateAs('legacy', accountlessId);
-
-    const actual = (await routeUsage('period=all&viewType=all')) as { total_cost: number }[];
-
-    expect(actual.reduce((sum, row) => sum + row.total_cost, 0)).toBe(100 + 101 + 102);
-    expect(JSON.stringify(actual)).toBe(
-      JSON.stringify(
-        await referenceUsage({
-          kiloUserId: accountlessId,
-          viewType: 'all',
-          period: 'all',
-          groupByModel: false,
-          credential: 'legacy',
-        })
-      )
-    );
-  });
-
-  it('reads raw usage when deciding to read the rollups times out', async () => {
-    authenticateAs('legacy', rollupUserId);
-    const query = 'period=all&viewType=all&groupByModel=true';
-    // Loads the coverage cache, so only the rollup plan reads the markers below.
-    await routeUsage(query);
-    await db.execute(sql`UPDATE usage_hourly SET cost_microdollars = cost_microdollars * 1000`);
-    const log = jest.mocked(console.log);
-    log.mockClear();
-
-    let usage: unknown[] = [];
-    await db.transaction(async tx => {
-      await tx.execute(sql`LOCK TABLE usage_hourly_hours IN ACCESS EXCLUSIVE MODE`);
-      usage = await routeUsage(query);
-    });
-
-    expect(JSON.stringify(usage)).toBe(
-      JSON.stringify(
-        await referenceUsage({
-          kiloUserId: rollupUserId,
-          viewType: 'all',
-          period: 'all',
-          groupByModel: true,
-          credential: 'legacy',
-        })
-      )
-    );
-    expect(log.mock.calls.map(([entry]) => String(entry))).toContainEqual(
-      JSON.stringify({
-        type: 'profile_usage_rollup_fallback',
-        route: 'profile/usage',
-        postgresCode: '57014',
-      })
-    );
-  });
-
-  it('labels a model longer than the rollups store once a day, as the rollups store it', async () => {
+  it('labels a model longer than the rollups store as the rollups store it', async () => {
     const longModel = `provider/${'x'.repeat(300)}`;
     await db.insert(microdollar_usage).values(
-      [builtUntil - 30 * 60 * 1000, builtUntil + 10 * 60 * 1000].map(time => ({
+      [builtUntil - 30 * 60 * 1000, builtUntil - 10 * 60 * 1000].map(time => ({
         kilo_user_id: rollupUserId,
         model: longModel,
         cost: 1,
@@ -635,19 +648,5 @@ describe('GET /api/profile/usage over the usage rollups', () => {
         request_count: 2,
       }),
     ]);
-  });
-
-  it('reads raw usage when the snapshot misses a built hour of the cached coverage', async () => {
-    authenticateAs('legacy', rollupUserId);
-    await routeUsage('period=all&viewType=all');
-    // As on a replica that has not replayed an hour the cached coverage includes. The hour is
-    // inside every period's window.
-    await db.execute(sql`
-      DELETE FROM usage_hourly_hours WHERE hour = ${iso(builtUntil - 2 * HOUR_MS)}::timestamptz
-    `);
-    await db.execute(sql`UPDATE usage_hourly SET cost_microdollars = cost_microdollars * 1000`);
-    await db.execute(sql`UPDATE usage_daily SET cost_microdollars = cost_microdollars * 1000`);
-
-    await expectEveryViewToMatchReference();
   });
 });

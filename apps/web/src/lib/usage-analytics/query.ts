@@ -433,6 +433,13 @@ export function usageSourceSql(
   return { mode, from: sql`(${sql.join(branches, sql` UNION ALL `)}) u` };
 }
 
+/**
+ * Builds a read's row source from its planned rows and conditions, as
+ * `usageSourceSql` does. A source may add columns after those of
+ * `usageSourceSql` for its own dimensions.
+ */
+export type UsageRowSource = typeof usageSourceSql;
+
 // ---------------------------------------------------------------------------
 // Text <-> numeric user and organization ids
 // ---------------------------------------------------------------------------
@@ -570,7 +577,8 @@ export function scopeConditions(
 // Dimensions
 // ---------------------------------------------------------------------------
 
-type LookupDimension = {
+/** How a dimension maps onto the `u` columns of a row source, and how it is labelled. */
+export type UsageDimension = {
   /** `usage_hourly` id column. */
   idColumn: string;
   /** Lookup table, its id column and its value column. */
@@ -585,21 +593,33 @@ type LookupDimension = {
    * filters on the text.
    */
   liveColumn?: string;
+  /** The dimension's id, or text, on a row, when it is not read from a column as is. */
+  idSql?: (mode: UsageReadMode) => SQL;
+  /** The API value of a stored lookup value, when it is not used as stored. */
+  canonicalValue?: (value: SQL) => SQL;
 };
+
+/**
+ * The dimensions a grouped read can group by, by API name. A caller can spread
+ * `USAGE_DIMENSIONS` into a registry with more dimensions, read from columns
+ * its own row source adds.
+ */
+export type UsageDimensionRegistry<D extends string> = Readonly<Record<D, UsageDimension>>;
 
 /**
  * How each API dimension maps onto `usage_hourly`. `model` is the requested
  * model, or the served one for routed models (see `responseModelSql`), and `provider` the
  * gateway provider. Placeholders keep the values the Snowflake rollup coalesced
- * missing values to.
+ * missing values to. Feature values are canonicalized.
  */
-const DIMENSIONS = {
+export const USAGE_DIMENSIONS = {
   feature: {
     idColumn: 'feature_id',
     table: 'feature',
     tableId: 'feature_id',
     tableValue: 'feature',
     placeholder: UNKNOWN_FEATURE,
+    canonicalValue: canonicalFeatureSql,
   },
   model: {
     idColumn: 'model_id',
@@ -608,6 +628,7 @@ const DIMENSIONS = {
     tableValue: 'usage_model',
     placeholder: 'unknown',
     liveColumn: 'model',
+    idSql: responseModelSql,
   },
   autoModel: {
     idColumn: 'auto_model_id',
@@ -661,11 +682,11 @@ const DIMENSIONS = {
     tableValue: 'id::text',
     placeholder: '',
   },
-} as const satisfies Record<BreakdownDimension, LookupDimension>;
+} as const satisfies UsageDimensionRegistry<BreakdownDimension>;
 
-/** Feature values are canonicalized; every other lookup value is used as stored. */
-function canonicalValueSql(dimension: BreakdownDimension, value: SQL): SQL {
-  if (dimension !== 'feature' || RENAMED_FEATURES.length === 0) return value;
+/** A canonical feature value: renamed features read as their new name. */
+function canonicalFeatureSql(value: SQL): SQL {
+  if (RENAMED_FEATURES.length === 0) return value;
   const branches = RENAMED_FEATURES.map(([raw, canonical]) => sql`WHEN ${raw} THEN ${canonical}`);
   return sql`CASE ${value} ${sql.join(branches, sql` `)} ELSE ${value} END`;
 }
@@ -715,32 +736,31 @@ function responseModelSql(mode: UsageReadMode): SQL {
 }
 
 /** The text column a live read groups and filters a dimension on, or undefined when it uses the id. */
-function liveTextColumn(dimension: BreakdownDimension, mode: UsageReadMode): string | undefined {
+function liveTextColumn(def: UsageDimension, mode: UsageReadMode): string | undefined {
   if (mode !== 'live') return undefined;
-  const def: LookupDimension = DIMENSIONS[dimension];
   return def.liveColumn;
 }
 
 /** A dimension's id on a row, or its text for a live read of a text dimension. */
-function idSql(dimension: BreakdownDimension, mode: UsageReadMode): SQL {
-  if (dimension === 'model') return responseModelSql(mode);
-  const column = liveTextColumn(dimension, mode) ?? DIMENSIONS[dimension].idColumn;
+function idSql(def: UsageDimension, mode: UsageReadMode): SQL {
+  if (def.idSql) return def.idSql(mode);
+  const column = liveTextColumn(def, mode) ?? def.idColumn;
   return sql.raw(`u.${column}`);
 }
 
 /** Whether live rows store a dimension as text rather than as a lookup id. */
-function hasLiveText(dimension: BreakdownDimension): boolean {
-  return liveTextColumn(dimension, 'live') !== undefined;
+function hasLiveText(def: UsageDimension): boolean {
+  return liveTextColumn(def, 'live') !== undefined;
 }
 
 /** The alias of a dimension's id column in the grouped `agg` CTE. */
-function aggIdColumn(dimension: BreakdownDimension): SQL {
-  return sql.raw(`d_${DIMENSIONS[dimension].idColumn}`);
+function aggIdColumn(def: UsageDimension): SQL {
+  return sql.raw(`d_${def.idColumn}`);
 }
 
 /** The alias of a dimension's live text column in the grouped `agg` CTE of a mixed source. */
-function aggTextColumn(dimension: BreakdownDimension): SQL {
-  return sql.raw(`t_${DIMENSIONS[dimension].idColumn}`);
+function aggTextColumn(def: UsageDimension): SQL {
+  return sql.raw(`t_${def.idColumn}`);
 }
 
 /**
@@ -748,22 +768,21 @@ function aggTextColumn(dimension: BreakdownDimension): SQL {
  * live source. A mixed source groups a text dimension by both, since only one
  * is set on a row: the id on rollup rows, the text on live rows.
  */
-function aggColumns(dimension: BreakdownDimension, mode: UsageSource['mode']): SQL[] {
-  if (mode !== 'mixed') return [sql`${idSql(dimension, mode)} AS ${aggIdColumn(dimension)}`];
-  const id = sql`${idSql(dimension, 'rollup')} AS ${aggIdColumn(dimension)}`;
-  if (!hasLiveText(dimension)) return [id];
-  return [id, sql`${idSql(dimension, 'live')} AS ${aggTextColumn(dimension)}`];
+function aggColumns(def: UsageDimension, mode: UsageSource['mode']): SQL[] {
+  if (mode !== 'mixed') return [sql`${idSql(def, mode)} AS ${aggIdColumn(def)}`];
+  const id = sql`${idSql(def, 'rollup')} AS ${aggIdColumn(def)}`;
+  if (!hasLiveText(def)) return [id];
+  return [id, sql`${idSql(def, 'live')} AS ${aggTextColumn(def)}`];
 }
 
-function lookupAlias(dimension: BreakdownDimension): string {
-  return `l_${DIMENSIONS[dimension].idColumn}`;
+function lookupAlias(def: UsageDimension): string {
+  return `l_${def.idColumn}`;
 }
 
 /** `LEFT JOIN` that labels a dimension's grouped id in the outer query; none for grouped text. */
-function lookupJoin(dimension: BreakdownDimension, mode: UsageSource['mode']): SQL {
-  if (mode === 'live' && hasLiveText(dimension)) return sql``;
-  const def = DIMENSIONS[dimension];
-  const alias = lookupAlias(dimension);
+function lookupJoin(def: UsageDimension, mode: UsageSource['mode']): SQL {
+  if (mode === 'live' && hasLiveText(def)) return sql``;
+  const alias = lookupAlias(def);
   return sql.raw(
     `LEFT JOIN ${def.table} ${alias} ON ${alias}.${def.tableId} = agg.d_${def.idColumn}`
   );
@@ -774,16 +793,16 @@ function lookupJoin(dimension: BreakdownDimension, mode: UsageSource['mode']): S
  * missing values. In a mixed source, a group from rollup rows is labelled by
  * its id and a group from live rows by its text.
  */
-function labelSql(dimension: BreakdownDimension, mode: UsageSource['mode']): SQL {
-  const def = DIMENSIONS[dimension];
-  const lookupValue = sql.raw(`${lookupAlias(dimension)}.${def.tableValue}`);
+function labelSql(def: UsageDimension, mode: UsageSource['mode']): SQL {
+  const lookupValue = sql.raw(`${lookupAlias(def)}.${def.tableValue}`);
   let value = lookupValue;
-  if (hasLiveText(dimension) && mode === 'live') {
-    value = sql`agg.${aggIdColumn(dimension)}`;
-  } else if (hasLiveText(dimension) && mode === 'mixed') {
-    value = sql`COALESCE(${lookupValue}, agg.${aggTextColumn(dimension)})`;
+  if (hasLiveText(def) && mode === 'live') {
+    value = sql`agg.${aggIdColumn(def)}`;
+  } else if (hasLiveText(def) && mode === 'mixed') {
+    value = sql`COALESCE(${lookupValue}, agg.${aggTextColumn(def)})`;
   }
-  return sql`COALESCE(${canonicalValueSql(dimension, value)}, ${def.placeholder})`;
+  const label = def.canonicalValue ? def.canonicalValue(value) : value;
+  return sql`COALESCE(${label}, ${def.placeholder})`;
 }
 
 /**
@@ -797,10 +816,10 @@ function dimensionFilterSql(
   exclude: boolean,
   mode: UsageReadMode
 ): SQL {
-  const def = DIMENSIONS[dimension];
-  const column = idSql(dimension, mode);
+  const def: UsageDimension = USAGE_DIMENSIONS[dimension];
+  const column = idSql(def, mode);
   const raw = [...new Set(values.flatMap(value => rawValuesFor(dimension, value)))];
-  const matching = liveTextColumn(dimension, mode)
+  const matching = liveTextColumn(def, mode)
     ? sql`${column} = ANY(${sql.param(raw)}::text[])`
     : sql`${column} IN (SELECT ${sql.raw(def.tableId)} FROM ${sql.raw(def.table)} WHERE ${sql.raw(def.tableValue)} = ANY(${sql.param(raw)}::text[]))`;
   const matchesMissing = values.includes(def.placeholder);
@@ -842,7 +861,7 @@ export function dimensionConditions(filters: UsageAnalyticsFilters, mode: UsageR
   if (filters.benchmarkProjects) {
     const pattern = `${BENCHMARK_PROJECT_PREFIX} / %`;
     conditions.push(
-      liveTextColumn('project', mode)
+      liveTextColumn(USAGE_DIMENSIONS.project, mode)
         ? sql`u.project LIKE ${pattern}`
         : sql`u.project_id IN (SELECT usage_project_id FROM usage_project WHERE usage_project LIKE ${pattern})`
     );
@@ -927,6 +946,21 @@ const TRUNC_UNIT: Record<Granularity, string> = {
   month: 'month',
 };
 
+/** The column a grouped read labels a dimension in, as `dim_<dimension>`. */
+export function dimensionColumn(dimension: string): string {
+  return `dim_${dimension}`;
+}
+
+type GroupedUsageOptions<D extends string> = {
+  source: UsageSource;
+  costSource: CostSource;
+  granularity: Granularity | null;
+  dimensions: readonly D[];
+  select: SQL;
+  orderBy: SQL;
+  limit?: number;
+};
+
 /**
  * A grouped read of a usage source: the `agg` CTE groups the source's rows by
  * the bucket and the dimensions' ids, and the outer query labels the ids and
@@ -935,8 +969,19 @@ const TRUNC_UNIT: Record<Granularity, string> = {
  *
  * `select` builds the outer select list after the bucket and dimension labels,
  * which come first in that order, so `GROUP BY` can use their positions.
+ *
+ * `registry` defines the dimensions, `USAGE_DIMENSIONS` unless a caller groups
+ * by dimensions of its own.
  */
-export function groupedUsageSql({
+export function groupedUsageSql(
+  options: GroupedUsageOptions<BreakdownDimension> & {
+    registry?: UsageDimensionRegistry<BreakdownDimension>;
+  }
+): SQL;
+export function groupedUsageSql<D extends string>(
+  options: GroupedUsageOptions<D> & { registry: UsageDimensionRegistry<D> }
+): SQL;
+export function groupedUsageSql<D extends string>({
   source,
   costSource,
   granularity,
@@ -944,15 +989,8 @@ export function groupedUsageSql({
   select,
   orderBy,
   limit,
-}: {
-  source: UsageSource;
-  costSource: CostSource;
-  granularity: Granularity | null;
-  dimensions: readonly BreakdownDimension[];
-  select: SQL;
-  orderBy: SQL;
-  limit?: number;
-}): SQL {
+  registry = USAGE_DIMENSIONS as UsageDimensionRegistry<string>,
+}: GroupedUsageOptions<D> & { registry?: UsageDimensionRegistry<D> }): SQL {
   const innerColumns: SQL[] = [];
   const outerColumns: SQL[] = [];
   if (granularity) {
@@ -962,9 +1000,10 @@ export function groupedUsageSql({
     outerColumns.push(sql.raw(`to_char(agg.bucket AT TIME ZONE 'UTC', '${format}') AS bucket`));
   }
   for (const dimension of dimensions) {
-    innerColumns.push(...aggColumns(dimension, source.mode));
+    const def = registry[dimension];
+    innerColumns.push(...aggColumns(def, source.mode));
     outerColumns.push(
-      sql`${labelSql(dimension, source.mode)} AS ${sql.identifier(`dim_${dimension}`)}`
+      sql`${labelSql(def, source.mode)} AS ${sql.identifier(dimensionColumn(dimension))}`
     );
   }
   const groupPositions = (count: number) =>
@@ -981,7 +1020,7 @@ export function groupedUsageSql({
     SELECT ${sql.join([...outerColumns, select], sql`, `)}
     FROM agg
     ${sql.join(
-      dimensions.map(dimension => lookupJoin(dimension, source.mode)),
+      dimensions.map(dimension => lookupJoin(registry[dimension], source.mode)),
       sql` `
     )}
     ${groupPositions(outerColumns.length)}

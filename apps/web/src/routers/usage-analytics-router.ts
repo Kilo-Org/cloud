@@ -1,12 +1,8 @@
 import { KILO_API_UTS_SCOPES, KWF_INTERNAL_BOT_GRANT } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { and, asc, eq, exists, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
-import {
-  baseProcedure,
-  createTRPCRouter,
-  type TRPCContext,
-} from '@kilocode/web-shared/lib/trpc/init';
+import { and, asc, eq, exists, inArray, isNull, or, sql } from 'drizzle-orm';
+import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
@@ -30,32 +26,24 @@ import {
   parentOrganizationJoinCondition,
   parentOrganizationsTable,
 } from '@kilocode/worker-utils/organization-membership';
-import { getPostgresErrorCode } from '@/lib/db-errors';
-import { timedUsageQuery } from '@/lib/usage-query';
-import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
 import {
-  dimensionConditions,
+  dimensionColumn,
   groupedUsageSql,
-  liveScopeOf,
   liveUsageCoverage,
-  loadDailyDays,
   measureSumsSql,
   metricSql,
-  planRollupSegments,
-  resolveHourWindow,
-  resolveNumericIds,
-  rollupReadCoverage,
-  scopeConditions,
-  scopeIdsToResolve,
-  splitAtBuiltEnd,
-  usageSourceSql,
-  type HourWindow,
-  type RollupSegment,
-  type UsageReadMode,
-  type UsageRows,
-  type UsageSource,
 } from '@/lib/usage-analytics/query';
-import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
+import {
+  alongsideAccess,
+  authorizeAndPlan,
+  isSalesDemoScope,
+  queryUsage,
+  readableCoverage,
+  scopeExistedBefore,
+  scopeOrganizationIds,
+  stringValue,
+  toSafeNumber,
+} from '@/lib/usage-analytics/read';
 import {
   BreakdownInputSchema,
   BreakdownOutputSchema,
@@ -115,10 +103,6 @@ export type {
   UsageAnalyticsFilters,
 } from '@/routers/usage-analytics-schemas';
 
-// ---------------------------------------------------------------------------
-// Authorization
-// ---------------------------------------------------------------------------
-
 const botSelfUsageInput = z.object({
   organizationId: z.uuid(),
   viewAs: z.literal('self'),
@@ -128,382 +112,9 @@ const botSelfUsageInput = z.object({
   excludedUserIds: z.undefined().optional(),
 });
 
-/** True when the filters target one or more organizations (vs personal usage). */
-function isOrgScope(filters: UsageAnalyticsFilters): boolean {
-  return Boolean(filters.organizationId) || (filters.organizationIds?.length ?? 0) > 0;
-}
-
-async function ensureScopeAccess(ctx: TRPCContext, filters: UsageAnalyticsFilters): Promise<void> {
-  // The account-wide scope names no organization, and a credential bound to one acts only in
-  // it. A named scope is decided by the organization checks below.
-  if (!filters.organizationId && (filters.organizationIds?.length ?? 0) === 0) {
-    assertSignedOrganizationScope(ctx, undefined);
-  }
-
-  const userId = ctx.user.id;
-
-  // Multi-org aggregate ("All Organizations"): always org-wide, and the caller
-  // must be owner/billing_manager of every org in the list. A parent owner has
-  // inherited owner/billing access to children, so this passes for the parent
-  // plus all of its children while rejecting any org they cannot administer.
-  // Batched into a fixed number of queries so a large org list cannot fan out
-  // into one authorization query per id.
-  if (filters.organizationIds && filters.organizationIds.length > 0) {
-    await ensureOrganizationsAccess(ctx, filters.organizationIds, ORGANIZATION_BILLING_ROLES);
-    return;
-  }
-
-  if (filters.organizationId) {
-    const requiredRoles = filters.viewAs === 'org-wide' ? ORGANIZATION_BILLING_ROLES : undefined;
-    await ensureOrganizationAccess(ctx, filters.organizationId, requiredRoles);
-
-    if (filters.viewAs === 'self') {
-      const allUserFilterValues = [...(filters.userIds ?? []), ...(filters.excludedUserIds ?? [])];
-      if (allUserFilterValues.some(v => v !== userId)) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Self-scope analytics can only filter to own user.',
-        });
-      }
-    }
-    return;
-  }
-
-  const allUserFilterValues = [...(filters.userIds ?? []), ...(filters.excludedUserIds ?? [])];
-  if (allUserFilterValues.some(v => v !== userId)) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Personal analytics can only filter to own user.',
-    });
-  }
-}
-
 // ---------------------------------------------------------------------------
-// Query execution
+// Summary
 // ---------------------------------------------------------------------------
-
-/** The organizations a scope names, `organizationIds` first; null for personal usage. */
-function scopeOrganizationIds(scope: {
-  organizationId?: string;
-  organizationIds?: string[];
-}): string[] | null {
-  if (scope.organizationIds && scope.organizationIds.length > 0) return scope.organizationIds;
-  return scope.organizationId ? [scope.organizationId] : null;
-}
-
-/**
- * Whether the account or the earliest of the organizations was created before
- * `coverageStart`, so part of its usage is likely not built yet.
- */
-async function scopeExistedBefore(
-  scope: { userId: string } | { organizationIds: string[] },
-  coverageStart: string
-): Promise<boolean> {
-  const createdBefore = sql`min(created_at) < ${coverageStart}::timestamptz`;
-  const result =
-    'userId' in scope
-      ? await readDb.execute<{ existed: boolean | null }>(
-          sql`SELECT ${createdBefore} AND count(*) > 0 AS existed FROM kilocode_users WHERE id = ${scope.userId}`
-        )
-      : await readDb.execute<{ existed: boolean | null }>(
-          sql`SELECT ${createdBefore} AND count(*) > 0 AS existed FROM organizations WHERE id = ANY(${sql.param(scope.organizationIds)}::uuid[])`
-        );
-  return result.rows[0]?.existed === true;
-}
-
-/**
- * Whether every organization a scope names is a sales demo. The rollups leave
- * out a sales demo organization's usage, which is synthetic and re-seeded
- * daily, so such a scope reads its live usage instead. A scope that mixes demo
- * and other organizations stays on the rollups, without the demo usage, so a
- * live read never covers another organization.
- */
-async function isSalesDemoScope(organizationIds: string[]): Promise<boolean> {
-  const result = await readDb.execute<{ sales_demo: boolean | null }>(sql`
-    SELECT bool_and(${isSalesDemoSettings(sql`settings`)}) AND count(*) = ${new Set(organizationIds).size} AS sales_demo
-    FROM organizations
-    WHERE id = ANY(${sql.param(organizationIds)}::uuid[])
-  `);
-  return result.rows[0]?.sales_demo === true;
-}
-
-/**
- * Runs a lookup that does not depend on access alongside the access check, and
- * returns its result only once access is granted. A denied caller gets the
- * denial even when the lookup fails first.
- */
-async function alongsideAccess<T>(access: Promise<void>, lookup: Promise<T> | T): Promise<T> {
-  const settled = Promise.resolve(lookup).then(
-    value => ({ ok: true as const, value }),
-    (error: unknown) => ({ ok: false as const, error })
-  );
-  await access;
-  const result = await settled;
-  if (!result.ok) throw result.error;
-  return result.value;
-}
-
-// A refusal rechecks coverage this fresh, so a caller retrying from the start
-// one instance advertised is not refused by another's older cached window.
-const COVERAGE_MAX_AGE_FOR_REFUSAL_MS = 30_000;
-
-function startsBeforeCoverage(filters: UsageAnalyticsFilters, coverage: UsageCoverage) {
-  return Date.parse(filters.startDate) < Date.parse(coverage.startDate);
-}
-
-// The rollup builds an hour about 3h15m after it ends, so this covers the
-// normal lag with room for a few missed runs, and keeps a live read within a
-// few hours of production usage.
-const MAX_LIVE_MS_IN_PRODUCTION = 8 * 60 * 60 * 1000;
-
-// The share of a read's statement timeout the live read of unbuilt hours may
-// use. A read that runs out of it gets the whole timeout to read the built
-// hours only.
-const LIVE_TIMEOUT_SHARE = 0.5;
-
-// Failures of the live read that reading the built hours instead avoids:
-// statement timeout, lock timeout, and a replica's recovery conflict.
-const LIVE_FALLBACK_SQLSTATES: ReadonlySet<string> = new Set(['57014', '55P03', '40001']);
-
-/**
- * How many hours after the built ones a read may read live. Unbounded outside
- * production, such as on staging, where the rollup may not run but there is
- * little usage to scan.
- */
-function maxLiveMs(): number | null {
-  const production =
-    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
-  return production ? MAX_LIVE_MS_IN_PRODUCTION : null;
-}
-
-/** The readable coverage of a scope that is not a sales demo, from the built coverage. */
-async function readableCoverage(options?: { maxAgeMs: number }) {
-  return rollupReadCoverage(await getUsageCoverage(options), Date.now(), {
-    maxLiveMs: maxLiveMs(),
-  });
-}
-
-function partialHistoryMessage(filters: UsageAnalyticsFilters, coverage: UsageCoverage) {
-  if (Date.parse(filters.endDate) <= Date.parse(coverage.startDate)) {
-    return `Usage history is only available from ${coverage.startDate}, and this range ends before it. Request a range that ends after it, or set allowPartialHistory to accept empty totals.`;
-  }
-  return `Usage history is only available from ${coverage.startDate}, so totals from an earlier startDate would be incomplete. Request a startDate on or after it, or set allowPartialHistory to accept partial totals.`;
-}
-
-/**
- * What a request reads: the rollups over the part of a window before
- * `builtEnd` and live usage after it, or the live usage of sales demo
- * organizations.
- */
-type UsagePlan =
-  | { mode: 'rollup'; window: HourWindow; builtEnd: string }
-  | { mode: 'live'; window: HourWindow; organizationIds: string[] };
-
-/**
- * Authorizes the request, then returns what it reads, over a window widened to
- * the granularity's buckets and clamped to the readable coverage. Null means
- * the window holds no readable history, so there is nothing to query.
- *
- * Unless the caller accepts partial totals, a request whose `startDate` is
- * before built history is refused when the scope existed before then: such
- * totals would look complete while missing usage that is not backfilled yet.
- * Hours not built yet at the recent end are read live (`rollupReadCoverage`),
- * so they never refuse one.
- *
- * A sales demo scope reads live usage, which has no build lag or backfill, so
- * it is clamped to `liveUsageCoverage` and never refused.
- */
-async function authorizeAndPlan(
-  ctx: TRPCContext,
-  filters: UsageAnalyticsFilters,
-  route: string
-): Promise<UsagePlan | null> {
-  const organizationIds = scopeOrganizationIds(filters);
-  const salesDemo = await alongsideAccess(
-    ensureScopeAccess(ctx, filters),
-    organizationIds ? isSalesDemoScope(organizationIds) : false
-  );
-  if (organizationIds && salesDemo) {
-    const window = resolveHourWindow(filters, liveUsageCoverage(Date.now()));
-    return window && { mode: 'live', window, organizationIds };
-  }
-  let { coverage, builtEnd } = await readableCoverage();
-  if (!filters.allowPartialHistory && startsBeforeCoverage(filters, coverage)) {
-    ({ coverage, builtEnd } = await readableCoverage({
-      maxAgeMs: COVERAGE_MAX_AGE_FOR_REFUSAL_MS,
-    }));
-    if (startsBeforeCoverage(filters, coverage)) {
-      const existedBefore = await scopeExistedBefore(
-        organizationIds ? { organizationIds } : { userId: ctx.user.id },
-        coverage.startDate
-      );
-      if (existedBefore) {
-        console.log(
-          JSON.stringify({
-            type: 'usage_query_rejected',
-            route,
-            scope: isOrgScope(filters) ? 'org' : 'user',
-            reason: 'partial_history',
-            coverageStart: coverage.startDate,
-          })
-        );
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: partialHistoryMessage(filters, coverage),
-        });
-      }
-    }
-  }
-  const window = resolveHourWindow(filters, coverage);
-  return window && { mode: 'rollup', window, builtEnd };
-}
-
-/**
- * The rollup runs a window reads. A statement that groups by hour reads
- * `usage_hourly` only. Otherwise the window's whole UTC days that
- * `usage_daily` holds as built are read from it, about a third of the rows,
- * and the rest of the window, such as the newest hours whose day is not
- * complete, from `usage_hourly`. That includes the totals and breakdowns of
- * an hourly view, which do not group by its buckets.
- */
-async function rollupSegments(
-  tx: typeof readDb,
-  groupsByHour: boolean,
-  window: HourWindow
-): Promise<RollupSegment[]> {
-  if (groupsByHour) {
-    return [{ table: 'usage_hourly', start: window.start, end: window.end }];
-  }
-  return planRollupSegments(window, await loadDailyDays(tx, window));
-}
-
-/** The rows a plan reads. */
-async function planRows(
-  tx: typeof readDb,
-  filters: UsageAnalyticsFilters,
-  groupsByHour: boolean,
-  plan: UsagePlan,
-  ctxUserId: string
-): Promise<UsageRows> {
-  if (plan.mode === 'live') {
-    return {
-      rollup: [],
-      live: { kind: 'sales-demo', window: plan.window, organizationIds: plan.organizationIds },
-    };
-  }
-  const { built, unbuilt } = splitAtBuiltEnd(plan.window, plan.builtEnd);
-  return {
-    rollup: built ? await rollupSegments(tx, groupsByHour, built) : [],
-    live: unbuilt && { kind: 'unbuilt', window: unbuilt, scope: liveScopeOf(filters, ctxUserId) },
-  };
-}
-
-/**
- * Runs one read of a plan's rows on a replica under the scope's statement
- * timeout. Text ids in the scope and filters are mapped to numeric ids, and the
- * built `usage_daily` days are found, first, in the same snapshot, so the main
- * statement filters on indexed integers and reads each day as it was built.
- */
-async function queryUsage(
-  {
-    ctx,
-    filters,
-    plan,
-    route,
-    queryLabel,
-    groupsByHour,
-  }: {
-    ctx: TRPCContext;
-    filters: UsageAnalyticsFilters;
-    plan: UsagePlan;
-    route: string;
-    queryLabel: string;
-    /** Whether the statement groups rows by hour, so it cannot read `usage_daily`. */
-    groupsByHour: boolean;
-  },
-  statement: (source: UsageSource) => SQL
-): Promise<Record<string, unknown>[]> {
-  return timedUsageQuery(
-    {
-      db: readDb,
-      route,
-      queryLabel,
-      scope: isOrgScope(filters) ? 'org' : 'user',
-      period: `${filters.startDate}/${filters.endDate}`,
-      omitErrorMessage: true,
-      snapshot: true,
-    },
-    async (tx, { timeoutMs }) => {
-      const ids = await resolveNumericIds(tx, scopeIdsToResolve(filters, ctx.user.id));
-      const scope = scopeConditions(filters, ctx.user.id, ids);
-      if (!scope) return [];
-      const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(filters, mode)];
-      const rows = await planRows(tx, filters, groupsByHour, plan, ctx.user.id);
-      if (rows.live?.kind !== 'unbuilt') {
-        const result = await tx.execute<Record<string, unknown>>(
-          statement(usageSourceSql(rows, conditions))
-        );
-        return result.rows;
-      }
-
-      // Reading the unbuilt hours live scans one row per request, which can be
-      // slow while those rows are not cached, and on a replica can conflict
-      // with recovery. Rather than fail the read, give the live read part of
-      // the time and, when it fails that way, read `usage_hourly` instead, as
-      // before the unbuilt hours were read live. That still counts an hour
-      // built after the coverage this read planned with was cached.
-      try {
-        return await tx.transaction(async savepoint => {
-          // A 0 timeout is no timeout, so a positive one is never rounded down to it.
-          const liveTimeoutMs =
-            timeoutMs === 0 ? 0 : Math.max(1, Math.trunc(timeoutMs * LIVE_TIMEOUT_SHARE));
-          await savepoint.execute(sql.raw(`SET LOCAL statement_timeout = '${liveTimeoutMs}'`));
-          const result = await savepoint.execute<Record<string, unknown>>(
-            statement(usageSourceSql(rows, conditions))
-          );
-          return result.rows;
-        });
-      } catch (error) {
-        const code = getPostgresErrorCode(error);
-        if (code === null || !LIVE_FALLBACK_SQLSTATES.has(code)) throw error;
-        console.log(
-          JSON.stringify({
-            type: 'usage_query_live_fallback',
-            route,
-            queryLabel,
-            scope: isOrgScope(filters) ? 'org' : 'user',
-            postgresCode: code,
-          })
-        );
-      }
-      const unbuilt: RollupSegment = { table: 'usage_hourly', ...rows.live.window };
-      const result = await tx.execute<Record<string, unknown>>(
-        statement(usageSourceSql({ rollup: [...rows.rollup, unbuilt], live: null }, conditions))
-      );
-      return result.rows;
-    }
-  );
-}
-
-/**
- * Convert an aggregate value (PostgreSQL returns bigint and numeric as strings)
- * to a JS number. Values above `MAX_SAFE_INTEGER` are logged as a warning but
- * still returned so the UI does not crash.
- */
-function toSafeNumber(value: unknown): number {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 0;
-  if (Math.abs(n) > Number.MAX_SAFE_INTEGER) {
-    console.warn(
-      `usage-analytics: aggregate ${String(value)} exceeds Number.MAX_SAFE_INTEGER; precision lost.`
-    );
-  }
-  return n;
-}
-
-function stringValue(value: unknown): string {
-  return typeof value === 'string' ? value : '';
-}
 
 function ratioSafe(numerator: number, denominator: number): number {
   if (denominator === 0) return 0;
@@ -764,7 +375,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
 
       return {
         timeseries: rows.map(row => {
-          const label = splitBy ? row[`dim_${splitBy}`] : undefined;
+          const label = splitBy ? row[dimensionColumn(splitBy)] : undefined;
           return {
             datetime: stringValue(row.bucket),
             value: toSafeNumber(row.value),
@@ -784,7 +395,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
       const plan = await authorizeAndPlan(ctx, input, route);
       if (!plan) return { breakdown: [], totalValue: 0, effectiveGranularity: input.granularity };
 
-      const keyColumn = `dim_${input.dimension}`;
+      const keyColumn = dimensionColumn(input.dimension);
       const rows = await queryUsage(
         {
           ctx,
@@ -882,7 +493,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
         rows: rows.map(row => {
           const dimensions: Record<string, string> = {};
           for (const dimension of groupBy) {
-            dimensions[dimension] = stringValue(row[`dim_${dimension}`]);
+            dimensions[dimension] = stringValue(row[dimensionColumn(dimension)]);
           }
           return {
             datetime: stringValue(row.bucket),

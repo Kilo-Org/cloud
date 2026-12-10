@@ -1520,16 +1520,19 @@ describe('writeBaseConfig', () => {
     const { deps, written, renamed, execCalls } = fakeDeps();
     writeBaseConfig(minimalEnv(), '/tmp/openclaw.json', deps);
 
-    // Should have called openclaw onboard with correct args
-    expect(execCalls).toHaveLength(1);
-    expect(execCalls[0].cmd).toBe('openclaw');
-    expect(execCalls[0].args).toContain('onboard');
-    expect(execCalls[0].args).toContain('--non-interactive');
-    expect(execCalls[0].args).toContain('--kilocode-api-key');
-    expect(execCalls[0].args).toContain('test-api-key');
+    expect(execCalls).toHaveLength(2);
+    const [link, onboard] = execCalls;
+    expect(link.cmd).toBe('openclaw');
+    expect(link.args).toEqual(['plugins', 'install', '--link', KILOCODE_PROVIDER_PLUGIN_PATH]);
+    expect(onboard.cmd).toBe('openclaw');
+    expect(onboard.args).toContain('onboard');
+    expect(onboard.args).toContain('--non-interactive');
+    expect(onboard.args).toContain('--kilocode-api-key');
+    expect(onboard.args).toContain('test-api-key');
 
     // OPENCLAW_CONFIG_PATH should point to the temp file
-    const configPathEnv = execCalls[0].env?.OPENCLAW_CONFIG_PATH;
+    const configPathEnv = onboard.env?.OPENCLAW_CONFIG_PATH;
+    expect(link.env?.OPENCLAW_CONFIG_PATH).toBe(configPathEnv);
     expect(configPathEnv).toMatch(/\/tmp\/\.openclaw\.json\.kilotmp\.[0-9a-f]{12}$/);
 
     // Should write patched config to the same tmp file, then rename to final path
@@ -1581,10 +1584,11 @@ describe('writeBaseConfig', () => {
     expect(deps.unlinkSync).toHaveBeenCalled();
   });
 
-  it('passes all required onboard flags for non-interactive setup', () => {
-    const { deps, execCalls } = fakeDeps();
+  it('runs onboard directly with the required flags on images with the in-core provider', () => {
+    const { deps, execCalls } = fakeDeps(undefined, { kilocodeProviderInstalled: false });
     writeBaseConfig(minimalEnv(), '/tmp/openclaw.json', deps);
 
+    expect(execCalls).toHaveLength(1);
     const args = execCalls[0].args;
     expect(args).toContain('--accept-risk');
     expect(args).toContain('--mode');
@@ -1659,7 +1663,7 @@ describe('writeBaseConfig', () => {
     expect(copied).toHaveLength(1);
     expect(copied[0].src).toBe('/tmp/openclaw.json');
     expect(copied[0].dest).toMatch(/\/tmp\/openclaw\.json\.bak\.\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-/);
-    expect(execCalls).toHaveLength(1);
+    expect(execCalls.at(-1)?.args[0]).toBe('onboard');
   });
 
   it('does not back up when no existing config', () => {
@@ -1704,12 +1708,12 @@ describe('writeBaseConfig', () => {
 
   it('cleans up tmp file if onboard fails', () => {
     const harness = fakeDeps();
-    harness.deps.execFileSync.mockImplementation(() => {
-      throw new Error('openclaw: command not found');
+    harness.deps.execFileSync.mockImplementation((_cmd, args) => {
+      if (args[0] === 'onboard') throw new Error('onboard failed');
     });
 
     expect(() => writeBaseConfig(minimalEnv(), '/tmp/openclaw.json', harness.deps)).toThrow(
-      'openclaw: command not found'
+      'onboard failed'
     );
 
     // Tmp file cleaned up, nothing written or renamed
@@ -1735,15 +1739,15 @@ describe('writeBaseConfig', () => {
     expect(harness.unlinked[0]).toBe(harness.written[0].path);
   });
 
-  it('does not touch existing config if onboard fails', () => {
+  it('does not touch existing config if linking the provider fails', () => {
     const existing = JSON.stringify({ important: 'data' });
     const harness = fakeDeps(existing);
-    harness.deps.execFileSync.mockImplementation(() => {
-      throw new Error('onboard failed');
+    harness.deps.execFileSync.mockImplementation((_cmd, args) => {
+      if (args[0] === 'plugins') throw new Error('link failed');
     });
 
     expect(() => writeBaseConfig(minimalEnv(), '/tmp/openclaw.json', harness.deps)).toThrow(
-      'onboard failed'
+      'link failed'
     );
 
     // Backup was created but existing config was never overwritten

@@ -1348,11 +1348,28 @@ export function writeBaseConfig(
       throw new Error('KILOCODE_API_KEY is required for config restore');
     }
 
+    const onboardEnv = { ...process.env, OPENCLAW_CONFIG_PATH: tmpPath };
+    // Onboard needs the provider before it reads --kilocode-api-key. Link the
+    // image's copy so gateway migrations also have an install record on disk.
+    if (deps.existsSync(KILOCODE_PROVIDER_PLUGIN_PATH)) {
+      deps.execFileSync(
+        'openclaw',
+        ['plugins', 'install', '--link', KILOCODE_PROVIDER_PLUGIN_PATH],
+        {
+          env: onboardEnv,
+          stdio: 'inherit',
+        }
+      );
+      // The install record lives in the state directory. Let onboard generate
+      // its config from scratch, without backing up the link command's config.
+      if (deps.existsSync(tmpPath)) deps.unlinkSync(tmpPath);
+    }
+
     console.log('Running openclaw onboard to generate fresh config...');
     // Spread the full process env (needed for PATH, HOME, etc.) with the
     // config path override. The API key is passed as a CLI flag, not env var.
     deps.execFileSync('openclaw', [...ONBOARD_FLAGS, '--kilocode-api-key', apiKey], {
-      env: { ...process.env, OPENCLAW_CONFIG_PATH: tmpPath },
+      env: onboardEnv,
       stdio: 'inherit',
     });
     console.log('Onboard completed, patching config...');

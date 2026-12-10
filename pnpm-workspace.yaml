@@ -243,8 +243,8 @@ overrides:
   vite: '>=8.1.6 <8.2.0'
   form-data: 'catalog:'
   follow-redirects: 1.16.2
-  ws@^7: 7.5.11
-  ws@^8: 8.21.0
+  ws@^7: 7.5.14
+  ws@^8: 8.23.0
   tmp: 0.2.7
   # 3.5.0 is the first dompurify release outside GHSA-qm7q-q8h9-jg8q and
   # GHSA-hrxw-jjj6-2g2j; it stays inside the 3.x API monaco-editor and

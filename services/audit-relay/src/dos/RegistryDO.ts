@@ -7,11 +7,24 @@ import { legacyFloorOverride } from './legacy-floor';
 /** One exact hourly part of a day, checkpointed before its Axiom forward. */
 export type DailyPartEntry = { key: string; digest: string; events: number; posted: boolean };
 
+/** One exact 5-minute slice of a dense hour, checkpointed before the next slice starts. */
+export type HourlySliceEntry = { key: string; digest: string; events: number; posted: boolean };
+
+/** A dense hour being assembled slice by slice across runs, within each run's request budget. */
+export type HourlyProgress = {
+  hourStart: string;
+  slices: Record<string, HourlySliceEntry>;
+  /** Permanently failed slices: ISO slice starts, never auto-cleared. */
+  gaps: string[];
+};
+
 /** A day being assembled from exact, resumable hour part keys. */
 export type DailyProgress = {
   day: string;
   hours: Record<string, DailyPartEntry>;
   gaps: string[];
+  /** Per-hour slice progress for dense hours, keyed by the two-digit hour label. */
+  hourSlices?: Record<string, HourlyProgress>;
 };
 
 /** How far the scheduled Infisical audit exporter has written, as ISO window starts. */
@@ -34,6 +47,8 @@ export type InfisicalAuditCursor = {
   dailyProgress: DailyProgress | null;
   /** Consecutive budget deferrals of the oldest hourly window. */
   hourlyDeferredAttempts: number;
+  /** Consecutive no-progress budget deferrals of the oldest daily window. */
+  dailyDeferredAttempts?: number;
   /** An hourly R2 object written but not yet confirmed by Axiom. */
   pendingHourly: { hourStart: string; key: string; digest: string } | null;
   /** Permanent operator-attention gaps: ISO hour starts, never auto-cleared. */
@@ -42,6 +57,10 @@ export type InfisicalAuditCursor = {
   dailyGaps: string[];
   /** Permanently failed hours inside `dailyGaps` days: ISO hour starts. */
   dailyGappedHours: string[];
+  /** A dense hour being assembled from exact, resumable slice keys. */
+  hourlyProgress: HourlyProgress | null;
+  /** Permanent operator-attention slice gaps inside archived hours: ISO slice starts. */
+  hourlySliceGaps: string[];
 };
 
 const INFISICAL_AUDIT_CURSOR = 'infisical-audit:cursor';
@@ -86,6 +105,18 @@ export async function noteAxiomAcked(
   await getRegistryDOStub(env).noteAxiomAcked(stream, fromSeq, toSeq);
 }
 
+/**
+ * Records `stream` in the registry's durable custody inventory, so the delete-gate sweep
+ * visits a stream that holds only DO rows (no R2 object and no legacy head yet) instead of
+ * reporting it clean by omission.
+ */
+export async function noteCustodyStream(
+  env: Pick<Env, 'AUDIT_REGISTRY'>,
+  stream: string
+): Promise<void> {
+  await getRegistryDOStub(env).noteCustodyStream(stream);
+}
+
 /** Folds acked ranges into a contiguous watermark, merging overlaps; pure and total. */
 function foldAck(
   through: number,
@@ -111,6 +142,7 @@ export class RegistryDO extends DurableObject<Env> {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     retryable(this.prototype.legacyFloor);
     retryable(this.prototype.stsBundleCustody);
+    retryable(this.prototype.noteCustodyStream);
     retryable(this.prototype.noteAxiomAcked);
     retryable(this.prototype.readInfisicalAuditCursor);
     /* oxlint-enable typescript/unbound-method */
@@ -119,6 +151,12 @@ export class RegistryDO extends DurableObject<Env> {
   async legacyFloor(stream: string): Promise<number> {
     const stored = (await this.ctx.storage.get<{ seq: number }>(`head:${stream}`))?.seq ?? 0;
     return Math.max(stored, legacyFloorOverride(this.env, stream));
+  }
+
+  /** Adds `stream` to the durable custody inventory the delete-gate sweep enumerates. */
+  async noteCustodyStream(stream: string): Promise<void> {
+    if (typeof stream !== 'string' || stream === '' || stream.length > 512) return;
+    await this.ctx.storage.put(`custody_stream:${stream}`, true);
   }
 
   /**
@@ -307,6 +345,19 @@ export class RegistryDO extends DurableObject<Env> {
       const stream = key.slice('head:'.length);
       if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
     }
+    // Durable inventories of streams that may hold only DO custody: registered on first
+    // batch/row sight, and every stream with an Axiom ack row. A stream found only here is
+    // still hole-checked and counted, never presumed clean.
+    const custodyStreams = await this.ctx.storage.list({ prefix: 'custody_stream:' });
+    for (const key of custodyStreams.keys()) {
+      const stream = key.slice('custody_stream:'.length);
+      if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
+    }
+    const acked = await this.ctx.storage.list({ prefix: 'axiom_acked:' });
+    for (const key of acked.keys()) {
+      const stream = key.slice('axiom_acked:'.length);
+      if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
+    }
     let hotCopyParked = 0;
     let deadLetterAxiomOwed = 0;
     let directAxiomPending = 0;
@@ -404,6 +455,9 @@ export class RegistryDO extends DurableObject<Env> {
         hourlyGaps: [],
         dailyGaps: [],
         dailyGappedHours: [],
+        hourlyProgress: null,
+        hourlySliceGaps: [],
+        dailyDeferredAttempts: 0,
       };
     }
     const readHours = (hours: unknown): Record<string, DailyPartEntry> => {
@@ -445,11 +499,56 @@ export class RegistryDO extends DurableObject<Env> {
     };
     const readProgress = (candidate: unknown): DailyProgress | null => {
       if (candidate === null || typeof candidate !== 'object') return null;
-      const fields = candidate as { day?: unknown; hours?: unknown; gaps?: unknown };
+      const fields = candidate as {
+        day?: unknown;
+        hours?: unknown;
+        gaps?: unknown;
+        hourSlices?: unknown;
+      };
       if (typeof fields.day !== 'string') return null;
+      const hourSlices: Record<string, HourlyProgress> = {};
+      if (fields.hourSlices !== null && typeof fields.hourSlices === 'object') {
+        for (const [label, entry] of Object.entries(fields.hourSlices)) {
+          const parsed = readHourlyProgress(entry);
+          if (parsed !== null) hourSlices[label] = parsed;
+        }
+      }
       return {
         day: fields.day,
         hours: readHours(fields.hours),
+        gaps: readGapStrings(fields.gaps, 'hourStart'),
+        hourSlices,
+      };
+    };
+    const readSlices = (slices: unknown): Record<string, HourlySliceEntry> => {
+      const result: Record<string, HourlySliceEntry> = {};
+      if (slices === null || typeof slices !== 'object') return result;
+      for (const [label, entry] of Object.entries(slices)) {
+        if (entry === null || typeof entry !== 'object') continue;
+        const { key, digest, events, posted } = entry as {
+          key?: unknown;
+          digest?: unknown;
+          events?: unknown;
+          posted?: unknown;
+        };
+        if (
+          typeof key === 'string' &&
+          typeof digest === 'string' &&
+          typeof events === 'number' &&
+          Number.isInteger(events)
+        ) {
+          result[label] = { key, digest, events, posted: posted === true };
+        }
+      }
+      return result;
+    };
+    const readHourlyProgress = (candidate: unknown): HourlyProgress | null => {
+      if (candidate === null || typeof candidate !== 'object') return null;
+      const fields = candidate as { hourStart?: unknown; slices?: unknown; gaps?: unknown };
+      if (typeof fields.hourStart !== 'string') return null;
+      return {
+        hourStart: fields.hourStart,
+        slices: readSlices(fields.slices),
         gaps: readGapStrings(fields.gaps, 'hourStart'),
       };
     };
@@ -467,6 +566,9 @@ export class RegistryDO extends DurableObject<Env> {
       hourlyGaps?: unknown;
       dailyGaps?: unknown;
       dailyGappedHours?: unknown;
+      hourlyProgress?: unknown;
+      hourlySliceGaps?: unknown;
+      dailyDeferredAttempts?: unknown;
     };
     const iso = (candidate: unknown): string | null =>
       typeof candidate === 'string' ? candidate : null;
@@ -508,10 +610,18 @@ export class RegistryDO extends DurableObject<Env> {
         value.hourlyDeferredAttempts >= 0
           ? value.hourlyDeferredAttempts
           : 0,
+      dailyDeferredAttempts:
+        typeof value.dailyDeferredAttempts === 'number' &&
+        Number.isInteger(value.dailyDeferredAttempts) &&
+        value.dailyDeferredAttempts >= 0
+          ? value.dailyDeferredAttempts
+          : 0,
       pendingHourly,
       hourlyGaps: readGapStrings(value.hourlyGaps, 'hourStart'),
       dailyGaps: readGapStrings(value.dailyGaps, 'day'),
       dailyGappedHours: readGapStrings(value.dailyGappedHours, 'hourStart'),
+      hourlyProgress: readHourlyProgress(value.hourlyProgress),
+      hourlySliceGaps: readGapStrings(value.hourlySliceGaps, 'hourStart'),
     };
   }
 

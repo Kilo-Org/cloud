@@ -8,6 +8,7 @@ import {
   JWKS_STALE_WAIT_MS,
   JWKS_TTL_MS,
   KEY_SET_OLDEST_AGE_HEADER,
+  KEY_SET_OLDEST_READ_AT_HEADER,
   UNKNOWN_KID_REFRESH_INTERVAL_MS,
   httpJwksSource,
   type VerifyResult,
@@ -447,6 +448,7 @@ describe('the HTTPS key-set source', () => {
       body: { keys: [] },
       age: null,
       oldestAge: null,
+      oldestReadAtSeconds: null,
       incompleteSigners: null,
     });
     expect(seen).toEqual(['https://sts.test/.well-known/jwks.json']);
@@ -517,12 +519,13 @@ describe('the HTTPS key-set source', () => {
     [number | null, number | null] | 'rejects',
   ];
   it.each<AgeRow>([
-    ['reads both ages', '30', '600', [30, 600]],
+    ['bounds a legacy oldest age by the whole Age (cache residence)', '30', '600', [30, 630]],
+    ['bounds a legacy oldest age equal to Age by the whole Age', '600', '600', [600, 1200]],
     ['reads zero ages', '0', '0', [0, 0]],
     ['answers null for absent headers', undefined, undefined, [null, null]],
     ['answers null for an absent oldest age', '30', undefined, [30, null]],
     ['answers null for an absent Age', undefined, '600', [null, 600]],
-    ['passes an oldest age below Age on to the cache', '30', '20', [30, 20]],
+    ['bounds a legacy oldest age below Age by the whole Age', '30', '20', [30, 50]],
     ['rejects a fractional Age', '1.5', '600', 'rejects'],
     ['rejects a negative Age', '-1', '600', 'rejects'],
     ['rejects two Age values', '5, 6', '600', 'rejects'],
@@ -544,6 +547,76 @@ describe('the HTTPS key-set source', () => {
         oldestAge: expected[1],
       });
     }
+  });
+
+  it('reads the absolute oldest-read-at header and does not inflate the oldest age', async () => {
+    const headers = new Headers({ age: '30' });
+    headers.set(KEY_SET_OLDEST_AGE_HEADER, '600');
+    headers.set(KEY_SET_OLDEST_READ_AT_HEADER, '1795000000');
+    const source = httpJwksSource('https://uts.test', async () =>
+      Response.json({ keys: [] }, { headers })
+    );
+    expect(await source(AbortSignal.timeout(1000))).toMatchObject({
+      age: 30,
+      oldestAge: 600,
+      oldestReadAtSeconds: 1795000000,
+    });
+  });
+
+  it('rejects a malformed oldest-read-at header', async () => {
+    const headers = new Headers({ age: '0' });
+    headers.set(KEY_SET_OLDEST_AGE_HEADER, '0');
+    headers.set(KEY_SET_OLDEST_READ_AT_HEADER, 'soon');
+    const source = httpJwksSource('https://uts.test', async () =>
+      Response.json({ keys: [] }, { headers })
+    );
+    await expect(source(AbortSignal.timeout(1000))).rejects.toThrow();
+  });
+
+  it('stops serving a set at its absolute oldest read plus 24 hours, not its fetch plus 24 hours', async () => {
+    const issuer = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const feed = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+    // The oldest keys were read 23 hours ago, but the (cache-served) ages claim they are fresh.
+    const oldestReadAtSeconds = Math.floor((Date.now() - 23 * 60 * 60_000) / 1000);
+    let down = false;
+    const keySet = createKeySetCache(async () => {
+      if (down) throw new Error('issuer down');
+      return {
+        body: { keys: [issuer.jwk, feed.jwk] },
+        age: 0,
+        oldestAge: 0,
+        oldestReadAtSeconds,
+      };
+    }, 'uts');
+    expect(await keySet.key(issuer.kid, newCallScope())).toMatchObject({ status: 'key' });
+    down = true;
+    advance(60 * 60_000 + 1_000);
+    expect(await keySet.key(issuer.kid, newCallScope())).toMatchObject({
+      status: 'unavailable',
+    });
+  });
+
+  it('accepts a cached new-header response whose Age grew past its oldest age, bounded by the absolute read', async () => {
+    const issuer = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const feed = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+    // Emitted with Age 0 / Oldest-Age 0 / Read-At T, then served from cache: an Age above
+    // the frozen Oldest-Age must not reject the set, and the 24-hour limit counts from T.
+    const oldestReadAtSeconds = Math.floor((Date.now() - 23 * 60 * 60_000) / 1000);
+    let down = false;
+    const source = httpJwksSource(UTS_ISSUER, async () => {
+      if (down) throw new Error('issuer down');
+      const headers = new Headers({ age: '5' });
+      headers.set(KEY_SET_OLDEST_AGE_HEADER, '0');
+      headers.set(KEY_SET_OLDEST_READ_AT_HEADER, String(oldestReadAtSeconds));
+      return Response.json({ keys: [issuer.jwk, feed.jwk] }, { headers });
+    });
+    const keySet = createKeySetCache(source, 'uts');
+    expect(await keySet.key(issuer.kid, newCallScope())).toMatchObject({ status: 'key' });
+    down = true;
+    advance(60 * 60_000 + 1_000);
+    expect(await keySet.key(issuer.kid, newCallScope())).toMatchObject({
+      status: 'unavailable',
+    });
   });
 });
 

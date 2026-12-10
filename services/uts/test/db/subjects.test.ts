@@ -876,6 +876,97 @@ describe('credential removal authority', () => {
     await expect(
       removeWith(unavailable.store, alone.subject, alone.google, 10)
     ).rejects.toMatchObject({ sqlState: '40001' });
+
+    // Removing one WorkOS method while the other's live read fails: the remaining SSO strength
+    // is unknown, not lost. A local method keeps the account usable, so the removal must retry
+    // (40001) and leave the account active, never quarantine it into credential recovery.
+    const twin = await unmirroredAccount(served);
+    const otherConnection = `conn_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3)`,
+      [twin.subject, randomUUID(), otherConnection]
+    );
+    const removed = await owner.query<{ provider_subject: string }>(
+      `SELECT provider_subject FROM uts.sign_in_methods
+        WHERE account_id = $1 AND provider = 'workos' AND workos_connection_id = $2`,
+      [twin.subject, served]
+    );
+    const flaky = authorityStore(input =>
+      input.kind === 'domain'
+        ? { outcome: 'not_found' }
+        : input.kind === 'connection' && input.workosConnectionId === otherConnection
+          ? { outcome: 'retry' }
+          : serving(served, ['example.com'])
+    );
+    await expect(
+      removeWith(
+        flaky.store,
+        twin.subject,
+        identity('workos', removed.rows[0]?.provider_subject),
+        10
+      )
+    ).rejects.toMatchObject({ sqlState: '40001' });
+    expect(await accountRow(twin.subject)).toMatchObject({ status: 'active', blocked_at: null });
+
+    const active = await unmirroredAccount(served, true);
+    const policyUnavailable = authorityStore(input =>
+      input.kind === 'domain' ? { outcome: 'retry' } : serving(served, ['example.com'])
+    );
+    await expect(
+      removeWith(policyUnavailable.store, active.subject, active.google, 10)
+    ).rejects.toMatchObject({ sqlState: '40001' });
+    expect(await accountRow(active.subject)).toMatchObject({ status: 'active', blocked_at: null });
+    const keptCredential = await owner.query(
+      `SELECT 1 FROM uts.sign_in_methods
+       WHERE account_id = $1 AND provider = 'google' AND provider_subject = $2`,
+      [active.subject, active.google.provider_subject]
+    );
+    expect(keptCredential.rowCount).toBe(1);
+
+    // The same outage on an account already in credential recovery decides nothing: the
+    // terminal refused outcome stands without a useless retry.
+    const recovering = await unmirroredAccount(served);
+    const recoveringOther = `conn_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3)`,
+      [recovering.subject, randomUUID(), recoveringOther]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now(),
+         credential_recovery_required = true WHERE id = $1`,
+      [recovering.subject]
+    );
+    const removedRecovering = await owner.query<{ provider_subject: string }>(
+      `SELECT provider_subject FROM uts.sign_in_methods
+        WHERE account_id = $1 AND provider = 'workos' AND workos_connection_id = $2`,
+      [recovering.subject, served]
+    );
+    const flakyRecovering = authorityStore(input =>
+      input.kind === 'domain'
+        ? { outcome: 'retry' }
+        : input.kind === 'connection' && input.workosConnectionId === recoveringOther
+          ? { outcome: 'retry' }
+          : serving(served, ['example.com'])
+    );
+    expect(
+      await removeWith(
+        flakyRecovering.store,
+        recovering.subject,
+        identity('workos', removedRecovering.rows[0]?.provider_subject),
+        10
+      )
+    ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+    expect(
+      (
+        await owner.query(
+          `SELECT 1 FROM uts.sign_in_methods
+         WHERE account_id = $1 AND provider = 'workos' AND workos_connection_id = $2`,
+          [recovering.subject, served]
+        )
+      ).rowCount
+    ).toBe(0);
   });
 
   it('keeps an unmirrored WorkOS method for the domain it was linked for', async () => {

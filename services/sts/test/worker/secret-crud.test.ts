@@ -667,7 +667,7 @@ describe('secret-crud approval state machine', () => {
 });
 
 describe('axiom delete gate', () => {
-  it('keys the 720h signal query only on terminal relay events, never recovered retries', () => {
+  it('counts terminal relay signals across the audit window but ignores ordinary retries', () => {
     const apl = relaySignalsApl('production');
     expect(apl).toContain('audit_relay.batch_delivery_dropped');
     expect(apl).toContain('audit_relay.dead_letter_axiom_owed');
@@ -750,6 +750,37 @@ describe('axiom delete gate', () => {
         { status: 200 }
       );
     };
+
+  it('refuses a fresh custody registration failure even when the latest sweep looks clean', async () => {
+    const freshFailure = `(tostring(event.event) == 'audit_relay.custody_register_failed' and _time > ago(3h))`;
+    const apl = relaySignalsApl('production');
+    expect(apl).toContain(`| project _time, Logs`);
+    expect(apl).toContain(freshFailure);
+
+    const clean = fetcherFor(0, NOW - 60_000);
+    await expect(
+      checkAxiomZeroReads({
+        endpoint: 'https://axiom.test/v1/query/_apl',
+        token: 't',
+        folder: '/shared',
+        key: 'K',
+        stsEnvironment: 'production',
+        fetcher: async (_input, init) => {
+          const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+          if (
+            typeof body === 'object' &&
+            body !== null &&
+            'apl' in body &&
+            String(body.apl).includes(freshFailure)
+          ) {
+            return new Response(tabular('signals', 1));
+          }
+          return clean('', init);
+        },
+        now: NOW,
+      })
+    ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
+  });
 
   it('parses the explicit reads aggregate and the watermark, failing closed', async () => {
     expect(readsFromAxiomResponse(JSON.parse(tabular('reads', 0)))).toBe(0);

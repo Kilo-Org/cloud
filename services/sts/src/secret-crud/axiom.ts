@@ -95,21 +95,20 @@ export function deleteGateApl(
 }
 
 /**
- * The audit-relay's R2-only fallback signals for this deployment's bundle streams, in
- * the relay's Worker logs (cloudflare-logpush, same parsed shape as its README queries):
- * a batch the queue gave up on after R2 retention (`dead_letter_axiom_owed`), an aged
- * sequence hole, or the hole check itself failing. Any of them in the window means part
- * of the 744 h history may exist only in R2, so "zero reads in Axiom" proves nothing.
+ * Relay Worker logs that make zero Axiom reads inconclusive: terminal delivery and hole
+ * signals across the 744 h audit window, plus custody registration failures in the last
+ * 3 h (2 h sweep freshness + 1 h hourly sweep interval, so any invalidated sweep expires
+ * before the failure signal clears).
  */
 export function relaySignalsApl(stsEnvironment: string, scriptOverride?: string | null): string {
   return [
     `['cloudflare-logpush']`,
     `| where _time > ago(744h)`,
     `| where ScriptName == '${relayScriptName(stsEnvironment, scriptOverride)}'`,
-    `| project Logs`,
+    `| project _time, Logs`,
     `| mv-expand Logs`,
     `| extend event = parse_json(tostring(Logs.Message[0]))`,
-    `| where tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_dropped')`,
+    `| where (tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_dropped')) or (tostring(event.event) == 'audit_relay.custody_register_failed' and _time > ago(3h))`,
     `| where tostring(event.stream) startswith 'sts:${stsEnvironment}:bundle:'`,
     `| summarize signals = count()`,
   ].join(' ');

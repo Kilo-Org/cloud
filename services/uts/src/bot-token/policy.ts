@@ -122,9 +122,10 @@ export function botTokenPolicies(
   scopes: ScopeRegistry
 ): BotTokenPolicies {
   const raw = env.BOT_TOKEN_POLICIES;
-  if (raw === undefined || raw.trim() === '') return { status: 'off' };
+  const trimmed = raw?.trim() ?? '';
+  if (trimmed === '') return { status: 'off' };
   let json: unknown;
-  if (raw === BUNDLED_PRODUCTION_POLICIES_SELECTOR) {
+  if (trimmed === BUNDLED_PRODUCTION_POLICIES_SELECTOR) {
     if (env.UTS_ENVIRONMENT !== 'production') {
       return {
         status: 'misconfigured',

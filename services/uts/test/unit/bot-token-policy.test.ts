@@ -175,11 +175,13 @@ describe('bot-token policies', () => {
   });
 
   it('admit bundled:production only when UTS_ENVIRONMENT is production', () => {
-    const prod = botTokenPolicies(
-      { BOT_TOKEN_POLICIES: 'bundled:production', UTS_ENVIRONMENT: 'production' },
-      utsScopeEntry
-    );
-    expect(prod.status).toBe('on');
+    for (const raw of ['bundled:production', '  bundled:production\n']) {
+      const prod = botTokenPolicies(
+        { BOT_TOKEN_POLICIES: raw, UTS_ENVIRONMENT: 'production' },
+        utsScopeEntry
+      );
+      expect(prod.status).toBe('on');
+    }
     for (const envName of [undefined, 'staging', 'development', 'test']) {
       expect(
         botTokenPolicies(

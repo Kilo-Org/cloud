@@ -129,12 +129,6 @@ export async function issueCode(
   if (!(await codeIssuanceAllowed(tx, accountId, client.clientId))) {
     return { outcome: 'rate_limited' };
   }
-  if (
-    client.kind !== 'confidential_web' &&
-    !(await grantIssuanceAllowed(tx, accountId, client.clientId))
-  ) {
-    return { outcome: 'grant_limit' };
-  }
   let consentActivation: string | null = null;
   if (mcp) {
     const { rows } =
@@ -214,6 +208,12 @@ export async function issueCode(
         )
       );
     if (!consent) return { outcome: 'consent_required' };
+  }
+  if (
+    client.kind !== 'confidential_web' &&
+    !(await grantIssuanceAllowed(tx, accountId, client.clientId))
+  ) {
+    return { outcome: 'grant_limit' };
   }
   await tx.execute(sql`INSERT INTO ${authorizationCodes} (
     code_hash, client_id, client_kind, account_id, browser_session_id, redirect_uri, resources, scopes,

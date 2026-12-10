@@ -215,11 +215,7 @@ import type {
   StripeSubscriptionStatus,
   ContributorChampionTier,
 } from './schema-types';
-import type {
-  AbuseClassification,
-  GatewayApiKind,
-  RoutingCandidate,
-} from '@kilocode/usage-contracts';
+import type { GatewayApiKind, RoutingCandidate } from '@kilocode/usage-contracts';
 import type { CodeReviewThreadResolutionBinding } from './schema-types';
 import type { AuditDetail } from '@kilocode/app-shared/organizations';
 import type { AnyPgColumn as DrizzleAnyPgColumn } from 'drizzle-orm/pg-core';
@@ -623,6 +619,13 @@ export const kilocode_users = pgTable(
     user_numeric_id: integer()
       .notNull()
       .default(sql`nextval('kilocode_users_user_numeric_id_seq')`),
+
+    /**
+     * True once the usage writer has checked this user for prior personal usage, so it no longer
+     * probes `microdollar_usage` on every free request. False means not checked yet, not "no
+     * usage": accounts that predate the column start false even when they have usage.
+     */
+    has_usage: boolean().default(false).notNull(),
   },
   table => [
     unique('UQ_b1afacbcf43f2c7c4cb9f7e7faa').on(table.google_user_email),
@@ -2949,14 +2952,6 @@ export const microdollar_usage = pgTable(
      */
     cache_discount: bigint({ mode: 'number' }),
     has_error: boolean().default(false).notNull(),
-    /**
-     * OBSOLETE: the abuse classification (positive = abuse, negative = not abuse, 0 = not yet
-     * classified). Nothing has set it since early 2026, and nothing reads or writes it; new rows
-     * get the default 0. Drop it in a later migration. `idx_kilo_user_id_abuse_agg1` carries it as
-     * an `INCLUDE` column, and dropping the column silently drops that index, so replace the index
-     * with one that omits it first.
-     */
-    abuse_classification: smallint().default(0).notNull().$type<AbuseClassification>(),
     organization_id: uuid(),
     inference_provider: text(),
     project_id: text(),
@@ -2975,10 +2970,8 @@ export const microdollar_usage = pgTable(
     index('idx_microdollar_usage_created_at_rollup')
       .on(table.created_at, table.kilo_user_id, table.organization_id, table.cost)
       .concurrently(),
+    // Also serves the usage writer's first-usage probe index-only (`created_at` is in the key).
     index('idx_kilo_user_id_created_at2').on(table.kilo_user_id, table.created_at),
-    // Production also carries `INCLUDE (cost, abuse_classification, created_at)`,
-    // which Drizzle cannot declare; migration 0462 creates it that way.
-    index('idx_kilo_user_id_abuse_agg1').on(table.kilo_user_id).concurrently(),
     index('idx_microdollar_usage_organization_id')
       .on(table.organization_id)
       .where(isNotNull(table.organization_id)),
@@ -3568,8 +3561,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   cache_discount: bigint({ mode: 'number' }),
   max_tokens: bigint({ mode: 'number' }),
   has_error: boolean().notNull(),
-  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
-  abuse_classification: smallint().notNull().$type<AbuseClassification>(),
   organization_id: uuid(),
   inference_provider: text(),
   project_id: text(),
@@ -3617,7 +3608,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
     mu.cache_discount,
     meta.max_tokens,
     mu.has_error,
-    mu.abuse_classification,
     mu.organization_id,
     mu.inference_provider,
     mu.project_id,

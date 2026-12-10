@@ -78,6 +78,7 @@ const mockUser: User = {
   external_id: null,
   personal_account_disabled: false,
   byok_kilo_credits_fallback: false,
+  has_usage: false,
   anthropic_user_profile_id: null,
   user_numeric_id: 1,
 };

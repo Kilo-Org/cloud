@@ -36,6 +36,7 @@ describe('shared usage completion observations', () => {
     createdAt: usage.created_at,
     newMicrodollarsUsed: 1234,
     wasRedelivery: false,
+    isFirstUsage: false,
   };
   let info: jest.SpiedFunction<typeof console.info>;
   let warn: jest.SpiedFunction<typeof console.warn>;

@@ -1,7 +1,7 @@
 import type { MicrodollarUsageView } from '@kilocode/db/schema';
 
 /** View columns a later migration drops, which the heuristic analysis therefore never selects. */
-export type RetiredUsageViewColumn = 'cache_discount' | 'abuse_classification';
+export type RetiredUsageViewColumn = 'cache_discount';
 
 export type UsageForTableDisplay = Omit<MicrodollarUsageView, RetiredUsageViewColumn> & {
   is_ja4_whitelisted: boolean;

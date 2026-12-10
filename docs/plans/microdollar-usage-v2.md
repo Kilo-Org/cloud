@@ -6,8 +6,10 @@ Status: proposal. This document changes no schema, migration or code.
 
 Move the inference usage ledger to one new table, `microdollar_usage_v2`. It
 holds today's `microdollar_usage` and `microdollar_usage_metadata` columns in a
-single row. It is range-partitioned by month on `created_at`, with primary key
-`(id, created_at)`. The model is `enkrypt_usage_v2`.
+single row, except the auto-routing decision columns. Those move to a sparse
+companion table, `auto_routing_decision_v2`, that has a row only for
+auto-routed requests. Both are range-partitioned by month on `created_at`, with
+primary key `(id, created_at)`. The model is `enkrypt_usage_v2`.
 
 There is no history copy into v2 and the old table is never attached as a
 partition:
@@ -102,7 +104,8 @@ value is clear.
 | `has_error` as a status code | **No** | It is already a 1-byte boolean. |
 | Merge the metadata columns into the same row | **Yes** | See [One table](#one-table-for-usage-and-metadata). |
 | `session_id` and `parent_session_id` as `bigint` ids pointing to `usage_session` | **Yes** | Most rows carry long session ids. A `bigint` shrinks the heap and the session index, as in `enkrypt_usage_v2`. Readers that filter by session resolve the id once: request logs, the code review billing summary, the agent briefing reconciliation, the admin provider-metadata download and the benchmark scoreboard. |
-| `message_id` nullable instead of the `'<missing>'` sentinel | **Yes** | The ledger convention is null for unknown values. |
+| Move `message_id` (the upstream generation id) to the R2 provider-metadata object | **Yes** | It is free text on every row, and the only PostgreSQL reader is `microdollar_usage_view` (admin raw usage). `api_request_log_2.generation_id` already keeps it for logged requests. The per-request R2 object (`kilo-routing-decision.ts`, keyed by usage id) is where per-request diagnostics live. R2 objects expire after 30 days, so admin raw usage shows the generation id only for recent rows. |
+| Move the auto-routing decision columns to `auto_routing_decision_v2` | **Yes** | See [Auto-routing decision columns](#auto-routing-decision-columns). |
 | Foreign keys from v2, including today's metadata lookup foreign keys (`http_user_agent` and the others) | **No** | This follows the `usage_hourly` and `enkrypt_usage_v2` convention: ids are logical references, so an insert does no extra lookups. |
 
 ### Proposed columns
@@ -121,7 +124,7 @@ Columns are ordered widest alignment first, as in `enkrypt_usage_v2`.
 | `provider_id`, `inference_provider_id` | `integer` | null | Point to `usage_provider`. |
 | `project_id` | `integer` | null | Points to `usage_project`. |
 | `has_error` | `boolean` | not null | |
-| Today's metadata columns | as today | null | They keep their types and lookup ids, ordered by alignment, except as listed above: session ids become `usage_session` ids and `message_id` becomes nullable. `created_at` and `id` are not repeated. |
+| Today's metadata columns | as today | null | They keep their types and lookup ids, ordered by alignment, except as listed above. Session ids become `usage_session` ids, `message_id` moves to R2, and the auto-routing decision columns move to the companion table. `created_at` and `id` are not repeated. |
 
 The core columns take roughly 125 bytes, about half of today's
 `microdollar_usage` row. Merged rows also hold what is now a separate metadata
@@ -154,7 +157,8 @@ parent, so it cascades to every partition.
 | `(session_numeric_id) WHERE session_numeric_id IS NOT NULL` | Session filters: request logs, the code review billing summary, the briefing reconciliation, the provider-metadata download and the scoreboard. |
 
 This is five indexes instead of today's nine across both tables, counting both
-primary keys and the metadata `created_at` index.
+primary keys and the metadata `created_at` index. `auto_routing_decision_v2` adds its
+primary key and a BRIN index over auto-routed rows only.
 
 ### One table for usage and metadata
 
@@ -171,7 +175,8 @@ the same id and `created_at`, so v2 stores them as one row:
   - On one table, none of them needs a join.
 - **Column placement.** Features add columns often, and today each one has to
   pick a table. Moving a column between tables later means rewriting every
-  partition. One table removes that decision.
+  partition. With one table plus one fixed rule (below), no column needs a
+  judgement call.
 - **Writes and storage.** One heap tuple, one primary key and no metadata
   `created_at` index per request. The writer's statement has one insert
   instead of two.
@@ -185,11 +190,69 @@ The trade-off is a wider row for readers that need only core columns:
   fetch one heap tuple per matching row. A user's rows are scattered across
   pages anyway, so row width barely changes the pages they read.
 
-The widest metadata column is `routing_candidates` (`jsonb`), which only
-auto-routed requests carry. TOAST moves large values out of line, so it does
-not widen ordinary rows. If staging measurements show it dominates, a sparse
-side table holding only the rows that have candidates, keyed by
-`(id, created_at)`, is the fallback. It is not part of this plan.
+### Auto-routing decision columns
+
+22 metadata columns hold the auto-routing decision. Per
+`packages/usage-contracts/routing-metadata.md`, they are filled only for
+`kilo-auto/efficient` and `kilo-auto/frontier` requests. They are null on every
+other row, including the classifier's own billing rows.
+
+| Group | Columns |
+|---|---|
+| Routing mode | `fresh_pick_mode`, `routing_mode_setting`, `routing_mode_source`, `routing_mode_override` |
+| Fresh pick | `fresh_pick_model_id`, `fresh_pick_variant_id` |
+| Candidates | `routing_candidates` (`jsonb`, up to 10 objects), `routing_candidate_count` |
+| Labels | `task_type`, `subtask_type` |
+| Classifier output | `context_complexity`, `reasoning_complexity`, `risk_level`, `execution_mode`, `requires_tools` |
+| Decision | `routing_outcome`, `classification_source`, `switch_reason`, `model_switched`, `picked_model_id`, `picked_variant_id`, `routing_table_version_id` |
+
+`auto_model_id` (the requested auto tier, on any `kilo-auto/*` request) and
+`parent_session_id` (sent on manual usage too) are not auto-only. They stay in
+`microdollar_usage_v2`.
+
+**Rule.** A value from the auto-routing decision goes to
+`auto_routing_decision_v2`; everything else goes to `microdollar_usage_v2`.
+New routing fields, such as the custom-pool fields the contract plans, follow
+the same rule and never alter the ledger.
+
+**Why a companion table instead of null columns in the ledger.** Bytes are not
+the reason: a null costs one bit in the row header, so 22 null columns add
+about 3 bytes to each non-auto row. The reasons are these:
+
+- **Schema churn.** Routing work changes often. Each `ADD COLUMN` on the
+  partitioned ledger briefly locks the parent and every partition on the
+  hottest write path.
+- **Auto row width.** Auto rows would carry about 60 bytes of scalars plus the
+  candidates JSON.
+- **Ownership.** The routing work owns its table and can evolve it without
+  touching billing.
+
+**Table.** `auto_routing_decision_v2` has these properties:
+
+- Columns: `id` and `created_at`, the same as the usage row, plus the decision
+  columns.
+- Partitioned and named like v2, with the same partition bounds.
+- Primary key `(id, created_at)` and a BRIN index on `created_at`.
+- No foreign keys, following the ledger convention.
+- The writer inserts it in the same statement as the usage row, only when the
+  request carries a decision, and only when the usage insert returned a row.
+
+**Readers.** The join problem from two-table metadata is small here:
+
+| Reader | Columns used | Access |
+|---|---|---|
+| Request-log detail view | All decision columns, for display | One row by `(id, created_at)` |
+| Request-log list filters | `task_type`, `subtask_type` | Semi-join within the list's 1-hour window, applied to both tables |
+| `auto_routing_usage_hourly` builder | `task_type`, `subtask_type`, `routing_outcome`, `picked_*`, `routing_table_version_id` | Hash join within each slice's time window, applied to both tables. It scans only routing-cohort rows. |
+
+Core readers (billing, spend alerts, the general rollup) never touch it.
+
+**Candidates.** Nothing in PostgreSQL reads `routing_candidates` or
+`routing_candidate_count`; they are only written and checked on the way in.
+The per-request R2 object already archives routing diagnostics keyed by usage
+id, but it expires after 30 days. If 30 days is enough for the people working
+on auto-routing visibility, move candidates to that object and keep only
+`routing_candidate_count` in the companion table. This is an open question.
 
 ## Inventory
 
@@ -231,14 +294,14 @@ These do not write the ledger:
 | Spend-alert sweep | `apps/web/src/lib/spend-alerts/sweep.ts` (`dispatch-spend-alerts`, every 5 min) | created_at, primary | Recent (3 h) | Union both tables, each index-only. |
 | Spend-alert compute backfill | `apps/web/src/lib/spend-alerts/compute-backfill.ts` | created_at + scope | Bounded (30 d) | Union both. |
 | `usage_hourly` builder | `apps/web/src/lib/usage-hourly-rollup.ts` via `usage-analytics/request-source.ts` | created_at slices, primary | Recent; backfill by slice | The source helper returns id-keyed rows from both tables. See [Rollups](#rollups). |
-| `auto_routing_usage_hourly` builder | `apps/web/src/lib/routing-usage-hourly-rollup.ts` (manual or operator-triggered) | created_at slices | Recent, 30 d backfill | Same source helper. |
+| `auto_routing_usage_hourly` builder | `apps/web/src/lib/routing-usage-hourly-rollup.ts` (manual or operator-triggered) | created_at slices | Recent, 30 d backfill | Same source helper, joined to `auto_routing_decision_v2` within each slice's window. |
 | Usage analytics live tail and sales demo reads | `apps/web/src/lib/usage-analytics/query.ts` | created_at + scope | Recent (8 h tail); 30 d for demo orgs | Same source helper. |
 | Organization AI adoption interactions | `apps/web/src/lib/organizations/ai-adoption-interactions.ts`, `packages/web-shared/src/lib/organizations/organization-usage.ts` | organization, created_at | Recent (8 h tail); range for demo orgs | Union both. |
 | Daily-rollup repair `repairClaimedDailyUsageRollup` | `packages/web-shared/src/lib/ai-gateway/usage-daily-rollup-repairs.ts` (hourly cron) | owner, UTC day, primary | Bounded (one day, any age) | Union both. The repair recomputes from scratch, so it stays idempotent. |
 | `/api/up` | `apps/web/src/app/api/up/route.ts` | created_at, primary | Recent (5 min) | Union, then v2 only. |
 | Auto-routing benchmark production profile | `apps/web/src/app/api/internal/auto-routing-benchmark/production-profile/route.ts` | metadata created_at + auto model | Recent (6 h) | Union both. |
-| Request log list | `apps/web/src/lib/request-logs/request-log-queries.ts`, personal and organization routers | scope + 1 h window | Bounded (1 h window at any start) | Union both. A window can sit anywhere in retained history. |
-| Request log details | same | id + scope | Any age (by id) | Pass the row's `created_at` from the list. Fall back to an id-only probe of both tables, one primary-key descent per partition. |
+| Request log list | `apps/web/src/lib/request-logs/request-log-queries.ts`, personal and organization routers | scope + 1 h window | Bounded (1 h window at any start) | Union both. A window can sit anywhere in retained history. Task filters semi-join `auto_routing_decision_v2` within the same window. |
+| Request log details | same | id + scope | Any age (by id) | Pass the row's `created_at` from the list. Fall back to an id-only probe of both tables, one primary-key descent per partition. Routing fields come from one `auto_routing_decision_v2` row by `(id, created_at)`. |
 | Enkrypt request details | `apps/web/src/routers/organizations/organization-request-logs-router.ts` | id from `enkrypt_usage_v2.microdollar_usage_id` | Any age (by id) | Bound by the Enkrypt row's `created_at` (minted before the usage row), with the id-only fallback. |
 | Benchmark usage receipts | `packages/web-shared/src/lib/ai-gateway/handlers/benchmark-usage-receipts.ts` | `id IN (...)`, primary | Recent (by id) | Bound by the v7 id timestamp. The Worker mints these ids just before the call. |
 | Code review billing summary | `apps/web/src/lib/code-reviews/db/code-reviews.ts` | session + metadata created_at, primary | Bounded (review lifetime) | Union both; add `usage.created_at` bounds. |
@@ -251,7 +314,7 @@ These do not write the ledger:
 | Autocomplete metrics | `user-router.ts` `getAutocompleteMetrics` | user, model, period | Period, with `all` = **full** | Same as the profile chart. Filter on the stored `model` id for the autocomplete model, as the raw query filters on `model`, not `requested_model`. |
 | User balance recomputation | `apps/web/src/lib/user/recompute-balances.ts` (admin) | user, `ORDER BY created_at`, primary | **Full**, row order | Merge both tables in `created_at` order until archive. Then use a checkpoint (see [Full-history readers](#full-history-readers)). |
 | Organization balance recomputation | `apps/web/src/lib/recomputeOrganizationBalances.ts` (admin) | organization, `ORDER BY created_at`, primary | **Full**, row order | Same as the user recomputation. |
-| Admin raw usage (`microdollar_usage_view`) | `apps/web/src/app/admin/api/users/heuristic-analysis/raw/route.ts` | user, `since` up to `all`, paged | Period, with `all` = **full** | Replace the view with a two-table query. `all` becomes "retained history". |
+| Admin raw usage (`microdollar_usage_view`) | `apps/web/src/app/admin/api/users/heuristic-analysis/raw/route.ts` | user, `since` up to `all`, paged | Period, with `all` = **full** | Replace the view with a two-table query. `all` becomes "retained history". The generation id (`message_id`) comes from the R2 provider-metadata object, so it is shown only for rows from the last 30 days. |
 | Admin provider-metadata download | `apps/web/src/app/admin/api/provider-metadata/download/route.ts` | id / user / organization / range / session, keyset | **Full** in SQL | The R2 objects it fetches expire after 30 days (lifecycle rule in `packages/web-shared/AGENTS.md`), so bound the range to about 35 days and union both. |
 | Benchmark scoreboard | `services/auto-routing-benchmark/src/scoreboard/production.ts`, `scripts/scoreboard-prod.ts` (psql on a replica) | session, created_at windows | Bounded | Union both. |
 | One-off scripts | `apps/web/src/scripts/d2025-08-22_grant-sonic-usage-compensation.ts`, `scripts/usage/analyze-usage-metadata.ts` | various | Historic | Leave as is. They stop working when the old table is dropped, which is fine for completed one-off scripts. |
@@ -336,7 +399,7 @@ Joins through them should add a `created_at` bound so v2 can prune.
 |---|---|---|
 | `usage_hourly` | Raw usage + metadata in 5-minute slices. Hours older than 3 h with no `usage_hourly_hours` row are built newest first, from `USAGE_HOURLY_START`. | The request-source helper emits id-keyed rows from both tables. The old branch joins `usage_model`, `usage_provider` and `usage_project` (after the existing missing-value insert) and `kilocode_users`/`organizations`. The v2 branch reads ids directly from one table, with no metadata join. |
 | `usage_daily` | `usage_hourly` only | None. |
-| `auto_routing_usage_hourly` | Same source helper, routing cohort | Same as `usage_hourly`. It still takes the account-erasure lock. |
+| `auto_routing_usage_hourly` | Same source helper, routing cohort | Same as `usage_hourly`, plus a join to `auto_routing_decision_v2` with the slice's window on both tables. It still takes the account-erasure lock. |
 | `spend_alert_hourly` | Raw usage `created_at` range, plus `compute_usage_charge` | Union both tables. The v2 branch keys by numeric ids and maps them back to the scope keys the alert tables store, or the scope key changes in the same PR. |
 | `microdollar_usage_daily` | The repair queue re-sums one owner-day from raw usage | Union both tables. Drop the FK (see [Foreign keys](#foreign-keys)). |
 
@@ -357,7 +420,7 @@ clock:
 | Row's `created_at` | Destination |
 |---|---|
 | `< C` | old `microdollar_usage` and `microdollar_usage_metadata` |
-| `>= C` | `microdollar_usage_v2` (one row) |
+| `>= C` | `microdollar_usage_v2`, plus `auto_routing_decision_v2` for auto-routed requests |
 
 Readers never filter by `C`. They read both tables with the requested window,
 so routing can change, for example on rollback, without hiding committed rows.
@@ -406,7 +469,9 @@ rejected with a permanent error.
 ### Insert path for v2
 
 The v2 branch keeps today's single CTE statement for the ledger rows. These
-changes apply:
+changes apply. The generation id goes into the R2 provider-metadata object
+instead of the row; it is already known when that object is uploaded after the
+response.
 
 1. **Transaction.** Set `isolationLevel: 'read committed'` explicitly. Today the
    transaction inherits the database default.
@@ -521,20 +586,20 @@ guarantee and the age bound.
   - The month-aligned invariant no longer holds for `[C, C')`. Re-establish it
     before the optional copy: move those v2 rows back, or choose the copy
     boundary after `C'`.
-- **Phase 1 schema rollback.** Drop the empty v2 table. Re-adding the FK is
+- **Phase 1 schema rollback.** Drop the empty v2 tables. Re-adding the FK is
   possible with `NOT VALID` and then `VALIDATE`, but only if no v2 ids were
   enqueued.
 
 ## Partition management
 
 - **Partitions.**
-  - Names: `microdollar_usage_v2_YYYY_MM`.
+  - Names: `microdollar_usage_v2_YYYY_MM` and `auto_routing_decision_v2_YYYY_MM`.
   - Bounds: UTC with an explicit `+00` offset, as in migration `0437`.
   - No default partition. One would block `DETACH PARTITION CONCURRENTLY`, and
     the cron already keeps three months ahead.
 - **Creation.**
   - The Phase 1 migration creates `month(C)` and the two months after it.
-  - Add `microdollar_usage_v2` to `apps/web/src/lib/usage-partitions.ts`.
+  - Add both tables to `apps/web/src/lib/usage-partitions.ts`.
   - The cron runs `CREATE TABLE ... PARTITION OF`, which briefly takes
     `ACCESS EXCLUSIVE` on the parent, and today it sets no `lock_timeout`. On
     this hot table, add `SET lock_timeout` with bounded retries, or create a
@@ -554,10 +619,11 @@ guarantee and the age bound.
   that STS Stage 2 already tracks. v2 adds no new kind of problem but doubles
   the exposure.
 - **`ANALYZE`.**
-  - On PostgreSQL 15, `ANALYZE` on the parent re-samples every partition, up
+  - On PostgreSQL 15, `ANALYZE` on a parent re-samples every partition, up
     to `300 × default_statistics_target` pages each, within one shared weekly
     720 s budget and a 300 s per-statement cap.
-  - Phase 1 must measure the parent on staging. The cost grows by one
+  - Phase 1 must measure both parents on staging. `auto_routing_decision_v2`
+    holds only auto-routed rows, so the ledger dominates. The cost grows by one
     partition a month.
   - If it outgrows the budget, there are three options:
     - give the ledger its own cron run
@@ -584,7 +650,7 @@ Every step follows `packages/db/AGENTS.md`.
 
 | Step | Locks | Replica and WAL impact | Safeguard |
 |---|---|---|---|
-| Create the v2 parent, partitions and indexes | Only new objects | Negligible (empty tables) | First-transaction `DO` block that skips when the first object exists. Plain `CREATE INDEX` on the empty parent. |
+| Create the v2 parents, partitions and indexes | Only new objects | Negligible (empty tables) | First-transaction `DO` block that skips when the first object exists. Plain `CREATE INDEX` on the empty parent. |
 | Drop the repair FK | `microdollar_usage_daily_repairs` and `microdollar_usage` | None | Own transaction, `SET LOCAL lock_timeout`, bounded retry, `IF EXISTS` (as `0438_drop_legacy_enkrypt_usage.sql`). |
 | Monthly partition creation | `ACCESS EXCLUSIVE` on the parent, briefly | Negligible | `lock_timeout` with retry, or standalone table plus `ATTACH`. |
 | `has_usage` backfill | Row locks on `kilocode_users` | Proportional to the number of users | Batches keyed by user id, sleeps between batches, watch `pg_stat_replication` replay lag, resumable. |
@@ -598,11 +664,13 @@ Run this only if a reader needs N months of raw rows after the archive. Start
 after `C + W`, so the old table is frozen. Work newest first, from `month(C) - 1`:
 
 1. `CREATE TABLE microdollar_usage_v2_YYYY_MM (LIKE microdollar_usage_v2)` with
-   the storage parameters.
+   the storage parameters, and the same for `auto_routing_decision_v2`.
 2. Load the month with `INSERT ... SELECT` from the old usage table, left-joined
-   to old metadata on `id` with the same month's `created_at` window. Work in
-   throttled `(created_at, id)` batches, resolving numeric and lookup ids. Pause while
-   replica replay lag is above a threshold.
+   to old metadata on `id`. Match metadata whose `created_at` is in the same
+   month's window or is null; sales demo metadata has no `created_at`. Work in
+   throttled `(created_at, id)` batches, resolving numeric and lookup ids, and
+   load the decision columns of auto-routed rows into the companion table.
+   Pause while replica replay lag is above a threshold.
 3. Build the primary key and every index of the parent after loading. They
    must be equivalent to the parent's indexes, because `ATTACH` builds any
    missing one while holding `ACCESS EXCLUSIVE` on the child. Use
@@ -644,8 +712,8 @@ These PRs change no schema:
 
 One migration PR:
 
-- Create `microdollar_usage_v2`, with its partitions from `month(C)`, storage
-  parameters and indexes.
+- Create `microdollar_usage_v2` and `auto_routing_decision_v2`, with their
+  partitions from `month(C)`, storage parameters and indexes.
 - Drop the repair FK in its own transaction.
 - Add partition provisioning to the `usage-partition-maintenance` cron.
 - Extend `schema.test.ts` with the partition key, primary key names, storage
@@ -745,3 +813,9 @@ Wait until `C + W`.
    can fail the write forever.
 9. **`ANALYZE` budget.** If the staging measurement exceeds the weekly budget,
    which mitigation is preferred?
+10. **Routing candidates.** Does anyone need `routing_candidates` for longer
+    than the 30-day R2 retention? If not, it moves to the R2 provider-metadata
+    object and leaves PostgreSQL.
+11. **Generation id retention.** Moving `message_id` to R2 limits it to 30 days
+    for requests without an `api_request_log_2` row. Does any support,
+    billing-dispute or provider-reconciliation process need it longer?

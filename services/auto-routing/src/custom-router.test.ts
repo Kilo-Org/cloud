@@ -777,10 +777,7 @@ describe('public custom router decide', () => {
     const altModel = 'openai/gpt-5-mini';
     findCustomRouter.mockResolvedValue(
       customRouter({
-        entries: [
-          sonnet,
-          { kind: 'gateway', model: altModel, variants: [] },
-        ],
+        entries: [sonnet, { kind: 'gateway', model: altModel, variants: [] }],
       })
     );
     customTable = table({

@@ -64,7 +64,14 @@ export type IssueCodeInput = {
  */
 export type IssueCodeResult =
   | { outcome: 'issued'; orgRole: UtsOrgRole | null }
-  | { outcome: 'access_denied' | 'consent_required' | 'grant_limit' | 'invalid_scope' | 'rate_limited' };
+  | {
+      outcome:
+        | 'access_denied'
+        | 'consent_required'
+        | 'grant_limit'
+        | 'invalid_scope'
+        | 'rate_limited';
+    };
 
 /** `scopes` and `resources` null mean "not named in the request". */
 type TokenSelection = { scopes: readonly string[] | null; resources: readonly string[] | null };

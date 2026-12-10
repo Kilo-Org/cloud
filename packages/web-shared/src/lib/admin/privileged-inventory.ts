@@ -1190,7 +1190,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' },
       {
         snippet: 'if(internalBot&&user&&(!user.is_bot||user.is_admin||user.is_super_admin))',
-        use: 'prefilter',
+        use: 'guard',
       },
     ],
   },

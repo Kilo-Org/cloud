@@ -116,8 +116,11 @@ they become 502 errors.
 
 ## Definition rules
 
-- **`internal_id` is required in practice.** The gateway sets the upstream `model` to
-  `internal_id`, or deletes `model` when it is unset. It overrides `extra_body.model`.
+- **`internal_id`** is the upstream model id, and almost every upstream needs it. The gateway sets
+  the upstream `model` to `internal_id`, or deletes `model` when it is unset, after merging
+  `extra_body`, so `extra_body.model` never reaches the upstream. Leave it unset only for the rare
+  upstream that takes the model from the URL and does not need `model` in the body; then put the
+  full endpoint URL in `base_url` with `disable_url_suffix`.
 - **`base_url`** is the API root, without a trailing slash; the gateway appends
   `/chat/completions`, `/responses`, or `/messages` and does not normalize slashes. Set
   `disable_url_suffix` only when `base_url` is the full endpoint URL. Production requires HTTPS

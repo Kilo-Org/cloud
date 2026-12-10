@@ -13,6 +13,7 @@ import {
   flowBinder,
   logSignInOutcome,
   lazyImportRefusal,
+  provedSignupJa4,
   readForm,
   refusalPage,
   returnPathOf,
@@ -415,7 +416,7 @@ export async function handleEmailRequest(
       );
     }
     if (result.outcome === 'redeemed_email') {
-      const resolved = await completeRedeemedEmail(methods, result, 'email_code', {
+      const resolved = await completeRedeemedEmail(request, methods, result, 'email_code', {
         environment,
         network,
         sessionTokenHash,
@@ -534,7 +535,7 @@ export async function handleEmailRequest(
     );
   }
   if (result.outcome === 'redeemed_email') {
-    const resolved = await completeRedeemedEmail(methods, result, 'email_link', {
+    const resolved = await completeRedeemedEmail(request, methods, result, 'email_link', {
       environment,
       network,
       sessionTokenHash,
@@ -581,6 +582,7 @@ export async function handleEmailRequest(
 }
 
 async function completeRedeemedEmail(
+  request: Request,
   methods: SignInMethods,
   proof: RedeemedEmail,
   method: ResolvedEmailSignIn['method'],
@@ -599,6 +601,7 @@ async function completeRedeemedEmail(
         // skips its own Turnstile only when the redeemed challenge's start passed one: a native
         // start proved the device instead, so its card still runs the check.
         if (resolved.outcome === 'missing' && methods.create !== undefined) {
+          const vercelJa4 = await provedSignupJa4(request, methods, proof.returnTo);
           const pending = await methods.store(store =>
             store.beginSignUp({
               environment: methods.config.environment,
@@ -613,6 +616,7 @@ async function completeRedeemedEmail(
               hostedDomain: null,
               name: null,
               imageUrl: null,
+              ...(vercelJa4 === undefined ? {} : { vercelJa4 }),
             })
           );
           return signUpRedirect(pending);

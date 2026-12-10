@@ -17,6 +17,7 @@ import {
   UTS_PAT_LOOKUP_PATH,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
+  UTS_SIGNUP_JA4_SCOPE,
   UTS_SUBJECT_OPERATIONS,
   UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
@@ -107,6 +108,30 @@ describe('deployed STS callers', () => {
       });
     }
   });
+
+  it.each(['staging', 'production'] as const)(
+    'admits only an exact Web sign-up JA4 credential in %s',
+    async environment => {
+      const { serviceTokens } = callers(environment);
+      const scope = UTS_SIGNUP_JA4_SCOPE;
+      const web = await stsToken('web', scope, { environment });
+      expect(await serviceTokens(`Bearer ${web}`, scope)).toEqual({
+        status: 'verified',
+        workload: 'web',
+      });
+      const other = await stsToken('cloud-agent-next', scope, { environment });
+      expect(await serviceTokens(`Bearer ${other}`, scope)).toEqual({
+        status: 'workload_refused',
+        workload: 'cloud-agent-next',
+      });
+      const broader = await stsToken('web', `${scope} ${UTS_ACCOUNT_CHECK_SCOPE}`, {
+        environment,
+      });
+      expect(await serviceTokens(`Bearer ${broader}`, scope)).not.toMatchObject({
+        status: 'verified',
+      });
+    }
+  );
 
   it('refuses a missing credential, another scope, another audience and a foreign key', async () => {
     const { serviceTokens } = callers('staging');

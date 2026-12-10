@@ -37,6 +37,7 @@ import { authorizationServerMetadata } from '../../src/metadata/authorization-se
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import { s256Challenge } from '../../src/oauth/pkce';
 import { signInHandoff } from '../../src/signin/handoff';
+import { signupJa4HashOfReturn } from '../../src/signin/signup/ja4';
 import { browserSessionHandleOfExchange, randomCredential } from '../../src/token/credentials';
 import {
   errorOf,
@@ -1481,6 +1482,43 @@ describe('authorize for kilo-web', () => {
     expect(tampered?.headers.get('Location')).toBeNull();
     expect(handoff).toHaveBeenCalledTimes(1);
     expect(signIn.calls).toEqual([]);
+  });
+
+  it('binds only a valid Web authorization GET that hands off to sign-in', async () => {
+    const signIn = fakeSignIn();
+    const bind = vi.fn(async (_txHash: Uint8Array, _binderHash: Uint8Array) => true);
+    const deps = oauthDeps(fakeGrants().access, {
+      config: cutover,
+      web: webDeps(fakeSessions()),
+      handoff: signInHandoff(
+        {
+          ...signIn.deps,
+          methods: { ...signIn.deps.methods, signupJa4: { bind, read: async () => undefined } },
+        },
+        null
+      ),
+    });
+    const url = new URL(authorizeUrl({ state: randomCredential() }));
+    const invalid = new URL(url);
+    invalid.searchParams.set('redirect_uri', 'https://other.invalid/api/auth/uts/callback');
+    expect((await handleOAuthRequest(new Request(invalid), '/authorize', deps))?.status).toBe(400);
+    const post = await handleOAuthRequest(new Request(url, { method: 'POST' }), '/authorize', deps);
+    expect(post?.headers.get('Set-Cookie')).toBeNull();
+    expect(bind).not.toHaveBeenCalled();
+
+    const shown = await handleOAuthRequest(new Request(url), '/authorize', deps);
+    expect(shown?.status).toBe(200);
+    expect(shown?.headers.get('Set-Cookie')).toMatch(
+      /^__Host-uts_sja4_[0-9a-f]{32}=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=None$/
+    );
+    expect(bind).toHaveBeenCalledExactlyOnceWith(
+      await signupJa4HashOfReturn(config, `/authorize${url.search}`),
+      expect.any(Uint8Array)
+    );
+    bind.mockResolvedValue(false);
+    const reloaded = await handleOAuthRequest(new Request(url), '/authorize', deps);
+    expect(reloaded?.status).toBe(200);
+    expect(reloaded?.headers.get('Set-Cookie')).toBeNull();
   });
 
   it.each([

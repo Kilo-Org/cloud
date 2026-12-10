@@ -490,22 +490,51 @@ it('migration 0463 drops the unused abuse classification index', async () => {
   expect(result.rows).toEqual([{ index: null }]);
 });
 
-it('migration 0462 builds the production microdollar_usage indexes, including INCLUDE columns', async () => {
-  const result = await schemaTestDb.db.execute<{ indexdef: string; indisvalid: boolean }>(sql`
-    SELECT pg_get_indexdef(x.indexrelid) AS indexdef, x.indisvalid
-    FROM pg_index x
-    WHERE x.indexrelid IN (
-      to_regclass('public.idx_kilo_user_id_abuse_agg1'),
-      to_regclass('public.idx_microdollar_usage_org_created_at')
-    )
-    ORDER BY 1
+it('migration 0464 drops the abuse classification column and the index that carried it', async () => {
+  const result = await schemaTestDb.db.execute<{
+    agg_index: string | null;
+    usage_column: boolean;
+    view_column: boolean;
+    has_usage_default: string | null;
+    has_usage_not_null: boolean | null;
+  }>(sql`
+    SELECT
+      to_regclass('public.idx_kilo_user_id_abuse_agg1')::text AS agg_index,
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'microdollar_usage'
+          AND column_name = 'abuse_classification'
+      ) AS usage_column,
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'microdollar_usage_view'
+          AND column_name = 'abuse_classification'
+      ) AS view_column,
+      (SELECT column_default FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'kilocode_users'
+          AND column_name = 'has_usage') AS has_usage_default,
+      (SELECT is_nullable = 'NO' FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'kilocode_users'
+          AND column_name = 'has_usage') AS has_usage_not_null
   `);
   expect(result.rows).toEqual([
     {
-      indexdef:
-        'CREATE INDEX idx_kilo_user_id_abuse_agg1 ON public.microdollar_usage USING btree (kilo_user_id) INCLUDE (cost, abuse_classification, created_at)',
-      indisvalid: true,
+      agg_index: null,
+      usage_column: false,
+      view_column: false,
+      has_usage_default: 'false',
+      has_usage_not_null: true,
     },
+  ]);
+});
+
+it('migration 0462 builds the production microdollar_usage organization index', async () => {
+  const result = await schemaTestDb.db.execute<{ indexdef: string; indisvalid: boolean }>(sql`
+    SELECT pg_get_indexdef(x.indexrelid) AS indexdef, x.indisvalid
+    FROM pg_index x
+    WHERE x.indexrelid = to_regclass('public.idx_microdollar_usage_org_created_at')
+  `);
+  expect(result.rows).toEqual([
     {
       indexdef:
         'CREATE INDEX idx_microdollar_usage_org_created_at ON public.microdollar_usage USING btree (organization_id, created_at) WHERE (organization_id IS NOT NULL)',

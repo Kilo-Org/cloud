@@ -8,11 +8,8 @@ import type { HeuristicAnalysisResponse } from '../types';
 import { parseTimeWindow, timeWindowToInterval } from '../timeWindow';
 
 // A later migration drops these view columns, so this route must not select them.
-const {
-  cache_discount: _cacheDiscount,
-  abuse_classification: _abuseClassification,
-  ...selectedUsageColumns
-} = getViewSelectedFields(microdollar_usage_view);
+const { cache_discount: _cacheDiscount, ...selectedUsageColumns } =
+  getViewSelectedFields(microdollar_usage_view);
 
 export async function GET(request: NextRequest): Promise<NextResponse<HeuristicAnalysisResponse>> {
   const { authFailedResponse } = await getUserFromAuth({ adminOnly: true });

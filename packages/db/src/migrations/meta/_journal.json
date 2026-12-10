@@ -3249,6 +3249,13 @@
       "when": 1796915321703,
       "tag": "0463_drop_idx_abuse_classification",
       "breakpoints": true
+    },
+    {
+      "idx": 464,
+      "version": "7",
+      "when": 1796917659210,
+      "tag": "0464_usage_first_flag_drop_abuse_classification",
+      "breakpoints": true
     }
   ]
 }

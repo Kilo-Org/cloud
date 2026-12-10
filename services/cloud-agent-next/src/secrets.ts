@@ -1,7 +1,10 @@
 import {
   SecretUnavailableError,
+  readLegacyBinding,
+  secretsSource as sharedSecretsSource,
   workerSecretsFor,
   type BundleBinding,
+  type LegacySecretValue,
   type SecretUnavailableReason,
   type Secrets,
   type SecretsExecutionContext,
@@ -61,9 +64,6 @@ type BindingName =
   | (typeof BINDINGS)[CloudAgentNextSecretName]
   | (typeof STORE_BINDINGS)[CloudAgentNextStoreSecretName];
 
-/** A Secrets Store binding, or the plain Worker secret, which arrives as its own string. */
-type LegacySecretValue = string | { get(): Promise<string> };
-
 /**
  * `ENVIRONMENT` fixes the deployed source: `production` reads the bundle over the `STS` service
  * binding and never the legacy binding. Every other environment (the `dev` block, local
@@ -86,9 +86,11 @@ export type SecretsSource = 'secrets-store' | 'sts';
 export function secretsSource(
   env: Pick<CloudAgentNextSecretsEnv, 'ENVIRONMENT' | 'SECRETS_SOURCE'>
 ): SecretsSource {
-  if (env.ENVIRONMENT === 'production') return 'sts';
-  const source = env.SECRETS_SOURCE ?? 'secrets-store';
-  if (source !== 'secrets-store' && source !== 'sts') {
+  const source = sharedSecretsSource({
+    ENVIRONMENT: env.ENVIRONMENT,
+    SECRETS_SOURCE: env.SECRETS_SOURCE ?? 'secrets-store',
+  });
+  if (source === undefined) {
     throw new Error('SECRETS_SOURCE must be either "secrets-store" or "sts"');
   }
   return source;
@@ -149,12 +151,7 @@ export async function readCloudAgentNextSecret(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   if (secretsSource(env) === 'sts') return readBundleSecret(env, name, ctx);
-  const bindingName = BINDINGS[name];
-  const value = env[bindingName];
-  if (value === undefined) {
-    throw new Error(`${bindingName} is not configured`);
-  }
-  return typeof value === 'string' ? value : value.get();
+  return readLegacyBinding(env, BINDINGS[name]);
 }
 
 /**
@@ -185,12 +182,7 @@ export async function readCloudAgentNextStoreSecret(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   if (secretsSource(env) === 'sts') return readBundleSecret(env, name, ctx);
-  const bindingName = STORE_BINDINGS[name];
-  const value = env[bindingName];
-  if (value === undefined) {
-    throw new Error(`${bindingName} is not configured`);
-  }
-  return typeof value === 'string' ? value : value.get();
+  return readLegacyBinding(env, STORE_BINDINGS[name]);
 }
 
 const ATTACHMENTS_ACCESS_KEY_ID = 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID';

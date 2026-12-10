@@ -465,10 +465,6 @@ describe('cliSessionsV2.worktreeParent', () => {
 });
 
 describe('Cloud Agent personal runtime reads with a live UTS browser session', () => {
-  const flag = 'CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER';
-  const originalFlag = process.env[flag];
-  const pendingFlag = 'CLOUD_AGENT_PENDING_INTERACTIONS_TOKEN_ISSUER';
-  const originalPendingFlag = process.env[pendingFlag];
   const sid = randomUUID();
   const handle = 'A'.repeat(43);
   const issuer = 'http://127.0.0.1:8800';
@@ -542,8 +538,6 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
   }
 
   beforeEach(async () => {
-    process.env[flag] = 'uts';
-    delete process.env[pendingFlag];
     mockBrowserSetup.mockReturnValue({
       issuer,
       environment: 'development',
@@ -561,10 +555,6 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
 
   afterEach(() => {
     jest.restoreAllMocks();
-    if (originalFlag === undefined) delete process.env[flag];
-    else process.env[flag] = originalFlag;
-    if (originalPendingFlag === undefined) delete process.env[pendingFlag];
-    else process.env[pendingFlag] = originalPendingFlag;
   });
 
   it('sends one exact unbatched getSession GET per router operation and returns the same data', async () => {
@@ -609,7 +599,6 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
 
     // The selector no longer exists: a scoped browser session takes the UTS arm regardless,
     // so the second round mints and fetches exactly like the first.
-    delete process.env[flag];
     await expect(
       caller.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
     ).resolves.toEqual(parent);
@@ -818,7 +807,6 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     'keeps pending interactions on legacy issuance for %s',
     async cohort => {
       await insertAnchor();
-      process.env[pendingFlag] = 'uts';
       const ctx =
         cohort === 'legacy browser'
           ? { user, headersList: new Headers({ cookie: 'legacy' }) }
@@ -839,8 +827,6 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
 
   it('selects a separate pending-interactions scope and does not downgrade on denial', async () => {
     await insertAnchor();
-    delete process.env[flag];
-    process.env[pendingFlag] = 'uts';
     mockMint.mockResolvedValue({ kind: 'ok', value: await tokenFor(pendingScope) });
     const fetch = jest
       .spyOn(globalThis, 'fetch')
@@ -869,7 +855,6 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
 
   it('checks pending-interactions ownership before opening either credential path', async () => {
     await insertAnchor({ kilo_user_id: OTHER_USER_ID });
-    process.env[pendingFlag] = 'uts';
     await expect(
       createCaller(browser()).getPendingInteractions({ cloudAgentSessionId: ANCHOR_SESSION_ID })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });

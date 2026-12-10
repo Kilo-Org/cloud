@@ -10,7 +10,7 @@ import {
 import {
   createInternalServiceReceiver,
   type InternalReceiverEnv,
-  type InternalRouteContract,
+  type LegacyInternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { logger } from './util/logger';
 import { readKiloChatInternalApiSecret } from './secrets';
@@ -33,7 +33,7 @@ export const POST_AS_USER_PATH = '/internal/v1/post-message-as-user';
 const POST_AS_USER_ROUTE_LABEL = 'post_message_as_user';
 
 /** The receiver's route contract: one scope, the one workload, the legacy shared-secret header. */
-const POST_AS_USER_ROUTE: InternalRouteContract = {
+const POST_AS_USER_ROUTE: LegacyInternalRouteContract = {
   label: POST_AS_USER_ROUTE_LABEL,
   scope: POST_AS_USER_STS.scope,
   workloads: [POST_AS_USER_WORKLOAD],

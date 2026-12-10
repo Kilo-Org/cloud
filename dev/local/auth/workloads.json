@@ -1,35 +1,15 @@
 {
-  "auto-routing": {
-    "secrets": [
-      "AUTO_ROUTING_DECISION_SECRET",
-      "INTERNAL_API_SECRET",
-      "OPENROUTER_API_KEY",
-      "NEXTAUTH_SECRET"
-    ],
+  "dev-stack": {
+    "secrets": [],
     "scopes": [
-      "auto-routing-benchmark:routing-tables.read",
-      "auto-routing-benchmark:client-eval.execute",
-      "web:usage.classifier.record",
-      "ai-gateway:auto-routing.denied-models.read"
-    ]
-  },
-  "auto-routing-benchmark": {
-    "secrets": ["BENCHMARK_CASE_CAPABILITY_SECRET", "INTERNAL_API_SECRET", "OPENROUTER_API_KEY"],
-    "scopes": [
-      "web:auto-routing.pool-pins.write",
-      "web:usage.receipts.read",
-      "web:auto-routing.production-profile.read",
-      "web:usage.benchmark-grader.record",
-      "uts:bot-token.mint"
-    ]
-  },
-  "kilo-code-review-worker": {
-    "secrets": ["INTERNAL_API_SECRET", "CODE_REVIEW_CALLBACK_TOKEN_SECRET"],
-    "scopes": [
-      "web:code-review.status-callback",
+      "fake-llm:fixture.control",
       "cloud-agent-next:session.prepare",
       "cloud-agent-next:session.update",
-      "cloud-agent-next:balance.bypass"
+      "cloud-agent-next:balance.bypass",
+      "cloud-agent-e2e:allocation.inspect",
+      "cloud-agent-e2e:callbacks.mint",
+      "cloud-agent-e2e:callbacks.read",
+      "cloud-agent-e2e:callbacks.delete"
     ]
   },
   "git-token-service-dev": {
@@ -49,167 +29,22 @@
     "secrets": ["NEXTAUTH_SECRET"],
     "scopes": []
   },
-  "kilo-mcp": {
-    "secrets": [],
-    "scopes": ["uts:token-exchange"]
+  "ai-gateway": {
+    "secrets": ["OPENROUTER_API_KEY"]
   },
-  "kiloclaw-billing": {
-    "secrets": ["INTERNAL_API_SECRET"],
-    "scopes": []
+  "auto-routing": {
+    "secrets": ["INTERNAL_API_SECRET"]
   },
-  "security-auto-analysis": {
-    "secrets": [],
-    "scopes": ["web:security-notifications.lifecycle", "cloud-agent-next:session.prepare"]
-  },
-  "cloudflare-security-sync": {
-    "secrets": [],
-    "scopes": ["web:security-notifications.dispatch"]
-  },
-  "cloudflare-webhook-agent-ingest": {
-    "secrets": [],
-    "scopes": ["cloud-agent-next:session.prepare", "cloud-agent-next:balance.bypass"]
-  },
-  "session-ingest": {
-    "secrets": ["NEXTAUTH_SECRET", "INTERNAL_API_SECRET", "SESSION_SHARE_JWT_SECRET"],
-    "scopes": ["session-sync:hosted-lifecycle.write", "session-sync:summaries.read"]
-  },
-  "session-sync": {
-    "secrets": ["SESSION_SYNC_SECRET", "NEXTAUTH_SECRET"],
-    "scopes": []
-  },
-  "user-data-export": {
-    "secrets": ["NEXTAUTH_SECRET"],
-    "scopes": ["web:user-data-exports.ready"]
+  "auto-routing-benchmark": {
+    "secrets": ["INTERNAL_API_SECRET"]
   },
   "cloud-agent-next": {
-    "secrets": ["AGENT_ENV_VARS_PRIVATE_KEY"],
-    "scopes": [
-      "web:byoc-credentials.read",
-      "web:byoc-credentials.write",
-      "web:hosted-workspace-pull-requests.refresh",
-      "web:bot-session.callback",
-      "web:cloud-agent-bot.authorize",
-      "uts:discord-stream.register",
-      "uts:discord-stream.redeem",
-      "web:security-analysis.callback",
-      "web:code-review.agent-callback",
-      "webhook-agent-ingest:execution.callback",
-      "security-auto-analysis:analysis.callback",
-      "security-auto-analysis:remediation.callback",
-      "uts:runtime-handle.issue",
-      "uts:runtime-handle.verify",
-      "uts:preview-session.issue",
-      "uts:preview-session.verify",
-      "uts:token-exchange",
-      "uts:delegation-renew",
-      "uts:sandbox-grant.issue",
-      "uts:sandbox-token.mint",
-      "uts:sandbox-pats.lookup",
-      "session-sync:hosted-lifecycle.write",
-      "session-sync:summaries.read"
-    ]
+    "scopes": ["uts:sandbox-grant.issue", "uts:sandbox-token.mint"]
   },
-  "uts": {
-    "secrets": [
-      "DEVICE_USER_CODE_KEY",
-      "SIGNIN_EMAIL_HASH_KEY",
-      "SIGNIN_GOOGLE_CLIENT_SECRET",
-      "SIGNIN_LINKEDIN_CLIENT_SECRET",
-      "UTS_RUNTIME_DELEGATION_PEPPER"
-    ],
-    "scopes": [
-      "web:uts-sign-in.resolve",
-      "web:uts-sign-in.create",
-      "web:uts-sso.resolve",
-      "web:uts-orgs.list"
-    ]
+  "kilo-code-review-worker": {
+    "secrets": ["INTERNAL_API_SECRET"]
   },
-  "web": {
-    "secrets": ["UTS_KILO_WEB_CLIENT_KEY", "GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY"],
-    "scopes": [
-      "uts-feed:revocation.read",
-      "uts:accounts.import",
-      "uts:accounts.read",
-      "uts:token-exchange",
-      "uts:workflow-token.mint",
-      "uts:discord-stream.issue",
-      "uts:signup-ja4.write",
-      "user-data-export:internal.dispatch",
-      "user-data-export:internal.download",
-      "model-eval-ingest:internal.call",
-      "security-auto-analysis:internal.call",
-      "security-sync:manual-sync.enqueue",
-      "security-sync:dismiss-finding.enqueue",
-      "session-sync:internal.call",
-      "session-sync:summaries.read",
-      "kilo-chat:messages.post-as-user",
-      "session-ingest:session-access.invalidate",
-      "session-ingest:device-sessions.close",
-      "event-service:device-sessions.close",
-      "o11y:alerting.read",
-      "o11y:alerting.write",
-      "o11y:api-metrics.write",
-      "cloud-agent-next:session.prepare",
-      "cloud-agent-next:session.cleanup",
-      "cloud-agent-next:balance.bypass",
-      "auto-routing:admin.read",
-      "auto-routing:admin.write",
-      "auto-routing-benchmark:admin.read",
-      "auto-routing-benchmark:admin.write",
-      "git-token-service:github-user-authorizations.disconnect",
-      "git-token-service:github-user-authorizations.token",
-      "git-token-service:gitlab-credentials.resolve",
-      "git-token-service:bitbucket.repositories.read",
-      "git-token-service:bitbucket.workspace-access-token",
-      "git-token-service:bitbucket.pull-request.read",
-      "git-token-service:bitbucket.webhooks.ensure",
-      "git-token-service:bitbucket.webhooks.delete",
-      "auto-routing-benchmark:routing-tables.read",
-      "code-review:review.dispatch",
-      "code-review:review.status-read",
-      "code-review:review.cancel",
-      "code-review:review.retry-fresh",
-      "notifications:internal.call"
-    ]
-  },
-  "ai-gateway": {
-    "secrets": ["OPENROUTER_API_KEY"],
-    "scopes": [
-      "uts-feed:revocation.read",
-      "o11y:api-metrics.write",
-      "auto-routing:decide",
-      "auto-routing-benchmark:routing-tables.read",
-      "uts:bot-keys.lookup",
-      "web:usage.region-handoff.record"
-    ]
-  },
-  "dev-stack": {
-    "secrets": [],
-    "scopes": [
-      "fake-llm:fixture.control",
-      "cloud-agent-next:session.prepare",
-      "cloud-agent-next:session.update",
-      "cloud-agent-next:balance.bypass",
-      "cloud-agent-e2e:allocation.inspect",
-      "cloud-agent-e2e:callbacks.mint",
-      "cloud-agent-e2e:callbacks.read",
-      "cloud-agent-e2e:callbacks.delete"
-    ]
-  },
-  "event-service": {
-    "secrets": ["NEXTAUTH_SECRET"],
-    "scopes": []
-  },
-  "notifications": {
-    "secrets": [
-      "NOTIFICATIONS_APNS_PRIVATE_KEY",
-      "NOTIFICATIONS_EXPO_ACCESS_TOKEN",
-      "NEXTAUTH_SECRET"
-    ],
-    "scopes": ["web:glanceable-snapshot.read", "uts:grants.live.read"]
-  },
-  "container-usage-meter": {
-    "secrets": [],
-    "scopes": ["web:compute-balance-alert.send"]
+  "session-ingest": {
+    "secrets": ["INTERNAL_API_SECRET"]
   }
 }

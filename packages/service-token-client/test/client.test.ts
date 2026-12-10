@@ -11,7 +11,7 @@ import {
   createServiceTokens,
   type MintTransport,
 } from '../src/client';
-import { ServiceTokenError } from '../src/errors';
+import { ServiceTokenError, ServiceTokenTransportError } from '../src/errors';
 
 const ATTEMPT_TIMEOUT_MS = 10_000;
 const START = Date.UTC(2026, 10, 26, 12, 0, 0);
@@ -429,7 +429,9 @@ describe('failures', () => {
       throw new Error('network');
     });
     expect((await settleError(client(transport).get(WEB))).reason).toBe('unavailable');
-    const malformed = scripted(() => ({ status: 'ok' }) as MintResult);
+    const malformed = scripted(() => {
+      throw new ServiceTokenTransportError('malformed_response', 'broken contract');
+    });
     expect((await settleError(client(malformed.transport).get(WEB))).reason).toBe('unavailable');
   });
 

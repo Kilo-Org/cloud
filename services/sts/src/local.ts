@@ -4,17 +4,23 @@ import {
   JWKS_PATH,
   LOCAL_STS_ISSUER,
   STS_BUNDLE_HTTP_PATH,
-  STS_SCOPE_REGISTRY,
   STS_TOKEN_HTTP_PATH,
-  scopeAudience,
+  WorkloadNameSchema,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import workloads from '../../../dev/local/auth/workloads.json';
+import overrides from '../../../dev/local/auth/workloads.json';
 import { SecretsBroker as Broker, serveWorkerCall, serveWorkerMint } from './broker';
 import { BundleDO as BrokerBundle } from './dos/BundleDO';
 import { RefresherDO as BrokerRefresher } from './dos/RefresherDO';
 import { MANAGER_JWKS_PATH, readConfig, type Env } from './env';
 import { bundleResponse, handleRequest, mintResponse, readCappedText } from './http';
+import { policyIndex } from './policy';
+import {
+  LocalWorkloadOverridesSchema,
+  buildLocalWorkloads,
+  localPolicySources,
+  localScopeRegistry,
+} from './policy/local';
 import { loadPolicies } from './policy/load';
 
 export {
@@ -28,32 +34,11 @@ export {
   TokenSignerDO,
 } from './index';
 
-const scopes = {
-  ...STS_SCOPE_REGISTRY,
-  'fake-llm': {
-    scopes: workloads['dev-stack'].scopes.filter(scope => scopeAudience(scope) === 'fake-llm'),
-  },
-  'cloud-agent-e2e': {
-    scopes: workloads['dev-stack'].scopes.filter(
-      scope => scopeAudience(scope) === 'cloud-agent-e2e'
-    ),
-  },
-};
-
+/** The local-only drivers and scopes of `dev/local/auth/workloads.json`, parsed once. */
+const localOnly = LocalWorkloadOverridesSchema.parse(overrides);
+const scopes = localScopeRegistry(localOnly);
 const policies = loadPolicies(
-  Object.fromEntries(
-    Object.entries(workloads).map(([workload, { secrets, scopes }]) => [
-      `${workload}.yaml`,
-      JSON.stringify({
-        workload,
-        environments: ['staging'],
-        identity: { kind: 'worker-binding' },
-        secrets,
-        audiences: [...new Set(scopes.map(scopeAudience))],
-        scopes,
-      }),
-    ])
-  ),
+  localPolicySources(buildLocalWorkloads(policyIndex.all(), localOnly)),
   { scopeRegistry: scopes }
 );
 const authority = { policies, scopes };
@@ -69,25 +54,30 @@ export class RefresherDO extends BrokerRefresher {
 }
 
 type LocalEnv = Env & { LOCAL_STS_IDENTITIES: string };
-const identitiesSchema = z.strictObject({
-  web: z.string().length(43),
-  'ai-gateway': z.string().length(43),
-  'dev-stack': z.string().length(43),
-  'cloud-agent-next': z.string().length(43),
-});
+const identitiesSchema = z.record(WorkloadNameSchema, z.string().length(43));
 
 function localCaller(request: Request, env: LocalEnv): string | null {
-  const credentials = identitiesSchema.parse(JSON.parse(env.LOCAL_STS_IDENTITIES));
+  // A truncated or malformed identity file must answer the same refusal as a wrong key, not a
+  // 500: every caller of this function treats `null` as `identity_rejected`.
+  let document: unknown;
+  try {
+    document = JSON.parse(env.LOCAL_STS_IDENTITIES);
+  } catch {
+    return null;
+  }
+  const credentials = identitiesSchema.safeParse(document);
+  if (!credentials.success) return null;
   // The scheme is case-insensitive (RFC 9110); the caller name and key stay case-sensitive.
-  const match = /^bearer\s+(web|ai-gateway|dev-stack|cloud-agent-next)\.([A-Za-z0-9_-]{43})$/i.exec(
+  const match = /^bearer\s+([a-z0-9-]+)\.([A-Za-z0-9_-]{43})$/i.exec(
     request.headers.get('authorization') ?? ''
   );
-  if (!match) return null;
-  for (const [caller, key] of Object.entries(credentials)) {
-    if (match[1] === caller && timingSafeEqual(Buffer.from(match[2]), Buffer.from(key)))
-      return caller;
-  }
-  return null;
+  if (!match || !Object.hasOwn(credentials.data, match[1])) return null;
+  const key = credentials.data[match[1]];
+  if (key === undefined) return null;
+  const expected = Buffer.from(key, 'utf8');
+  const presented = Buffer.from(match[2], 'utf8');
+  if (expected.length !== presented.length) return null;
+  return timingSafeEqual(expected, presented) ? match[1] : null;
 }
 
 export default {

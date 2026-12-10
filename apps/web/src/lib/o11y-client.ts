@@ -1,12 +1,8 @@
 import type { z } from 'zod';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
-import {
-  O11Y_ALERTING_SENDER_AUTH,
-  O11Y_SERVICE_URL,
-  STS_URL,
-} from '@kilocode/web-shared/lib/config.server';
+import { O11Y_SERVICE_URL, STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
-import { SenderAuthSchema } from '@kilocode/worker-utils/sts-sender';
+import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import {
   o11yStsEnvironmentOf,
   o11yStsOriginOf,
@@ -27,31 +23,24 @@ export class O11yRequestError extends Error {
 }
 
 /**
- * `O11Y_ALERTING_SENDER_AUTH`, the credential switch of this client, set on `kilocode-app`:
- * - `sts`, Vercel production only: only an STS service token in `Authorization: Bearer`, scoped to
- *   the method (`o11y-alerting-sts.ts`), only to o11y's production origin. A process outside
- *   Vercel (local development) sends only to o11y's local origin, minting from the issuer its own
- *   `STS_URL` names.
- * Any other value, `sts` on staging or a preview (o11y has none), or an `O11Y_SERVICE_URL` that is
- * not o11y's origin under `sts` refuses every request with an error the admin page shows. o11y
- * refuses the retired shared secret, so `legacy` is a misconfiguration. Vercel production pins the
- * switch to `sts` (`config.server.ts`), whatever the value says.
+ * The o11y alerting client's credential: an STS service token in `Authorization: Bearer`, scoped to
+ * the method (`o11y-alerting-sts.ts`), only to o11y's production origin. A process outside Vercel
+ * (local development) sends only to o11y's local origin, minting from the issuer its own `STS_URL`
+ * names.
+ *
+ * An `O11Y_SERVICE_URL` that is not o11y's origin refuses every request with an error the admin
+ * page shows. o11y refuses the retired shared secret.
  */
-const O11yAlertingSenderAuthSchema = SenderAuthSchema;
-
-type O11yAlertingRefusal = 'invalid_auth' | 'sts_production_only' | 'origin_mismatch';
+type O11yAlertingRefusal = 'sts_production_only' | 'origin_mismatch';
 
 export type O11yAlertingSender =
   | { kind: 'sts'; environment: O11yStsEnvironment }
   | { kind: 'refused'; reason: O11yAlertingRefusal };
 
 export function resolveO11yAlertingSender(config: {
-  auth: string | undefined;
   serviceUrl: string;
   runtime: VercelRuntime;
 }): O11yAlertingSender {
-  const auth = O11yAlertingSenderAuthSchema.safeParse(config.auth);
-  if (!auth.success || auth.data !== 'sts') return { kind: 'refused', reason: 'invalid_auth' };
   const environment = o11yStsEnvironmentOf(config.runtime);
   if (environment === null) return { kind: 'refused', reason: 'sts_production_only' };
   const origin = URL.canParse(config.serviceUrl) ? new URL(config.serviceUrl).origin : null;
@@ -62,13 +51,11 @@ export function resolveO11yAlertingSender(config: {
 }
 
 const REFUSAL_MESSAGES: Readonly<Record<O11yAlertingRefusal, string>> = {
-  invalid_auth: 'O11Y_ALERTING_SENDER_AUTH must be sts; the shared secret is retired',
-  sts_production_only: 'O11Y_ALERTING_SENDER_AUTH=sts is for Vercel production only',
+  sts_production_only: 'o11y alerting is for Vercel production only',
   origin_mismatch: "O11Y_SERVICE_URL is not o11y's origin for STS",
 };
 
 const sender = resolveO11yAlertingSender({
-  auth: O11Y_ALERTING_SENDER_AUTH,
   serviceUrl: O11Y_SERVICE_URL,
   runtime: process.env,
 });
@@ -84,12 +71,9 @@ async function credentialHeaders(method: O11yAlertingMethod): Promise<Record<str
     case 'sts': {
       let read: O11yAlertingToken;
       try {
-        // Loaded only under `sts`, so a `legacy` deployment never evaluates the token client or
-        // the Vercel OIDC exchange.
-        const [{ o11yAlertingToken }, { stsIssuerOfDeployment }] = await Promise.all([
-          import('./o11y-alerting-sts'),
-          import('@kilocode/web-shared/lib/sts-secret-transport'),
-        ]);
+        // Loaded only for an STS send, so a refusing deployment never evaluates the token client
+        // or the Vercel OIDC exchange.
+        const { o11yAlertingToken } = await import('./o11y-alerting-sts');
         // o11y's local origin verifies the issuer this deployment names (`sts-local`'s loopback
         // one on a local run); a deployment that names none mints from its environment's.
         read = await o11yAlertingToken(

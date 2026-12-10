@@ -5,7 +5,7 @@ import {
 import {
   createInternalServiceReceiver,
   type InternalReceiverEnv,
-  type InternalRouteContract,
+  type LegacyInternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 
 /*
@@ -28,14 +28,14 @@ export const ADMIN_SECRET_HEADER = 'X-Admin-Secret';
  * (`apps/web/src/lib/ai-attribution-service.ts`); `GET /admin/health` and `GET /admin/attributions`
  * take the same read contract.
  */
-export const ADMIN_READ_ROUTE: InternalRouteContract = {
+export const ADMIN_READ_ROUTE: LegacyInternalRouteContract = {
   label: 'admin-read',
   scope: STS_AI_ATTRIBUTION_ADMIN_READ.scope,
   workloads: ['web'],
   legacyHeader: ADMIN_SECRET_HEADER,
 };
 
-export const ADMIN_WRITE_ROUTE: InternalRouteContract = {
+export const ADMIN_WRITE_ROUTE: LegacyInternalRouteContract = {
   label: 'admin-write',
   scope: STS_AI_ATTRIBUTION_ADMIN_WRITE.scope,
   workloads: ['web'],
@@ -52,7 +52,10 @@ const ADMIN_READ_PATHS: Readonly<Record<string, true>> = {
 const ADMIN_WRITE_PATH = /^\/admin\/attribution\/[^/]+$/;
 
 /** The STS contract of one admin request, or null when the route has none. */
-export function adminRouteFor(method: string, pathname: string): InternalRouteContract | null {
+export function adminRouteFor(
+  method: string,
+  pathname: string
+): LegacyInternalRouteContract | null {
   if (method === 'GET' && Object.hasOwn(ADMIN_READ_PATHS, pathname)) return ADMIN_READ_ROUTE;
   if (method === 'DELETE' && ADMIN_WRITE_PATH.test(pathname)) return ADMIN_WRITE_ROUTE;
   return null;

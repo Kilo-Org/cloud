@@ -107,10 +107,9 @@ export function createEnvironmentBuildClient(authToken: string): EnvironmentBuil
 }
 
 /**
- * A Worker client acting as the caller, scoped to the organization when one is given. With
- * `CLOUD_AGENT_ENVIRONMENT_BUILD_READ_TOKEN_ISSUER=uts`, the two reads of a personal environment
- * come from the request's own scoped browser session; every other call, and every other request,
- * keeps the customer control token it has today.
+ * A Worker client acting as the caller, scoped to the organization when one is given. The two reads
+ * of a personal environment come from the request's own scoped browser session; every other call,
+ * and every other request, keeps the customer control token it has today.
  */
 export async function environmentBuildClientFor(
   user: User,

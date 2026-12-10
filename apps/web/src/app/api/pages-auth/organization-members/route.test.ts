@@ -100,7 +100,6 @@ function setMemberSearch(value: string | undefined) {
   jest.replaceProperty(process, 'env', {
     ...process.env,
     PAGES_MEMBER_SEARCH_ENABLED: value,
-    PAGES_AUTH_ACCEPT: 'sts-only',
   });
 }
 
@@ -259,18 +258,6 @@ describe('POST /api/pages-auth/organization-members', () => {
 
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
-      expect(mockCheckRateLimit).not.toHaveBeenCalled();
-    });
-
-    test('an unknown acceptance mode refuses every request with 503 before the endpoint switch', async () => {
-      process.env.PAGES_AUTH_ACCEPT = 'dual';
-      process.env.PAGES_MEMBER_SEARCH_ENABLED = 'false';
-
-      const response = await call(await searchBody(), STS_BEARER);
-
-      expect(response.status).toBe(503);
-      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
-      expect(webStsDeployment).not.toHaveBeenCalled();
       expect(mockCheckRateLimit).not.toHaveBeenCalled();
     });
   });

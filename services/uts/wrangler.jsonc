@@ -50,11 +50,11 @@
     // armed only by a reviewed deploy that names its operators. The web workload's STS token alone
     // can never remove a key; the operator's own stepped-up browser session must approve too.
     "UTS_STAFF_ACCOUNT_IDS": "bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-23735f0a0591,60451e07-3108-4946-9194-a77a601d0048",
-    // Login rotation stays off. Its STS bundle policy exists (services/sts/policy/
-    // uts-login-rotation.yaml), but production and staging pin no origin yet (ORIGIN_PINS,
-    // src/rotation/config.ts), so the job would only report misconfigured; the README's other
-    // preconditions (a Worker TLS handshake to the direct host, a real staging Hyperdrive PATCH
-    // under load, the switch-token check) are not verified either.
+    // Login rotation stays off. Neither its STS bundle policy nor its `STS_ROTATION` binding is
+    // deployed, and production and staging pin no origin yet (ORIGIN_PINS, src/rotation/config.ts),
+    // so the job would only report misconfigured; the README's other preconditions (a Worker TLS
+    // handshake to the direct host, a real staging Hyperdrive PATCH under load, the switch-token
+    // check) are not verified either.
     "LOGIN_ROTATION": "off",
     // The app's email sign-in. A start sends mail with no Turnstile, so it is admitted only with a
     // verified device attestation over a single-use `email` challenge and the identity store's
@@ -148,19 +148,14 @@
   // services/audit-relay consumes; only UTS produces to it, so the consumer accepts only UTS
   // streams from it (design 8.1).
   "queues": { "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-uts" }] },
-  // Runtime secrets and the login rotation job use separate STS callers and bundles.
+  // Runtime secrets use separate STS callers and bundles; the login rotation job's
+  // `uts-login-rotation` binding is added only when rotation is enabled.
   "services": [
     {
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "uts" },
-    },
-    {
-      "binding": "STS_ROTATION",
-      "service": "sts",
-      "entrypoint": "SecretsBroker",
-      "props": { "caller": "uts-login-rotation" },
     },
     {
       "binding": "WEBHOOK_RUNTIME_ADMISSION",

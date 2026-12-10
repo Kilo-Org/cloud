@@ -809,7 +809,7 @@ ${overrides.extra ?? ''}`;
       ['another repository id', { repositoryId: '1395255492' }],
       ['no GitHub environment', { environment: null }],
       ['no secret', { secrets: '[]' }],
-      ['a token grant', { extra: "audiences: [web]\nscopes: ['web:sts.canary']" }],
+      ['a token grant', { extra: "scopes: ['web:sts.canary']" }],
       ['another repository owner id', { repositoryOwnerId: '1' }],
       [
         'an environment grant',

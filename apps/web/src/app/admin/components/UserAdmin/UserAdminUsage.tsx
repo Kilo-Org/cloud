@@ -5,9 +5,11 @@ import { adminFetch } from '@/lib/admin/admin-fetch';
 import { Button } from '@/components/ui/button';
 import { useQuery } from '@tanstack/react-query';
 import type { UserDetailProps } from '@/types/admin';
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import type {
-  PaginatedRawDataResponse,
+  ApiResponse,
+  GroupByDimension,
+  GroupedData,
   TimeWindow,
   UsageForTableDisplay,
 } from '../../api/users/heuristic-analysis/types';
@@ -220,24 +222,50 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
 ];
 
 export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
+  const [timeGrouping, setTimeGrouping] = useState<'day' | 'week' | 'month'>('day');
   const [timeWindow, setTimeWindow] = useState<TimeWindow>(DEFAULT_TIME_WINDOW);
+  const [includeUserAgent, setIncludeUserAgent] = useState(false);
+  const [includeModel, setIncludeModel] = useState(false);
+  const [showRawData, setShowRawData] = useState(false);
   const [page, setPage] = useState(1);
   const [columns, setColumns] = useState(() => createMicrodollarUsageColumns());
   const [showColumnDropdown, setShowColumnDropdown] = useState(false);
 
-  const { data, error, isLoading } = useQuery<PaginatedRawDataResponse>({
-    queryKey: ['admin-user-usage', id, page, timeWindow],
-    queryFn: async (): Promise<PaginatedRawDataResponse> => {
-      const response = await adminFetch(
-        `/admin/api/users/heuristic-analysis/raw?userId=${id}&page=${page}&limit=40&since=${timeWindow}`
-      );
+  const buildGroupBy = () => {
+    const dimensions: GroupByDimension[] = [timeGrouping];
+    if (includeUserAgent) dimensions.push('userAgent');
+    if (includeModel) dimensions.push('model');
+    return dimensions.join(',');
+  };
+
+  const { data, error, isLoading } = useQuery<ApiResponse>({
+    queryKey: ['admin-user-usage', id, buildGroupBy(), showRawData, page, timeWindow],
+    queryFn: async (): Promise<ApiResponse> => {
+      const endpoint = showRawData
+        ? `/admin/api/users/heuristic-analysis/raw?userId=${id}&page=${page}&limit=40&since=${timeWindow}`
+        : `/admin/api/users/heuristic-analysis/grouped?userId=${id}&groupBy=${buildGroupBy()}&since=${timeWindow}`;
+
+      const response = await adminFetch(endpoint);
       if (!response.ok) {
         throw new Error('Failed to fetch usage data');
       }
 
-      return response.json() as Promise<PaginatedRawDataResponse>;
+      return response.json() as Promise<ApiResponse>;
     },
   });
+
+  const paginatedData = useMemo(() => {
+    if (showRawData && data && 'pagination' in data) {
+      return data;
+    }
+    return null;
+  }, [data, showRawData]);
+
+  const fmt = {
+    currency: (d: number | null) => (d ? `$${d.toFixed(4)}` : '$0.0000'),
+    number: (n: number | null) => (n ? n.toLocaleString() : '0'),
+    date: (s: string | null) => (s ? new Date(s).toISOString() : 'N/A'),
+  };
 
   const setColumnVisibility = (columnKey: keyof UsageForTableDisplay, visible: boolean) => {
     setColumns(prevColumns =>
@@ -251,64 +279,129 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
     setColumns(prevColumns => prevColumns.map(col => ({ ...col, visible })));
   };
 
+  const timeGroupingControls = (
+    <div>
+      <span className="text-sm font-medium">Time Grouping:</span>
+      {(['day', 'week', 'month'] as const).map(option => (
+        <label
+          key={option}
+          className="ml-4 inline-flex flex-row-reverse items-baseline gap-1.5 text-sm capitalize"
+        >
+          {option}
+
+          <input
+            type="radio"
+            name="timeGrouping"
+            value={option}
+            checked={timeGrouping === option}
+            onChange={e => setTimeGrouping(e.target.value as 'day' | 'week' | 'month')}
+            className="h-4 w-4 self-center"
+          />
+        </label>
+      ))}
+    </div>
+  );
+  const otherGroupingControls = (
+    <div className="flex gap-6">
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={includeUserAgent}
+          onChange={e => setIncludeUserAgent(e.target.checked)}
+          className="h-4 w-4"
+        />
+        <span className="text-sm">Group by User Agent</span>
+      </label>
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={includeModel}
+          onChange={e => setIncludeModel(e.target.checked)}
+          className="h-4 w-4"
+        />
+        <span className="text-sm">Group by Model</span>
+      </label>
+    </div>
+  );
+  const timeWindowControls = (
+    <label className="flex items-center gap-2">
+      <span className="text-sm font-medium">Time window:</span>
+      <select
+        value={timeWindow}
+        onChange={e => {
+          setTimeWindow(e.target.value as TimeWindow);
+          setPage(1);
+        }}
+        className="rounded border px-2 py-1 text-sm"
+      >
+        {TIME_WINDOW_OPTIONS.map(option => (
+          <option key={option} value={option}>
+            {option === 'all' ? 'All time' : `Last ${option}`}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+
   return (
     <div className="flex flex-col gap-4">
       <h2 className="text-xl font-semibold">Usage</h2>
       <div className="flex items-center gap-4">
-        <label className="flex items-center gap-2">
-          <span className="text-sm font-medium">Time window:</span>
-          <select
-            value={timeWindow}
-            onChange={e => {
-              setTimeWindow(e.target.value as TimeWindow);
-              setPage(1);
-            }}
-            className="rounded border px-2 py-1 text-sm"
-          >
-            {TIME_WINDOW_OPTIONS.map(option => (
-              <option key={option} value={option}>
-                {option === 'all' ? 'All time' : `Last ${option}`}
-              </option>
-            ))}
-          </select>
-        </label>
-        <DropdownMenu open={showColumnDropdown} onOpenChange={setShowColumnDropdown}>
-          <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="sm">
-              Columns ({visibleColumns.length}/{columns.length})
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent className="max-h-96 overflow-y-auto">
-            <DropdownMenuItem onClick={() => toggleAllColumns(true)}>
-              <span className="text-sm">Show All</span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => toggleAllColumns(false)}>
-              <span className="text-sm">Hide All</span>
-            </DropdownMenuItem>
-            <div className="my-1 border-t"></div>
-            {columns.map(column => (
-              <DropdownMenuCheckboxItem
-                key={String(column.key)}
-                checked={column.visible}
-                onCheckedChange={checked => {
-                  setColumnVisibility(column.key, checked === true);
-                }}
-              >
-                <span className="text-sm">{column.title}</span>
-              </DropdownMenuCheckboxItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {timeWindowControls}
+        <Button
+          variant={showRawData ? 'default' : 'outline'}
+          size="sm"
+          onClick={() => {
+            setShowRawData(!showRawData);
+            setPage(1); // Reset pagination when switching views
+          }}
+        >
+          {showRawData ? 'Show Grouped Data' : 'Show Raw Data (disable grouping)'}
+        </Button>
+        {showRawData && (
+          <>
+            <DropdownMenu open={showColumnDropdown} onOpenChange={setShowColumnDropdown}>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm">
+                  Columns ({visibleColumns.length}/{columns.length})
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent className="max-h-96 overflow-y-auto">
+                <DropdownMenuItem onClick={() => toggleAllColumns(true)}>
+                  <span className="text-sm">Show All</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => toggleAllColumns(false)}>
+                  <span className="text-sm">Hide All</span>
+                </DropdownMenuItem>
+                <div className="my-1 border-t"></div>
+                {columns.map(column => (
+                  <DropdownMenuCheckboxItem
+                    key={String(column.key)}
+                    checked={column.visible}
+                    onCheckedChange={checked => {
+                      setColumnVisibility(column.key, checked === true);
+                    }}
+                  >
+                    <span className="text-sm">{column.title}</span>
+                  </DropdownMenuCheckboxItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        )}
       </div>
+      {!showRawData && timeGroupingControls}
+      {!showRawData && otherGroupingControls}
 
       <div className="mt-2">
         {isLoading ? (
           <p className="text-muted-foreground text-sm">Loading usage data...</p>
         ) : error ? (
           <p className="text-sm text-red-600">Failed to load usage data</p>
-        ) : !data || data.data.length === 0 ? (
+        ) : !data || !('data' in data) || data.data.length === 0 ? (
           <p className="text-muted-foreground text-sm">No usage data found for this user.</p>
-        ) : (
+        ) : showRawData ? (
+          /* Raw Data Table */
           <>
             <div>
               <table className="w-max text-sm">
@@ -323,7 +416,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.data.map(item => (
+                  {(data.data as UsageForTableDisplay[]).map(item => (
                     <tr key={item.id} className="border-b">
                       {visibleColumns.map(column => (
                         <td
@@ -346,28 +439,71 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                 </tbody>
               </table>
             </div>
-            <div className="mt-4 flex">
-              <p className="text-muted-foreground text-sm">Page {data.pagination.page}</p>
-              <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setPage(p => Math.max(1, p - 1))}
-                  disabled={data.pagination.page <= 1}
-                >
-                  Previous
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setPage(p => p + 1)}
-                  disabled={!data.pagination.hasMore}
-                >
-                  Next
-                </Button>
+            {paginatedData && (
+              <div className="mt-4 flex">
+                <p className="text-muted-foreground text-sm">
+                  Page {paginatedData.pagination.page}
+                </p>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setPage(p => Math.max(1, p - 1))}
+                    disabled={paginatedData.pagination.page <= 1}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setPage(p => p + 1)}
+                    disabled={!paginatedData.pagination.hasMore}
+                  >
+                    Next
+                  </Button>
+                </div>
               </div>
-            </div>
+            )}
           </>
+        ) : (
+          /* Grouped Data Table */
+          <div>
+            <table className="w-max text-sm">
+              <thead>
+                <tr className="border-b">
+                  <th className="px-1 text-left">
+                    {timeGrouping.charAt(0).toUpperCase() + timeGrouping.slice(1)}
+                  </th>
+                  {includeUserAgent && <th className="px-1 text-left">User Agent</th>}
+                  {includeModel && <th className="px-1 text-left">Model</th>}
+                  <th className="px-1 text-right">Total Records</th>
+                  <th className="px-1 text-right">Total Cost</th>
+                  <th className="px-1 text-right">Input Tokens</th>
+                  <th className="px-1 text-right">Output Tokens</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(data.data as GroupedData[]).map(item => {
+                  const { groups } = item;
+                  return (
+                    <tr key={JSON.stringify(groups)} className="border-b">
+                      <td className="px-1">{groups[timeGrouping] || 'N/A'}</td>
+                      {includeUserAgent && (
+                        <td className="max-w-xs truncate px-1" title={groups.userAgent || 'N/A'}>
+                          {groups.userAgent || 'N/A'}
+                        </td>
+                      )}
+                      {includeModel && <td className="px-1">{groups.model || 'N/A'}</td>}
+                      <td className="px-1 text-right">{fmt.number(item.count)}</td>
+                      <td className="px-1 text-right">{fmt.currency(item.costDollars)}</td>
+                      <td className="px-1 text-right">{fmt.number(item.inputTokens)}</td>
+                      <td className="px-1 text-right">{fmt.number(item.outputTokens)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </div>

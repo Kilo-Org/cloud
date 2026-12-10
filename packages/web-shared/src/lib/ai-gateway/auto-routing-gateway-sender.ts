@@ -1,4 +1,4 @@
-import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
+import { stsIssuerForEnvironment } from '@kilocode/web-shared/lib/sts-deployment';
 import {
   AUTO_ROUTING_BENCHMARK_WORKER_URL,
   AUTO_ROUTING_WORKER_URL,
@@ -83,11 +83,15 @@ function resolveEdge(url: string, runtime: VercelRuntime): GatewayEdge {
     return { kind: 'unavailable', reason: 'not_ai_gateway' };
   }
   if (sender.environment === 'production') {
-    return { kind: 'sts', environment: 'production', issuer: STS_ISSUERS.production };
+    return {
+      kind: 'sts',
+      environment: 'production',
+      issuer: stsIssuerForEnvironment('production'),
+    };
   }
   // Local development sends to the local Worker on loopback, and that Worker verifies only the
   // loopback issuer `sts-local` serves, never the hosted staging STS.
-  return { kind: 'sts', environment: 'staging', issuer: LOCAL_STS_ISSUER };
+  return { kind: 'sts', environment: 'staging', issuer: stsIssuerForEnvironment('development') };
 }
 
 /** Reported once per switch and reason per process: decide and the table reads are hot paths. */

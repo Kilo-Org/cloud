@@ -1,6 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
 import { after, NextRequest } from 'next/server';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { sendBalanceAlertEmail } from '@kilocode/web-shared/lib/email';
@@ -17,22 +16,38 @@ jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
   dispatchLowBalancePush: jest.fn().mockResolvedValue(undefined),
 }));
 
-const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
+// The route's admission is STS-only; `internal-api-auth.sts.test.ts` proves its token checks
+// against a real verifier. These tests cover the route's own work after admission.
+jest.mock('@/lib/internal-api-auth', () => ({
+  authorizeInternalStsOnlyRequest: async () =>
+    admittedRefusal ?? { credential: 'sts', scope: 'web:compute-balance-alert.send' },
+}));
 
-function request(body: unknown, secret = internalApiSecret) {
+let admittedRefusal: Response | null = null;
+
+function request(body: unknown) {
   return new NextRequest('http://localhost/api/internal/organizations/compute-balance-alert', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Internal-Secret': secret },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
 }
 
 describe('internal organization compute balance alert', () => {
-  it('requires service authentication and a valid organization ID', async () => {
-    expect((await POST(request({ organizationId: crypto.randomUUID() }, 'wrong'))).status).toBe(
-      401
-    );
+  beforeEach(() => {
+    jest.clearAllMocks();
+    admittedRefusal = null;
+  });
+
+  it('requires a valid organization ID after admission', async () => {
     expect((await POST(request({ organizationId: 'invalid' }))).status).toBe(400);
+    expect(sendBalanceAlertEmail).not.toHaveBeenCalled();
+  });
+
+  it('returns the admission refusal before reading the body', async () => {
+    admittedRefusal = Response.json({ error: 'Unauthorized' }, { status: 401 });
+
+    expect((await POST(request({ organizationId: crypto.randomUUID() }))).status).toBe(401);
     expect(sendBalanceAlertEmail).not.toHaveBeenCalled();
   });
 

@@ -32,11 +32,7 @@ import {
   type MirrorPayload,
 } from '@kilocode/auto-routing-contracts';
 import { LOCAL_STS_ISSUER, STS_AUTO_ROUTING_DECIDE } from '@kilocode/sts-contracts';
-import {
-  serviceClaims,
-  signToken,
-  testSigner,
-} from '../../auto-routing/src/test-support/sts-token-fixture';
+import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 import {
   Headers,
   Miniflare,

@@ -14,7 +14,5 @@ identity:
 secrets:
   - WORKOS_API_KEY
 localOnlySecrets: [WORKOS_API_KEY]
-audiences:
-  - web
 scopes:
   - web:scim.sync

@@ -39,9 +39,6 @@ secrets:
   # Optional decrypt-only ring from an earlier user-token wrapping key. Provision it beside a
   # wrapping-key rotation; an absent value yields no slots and the active key still decrypts.
   - USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS
-audiences:
-  - github-egress-rest
-  - github-egress-git
 scopes:
   - github-egress-rest:git-token-service
   - github-egress-git:git-token-service

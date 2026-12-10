@@ -8,9 +8,5 @@ secrets:
   - BOUNCER_WATCH_REPLICA_URL
   - BOUNCER_WATCH_SLACK_BOT_TOKEN
   - BOUNCER_WATCH_SLACK_FISHY_WEBHOOK_URL
-audiences:
-  - uts
-  - web
 scopes:
   - uts:bot-token.mint
-  - web:bot-token.watch.mint

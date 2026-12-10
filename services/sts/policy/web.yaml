@@ -20,9 +20,6 @@ identity:
     - preview
     - customEnvironmentId: env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b
 secrets: []
-audiences:
-  - usage-ingest
-  - o11y
 scopes:
   - usage-ingest:sts.canary
   - usage-ingest:usage.publish
@@ -119,11 +116,6 @@ scopes:
 # calls for an organization in GITHUB_EGRESS_ORG_IDS use them; a user-token flow never does.
 environmentGrants:
   custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b:
-    audiences:
-      - usage-ingest
-      - o11y
-      - uts-feed
-      - uts
     scopes:
       - usage-ingest:sts.canary
       - usage-ingest:usage.publish
@@ -150,30 +142,6 @@ environmentGrants:
       - GITLAB_PROJECT_WEBHOOK_SIGNING_KEY
       - GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY
   production:
-    audiences:
-      - byok-kms
-      - bouncer
-      - code-review
-      - user-data-export
-      - session-ingest
-      - event-service
-      - security-sync
-      - security-auto-analysis
-      - model-eval-ingest
-      - webhook-agent-ingest
-      - session-sync
-      - notifications
-      - auto-routing
-      - auto-routing-benchmark
-      - kilo-chat
-      - cloud-agent-next
-      - uts
-      - ai-attribution
-      - uts-feed
-      - git-token-service
-      - github-egress-rest
-      - github-egress-git
-      - sts
     scopes:
       - byok-kms:envelope.create
       - byok-kms:envelope.decrypt
@@ -291,6 +259,7 @@ environmentGrants:
       - ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL
       - AI_GATEWAY_PROVIDER_API_KEY
       - ANACONDA_CLIENT_SECRET
+      - ANTHROPIC_USER_PROFILE_HASH_KEY
       - APPLE_IAP_PRIVATE_KEY
       - APPLE_PRIVATE_KEY
       - ARTIFICIAL_ANALYSIS_API_KEY

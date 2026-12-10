@@ -66,6 +66,7 @@ import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
+import type { PolicyIndex } from '../policy/load';
 import {
   CloudflareDeployGrantSchema,
   cloudflareDeployGrant,
@@ -109,10 +110,11 @@ export type DeployTokenMintResult =
   | { status: 'minted'; token: string; tokenId: string; expiresAt: number; ttlSeconds: number }
   | { status: 'limited'; reason: DeployTokenLimitedReason; retryAfterSeconds: number }
   /**
-   * Not retryable: this STS's setup is incomplete (setup step 3 did not pin the forbidden ids), or
-   * the request names a Worker its grant does not map to a script tag.
+   * Not retryable: this STS's setup is incomplete (setup step 3 did not pin the forbidden ids),
+   * the workload holds no compiled deploy grant in this object's own policy index, or the
+   * request names a Worker its grant does not map to a script tag.
    */
-  | { status: 'refused'; reason: 'not_configured' | 'script_not_allowed' }
+  | { status: 'refused'; reason: 'not_configured' | 'grant_not_allowed' | 'script_not_allowed' }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
 export type DeployTokenRevokeRequest = {
@@ -322,6 +324,8 @@ class WindowCheckFailure extends Error {
 export class DeployTokenDO extends DurableObject<Env> {
   /** The Cloudflare pins every mint is checked against; a test sets its own. */
   static cloudflareDeployPins: CloudflareDeployPins = CLOUDFLARE_DEPLOY_PINS;
+  /** Test-only policy index for synthetic workloads; production reads the compiled index. */
+  static policyIndexOverride: PolicyIndex | null = null;
 
   readonly #config: StsConfig;
   readonly #db: DeployTokenDatabase;
@@ -397,13 +401,19 @@ export class DeployTokenDO extends DurableObject<Env> {
       return { status: 'refused', reason: 'not_configured' };
     }
     const { caller } = input;
-    // This object's own compiled policy is authoritative for a workload it knows: a grant with
-    // script tags mints only for a named Worker, and a version-skewed HTTP isolate can never
-    // widen it with a stale permission set or a Worker since removed from `intendedScripts`.
-    // Synthetic test policies have no bundled entry, so they keep the request's own grant.
-    const bundledPolicy = policyIndex.get(input.environment, caller.workload);
-    const bundledGrant = bundledPolicy === null ? undefined : cloudflareDeployGrant(bundledPolicy);
-    const grant = bundledGrant ?? input.grant;
+    // This object's own compiled policy is the only grant source: a version-skewed HTTP isolate
+    // (or a direct stub caller) can never widen it with a stale permission set, a Worker since
+    // removed from `intendedScripts`, or a grant for a workload this deployment no longer knows.
+    // There is no fallback to the caller-supplied grant.
+    const index = (this.constructor as typeof DeployTokenDO).policyIndexOverride ?? policyIndex;
+    const bundledPolicy = index.get(input.environment, caller.workload);
+    const grant = bundledPolicy === null ? undefined : cloudflareDeployGrant(bundledPolicy);
+    if (grant === undefined) {
+      console.error('sts: deploy token refused: no compiled deploy grant for this workload', {
+        workload: caller.workload,
+      });
+      return { status: 'refused', reason: 'grant_not_allowed' };
+    }
     if (grant.scriptTags !== undefined && input.script === undefined) {
       console.error('sts: deploy token refused: a scoped grant minted without a script', {
         workload: caller.workload,

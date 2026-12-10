@@ -2,16 +2,21 @@ import { z } from 'zod';
 
 /**
  * The delete gate's Axiom half (Step 14, S5): server-side APL over the `kilo-audit` dataset
- * proving zero `ai.kilo.sts.bundle.delivered` reads naming this key in the past 30 days
- * (720 h), through the supported Axiom edge query endpoint (`AXIOM_EDGE_URL`, tabular
- * format — the legacy `/v1/datasets/_apl` path retires 2026-12-31 and rejects
- * query-budgeted tokens). A delivery names a key in
- * `data.attributes.secrets` (`NAME:version` rows) or, for an aliased `/shared` row, in
- * `data.attributes.sources` (`ref:/shared/NAME`); both are matched. Fail closed throughout:
- * no token, an unreachable Axiom, a partial result, an unparsable answer, or the STS delivery stream's own
- * watermark (its latest `bundle.delivered` event) older than 15 minutes — the relay is
- * lagging or down, so "zero reads" proves nothing — all refuse the delete. The key is a validated SCREAMING_SNAKE_CASE name and the
- * folder a canonical path, so interpolating them into APL is safe.
+ * proving zero `ai.kilo.sts.bundle.delivered` reads naming this key in the past 30 days,
+ * through the supported Axiom edge query endpoint (`AXIOM_EDGE_URL`, tabular format — the
+ * legacy `/v1/datasets/_apl` path retires 2026-12-31 and rejects query-budgeted tokens).
+ * The scanned window is 744 h: the 720 h silence proof plus BundleDO's 24 h revalidation
+ * sample interval, so a full delivery just outside 720 h cannot suppress the one sample
+ * that would have landed inside it. A delivery names a key in `data.attributes.secrets`
+ * (`NAME:version` rows) or, for an aliased `/shared` row, in the index-aligned
+ * `data.attributes.sources` (`ref:/shared/NAME`); for an own-folder target the two arrays
+ * are matched pairwise, so a shared-sourced entry never counts as a read of the folder's
+ * own copy, while a missing or `unknown` provenance still counts (fail closed). Fail closed
+ * throughout: no token, an unreachable Axiom, a partial result, an unparsable answer, or
+ * the STS delivery stream's own watermark (its latest `bundle.delivered` event) older than
+ * 15 minutes — the relay is lagging or down, so "zero reads" proves nothing — all refuse
+ * the delete. The key is a validated SCREAMING_SNAKE_CASE name, the folder a canonical
+ * path, and the workload a validated name, so interpolating them into APL is safe.
  */
 export type AxiomDeleteGateResult =
   | {
@@ -53,13 +58,35 @@ export function deleteGateApl(
   folder: string,
   key: string,
   stsEnvironment: string,
-  datasetOverride?: string | null
+  datasetOverride?: string | null,
+  ownerWorkload?: string
 ): string {
-  return [
+  const head = [
     `['${auditDataset(stsEnvironment, datasetOverride)}']`,
-    `| where _time > ago(720h)`,
+    `| where _time > ago(744h)`,
     `| where source == 'kilo:sts:${stsEnvironment}'`,
     `| where type == 'ai.kilo.sts.bundle.delivered'`,
+  ];
+  if (folder !== '/shared' && ownerWorkload !== undefined && ownerWorkload.length > 0) {
+    // An own-folder secret can only ever be delivered to its one owning workload. Entries
+    // are matched index-aligned (`with_itemindex`, the form Axiom APL supports): only a
+    // direct shared fallback (`src == 'shared'`, the resolver serving `/shared/<key>` for
+    // a name the own folder never held) is excluded. A `ref:/shared/...` source on a
+    // same-named entry is this folder's local alias row being read, so it counts, as do
+    // missing and 'unknown' provenances (fail closed).
+    return [
+      ...head,
+      `| where tostring(column_ifexists('data.attributes.workload', '')) == '${ownerWorkload}'`,
+      `| extend secrets_arr = column_ifexists('data.attributes.secrets', dynamic([])), sources_arr = column_ifexists('data.attributes.sources', dynamic([]))`,
+      `| mv-expand with_itemindex=idx secrets_arr`,
+      `| extend src = tostring(sources_arr[toint(idx)])`,
+      `| where tostring(secrets_arr) startswith '${key}:' and src != 'shared'`,
+      `| summarize reads = dcount(id)`,
+    ].join(' ');
+  }
+  // `/shared` has no single owner and keeps scanning every workload and both arrays.
+  return [
+    ...head,
     `| extend named = array_concat(column_ifexists('data.attributes.secrets', dynamic([])), column_ifexists('data.attributes.sources', dynamic([])))`,
     `| mv-expand named`,
     `| where tostring(named) startswith '${key}:' or tostring(named) == 'ref:/shared/${key}'`,
@@ -72,12 +99,12 @@ export function deleteGateApl(
  * the relay's Worker logs (cloudflare-logpush, same parsed shape as its README queries):
  * a batch the queue gave up on after R2 retention (`dead_letter_axiom_owed`), an aged
  * sequence hole, or the hole check itself failing. Any of them in the window means part
- * of the 720 h history may exist only in R2, so "zero reads in Axiom" proves nothing.
+ * of the 744 h history may exist only in R2, so "zero reads in Axiom" proves nothing.
  */
 export function relaySignalsApl(stsEnvironment: string, scriptOverride?: string | null): string {
   return [
     `['cloudflare-logpush']`,
-    `| where _time > ago(720h)`,
+    `| where _time > ago(744h)`,
     `| where ScriptName == '${relayScriptName(stsEnvironment, scriptOverride)}'`,
     `| project Logs`,
     `| mv-expand Logs`,
@@ -237,6 +264,8 @@ export async function checkAxiomZeroReads(params: {
   relayScript?: string | null;
   /** Reader workloads whose Axiom sequence coverage the caller will verify per workload. */
   workloads?: readonly string[];
+  /** Own-folder deletes only: the one workload that owns the folder, scoping the read count. */
+  ownerWorkload?: string;
   fetcher?: typeof fetch;
   now?: number;
   /** The delete gate's shared end-to-end deadline; every query here obeys what remains of it. */
@@ -246,7 +275,7 @@ export async function checkAxiomZeroReads(params: {
   const fetcher = params.fetcher ?? fetch;
   const now = params.now ?? Date.now();
   const window = {
-    start: new Date(now - 720 * 60 * 60 * 1000).toISOString(),
+    start: new Date(now - 744 * 60 * 60 * 1000).toISOString(),
     end: new Date(now).toISOString(),
   };
   let reads: number | null;
@@ -259,7 +288,13 @@ export async function checkAxiomZeroReads(params: {
       aplQuery(
         params.endpoint,
         params.token,
-        deleteGateApl(params.folder, params.key, params.stsEnvironment, params.auditDataset),
+        deleteGateApl(
+          params.folder,
+          params.key,
+          params.stsEnvironment,
+          params.auditDataset,
+          params.ownerWorkload
+        ),
         window,
         fetcher,
         params.deadlineMs

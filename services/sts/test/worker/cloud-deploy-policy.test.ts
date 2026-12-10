@@ -258,6 +258,9 @@ describe('Kilo-Org/cloud deploy policies', () => {
         tag: '1c85818c62ee49379f27b2592db9330a',
         permissionSet: 'cloud-sts-deploy',
         queues: true,
+        ttlSeconds: 1800,
+        maxActive: 2,
+        maxPerHour: 12,
       },
       {
         workload: 'ci-deploy-uts',
@@ -281,7 +284,11 @@ describe('Kilo-Org/cloud deploy policies', () => {
       'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
       'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
     ];
-    for (const { workload, workflow, script, tag, permissionSet, queues } of dedicated) {
+    for (const entry of dedicated) {
+      const { workload, workflow, script, tag, permissionSet, queues } = entry;
+      const ttlSeconds = 'ttlSeconds' in entry ? entry.ttlSeconds : 3600;
+      const maxActive = 'maxActive' in entry ? entry.maxActive : 1;
+      const maxPerHour = 'maxPerHour' in entry ? entry.maxPerHour : 6;
       const policy = policyIndex.get('production', workload);
       if (policy?.identity.kind !== 'github-oidc') throw new Error(`${workload} is github-oidc`);
       expect(policy.identity).toMatchObject({
@@ -296,9 +303,9 @@ describe('Kilo-Org/cloud deploy policies', () => {
         zones: [KILOAPPS_ZONE],
         intendedScripts: [script],
         intendedRoutes: [],
-        ttlSeconds: 3600,
-        maxActive: 1,
-        maxPerHour: 6,
+        ttlSeconds,
+        maxActive,
+        maxPerHour,
         maxPerRun: 2,
       });
       if (grant?.grant !== 'cloudflare-deploy') throw new Error(`${workload} deploy grant`);
@@ -340,18 +347,14 @@ describe('Kilo-Org/cloud deploy policies', () => {
     }
   });
 
-  it('refuses the shared deploy identity a scoped token for uts or uts-feed', () => {
+  it('refuses the shared deploy identity a scoped token for sts, uts or uts-feed', () => {
     const shared = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
     if (shared?.grant !== 'cloudflare-deploy') throw new Error('no shared deploy grant');
-    for (const script of ['uts', 'uts-feed']) {
+    for (const script of ['sts', 'uts', 'uts-feed']) {
       expect(shared.intendedScripts).not.toContain(script);
       expect(Object.hasOwn(shared.scriptTags ?? {}, script)).toBe(false);
       expect(shared.scriptTags?.[script]).toBeUndefined();
     }
-    // Phase 1 expand: the shared identity still maps sts, because deploy-workers.yml deploys it
-    // inline until ci-deploy-sts is live; the mint is scoped to that one tag, not account-wide.
-    expect(shared.intendedScripts).toContain('sts');
-    expect(shared.scriptTags?.sts).toBe('1c85818c62ee49379f27b2592db9330a');
     // DeployTokenDO.mint fails closed on a missing mapping (`script_not_allowed`), so a job under
     // the shared identity cannot obtain the account-wide set by naming one of these Workers.
     // The unscoped mint still carries that group for the Workers this policy does name.

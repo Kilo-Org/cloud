@@ -667,7 +667,9 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
     );
     jest.mocked(getDirectByokCatalogModelIds).mockResolvedValue(new Set(['minimax/minimax-m4']));
     jest.mocked(getStoredByokKeys).mockResolvedValue({
-      keys: [{ providerId: 'synthetic', isEnabled: true, serveCatalogModels: true } as ByokKeyState],
+      keys: [
+        { providerId: 'synthetic', isEnabled: true, serveCatalogModels: true } as ByokKeyState,
+      ],
       decrypt: jest.fn(),
     } as unknown as StoredByokKeys);
     const orgPolicy = policy({ memberGrant: { mode: 'organization_baseline' } });

@@ -496,17 +496,21 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates', () => ({
   gatewaySettingsIneligibleCandidates: jest.fn(async () => []),
 }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () => ({
-  candidateModelIdsFromTable: jest.requireActual<typeof AutoRoutingDeniedModelsModule>(
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () => {
+  const actual = jest.requireActual<typeof AutoRoutingDeniedModelsModule>(
     '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models'
-  ).candidateModelIdsFromTable,
-  // The policies these tests pass are partial; `collectDeniedAutoRoutingModelIds` stands in for it.
-  policyNeedsCandidateEvaluation: jest.fn(() => false),
-  collectDeniedAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
-  collectDataCollectionRequiredAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
-  deniedAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
-  dataCollectionRequiredAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
-}));
+  );
+  return {
+    candidateModelIdsFromTable: actual.candidateModelIdsFromTable,
+    createPolicyEvaluationMemo: actual.createPolicyEvaluationMemo,
+    // The policies these tests pass are partial; `collectDeniedAutoRoutingModelIds` stands in for it.
+    policyNeedsCandidateEvaluation: jest.fn(() => false),
+    collectDeniedAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
+    collectDataCollectionRequiredAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
+    deniedAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
+    dataCollectionRequiredAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
   findCustomRouter: jest.fn(),
 }));

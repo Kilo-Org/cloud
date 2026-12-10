@@ -238,7 +238,7 @@ async function autoRoutingDenials(
   ctx: ModelResolutionContext,
   fromPolicy: (
     policy: EffectiveOrganizationModelPolicy,
-    memo: PolicyEvaluationMemo
+    memo?: PolicyEvaluationMemo
   ) => Promise<string[]>,
   fromPrivacy: (options: PrivacyCandidateOptions) => Promise<string[]>,
   fromGatewaySettings: {
@@ -252,11 +252,12 @@ async function autoRoutingDenials(
     return gatewaySettingsIneligibleCandidates(routing, await fromGatewaySettings.candidateIds());
   };
   const groupPolicy = await ctx.organizationGroupPolicyPromise;
-  const memo = groupPolicy ? createPolicyEvaluationMemo(groupPolicy) : undefined;
+  const checkPrivacy = isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy);
+  const memo = groupPolicy && checkPrivacy ? createPolicyEvaluationMemo(groupPolicy) : undefined;
   const [deniedFromPolicy, deniedFromPrivacy, deniedFromGatewaySettings, configuredUnavailable] =
     await Promise.all([
-      groupPolicy && memo ? fromPolicy(groupPolicy, memo) : [],
-      isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy)
+      groupPolicy ? fromPolicy(groupPolicy, memo) : [],
+      checkPrivacy
         ? fromPrivacy({
             zdr: ctx.effectivePrivacy.zdr === true,
             policy: groupPolicy,
@@ -379,7 +380,9 @@ async function resolveAutoModelId(
       ctx,
       (policy, memo) => {
         if (policyNeedsCandidateEvaluation(policy)) void getTableCandidateIds();
-        return collectDeniedAutoRoutingModelIds(policy, router, memo);
+        return memo
+          ? collectDeniedAutoRoutingModelIds(policy, router, memo)
+          : collectDeniedAutoRoutingModelIds(policy, router);
       },
       options => {
         void getTableCandidateIds();
@@ -404,7 +407,10 @@ async function resolveAutoModelId(
     const pick = [decision.model];
     const pickDenied = await autoRoutingDenials(
       ctx,
-      (policy, memo) => deniedAutoRoutingCandidates(policy, pick, memo),
+      (policy, memo) =>
+        memo
+          ? deniedAutoRoutingCandidates(policy, pick, memo)
+          : deniedAutoRoutingCandidates(policy, pick),
       options => dataCollectionRequiredAutoRoutingCandidates(pick, options),
       { routing: getGatewaySettingsRouting, candidateIds: async () => pick }
     );
@@ -432,7 +438,10 @@ async function resolveAutoModelId(
         const denied = new Set(
           await autoRoutingDenials(
             ctx,
-            (policy, memo) => deniedAutoRoutingCandidates(policy, servedIds, memo),
+            (policy, memo) =>
+              memo
+                ? deniedAutoRoutingCandidates(policy, servedIds, memo)
+                : deniedAutoRoutingCandidates(policy, servedIds),
             options => dataCollectionRequiredAutoRoutingCandidates(servedIds, options),
             {
               routing: getGatewaySettingsRouting,

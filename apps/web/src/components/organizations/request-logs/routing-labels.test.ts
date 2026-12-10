@@ -100,6 +100,15 @@ describe('describeStep', () => {
     });
   });
 
+  test('explains why a benchmark call skipped the routes the owner pays for', () => {
+    expect(describeStep({ step: 'managed-routes-only' })).toEqual({
+      title: 'Auto-routing benchmark',
+      detail:
+        "Benchmark calls use only Kilo's own route, so every model is measured the same way. BYOK keys, ChatGPT and Claude subscriptions, and direct providers were not used.",
+      tone: 'info',
+    });
+  });
+
   test('says the selected BYOK key was only tried first when the request failed over', () => {
     expect(
       describeStep(

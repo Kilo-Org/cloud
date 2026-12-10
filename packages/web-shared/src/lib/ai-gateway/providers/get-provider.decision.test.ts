@@ -829,6 +829,43 @@ describe('getProvider routing decision', () => {
     );
   });
 
+  test('records the Kilo route of a managed-routes-only call that passes over the owner keys', async () => {
+    const user = await insertTestUser();
+    await insertKeys(user, [{ providerId: 'moonshotai' }]);
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(true);
+
+    const decision = await routeAndRecord({
+      requestedModel: MODEL,
+      request: request('chat_completions'),
+      user,
+      organizationId: undefined,
+      managedRoutesOnly: true,
+      kiloIgnoredProviders: ['deepinfra'],
+    });
+
+    expect(decision.steps).toEqual([
+      NO_CUSTOM_LLM,
+      { step: 'managed-routes-only' },
+      {
+        step: 'kilo',
+        outcome: 'selected',
+        gateway: 'vercel',
+        bounded_spending: false,
+        kilo_ignored_providers: ['deepinfra'],
+      },
+    ]);
+    expect(decision.byok_candidates).toEqual([]);
+    expect(decision.result).toEqual({
+      kind: 'provider',
+      route: 'kilo',
+      provider_type: 'vercel',
+      byok_provider_ids: [],
+      payer: 'kilo',
+      is_free: false,
+    });
+    expect(checkOpenAiChatGptByok).not.toHaveBeenCalled();
+  });
+
   test('tells the Vercel routing decision that OpenRouter is disabled', async () => {
     const user = await insertTestUser();
     jest.mocked(shouldRouteToVercel).mockResolvedValue(true);

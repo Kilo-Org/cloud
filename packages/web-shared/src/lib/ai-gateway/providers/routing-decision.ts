@@ -108,7 +108,7 @@ export type ByokUnservableReason = z.infer<typeof ByokUnservableReasonSchema>;
 
 /**
  * Steps in the order `getProvider` took them, ending at the one that decided the result. The local
- * fake LLM and organization policy steps are listed only when they applied.
+ * fake LLM, organization policy and managed-routes-only steps are listed only when they applied.
  */
 const RoutingDecisionStepSchema = z.union([
   z.object({ step: z.literal('local-fake-llm'), outcome: z.literal('selected') }),
@@ -179,6 +179,11 @@ const RoutingDecisionStepSchema = z.union([
     reason: z.literal('unreadable-credential'),
   }),
   z.object({ step: z.literal('organization-policy'), excluded_provider_ids: z.array(z.string()) }),
+  /**
+   * An auto-routing benchmark call (`managedRoutesOnly`): every route the owner pays for, and any
+   * partner route, is passed over, and the `kilo` step follows.
+   */
+  z.object({ step: z.literal('managed-routes-only') }),
   z.object({ step: z.literal('chatgpt'), outcome: z.literal('selected') }),
   z.object({
     step: z.literal('chatgpt'),

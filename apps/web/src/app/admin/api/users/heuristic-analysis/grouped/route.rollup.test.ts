@@ -35,6 +35,13 @@ const MODELS = [
 const TIME_DIMENSIONS = ['day', 'week', 'month'] as const;
 const TIME_WINDOWS: TimeWindow[] = ['7d', '30d', '90d', 'all'];
 
+// The raw query's time expressions, whose PostgreSQL output the route returned as labels.
+const TIME_SQL = {
+  day: 'DATE(created_at)',
+  week: "DATE_TRUNC('week', created_at)",
+  month: "DATE_TRUNC('month', created_at)",
+} as const;
+
 async function routeGroups(userId: string, groupBy: string, since: TimeWindow) {
   const response = await GET(
     new NextRequest(
@@ -53,7 +60,7 @@ async function referenceGroups(
   since: string | null
 ): Promise<GroupedData[]> {
   const result = await db.execute<{
-    time: string;
+    time: string | Date;
     model?: string | null;
     count: number;
     cost: number;
@@ -61,7 +68,7 @@ async function referenceGroups(
     output_tokens: number;
   }>(sql`
     SELECT
-      to_char(date_trunc(${timeDimension}, created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"00:00:00.000"Z"') AS time,
+      ${sql.raw(TIME_SQL[timeDimension])} AS time,
       ${groupByModel ? sql`model,` : sql``}
       count(*)::float AS count,
       sum(cost)::float AS cost,
@@ -75,17 +82,13 @@ async function referenceGroups(
   `);
   return result.rows.map(row => ({
     groups: groupByModel
-      ? { [timeDimension]: row.time, model: row.model ?? null }
-      : { [timeDimension]: row.time },
+      ? { [timeDimension]: String(row.time), model: row.model ?? null }
+      : { [timeDimension]: String(row.time) },
     count: row.count,
     costDollars: row.cost / 1_000_000,
     inputTokens: row.input_tokens,
     outputTokens: row.output_tokens,
   }));
-}
-
-function rounded(groups: GroupedData[]) {
-  return groups.map(group => ({ ...group, costDollars: Math.round(group.costDollars * 1e6) }));
 }
 
 describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups', () => {
@@ -133,6 +136,8 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
       { kilo_user_id: user.id, organization_id: organizationId },
       { kilo_user_id: user.id, organization_id: salesDemoOrganizationId },
       { kilo_user_id: otherUser.id, organization_id: null },
+      // An organization without a row, whose usage the hourly rollup skips.
+      { kilo_user_id: user.id, organization_id: crypto.randomUUID() },
     ];
     await db.insert(microdollar_usage).values(
       usageTimes.flatMap((time, timeIndex) =>
@@ -151,6 +156,13 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
         })
       )
     );
+    // The per-user daily totals the usage writer keeps alongside each row.
+    await db.execute(sql`
+      INSERT INTO microdollar_usage_daily (kilo_user_id, organization_id, usage_date, total_cost_microdollars)
+      SELECT kilo_user_id, organization_id, (created_at AT TIME ZONE 'UTC')::date, sum(cost)
+      FROM microdollar_usage
+      GROUP BY 1, 2, 3
+    `);
 
     const builtHours = new Set(
       usageTimes
@@ -181,10 +193,10 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
             groupByModel,
             timeWindowSince(since, Date.now())
           );
-          expect({ groupBy, since, data: rounded(actual.data) }).toEqual({
+          expect({ groupBy, since, data: actual.data }).toEqual({
             groupBy,
             since,
-            data: rounded(expected),
+            data: expected,
           });
           expect(actual.truncated).toBe(false);
         }
@@ -194,12 +206,14 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
 
   it('reads built hours from the rollups, not from raw usage', async () => {
     const before = await routeGroups(userId, 'day,model', 'all');
-    // Sales demo usage stays: the rollups leave it out, so it is always read raw.
+    // Usage of sales demo and missing organizations stays: the rollups leave it out, so it is
+    // always read raw.
     await db.execute(sql`
       DELETE FROM microdollar_usage
       WHERE created_at >= ${iso(builtFrom)}::timestamptz
         AND created_at < ${iso(builtUntil)}::timestamptz
         AND organization_id IS DISTINCT FROM ${salesDemoOrganizationId}::uuid
+        AND (organization_id IS NULL OR organization_id IN (SELECT id FROM organizations))
     `);
 
     expect(await routeGroups(userId, 'day,model', 'all')).toEqual(before);

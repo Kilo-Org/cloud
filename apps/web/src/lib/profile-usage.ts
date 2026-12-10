@@ -90,8 +90,11 @@ export function profileUsageRollupWindow(
 type RollupScope = {
   userNumericId: number;
   organizationNumericId: number | null;
-  /** The user's sales demo organizations, whose usage the rollups leave out. Only for `all`. */
-  salesDemoOrganizationIds: string[];
+  /**
+   * The user's organizations whose usage the rollups leave out, so it is read raw: sales demo
+   * organizations, and ids with no mapped `organizations` row. Only for `all`.
+   */
+  rawOrganizationIds: string[];
 };
 
 /**
@@ -109,7 +112,7 @@ async function resolveRollupScope(
 ): Promise<RollupScope | null> {
   const organizationId = scope.kind === 'organization' ? scope.organizationId : null;
   const salesDemo = isSalesDemoSettings(sql.raw('o.settings'));
-  const salesDemoOrganizationIds =
+  const rawOrganizationIds =
     scope.kind === 'all'
       ? // The user's sales demo organizations. The `all` view includes usage in organizations
         // the user has left, which `microdollar_usage_daily` still lists. Naming every sales demo
@@ -126,13 +129,23 @@ async function resolveRollupScope(
                 WHERE kilo_user_id = ${userId} AND organization_id IS NOT NULL
               )
             )
+        ) || ARRAY(
+          -- Usage of an organization without a mapped row, which the hourly rollup skips.
+          SELECT DISTINCT d.organization_id::text
+          FROM microdollar_usage_daily d
+          WHERE d.kilo_user_id = ${userId}
+            AND d.organization_id IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM organizations o
+              WHERE o.id = d.organization_id AND o.organization_numeric_id IS NOT NULL
+            )
         )`
       : sql`ARRAY[]::text[]`;
   const result = await tx.execute<{
     time_zone: string;
     user_numeric_id: number | null;
     organization_numeric_id: number | null;
-    sales_demo_organization_ids: string[];
+    raw_organization_ids: string[];
     built_hours: number;
   }>(sql`
     SELECT
@@ -143,7 +156,7 @@ async function resolveRollupScope(
         FROM organizations o
         WHERE o.id = ${organizationId}::uuid AND NOT ${salesDemo}
       ) AS organization_numeric_id,
-      ${salesDemoOrganizationIds} AS sales_demo_organization_ids,
+      ${rawOrganizationIds} AS raw_organization_ids,
       (
         SELECT count(*)::int
         FROM usage_hourly_hours
@@ -159,7 +172,7 @@ async function resolveRollupScope(
   return {
     userNumericId: row.user_numeric_id,
     organizationNumericId: row.organization_numeric_id,
-    salesDemoOrganizationIds: row.sales_demo_organization_ids,
+    rawOrganizationIds: row.raw_organization_ids,
   };
 }
 
@@ -296,7 +309,8 @@ async function planRollupRead(
  * after it, history before built coverage, and every row from where built
  * coverage ends, so the newest usage counts without the rollup's build lag.
  * The rollup window is split from the raw ranges at whole hours, so no row is
- * read twice. Sales demo usage, which the rollups leave out, is read raw.
+ * read twice. Usage the rollups leave out, of sales demo organizations and of
+ * organizations without a mapped row, is read raw.
  *
  * Run it in one snapshot, so the hours, days and rows read agree.
  */
@@ -336,10 +350,10 @@ export async function readProfileUsage(
       rollupUsageSql(plan.segments, scope, plan.ids, groupByModel, modelSource),
       raw([sql`mu.created_at >= ${end}`]),
     ];
-    if (plan.ids.salesDemoOrganizationIds.length > 0) {
+    if (plan.ids.rawOrganizationIds.length > 0) {
       branches.push(
         raw([
-          sql`mu.organization_id = ANY(${sql.param(plan.ids.salesDemoOrganizationIds)}::uuid[])`,
+          sql`mu.organization_id = ANY(${sql.param(plan.ids.rawOrganizationIds)}::uuid[])`,
           sql`mu.created_at >= ${start}`,
           sql`mu.created_at < ${end}`,
         ])

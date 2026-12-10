@@ -152,8 +152,9 @@ export const agentBriefingRouter = createTRPCRouter({
             message: estimate.unavailableReason ?? 'Summary unavailable',
           });
       }
+      const tenant = briefingTenant(ctx);
       await db.transaction(async tx => {
-        if (input.enabled) {
+        if (tenant === undefined && input.enabled) {
           const timezone = input.timezone ?? 'UTC';
           await tx
             .insert(agent_briefing_preferences)
@@ -168,7 +169,7 @@ export const agentBriefingRouter = createTRPCRouter({
             })
             .onConflictDoNothing();
         }
-        if (input.language !== undefined) {
+        if (tenant === undefined && input.language !== undefined) {
           await tx
             .update(agent_briefing_preferences)
             .set({ language: input.language, updated_at: new Date().toISOString() })
@@ -193,7 +194,7 @@ export const agentBriefingRouter = createTRPCRouter({
             ],
             set: values,
           });
-        if (!input.enabled) {
+        if (tenant === undefined && !input.enabled) {
           await tx
             .update(cli_sessions_v2)
             .set({ briefing_excerpt: null })
@@ -207,7 +208,7 @@ export const agentBriefingRouter = createTRPCRouter({
             );
         }
       });
-      return getBriefingPreferences(ctx.user.id, 'UTC', 'en', briefingTenant(ctx));
+      return getBriefingPreferences(ctx.user.id, 'UTC', 'en', tenant);
     }),
   estimateSummary: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })

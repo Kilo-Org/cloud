@@ -34,6 +34,10 @@ const GUARDED_MCP_TARGETS: Record<string, true> = {
   'organizations.kiloclaw.writeFile': true,
   'organizations.reviewAgent.rotateGitLabWebhookSecret': true,
   'organizations.subscription.getCustomerPortalUrl': true,
+  'organizations.subscription.stopCancellation': true,
+  'organizations.subscription.cancelBillingCycleChange': true,
+  'organizations.members.resendInvite': true,
+  'organizations.members.deleteInvite': true,
   'user.resetAPIKey': true,
   // KiloClaw workspace write/exec/config/secret/pairing surfaces: a delegated
   // caller must not run code on, reconfigure, pair with, or destroy a claw.

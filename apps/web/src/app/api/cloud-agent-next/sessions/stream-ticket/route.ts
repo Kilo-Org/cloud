@@ -63,7 +63,7 @@ async function postStreamTicketHandler(request: Request) {
   try {
     // A personal grant may act for the session's organization: its ownership check also reads
     // current membership. A signed organization is the only organization context the gate can
-    // verify, and it must equal the ticket's target. Legacy callers keep their own path.
+    // verify, and any verified bound credential must match the ticket's target.
     const signedOrganizationId = await utsSignedOrganizationId(
       request.headers.get('authorization')
     );
@@ -75,7 +75,7 @@ async function postStreamTicketHandler(request: Request) {
         ...(signedOrganizationId === undefined ? {} : { organizationId: signedOrganizationId }),
       },
     });
-    const { user, authFailedResponse, userBearerFamily } = auth;
+    const { user, authFailedResponse, signedOrganizationId: verifiedOrganizationId } = auth;
 
     if (authFailedResponse) {
       return authFailedResponse;
@@ -103,11 +103,7 @@ async function postStreamTicketHandler(request: Request) {
     }
 
     const { cloudAgentSessionId, organizationId } = validation.data;
-    if (
-      userBearerFamily === 'uts' &&
-      signedOrganizationId !== undefined &&
-      signedOrganizationId !== organizationId
-    ) {
+    if (verifiedOrganizationId !== undefined && verifiedOrganizationId !== organizationId) {
       return NextResponse.json(
         { error: 'Organization does not match the ticket target' },
         { status: 403 }

@@ -30,6 +30,7 @@ import { projectKilocodeEventForDisplay } from '../shared/tool-display-projectio
 import type { CloudMessageFailedPayload } from '../session/message-settlement-outbox.js';
 import {
   gateUtsSocketFrame,
+  utsSocketAuthorizationExpired,
   utsSocketRecordFromHeaders,
   type UtsSocketRevocationChecker,
   type UtsSocketRevocationOutcome,
@@ -232,6 +233,9 @@ export function createStreamHandler(
                 utsRevocationCheckedAt: Date.now(),
               }),
         };
+        if (utsSocketAuthorizationExpired(attachment, Date.now())) {
+          return new Response('Session expired', { status: 401 });
+        }
 
         // Accept the WebSocket with hibernation support
         // Use a single 'stream' tag since tags are capped at 10
@@ -242,7 +246,16 @@ export function createStreamHandler(
           .info('Client stream WebSocket registered');
 
         if (!skipReplay) {
-          const replayed = await this.replayEvents(server, filters, undefined, updateCursor);
+          const replayed = await this.replayEvents(
+            server,
+            filters,
+            undefined,
+            updateCursor,
+            attachment
+          );
+          if (server.readyState !== WebSocket.OPEN) {
+            return new Response(null, { status: 101, webSocket: client });
+          }
           if (!replayed && updateCursor !== undefined) {
             server.close(1011, 'Historical replay failed');
             return new Response(null, { status: 101, webSocket: client });
@@ -250,8 +263,11 @@ export function createStreamHandler(
         }
 
         if (options?.reconcileMaterializedEvents) {
-          await this.replayEvents(server, filters, 'updates');
-          await this.replayEvents(server, filters, 'removals');
+          await this.replayEvents(server, filters, 'updates', undefined, attachment);
+          await this.replayEvents(server, filters, 'removals', undefined, attachment);
+          if (server.readyState !== WebSocket.OPEN) {
+            return new Response(null, { status: 101, webSocket: client });
+          }
         }
 
         const sendPreparationSnapshots = async () => {
@@ -466,7 +482,8 @@ export function createStreamHandler(
       ws: WebSocket,
       filters: StreamFilters,
       materialized?: 'updates' | 'removals',
-      throughCursor = options?.getUpdateCursor?.()
+      throughCursor = options?.getUpdateCursor?.(),
+      authorization?: StreamAttachment
     ): Promise<boolean> {
       const startedAt = Date.now();
       let totalBytesSent = 0;
@@ -478,6 +495,10 @@ export function createStreamHandler(
 
         for (;;) {
           if (ws.readyState !== WebSocket.OPEN) break;
+          if (authorization && utsSocketAuthorizationExpired(authorization, Date.now())) {
+            closeWebSocketQuietly(ws, 1008, 'Session expired');
+            return false;
+          }
 
           let bytesSent = 0;
           let eventsRead = 0;

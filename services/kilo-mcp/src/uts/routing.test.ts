@@ -5,9 +5,10 @@ import {
 } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ORGANIZATION_ID_HEADER } from '../auth';
+import bundledCatalog from '../../catalog.json';
 import worker, { createMcpHandler } from '../index';
 import { fetchCatalogCall } from '../call';
-import type { CatalogRow, UtsForwardedAuth } from '../types';
+import type { Catalog, CatalogRow, UtsForwardedAuth } from '../types';
 import { mcpAuthorizationRoute, readUtsRequest, utsChallenge, type McpUtsEnv } from './runtime';
 import { createUtsTokenExchange } from './exchange';
 import { createKiloApiAuthorizer } from './delegation';
@@ -27,6 +28,7 @@ const organizationId = '26ef646a-13d5-4ca7-95e8-4a52a4d47e50';
 const otherOrganizationId = '9d732542-d82f-4fa7-9c11-fd89239fd677';
 const metadataPath = '/.well-known/oauth-protected-resource/mcp';
 const headers = { 'content-type': 'application/json' };
+const catalog = bundledCatalog as Catalog;
 
 function row(path: string): CatalogRow {
   return { path, kind: 'query', tags: [], summary: path, searchBlob: path, inputSchema: {} };
@@ -180,6 +182,10 @@ describe('UTS MCP route authority', () => {
       'kiloclaw.writeFile',
       'organizations.kiloclaw.writeFile',
     ].map(path => ({ ...row(path), kind: 'mutation' as const })),
+    catalog['organizations.subscription.stopCancellation'],
+    catalog['organizations.subscription.cancelBillingCycleChange'],
+    catalog['organizations.members.resendInvite'],
+    catalog['organizations.members.deleteInvite'],
     { ...row('user.resetAPIKey'), kind: 'mutation' as const },
     { ...row('organizations.futureStaffQuery'), admin: true as const },
   ])('refuses $path even with the invoke consent', async deniedRow => {

@@ -178,6 +178,9 @@ export async function gateUtsSocketFrame(
     now - (state.utsRevocationCheckedAt ?? 0) >= UTS_SOCKET_RECHECK_INTERVAL_MS;
   if (!due) return { action: 'allow', patch: {} };
   const outcome = await check().catch((): UtsSocketRevocationOutcome => 'unavailable');
+  if (utsSocketAuthorizationExpired(state, Date.now())) {
+    return { action: 'close', patch: {}, reason: 'Session expired' };
+  }
   if (outcome === 'live') {
     return {
       action: 'allow',

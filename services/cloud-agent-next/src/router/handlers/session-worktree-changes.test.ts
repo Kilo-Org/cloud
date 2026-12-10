@@ -189,6 +189,19 @@ describe('Worker worktree changes procedures', () => {
         expect(harness.session.get).not.toHaveBeenCalled();
       });
 
+      it.each(['org_other', null])(
+        'rejects a signed legacy organization credential on a same-owner session in %s',
+        async organizationId => {
+          queryAccess.mockResolvedValue({ ...access, organizationId });
+          const harness = setup();
+          harness.context.legacyTokenOrganizationId = 'org_current';
+          await expect(harness.call(procedure, sessionId)).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+          expect(harness.session.get).not.toHaveBeenCalled();
+        }
+      );
+
       it.each(['another owner', 'revoked organization membership', 'a deleted organization'])(
         'rejects current access denied for %s before any DO call',
         async () => {

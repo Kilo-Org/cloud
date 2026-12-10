@@ -7,6 +7,7 @@ import {
   utsSocketRecordFromHeaders,
   type UtsSocketLivenessState,
 } from '../../uts-socket-revocation.js';
+import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
 import type { AwsEgressProof } from '../../egress/aws-egress-identity.js';
 import { awsStackProxyGrantSchema } from '@kilocode/worker-utils/aws-stack-proxy';
 import type {
@@ -4048,10 +4049,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
           orgId: url.searchParams.get('orgId') ?? undefined,
         });
         const identity = parsedIdentity.success ? parsedIdentity.data : null;
-        const pair = new WebSocketPair();
-        this.ctx.acceptWebSocket(pair[1], ['sandbox-status']);
         const utsSocket = utsSocketRecordFromHeaders(request.headers);
-        pair[1].serializeAttachment({
+        const attachment = {
           kind: 'sandbox-status',
           sessionId,
           identity,
@@ -4065,7 +4064,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 utsAuthorizedAt: Date.now(),
                 utsRevocationCheckedAt: Date.now(),
               }),
-        });
+        };
+        if (utsSocketAuthorizationExpired(attachment, Date.now())) {
+          return new Response('Session expired', { status: 401 });
+        }
+        const pair = new WebSocketPair();
+        this.ctx.acceptWebSocket(pair[1], ['sandbox-status']);
+        pair[1].serializeAttachment(attachment);
         this.sendStatusSnapshot(pair[1], sessionId, allocation, identity);
         return new Response(null, { status: 101, webSocket: pair[0] });
       });
@@ -10705,40 +10710,40 @@ export class SandboxControlV2 extends DurableObject<Env> {
               sub: utsSub,
             }),
       now
-    ).then(
-      async gate => {
-        if (Object.keys(gate.patch).length > 0) {
-          const current: unknown = socket.deserializeAttachment();
-          if (typeof current === 'object' && current !== null) {
-            socket.serializeAttachment({ ...current, ...gate.patch });
-          }
+    ).then(async gate => {
+      if (Object.keys(gate.patch).length > 0) {
+        const current: unknown = socket.deserializeAttachment();
+        if (typeof current === 'object' && current !== null) {
+          socket.serializeAttachment({ ...current, ...gate.patch });
         }
-        if (gate.action === 'close') {
-          try {
-            socket.close(gate.closeCode ?? 1008, gate.reason ?? 'Session revoked');
-          } catch {
-            // The socket is already closing.
-          }
+      }
+      if (gate.action === 'close') {
+        closeWebSocketQuietly(socket, gate.closeCode ?? 1008, gate.reason ?? 'Session revoked');
+        return;
+      }
+      const sessionId = typeof attachment.sessionId === 'string' ? attachment.sessionId : undefined;
+      if (sessionId !== undefined) {
+        const parsed = workspaceSnapshotIdentitySchema.safeParse(
+          'identity' in attachment ? attachment.identity : null
+        );
+        const allocation = await this.readAllocation();
+        if (utsSocketAuthorizationExpired(state, Date.now())) {
+          closeWebSocketQuietly(socket, 1008, 'Session expired');
           return;
         }
-        const sessionId =
-          typeof attachment.sessionId === 'string' ? attachment.sessionId : undefined;
-        if (sessionId !== undefined) {
-          const parsed = workspaceSnapshotIdentitySchema.safeParse(
-            'identity' in attachment ? attachment.identity : null
-          );
-          this.sendStatusSnapshot(
-            socket,
-            sessionId,
-            await this.readAllocation(),
-            parsed.success ? parsed.data : null
-          );
-        }
-      },
-      () => undefined
-    );
+        this.sendStatusSnapshot(socket, sessionId, allocation, parsed.success ? parsed.data : null);
+      }
+    });
     statusUtsRechecks.set(socket, pending);
-    void pending.finally(() => statusUtsRechecks.delete(socket));
+    this.ctx.waitUntil(
+      pending
+        .finally(() => statusUtsRechecks.delete(socket))
+        .catch(error => {
+          logger
+            .withFields({ error: error instanceof Error ? error.name : typeof error })
+            .error('Sandbox status recheck failed');
+        })
+    );
     return false;
   }
 

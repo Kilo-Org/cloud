@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   gateUtsSocketFrame,
   setUtsSocketHeaders,
@@ -38,6 +38,12 @@ describe('UTS socket headers', () => {
 });
 
 describe('gateUtsSocketFrame', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+  });
+  afterEach(() => vi.useRealTimers());
+
   const state: UtsSocketLivenessState = {
     utsSid: record.sid,
     utsSub: record.sub,
@@ -50,6 +56,14 @@ describe('gateUtsSocketFrame', () => {
     const gate = await gateUtsSocketFrame(state, async () => 'live', 1_000_000);
     expect(gate.action).toBe('allow');
     expect(gate.patch.utsRevocationCheckedAt).toBe(1_000_000);
+  });
+
+  it('closes when the grant expires while awaiting a live feed check', async () => {
+    const feed = Promise.withResolvers<'live'>();
+    const pending = gateUtsSocketFrame({ ...state, utsExpiresAt: 1001 }, () => feed.promise);
+    vi.setSystemTime(1_001_000);
+    feed.resolve('live');
+    await expect(pending).resolves.toMatchObject({ action: 'close', reason: 'Session expired' });
   });
 
   it('closes with a retryable code when the feed is unavailable', async () => {

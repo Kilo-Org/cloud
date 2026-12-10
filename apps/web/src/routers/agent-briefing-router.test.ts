@@ -118,6 +118,37 @@ it('persists the language sent with updateContextPreferences when the preference
   expect(row?.language).toBe('de');
   expect(preferences.language).toBe('de');
 });
+it('keeps tenant-bound context updates out of account-wide preferences', async () => {
+  const user = await insertTestUser();
+  const org = await createTestOrganization('Delegated briefing scope', user.id, 0);
+  await agentBriefingRouter
+    .createCaller({ user })
+    .updatePreferences({ language: 'en', timezone: 'UTC' });
+
+  await agentBriefingRouter
+    .createCaller({ user, signedOrganizationId: org.id })
+    .updateContextPreferences({
+      organizationId: org.id,
+      enabled: false,
+      language: 'de',
+      timezone: 'Europe/Berlin',
+      model: 'test/model',
+    });
+
+  const [account] = await db
+    .select()
+    .from(agent_briefing_preferences)
+    .where(eq(agent_briefing_preferences.kilo_user_id, user.id));
+  expect(account).toMatchObject({ language: 'en', timezone: 'UTC' });
+  const contexts = await db
+    .select()
+    .from(agent_briefing_context_preferences)
+    .where(eq(agent_briefing_context_preferences.kilo_user_id, user.id));
+  expect(contexts).toEqual([
+    expect.objectContaining({ organization_id: org.id, model: 'test/model' }),
+  ]);
+});
+
 it('refuses context settings after membership revocation', async () => {
   const user = await insertTestUser();
   const org = await createTestOrganization('Revoked scope', user.id, 0);

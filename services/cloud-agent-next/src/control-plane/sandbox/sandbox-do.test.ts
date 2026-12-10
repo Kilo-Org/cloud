@@ -595,7 +595,8 @@ describe('SandboxControlV2 status socket UTS recheck', () => {
     const sandbox = Object.create(SandboxControlV2.prototype) as StatusUnit;
     const allocation = { kind: 'ready', allocationId: ALLOCATION_ID };
     sandbox.env = {};
-    sandbox.ctx = { waitUntil: () => undefined };
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    sandbox.ctx = { waitUntil };
     sandbox.readAllocation = async () => allocation;
     sandbox.sendStatusSnapshot = vi.fn();
     const attachment = {
@@ -612,7 +613,9 @@ describe('SandboxControlV2 status socket UTS recheck', () => {
     } as unknown as WebSocket;
 
     expect(sandbox.statusSocketMayReceive(socket, attachment)).toBe(false);
-    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(sandbox.sendStatusSnapshot).not.toHaveBeenCalled();
+    await waitUntil.mock.calls[0]?.[0];
 
     expect(sandbox.sendStatusSnapshot).toHaveBeenCalledWith(
       socket,

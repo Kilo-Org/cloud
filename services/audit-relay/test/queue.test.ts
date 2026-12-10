@@ -583,7 +583,7 @@ describe('audit-relay direct hot path', () => {
     expect(quarantined.length).toBeGreaterThan(0);
     const badKeys = quarantined.filter(key => key.includes('bad-irp-1'));
     expect(badKeys).toHaveLength(1);
-    const badText = await (await target.AUDIT_ARCHIVE.get(badKeys[0]))?.text();
+    const badText = await (await env.AUDIT_ARCHIVE.get(badKeys[0]))?.text();
     expect(badText).not.toContain('kilo_irp_db_secret_never_persist');
     expect(badText).toContain('refused_invalid_internal_read_proxy_event');
 
@@ -598,7 +598,7 @@ describe('audit-relay direct hot path', () => {
       key.includes('wrong-env-irp-1')
     );
     expect(wrongEnvKeys).toHaveLength(1);
-    expect(await (await target.AUDIT_ARCHIVE.get(wrongEnvKeys[0]))?.text()).toContain(
+    expect(await (await env.AUDIT_ARCHIVE.get(wrongEnvKeys[0]))?.text()).toContain(
       'refused_environment_mismatch'
     );
   });

@@ -76,6 +76,14 @@ export function isSameOriginNavigation(request: Request): boolean {
   return originMatches && (fetchSite === null || fetchMetadataAdmits);
 }
 
+/** The first-party origins a trusted navigation may arrive from. */
+const TRUSTED_FIRST_PARTY_ORIGINS: Record<string, true> = {
+  'https://kilo.ai': true,
+  'https://www.kilo.ai': true,
+  'https://app.kilo.ai': true,
+  'https://docs.kilo.ai': true,
+};
+
 /** The marketing origin a first-party page may navigate from. */
 function landingOrigin(): string | null {
   try {
@@ -89,11 +97,12 @@ function landingOrigin(): string | null {
  * Whether a user-activated top-level document navigation arrived from a trusted
  * first-party Kilo origin on a sibling subdomain. This admits only a deliberate
  * click (Fetch Metadata `navigate`/`document`/`?1`) from `same-site` whose
- * `Referer` origin is the landing origin, `https://kilo.ai`, or an
- * `https://*.kilo.ai` origin. A missing or untrusted `Referer`, a cross-site
- * arrival, or a navigation without user activation never passes, so callers
- * keep their Continue interstitial for those arrivals. Callers must keep
- * strictly same-origin admission for credential-bearing requests such as reauth.
+ * `Referer` origin is on the explicit first-party allowlist. A missing or
+ * untrusted `Referer`, an `Origin` header that differs from the Referer origin,
+ * a cross-site arrival, or a navigation without user activation never passes,
+ * so callers keep their Continue interstitial for those arrivals. Callers must
+ * keep strictly same-origin admission for credential-bearing requests such as
+ * reauth.
  */
 export function isTrustedFirstPartyDocumentNavigation(request: Request): boolean {
   if (request.headers.get('sec-fetch-site') !== 'same-site') return false;
@@ -102,13 +111,23 @@ export function isTrustedFirstPartyDocumentNavigation(request: Request): boolean
   if (request.headers.get('sec-fetch-user') !== '?1') return false;
   const referer = request.headers.get('referer');
   if (!referer) return false;
-  let refererUrl: URL;
+  let refererOrigin: string;
   try {
-    refererUrl = new URL(referer);
+    refererOrigin = new URL(referer).origin;
   } catch {
     return false;
   }
-  if (refererUrl.origin === landingOrigin()) return true;
-  if (refererUrl.protocol !== 'https:') return false;
-  return refererUrl.hostname === 'kilo.ai' || refererUrl.hostname.endsWith('.kilo.ai');
+  const landing = landingOrigin();
+  if (TRUSTED_FIRST_PARTY_ORIGINS[refererOrigin] !== true && refererOrigin !== landing) return false;
+  const origin = request.headers.get('origin');
+  if (origin !== null) {
+    let originValue: string;
+    try {
+      originValue = new URL(origin).origin;
+    } catch {
+      return false;
+    }
+    if (originValue !== refererOrigin) return false;
+  }
+  return true;
 }

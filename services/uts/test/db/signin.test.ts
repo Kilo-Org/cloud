@@ -1171,7 +1171,7 @@ describe('device grant', () => {
       approval: { hasPasskey: true, hasFreshStepUp: true },
     });
     expect(await signIn.readDeviceEntrySession(fresh.hash, RP_ID)).toMatchObject({
-      approval: null,
+      approval: { hasPasskey: true, hasFreshStepUp: false },
     });
     // A revoked session reads nothing, as the code page's own lookup does.
     await owner.query(

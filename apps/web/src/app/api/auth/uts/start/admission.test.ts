@@ -112,6 +112,7 @@ describe('start route sign-in mode', () => {
       ['an untrusted Referer', { referer: 'https://evil.example/phish' }],
       ['a subdomain lookalike', { referer: 'https://kilo.ai.evil.example/phish' }],
       ['a plain-http kilo.ai Referer', { referer: 'http://kilo.ai/pricing' }],
+      ['an arbitrary kilo.ai subdomain', { referer: 'https://evil-preview.kilo.ai/phish' }],
     ])('keeps the Continue page for %s', async (_label, headers) => {
       const response = await GET(trustedArrival('callbackPath=%2Fprofile', headers));
       expect(response.status).toBe(200);

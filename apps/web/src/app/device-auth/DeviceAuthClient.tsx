@@ -17,7 +17,7 @@ import {
   getDeviceAuthSignInUrl,
 } from './device-auth-url';
 import type { RequestingClient } from '@/lib/device-auth/requesting-client';
-import { deviceAuthRefusalCopy } from '@/lib/device-auth/refusal-codes';
+import { DEVICE_AUTH_REFUSAL_CODES, deviceAuthRefusalCopy } from '@/lib/device-auth/refusal-codes';
 import { displaySafeText } from '@kilocode/app-shared/display-text';
 import type { DeviceAuthPendingLink } from '@/lib/device-auth/device-auth';
 import { getProviderById } from '@/lib/auth/provider-metadata';
@@ -27,6 +27,7 @@ import {
 } from '@/components/profile/SignInMethodCodeDialog';
 import {
   SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES,
+  SIGN_IN_METHOD_CHANGE_REFUSAL_CODES,
   SignInMethodChangeRefusedError,
   isSignInMethodChangeRefusalCode,
 } from '@/lib/auth/sign-in-method-change-codes';
@@ -89,9 +90,10 @@ export function refusalMessage(refusal: ApiRefusal, fallback: string): string {
 
 /** Refusals after which this code can never be approved: retrying cannot help. */
 const TERMINAL_DEVICE_AUTH_REFUSAL_CODES: Record<string, true> = {
-  REQUEST_EXPIRED: true,
-  REQUEST_NOT_FOUND: true,
-  REQUEST_NOT_PENDING: true,
+  [DEVICE_AUTH_REFUSAL_CODES.requestExpired]: true,
+  [DEVICE_AUTH_REFUSAL_CODES.requestNotFound]: true,
+  [DEVICE_AUTH_REFUSAL_CODES.requestNotPending]: true,
+  LEGACY_CREDENTIAL_ISSUANCE_RETIRED: true,
 };
 
 export function isTerminalDeviceAuthRefusal(code: string | undefined): boolean {
@@ -146,9 +148,6 @@ export function DeviceAuthClient({
   // a request that names none needs no confirmation (unchanged flow).
   const [clientConfirmed, setClientConfirmed] = useState(false);
   const needsClientConfirmation = requestingClient !== null;
-  // The approver picks one of two explicit pending-link actions; the choice is
-  // made per click, so nothing is preselected.
-  const [addPendingLink, setAddPendingLink] = useState<boolean | null>(null);
   const [isCodeDialogOpen, setIsCodeDialogOpen] = useState(false);
   const [codeChallenge, setCodeChallenge] = useState<SignInMethodChallenge | null>(null);
 
@@ -173,7 +172,7 @@ export function DeviceAuthClient({
 
   const postApproval = async (
     emailedCode?: { code: string; challengeId: string },
-    addLink: boolean | null = addPendingLink
+    addLink: boolean | null = null
   ): Promise<ApprovalResult> => {
     const response = await fetch('/api/device-auth/tokens', {
       method: 'POST',
@@ -225,9 +224,10 @@ export function DeviceAuthClient({
     try {
       result = await postApproval({ code: emailedCode, challengeId }, true);
     } catch {
-      setIsCodeDialogOpen(false);
-      showTransportError();
-      return;
+      // Keep the dialog open with the still-valid emailed code for a retry: a
+      // transport failure maps to the in-dialog send-failed step error, which the
+      // dialog shows without closing or clearing the entered code.
+      throw new SignInMethodChangeRefusedError(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.codeSendFailed);
     }
     // A code refusal goes back to the dialog, which shows it there.
     const refusalCode = result.ok ? undefined : result.refusal.code;
@@ -238,9 +238,8 @@ export function DeviceAuthClient({
   };
 
   const handleAuthorize = async (approved: boolean, pendingLinkChoice?: boolean) => {
-    const wantsAdd = pendingLinkChoice ?? addPendingLink;
+    const wantsAdd = pendingLinkChoice ?? null;
     if (approved && wantsAdd === true && pendingLink?.needsEmailedCode === true) {
-      setAddPendingLink(true);
       setIsCodeDialogOpen(true);
       return;
     }
@@ -346,6 +345,7 @@ export function DeviceAuthClient({
               </Button>
             )}
           </CardContent>
+          {isAppMode ? <DeviceAuthAppReturn /> : null}
         </Card>
       </div>
     );

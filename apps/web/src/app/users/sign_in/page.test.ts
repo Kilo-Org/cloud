@@ -209,17 +209,17 @@ describe('SignInPage', () => {
     expect(mockRedirect).not.toHaveBeenCalled();
   });
 
-  it('redirects straight to the start route after a local-only sign-out', async () => {
-    await expect(
-      SignInPage({
+  it('warns on a local-only sign-out instead of redirecting straight to the start route', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({
         searchParams: Promise.resolve({ signout_scope: 'local', callbackPath: '/profile' }),
       })
-    ).rejects.toThrow(
-      'redirect:/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile'
     );
-    expect(mockRedirect).toHaveBeenCalledWith(
-      '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile'
+    expect(html).toContain(
+      'Signed out of this browser. Sign-out on other browsers was not confirmed.'
     );
+    expect(html).toContain('>Try again<');
+    expect(mockRedirect).not.toHaveBeenCalled();
   });
 
   it('shows no local-only notice without the scope parameter or for another scope', async () => {

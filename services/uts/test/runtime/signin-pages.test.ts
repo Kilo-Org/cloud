@@ -345,7 +345,7 @@ describe('device sign-in markup', () => {
       '<p class="notice notice-warning" id="device-no-first-party-organization">Approving this device asks for your organization&#39;s single sign-on. Continue with your organization to return and approve this device.</p>'
     );
     expect(html).toContain(
-      `<form method="post" action="/device" id="device-organization-sso-form">\n<input type="hidden" name="user_code" value="ABCD-EFGH">\n<input type="hidden" name="approval_session" value="${APPROVAL_SESSION}">\n<input type="hidden" name="sso_org" value="1">\n<input type="hidden" name="code_source" value="typed">\n<input type="hidden" name="approval_binding" value="">\n<button type="submit" id="device-organization-sso">Continue with SSO</button>\n</form>`
+      `<form method="post" action="/device" id="device-organization-sso-form">\n<input type="hidden" name="user_code" value="ABCD-EFGH">\n<input type="hidden" name="approval_session" value="${APPROVAL_SESSION}">\n<input type="hidden" name="sso_org" value="1">\n<input type="hidden" name="approval_binding" value="">\n<button type="submit" id="device-organization-sso">Continue with SSO</button>\n</form>`
     );
     expect(html).not.toContain('id="device-approve"');
     expect(html).not.toContain('id="device-no-passkey-notice"');
@@ -1141,10 +1141,23 @@ describe('consent step-up per organization', () => {
     expect(html).toContain(
       '<a class="button" id="consent-sign-in-again" href="/authorize?client_id=example&amp;choose_method=1">Sign in again to allow</a>'
     );
-    expect(html).not.toContain('id="consent-allow"');
+    // Both actions render: Allow is hidden for the blocked initial selection, so the picker can
+    // reveal it for an organization whose consent the store reuses.
+    expect(html).toContain('id="consent-allow" hidden>Allow</button>');
     expect(html).not.toContain('Allow with passkey');
     expect(html).not.toContain('private window');
     expect(html).not.toContain('<noscript>');
+  });
+
+  it('shows Allow and hides Sign in again when the initial blocked selection reuses a consent', async () => {
+    const html = await page({
+      picker: { organizations, selected: ORG_A, allowPersonal: true },
+      consentedOrgs: new Set([ORG_A]),
+      stepUpBlocked: true,
+      signInAgainHref: '/authorize?client_id=example&choose_method=1',
+    });
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).toContain('id="consent-sign-in-again" href="/authorize?client_id=example&amp;choose_method=1" hidden>');
   });
 
   it('keeps Allow with passkey when a step-up is possible', async () => {
@@ -1501,9 +1514,19 @@ describe('lazy import refusal', () => {
         'That code is not right.'
       ).text();
       expect(retryable).not.toContain('Use another email or sign-in method');
-      expect(await codeEntryPage('user@example.test', true, null, null).text()).toContain(
-        'maxlength="12"'
-      );
+      const fresh = await codeEntryPage(
+        'user@example.test',
+        true,
+        null,
+        null,
+        200,
+        null,
+        '/device'
+      ).text();
+      expect(fresh).toContain('maxlength="12"');
+      // Valid under the HTML pattern `v` flag: separators may surround each of the six digits.
+      expect(fresh).toContain('pattern="[\\s\\-]*(?:[0-9][\\s\\-]*){6}"');
+      expect(fresh).toContain('<input type="hidden" name="return_to" value="/device">');
     });
 
     it('wraps the passkey name and register button in a form', async () => {

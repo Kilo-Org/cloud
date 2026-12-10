@@ -13,10 +13,13 @@ const trustedHeaders = {
 };
 
 describe('isTrustedFirstPartyDocumentNavigation', () => {
-  it.each(['https://kilo.ai/pricing', 'https://app.kilo.ai/docs', 'https://docs.kilo.ai/'])(
-    'admits a user-activated document navigation from %s',
-    referer => {
-      expect(
+  it.each([
+    'https://kilo.ai/pricing',
+    'https://www.kilo.ai/pricing',
+    'https://app.kilo.ai/docs',
+    'https://docs.kilo.ai/',
+  ])('admits trusted first-party referer %s', referer => {
+    expect(
         isTrustedFirstPartyDocumentNavigation(navigation({ ...trustedHeaders, referer }))
       ).toBe(true);
     }
@@ -35,7 +38,13 @@ describe('isTrustedFirstPartyDocumentNavigation', () => {
     ).toBe(false);
   });
 
-  it.each(['https://evil.example/', 'https://kilo.ai.evil.example/', 'http://kilo.ai/'])(
+  it.each([
+    'https://evil.example/',
+    'https://kilo.ai.evil.example/',
+    'http://kilo.ai/',
+    'https://evil-preview.kilo.ai/',
+    'https://preview.kilo.ai/',
+  ])(
     'refuses an untrusted Referer %s',
     referer => {
       expect(
@@ -57,6 +66,27 @@ describe('isTrustedFirstPartyDocumentNavigation', () => {
   it('refuses a malformed Referer', () => {
     expect(
       isTrustedFirstPartyDocumentNavigation(navigation({ ...trustedHeaders, referer: 'not a url' }))
+    ).toBe(false);
+  });
+
+  it('admits an Origin that matches the allowlisted Referer origin', () => {
+    expect(
+      isTrustedFirstPartyDocumentNavigation(
+        navigation({ ...trustedHeaders, origin: 'https://kilo.ai' })
+      )
+    ).toBe(true);
+  });
+
+  it('refuses an Origin that differs from the allowlisted Referer origin', () => {
+    expect(
+      isTrustedFirstPartyDocumentNavigation(
+        navigation({ ...trustedHeaders, origin: 'https://app.kilo.ai' })
+      )
+    ).toBe(false);
+    expect(
+      isTrustedFirstPartyDocumentNavigation(
+        navigation({ ...trustedHeaders, origin: 'https://evil.example' })
+      )
     ).toBe(false);
   });
 });

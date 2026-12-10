@@ -23,7 +23,15 @@ jest.mock('@simplewebauthn/browser', () => ({
   startRegistration: jest.fn(),
 }));
 jest.mock('./StepUpSignInAgainButton', () => ({
-  StepUpSignInAgainButton: () => React.createElement('button', null, 'Sign out and sign in again'),
+  StepUpSignInAgainButton: (props: { revokeAllBrowsers?: boolean; size?: string }) =>
+    React.createElement(
+      'button',
+      {
+        'data-revoke-all-browsers': String(props?.revokeAllBrowsers ?? 'default'),
+        'data-size': props?.size ?? '',
+      },
+      'Sign out and sign in again'
+    ),
 }));
 jest.mock('@/components/ui/dialog', () => {
   const Context = React.createContext<{ open: boolean } | null>(null);
@@ -227,8 +235,27 @@ describe('StepUpDialog', () => {
 
     expect(requestBody(1)).toEqual({ action: 'send_code' });
     expect(button('Sign out and sign in again')).toBeDefined();
+    expect(button('Sign out and sign in again')?.getAttribute('data-revoke-all-browsers')).toBe(
+      'default'
+    );
     expect(mounted!.container.textContent).toContain('Sign in again before adding a passkey');
     expect(onVerified).not.toHaveBeenCalled();
+  });
+
+  it('passes revokeAllBrowsers=true for SESSION_UNBOUND security recovery', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 401,
+      json: async () => ({ error: 'SESSION_UNBOUND' }),
+    });
+    mount();
+
+    act(() => button('Verify with passkey')?.click());
+    await flush();
+
+    expect(button('Sign out and sign in again')?.getAttribute('data-revoke-all-browsers')).toBe(
+      'true'
+    );
   });
 
   it('tells an off-network admin to connect to WARP', async () => {

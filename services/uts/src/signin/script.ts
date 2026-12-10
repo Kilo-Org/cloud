@@ -275,7 +275,8 @@ const SCRIPT = `'use strict';
     passkey_refused: 'That passkey was refused. Try again, or use another sign-in method.',
     account_managed_by_web:
       'This account is managed in your Kilo account settings, so a passkey cannot be added here.',
-    gate_required: 'This needs a passkey check first. Sign in again, then try again.',
+    gate_required: 'Passkey enrollment must be started from your account settings.',
+    wrong_account: 'This passkey belongs to another account. Sign in as that account and try again.',
     no_passkey: 'This account has no passkey. Sign in another way.',
     no_session: 'Your sign-in ended. Start again.',
     unknown_challenge: 'That passkey check expired. Try again.',
@@ -290,8 +291,14 @@ const SCRIPT = `'use strict';
     error !== null &&
     typeof error === 'object' &&
     (error.name === 'NotAllowedError' || error.name === 'AbortError');
+  // A listed refusal keeps its friendly line; any other error keeps its own message, so a caller
+  // that prefixes "That did not work: " never repeats it.
   const passkeyMessage = error =>
-    (error instanceof Error && PASSKEY_ERRORS[error.message]) || 'That did not work. Try again.';
+    error instanceof Error && Object.hasOwn(PASSKEY_ERRORS, error.message)
+      ? PASSKEY_ERRORS[error.message]
+      : error instanceof Error && error.message !== ''
+        ? error.message
+        : 'failed';
 
   // A refused decision, with whether the code is still pending: only then can the user try again.
   const DECISION_ERRORS = {
@@ -745,11 +752,17 @@ const SCRIPT = `'use strict';
         deviceSettle();
         return;
       }
+      // A cancelled passkey prompt changed nothing: release quietly, with no error line.
+      if (passkeyCancelled(error)) {
+        status('');
+        deviceRelease();
+        return;
+      }
       const settled = error instanceof Error && error.settled === true;
       if (error instanceof Error && error.message === UNAVAILABLE) {
         showUnavailable();
       } else {
-        status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
+        status('That did not work: ' + passkeyMessage(error));
       }
       if (settled) deviceSettle();
       else {
@@ -822,15 +835,26 @@ const SCRIPT = `'use strict';
       return null;
     }
   };
+  // A page that drops a link code (data-drop-link-code, pages.ts) discards the fragment and any
+  // tab-kept code instead of keeping them: approving needs the code typed, and the page's notice
+  // already says so.
+  const dropLinkCode =
+    document.getElementById('device-code-form')?.dataset.dropLinkCode === '1';
   // A fragment with \`user_code\` leaves the address bar and the history entry once its code is kept.
   const takeDeviceFragment = () => {
     const code = new URLSearchParams(window.location.hash.slice(1)).get('user_code');
     if (code === null) return false;
+    if (dropLinkCode) {
+      keepDeviceCode(null);
+      window.history.replaceState(null, '', DEVICE + window.location.search);
+      return false;
+    }
     keepDeviceCode(code);
     window.history.replaceState(null, '', DEVICE + window.location.search);
     return true;
   };
   if (window.location.pathname === DEVICE) {
+    if (dropLinkCode) keepDeviceCode(null);
     takeDeviceFragment();
     const handoff = document.getElementById('device-code-handoff');
     if (handoff) {
@@ -1412,19 +1436,34 @@ const SCRIPT = `'use strict';
     };
     const orgSelect = document.getElementById('consent-organization');
     const allowButton = document.getElementById('consent-allow');
+    const signInAgain = document.getElementById('consent-sign-in-again');
     const stepUpNotice = document.getElementById('consent-step-up-notice');
     let allowing = false;
     let noPasskey = false;
     let choice = null;
     // The selected organization decides whether Allow needs the step-up: one whose exact consent
     // the store reuses allows at once. A page with no picker has no selection to read, so this
-    // answers null there.
+    // answers null there. On a step-up-blocked page both actions render and this toggles them:
+    // an organization that needs the check shows the fresh sign-in, a reused consent shows Allow.
     const syncStepUp = () => {
       if (orgSelect === null || allowButton === null) {
         return null;
       }
       const selected = orgSelect.selectedOptions?.[0] ?? null;
       const needed = selected !== null && selected.hasAttribute('data-step-up');
+      if (signInAgain !== null) {
+        signInAgain.hidden = !needed;
+        allowButton.hidden = needed;
+        allowButton.removeAttribute('data-step-up');
+        allowButton.removeAttribute('data-passkey');
+        allowButton.textContent = 'Allow';
+        if (stepUpNotice) {
+          stepUpNotice.hidden = !needed;
+          stepUpNotice.removeAttribute('data-passkey');
+        }
+        if (!allowing) allowButton.disabled = noPasskey && needed;
+        return needed;
+      }
       if (needed) {
         allowButton.setAttribute('data-step-up', '');
         allowButton.setAttribute('data-passkey', '');
@@ -1521,7 +1560,12 @@ const SCRIPT = `'use strict';
           showUnavailable();
           return;
         }
-        status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
+        // A cancelled passkey prompt changed nothing: release quietly, with no error line.
+        if (passkeyCancelled(error)) {
+          status('');
+          return;
+        }
+        status('That did not work: ' + passkeyMessage(error));
         if (typeof submitter?.focus === 'function') submitter.focus();
       } finally {
         consentForm.removeEventListener('invalid', invalid, true);

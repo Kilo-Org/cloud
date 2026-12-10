@@ -844,17 +844,22 @@ export function passkeysPage(rpId: string, profileHref: string | null = null): R
  * `linked_code`, which lets the POST tell a code the user kept from one the user typed. After a
  * lookup that found no code (`message`) the page is `device-retry`, which ends the tab's code.
  */
-export function deviceCodeEntryPage(message: string | null, handoff: string | null): Response {
+export function deviceCodeEntryPage(
+  message: string | null,
+  handoff: string | null,
+  dropLinkCode = false
+): Response {
   const notice =
     message === null
       ? ''
       : `<p id="device-code-error" class="notice notice-error" role="alert">${escapeHtml(message)}</p>\n`;
   const invalid =
     message === null ? '' : ' aria-invalid="true" aria-describedby="device-code-error"';
+  const drop = dropLinkCode ? ' data-drop-link-code="1"' : '';
   return page(
     'Sign in on a device',
     message === null ? 'device-entry' : 'device-retry',
-    `${notice}<form method="post" action="${UTS_DEVICE_VERIFICATION_PATH}" id="device-code-form">
+    `${notice}<form method="post" action="${UTS_DEVICE_VERIFICATION_PATH}" id="device-code-form"${drop}>
 <p id="linked-code-note" hidden>Check that this code matches the code on your device.</p>
 <input type="hidden" id="linked-code" name="linked_code" value="">
 <div class="field">
@@ -1032,7 +1037,6 @@ export function deviceApprovalPage(
 <input type="hidden" name="user_code" value="${escapeHtml(userCode)}">
 <input type="hidden" name="approval_session" value="${escapedApprovalSession}">
 <input type="hidden" name="sso_org" value="1">
-<input type="hidden" name="code_source" value="${escapeHtml(source)}">
 <input type="hidden" name="approval_binding" value="${escapeHtml(approvalBinding ?? '')}">
 <button type="submit" id="device-organization-sso">Continue with SSO</button>
 </form>`
@@ -1428,10 +1432,12 @@ export function consentPage(view: ConsentView): Response {
     initialOrg !== undefined &&
     view.consentedOrgs.has(initialOrg);
   const initialNeedsStepUp = requiresStepUp && !initialConsented;
-  // No passkey to step up with, and no reused consent for the selected organization: Allow
-  // would only fail, so the primary action is a fresh sign-in to the same request instead.
-  const stepUpBlocked =
-    view.stepUpBlocked === true && initialNeedsStepUp && view.signInAgainHref !== undefined;
+  // No passkey to step up with: an organization that needs the check offers a fresh sign-in to
+  // the same request instead of the doomed passkey Allow, while one whose consent the store
+  // reuses allows at once. Both actions render, the one the initial selection does not need
+  // hidden, so the picker can switch between them client-side (src/signin/script.ts).
+  const bothActions = view.stepUpBlocked === true && view.signInAgainHref !== undefined;
+  const stepUpBlocked = bothActions && initialNeedsStepUp;
   const notices = {
     ask: stepUpBlocked
       ? `<p id="consent-step-up-notice" class="notice" role="status">You signed in more than 10 minutes ago, and this account has no passkey. Sign in again to allow this app.</p>\n`
@@ -1467,8 +1473,9 @@ export function consentPage(view: ConsentView): Response {
           .map(line => `<li>${escapeHtml(line.text)}</li>`)
           .join('')}</ul></dd>`
       : '';
-  const allowAction = stepUpBlocked
-    ? `<a class="button" id="consent-sign-in-again" href="${escapeHtml(view.signInAgainHref ?? '')}">Sign in again to allow</a>`
+  const allowAction = bothActions
+    ? `<button type="submit" name="decision" value="allow" id="consent-allow"${initialNeedsStepUp ? ' hidden' : ''}>Allow</button>
+<a class="button" id="consent-sign-in-again" href="${escapeHtml(view.signInAgainHref ?? '')}"${initialNeedsStepUp ? '' : ' hidden'}>Sign in again to allow</a>`
     : `<button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>${initialNeedsStepUp ? 'Allow with passkey' : 'Allow'}</button>`;
   const formBody = noEligibleOrganization
     ? `${confirmationField(view.confirmation)}<div class="actions">

@@ -199,7 +199,7 @@ export async function signOutBrowser(
 ): Promise<void> {
   if (mode === 'unresolved') throw new SignOutUnfinishedError(null);
   if (mode === 'nextauth') {
-    if (!revokeAllBrowsers) {
+    if (!revokeAllBrowsers && expectedUserId === undefined) {
       await signOut({ callbackUrl });
       return;
     }
@@ -211,7 +211,9 @@ export async function signOutBrowser(
         ? {}
         : {
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ expectedUserId }),
+            body: JSON.stringify(
+              revokeAllBrowsers ? { expectedUserId } : { expectedUserId, localOnly: true }
+            ),
           }),
     }).catch(() => {
       throw new SignOutUnfinishedError(
@@ -221,7 +223,7 @@ export async function signOutBrowser(
           : () =>
               signOutBrowser('nextauth', {
                 callbackUrl,
-                revokeAllBrowsers: true,
+                revokeAllBrowsers,
                 expectedUserId,
               })
       );
@@ -242,7 +244,7 @@ export async function signOutBrowser(
           ? () =>
               signOutBrowser('nextauth', {
                 callbackUrl,
-                revokeAllBrowsers: true,
+                revokeAllBrowsers,
                 expectedUserId,
               })
           : undefined

@@ -16,7 +16,11 @@ export default async function AccountsPage() {
       subtitle="Manage your primary email and connected authentication providers"
     >
       <div className="space-y-6">
-        <LoginMethodsWrapper primaryEmail={user.google_user_email} sessionRef={sessionRef} />
+        <LoginMethodsWrapper
+          primaryEmail={user.google_user_email}
+          sessionRef={sessionRef}
+          callbackPath="/connected-accounts"
+        />
         {connectedAppsUrl !== null ? (
           <div className="grid gap-6 lg:grid-cols-2">
             <ConnectedAppsCard appsUrl={connectedAppsUrl} />

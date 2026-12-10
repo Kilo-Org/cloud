@@ -503,7 +503,7 @@ export function PasskeyEnrollmentSteps({
           autoFocus
           maxLength={PASSKEY_ENROLLMENT_CODE_LENGTH}
           disabled={registering || locked}
-          aria-describedby={problem ? CODE_ERROR_ID : CODE_HINT_ID}
+          aria-describedby={problem || (phase.step === 'enter_code' && phase.cancelled) ? CODE_ERROR_ID : CODE_HINT_ID}
           aria-invalid={problem?.kind === 'code_invalid'}
           className="font-mono tracking-[0.4em]"
         />

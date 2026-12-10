@@ -273,7 +273,7 @@ describe('refusalMessage', () => {
 });
 
 describe('device-auth error recovery classification', () => {
-  test.each(['REQUEST_EXPIRED', 'REQUEST_NOT_FOUND', 'REQUEST_NOT_PENDING'])(
+  test.each(['REQUEST_EXPIRED', 'REQUEST_NOT_FOUND', 'REQUEST_NOT_PENDING', 'LEGACY_CREDENTIAL_ISSUANCE_RETIRED'])(
     'treats %s as terminal: retrying the same code cannot succeed',
     code => {
       expect(isTerminalDeviceAuthRefusal(code)).toBe(true);

@@ -99,7 +99,13 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
   // sign-in immediately, exactly as the button below navigates. A reconnect, or any other
   // arrival, keeps showing the button.
   const fetchSite = headersList.get('sec-fetch-site');
-  if (!reconnect && (fetchSite === 'none' || fetchSite === 'same-origin')) {
+  // A speculative prefetch must not auto-redirect: it never becomes the real navigation.
+  const isSpeculative =
+    headersList.get('next-router-prefetch') !== null ||
+    (headersList.get('purpose') ?? '').includes('prefetch') ||
+    (headersList.get('sec-purpose') ?? '').includes('prefetch') ||
+    (headersList.get('sec-purpose') ?? '').includes('prerender');
+  if (!isSpeculative && !reconnect && (fetchSite === 'none' || fetchSite === 'same-origin')) {
     const startParams = new URLSearchParams({
       callbackPath: getSignInCallbackUrl({ ...params, callbackPath, signup: undefined }),
     });

@@ -1438,10 +1438,13 @@ describe('device verification page', () => {
     );
     expect(posted.status).toBe(200);
     const cookieHeader = posted.headers.get('Set-Cookie') ?? '';
-    expect(cookieHeader).toContain('typed:BCDFGHJK');
+    expect(cookieHeader).toContain('typed:');
+    expect(cookieHeader).not.toContain('typed:BCDFGHJK');
     const flow = /flow=([0-9a-f]{32})/.exec(starts.at(-1)?.returnTo ?? '')?.[1];
     expect(flow).toBeDefined();
-    const pair = /__Host-uts_device_[0-9a-f]{32}=typed:BCDFGHJK/.exec(cookieHeader)?.[0] ?? '';
+    const pair =
+      /__Host-uts_device_[0-9a-f]{32}=typed:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.exec(cookieHeader)?.[0] ??
+      '';
     expect(pair).not.toBe('');
 
     // The SSO callback returns to the continuation with a fresh session and no passkey: the
@@ -1491,7 +1494,7 @@ describe('device verification page', () => {
       orgRead,
       ssoMethods(async () => true)
     );
-    expect(shown).toContain('name="code_source" value="typed"');
+    expect(shown).not.toContain('name="code_source"');
     const field = (name: string) =>
       new RegExp(`name="${name}" value="([^"]*)"`).exec(shown)?.[1] ?? '';
     const approvalSessionValue = field('approval_session');
@@ -1514,7 +1517,6 @@ describe('device verification page', () => {
             user_code: 'BCDF-GHJK',
             sso_org: '1',
             approval_session: approvalSessionValue,
-            code_source: 'typed',
             approval_binding: binding,
           },
           { cookie: COOKIE }
@@ -1527,10 +1529,13 @@ describe('device verification page', () => {
     const started = await postOrgSso(approvalBinding);
     expect(started.status).toBe(200);
     const cookieHeader = started.headers.get('Set-Cookie') ?? '';
-    expect(cookieHeader).toContain('typed:BCDFGHJK');
+    expect(cookieHeader).toContain('typed:');
+    expect(cookieHeader).not.toContain('typed:BCDFGHJK');
     const flow = /flow=([0-9a-f]{32})/.exec(starts.map(start => start.returnTo).join(' '))?.[1];
     expect(flow).toBeDefined();
-    const pair = /__Host-uts_device_[0-9a-f]{32}=typed:BCDFGHJK/.exec(cookieHeader)?.[0] ?? '';
+    const pair =
+      /__Host-uts_device_[0-9a-f]{32}=typed:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.exec(cookieHeader)?.[0] ??
+      '';
 
     // A forged binding proves nothing: the same form falls back to the stricter link source.
     const forged = await postOrgSso('b'.repeat(43));
@@ -1556,6 +1561,106 @@ describe('device verification page', () => {
     expect(html).toContain('data-page="device-approval"');
     expect(html).toContain('data-code-source="typed"');
     expect(html).toContain('<button type="button" id="device-approve">Approve</button>');
+  });
+
+  it('downgrades a sealed typed continuation after an account switch or a row change', async () => {
+    const starts: StartFlowInput[] = [];
+    const methods = ssoStartMethods(
+      async () => true,
+      async input => {
+        starts.push(input);
+        return { outcome: 'started', workosConnectionId: 'conn_1' };
+      }
+    );
+    // Mint the sealed typed continuation as the stale-SSO detour test does.
+    const lookupStore = fakeSignIn({ readDeviceCode: async () => staleSso });
+    const posted = await handleDevicePage(
+      pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+      { ...deviceDeps(lookupStore.deps), methods }
+    );
+    const cookieHeader = posted.headers.get('Set-Cookie') ?? '';
+    const flow = /flow=([0-9a-f]{32})/.exec(starts.at(-1)?.returnTo ?? '')?.[1];
+    const pair =
+      /__Host-uts_device_[0-9a-f]{32}=typed:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.exec(cookieHeader)?.[0] ??
+      '';
+    expect(flow).toBeDefined();
+    expect(pair).not.toBe('');
+
+    // Another account's session returns with the same cookie: the sealed binding names the
+    // first account, so the code renders as a link code, never as typed.
+    const switched = fakeSignIn({
+      readDeviceEntrySession: async () =>
+        entrySession({
+          accountId: 'oauth/other-account',
+          recent: true,
+          sso: true,
+          approval: { hasPasskey: true, hasFreshStepUp: false },
+        }),
+      readDeviceCode: async () => ({
+        ...pendingDevice,
+        accountId: 'oauth/other-account',
+        recent: true,
+        sso: true,
+        hasPasskey: true,
+      }),
+    });
+    const switchedHtml = await (
+      await handleDevicePage(
+        withCookies(`${pageUrl()}?flow=${flow}`, `__Host-uts_session=${COOKIE}; ${pair}`),
+        deviceDeps(switched.deps)
+      )
+    ).text();
+    expect(switchedHtml).toContain('data-page="device-entry"');
+    expect(switchedHtml).toContain('data-code="BCDF-GHJK"');
+    expect(switchedHtml).not.toContain('data-code-source="typed"');
+
+    // The same account with a newer pending row reusing the code downgrades the same way.
+    const rerowed = fakeSignIn({
+      readDeviceEntrySession: async () =>
+        entrySession({
+          recent: true,
+          sso: true,
+          approval: { hasPasskey: true, hasFreshStepUp: false },
+        }),
+      readDeviceCode: async () => ({
+        ...pendingDevice,
+        deviceCodeId: '7c1e7f1e-6a4e-4d4e-9c1e-000000000099',
+        recent: true,
+        sso: true,
+        hasPasskey: true,
+      }),
+    });
+    const rerowedHtml = await (
+      await handleDevicePage(
+        withCookies(`${pageUrl()}?flow=${flow}`, `__Host-uts_session=${COOKIE}; ${pair}`),
+        deviceDeps(rerowed.deps)
+      )
+    ).text();
+    expect(rerowedHtml).toContain('data-page="device-approval"');
+    expect(rerowedHtml).toContain('data-code-source="link"');
+    expect(rerowedHtml).not.toContain('data-code-source="typed"');
+
+    // A retryable failure on the honored typed return keeps the cookie and the `?flow=` way back.
+    const failing = fakeSignIn({
+      readDeviceEntrySession: async () =>
+        entrySession({
+          recent: true,
+          sso: true,
+          approval: { hasPasskey: false, hasFreshStepUp: false },
+        }),
+      readDeviceCode: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const retry = await handleDevicePage(
+      withCookies(`${pageUrl()}?flow=${flow}`, `__Host-uts_session=${COOKIE}; ${pair}`),
+      deviceDeps(failing.deps)
+    );
+    expect(retry.status).toBe(503);
+    expect(await retry.text()).toContain(
+      `<a href="/device?flow=${flow}" class="back-link">Back</a>`
+    );
+    expect(retry.headers.get('Set-Cookie') ?? '').not.toContain('Max-Age=0');
   });
 
   it('looks a posted code up with one statement and shows what asks and from where, escaped', async () => {

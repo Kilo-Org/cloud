@@ -121,11 +121,7 @@ function nonReadyState(
               expectedUserId={signedInUserId}
               label="Sign in with another account"
             />
-          ) : (
-            <ActionLink href={requestId ? switchAccountHref(requestId) : '/users/sign_in?sso=true'}>
-              Sign in with another account
-            </ActionLink>
-          )}
+          ) : null}
         </Frame>
       );
     case 'stale':
@@ -143,9 +139,7 @@ function nonReadyState(
               expectedUserId={signedInUserId}
               label="Sign in with SSO"
             />
-          ) : (
-            <ActionLink href={signInHref(requestId)}>Sign in with SSO</ActionLink>
-          )}
+          ) : null}
         </Frame>
       );
     case 'sso_required':
@@ -163,9 +157,7 @@ function nonReadyState(
               expectedUserId={signedInUserId}
               label="Sign in with SSO"
             />
-          ) : (
-            <ActionLink href={signInHref(requestId)}>Sign in with SSO</ActionLink>
-          )}
+          ) : null}
         </Frame>
       );
     case 'organization_not_required':
@@ -263,13 +255,17 @@ export default async function PasskeyManagementApprovePage({ searchParams }: Pag
     );
   }
 
-  // A stale or SSO-required bounce lands back here with its error param: the
-  // freshly evaluated state below renders its own recovery sign-in link for
-  // either status, so neither must stop at this generic dead end.
-  const recoverableStale =
+  // A bounce back from the approval POST (wrong account, sign-in needed, stale, or
+  // SSO required) lands here with its error param: the freshly evaluated state renders
+  // its real recovery action for the matching status, so none of them may stop at
+  // this generic dead end.
+  const recoverableError =
     (errorParam === 'stale' || errorParam === 'sso_required') &&
     (state.status === 'stale' || state.status === 'sso_required');
-  if (errorHeading && state.status !== 'ready' && !recoverableStale) {
+  const recoverableAccountError =
+    (errorParam === 'wrong_account' && state.status === 'wrong_account') ||
+    (errorParam === 'sign_in' && state.status === 'sign_in');
+  if (errorHeading && state.status !== 'ready' && !recoverableError && !recoverableAccountError) {
     return (
       <Frame>
         <Heading>{errorHeading}</Heading>

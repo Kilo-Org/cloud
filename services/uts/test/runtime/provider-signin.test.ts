@@ -3245,9 +3245,14 @@ describe('email routes', () => {
       methods
     );
     // The binder cookie ties this browser to the email, so the review completes the sign-in
-    // outright: no second confirmation click, and the link is consumed by this one post.
-    expect(review?.status).toBe(303);
-    expect(review?.headers.get('Location')).toBe('/signin/done');
+    // outright: no second confirmation click, and the link is consumed by this one post. The
+    // landing page's `form-action 'self'` forbids a redirect chain, so the answer is the
+    // continue page, carrying the session cookies a redirect would set.
+    expect(review?.status).toBe(200);
+    expect(review?.headers.get('Location')).toBeNull();
+    const reviewHtml = (await review?.text()) ?? '';
+    expect(reviewHtml).toContain('Signing you in.');
+    expect(reviewHtml).toContain('url=/signin/done');
     const cookies = setCookies(review ?? new Response());
     expect(cookies[0]).toMatch(/^__Host-uts_session=/);
     expect(cookies).toContain(
@@ -3271,6 +3276,81 @@ describe('email routes', () => {
       'completeEmailLink',
       'completeEmailLink',
     ]);
+  });
+
+  it('answers a same-browser review for a cross-origin kilo-web flow with the continue page and its cookies', async () => {
+    let row: { linkHash: Uint8Array; binderHash: Uint8Array; returnTo: string } | null = null;
+    const same = (left: Uint8Array, right: Uint8Array) =>
+      left.length === right.length && left.every((byte, index) => byte === right[index]);
+    const mail: SignInEmail[] = [];
+    const { methods } = methodsWith(
+      {
+        startEmail: async input => {
+          row = { linkHash: input.linkHash, binderHash: input.binderHash, returnTo: input.returnTo };
+          return {
+            outcome: 'stored',
+            id: '11111111-1111-4111-8111-111111111111',
+            withCode: true,
+            expiresAt: new Date(Date.now() + 600_000),
+          };
+        },
+        readEmailLink: async linkHash =>
+          row !== null && same(row.linkHash, linkHash)
+            ? { email: 'person@example.com', binderHash: row.binderHash, returnTo: row.returnTo }
+            : null,
+        completeEmailLink: async input =>
+          row !== null && same(row.linkHash, input.linkHash)
+            ? {
+                outcome: 'signed_in',
+                returnTo: row.returnTo,
+                signedIn: {
+                  sessionId: crypto.randomUUID(),
+                  accountId: 'a',
+                  accountCreated: false,
+                  methodLinked: false,
+                },
+              }
+            : { outcome: 'invalid_link' },
+      },
+      mail
+    );
+    const returnTo = webReturnTo();
+    const started = await handleEmailRequest(
+      post(
+        '/signin/email/start',
+        new URLSearchParams({ email: 'person@example.com', return_to: returnTo }).toString()
+      ),
+      '/signin/email/start',
+      methods
+    );
+    const binder = cookiePair(started?.headers.get('Set-Cookie') ?? '');
+    const token = new URLSearchParams(new URL(mail[0].link).hash.slice(1)).get('t') ?? '';
+    const review = await handleEmailRequest(
+      new Request(`${ISSUER}/signin/email/link`, {
+        method: 'POST',
+        headers: {
+          Origin: ISSUER,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Cookie: binder,
+        },
+        body: new URLSearchParams({ step: 'review', token }).toString(),
+      }),
+      '/signin/email/link',
+      methods
+    );
+    // A 303 would put the web app's cross-origin callback under the landing page's
+    // `form-action 'self'`; the continue page navigates there instead, with every cookie.
+    expect(review?.status).toBe(200);
+    expect(review?.headers.get('Location')).toBeNull();
+    const html = (await review?.text()) ?? '';
+    expect(html).toContain('Signing you in.');
+    expect(html).toContain(`url=${returnTo.replaceAll('&', '&amp;')}`);
+    const cookies = setCookies(review ?? new Response());
+    expect(cookies[0]).toMatch(/^__Host-uts_session=/);
+    expect(cookies.some(cookie => cookie.startsWith('__Host-uts_last_method=email;'))).toBe(true);
+    expect(cookies).toContain(
+      `${binder.split('=')[0]}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+    );
   });
 
   it('re-renders the confirmation page inline when the link was requested in another browser', async () => {
@@ -3830,8 +3910,12 @@ describe('email routes', () => {
         return { outcome: 'invalid_code', entriesLeft: 2, returnTo: '/signin/done' };
       },
     });
+    const returnTo = webReturnTo();
     const malformed = await handleEmailRequest(
-      post('/signin/email/code', 'email=a%40example.com&code=12-34'),
+      post(
+        '/signin/email/code',
+        new URLSearchParams({ email: 'a@example.com', code: '12-34', return_to: returnTo }).toString()
+      ),
       '/signin/email/code',
       methods
     );
@@ -3840,6 +3924,17 @@ describe('email routes', () => {
     expect(malformedHtml).toContain('id="email-code-form"');
     expect(malformedHtml).toContain('Enter the six-digit code from the email.');
     expect(malformedHtml).toContain('maxlength="12"');
+    // The retry keeps the cross-origin client in `form-action`, the validated return path in
+    // the form, and the plain return path as its way back.
+    expect(malformed?.headers.get('Content-Security-Policy')).toBe(
+      pagePolicy("'self' http://localhost:3000")
+    );
+    expect(malformedHtml).toContain(
+      `<input type="hidden" name="return_to" value="${returnTo.replaceAll('&', '&amp;')}">`
+    );
+    expect(malformedHtml).toContain(
+      `<a href="${returnTo.replaceAll('&', '&amp;')}" class="back-link">Use another email or sign-in method</a>`
+    );
     expect(seen).toEqual([]);
 
     const pasted = await handleEmailRequest(
@@ -3873,7 +3968,10 @@ describe('email routes', () => {
     const response = await handleEmailRequest(
       post(
         '/signin/email/start',
-        new URLSearchParams({ email: 'a@example.com', return_to: returnTo }).toString()
+        new URLSearchParams({
+          email: `form-action-${returnTo.length}-${formAction.length}@example.com`,
+          return_to: returnTo,
+        }).toString()
       ),
       '/signin/email/start',
       methods
@@ -3905,6 +4003,17 @@ describe('email routes', () => {
       );
       expect(response?.status).toBe(400);
       expect(response?.headers.get('Content-Security-Policy')).toBe(pagePolicy(formAction));
+      const html = (await response?.text()) ?? '';
+      if (returnTo === null) {
+        expect(html).not.toContain('Use another email or sign-in method');
+      } else {
+        expect(html).toContain(
+          `<a href="${returnTo.replaceAll('&', '&amp;')}" class="back-link">Use another email or sign-in method</a>`
+        );
+        expect(html).toContain(
+          `<input type="hidden" name="return_to" value="${returnTo.replaceAll('&', '&amp;')}">`
+        );
+      }
     }
   );
 

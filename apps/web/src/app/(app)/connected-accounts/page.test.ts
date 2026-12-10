@@ -6,6 +6,7 @@ const mockGetUserFromAuthOrRedirect =
 const mockUtsConnectedAppsUrl = jest.fn<(accountId?: string) => string | null>();
 const mockLoginMethodsWrapper = jest.fn(() => null);
 const mockConnectedAppsCard = jest.fn(() => null);
+const mockGetCredentialCardReference = jest.fn<() => Promise<string | null>>(async () => null);
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -14,6 +15,9 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@/lib/auth/uts-apps-url', () => ({
   utsConnectedAppsUrl: mockUtsConnectedAppsUrl,
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/credential-management', () => ({
+  getCredentialCardReference: mockGetCredentialCardReference,
 }));
 jest.mock('@/components/PageLayout', () => ({
   PageLayout: ({ children }: { children: React.ReactNode }) => children,
@@ -66,7 +70,9 @@ describe('AccountsPage', () => {
     expect(mockUtsConnectedAppsUrl).toHaveBeenCalledWith('web-user-id');
     expect(
       elements.filter(element => element.type === mockLoginMethodsWrapper).map(({ props }) => props)
-    ).toEqual([{ primaryEmail: 'user@example.com' }]);
+    ).toEqual([
+      { primaryEmail: 'user@example.com', sessionRef: null, callbackPath: '/connected-accounts' },
+    ]);
     expect(
       elements.filter(element => element.type === mockConnectedAppsCard).map(({ props }) => props)
     ).toEqual([{ appsUrl: 'https://uts.kiloapps.io/signin/apps?account=web-user-id' }]);

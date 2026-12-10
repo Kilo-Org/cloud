@@ -1069,7 +1069,7 @@ describe('the consent screen', () => {
     expect(html).toContain('id="consent-sign-in-again"');
     expect(html).toContain('>Sign in again to allow</a>');
     expect(html).toContain('choose_method=1');
-    expect(html).not.toContain('id="consent-allow"');
+    expect(html).toContain('id="consent-allow" hidden>');
     expect(html).not.toContain('Allow with passkey');
     expect(html).not.toContain('private window');
     expect(store.calls.map(call => call.method)).toContain('hasPasskey');

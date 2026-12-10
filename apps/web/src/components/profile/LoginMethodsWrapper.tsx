@@ -219,9 +219,7 @@ export function LoginMethodsWrapper({
         {/* Passkeys are managed by the app's own Passkeys screen. Enrolling one
             needs the web session's step-up route, which the shell cookie cannot
             present, and the app already lists, adds, renames and deletes them. */}
-        {shell ? null : (
-          <PasskeysCard sessionRef={sessionRef} pathname={callbackPath ?? '/connected-accounts'} />
-        )}
+        {shell ? null : <PasskeysCard sessionRef={sessionRef} pathname={callbackPath} />}
       </div>
 
       <DiscordGuildStatus hasDiscordLinked={hasDiscordLinked} shell={shell} />

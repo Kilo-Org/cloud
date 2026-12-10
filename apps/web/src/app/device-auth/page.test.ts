@@ -21,7 +21,7 @@ jest.mock('@/lib/device-auth/device-auth-viewer-token', () => ({
 }));
 
 jest.mock('@/lib/device-auth/device-auth', () => ({
-  getDeviceAuthPendingLink: jest.fn(async () => null),
+  getDeviceAuthPendingLinkForRequest: jest.fn(async () => null),
   getDeviceAuthRequest: jest.fn(),
   isDeviceAuthRequestExpired: jest.fn(),
 }));
@@ -36,9 +36,9 @@ const requestedClient = {
 
 const mockedRedirect = jest.mocked(redirect);
 const mockedGetUserFromAuthOrRedirect = jest.mocked(getUserFromAuthOrRedirect);
-const { getDeviceAuthPendingLink, getDeviceAuthRequest, isDeviceAuthRequestExpired } =
+const { getDeviceAuthPendingLinkForRequest, getDeviceAuthRequest, isDeviceAuthRequestExpired } =
   jest.requireMock('@/lib/device-auth/device-auth') as {
-    getDeviceAuthPendingLink: jest.Mock;
+    getDeviceAuthPendingLinkForRequest: jest.Mock;
     getDeviceAuthRequest: jest.Mock;
     isDeviceAuthRequestExpired: jest.Mock;
   };
@@ -120,7 +120,7 @@ describe('DeviceAuthPage requesting client', () => {
   test('hands the approval page the pending link the request carries', async () => {
     getDeviceAuthRequest.mockResolvedValue(requestedClient);
     isDeviceAuthRequestExpired.mockReturnValue(false);
-    getDeviceAuthPendingLink.mockResolvedValue({
+    getDeviceAuthPendingLinkForRequest.mockResolvedValue({
       provider: 'github',
       email: 'octo@example.com',
       displayName: 'octocat',
@@ -137,6 +137,8 @@ describe('DeviceAuthPage requesting client', () => {
       displayName: 'octocat',
       needsEmailedCode: true,
     });
+    expect(getDeviceAuthPendingLinkForRequest).toHaveBeenCalledWith(requestedClient);
+    expect(getDeviceAuthRequest).toHaveBeenCalledTimes(1);
   });
 
   test('renders the terminal card for a request that can no longer be approved', async () => {
@@ -150,25 +152,37 @@ describe('DeviceAuthPage requesting client', () => {
 
     expect(html).toContain('This sign-in code is invalid or expired');
     expect(html).toContain('start again on your device');
-    // The row is read once: the page never resolves sign-in for a dead code.
+    // The row is read once, after sign-in: an unauthenticated visitor cannot probe codes.
+    expect(mockedGetUserFromAuthOrRedirect).toHaveBeenCalledTimes(1);
     expect(getDeviceAuthRequest).toHaveBeenCalledTimes(1);
-    expect(mockedGetUserFromAuthOrRedirect).not.toHaveBeenCalled();
+    expect(getDeviceAuthPendingLinkForRequest).not.toHaveBeenCalled();
   });
 
   test.each([
-    ['an unknown code', null, false],
-    ['a non-pending request', { ...requestedClient, status: 'approved' }, false],
-  ])('renders the terminal card for %s', async (_label, row, expired) => {
+    ['an unknown code', null, 'This sign-in code is invalid or expired'],
+    ['an approved request', { ...requestedClient, status: 'approved' }, 'already approved'],
+    ['a denied request', { ...requestedClient, status: 'denied' }, 'already denied'],
+  ])('renders the terminal card for %s', async (_label, row, copy) => {
     getDeviceAuthRequest.mockResolvedValue(row);
-    isDeviceAuthRequestExpired.mockReturnValue(expired);
+    isDeviceAuthRequestExpired.mockReturnValue(false);
 
     const element = await DeviceAuthPage({
       searchParams: Promise.resolve({ code: 'ABCD-1234' }),
     });
     const html = renderToStaticMarkup(element);
 
-    expect(html).toContain('This sign-in code is invalid or expired');
+    expect(html).toContain(copy);
+    expect(mockedGetUserFromAuthOrRedirect).toHaveBeenCalledTimes(1);
     expect(getDeviceAuthRequest).toHaveBeenCalledTimes(1);
+  });
+
+  test('rejects a syntactically invalid code before any database lookup', async () => {
+    const element = await DeviceAuthPage({
+      searchParams: Promise.resolve({ code: 'nope' }),
+    });
+    const html = renderToStaticMarkup(element);
+    expect(html).toContain('This sign-in code is invalid or expired');
+    expect(getDeviceAuthRequest).not.toHaveBeenCalled();
     expect(mockedGetUserFromAuthOrRedirect).not.toHaveBeenCalled();
   });
 });

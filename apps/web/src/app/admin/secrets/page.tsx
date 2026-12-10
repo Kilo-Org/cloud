@@ -71,9 +71,10 @@ export default function AdminSecretsPage() {
   const isNonSuperadmin = !(permissions.isPermissionResolved && permissions.isSuperadmin);
   const showAttestation = isNonSuperadmin && !permissions.isLoading;
   const canApprove = permissions.isPermissionResolved && permissions.isSuperadmin;
-  const [tab, setTab] = useState<EnvTab>(() =>
-    typeof window === 'undefined' ? 'dev' : tabFromSearch(window.location.search)
-  );
+  // Start on DEV on both the server and the first client render so hydration
+  // matches; the mount effect below adopts the tab named by the URL.
+  const [tab, setTab] = useState<EnvTab>('dev');
+  const hydratedRef = useRef(false);
   const [reauthRequired, setReauthRequired] = useState(false);
 
   const invalidateAll = () => {
@@ -162,6 +163,7 @@ export default function AdminSecretsPage() {
   // Keep the active tab in `?tab=` so a re-authentication round trip (which
   // returns through the sign-in callback path) lands back on the same tab.
   useEffect(() => {
+    if (!hydratedRef.current) return;
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     if (tab === 'production') params.set('tab', 'production');
@@ -176,6 +178,17 @@ export default function AdminSecretsPage() {
       // History is unavailable in this DOM. The tab state still works without a synced URL.
     }
   }, [tab]);
+
+  // Adopt the tab named by the URL on mount, after the URL-sync effect above
+  // has had its guarded first run, so mounting never overwrites `?tab=production`
+  // before it is read. A confirmation or re-auth return already selected
+  // PRODUCTION in the mount effects above (its URL carries the choice in the
+  // fragment or flag, not `?tab=`), so preserve that selection.
+  useEffect(() => {
+    hydratedRef.current = true;
+    const initialTab = tabFromSearch(window.location.search);
+    setTab(current => (current === 'production' ? current : initialTab));
+  }, []);
 
   return (
     <AdminPage
@@ -357,9 +370,9 @@ function DevTab({
         setKeepExactWhitespace(false);
         onChanged();
       },
-      onError: error => {
+      onError: (error, variables) => {
         if (isStepUpRequired(error)) onReauthRequired();
-        toast.error(errorMessage(error));
+        toast.error(formatSecretCrudRefusal(errorMessage(error), variables.folder));
       },
     })
   );
@@ -372,18 +385,18 @@ function DevTab({
         toast.success('Dev secret deleted');
         onChanged();
       },
-      onError: error => {
+      onError: (error, variables) => {
         if (isStepUpRequired(error)) onReauthRequired();
-        toast.error(errorMessage(error));
+        toast.error(formatSecretCrudRefusal(errorMessage(error), variables.folder));
       },
     })
   );
   const read = useMutation(
     trpc.admin.secrets.devRead.mutationOptions({
       onSuccess: data => setRevealed(data.value),
-      onError: error => {
+      onError: (error, variables) => {
         if (isStepUpRequired(error)) onReauthRequired();
-        toast.error(errorMessage(error));
+        toast.error(formatSecretCrudRefusal(errorMessage(error), variables.folder));
       },
     })
   );
@@ -402,9 +415,11 @@ function DevTab({
           [...lines, ...skipped.map(k => `# SKIPPED (unrepresentable value): ${k}`)].join('\n')
         );
       },
-      onError: error => {
+      onError: (error, variables) => {
         if (isStepUpRequired(error)) onReauthRequired();
-        toast.error(`${errorMessage(error)} — request state refreshed; do not retry blindly`);
+        toast.error(
+          `${formatSecretCrudRefusal(errorMessage(error), variables.folder)} — request state refreshed; do not retry blindly`
+        );
         onChanged();
       },
     })
@@ -509,6 +524,12 @@ function DevTab({
                     size="sm"
                     variant="outline"
                     onClick={() => {
+                      // Switching rows must never carry an unsaved value (or its
+                      // whitespace opt-out) from the previous draft to this row.
+                      if (secret.folder !== folder || secret.key !== key) {
+                        setValue('');
+                        setKeepExactWhitespace(false);
+                      }
                       setFolder(secret.folder);
                       setKey(secret.key);
                     }}
@@ -614,8 +635,6 @@ function ProdTab({
     false,
   ]);
   const [extraActors, setExtraActors] = useState<SecretRequestActors>({});
-  const draftRef = useRef({ folder, key, operation });
-  draftRef.current = { folder, key, operation };
 
   // The draft belongs to one request: selecting a different request starts empty.
   useEffect(() => {
@@ -647,23 +666,16 @@ function ProdTab({
     },
     onError: (error: { message: string }) => {
       if (isStepUpRequired(error)) onReauthRequired();
-      toast.error(errorMessage(error));
+      toast.error(formatSecretCrudRefusal(errorMessage(error), ''));
     },
   });
   const submitDone = onDone('Request submitted (0/1 approval)');
   const submit = useMutation(
     trpc.admin.secrets.submitRequest.mutationOptions({
       ...submitDone,
-      onSuccess: (_data, variables) => {
+      onSuccess: () => {
         submitDone.onSuccess();
-        const draft = draftRef.current;
-        if (
-          draft.folder === variables.folder &&
-          draft.key === variables.key &&
-          draft.operation === variables.operation
-        ) {
-          setAttestation([false, false, false]);
-        }
+        setAttestation([false, false, false]);
       },
       onError: (error, variables) => {
         if (isStepUpRequired(error)) onReauthRequired();
@@ -673,7 +685,7 @@ function ProdTab({
   );
   // Attestations belong to the create flow, not to one folder or key value:
   // typing a folder or key must not wipe them. Reset only on operation change
-  // (successful submit resets above through the draft check).
+  // (and unconditionally on a successful submit, above).
   useEffect(() => {
     if (operation !== 'create') setAttestation([false, false, false]);
   }, [operation]);
@@ -818,7 +830,7 @@ function ProdTab({
       setNextCursor(page.activeHasMore ? page.activeCursor : null);
     } catch (error) {
       if (isStepUpRequired(error)) onReauthRequired();
-      toast.error(errorMessage(error));
+      toast.error(formatSecretCrudRefusal(errorMessage(error), ''));
     } finally {
       setLoadingMore(false);
     }

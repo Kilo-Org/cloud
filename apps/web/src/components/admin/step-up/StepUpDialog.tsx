@@ -279,7 +279,7 @@ export function StepUpCeremonyContent({
       ) : (
         <div className="mt-6 flex flex-wrap justify-end gap-2">
           {needsSignIn ? (
-            <StepUpSignInAgainButton size="default" />
+            <StepUpSignInAgainButton size="default" revokeAllBrowsers={true} />
           ) : (
             <Button
               onClick={() =>

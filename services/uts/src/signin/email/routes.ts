@@ -27,6 +27,7 @@ import {
   EMAIL_ROUTE,
   EMAIL_ROUTE_FIELD,
   appSignInHref,
+  continuePage,
   emailCheckPage,
   emailLinkLandingPage,
   escapeHtml,
@@ -35,6 +36,8 @@ import {
   ssoChoicePage,
   unavailablePage,
 } from '../pages';
+import { lastMethodCookie } from '../last-method';
+import { sessionCookie } from '../session';
 import { logMisconfigured, recipientAllowed } from '../providers/config';
 import { requestNetwork } from '../network';
 import { isSameOriginPost } from '../requests';
@@ -112,6 +115,8 @@ const EMAIL_COOKIE_MAX_AGE_SECONDS = 600;
 /**
  * The code entry. The code's POST redirects to the sign-in's `returnTo`, so the page's
  * `form-action` names that request's `clientOrigin` (`clientReturnOrigin`) beside `'self'`.
+ * The validated `returnTo` rides back in the form, so a re-render after a wrong or malformed
+ * code keeps both that origin and the plain return path as its way back.
  */
 export function codeEntryPage(
   email: string,
@@ -119,7 +124,8 @@ export function codeEntryPage(
   clientOrigin: string | null,
   message: string | null,
   status = 200,
-  nextHref: string | null = null
+  nextHref: string | null = null,
+  returnTo: string | null = null
 ) {
   const address = maskedAddress(email);
   const intro = withCode
@@ -128,9 +134,9 @@ export function codeEntryPage(
   const form = withCode
     ? `<form method="post" action="${UTS_EMAIL_CODE_PATH}" id="email-code-form">
 <input type="hidden" name="email" value="${escapeHtml(email)}">
-<div class="field">
+${returnTo === null ? '' : `<input type="hidden" name="return_to" value="${escapeHtml(returnTo)}">\n`}<div class="field">
 <label for="email-code">Code</label>
-<input id="email-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9\\s-]{6,12}" maxlength="12" required${message === null ? '' : ' aria-invalid="true" aria-describedby="email-code-error"'}>
+<input id="email-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[\\s\\-]*(?:[0-9][\\s\\-]*){6}" maxlength="12" required${message === null ? '' : ' aria-invalid="true" aria-describedby="email-code-error"'}>
 </div>
 <button type="submit">Sign in</button>
 </form>`
@@ -168,22 +174,15 @@ function queryLinkPage(nextHref: string | null = null): Response {
 }
 
 /**
- * The link's confirmation page. It names the account's address; opened in another browser than
- * the one that asked for the email, it says so and its button confirms that, because a link
- * someone else asked for would sign the reader into that person's account. Its POST redirects to
- * the email's `returnTo`, whose `clientOrigin` the page's `form-action` names beside `'self'`.
+ * The link's confirmation page, for a browser other than the one that asked for the email: it
+ * names the account's address, says so, and its button confirms that, because a link someone
+ * else asked for would sign the reader into that person's account. Its POST redirects to the
+ * email's `returnTo`, whose `clientOrigin` the page's `form-action` names beside `'self'`.
  * The token travels in the form body only.
  */
-export function linkConfirmPage(
-  token: string,
-  email: string,
-  sameBrowser: boolean,
-  clientOrigin: string | null
-): Response {
+export function linkConfirmPage(token: string, email: string, clientOrigin: string | null): Response {
   const address = escapeHtml(maskedAddress(email));
-  const text = sameBrowser
-    ? `<p>Sign in as ${address}?</p>`
-    : `<p class="notice notice-warning">This sign-in link was requested in another browser. Sign in as ${address} only if you asked for it yourself; if you did not, close this page.</p>`;
+  const text = `<p class="notice notice-warning">This sign-in link was requested in another browser. Sign in as ${address} only if you asked for it yourself; if you did not, close this page.</p>`;
   return page(
     'Sign in to Kilo',
     'email-link',
@@ -191,7 +190,8 @@ export function linkConfirmPage(
 <form method="post" action="${UTS_EMAIL_LINK_PATH}" id="email-link-form">
 <input type="hidden" name="step" value="confirm">
 <input type="hidden" name="token" value="${escapeHtml(token)}">
-${sameBrowser ? '' : '<input type="hidden" name="other_browser" value="confirmed">\n'}<button type="submit">Sign in as ${address}</button>
+<input type="hidden" name="other_browser" value="confirmed">
+<button type="submit">Sign in as ${address}</button>
 </form>`,
     200,
     clientOrigin
@@ -373,6 +373,7 @@ export async function handleEmailRequest(
       clientReturnOrigin(returnTo, environment),
       null,
       200,
+      plainReturnPath(returnTo),
       plainReturnPath(returnTo)
     );
     // Ties the email to this browser: its link signs in here without the other-browser warning.
@@ -398,14 +399,17 @@ export async function handleEmailRequest(
       );
     }
     if (!CODE_FORMAT.test(code)) {
-      // A malformed code keeps the user on this screen to fix it, not back at a fresh sign-in.
+      // A malformed code keeps the user on this screen to fix it, not back at a fresh sign-in:
+      // the form's validated return path keeps its client origin and its way back.
+      const returnTo = returnPathOf(form.get('return_to'));
       return codeEntryPage(
         email,
         true,
-        null,
+        clientReturnOrigin(returnTo, environment),
         'Enter the six-digit code from the email.',
         400,
-        appSignInHref(environment)
+        plainReturnPath(returnTo),
+        plainReturnPath(returnTo)
       );
     }
     const { emailHash, codeHash } = await emailHashes(hashKey, email, code);
@@ -467,10 +471,13 @@ export async function handleEmailRequest(
         message,
         400,
         result.entriesLeft > 0
-          ? null
+          ? result.returnTo === null
+            ? null
+            : plainReturnPath(result.returnTo)
           : result.returnTo === null
             ? appSignInHref(environment)
-            : plainReturnPath(result.returnTo)
+            : plainReturnPath(result.returnTo),
+        result.returnTo === null ? null : plainReturnPath(result.returnTo)
       );
     }
     if (result.outcome === 'codes_stopped')
@@ -525,7 +532,6 @@ export async function handleEmailRequest(
       return linkConfirmPage(
         token,
         read.email,
-        false,
         clientReturnOrigin(plainReturnPath(read.returnTo), environment)
       );
     }
@@ -570,10 +576,23 @@ export async function handleEmailRequest(
   }
   if (result.outcome === 'signed_in') {
     const back = await openReturnPath(hashKey, result.returnTo);
-    return signedInRedirect(sessionToken, completedReturnPath(back.returnTo), 'email', [
-      `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
-      ...back.cookies,
-    ]);
+    const completed = completedReturnPath(back.returnTo);
+    const clearedBinder = `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
+    // The review POST came from the landing page, whose `form-action` is `'self'` alone:
+    // browsers enforce it on every redirect hop, so a 303 here would block a cross-origin
+    // return (an authorization request that redirects on to the web app). The continue page
+    // breaks the chain with a meta refresh that is not a form submission, carrying the exact
+    // cookies the redirect would set. The confirmation page names its client origin in its own
+    // `form-action`, so its POST keeps the redirect.
+    if (step.data === 'review') {
+      const response = continuePage('Signing you in.', completed);
+      response.headers.append('Set-Cookie', sessionCookie(sessionToken));
+      response.headers.append('Set-Cookie', lastMethodCookie('email'));
+      response.headers.append('Set-Cookie', clearedBinder);
+      for (const cookie of back.cookies) response.headers.append('Set-Cookie', cookie);
+      return response;
+    }
+    return signedInRedirect(sessionToken, completed, 'email', [clearedBinder, ...back.cookies]);
   }
   if (result.outcome === 'account_missing') {
     const response = refusalPage('link_required', plainReturnPath(result.returnTo));
@@ -610,7 +629,6 @@ export async function handleEmailRequest(
     return linkConfirmPage(
       token,
       read.email,
-      false,
       clientReturnOrigin(plainReturnPath(result.returnTo), environment)
     );
   }

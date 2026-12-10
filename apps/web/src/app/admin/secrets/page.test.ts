@@ -1520,6 +1520,40 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(inputByLabel('Key').value).toBe('DEV_KEY');
   });
 
+  it('clears an unsaved dev value and whitespace opt-out when Edit switches to a different row', () => {
+    mockDevSecrets = [
+      { folder: '/workloads/api', key: 'FIRST_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/web', key: 'SECOND_KEY', version: 1, updatedAt: null },
+    ];
+    renderPage();
+
+    const editButtons = Array.from(container.querySelectorAll('button')).filter(
+      candidate => candidate.textContent?.trim() === 'Edit'
+    );
+    act(() => editButtons[0]?.click());
+    expect(inputByLabel('Folder').value).toBe('/workloads/api');
+    expect(inputByLabel('Key').value).toBe('FIRST_KEY');
+
+    typeIntoTextarea(textareaByLabel('Value'), '  first-row secret\n');
+    toggleCheckbox(checkboxInLabel('Keep leading/trailing whitespace'));
+    expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(true);
+
+    const refreshedEditButtons = Array.from(container.querySelectorAll('button')).filter(
+      candidate => candidate.textContent?.trim() === 'Edit'
+    );
+    act(() => refreshedEditButtons[1]?.click());
+
+    expect(inputByLabel('Folder').value).toBe('/workloads/web');
+    expect(inputByLabel('Key').value).toBe('SECOND_KEY');
+    expect(textareaByLabel('Value').value).toBe('');
+    expect(
+      Array.from(container.querySelectorAll('label')).some(label =>
+        label.textContent?.includes('Keep leading/trailing whitespace')
+      )
+    ).toBe(false);
+    expect(buttonByText('Create / update').disabled).toBe(true);
+  });
+
   it('shows the unified re-auth banner on a dev list step-up error with a local sign-out', () => {
     mockDevListError = 'uts_step_up_required';
     renderPage();
@@ -1551,6 +1585,10 @@ describe('AdminSecretsPage production creation guidance', () => {
 
     expect(container.textContent).toContain('Sign in again to continue');
     expect(container.textContent).not.toContain('Re-authenticate with UTS Passkey');
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('fresh Kilo sign-in is required')
+    );
+    expect(mockToastError).not.toHaveBeenCalledWith('uts_step_up_required');
   });
 
   it('opens on production when the URL names the production tab', () => {

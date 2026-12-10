@@ -140,7 +140,6 @@ export async function performStepUpReauth(deps: {
   }
   await deps.signOut({
     callbackUrl: localOnly ? withLocalSignOutNotice(callbackUrl) : callbackUrl,
-    ...binding,
   });
 }
 

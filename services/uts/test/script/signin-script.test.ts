@@ -1039,10 +1039,10 @@ describe('device approval on the issuer host', () => {
     box.page = page;
     await page.click('device-approve');
     expect(seen.deny).toBe(true);
-    // The passkey step-up failed, so both buttons offer another attempt.
+    // The passkey step-up was cancelled, so both buttons offer another attempt, quietly.
     expect(page.element('device-approve').disabled).toBe(false);
     expect(page.element('device-deny').disabled).toBe(false);
-    expect(page.focused()).toBe('device-approve');
+    expect(page.element('status').textContent).toBe('');
   });
 
   it('keeps a decided approval disabled when the page comes back from history', async () => {
@@ -1359,7 +1359,7 @@ describe('one decision per form', () => {
       ['sso-form', addressPage(null)],
       ['confirm-app-form', confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback')],
       ['email-code-form', codeEntryPage('user@example.test', true, null, null)],
-      ['email-link-form', linkConfirmPage('a'.repeat(43), 'user@example.test', true, null)],
+      ['email-link-form', linkConfirmPage('a'.repeat(43), 'user@example.test', null)],
       ['withdraw-0', appsPage([app], null)],
     ];
     for (const [id, response] of pages) {
@@ -1471,7 +1471,7 @@ describe('one decision per form', () => {
       replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
     });
     await page.submitForm('consent-form', 'consent-allow');
-    expect(page.focused()).toBe('consent-allow');
+    // A cancelled step-up is quiet: no error line, and Allow stays usable for Deny to follow.
     await page.submitForm('consent-form', 'consent-deny');
     const choices = page.hiddenInputs().filter(input => input.name === 'decision');
     expect(choices).toHaveLength(1);
@@ -1493,7 +1493,7 @@ describe('one decision per form', () => {
     expect(page.hiddenInputs().filter(input => input.name === 'decision')).toHaveLength(0);
   });
 
-  it('re-enables both buttons when the step-up fails', async () => {
+  it('re-enables both buttons quietly when the step-up is cancelled', async () => {
     const page = await load(consent('gate'), {
       capabilities: { relatedOrigins: true },
       get: async () => {
@@ -1507,7 +1507,7 @@ describe('one decision per form', () => {
     await page.submitForm('consent-form', 'consent-allow');
     expect(page.element('consent-allow').disabled).toBe(false);
     expect(page.element('consent-deny').disabled).toBe(false);
-    expect(page.element('status').textContent).toMatch(/^That did not work: /);
+    expect(page.element('status').textContent).toBe('');
   });
 
   it('keeps Allow out and Deny usable when allowing finds no passkey', async () => {
@@ -1521,7 +1521,7 @@ describe('one decision per form', () => {
     });
     await page.submitForm('consent-form', 'consent-allow');
     expect(page.element('status').textContent).toBe(
-      'This account has no passkey. Sign in again in a private window, then allow this app.'
+      'This account has no passkey. Sign in again to allow this app.'
     );
     expect(page.element('consent-allow').disabled).toBe(true);
     expect(page.element('consent-deny').disabled).toBe(false);
@@ -1557,6 +1557,55 @@ describe('consent step-up per organization', () => {
       stepUp: true,
       consentedOrgs: new Set([ORG_A]),
     });
+
+  const blocked = (selected: string) =>
+    consentPage({
+      clientName: 'Example App',
+      clientId: 'https://app.example/client',
+      lines: [{ scope: 'profile', text: 'Read your profile' }],
+      orgId: null,
+      picker: {
+        organizations: [
+          { id: ORG_A, name: 'Org A' },
+          { id: ORG_B, name: 'Org B' },
+        ],
+        selected,
+        allowPersonal: true,
+      },
+      redirectUri: 'https://app.example/callback',
+      rpId: RP_ID,
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      state: 'ask',
+      stepUp: true,
+      stepUpBlocked: true,
+      signInAgainHref: '/authorize?client_id=example&choose_method=1',
+      consentedOrgs: new Set([ORG_A]),
+    });
+
+  it('reveals Allow when switching from a blocked organization to a consented one', async () => {
+    const page = await load(blocked(ORG_B), { capabilities: { relatedOrigins: true } });
+    expect(page.element('consent-allow').hidden).toBe(true);
+    expect(page.element('consent-sign-in-again').hidden).toBe(false);
+    page.element('consent-organization').value = ORG_A;
+    await page.fire('consent-organization', 'change');
+    expect(page.element('consent-allow').hidden).toBe(false);
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(false);
+    expect(page.element('consent-allow').textContent).toBe('Allow');
+    expect(page.element('consent-sign-in-again').hidden).toBe(true);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.requests).toEqual([]);
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('reveals Sign in again when switching from a consented organization to a blocked one', async () => {
+    const page = await load(blocked(ORG_A), { capabilities: { relatedOrigins: true } });
+    expect(page.element('consent-allow').hidden).toBe(false);
+    expect(page.element('consent-sign-in-again').hidden).toBe(true);
+    page.element('consent-organization').value = ORG_B;
+    await page.fire('consent-organization', 'change');
+    expect(page.element('consent-allow').hidden).toBe(true);
+    expect(page.element('consent-sign-in-again').hidden).toBe(false);
+  });
 
   it('moves the step-up with the selection, and runs it only for the organization it gates', async () => {
     const page = await load(picked(ORG_A), {
@@ -1873,6 +1922,26 @@ describe('device code kept per tab', () => {
     expect(page.replacements).toEqual([DEVICE]);
     expect(keptCode(tab)).toBe('BCDF-GHJK');
     expect(page.requests).toEqual([]);
+  });
+
+  it('discards the fragment and the tab-kept code on a drop page, with no code filled', async () => {
+    const tab = new Map<string, string>();
+    await inTab(deviceCodeEntryPage(null, null), tab, { hash: '#user_code=BCDF-GHJK' });
+    expect(keptCode(tab)).toBe('BCDF-GHJK');
+    const page = await inTab(
+      deviceCodeEntryPage(
+        'Approving a code from a link needs a passkey this account does not have. Type the code shown on your device instead.',
+        null,
+        true
+      ),
+      tab,
+      { hash: '#user_code=ZXWV-TSRQ' }
+    );
+    expect(keptCode(tab)).toBe(null);
+    expect(page.element('user-code').value).toBe('');
+    expect(page.element('linked-code').value).toBe('');
+    expect(page.element('device-code-form').dataset.dropLinkCode).toBe('1');
+    expect(page.replacements).toEqual([DEVICE]);
   });
 
   it('keeps the code across a sign-in in the same tab and gives it to the email form', async () => {

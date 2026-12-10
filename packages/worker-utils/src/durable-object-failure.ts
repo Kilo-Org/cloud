@@ -20,6 +20,7 @@ const NETWORK_CONNECTION_LOST_MESSAGE = 'Network connection lost.';
 const TRANSIENT_PLATFORM_MESSAGES: readonly string[] = [
   'Your account is generating too much load on Durable Objects. Please back off and try again later.',
   "Durable Object's isolate exceeded its memory limit and was reset.",
+  'Internal error while starting up Durable Object storage caused object to be reset',
   'Durable Object reset because its code was updated.',
   'Durable Object reset because its code was updated',
   NETWORK_CONNECTION_LOST_MESSAGE,

@@ -2980,6 +2980,49 @@ describe('api routes', () => {
     );
   });
 
+  it('answers a Durable Object storage startup reset as the retryable read failure', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      // The platform raises this when the object's storage fails to start. It is
+      // not marked retryable and it appends an instance reference, so the read
+      // can only answer it as a platform failure the page retries.
+      const startupReset = new Error(
+        'Internal error while starting up Durable Object storage caused object to be reset; reference = test-reference'
+      );
+      vi.mocked(getSessionIngestDO).mockReturnValue({
+        readKiloSdkMessages: vi.fn(async () => {
+          throw startupReset;
+        }),
+      } as never);
+
+      const res = await makeApiApp().fetch(
+        new Request('http://local/session/ses_12345678901234567890123456/messages?limit=50', {
+          method: 'GET',
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        success: true,
+        kiloSessionId: 'ses_12345678901234567890123456',
+        history: { kind: 'retryable_failure', phase: 'message_scan' },
+      });
+      expect(warn).toHaveBeenCalledWith({
+        event: 'kilo_sdk_history_read_failed',
+        stage: 'history_do_read',
+        budget: 'session_history_read',
+        outcome: 'transient_failure',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('answers an unreadable read outcome as retryable instead of claiming the history is gone', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);

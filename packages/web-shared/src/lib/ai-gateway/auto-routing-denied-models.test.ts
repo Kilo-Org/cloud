@@ -895,9 +895,10 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
         modelIds: ['synthetic/minimax-m4', 'anthropic/claude'],
       })
     ).resolves.toEqual(['synthetic/minimax-m4']);
-    expect(jest.mocked(getStoredByokKeys).mock.calls).toEqual([
-      [readDb, { type: 'organization', id: member.organizationId }],
-    ]);
+    const byokCalls = jest.mocked(getStoredByokKeys).mock.calls;
+    expect(byokCalls).toHaveLength(1);
+    expect(byokCalls[0]?.[0]).toBe(readDb);
+    expect(byokCalls[0]?.[1]).toEqual({ type: 'organization', id: member.organizationId });
     expect(createDirectByokReferenceResolver).toHaveBeenCalledWith([
       expect.objectContaining({ providerId: 'synthetic', serveCatalogModels: true }),
     ]);

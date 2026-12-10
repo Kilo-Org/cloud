@@ -1777,7 +1777,9 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     page: CloudAgentRootSessionsPage;
   } | null = null;
 
-  private async readGlobalRootPage(userId: string): Promise<CloudAgentRootSessionsPage | null> {
+  private async readGlobalRootPage(
+    userId: string
+  ): Promise<{ page: CloudAgentRootSessionsPage; readAt: number } | null> {
     const now = Date.now();
     const cached = this.globalRootPage;
     if (
@@ -1785,7 +1787,7 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
       cached.userId === userId &&
       now - cached.readAt < GLOBAL_NATIVE_REFRESH_INTERVAL_MS
     ) {
-      return cached.page;
+      return { page: cached.page, readAt: cached.readAt };
     }
     const page = await listHostedRootSessions(this.env, undefined, {
       userId,
@@ -1794,8 +1796,9 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
       organizationId: undefined,
       limit: 100,
     });
-    if (page !== null) this.globalRootPage = { userId, readAt: now, page };
-    return page;
+    if (page === null) return null;
+    this.globalRootPage = { userId, readAt: now, page };
+    return { page, readAt: now };
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -2094,10 +2097,14 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     openNativeTail: KiloFacadeNativeTailOpener
   ): Promise<void> {
     if (!this.subscribers.has(subscriberId)) return;
-    const page = await this.readGlobalRootPage(userId);
+    const read = await this.readGlobalRootPage(userId);
     // An unavailable list must not close a live tail: keep what the subscriber already has.
-    if (page === null) return;
-    const roots = page.items;
+    if (read === null) return;
+    // Schedule the next refresh from when this page was read, so a page served from the cache
+    // does not stretch one refresh window into two for a newly connected subscriber.
+    const subscriber = this.subscribers.get(subscriberId);
+    if (subscriber !== undefined) subscriber.globalRefreshedAt = read.readAt;
+    const roots = read.page.items;
     if (!this.subscribers.has(subscriberId)) return;
     let tails = this.globalNativeTails.get(subscriberId);
     if (tails === undefined) {

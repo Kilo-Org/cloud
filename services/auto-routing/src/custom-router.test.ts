@@ -775,6 +775,11 @@ describe('public custom router decide', () => {
 
   it('filters configured unavailable models from personal CLI custom router decisions', async () => {
     const altModel = 'openai/gpt-5-mini';
+    capabilityRows.set(altModel, {
+      inputModalities: new Set(['text']),
+      contextLength: 128_000,
+      isActive: true,
+    });
     findCustomRouter.mockResolvedValue(
       customRouter({
         entries: [sonnet, { kind: 'gateway', model: altModel }],

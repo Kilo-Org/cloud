@@ -57,7 +57,6 @@ export function utsDeploymentEnvironment(
 ): UtsEnvironment | null {
   const { VERCEL: vercel, VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = env;
   if (environment === 'production' && target === 'production') return 'production';
-  if (environment === 'preview' && target === 'staging') return 'staging';
   if (
     vercel === undefined &&
     env.NODE_ENV === 'development' &&

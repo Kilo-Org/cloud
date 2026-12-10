@@ -51,7 +51,7 @@ const syncErrorSchema = z.object({ error: z.object({ code: z.string() }) });
 
 async function fetchSyncedTranscript({ sessionId, userId, organizationId }: TranscriptSession) {
   const signingKey = new TextEncoder().encode(await readNextAuthSecret());
-  const env = process.env.VERCEL_TARGET_ENV === 'staging' ? 'staging' : process.env.NODE_ENV;
+  const env = process.env.NODE_ENV;
 
   async function request(path: string, init?: RequestInit) {
     const now = Math.floor(Date.now() / 1000);

@@ -3,7 +3,6 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const STAGING_ORIGIN = 'https://staging-app.kilo.ai';
 const PREVIEW_HOST = 'kilocode-app-fixture-kilocode.vercel.app';
 const PREVIEW_ORIGIN = `https://${PREVIEW_HOST}`;
 const PERMISSION_PATH =
@@ -98,13 +97,8 @@ function policyRequests(origin, bypassSecret) {
 
 test('refuses unsafe origins before performing even a lookup', () => {
   for (const origin of [
-    'http://staging-app.kilo.ai',
-    'https://staging-app.kilo.ai:8443',
-    'https://staging-app.kilo.ai.evil.example',
-    'https://operator@staging-app.kilo.ai',
     'https://app.kilo.ai',
     'https://api.kilo.ai',
-    'https://staging-ai-gateway.kilo.ai',
     'https://localhost',
     'https://external.vercel.app.evil.example',
     `${PREVIEW_ORIGIN}:8443`,
@@ -152,16 +146,6 @@ test('a refused or unverified Preview never receives either probe credential', (
   }
 });
 
-test('uses staging directly and ignores an ambient bypass secret', () => {
-  const result = runProbe(STAGING_ORIGIN, [POLICY_OK, POLICY_OK, POLICY_304], {
-    apiToken: API_TOKEN,
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.calls, policyRequests(STAGING_ORIGIN));
-  assert.match(result.stdout, /^Brotli negotiation:[^\n]+304 with the same ETag and no body\.\n$/);
-  assert.doesNotMatch(result.stdout, /fixture-policy-content/);
-});
-
 test('verifies the exact Kilo Preview, then uses only the explicit probe bypass there', () => {
   const result = runProbe(
     PREVIEW_ORIGIN,
@@ -174,21 +158,34 @@ test('verifies the exact Kilo Preview, then uses only the explicit probe bypass 
 });
 
 test('does not follow a policy redirect or print its location', () => {
-  const result = runProbe(STAGING_ORIGIN, [{ redirectTo: 'https://external.example/redirect' }], {
-    bypassSecret: BYPASS_SECRET,
-  });
+  const result = runProbe(
+    PREVIEW_ORIGIN,
+    [
+      { status: 200, body: JSON.stringify(DEPLOYMENT) },
+      { redirectTo: 'https://external.example/redirect' },
+    ],
+    { bypassSecret: BYPASS_SECRET, apiToken: API_TOKEN }
+  );
   assert.equal(result.status, 1);
-  assert.deepEqual(result.calls, policyRequests(STAGING_ORIGIN, BYPASS_SECRET).slice(0, 1));
+  assert.deepEqual(result.calls, [
+    API_REQUEST,
+    ...policyRequests(PREVIEW_ORIGIN, BYPASS_SECRET).slice(0, 1),
+  ]);
   assert.doesNotMatch(result.stderr, /external\.example/);
 });
 
 test('rejects a 304 without the exact ETag', () => {
-  const result = runProbe(STAGING_ORIGIN, [
-    POLICY_OK,
-    POLICY_OK,
-    { status: 304, headers: { etag: `W/${ETAG}` } },
-  ]);
+  const result = runProbe(
+    PREVIEW_ORIGIN,
+    [
+      { status: 200, body: JSON.stringify(DEPLOYMENT) },
+      POLICY_OK,
+      POLICY_OK,
+      { status: 304, headers: { etag: `W/${ETAG}` } },
+    ],
+    { bypassSecret: BYPASS_SECRET, apiToken: API_TOKEN }
+  );
   assert.equal(result.status, 1);
-  assert.deepEqual(result.calls, policyRequests(STAGING_ORIGIN));
+  assert.deepEqual(result.calls, [API_REQUEST, ...policyRequests(PREVIEW_ORIGIN, BYPASS_SECRET)]);
   assert.equal(result.stderr, 'Expected bodyless 304 with the same ETag (status 304).\n');
 });

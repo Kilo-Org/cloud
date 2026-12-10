@@ -39,7 +39,6 @@ import { fetchGeneration } from './providers/upstream-request';
 import { OPENROUTER } from './providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from './providers/definitions/vercel';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
-import { isStagingDeployment } from '@kilocode/web-shared/lib/constants';
 import { captureException, captureMessage, startSpan, startInactiveSpan } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
@@ -511,7 +510,7 @@ type UsageAccountingTransport = 'queue' | 'direct';
 function usageAccountingTransport(): UsageAccountingTransport {
   const production =
     process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
-  return isStagingDeployment() || production ? 'queue' : 'direct';
+  return production ? 'queue' : 'direct';
 }
 
 export async function logMicrodollarUsage(

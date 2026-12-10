@@ -66,13 +66,12 @@ export function resetStsSecretClientsForTest(): void {
 /**
  * The STS environment whose bundle this deployment may read, from the deployment's own runtime
  * variables (design 6.2, `services/sts/policy/web.yaml` and `ai-gateway.yaml`): Vercel production
- * reads production, and the `staging` custom environment, a preview and a process outside Vercel
- * all read staging. Any other pair has no STS environment.
+ * reads production, and a process outside Vercel (local development) reads the local loopback
+ * environment. A preview has no STS environment.
  */
 export function stsEnvironmentOfDeployment(runtime: VercelRuntime): StsEnvironment {
   const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
   if (environment === 'production' && target === 'production') return 'production';
-  if (environment === 'preview' && (target === 'staging' || target === 'preview')) return 'staging';
   if (environment === undefined && target === undefined) return 'staging';
   throw new StsSecretReadConfigError(
     'This deployment environment has no STS environment to read secrets from'
@@ -114,7 +113,7 @@ function rethrowWithoutCause(error: unknown, secretName?: string): never {
 /**
  * One bundle client per process, built on the first read. Before building it, the read checks that
  * `STS_URL` names an issuer this deployment may present its identity to (its environment's, or the
- * loopback one a local run serves), so a staging deployment configured with production STS (or the
+ * loopback one a local run serves), so a non-production deployment configured with production STS (or the
  * reverse) refuses every read instead of presenting its identity there.
  */
 export function createStsSecretReader(options: {

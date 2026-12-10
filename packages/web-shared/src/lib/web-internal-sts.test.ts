@@ -12,7 +12,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
-  APP_URL: 'https://staging-app.kilo.ai',
+  APP_URL: 'https://app.kilo.ai',
 }));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
   const actual = jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens');
@@ -42,7 +42,7 @@ import {
   webInternalSenderMode,
 } from './web-internal-sts';
 
-const STAGING_WEB_ORIGIN = 'https://staging-app.kilo.ai';
+const PRODUCTION_WEB_ORIGIN = 'https://app.kilo.ai';
 const mockSenderAuth: { value: string | undefined } = { value: undefined };
 const mockStsUrl: { value: string } = { value: '' };
 const mintedToken = jest.mocked(stsServiceToken);
@@ -148,7 +148,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
-        url: STAGING_WEB_ORIGIN,
+        url: PRODUCTION_WEB_ORIGIN,
         tokenWait: 1_000,
       })
     ).resolves.toEqual({
@@ -165,37 +165,40 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
-        url: STAGING_WEB_ORIGIN,
+        url: PRODUCTION_WEB_ORIGIN,
         tokenWait: 1_000,
       })
     ).resolves.toEqual({ kind: 'unavailable', reason: 'secret_missing' });
   });
 
   it('mints from the deployment STS environment under sts and never reads the secret', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
     mintedToken.mockResolvedValue('sts-token');
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
-        url: STAGING_WEB_ORIGIN,
+        url: PRODUCTION_WEB_ORIGIN,
         auth: 'sts',
         tokenWait: 1_000,
       })
     ).resolves.toEqual({ kind: 'ready', header: 'authorization', value: 'Bearer sts-token' });
-    // Outside Vercel the deployment's STS environment is staging.
-    expect(mintedWithin).toHaveBeenCalledWith('staging', STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+    expect(mintedWithin).toHaveBeenCalledWith('production', STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
       timeoutMs: 1_000,
     });
     expect(secretRead).not.toHaveBeenCalled();
   });
 
   it('cuts a slow mint off at the caller deadline as token_unavailable', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     mintedToken.mockImplementation(slowMint);
     const timers = expireTokenWait(60_000);
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
-        url: STAGING_WEB_ORIGIN,
+        url: PRODUCTION_WEB_ORIGIN,
         auth: 'sts',
         tokenWait: 60_000,
       })
@@ -211,6 +214,8 @@ describe('webInternalSenderCredential', () => {
   });
 
   it('lets a mint that fails after the deadline reject without surfacing', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     const doomed = Promise.withResolvers<string>();
     mintedToken.mockImplementation(() => doomed.promise);
@@ -218,12 +223,11 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
-        url: STAGING_WEB_ORIGIN,
+        url: PRODUCTION_WEB_ORIGIN,
         auth: 'sts',
         tokenWait: 1_000,
       })
     ).resolves.toEqual({ kind: 'unavailable', reason: 'token_unavailable' });
-
     doomed.reject(new Error('cold mint failed'));
     // A rejection after the caller gave up is not an unhandled rejection.
     const turned = Promise.withResolvers<void>();
@@ -237,7 +241,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
-        url: STAGING_WEB_ORIGIN,
+        url: PRODUCTION_WEB_ORIGIN,
         auth: 'sts',
         tokenWait: 1_000,
       })
@@ -256,7 +260,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
-        url: STAGING_WEB_ORIGIN,
+        url: PRODUCTION_WEB_ORIGIN,
         tokenWait: 1_000,
       })
     ).resolves.toEqual({
@@ -272,7 +276,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
-        url: STAGING_WEB_ORIGIN,
+        url: PRODUCTION_WEB_ORIGIN,
         auth: 'dual',
         tokenWait: 1_000,
       })
@@ -293,7 +297,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
-        url: STAGING_WEB_ORIGIN,
+        url: PRODUCTION_WEB_ORIGIN,
         auth: 'sts',
         tokenWait: 1_000,
       })
@@ -303,6 +307,8 @@ describe('webInternalSenderCredential', () => {
   });
 
   it('logs the closed reasons of a refused mint, never its message, and never falls back', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     mintedToken.mockRejectedValue(
       new ServiceTokenError(
@@ -313,7 +319,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
-        url: STAGING_WEB_ORIGIN,
+        url: PRODUCTION_WEB_ORIGIN,
         auth: 'sts',
         tokenWait: 1_000,
       })
@@ -335,6 +341,8 @@ describe('webInternalSenderCredential', () => {
 
 describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
   beforeEach(() => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
     mockSenderAuth.value = 'sts';
     mintedToken.mockResolvedValue('sts-handoff-token');
   });
@@ -354,7 +362,7 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
       posthog_distinct_id: null,
     } as unknown as UsageRecordRequest);
     expect(outcome.kind).toBe('ok');
-    expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
+    expect(mintedToken).toHaveBeenCalledWith('production', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
     expect(sentHeaders().get('authorization')).toBe('Bearer sts-handoff-token');
     expect(sentHeaders().has('x-internal-api-key')).toBe(false);
     expect(sentHeaders().get('x-usage-write-source')).toBe('region_handoff');
@@ -410,9 +418,9 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
       recordEnkryptUsageInPrimaryRegion({ id } as unknown as EnkryptUsageWriteInput)
     ).resolves.toBe(true);
     expect(fetchMock.mock.calls[0]?.[0]).toEqual(
-      new URL('https://staging-app.kilo.ai/api/internal/enkrypt-usage/record')
+      new URL('https://app.kilo.ai/api/internal/enkrypt-usage/record')
     );
-    expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
+    expect(mintedToken).toHaveBeenCalledWith('production', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
     expect(sentHeaders().get('authorization')).toBe('Bearer sts-handoff-token');
     expect(sentHeaders().has('x-internal-api-key')).toBe(false);
     expect(secretRead).not.toHaveBeenCalled();
@@ -479,7 +487,9 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
 });
 
 describe('the handoff origin pin', () => {
-  it('refuses a staging token to an origin that is not the staging web app, before any mint', async () => {
+  it('refuses a production token to an origin that is not the production web app, before any mint', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
@@ -495,11 +505,13 @@ describe('the handoff origin pin', () => {
   });
 
   it('refuses a URL whose userinfo or query names another target', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     for (const url of [
-      'https://user@staging-app.kilo.ai',
-      'https://staging-app.kilo.ai?next=https://elsewhere.test',
-      'https://staging-app.kilo.ai#fragment',
+      'https://user@app.kilo.ai',
+      'https://app.kilo.ai?next=https://elsewhere.test',
+      'https://app.kilo.ai#fragment',
     ]) {
       await expect(
         webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
@@ -576,22 +588,29 @@ describe('the handoff origin pin', () => {
   it('never admits a loopback origin on a Vercel deployment', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     mockStsUrl.value = LOCAL_STS_ISSUER;
-    for (const env of [
-      { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
-      { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' },
-    ]) {
-      process.env.VERCEL_ENV = env.VERCEL_ENV;
-      process.env.VERCEL_TARGET_ENV = env.VERCEL_TARGET_ENV;
-      for (const url of ['http://localhost:3000', 'http://127.0.0.1:3000']) {
-        await expect(
-          webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
-            legacySecret: secretRead,
-            auth: 'sts',
-            url,
-            tokenWait: 1_000,
-          })
-        ).resolves.toEqual({ kind: 'unavailable', reason: 'origin_mismatch' });
-      }
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    for (const url of ['http://localhost:3000', 'http://127.0.0.1:3000']) {
+      await expect(
+        webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+          legacySecret: secretRead,
+          auth: 'sts',
+          url,
+          tokenWait: 1_000,
+        })
+      ).resolves.toEqual({ kind: 'unavailable', reason: 'origin_mismatch' });
+    }
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
+    for (const url of ['http://localhost:3000', 'http://127.0.0.1:3000']) {
+      await expect(
+        webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+          legacySecret: secretRead,
+          auth: 'sts',
+          url,
+          tokenWait: 1_000,
+        })
+      ).resolves.toEqual({ kind: 'unavailable', reason: 'no_sts_environment' });
     }
     expect(mintedWithin).not.toHaveBeenCalled();
   });
@@ -599,10 +618,11 @@ describe('the handoff origin pin', () => {
 
 describe('the region handoffs never follow a redirect', () => {
   beforeEach(() => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
     mockSenderAuth.value = 'sts';
     mintedToken.mockResolvedValue('sts-handoff-token');
   });
-
   it('the usage-record handoff sets redirect error', async () => {
     const usageId = randomUUID();
     fetchMock.mockResolvedValue(

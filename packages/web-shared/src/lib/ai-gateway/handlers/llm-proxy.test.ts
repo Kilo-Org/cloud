@@ -668,12 +668,12 @@ function makeBody(model = 'openai/gpt-4o') {
 }
 
 /**
- * A request to the staging gateway's canonical endpoint: the URL and both host signals name the
+ * A request to the production gateway's canonical endpoint: the URL and both host signals name the
  * deployed host, as a request that arrived on it does.
  */
 function makeDiscoveryRequest(
   body: unknown,
-  endpoint = 'https://staging-ai-gateway.kilo.ai/api/v1/chat/completions',
+  endpoint = 'https://ai-gateway.kilo.ai/api/v1/chat/completions',
   headers: Record<string, string> = {}
 ) {
   return new NextRequest(endpoint, {
@@ -681,8 +681,8 @@ function makeDiscoveryRequest(
     headers: {
       'Content-Type': 'application/json',
       'x-forwarded-for': '127.0.0.1',
-      host: 'staging-ai-gateway.kilo.ai',
-      'x-forwarded-host': 'staging-ai-gateway.kilo.ai',
+      host: 'ai-gateway.kilo.ai',
+      'x-forwarded-host': 'ai-gateway.kilo.ai',
       ...headers,
     },
     body: JSON.stringify(body),
@@ -3993,11 +3993,11 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
       const paid = await handleLlmProxyRequest(makeDiscoveryRequest(makeBody()));
       expect(paid.status).toBe(401);
       expect(paid.headers.get('www-authenticate')).toBe(
-        'Bearer resource_metadata="https://staging-ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions"'
+        'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions"'
       );
       const free = await handleLlmProxyRequest(makeRequest(makeBody('test/free-model:free')));
       expect(free.status).toBe(200);
@@ -4015,14 +4015,14 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
       const response = await handleLlmProxyRequest(
         makeDiscoveryRequest(makeBody('kilo-auto/custom/my-router'))
       );
       // The refusal happens while resolving the router, before the caller is admitted.
       expect(response.status).toBe(401);
       expect(response.headers.get('www-authenticate')).toBe(
-        'Bearer resource_metadata="https://staging-ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions"'
+        'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions"'
       );
     } finally {
       env.restore();
@@ -4037,11 +4037,11 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
       const response = await handleLlmProxyRequest(
         makeDiscoveryRequest(
           makeBody(),
-          'https://staging-ai-gateway.kilo.ai/api/v1/chat/completions?stream=true'
+          'https://ai-gateway.kilo.ai/api/v1/chat/completions?stream=true'
         )
       );
       // RFC 9728 section 3.3 wants the exact URL the client used, and UTS accepts no query-bearing

@@ -444,7 +444,7 @@ describe('shared usage completion observations', () => {
     { node: 'production', vercel: 'production', target: undefined, rate: 0.01 },
     { node: 'production', vercel: 'production', target: 'staging', rate: 0.01 },
     { node: 'test', vercel: 'production', target: 'staging', rate: 0.01 },
-    { node: 'production', vercel: undefined, target: 'staging', rate: 1 },
+    { node: 'production', vercel: undefined, target: 'staging', rate: 0.01 },
     { node: 'production', vercel: 'preview', target: undefined, rate: 1 },
     { node: 'production', vercel: 'development', target: undefined, rate: 1 },
     { node: 'production', vercel: undefined, target: undefined, rate: 0.01 },

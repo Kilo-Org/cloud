@@ -26,7 +26,6 @@ jest.mock('@kilocode/web-shared/lib/constants', () => ({
 }));
 
 const PRODUCTION_USAGE_URL = 'https://usage-ingest.engineering-e11.workers.dev/usage';
-const STAGING_USAGE_URL = 'https://usage-ingest-staging.engineering-e11.workers.dev/usage';
 const originalEnv = { ...process.env };
 
 let GET!: () => Response;
@@ -62,22 +61,14 @@ describe('GET /.well-known/oauth-protected-resource/api/internal/sts-canary', ()
     });
   });
 
-  it('serves the staging document of the staging custom environment', async () => {
+  it('answers 503 on a preview or retired staging target', async () => {
     process.env.VERCEL_ENV = 'preview';
     process.env.VERCEL_TARGET_ENV = 'staging';
-    mockConfig.appUrl = 'https://staging-app.kilo.ai';
-    mockConfig.stsUrl = STS_ISSUERS.staging;
-    mockConfig.usageIngestUrl = STAGING_USAGE_URL;
 
     const response = GET();
 
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({
-      resource: 'https://staging-app.kilo.ai/api/internal/sts-canary',
-      authorization_servers: [STS_ISSUERS.staging],
-      scopes_supported: [WEB_CANARY_TOKEN.scope],
-      bearer_methods_supported: ['header'],
-    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
   it('answers 503 in production configured with the staging STS_URL', async () => {

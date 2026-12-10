@@ -20,7 +20,7 @@ internal object HomeWidgetUts {
   private const val SCOPE = "kilo-api:home-widget.use"
   const val RENEWAL_MARGIN = 30_000L
   private const val REPLACEMENT_MARGIN = 7 * 86_400_000L
-  private val aliasPattern = Regex("native:(production|staging|development):[a-f0-9-]{36}")
+  private val aliasPattern = Regex("native:(production|development):[a-f0-9-]{36}")
   private const val BASE64 = Base64.NO_PADDING or Base64.NO_WRAP or Base64.URL_SAFE
   class Refused : Exception()
   class Expired : Exception()
@@ -31,7 +31,6 @@ internal object HomeWidgetUts {
     val environment = requireNotNull(aliasPattern.matchEntire(key)).groupValues[1]
     return when (environment) {
       "production" -> Target(key, environment, "https://uts.kiloapps.io", "https://app.kilo.ai")
-      "staging" -> Target(key, environment, "https://uts-staging.kiloapps.io", "https://staging-app.kilo.ai")
       else -> Target(key, environment, "http://localhost:8800", "http://localhost:3000")
     }
   }

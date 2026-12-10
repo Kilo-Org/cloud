@@ -4,12 +4,6 @@ import test from 'node:test';
 
 const targets = [
   ['unknown target', {}],
-  ['CI staging target', { TARGET_ENVIRONMENT: 'staging' }],
-  ['hosted staging target', { VERCEL_TARGET_ENV: 'staging', VERCEL_ENV: 'preview' }],
-  [
-    'hosted staging with the legacy queue selector',
-    { VERCEL_TARGET_ENV: 'staging', VERCEL_ENV: 'preview', USAGE_QUEUE_TRANSPORT: 'vercel' },
-  ],
   ['CI production target', { TARGET_ENVIRONMENT: 'production' }],
   ['hosted production', { VERCEL_TARGET_ENV: 'production', VERCEL_ENV: 'production' }],
   ['preview target', { VERCEL_TARGET_ENV: 'preview', VERCEL_ENV: 'preview' }],

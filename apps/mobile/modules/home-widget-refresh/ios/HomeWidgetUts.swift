@@ -24,7 +24,6 @@ enum HomeWidgetUts {
       environment = String(parts[1])
       switch environment {
       case "production": (issuer, web) = ("https://uts.kiloapps.io", "https://app.kilo.ai")
-      case "staging": (issuer, web) = ("https://uts-staging.kiloapps.io", "https://staging-app.kilo.ai")
       case "development": (issuer, web) = ("http://localhost:8800", "http://localhost:3000")
       default: return nil
       }

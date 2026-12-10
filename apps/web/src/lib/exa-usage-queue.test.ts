@@ -54,7 +54,7 @@ import {
 
 const EXA_UPSTREAM_URL = 'https://api.exa.ai/search';
 const INGEST_URL = 'https://ingest.synthetic.invalid/exa-usage';
-const WRITER_ORIGIN = 'https://staging-app.kilo.ai';
+const WRITER_ORIGIN = 'http://127.0.0.1:3000';
 const EXA_WRITER_URL = `${WRITER_ORIGIN}${EXA_USAGE_WRITE_PATH}`;
 const FREE_ALLOWANCE_MICRODOLLARS = 10_000_000;
 const COST_MICRODOLLARS = 7_000;

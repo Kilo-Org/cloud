@@ -20,7 +20,7 @@ import {
   getDirectByokModel,
   supportsCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
-import type { ChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
@@ -241,7 +241,7 @@ export type PrivacyCandidateOptions = {
   zdr?: boolean;
   policy?: EffectiveOrganizationModelPolicy | null;
   requestProvider?: Pick<OpenRouterProviderConfig, 'only' | 'ignore'>;
-  apiKind?: ChatApiKind;
+  apiKind?: GatewayChatApiKind;
   memo?: PolicyEvaluationMemo;
 };
 

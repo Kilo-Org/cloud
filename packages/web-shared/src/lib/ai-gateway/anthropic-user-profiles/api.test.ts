@@ -54,6 +54,30 @@ describe('anthropicUserProfileCreateParams', () => {
     expect(hash).not.toBe(anthropicUserProfileEmailHash(KEY, 'other@example.com'));
   });
 
+  it('matches pinned hashes', () => {
+    // A different value means new profiles stop matching existing ones at Anthropic.
+    expect(anthropicUserProfileEmailHash(KEY, ' Person@Example.com ')).toBe(
+      'b568d18ab0765173260a1ec56b7513a48d12e25d8aaf9093dadba77fb3a3a0f7'
+    );
+    expect(
+      anthropicUserProfileReferenceId(KEY, {
+        kind: 'user',
+        userId: 'oauth/github:1',
+        email: 'person@example.com',
+        createdAt: '2026-04-29T01:16:12.945Z',
+        country: null,
+      })
+    ).toBe('5078d1c3de88e62a2bc45d6f75210c60d5e161a369cbd533406a5b3527b2999c');
+    expect(
+      anthropicUserProfileReferenceId(KEY, {
+        kind: 'organization',
+        organizationId: 'org-id',
+        name: 'Acme',
+        createdAt: '2026-04-29T01:16:12.945Z',
+      })
+    ).toBe('9ca3dc576aab92abd6905756a15a892aa3931d4713785828ce0564e125f3d29a');
+  });
+
   it('hashes with the configured key', () => {
     expect(anthropicUserProfileEmailHash(KEY, 'person@example.com')).not.toBe(
       anthropicUserProfileEmailHash(OTHER_KEY, 'person@example.com')
@@ -123,7 +147,26 @@ describe('anthropicUserProfileCreateParams', () => {
 });
 
 describe('createAnthropicUserProfile', () => {
+  it('creates the profile with the configured key and returns its ID', async () => {
+    const create = jest.fn(async (_params: unknown) => ({ id: 'uprof_created' }));
+    jest
+      .mocked(getClaudeOperatorClient)
+      .mockReturnValueOnce({ userProfiles: { create } } as unknown as ReturnType<
+        typeof getClaudeOperatorClient
+      >);
+    jest.mocked(readAnthropicUserProfileHashKey).mockResolvedValueOnce(KEY);
+    const details = {
+      kind: 'organization',
+      organizationId: 'org-id',
+      name: 'Acme',
+      createdAt: '2026-04-29T01:16:12.945Z',
+    } as const;
+    await expect(createAnthropicUserProfile(details)).resolves.toBe('uprof_created');
+    expect(create).toHaveBeenCalledWith(anthropicUserProfileCreateParams(details, KEY));
+  });
+
   it('refuses to create a profile without the hash key', async () => {
+    jest.mocked(getClaudeOperatorClient).mockClear();
     jest.mocked(readAnthropicUserProfileHashKey).mockResolvedValueOnce(null);
     await expect(
       createAnthropicUserProfile({

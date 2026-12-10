@@ -114,12 +114,13 @@ const mockedReportUsageEvent = jest.mocked(reportUsageEvent);
 const mockedDeliverUsageEventWireBody = jest.mocked(deliverUsageEventWireBody);
 
 async function findMetadataByUser(kiloUserId: string) {
-  const [row] = await db
+  const rows = await db
     .select(getTableColumns(microdollar_usage_metadata))
     .from(microdollar_usage_metadata)
     .innerJoin(microdollar_usage, eq(microdollar_usage_metadata.id, microdollar_usage.id))
     .where(eq(microdollar_usage.kilo_user_id, kiloUserId));
-  return row;
+  expect(rows).toHaveLength(1);
+  return rows[0];
 }
 
 async function readRoutingMetadata(id: string) {

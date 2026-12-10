@@ -2375,3 +2375,27 @@ describe('admin mutations declare how they are audited', () => {
     expect(adminMutationsMissingAuditSpec(procedures)).toEqual([]);
   });
 });
+
+describe('admin.secrets step-up classes', () => {
+  test('approval decisions ride the session proof; other writes keep the operation proof', () => {
+    expect(actionClassForAdminProcedure('admin.secrets.approvalChallenge', 'mutation')).toEqual({
+      actionClass: 'platform_read',
+      inventoryId: 'trpc.admin.secrets.approvalChallenge',
+      targetKind: 'service',
+    });
+    expect(actionClassForAdminProcedure('admin.secrets.approve', 'mutation').actionClass).toBe(
+      'platform_write'
+    );
+    expect(actionClassForAdminProcedure('admin.secrets.reject', 'mutation').actionClass).toBe(
+      'platform_write'
+    );
+    for (const path of [
+      'admin.secrets.submitRequest',
+      'admin.secrets.openSlot',
+      'admin.secrets.executeWrite',
+      'admin.secrets.executeDelete',
+    ]) {
+      expect(actionClassForAdminProcedure(path, 'mutation').actionClass).toBe('worker_admin');
+    }
+  });
+});

@@ -72,16 +72,14 @@ export type SecretCrudPath = (typeof SECRET_CRUD_PATHS)[number];
 /** Carries the largest secret value (32 KiB UTF-8) at JSON's worst 6x escape expansion, plus fields. */
 export const SECRET_CRUD_MAX_BODY_BYTES = 256 * 1024;
 export const SECRET_VALUE_MAX_BYTES = 32 * 1024;
-/** A blind-write slot lives 15 minutes from the second approval and is single-use. */
+/** A blind-write slot lives 15 minutes from approval and is single-use. */
 export const BLIND_WRITE_SLOT_TTL_MS = 15 * 60 * 1000;
 /** A single-use approval challenge binds one approver to one request for five minutes. */
 export const APPROVAL_CHALLENGE_TTL_MS = 5 * 60 * 1000;
 /** An approver's passkey step-up (`auth_time`) must be no older than this. */
 export const APPROVER_STEP_UP_MAX_AGE_SECONDS = 10 * 60;
-/** A request still awaiting approvals 72 hours after creation expires, freeing its per-key lock. */
+/** A request still awaiting approval 72 hours after creation expires, freeing its per-key lock. */
 export const PENDING_REQUEST_TTL_MS = 72 * 60 * 60 * 1000;
-/** A lone first approval older than 24 hours expires its request instead of gating a write. */
-export const FIRST_APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
 /** Most active (pending/approved/executing) requests one requester may hold at once. */
 export const MAX_ACTIVE_REQUESTS_PER_REQUESTER = 5;
 
@@ -291,7 +289,7 @@ export const SecretCrudResultSchema = z.discriminatedUnion('status', [
     activeCursor: z.string().nullable().optional(),
     version: z.number().int().nonnegative().optional(),
     duplicateOfShared: z.boolean().optional(),
-    /** True when this second approval fully approved the request. */
+    /** True when this approval fully approved the request. */
     fullyApproved: z.boolean().optional(),
   }),
   z.strictObject({

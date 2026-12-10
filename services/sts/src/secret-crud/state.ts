@@ -1,6 +1,5 @@
 import {
   BLIND_WRITE_SLOT_TTL_MS,
-  FIRST_APPROVAL_TTL_MS,
   PENDING_REQUEST_TTL_MS,
   type SecretChangeOperation,
   type SecretChangeReasonCode,
@@ -13,9 +12,9 @@ import {
  * The production secret-change lifecycle as one state machine (Step 14):
  * `pending_approvals` -> `approved_awaiting_write` -> `executing` -> `executed`, with
  * `expired`, `rejected` and `failed` terminals. Pure transitions over one stored row;
- * `SecretCrudDO` persists them. Two DISTINCT super-admin approvals, neither from the
- * requester, gate every production mutation. The second approval opens a single-use
- * 15-minute blind-write slot bound to the requester; only its SHA-256 hash is stored, and
+ * `SecretCrudDO` persists them. One super-admin approval (never from the requester) gates
+ * every production mutation and opens a single-use 15-minute blind-write slot bound to
+ * the requester; only its SHA-256 hash is stored, and
  * claiming it (or claiming a delete) moves the row to `executing` atomically BEFORE any
  * Infisical call, so no second execution can start while one is in flight. A release back
  * to `approved_awaiting_write` is allowed only on a confirmed no-write outcome. No hash of
@@ -58,15 +57,16 @@ function refused(reason: SecretCrudRefusalReason): Transition {
 }
 
 /**
- * Both stored approvals must still sit on the live super-admin allowlist: a vote cast by
+ * Every stored approval must still sit on the live super-admin allowlist: a vote cast by
  * someone since removed must never gate an execution. Three call sites share this one rule.
+ * Rows approved under the former two-approval quorum keep the second approver recorded, so
+ * an in-flight legacy row still needs both votes live; a new row has only the first.
  */
 function approversStillAllowed(row: SecretChangeRow, superAdmins: readonly string[]): boolean {
   return (
     row.approver1Sub !== null &&
     superAdmins.includes(row.approver1Sub) &&
-    row.approver2Sub !== null &&
-    superAdmins.includes(row.approver2Sub)
+    (row.approver2Sub === null || superAdmins.includes(row.approver2Sub))
   );
 }
 
@@ -74,20 +74,14 @@ function approversStillAllowed(row: SecretChangeRow, superAdmins: readonly strin
 export const EXECUTING_GRACE_MS = 15 * 60 * 1000;
 
 /**
- * Lazy but total expiry: a request still awaiting approvals 72 hours after creation (or
- * 24 hours after a lone first approval) expires, so a stale pending row can never hold its
- * per-key lock or complete quorum on a forgotten vote; awaiting rows at or past the slot
- * window expire; stuck executions fail. Each boundary is inclusive, the one predicate every
- * expiry path (this transition and the ledger's bulk list expiry) shares.
+ * Lazy but total expiry: a request still awaiting approval 72 hours after creation
+ * expires, so a stale pending row can never hold its per-key lock or complete quorum on a
+ * forgotten vote; awaiting rows at or past the slot window expire; stuck executions fail.
+ * Each boundary is inclusive, the one predicate every expiry path (this transition and the
+ * ledger's bulk list expiry) shares.
  */
 export function expireIfStale(row: SecretChangeRow, now: number): SecretChangeRow {
-  if (
-    row.status === 'pending_approvals' &&
-    (now >= row.createdAt + PENDING_REQUEST_TTL_MS ||
-      (row.approver1At !== null &&
-        row.approver2Sub === null &&
-        now >= row.approver1At + FIRST_APPROVAL_TTL_MS))
-  ) {
+  if (row.status === 'pending_approvals' && now >= row.createdAt + PENDING_REQUEST_TTL_MS) {
     return { ...row, status: 'expired', claimAttemptId: null, slotTokenHash: null, updatedAt: now };
   }
   if (row.slotExpiresAt === null) return row;
@@ -116,37 +110,18 @@ export function applyApproval(
   if (row.status !== 'pending_approvals') return refused('request_not_pending');
   if (approverSub === row.requesterSub) return refused('self_approval');
   if (!superAdmins.includes(approverSub)) return refused('not_super_admin');
-  if (row.approver1Sub !== null && !superAdmins.includes(row.approver1Sub)) {
-    // The first approval came from someone since removed from the allowlist: their vote is
-    // void. Record this valid approval in its place instead of granting quorum.
-    return {
-      ok: true,
-      fullyApproved: false,
-      row: {
-        ...row,
-        approver1Sub: approverSub,
-        approver1At: now,
-        approver2Sub: null,
-        approver2At: null,
-        updatedAt: now,
-      },
-    };
-  }
-  if (row.approver1Sub === null) {
-    return {
-      ok: true,
-      fullyApproved: false,
-      row: { ...row, approver1Sub: approverSub, approver1At: now, updatedAt: now },
-    };
-  }
-  if (approverSub === row.approver1Sub) return refused('duplicate_approver');
+  // One approval completes the quorum. A legacy pending row whose first vote came from a
+  // since-removed super-admin is likewise completed here: the live approver replaces the
+  // void vote, and no second vote is recorded.
   return {
     ok: true,
     fullyApproved: true,
     row: {
       ...row,
-      approver2Sub: approverSub,
-      approver2At: now,
+      approver1Sub: approverSub,
+      approver1At: now,
+      approver2Sub: null,
+      approver2At: null,
       status: 'approved_awaiting_write',
       slotExpiresAt: now + BLIND_WRITE_SLOT_TTL_MS,
       updatedAt: now,
@@ -187,7 +162,7 @@ export function applyOpenSlot(
   if (row.status === 'executing') return refused('already_executing');
   // Still one consumption per approval: a slot whose token was already claimed can never
   // reopen. An unconsumed slot may be reopened, because a lost open-slot reply would
-  // otherwise strand both approvals; the newest hash replaces the old one atomically, so
+  // otherwise strand the approval; the newest hash replaces the old one atomically, so
   // only the newest token ever works and the original 15-minute window is unchanged.
   if (row.slotConsumedAt !== null) return refused('slot_consumed');
   if (row.status === 'expired') return refused('slot_expired');

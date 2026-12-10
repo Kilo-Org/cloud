@@ -1,7 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   APPROVAL_CHALLENGE_TTL_MS,
-  FIRST_APPROVAL_TTL_MS,
   MAX_ACTIVE_REQUESTS_PER_REQUESTER,
   PENDING_REQUEST_TTL_MS,
   type SecretChangeOperation,
@@ -561,14 +560,11 @@ export class SecretCrudDO extends DurableObject<Env> {
         `SELECT * FROM secret_change_requests
          WHERE (status = 'approved_awaiting_write' AND slot_expires_at IS NOT NULL AND slot_expires_at <= ?)
             OR (status = 'executing' AND slot_expires_at IS NOT NULL AND slot_expires_at + ? <= ?)
-            OR (status = 'pending_approvals' AND (created_at + ? <= ?
-                OR (approver1_at IS NOT NULL AND approver2_sub IS NULL AND approver1_at + ? <= ?)))`,
+            OR (status = 'pending_approvals' AND (created_at + ? <= ?))`,
         params.now,
         EXECUTING_GRACE_MS,
         params.now,
         PENDING_REQUEST_TTL_MS,
-        params.now,
-        FIRST_APPROVAL_TTL_MS,
         params.now
       )
       .toArray()

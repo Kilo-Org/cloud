@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {
+  MAX_WORKTREE_CHANGES_FILES,
+  worktreeChangesFileSchema,
+  worktreeChangesRevisionSchema,
+  worktreeChangesScopeSchema,
+} from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
 import {
   SANDBOX_COMMAND_LIMITS,
@@ -101,17 +107,31 @@ export const fileListQuerySchema = z
   })
   .describe('One directory listing page');
 
+/**
+ * One changed file at one captured revision. The path, scope and revision mirror the Durable
+ * Object's own query limits, so an input it would reject is a `400` here and never a `500`.
+ */
 export const changesFileQuerySchema = z
   .strictObject({
-    path: z.string().min(1).max(1024),
-    revision: z.coerce.number().int().positive(),
+    path: worktreeChangesFileSchema.shape.path,
+    scope: worktreeChangesScopeSchema.optional(),
+    revision: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   })
   .describe('One changed file at a captured change revision');
 
+/** The identity of one changed file: what a file read must name to select its exact bytes. */
+export const changesFileSchema = z
+  .strictObject({
+    path: worktreeChangesFileSchema.shape.path,
+    scope: worktreeChangesScopeSchema.optional(),
+    revision: worktreeChangesRevisionSchema,
+  })
+  .describe('One changed file and its own captured revision');
+
 export const changesCaptureSchema = z
   .strictObject({
-    revision: z.number().int().positive(),
-    files: z.number().int().nonnegative(),
+    revision: worktreeChangesRevisionSchema,
+    files: z.array(changesFileSchema).max(MAX_WORKTREE_CHANGES_FILES),
     truncated: z.boolean(),
   })
   .describe('The workspace changes at one captured revision');

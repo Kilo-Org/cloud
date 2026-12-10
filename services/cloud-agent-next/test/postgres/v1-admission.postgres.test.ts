@@ -6,7 +6,9 @@ import type { DeleteHostedWorkspaceSessionParams } from '@kilocode/session-inges
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { createDrizzleClient } from '@kilocode/db/client';
 import {
+  agent_environment_profiles,
   cli_sessions_v2,
+  cloud_agent_environments,
   cloud_agent_worktrees,
   kilocode_users,
   operation_ledgers,
@@ -576,16 +578,75 @@ it('answers a retryable 503 when the sandbox summary cannot be read on delete', 
   expect(deleteSandboxControl).not.toHaveBeenCalled();
 });
 
-it('refuses unsupported environment and profile references before any lookup or claim', async () => {
-  for (const body of [{ environmentId: randomUUID() }, { profileId: randomUUID() }]) {
-    const response = await http('POST', '/v1/sandboxes', body, 'references');
-    expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({
+it('checks environment and profile ownership before claiming an operation', async () => {
+  const [environment] = await client.db
+    .insert(cloud_agent_environments)
+    .values({
+      owned_by_organization_id: orgId,
+      name: 'Example environment',
+      platform: 'github',
+      repo_full_name: 'o/r',
+    })
+    .returning({ id: cloud_agent_environments.id });
+  const [profile] = await client.db
+    .insert(agent_environment_profiles)
+    .values({
+      owned_by_user_id: userId,
+      name: 'Example profile',
+    })
+    .returning({ id: agent_environment_profiles.id });
+  try {
+    const foreignEnvironment = await http(
+      'POST',
+      '/v1/sandboxes',
+      { environmentId: environment.id },
+      'references'
+    );
+    expect(foreignEnvironment.status).toBe(403);
+    expect(await foreignEnvironment.json()).toMatchObject({
+      error: { code: 'environment_access_denied' },
+    });
+    const ownedProfile = await http(
+      'POST',
+      '/v1/sandboxes',
+      { profileId: profile.id },
+      'references'
+    );
+    expect(ownedProfile.status).toBe(400);
+    expect(await ownedProfile.json()).toMatchObject({
       error: { code: 'unsupported_workspace_mode' },
     });
+
+    auth.principal.orgId = orgId;
+    const ownedEnvironment = await http(
+      'POST',
+      '/v1/sandboxes',
+      { environmentId: environment.id },
+      'references'
+    );
+    expect(ownedEnvironment.status).toBe(400);
+    expect(await ownedEnvironment.json()).toMatchObject({
+      error: { code: 'unsupported_workspace_mode' },
+    });
+    const foreignProfile = await http(
+      'POST',
+      '/v1/sandboxes',
+      { profileId: profile.id },
+      'references'
+    );
+    expect(foreignProfile.status).toBe(403);
+    expect(await foreignProfile.json()).toMatchObject({ error: { code: 'profile_access_denied' } });
+    expect(await client.db.select().from(operation_ledgers).where(ledgers())).toEqual([]);
+    expect(register).not.toHaveBeenCalled();
+  } finally {
+    auth.principal.orgId = null;
+    await client.db
+      .delete(agent_environment_profiles)
+      .where(eq(agent_environment_profiles.id, profile.id));
+    await client.db
+      .delete(cloud_agent_environments)
+      .where(eq(cloud_agent_environments.id, environment.id));
   }
-  expect(await client.db.select().from(operation_ledgers).where(ledgers())).toEqual([]);
-  expect(register).not.toHaveBeenCalled();
 });
 
 it('reads live effective organization membership and refuses a soft-deleted organization', async () => {

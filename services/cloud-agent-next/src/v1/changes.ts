@@ -1,14 +1,26 @@
+import type { WorktreeChangesFile } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import type { SessionStub } from '../sandbox-session/session-stub.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
-import { V1Failure, notFound } from './errors.js';
+import { V1Failure, notFound, unavailable } from './errors.js';
 import { listWorkspaceChats } from './workspaces.js';
+
+/** The capture scope a changed file is listed under; a file read must name it exactly. */
+type WorktreeChangesScope = NonNullable<WorktreeChangesFile['scope']>;
+
+/** One changed file's identity inside a capture: the tuple a file read must match exactly. */
+export type ChangesFile = {
+  path: string;
+  scope?: WorktreeChangesScope;
+  revision: number;
+};
 
 /** One captured revision of the workspace's changes, as the passive read projects it. */
 export type ChangesCapture = {
   revision: number;
-  files: number;
+  files: ChangesFile[];
   truncated: boolean;
 };
 
@@ -19,9 +31,24 @@ function notCaptured(message = 'The workspace changes are not captured'): V1Fail
   });
 }
 
+/** A blank workspace has no repository, so no capture can ever exist; retrying cannot help. */
+function noRepository(): V1Failure {
+  return new V1Failure(
+    400,
+    'sandbox_has_no_repository',
+    'This sandbox has no repository to compare'
+  );
+}
+
+function assertHasRepository(workspace: WorkspaceSpecRecord | null): void {
+  if (workspace?.spec.mode === 'blank') throw noRepository();
+}
+
 /**
  * The first root session of the worktree whose shared capture exists. Any root reads the same
  * durable capture, and a sibling that has not reported yet is skipped instead of read as empty.
+ * A root without a cloud session id cannot serve a capture and is never asked. A Durable Object
+ * failure is kept and rethrown, so an outage stays a retryable 5xx instead of "not captured".
  */
 async function captureSession(
   env: Env,
@@ -31,45 +58,68 @@ async function captureSession(
   stub: SessionStub;
   states: Awaited<ReturnType<SessionStub['getWorktreeChangeStates']>>;
 } | null> {
+  let lastError: unknown;
   for (const chat of await listWorkspaceChats(env, auth, worktreeId)) {
-    const stub = getSandboxSessionStub(env, auth.principal.userId, chat.cloudAgentSessionId);
-    const states = await stub.getWorktreeChangeStates().catch(() => null);
-    if (states?.snapshot != null) return { stub, states };
+    if (chat.cloudAgentSessionId === '') continue;
+    try {
+      const stub = getSandboxSessionStub(env, auth.principal.userId, chat.cloudAgentSessionId);
+      const states = await stub.getWorktreeChangeStates();
+      if (states.snapshot != null) return { stub, states };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (lastError !== undefined) {
+    throw unavailable('changes_unavailable', 'The workspace changes are unavailable', 2);
   }
   return null;
 }
 
-/** The captured revision the caller reads files from; never the live workspace. */
+/**
+ * The captured revision and the identity of every file in it; never the live workspace and never
+ * file bytes. The caller reads one file by the exact path, scope and file revision returned here.
+ */
 export async function readChangesCapture(
   env: Env,
   auth: V1Auth,
-  worktreeId: string
+  worktreeId: string,
+  workspace: WorkspaceSpecRecord | null
 ): Promise<ChangesCapture> {
+  assertHasRepository(workspace);
   const capture = await captureSession(env, auth, worktreeId);
-  if (capture === null) throw notCaptured();
-  const snapshot = capture.states.snapshot;
+  const snapshot = capture?.states.snapshot ?? null;
   if (snapshot === null) throw notCaptured();
   return {
     revision: snapshot.revision,
-    files: snapshot.files.length,
+    files: snapshot.files.map(file => ({
+      path: file.path,
+      ...(file.scope === undefined ? {} : { scope: file.scope }),
+      revision: file.revision,
+    })),
     truncated: snapshot.truncated,
   };
 }
 
 /**
- * One changed file's bytes from the exact captured revision the caller names. A missing capture
- * answers 409 rather than reading the live workspace, so the ETag and the bytes cannot diverge.
+ * One changed file's bytes from the exact captured (path, scope, revision) tuple the caller names.
+ * A missing capture answers 409 rather than reading the live workspace, so the ETag and the bytes
+ * cannot diverge.
  */
 export async function readChangeFile(
   env: Env,
   auth: V1Auth,
   worktreeId: string,
-  path: string,
-  revision: number
+  workspace: WorkspaceSpecRecord | null,
+  query: { path: string; scope?: WorktreeChangesScope; revision: number }
 ): Promise<Response> {
+  assertHasRepository(workspace);
   const capture = await captureSession(env, auth, worktreeId);
   if (capture === null) throw notCaptured();
-  const result = await capture.stub.getWorktreeFile({ path, expectedRevision: revision });
+  const result = await capture.stub.getWorktreeFile({
+    path: query.path,
+    ...(query.scope === undefined ? {} : { scope: query.scope }),
+    expectedRevision: query.revision,
+  });
   switch (result.status) {
     case 'available':
     case 'omitted': {
@@ -91,7 +141,9 @@ export async function readChangeFile(
       });
     }
     case 'stale':
-      throw new V1Failure(409, 'revision_mismatch', 'The workspace changes revision has changed');
+      throw new V1Failure(409, 'revision_mismatch', 'The changed file revision has changed', {
+        details: { currentRevision: result.currentRevision },
+      });
     case 'no_longer_listed':
       throw notFound('No such changed file');
     case 'not_captured':

@@ -188,4 +188,46 @@ describe('the /v1 route-scope map', () => {
       },
     });
   });
+
+  it('documents the captured change list and the exact file tuple', () => {
+    const document = v1OpenApiDocument();
+    expect(document).toMatchObject({
+      paths: {
+        '/v1/sandboxes/{id}/changes': {
+          get: {
+            responses: {
+              '200': {
+                content: {
+                  'application/json': {
+                    schema: {
+                      properties: {
+                        revision: {},
+                        truncated: {},
+                        files: {
+                          type: 'array',
+                          items: {
+                            required: ['path', 'revision'],
+                            properties: { path: {}, scope: {}, revision: {} },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        '/v1/sandboxes/{id}/changes/file': {
+          get: {
+            parameters: expect.arrayContaining([
+              expect.objectContaining({ name: 'path', in: 'query', required: true }),
+              expect.objectContaining({ name: 'scope', in: 'query', required: false }),
+              expect.objectContaining({ name: 'revision', in: 'query', required: true }),
+            ]),
+          },
+        },
+      },
+    });
+  });
 });

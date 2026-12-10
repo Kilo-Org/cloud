@@ -210,4 +210,54 @@ describe('the default provider of a new create', () => {
     ).rejects.toMatchObject({ status: 503, code: 'byoc_entitlement_unavailable' });
     expect(fetchByocVercelEnrollmentForUser).not.toHaveBeenCalled();
   });
+
+  it('answers a retryable refusal when the only size-compatible provider is unknown', async () => {
+    const owner = { userId: 'user-default-medium', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+    vi.mocked(fetchByocVercelEnrollmentForUser).mockResolvedValueOnce({
+      credentialId,
+      setupStatus: 'ready',
+    } as Awaited<ReturnType<typeof fetchByocVercelEnrollmentForUser>>);
+
+    // Vercel and paid managed compute are entitled here, but only AWS can serve `medium`.
+    await expect(resolvePlacement(managedEnv, owner, { size: 'medium' })).rejects.toMatchObject({
+      status: 503,
+      code: 'byoc_entitlement_unavailable',
+      options: { retryable: true },
+    });
+  });
+
+  it('still falls through an unknown AWS lookup when the fallback serves the size', async () => {
+    const owner = { userId: 'user-default-large', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+    vi.mocked(fetchByocVercelEnrollmentForUser).mockResolvedValueOnce({
+      credentialId,
+      setupStatus: 'ready',
+    } as Awaited<ReturnType<typeof fetchByocVercelEnrollmentForUser>>);
+
+    await expect(resolvePlacement(managedEnv, owner, { size: 'large' })).resolves.toMatchObject({
+      provider: 'vercel',
+      allocation: 'vercel-large',
+    });
+  });
+
+  it('refuses a size no entitled provider supports as unsupported, not as missing compute', async () => {
+    const owner = { userId: 'user-default-medium-absent', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready')
+    );
+    vi.mocked(fetchByocVercelEnrollmentForUser).mockResolvedValueOnce({
+      credentialId,
+      setupStatus: 'ready',
+    } as Awaited<ReturnType<typeof fetchByocVercelEnrollmentForUser>>);
+
+    await expect(resolvePlacement(unmanagedEnv, owner, { size: 'medium' })).rejects.toMatchObject({
+      status: 400,
+      code: 'unsupported_size',
+    });
+  });
 });

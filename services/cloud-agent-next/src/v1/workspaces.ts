@@ -181,6 +181,27 @@ export function requireRunning(handle: SandboxHandle, code = 'sandbox_not_runnin
   });
 }
 
+/**
+ * The one terminal outcome of a start attempt, used immediately after a wake and during a
+ * `Prefer: wait` poll. Ready compute dispatches; a failed start answers its bounded public reason
+ * instead of a generic retryable "starting"; a stopped or still-preparing workspace is pending.
+ */
+export function startOutcome(handle: SandboxHandle): SandboxHandle | null {
+  if (handle.status === 'running') return handle;
+  if (handle.status === 'failed') {
+    throw new V1Failure(409, 'sandbox_start_failed', 'The sandbox did not start', {
+      retryable: true,
+      retryAfterSeconds: 2,
+      details: {
+        reason: handle.runtime?.workspace?.lastError ?? null,
+        sandbox: sandboxInfo(handle.row, handle.runtime),
+      },
+    });
+  }
+  if (handle.runtime?.workspace?.lastError === 'quota_exceeded') requireRunning(handle);
+  return null;
+}
+
 /** The workspace repositories, with the platform inferred from the recorded Git URL. */
 function repositoriesFromRuntime(
   runtime: SandboxHandle['runtime'],

@@ -16,6 +16,7 @@ import type { V1Size } from './admission.js';
 import {
   assertSandboxV1Enabled,
   assertWorkspaceEntitled,
+  assertWorkspaceInputOwnership,
   entitledProviders,
   PROVIDER_SIZES,
   sandboxV1Enabled,
@@ -75,6 +76,7 @@ import {
   requireRunning,
   requireSandbox,
   sandboxInfo,
+  startOutcome,
   startSandbox,
   stopSandbox,
   type SandboxHandle,
@@ -166,6 +168,8 @@ async function requireReady(
   if (handle.status === 'stopped') {
     await startSandbox(env, auth, handle);
     handle = await requireSandbox(env, auth, handle.row.worktreeId);
+    const started = startOutcome(handle);
+    if (started !== null) return started;
   }
   const wait = preferWaitSeconds(request);
   if (wait > 0) {
@@ -173,11 +177,8 @@ async function requireReady(
     while (Date.now() < deadline) {
       await sleep(400);
       handle = await requireSandbox(env, auth, handle.row.worktreeId);
-      if (handle.status === 'running') return handle;
-      if (handle.runtime?.workspace?.lastError === 'quota_exceeded') requireRunning(handle);
-      // A workspace that failed or stopped during the wait cannot still be starting, so its
-      // terminal refusal answers now instead of another retryable sandbox_starting.
-      if (handle.status === 'failed' || handle.status === 'stopped') requireRunning(handle);
+      const polled = startOutcome(handle);
+      if (polled !== null) return polled;
     }
   }
   throw new V1Failure(503, 'sandbox_starting', 'The sandbox is starting', {
@@ -267,6 +268,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         createSandboxSchema,
         await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES)
       );
+      await assertWorkspaceInputOwnership(c.env, auth.principal, body);
       if (body.environmentId !== undefined || body.profileId !== undefined) {
         throw invalid(
           'unsupported_workspace_mode',
@@ -404,9 +406,12 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const id = c.req.param('id') ?? '';
       const auth = requireAuth(c);
       const handle = await requireSandbox(c.env, auth, id);
-      await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
+      const workspace = handle.runtime?.workspace ?? null;
+      await assertWorkspaceEntitled(c.env, auth.principal, workspace);
       return json(
-        changesCaptureSchema.parse(await readChangesCapture(c.env, auth, handle.row.worktreeId))
+        changesCaptureSchema.parse(
+          await readChangesCapture(c.env, auth, handle.row.worktreeId, workspace)
+        )
       );
     },
 
@@ -416,8 +421,9 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const url = new URL(c.req.url);
       const query = parseQuery(changesFileQuerySchema, url);
       const handle = await requireSandbox(c.env, auth, id);
-      await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-      return await readChangeFile(c.env, auth, handle.row.worktreeId, query.path, query.revision);
+      const workspace = handle.runtime?.workspace ?? null;
+      await assertWorkspaceEntitled(c.env, auth.principal, workspace);
+      return await readChangeFile(c.env, auth, handle.row.worktreeId, workspace, query);
     },
 
     'GET /v1/sandboxes/:id/audit': async c => {

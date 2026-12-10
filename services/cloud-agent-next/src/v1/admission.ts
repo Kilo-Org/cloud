@@ -7,6 +7,8 @@ import {
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { readSandboxV1Allowlist, sandboxV1AllowlistAdmits } from '@kilocode/uts-contracts';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
+import { readEnvironmentReference, verifyProfileOwnership } from '@kilocode/cloud-agent-profile';
+import { TRPCError } from '@trpc/server';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import { getPgDb } from '../db/pg.js';
 import { validateBalanceOnly } from '../balance-validation.js';
@@ -259,17 +261,24 @@ export async function resolvePlacement(
   principal: V1Principal,
   requested: { provider?: V1Provider; size?: V1Size }
 ): Promise<V1ResolvedPlacement> {
-  const provider = requested.provider ?? (await defaultProvider(env, principal));
-  if (provider === null) {
+  const selection =
+    requested.provider === undefined
+      ? await defaultPlacement(env, principal, requested.size)
+      : { provider: requested.provider };
+  if ('refusal' in selection) {
     logRefusal('cloud_agent_sandbox_v1_admission_refused', {
-      reason: 'no_entitled_provider',
+      reason: selection.refusal,
       hasOrganization: principal.orgId !== null,
     });
+    if (selection.refusal === 'unsupported_size') {
+      throw invalid('unsupported_size', 'No entitled provider supports the requested size');
+    }
     throw forbidden(
       'byoc_or_paid_compute_required',
       'Sandbox compute requires a ready BYOC connection or paid managed compute'
     );
   }
+  const provider = selection.provider;
   const allocation = resolveAllocation(provider, requested.size);
   if (allocation === null) {
     logRefusal('cloud_agent_sandbox_v1_admission_refused', {
@@ -317,24 +326,43 @@ export async function resolvePlacement(
   };
 }
 
+type DefaultPlacement =
+  | { provider: V1Provider }
+  | { refusal: 'unsupported_size' | 'no_entitled_provider' };
+
 /**
- * The provider a new create picks when the caller names none. An unknown BYOC state does not
- * hide another confirmed provider: the lookup continues to the next BYOC provider and then to
- * paid managed compute, and only answers a retryable refusal when nothing at all is confirmed.
+ * The provider a new create picks when the caller names none. Only providers that can serve the
+ * requested size are candidates, so a compatible lookup that is unknown answers a retryable
+ * refusal instead of falling through to a provider that would refuse the size. When some provider
+ * is entitled but none supports the size, the request is refused as unsupported; when nothing is
+ * entitled, compute is refused. Explicit providers and adopted bindings never come here.
  */
-async function defaultProvider(env: Env, principal: V1Principal): Promise<V1Provider | null> {
+async function defaultPlacement(
+  env: Env,
+  principal: V1Principal,
+  size: V1Size | undefined
+): Promise<DefaultPlacement> {
   let unknown = false;
-  for (const provider of ['aws-ec2', 'vercel'] as const) {
-    try {
-      if (await byocEntitlement(env, principal, provider)) return provider;
-    } catch (error) {
-      if (!(error instanceof V1Failure)) throw error;
-      unknown = true;
+  let entitled = false;
+  for (const provider of ['aws-ec2', 'vercel', 'kilo-managed'] as const) {
+    let isEntitled: boolean;
+    if (provider === 'kilo-managed') {
+      isEntitled = await managedComputePaid(env, principal);
+    } else {
+      try {
+        isEntitled = (await byocEntitlement(env, principal, provider)) !== null;
+      } catch (error) {
+        if (!(error instanceof V1Failure)) throw error;
+        unknown = true;
+        continue;
+      }
     }
+    if (!isEntitled) continue;
+    entitled = true;
+    if (resolveAllocation(provider, size) !== null) return { provider };
   }
-  if (await managedComputePaid(env, principal)) return 'kilo-managed';
   if (unknown) throw byocUnknownFailure();
-  return null;
+  return { refusal: entitled ? 'unsupported_size' : 'no_entitled_provider' };
 }
 
 /** Which public providers are entitled right now, for `GET /v1/sandboxes/options`. */
@@ -385,6 +413,47 @@ export async function loadWorkspaceForOwner(env: Env, principal: V1Principal, wo
     .where(and(sandboxOwnerScope(principal), eq(cloud_agent_worktrees.worktree_id, worktreeId)))
     .limit(1);
   return row ?? null;
+}
+
+/**
+ * Validates environment and profile references in the caller's own tenant before the request is
+ * deferred or claimed. A reference outside the caller's tenant is a definitive refusal, so a
+ * foreign ID never reaches the ledger or a later PR's environment-backed execution.
+ */
+export async function assertWorkspaceInputOwnership(
+  env: Env,
+  principal: V1Principal,
+  input: { environmentId?: string; profileId?: string }
+): Promise<void> {
+  if (input.environmentId === undefined && input.profileId === undefined) return;
+  const db = getPgDb(env);
+  const owner =
+    principal.orgId === null
+      ? { type: 'user' as const, id: principal.userId }
+      : { type: 'organization' as const, id: principal.orgId };
+  if (input.environmentId !== undefined) {
+    const environment = await readEnvironmentReference(db, input.environmentId);
+    if (
+      environment === null ||
+      environment.owner.type !== owner.type ||
+      environment.owner.id !== owner.id
+    ) {
+      throw forbidden(
+        'environment_access_denied',
+        'The environment is unavailable to this account'
+      );
+    }
+  }
+  if (input.profileId !== undefined) {
+    try {
+      await verifyProfileOwnership(db, input.profileId, owner);
+    } catch (error) {
+      if (error instanceof TRPCError && error.code === 'NOT_FOUND') {
+        throw forbidden('profile_access_denied', 'The profile is unavailable to this account');
+      }
+      throw error;
+    }
+  }
 }
 
 /** Rechecks the adopted placement before a request uses compute. */

@@ -111,11 +111,13 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'POST /v1/sandboxes/:id/start': { summary: 'Start a stopped sandbox', success: ACCEPTED },
   'POST /v1/sandboxes/:id/stop': { summary: 'Stop a running sandbox', success: ACCEPTED },
   'GET /v1/sandboxes/:id/changes': {
-    summary: 'Read the captured workspace change summary (revision, file count and truncation)',
+    summary:
+      "List the captured workspace changes: each file's path, scope and own revision, with no bytes or patches. Relist when a file read answers 409 revision_mismatch",
     success: { status: 200, schema: changesCaptureSchema },
   },
   'GET /v1/sandboxes/:id/changes/file': {
-    summary: 'Read one changed workspace file from the captured revision the caller names',
+    summary:
+      'Read one changed workspace file by the exact path, scope and file revision from the capture. A stale revision answers 409 revision_mismatch with the current revision',
     query: changesFileQuerySchema,
     success: BINARY,
   },

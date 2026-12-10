@@ -385,7 +385,7 @@ function installWorkspace() {
   ]);
   changesSession = {
     getWorktreeChangeStates: vi.fn(async () => ({
-      snapshot: { revision: 7, files: [{ path: 'note.txt' }], truncated: false },
+      snapshot: { revision: 7, files: [{ path: 'note.txt', revision: 7 }], truncated: false },
       states: [],
     })),
     getWorktreeFile: vi.fn(async () => ({
@@ -598,11 +598,6 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
       expect.objectContaining({ principal: { userId: USER, orgId: ORG_ID } }),
       expect.objectContaining({ repository })
     );
-  }
-  for (const field of ['environmentId', 'profileId']) {
-    expect(
-      (await http(token, 'POST', '/v1/sandboxes', { [field]: crypto.randomUUID() })).status
-    ).toBe(400);
   }
   mocks.patchSandbox.mockResolvedValue({ id: SANDBOX_ID });
   expect((await http(token, 'PATCH', SANDBOX, { label: null }, organization)).status).toBe(200);
@@ -917,7 +912,11 @@ it('allows passive change metadata with read scope and refuses access to file co
   const { token } = await personalAccessToken({ scope: SANDBOX_V1_SCOPES.read });
   const response = await http(token, 'GET', `${SANDBOX}/changes`);
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ revision: 7, files: 1, truncated: false });
+  expect(await response.json()).toEqual({
+    revision: 7,
+    files: [{ path: 'note.txt', revision: 7 }],
+    truncated: false,
+  });
   expect(
     (await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`)).status
   ).toBe(403);
@@ -1015,7 +1014,13 @@ it('answers the terminal failure observed during Prefer: wait', async () => {
   const { token } = await personalAccessToken();
   const response = await http(token, 'POST', `${SANDBOX}/exec`, COMMAND, { prefer: 'wait=1' });
   expect(response.status).toBe(409);
-  expect(await response.json()).toMatchObject({ error: { code: 'sandbox_not_running' } });
+  expect(await response.json()).toMatchObject({
+    error: {
+      code: 'sandbox_start_failed',
+      retryable: true,
+      details: { reason: 'workspace_setup_failed' },
+    },
+  });
 });
 
 it('advertises only the provider sizes that select a distinct allocation', async () => {

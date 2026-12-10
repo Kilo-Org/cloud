@@ -1000,7 +1000,10 @@ describe('readBrowserSession, touch and end', () => {
         attempts += 1;
         if (attempts === 1) return new Response(null, { status: 503 });
         if (attempts === 2) return response;
-        return Response.json({ status: 'ended', ended: 0, replayed: true });
+        return Response.json(
+          { status: 'ended', ended: 0, replayed: true },
+          { headers: { 'Cache-Control': 'no-store' } }
+        );
       }
     );
     if (configured === null) throw new Error('expected a development setup');

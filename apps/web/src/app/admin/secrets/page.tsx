@@ -57,8 +57,13 @@ export default function AdminSecretsPage() {
         invalidateAll();
       },
       onError: error => {
-        if (errorMessage(error) === 'uts_step_up_required') setReauthRequired(true);
-        toast.error(errorMessage(error));
+        const message = errorMessage(error);
+        if (message === 'approval_confirmation_expired') {
+          toast.error('Approval confirmation expired or already used. Start the approval again.');
+          return;
+        }
+        if (message === 'uts_step_up_required') setReauthRequired(true);
+        toast.error(message);
       },
     })
   );
@@ -69,8 +74,13 @@ export default function AdminSecretsPage() {
         invalidateAll();
       },
       onError: error => {
-        if (errorMessage(error) === 'uts_step_up_required') setReauthRequired(true);
-        toast.error(errorMessage(error));
+        const message = errorMessage(error);
+        if (message === 'approval_confirmation_expired') {
+          toast.error('Rejection confirmation expired or already used. Start the rejection again.');
+          return;
+        }
+        if (message === 'uts_step_up_required') setReauthRequired(true);
+        toast.error(message);
       },
     })
   );
@@ -710,7 +720,8 @@ function ProdTab({
               {request.operation} {request.folder}/{request.key}
             </span>
             <span>
-              {Math.min(request.approvals, 1)}/1 approval · {request.status}
+              {request.status === 'pending_approvals' ? 0 : Math.min(request.approvals, 1)}/1
+              approval · {request.status}
               {request.slotExpiresAt ? ` · slot until ${request.slotExpiresAt}` : ''}
             </span>
             <span className="text-xs">

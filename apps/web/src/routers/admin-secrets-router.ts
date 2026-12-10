@@ -30,6 +30,7 @@ import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-a
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { superadminProcedure } from '@/lib/trpc/admin-procedures';
 import {
+  StsConfirmationExpiredError,
   StsSecretCrudError,
   StsStaffStepUpRequiredError,
   callStsSecretCrud,
@@ -56,12 +57,18 @@ async function call(
     if (error instanceof StsStaffStepUpRequiredError) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
     }
+    if (error instanceof StsConfirmationExpiredError) {
+      throw new TRPCError({ code: 'CONFLICT', message: 'approval_confirmation_expired' });
+    }
     if (error instanceof StsSecretCrudError) {
       const { result } = error;
       if (result.status === 'refused') {
+        // Only approve and reject answer step_up_stale: the confirmation's passkey proof aged
+        // past its window, and restarting the approval ceremony refreshes it.
         throw new TRPCError({
           code: secretCrudResultHttpStatus(result) === 403 ? 'FORBIDDEN' : 'CONFLICT',
-          message: result.reason === 'step_up_stale' ? 'uts_step_up_required' : result.reason,
+          message:
+            result.reason === 'step_up_stale' ? 'approval_confirmation_expired' : result.reason,
         });
       }
       if (result.status === 'identity_rejected') {

@@ -162,7 +162,7 @@ export function applyOpenSlot(
   if (row.status === 'executing') return refused('already_executing');
   // Still one consumption per approval: a slot whose token was already claimed can never
   // reopen. An unconsumed slot may be reopened, because a lost open-slot reply would
-  // otherwise strand both approvals; the newest hash replaces the old one atomically, so
+  // otherwise strand the approval; the newest hash replaces the old one atomically, so
   // only the newest token ever works and the original 15-minute window is unchanged.
   if (row.slotConsumedAt !== null) return refused('slot_consumed');
   if (row.status === 'expired') return refused('slot_expired');

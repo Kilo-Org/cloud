@@ -1858,7 +1858,7 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
 });
 
 // A Chrome e2e shard installs the workspace, builds one bundle and drives one
-// Playwright suite against it. The bundle resolves the extension, the three
+// Playwright suite against it. The bundle resolves the extension, the four
 // workspace packages it imports at run time and the inputs its install reads;
 // the web sources reach the extension as declarations only, which `verify`
 // typechecks. So the shard gate reads its own filter output: the affected
@@ -1879,6 +1879,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
       'packages/app-shared/**',
       'packages/cloud-agent-sdk/**',
       'packages/session-ingest-contracts/**',
+      'packages/uts-contracts/**',
       'package.json',
       '.nvmrc',
       '.npmrc',
@@ -1894,6 +1895,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     'packages/app-shared/src/model-variants.ts',
     'packages/cloud-agent-sdk/src/session.ts',
     'packages/session-ingest-contracts/src/index.ts',
+    'packages/uts-contracts/src/index.ts',
     'pnpm-lock.yaml',
     'patches/some.patch',
   ]) {

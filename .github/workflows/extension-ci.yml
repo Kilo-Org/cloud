@@ -160,6 +160,7 @@ jobs:
               - 'packages/app-shared/**'
               - 'packages/cloud-agent-sdk/**'
               - 'packages/session-ingest-contracts/**'
+              - 'packages/uts-contracts/**'
               - 'package.json'
               - '.nvmrc'
               - '.npmrc'

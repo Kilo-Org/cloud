@@ -24,6 +24,7 @@ type MockRequest = {
 const mockPermissions = { resolved: true, isSuperadmin: false };
 const mockRefetch = jest.fn<() => Promise<unknown>>();
 const mockValidateCalls: Array<{ enabled: boolean | undefined; input: unknown }> = [];
+const mockMutateCalls: Array<{ kind: string; variables: unknown }> = [];
 let mockValidateKind: 'success' | 'refusal' | 'retryable' | 'loading' = 'success';
 let mockRequests: MockRequest[] = [];
 let mockActors: Record<string, { name: string; email: string }> = {};
@@ -118,7 +119,24 @@ jest.mock('@tanstack/react-query', () => ({
       activeCursor: null,
     })),
   }),
-  useMutation: () => ({ isPending: false, mutate: jest.fn() }),
+  useMutation: (options: { __mockKind?: string; onSuccess?: unknown }) => ({
+    isPending: false,
+    mutate: (variables: unknown) => {
+      mockMutateCalls.push({ kind: options.__mockKind ?? 'unknown', variables });
+      if (options.__mockKind === 'openSlot') {
+        const onSuccess = options.onSuccess as
+          | ((data: unknown, variables: unknown) => void)
+          | undefined;
+        onSuccess?.(
+          {
+            slotToken: 's'.repeat(40),
+            request: { slotExpiresAt: new Date(Date.now() + 3_600_000).toISOString() },
+          },
+          variables
+        );
+      }
+    },
+  }),
 }));
 
 jest.mock('@/lib/trpc/utils', () => ({
@@ -208,6 +226,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockPermissions.isSuperadmin = false;
     mockValidateKind = 'success';
     mockValidateCalls.length = 0;
+    mockMutateCalls.length = 0;
     mockRequests = [];
     mockActors = {};
     mockDevSecrets = [];
@@ -517,5 +536,196 @@ describe('AdminSecretsPage production creation guidance', () => {
     renderPage();
 
     expect(container.textContent).not.toContain('Before you create a secret');
+  });
+  function textareaByLabel(label: string): HTMLTextAreaElement {
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      `textarea[aria-label="${label}"]`
+    );
+    if (!textarea) throw new Error(`Textarea missing: ${label}`);
+    return textarea;
+  }
+
+  function typeIntoTextarea(textarea: HTMLTextAreaElement, value: string) {
+    textarea.value = value;
+    act(() => {
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      textarea.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
+  function submitFormContaining(buttonText: string) {
+    const form = buttonByText(buttonText).closest('form');
+    if (!form) throw new Error(`Form missing for button: ${buttonText}`);
+    act(() => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+  }
+
+  function lastMutateVariables(kind: string): Record<string, unknown> {
+    const call = [...mockMutateCalls].reverse().find(candidate => candidate.kind === kind);
+    if (!call) throw new Error(`No mutate call recorded for: ${kind}`);
+    return call.variables as Record<string, unknown>;
+  }
+
+  function checkboxInLabel(text: string): HTMLInputElement {
+    const label = Array.from(container.querySelectorAll('label')).find(candidate =>
+      candidate.textContent?.includes(text)
+    );
+    if (!label) throw new Error(`Label missing: ${text}`);
+    const box = label.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    if (!box) throw new Error(`Checkbox missing in label: ${text}`);
+    return box;
+  }
+
+  function toggleCheckbox(box: HTMLInputElement) {
+    act(() => {
+      box.checked = true;
+      box.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+  }
+
+  function textSecurity(textarea: HTMLTextAreaElement): string {
+    const byName = textarea.style.getPropertyValue('-webkit-text-security');
+    if (byName) return byName;
+    const styleRecord = textarea.style as unknown as Record<string, string | undefined>;
+    const expando = styleRecord['webkitTextSecurity'];
+    if (expando) return expando;
+    if (textarea.style.cssText.includes('disc')) return 'disc';
+    return textarea.style.cssText.includes('none') ? 'none' : textarea.style.cssText;
+  }
+
+  function approvedRequest(id: string, key: string): MockRequest {
+    return pendingRequest({ id, key, status: 'approved_awaiting_write', approvals: 1 });
+  }
+
+  function openSlotForKey(key: string) {
+    const section = sectionByHeading('Pending approvals');
+    const button = Array.from(section.querySelectorAll('button')).find(
+      candidate =>
+        candidate.textContent?.startsWith('Open ') &&
+        candidate.closest('div')?.textContent?.includes(`/${key}`)
+    );
+    if (!button) throw new Error(`Open-slot button missing for: ${key}`);
+    act(() => (button as HTMLButtonElement).click());
+  }
+
+  it('prod blind write starts masked, Show while editing unmasks, and switching slots resets to masked', () => {
+    mockRequests = [
+      approvedRequest('33333333-3333-4333-8333-333333333333', 'FIRST_KEY'),
+      approvedRequest('44444444-4444-4444-8444-444444444444', 'SECOND_KEY'),
+    ];
+    renderPage();
+    goProduction();
+    openSlotForKey('FIRST_KEY');
+
+    const textarea = textareaByLabel('Secret value');
+    expect(textSecurity(textarea)).toBe('disc');
+    toggleCheckbox(checkboxInLabel('Show while editing'));
+    expect(textSecurity(textareaByLabel('Secret value'))).toBe('none');
+
+    openSlotForKey('SECOND_KEY');
+    const reset = textareaByLabel('Secret value');
+    expect(textSecurity(reset)).toBe('disc');
+    expect(reset.value).toBe('');
+  });
+
+  it('dev value shows no whitespace notice when clean and submits the exact value', () => {
+    renderPage();
+    typeInto(inputByLabel('Key'), 'MY_KEY');
+    typeIntoTextarea(textareaByLabel('Value'), 'cleansecret');
+
+    expect(container.textContent).not.toContain('will be trimmed on save');
+    expect(
+      Array.from(container.querySelectorAll('label')).some(label =>
+        label.textContent?.includes('Keep exact whitespace')
+      )
+    ).toBe(false);
+
+    submitFormContaining('Create / update');
+    expect(lastMutateVariables('devWrite')).toMatchObject({ key: 'MY_KEY', value: 'cleansecret' });
+  });
+
+  it('dev value trims edge whitespace by default and preserves it on opt-in', () => {
+    renderPage();
+    typeInto(inputByLabel('Key'), 'MY_KEY');
+    typeIntoTextarea(textareaByLabel('Value'), '  spaced secret\n');
+
+    expect(container.textContent).toContain(
+      'Leading or trailing whitespace/newlines detected — will be trimmed on save.'
+    );
+    const keep = checkboxInLabel('Keep exact whitespace');
+    expect(keep.checked).toBe(false);
+
+    submitFormContaining('Create / update');
+    expect(lastMutateVariables('devWrite')).toMatchObject({ value: 'spaced secret' });
+
+    typeIntoTextarea(textareaByLabel('Value'), '  exact secret\r\n');
+    toggleCheckbox(checkboxInLabel('Keep exact whitespace'));
+    expect(checkboxInLabel('Keep exact whitespace').checked).toBe(true);
+    submitFormContaining('Create / update');
+    expect(lastMutateVariables('devWrite')).toMatchObject({ value: '  exact secret\r\n' });
+  });
+
+  it('dev whitespace-only value warns and disables submit', () => {
+    renderPage();
+    typeInto(inputByLabel('Key'), 'MY_KEY');
+    typeIntoTextarea(textareaByLabel('Value'), '  \n ');
+
+    expect(container.textContent).toContain('only whitespace and cannot be saved');
+    expect(buttonByText('Create / update').disabled).toBe(true);
+  });
+
+  it('prod blind write shows no whitespace notice when clean and submits the exact value', () => {
+    mockRequests = [approvedRequest('55555555-5555-4555-8555-555555555555', 'BLIND_KEY')];
+    renderPage();
+    goProduction();
+    openSlotForKey('BLIND_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'blindsecret');
+
+    expect(container.textContent).not.toContain('will be trimmed on save');
+
+    submitFormContaining('Submit blind write (single use)');
+    expect(lastMutateVariables('executeWrite')).toMatchObject({
+      requestId: '55555555-5555-4555-8555-555555555555',
+      value: 'blindsecret',
+    });
+  });
+
+  it('prod blind write trims edge whitespace by default and preserves it on opt-in', () => {
+    mockRequests = [approvedRequest('66666666-6666-4666-8666-666666666666', 'BLIND_KEY')];
+    renderPage();
+    goProduction();
+    openSlotForKey('BLIND_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), '  blind secret\r\n');
+
+    expect(container.textContent).toContain(
+      'Leading or trailing whitespace/newlines detected — will be trimmed on save.'
+    );
+    submitFormContaining('Submit blind write (single use)');
+    expect(lastMutateVariables('executeWrite')).toMatchObject({ value: 'blind secret' });
+  });
+
+  it('prod blind write preserves exact whitespace when Keep exact whitespace is checked', () => {
+    mockRequests = [approvedRequest('77777777-7777-4777-8777-777777777777', 'BLIND_KEY')];
+    renderPage();
+    goProduction();
+    openSlotForKey('BLIND_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), '  exact blind\n');
+    toggleCheckbox(checkboxInLabel('Keep exact whitespace'));
+    expect(checkboxInLabel('Keep exact whitespace').checked).toBe(true);
+
+    submitFormContaining('Submit blind write (single use)');
+    expect(lastMutateVariables('executeWrite')).toMatchObject({ value: '  exact blind\n' });
+  });
+
+  it('prod whitespace-only blind value warns and disables submit', () => {
+    mockRequests = [approvedRequest('88888888-8888-4888-8888-888888888888', 'BLIND_KEY')];
+    renderPage();
+    goProduction();
+    openSlotForKey('BLIND_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), ' \n\t');
+
+    expect(container.textContent).toContain('only whitespace and cannot be saved');
+    expect(buttonByText('Submit blind write (single use)').disabled).toBe(true);
   });
 });

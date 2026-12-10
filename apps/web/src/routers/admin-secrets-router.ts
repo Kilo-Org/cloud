@@ -294,7 +294,9 @@ export const adminSecretsRouter = createTRPCRouter({
       z.strictObject({
         requestId: z.uuid(),
         slotToken: z.string().min(32).max(128),
-        value: SecretValueSchema,
+        value: SecretValueSchema.refine(v => v.trim().length > 0, {
+          message: 'secret value cannot be only whitespace',
+        }),
         acknowledgeDuplicateOfShared: z.boolean(),
       })
     )
@@ -387,7 +389,9 @@ export const adminSecretsRouter = createTRPCRouter({
     .input(
       TargetInput.extend({
         operation: z.enum(['create', 'update']),
-        value: SecretValueSchema,
+        value: SecretValueSchema.refine(v => v.trim().length > 0, {
+          message: 'secret value cannot be only whitespace',
+        }),
       })
     )
     .mutation(async ({ input, ctx }) => {

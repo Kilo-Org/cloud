@@ -17,6 +17,11 @@ import { dotenvLine } from '@/lib/admin-secrets/dotenv';
 import { pruneSettledSlots, settledRequestIds } from '@/lib/admin-secrets/open-slots';
 import { formatSecretCrudRefusal, isPublicBrowserKey } from '@/lib/admin-secrets/creation-guidance';
 import {
+  hasEdgeWhitespace,
+  isWhitespaceOnlySecret,
+  resolveSecretValueForSubmit,
+} from '@/lib/admin-secrets/secret-value';
+import {
   approverSubs,
   formatSecretActor,
   type SecretRequestActors,
@@ -252,7 +257,9 @@ export default function AdminSecretsPage() {
 /**
  * Multiline-safe secret editor: a textarea (password inputs strip newlines, which would
  * corrupt PEM keys), masked with `-webkit-text-security` so it reads as dots while typing.
- * Dev may reveal while editing; the production blind write never reveals.
+ * Both dev and production inputs start masked and, with `allowReveal`, allow a local preview
+ * while typing so the user can verify what they pasted; stored production values still can
+ * never be read back here.
  */
 function MaskedSecretTextarea(props: {
   value: string;
@@ -267,7 +274,7 @@ function MaskedSecretTextarea(props: {
     <div className="ph-no-capture flex flex-col gap-1" data-ph-no-capture>
       <textarea
         value={props.value}
-        onChange={e => props.onChange(e.target.value)}
+        onInput={e => props.onChange(e.currentTarget.value)}
         placeholder={props.placeholder}
         aria-label={props.label}
         rows={3}
@@ -278,10 +285,38 @@ function MaskedSecretTextarea(props: {
       />
       {props.allowReveal === true ? (
         <label className="flex gap-2 text-xs">
-          <input type="checkbox" checked={show} onChange={e => setShow(e.target.checked)} />
+          <input type="checkbox" checked={show} onClick={e => setShow(e.currentTarget.checked)} />
           Show while editing
         </label>
       ) : null}
+    </div>
+  );
+}
+
+function SecretValueWhitespaceNotice(props: {
+  value: string;
+  keepExactWhitespace: boolean;
+  onKeepExactWhitespaceChange: (value: boolean) => void;
+}) {
+  if (!hasEdgeWhitespace(props.value)) return null;
+  if (isWhitespaceOnlySecret(props.value)) {
+    return (
+      <p role="alert" className="text-xs text-red-700">
+        This value contains only whitespace and cannot be saved.
+      </p>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-1 text-xs text-amber-900">
+      <p>Leading or trailing whitespace/newlines detected — will be trimmed on save.</p>
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={props.keepExactWhitespace}
+          onClick={e => props.onKeepExactWhitespaceChange(e.currentTarget.checked)}
+        />
+        Keep exact whitespace
+      </label>
     </div>
   );
 }
@@ -297,6 +332,7 @@ function DevTab({
   const [folder, setFolder] = useState('/workloads/web');
   const [key, setKey] = useState('');
   const [value, setValue] = useState('');
+  const [keepExactWhitespace, setKeepExactWhitespace] = useState(false);
   const [revealed, setRevealed] = useState<string | null>(null);
   const [exportFolder, setExportFolder] = useState<string | null>(null);
   const [exported, setExported] = useState<string | null>(null);
@@ -307,11 +343,15 @@ function DevTab({
       onSuccess: () => {
         toast.success('Dev secret written');
         setValue('');
+        setKeepExactWhitespace(false);
         onChanged();
       },
       onError: error => toast.error(errorMessage(error)),
     })
   );
+  useEffect(() => {
+    if (!hasEdgeWhitespace(value)) setKeepExactWhitespace(false);
+  }, [value]);
   const remove = useMutation(
     trpc.admin.secrets.devDelete.mutationOptions({
       onSuccess: () => {
@@ -361,7 +401,13 @@ function DevTab({
         onSubmit={event => {
           event.preventDefault();
           const exists = secrets.some(s => s.folder === folder && s.key === key);
-          write.mutate({ folder, key, value, operation: exists ? 'update' : 'create' });
+          const valueToSubmit = resolveSecretValueForSubmit(value, keepExactWhitespace);
+          write.mutate({
+            folder,
+            key,
+            value: valueToSubmit,
+            operation: exists ? 'update' : 'create',
+          });
         }}
       >
         <Input
@@ -376,14 +422,24 @@ function DevTab({
           placeholder="MY_SECRET"
           aria-label="Key"
         />
-        <MaskedSecretTextarea
-          value={value}
-          onChange={setValue}
-          placeholder="Value"
-          label="Value"
-          allowReveal
-        />
-        <Button type="submit" disabled={write.isPending || key === '' || value === ''}>
+        <div className="flex flex-col gap-1">
+          <MaskedSecretTextarea
+            value={value}
+            onChange={setValue}
+            placeholder="Value"
+            label="Value"
+            allowReveal
+          />
+          <SecretValueWhitespaceNotice
+            value={value}
+            keepExactWhitespace={keepExactWhitespace}
+            onKeepExactWhitespaceChange={setKeepExactWhitespace}
+          />
+        </div>
+        <Button
+          type="submit"
+          disabled={write.isPending || key === '' || value === '' || isWhitespaceOnlySecret(value)}
+        >
           Create / update
         </Button>
       </form>
@@ -509,6 +565,7 @@ function ProdTab({
   const slotToken =
     activeSlot !== undefined && activeSlot.expiresAt > Date.now() ? activeSlot.slotToken : null;
   const [blindValue, setBlindValue] = useState('');
+  const [keepExactWhitespace, setKeepExactWhitespace] = useState(false);
   const [ackDuplicate, setAckDuplicate] = useState(false);
   const [stepUpNeeded, setStepUpNeeded] = useState(false);
   const [extraRequests, setExtraRequests] = useState<
@@ -527,8 +584,12 @@ function ProdTab({
   // The draft belongs to one target: a new slot (or a different request) starts empty.
   useEffect(() => {
     setBlindValue('');
+    setKeepExactWhitespace(false);
     setAckDuplicate(false);
   }, [slotRequestId]);
+  useEffect(() => {
+    if (!hasEdgeWhitespace(blindValue)) setKeepExactWhitespace(false);
+  }, [blindValue]);
 
   const list = useQuery(trpc.admin.secrets.prodList.queryOptions());
   const requests = useQuery(trpc.admin.secrets.listRequests.queryOptions({}));
@@ -635,6 +696,7 @@ function ProdTab({
       onSuccess: (_data, variables) => {
         toast.success('Blind write executed');
         setBlindValue('');
+        setKeepExactWhitespace(false);
         setSlots(previous => {
           const next = { ...previous };
           delete next[variables.requestId];
@@ -956,10 +1018,11 @@ function ProdTab({
             data-ph-no-capture
             onSubmit={event => {
               event.preventDefault();
+              const valueToSubmit = resolveSecretValueForSubmit(blindValue, keepExactWhitespace);
               executeWrite.mutate({
                 requestId: slotRequestId,
                 slotToken,
-                value: blindValue,
+                value: valueToSubmit,
                 acknowledgeDuplicateOfShared: ackDuplicate,
               });
             }}
@@ -975,10 +1038,17 @@ function ProdTab({
               · request {slotRequestId}
             </p>
             <MaskedSecretTextarea
+              key={slotRequestId}
               value={blindValue}
               onChange={setBlindValue}
               placeholder="Paste the secret value"
               label="Secret value"
+              allowReveal
+            />
+            <SecretValueWhitespaceNotice
+              value={blindValue}
+              keepExactWhitespace={keepExactWhitespace}
+              onKeepExactWhitespaceChange={setKeepExactWhitespace}
             />
             <label className="flex gap-2 text-sm">
               <input
@@ -988,7 +1058,12 @@ function ProdTab({
               />
               Proceed even if a /shared secret already holds the same value
             </label>
-            <Button type="submit" disabled={blindValue === '' || executeWrite.isPending}>
+            <Button
+              type="submit"
+              disabled={
+                blindValue === '' || executeWrite.isPending || isWhitespaceOnlySecret(blindValue)
+              }
+            >
               Submit blind write (single use)
             </Button>
           </form>

@@ -1989,21 +1989,28 @@ describe('mint', () => {
     expect(cloudflare.creates()).toHaveLength(4);
   });
 
-  it('does not retry a Cloudflare 503 when Retry-After exceeds remaining mint budget and holds subsequent mints', async () => {
+  it('does not retry a Cloudflare 503 when Retry-After exceeds remaining mint budget, holds subsequent mints, and still allows revoke', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    const existing = issued((await mint()).result);
     cloudflare.queueCreateResponse(
       () => new Response('overloaded', { status: 503, headers: { 'retry-after': '45' } })
     );
     const res = await mint();
     expect(res.status).toBe(503);
     expect(res.result).toMatchObject({ status: 'unavailable', retryAfterSeconds: 45 });
-    expect(cloudflare.creates()).toHaveLength(1);
-    // Subsequent mints honour the shared Cloudflare hold instead of calling POST /tokens again.
+    expect(cloudflare.creates()).toHaveLength(2);
+    // Subsequent mints honour the create-only 503 hold without calling POST /tokens again.
     const held = await mint();
     expect(held.status).toBe(503);
     expect(held.result).toMatchObject({ status: 'unavailable' });
-    expect(cloudflare.creates()).toHaveLength(1);
+    expect(cloudflare.creates()).toHaveLength(2);
+    // Revocation of already-issued tokens is never blocked by a create-only 503 hold.
+    expect(await revoke(existing.tokenId)).toEqual({
+      status: 200,
+      body: { status: 'revoked', tokenId: existing.tokenId },
+    });
+    expect(cloudflare.deletes()).toHaveLength(1);
   });
 });
 

@@ -350,8 +350,10 @@ export class DeployTokenDO extends DurableObject<Env> {
     }
     return { status: 'unavailable', detail: read.detail };
   });
-  /** No Cloudflare call before this time: Cloudflare answered 429 or create 503 with `Retry-After`. */
+  /** No Cloudflare call before this time: Cloudflare answered 429 with `Retry-After`. */
   #cloudflareHoldUntil = 0;
+  /** No Cloudflare token create before this time: a create answered 503 with `Retry-After`. */
+  #cloudflareCreateHoldUntil = 0;
   /**
    * The stored credential hold (`deploy_token_credential_hold`): after Cloudflare refused the
    * minting credential, the alarm makes no Cloudflare call and reads no credential before `until`.
@@ -448,10 +450,11 @@ export class DeployTokenDO extends DurableObject<Env> {
       });
       return UNAVAILABLE;
     }
-    if (callStartedAt < this.#cloudflareHoldUntil) {
+    const entryHoldUntil = this.#createHoldUntil();
+    if (callStartedAt < entryHoldUntil) {
       return {
         status: 'unavailable',
-        retryAfterSeconds: retryAfterSeconds(this.#cloudflareHoldUntil - callStartedAt),
+        retryAfterSeconds: retryAfterSeconds(entryHoldUntil - callStartedAt),
       };
     }
     const forbidden = grant.permissionGroups
@@ -484,10 +487,11 @@ export class DeployTokenDO extends DurableObject<Env> {
         if (deadline - attemptStartedAt < DEPLOY_TOKEN_CREATE_RETRY_MIN_BUDGET_MS) {
           return lastResult;
         }
-        if (attemptStartedAt < this.#cloudflareHoldUntil) {
+        const retryHoldUntil = this.#createHoldUntil();
+        if (attemptStartedAt < retryHoldUntil) {
           return {
             status: 'unavailable',
-            retryAfterSeconds: retryAfterSeconds(this.#cloudflareHoldUntil - attemptStartedAt),
+            retryAfterSeconds: retryAfterSeconds(retryHoldUntil - attemptStartedAt),
           };
         }
       }
@@ -536,7 +540,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       if (outcome.retryDelayMs === null || attempt >= DEPLOY_TOKEN_CREATE_MAX_RETRIES) {
         return outcome.result;
       }
-      const wakeAt = Math.max(Date.now() + outcome.retryDelayMs, this.#cloudflareHoldUntil);
+      const wakeAt = Math.max(Date.now() + outcome.retryDelayMs, this.#createHoldUntil());
       if (deadline - wakeAt < DEPLOY_TOKEN_CREATE_RETRY_MIN_BUDGET_MS) {
         return outcome.result;
       }
@@ -583,6 +587,13 @@ export class DeployTokenDO extends DurableObject<Env> {
       });
       return { result: await this.#releaseCreation(slot), retryDelayMs: null };
     }
+    const holdUntil = this.#createHoldUntil();
+    if (Date.now() < holdUntil) {
+      return {
+        result: await this.#releaseCreation(slot, holdUntil - Date.now()),
+        retryDelayMs: null,
+      };
+    }
     const created = await new CloudflareTokens(accountId).create(credential.value, {
       name,
       policies,
@@ -614,10 +625,13 @@ export class DeployTokenDO extends DurableObject<Env> {
         .set({ outcomeUnknown: true })
         .where(eq(schema.deployToken.slot, slot))
         .run();
-      await this.#auditMintFailed(caller, grant.permissionSet, slot, 'unknown', null);
       if (created.retryAfterMs !== null) {
-        this.#noteFailure({ credentialRefused: false, retryAfterMs: created.retryAfterMs });
+        this.#cloudflareCreateHoldUntil = Math.max(
+          this.#cloudflareCreateHoldUntil,
+          Date.now() + created.retryAfterMs
+        );
       }
+      await this.#auditMintFailed(caller, grant.permissionSet, slot, 'unknown', null);
       const isRetryable5xx =
         created.httpStatus !== null && created.httpStatus >= 500 && created.httpStatus < 600;
       const retryDelayMs = isRetryable5xx
@@ -1114,12 +1128,21 @@ export class DeployTokenDO extends DurableObject<Env> {
    * so the attempt does not count against the workload's limits and another job can take the slot;
    * no token exists at Cloudflare for it, so no deletion is owed.
    */
-  async #releaseCreation(slot: number): Promise<DeployTokenMintResult> {
+  async #releaseCreation(
+    slot: number,
+    retryAfterMs: number | null = null
+  ): Promise<DeployTokenMintResult> {
     this.#db.delete(schema.deployToken).where(eq(schema.deployToken.slot, slot)).run();
     return {
       status: 'unavailable',
-      retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
+      retryAfterSeconds:
+        retryAfterMs === null ? DEPLOY_TOKEN_RETRY_AFTER_SECONDS : retryAfterSeconds(retryAfterMs),
     };
+  }
+
+  /** Earliest time token creation may call Cloudflare again (429 hold or create-only 503 hold). */
+  #createHoldUntil(): number {
+    return Math.max(this.#cloudflareHoldUntil, this.#cloudflareCreateHoldUntil);
   }
 
   /** Ends a creation that gave nothing to the caller and made no known token. */
@@ -1309,7 +1332,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     }
     if (Date.now() < this.#cloudflareHoldUntil) {
       return {
-        detail: 'cloudflare asked to wait (Retry-After)',
+        detail: 'cloudflare asked to wait (429)',
         credentialRefused: false,
         retryAfterMs: this.#cloudflareHoldUntil - Date.now(),
       };

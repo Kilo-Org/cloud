@@ -55,15 +55,19 @@ describe('sql-sanitize', () => {
     expect(hexPreview).not.toContain('DEADBEEF');
     expect(hexPreview).not.toContain('10101');
 
-    // Full hyphenated token & DSN with comma/semicolon password suppress preview while retaining safe table attribution.
+    // Full hyphenated token, token in relation position, & DSN with comma/semicolon password suppress preview completely.
     const fakeTok = ['kilo_irp', 'db', 'abc-def-ghi-' + 'A'.repeat(30)].join('_');
+    const fakeTokNoHyphen = ['kilo_irp', 'db', 'B'.repeat(43)].join('_');
     const fakeDsn = ['postgres', '://', 'user', ':', 'sec,ret;pass', '@db.example/prod'].join('');
-    const tokPreview = redactSqlPreview(`SELECT ${fakeTok} FROM kilocode_users`);
-    expect(tokPreview).toBe('[redacted credential in sql] [tables: kilocode_users]');
-    const dsnPreview = redactSqlPreview(`SELECT ${fakeDsn} FROM kilocode_users`);
-    expect(dsnPreview).toBe('[redacted credential in sql] [tables: kilocode_users]');
-    expect(dsnPreview).not.toContain('sec');
-    expect(dsnPreview).not.toContain('pass');
+    expect(redactSqlPreview(`SELECT ${fakeTok} FROM kilocode_users`)).toBe(
+      '[redacted credential in sql]'
+    );
+    expect(redactSqlPreview(`SELECT 1 FROM ${fakeTokNoHyphen}`)).toBe(
+      '[redacted credential in sql]'
+    );
+    expect(redactSqlPreview(`SELECT ${fakeDsn} FROM kilocode_users`)).toBe(
+      '[redacted credential in sql]'
+    );
     // Comment-embedded credential marker is also rejected from execution so it cannot evade audit preview.
     expect(normalizeSingleStatementSql(`-- ${fakeTok}\nSELECT * FROM kilocode_users`).ok).toBe(
       false
@@ -73,9 +77,9 @@ describe('sql-sanitize', () => {
     const continuedE = redactSqlPreview("SELECT E'foo'\n'bar\\'secret_tail' FROM t");
     expect(continuedE).not.toContain('secret_tail');
 
-    // Long SQL padded on BOTH sides still preserves FROM ONLY + comma-separated tables and +N overflow marker.
-    const paddedBoth = `SELECT ${Array.from({ length: 100 }, () => `'x'`).join(', ')} FROM ONLY secret_audit_table AS s, public.other_tbl o WHERE ${Array.from({ length: 100 }, () => `c = 'y'`).join(' AND ')}`;
-    const paddedPreview = redactSqlPreview(paddedBoth);
+    // Long SQL padded on BOTH sides still preserves FROM (derived), ONLY + comma-separated tables.
+    const paddedDerived = `SELECT ${Array.from({ length: 100 }, () => `'x'`).join(', ')} FROM (SELECT 1) AS sub, ONLY secret_audit_table AS s, public.other_tbl o WHERE ${Array.from({ length: 100 }, () => `c = 'y'`).join(' AND ')}`;
+    const paddedPreview = redactSqlPreview(paddedDerived);
     expect(paddedPreview.length).toBeLessThanOrEqual(512);
     expect(paddedPreview).toContain('secret_audit_table');
     expect(paddedPreview).toContain('public.other_tbl');

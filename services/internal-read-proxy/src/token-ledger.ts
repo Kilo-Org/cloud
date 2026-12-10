@@ -31,10 +31,13 @@ const MINUTE_MS = 60 * 1000;
 const TOKEN_RETENTION_MS = 30 * DAY_MS;
 const RATE_WINDOW_RETENTION_MS = 2 * MINUTE_MS;
 const SERVICE_KEY = 'ledger-service';
+// Bound in-flight DB queries/explains per subject (across all tokens) so one principal can never
+// saturate the shared 5-connection Hyperdrive origin pool.
+const MAX_IN_FLIGHT_PER_SUBJECT = 2;
+const IN_FLIGHT_LEASE_TTL_MS = 35_000;
 
 type LedgerDb = DrizzleSqliteDODatabase<typeof schema>;
 type TokenRow = typeof schema.readProxyToken.$inferSelect;
-
 export type MintLedgerInput = {
   subject: string;
   service: InternalReadProxyService;
@@ -60,10 +63,10 @@ export type AuthenticateTokenOutcome =
       service: InternalReadProxyService;
       permissionGeneration: number;
       createdAt: number;
+      concurrencyLeaseId: string;
     }
   | { status: 'unauthorized' }
   | { status: 'rate_limited'; retryAfterSeconds: number };
-
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
@@ -91,7 +94,7 @@ function toSummary(row: TokenRow): InternalReadProxyTokenSummary {
 export class TokenLedgerDO extends DurableObject<Env> {
   readonly #config: ProxyConfig;
   readonly #db: LedgerDb;
-  readonly #outbox: AuditOutbox;
+  readonly #inFlightBySubject = new Map<string, Map<string, number>>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -534,6 +537,17 @@ export class TokenLedgerDO extends DurableObject<Env> {
         return { status: 'unauthorized' };
       }
 
+      // Enforce per-subject in-flight concurrency cap across all tokens and both query/explain routes.
+      const subjectLeases = this.#inFlightBySubject.get(row.subject) ?? new Map<string, number>();
+      for (const [leaseId, expiresAt] of subjectLeases) {
+        if (expiresAt <= now) subjectLeases.delete(leaseId);
+      }
+      if (subjectLeases.size >= MAX_IN_FLIGHT_PER_SUBJECT) {
+        if (subjectLeases.size === 0) this.#inFlightBySubject.delete(row.subject);
+        else this.#inFlightBySubject.set(row.subject, subjectLeases);
+        return { status: 'rate_limited', retryAfterSeconds: 2 };
+      }
+
       const rateRow = this.#db
         .select()
         .from(schema.tokenRateWindow)
@@ -570,6 +584,10 @@ export class TokenLedgerDO extends DurableObject<Env> {
         .where(eq(schema.readProxyToken.tokenId, row.tokenId))
         .run();
 
+      const concurrencyLeaseId = crypto.randomUUID();
+      subjectLeases.set(concurrencyLeaseId, now + IN_FLIGHT_LEASE_TTL_MS);
+      this.#inFlightBySubject.set(row.subject, subjectLeases);
+
       return {
         status: 'ok',
         tokenId: row.tokenId,
@@ -577,10 +595,19 @@ export class TokenLedgerDO extends DurableObject<Env> {
         service: row.service as InternalReadProxyService,
         permissionGeneration: row.permissionGeneration,
         createdAt: row.createdAt,
+        concurrencyLeaseId,
       };
     });
   }
 
+  releaseConcurrencyLease(input: { subject: string; leaseId: string }): void {
+    const subjectLeases = this.#inFlightBySubject.get(input.subject);
+    if (!subjectLeases) return;
+    subjectLeases.delete(input.leaseId);
+    if (subjectLeases.size === 0) {
+      this.#inFlightBySubject.delete(input.subject);
+    }
+  }
   override async alarm(): Promise<void> {
     const service = (await this.ctx.storage.get<InternalReadProxyService>(SERVICE_KEY)) ?? 'db';
     const stream = INTERNAL_READ_PROXY_AUDIT_STREAMS.ledger(this.#config.environment, service);

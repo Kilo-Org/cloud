@@ -520,4 +520,167 @@ describe('internal-read-proxy HTTP handler', () => {
       reason: 'stale_permission_generation',
     });
   });
+
+  it('bounds in-flight concurrency per subject to 2 overlapping queries and releases on completion', async () => {
+    const authDeps = fakeAuthDeps();
+    vi.mocked(authDeps.verifier.verify).mockImplementation(async (_input, route) => {
+      const now = Math.floor(Date.now() / 1000);
+      if (route.issuer === 'sts') {
+        return {
+          ok: true as const,
+          issuerKind: 'sts' as const,
+          credential: 'access_token' as const,
+          caller: { kind: 'service' as const, workload: 'web' },
+          claims: {
+            iss: 'http://localhost:8825',
+            aud: 'internal-read-proxy',
+            sub: 'service:web',
+            client_id: 'web',
+            jti: 'jti-sts-conc',
+            iat: now,
+            exp: now + 300,
+            env: 'development' as const,
+            scope: route.scope,
+          },
+        };
+      }
+      return {
+        ok: true as const,
+        issuerKind: 'uts' as const,
+        credential: 'access_token' as const,
+        caller: {
+          kind: 'user' as const,
+          subject: 'admin-conc',
+          clientId: 'kilo-web',
+          org: null,
+          sessionId: 'sid-conc',
+          actor: null,
+        },
+        claims: {
+          iss: 'http://localhost:8826',
+          sub: 'admin-conc',
+          aud: 'internal-read-proxy',
+          scope: 'internal-read-proxy:staff.manage',
+          client_id: 'kilo-web',
+          sid: 'sid-conc',
+          jti: 'jti-conc',
+          iat: now,
+          exp: now + 300,
+          env: 'development' as const,
+          auth_time: now - 30,
+          amr: ['passkey'],
+        },
+      };
+    });
+    const testEnv = {
+      ...env,
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+      } as Hyperdrive,
+    };
+
+    const mintCtx = createExecutionContext();
+    const mintRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          service: 'db',
+          name: 'Conc test',
+          ttlDays: 7,
+          permissionGeneration: 1,
+        }),
+      }),
+      testEnv,
+      mintCtx,
+      { authDeps: () => authDeps }
+    );
+    await waitOnExecutionContext(mintCtx);
+    const minted = (await mintRes.json()) as { token: string };
+
+    const resolvers: Array<() => void> = [];
+    const waiters: Array<() => void> = [];
+    const waitForEnteredCount = (count: number) =>
+      resolvers.length >= count
+        ? Promise.resolve()
+        : new Promise<void>(resolve => {
+            const check = () => {
+              if (resolvers.length >= count) resolve();
+              else waiters.push(check);
+            };
+            waiters.push(check);
+          });
+
+    const slowExecute = vi.fn(
+      () =>
+        new Promise<{
+          result: {
+            status: 'ok';
+            columns: Array<{ name: string; dataTypeId: number }>;
+            rows: unknown[][];
+            rowCount: number;
+            truncated: boolean;
+            durationMs: number;
+          };
+          bytesOut: number;
+        }>(resolve => {
+          resolvers.push(() =>
+            resolve({
+              result: {
+                status: 'ok',
+                columns: [{ name: 'n', dataTypeId: 23 }],
+                rows: [[1]],
+                rowCount: 1,
+                truncated: false,
+                durationMs: 5,
+              },
+              bytesOut: 64,
+            })
+          );
+          const pending = waiters.splice(0);
+          for (const notify of pending) notify();
+        })
+    );
+
+    const makeQuery = () => {
+      const ctx = createExecutionContext();
+      return handleRequest(
+        new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${minted.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+        }),
+        testEnv,
+        ctx,
+        { authDeps: () => authDeps, executeQuery: slowExecute }
+      ).then(async r => {
+        await waitOnExecutionContext(ctx);
+        return r;
+      });
+    };
+
+    // Start 2 overlapping queries -> both enter slowExecute.
+    const p1 = makeQuery();
+    const p2 = makeQuery();
+    await waitForEnteredCount(2);
+
+    // 3rd simultaneous query for the same subject is rejected immediately with 429.
+    const r3 = await makeQuery();
+    expect(r3.status).toBe(429);
+
+    // Release both in-flight queries -> next query succeeds (200).
+    resolvers[0]?.();
+    expect((await p1).status).toBe(200);
+    resolvers[1]?.();
+    expect((await p2).status).toBe(200);
+
+    const p4 = makeQuery();
+    await waitForEnteredCount(3);
+    resolvers[2]?.();
+    expect((await p4).status).toBe(200);
+  });
 });

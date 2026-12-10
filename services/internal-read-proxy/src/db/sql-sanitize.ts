@@ -475,12 +475,15 @@ function extractReferencedRelations(tokens: SqlToken[]): { names: string[]; over
     const kw = identLower(tokens[idx]);
     if (kw !== 'from' && kw !== 'join') continue;
     const first = readRelationNameAt(tokens, idx + 1);
-    if (!first) continue;
-    record(first.name);
+    if (first) {
+      record(first.name);
+    } else if (kw !== 'from') {
+      continue;
+    }
 
     if (kw === 'from') {
-      // Walk comma-separated FROM items (`FROM ONLY a AS x, public.b y, c`) at the same paren depth.
-      let cursor = first.nextIdx;
+      // Walk comma-separated FROM items (`FROM (SELECT 1) AS sub, ONLY a AS x, public.b y`) at depth 0.
+      let cursor = first ? first.nextIdx : idx + 1;
       let depth = 0;
       while (cursor < tokens.length) {
         const tok = tokens[cursor];
@@ -544,13 +547,8 @@ function formatRelationSuffix(rels: { names: string[]; overflow: number }): stri
  */
 export function redactSqlPreview(sql: string): string {
   if (RAW_CREDENTIAL_PREFIX.test(sql)) {
-    // Still extract safe sanitized table names if lexable so audit logs retain relation attribution
-    // while guaranteeing zero credential bytes ever reach immutable audit storage.
-    const lexed = lexPostgresSql(sql);
-    if (lexed.ok) {
-      const relSuffix = formatRelationSuffix(extractReferencedRelations(lexed.tokens));
-      if (relSuffix.length > 0) return `[redacted credential in sql]${relSuffix}`;
-    }
+    // Never lex or echo any identifier from credential-bearing SQL (a hyphenless bearer token is
+    // itself a valid identifier); execution is already rejected deterministically by normalizeSingleStatementSql.
     return '[redacted credential in sql]';
   }
   const lexed = lexPostgresSql(sql);

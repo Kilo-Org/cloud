@@ -52,7 +52,7 @@ describe('makeErrorReadable', () => {
 
     const message =
       '[BYOK] Vercel AI Gateway rejected your API key. Check that the key is correct and has not been revoked.';
-    expect(result?.status).toBe(400);
+    expect(result?.status).toBe(422);
     await expect(result?.json()).resolves.toEqual({
       error: message,
       error_type: 'byok_error',
@@ -235,7 +235,7 @@ describe('makeErrorReadable', () => {
         ),
       });
 
-      expect(result?.status).toBe(status === 401 || status === 403 ? 400 : status);
+      expect(result?.status).toBe(status === 401 || status === 403 ? 422 : status);
       const body = await result?.json();
       const baselineBody = await baseline?.json();
       expect(body).toMatchObject({ error_type: 'byok_error' });
@@ -264,7 +264,7 @@ describe('makeErrorReadable', () => {
 
     const expected =
       '[BYOK] Your API key is invalid or has been revoked. Please check your API key configuration. Provider message: This API key has expired. Create a new API key in OpenCode Console and replace it in your client or secret store.';
-    expect(result?.status).toBe(400);
+    expect(result?.status).toBe(422);
     await expect(result?.json()).resolves.toEqual({
       error: expected,
       error_type: 'byok_error',
@@ -596,43 +596,40 @@ describe('makeErrorReadable', () => {
   });
 
   it.each([
-    [401, 502],
-    [403, 400],
+    [
+      401,
+      502,
+      "The model provider rejected Kilo's credentials. Please try again later or choose another model.",
+    ],
+    [403, 422, 'The model provider refused this request.'],
   ] as const)(
-    'does not use generic BYOK errors for a null provider set, and answers an upstream %i with %i',
-    async (status, expectedStatus) => {
-      const body = { error: { message: 'Provider refused the request.', code: status } };
+    'answers an upstream %i on a Kilo route with %i and no upstream error codes',
+    async (status, expectedStatus, error) => {
       const result = await makeErrorReadable({
         provider: 'vercel',
         requestedModel: 'anthropic/claude-sonnet-5',
         request,
-        response: Response.json(body, { status }),
+        response: Response.json(
+          {
+            type: 'error',
+            error: { type: 'permission_error', message: 'Provider refused the request.' },
+          },
+          { status }
+        ),
         userByokProviderIds: null,
       });
 
+      const message = `${error} Provider message: Provider refused the request.`;
       expect(result?.status).toBe(expectedStatus);
-      expect(result?.headers.get('content-type')).toContain('application/json');
-      await expect(result?.json()).resolves.toEqual(body);
-    }
-  );
-
-  it.each([401, 403] as const)(
-    'answers a BYOK upstream %i with 400 and a byok_error body',
-    async status => {
-      const result = await makeErrorReadable({
-        provider: 'vercel',
-        requestedModel: 'anthropic/claude-sonnet-5',
-        request,
-        response: Response.json({}, { status }),
-        userByokProviderIds: ['anthropic'],
+      await expect(result?.json()).resolves.toEqual({
+        error: message,
+        error_type: 'upstream_error',
+        message,
       });
-
-      expect(result?.status).toBe(400);
-      await expect(result?.json()).resolves.toMatchObject({ error_type: 'byok_error' });
     }
   );
 
-  it('preserves a non-JSON upstream 401 body and content type on a non-BYOK route', async () => {
+  it('answers a non-JSON upstream 401 on a Kilo route without a provider message', async () => {
     const result = await makeErrorReadable({
       provider: 'openrouter',
       requestedModel: 'anything',
@@ -644,10 +641,31 @@ describe('makeErrorReadable', () => {
       userByokProviderIds: null,
     });
 
+    const message =
+      "The model provider rejected Kilo's credentials. Please try again later or choose another model.";
     expect(result?.status).toBe(502);
-    expect(result?.headers.get('content-type')).toBe('text/plain');
-    await expect(result?.text()).resolves.toBe('Unauthorized');
+    await expect(result?.json()).resolves.toEqual({
+      error: message,
+      error_type: 'upstream_error',
+      message,
+    });
   });
+
+  it.each([401, 403] as const)(
+    'answers a BYOK upstream %i with 422 and a byok_error body',
+    async status => {
+      const result = await makeErrorReadable({
+        provider: 'vercel',
+        requestedModel: 'anthropic/claude-sonnet-5',
+        request,
+        response: Response.json({}, { status }),
+        userByokProviderIds: ['anthropic'],
+      });
+
+      expect(result?.status).toBe(422);
+      await expect(result?.json()).resolves.toMatchObject({ error_type: 'byok_error' });
+    }
+  );
 
   it.each([null, ['anthropic']] as const)(
     'keeps provider routing errors ahead of generic BYOK rejection with provider set %j',

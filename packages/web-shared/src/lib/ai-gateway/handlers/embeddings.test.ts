@@ -518,7 +518,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(makeRequest());
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(422);
       await expect(response.json()).resolves.toMatchObject({
         error_type: ProxyErrorType.byok_error,
         message: expect.stringContaining('Provider message: Incorrect API key provided'),

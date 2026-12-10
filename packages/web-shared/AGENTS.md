@@ -157,9 +157,12 @@ Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules
 ## Client-facing error statuses
 
 Kilo clients read a 401 or 403 from the gateway as a rejected Kilo credential and offer to sign
-in again. Use them only for a Kilo credential or account the caller must replace or switch. A
-policy refusal (organization model or provider policy, gateway settings, inference region) answers
-404 or 400, and `makeErrorReadable` never forwards an upstream provider's 401 or 403 as is.
+in again. The extension does the same for an authentication error code in the body (such as
+`authentication_error` or `permission_error`) and for a 400 whose text names a rejected API key.
+Use 401 and 403 only for a Kilo credential or account the caller must replace or switch. A policy
+refusal (organization model or provider policy, gateway settings, inference region) answers 404 or
+400. `makeErrorReadable` never forwards an upstream provider's 401 or 403 as is: a BYOK one answers
+422, and one on Kilo's route answers 502 (401) or 422 (403) without the upstream error codes.
 
 ## Autocomplete routes
 

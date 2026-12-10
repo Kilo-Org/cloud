@@ -36,7 +36,7 @@ const byokUpstreamErrorSchema = z.object({
   message: z.string().optional().catch(undefined),
 });
 
-async function readByokProviderMessage(response: Response): Promise<string | undefined> {
+async function readProviderMessage(response: Response): Promise<string | undefined> {
   const body: unknown = await response
     .clone()
     .json()
@@ -77,7 +77,7 @@ async function byokErrorMessage(
 
   // The provider's own explanation (for example an expired rather than revoked
   // key) is often more actionable than our status-based summary.
-  const providerMessage = await readByokProviderMessage(response);
+  const providerMessage = await readProviderMessage(response);
   if (specificMessage) {
     return providerMessage
       ? `${specificMessage} Provider message: ${providerMessage}`
@@ -332,23 +332,35 @@ async function rewriteUpstreamError({
 
 /**
  * Kilo clients read 401 and 403 as a rejected Kilo credential and prompt the user to sign in
- * again, so an upstream provider's 401 or 403 is never forwarded as is. A rejected BYOK key is the
- * caller's to fix (400). On Kilo's own route a 401 means Kilo's provider credential failed (502),
- * and a 403 is the provider refusing the request, for example after moderation (400).
+ * again; the Kilo extension also does so for a 400 that names a rejected API key, or for an
+ * authentication error code in the body. So an upstream provider's 401 or 403 is never forwarded
+ * as is. A rejected BYOK key is the caller's to fix (422). On Kilo's own route a 401 means Kilo's
+ * provider credential failed (502), and a 403 is the provider refusing the request, for example
+ * after moderation (422).
  */
 function clientStatusForUpstreamStatus(status: number, payer: 'byok' | 'kilo'): number {
-  if (status === 401) return payer === 'byok' ? 400 : 502;
-  if (status === 403) return 400;
+  if (status === 401) return payer === 'byok' ? 422 : 502;
+  if (status === 403) return 422;
   return status;
 }
 
-/** The upstream 401 or 403 body under a status that does not ask the client to sign in. */
+/**
+ * An upstream 401 or 403 on Kilo's own route, answered under a status that does not ask the client
+ * to sign in. Only the provider's message is kept: its error codes, such as `permission_error`,
+ * would read as an authentication failure too.
+ */
 async function kiloCredentialStatusResponse(response: Response) {
   if (response.status !== 401 && response.status !== 403) return undefined;
   const status = clientStatusForUpstreamStatus(response.status, 'kilo');
   warnExceptInTest(`Responding with ${status} for an upstream ${response.status}`);
-  const headers = new Headers();
-  const contentType = response.headers.get('content-type');
-  if (contentType) headers.set('content-type', contentType);
-  return new NextResponse(await response.clone().arrayBuffer(), { status, headers });
+  const providerMessage = await readProviderMessage(response);
+  const error =
+    status === 502
+      ? "The model provider rejected Kilo's credentials. Please try again later or choose another model."
+      : 'The model provider refused this request.';
+  const message = providerMessage ? `${error} Provider message: ${providerMessage}` : error;
+  return NextResponse.json(
+    { error: message, error_type: ProxyErrorType.upstream_error, message },
+    { status }
+  );
 }

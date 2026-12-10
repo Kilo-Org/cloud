@@ -11,6 +11,7 @@ import {
   GITHUB_APP_TOKEN_GRANT,
   PolicySchema,
   RegistrationSchema,
+  bundleFolder,
   cloudflareDeployGrant,
   effectivePolicy,
   isRegistrationDocument,
@@ -98,7 +99,7 @@ export type PolicyIndex = {
   snapshot(environment: StsEnvironment): PolicySnapshotEntry[];
   aliasApprovals(environment: StsEnvironment): readonly string[];
   hash(environment: StsEnvironment): Promise<string>;
-  /** Hash of the secret grants for a workload or one of its Vercel targets. */
+  /** Source folder and hash of the secret grants for a workload or one of its Vercel targets. */
   workloadHash(
     environment: StsEnvironment,
     workload: string,
@@ -111,6 +112,11 @@ export type PolicyIndex = {
 // same-name `/shared` fallback, must go through projection rather than the fast path. A bump
 // re-projects every stored bundle on its next read even when its policy file did not change.
 const BUNDLE_POLICY_VERSION = 2;
+
+/** Prefix kept outside the digest so BundleDO can verify the source even across policy edits. */
+export function bundlePolicyHashPrefix(policy: Policy): string {
+  return `${bundleFolder(policy).path}:`;
+}
 
 function sortedList(values: readonly string[] | undefined): string {
   return [...(values ?? [])].sort().join(',');
@@ -467,8 +473,9 @@ export function loadPolicies(
             : {}),
         })
       );
-      workloadHashes.set(key, hash);
-      return hash;
+      const scopedHash = applied ? `${bundlePolicyHashPrefix(applied)}${hash}` : hash;
+      workloadHashes.set(key, scopedHash);
+      return scopedHash;
     },
     registered: () => registered,
   };

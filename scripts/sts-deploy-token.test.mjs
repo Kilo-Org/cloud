@@ -590,7 +590,10 @@ test('mint never retries an ambiguous 503 unavailable refusal or a rate-limit an
     );
     assert.equal(result.written, '');
     if (body.token) {
-      assert.ok(result.stdout.includes(`::add-mask::${TOKEN}\n`), 'token on refusal must be masked');
+      assert.ok(
+        result.stdout.includes(`::add-mask::${TOKEN}\n`),
+        'token on refusal must be masked'
+      );
     } else {
       assertNoLeak(result);
     }

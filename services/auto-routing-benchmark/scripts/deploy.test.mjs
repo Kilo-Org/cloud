@@ -1394,18 +1394,16 @@ test('does not retry D1 authentication errors during cleanup after SIGTERM', asy
   const state = fixture(t, {
     BENCHMARK_DEPLOY_AUTH_READY_TIMEOUT_MS: '30000',
     BENCHMARK_DEPLOY_POLL_INTERVAL_MS: '1500',
+    BENCHMARK_DEPLOY_FIXTURE_BAD_JSON: 'intent',
     BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAILURES: '99',
   });
   const running = state.start();
-  await state.waitFor('d1_auth_10000', 1);
+  await until(() => state.count('acquire') >= 1);
   const started = Date.now();
-  state.signal('SIGTERM');
+  state.kill('SIGTERM');
   const result = await running;
   const elapsedMs = Date.now() - started;
   assert.equal(result.code, 1);
   assert.ok(elapsedMs < 3_000, `cleanup hung for ${elapsedMs}ms`);
-  assert.ok(
-    state.count('release') <= 1,
-    `expected at most one release attempt, saw ${state.count('release')}`
-  );
+  assert.equal(state.count('release'), 1);
 });

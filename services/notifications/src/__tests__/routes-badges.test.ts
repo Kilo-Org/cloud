@@ -17,8 +17,8 @@ type DOStub = DurableObjectStub<do_module.NotificationChannelSqlDO>;
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 
 function getDO(name: string): DOStub {
-  const id = env.NOTIFICATION_CHANNEL_SQL_DO.idFromName(name);
-  return env.NOTIFICATION_CHANNEL_SQL_DO.get(id);
+  const id = env.NOTIFICATION_CHANNEL_DO.idFromName(name);
+  return env.NOTIFICATION_CHANNEL_DO.get(id);
 }
 
 async function seedBuckets(stub: DOStub, buckets: Record<string, number>) {
@@ -199,9 +199,7 @@ describe('badge HTTP routes with a UTS caller', () => {
       UTS_FEED: feed,
       NEXTAUTH_SECRET: env.NEXTAUTH_SECRET,
       HYPERDRIVE: { connectionString: 'postgres://test' },
-      NOTIFICATION_CHANNEL_BACKEND: 'sqlite',
       NOTIFICATION_CHANNEL_DO: env.NOTIFICATION_CHANNEL_DO,
-      NOTIFICATION_CHANNEL_SQL_DO: env.NOTIFICATION_CHANNEL_SQL_DO,
     } as never);
     const response = await service.fetch(request);
     await waitOnExecutionContext(ctx);

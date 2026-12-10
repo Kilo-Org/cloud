@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest';
 import type { NotificationChannelSqlDO } from '../dos/NotificationChannelDO';
 
 function getDO(name: string): DurableObjectStub<NotificationChannelSqlDO> {
-  // The SQLite channel is the migration target and the eventual routed backend.
-  return env.NOTIFICATION_CHANNEL_SQL_DO.get(env.NOTIFICATION_CHANNEL_SQL_DO.idFromName(name));
+  // The one routed channel.
+  return env.NOTIFICATION_CHANNEL_DO.get(env.NOTIFICATION_CHANNEL_DO.idFromName(name));
 }
 
 // Every stored key plus the pending alarm: a pure read must leave both as they
@@ -18,13 +18,13 @@ async function snapshot(stub: DurableObjectStub<NotificationChannelSqlDO>) {
 }
 
 describe('native Durable Object retries', () => {
-  it('answers repeated empty reads identically and writes nothing after the first', async () => {
+  it('answers repeated empty reads identically and writes nothing', async () => {
     const stub = getDO('retry-empty');
-    expect(await stub.listNonZeroBuckets()).toEqual([]);
-    // The first read records the one-time legacy drain. A native retry of that
-    // read replays the drain, which the marker turns back into a read.
+    // Snapshot before the first read so even a one-time side effect is caught.
     const before = await snapshot(stub);
+    expect(before).toEqual({ entries: [], alarm: null });
 
+    expect(await stub.listNonZeroBuckets()).toEqual([]);
     expect(await stub.listNonZeroBuckets()).toEqual([]);
     expect(await stub.listNonZeroBuckets()).toEqual([]);
 
@@ -41,6 +41,7 @@ describe('native Durable Object retries', () => {
       await state.storage.put<number>('total', 7);
       await state.storage.setAlarm(alarmAt);
     });
+    const before = await snapshot(stub);
 
     const first = await stub.listNonZeroBuckets();
     first.sort((a, b) => a.badgeBucket.localeCompare(b.badgeBucket));
@@ -48,7 +49,6 @@ describe('native Durable Object retries', () => {
       { badgeBucket: 'kiloclaw:sb1:conv1', badgeCount: 2 },
       { badgeBucket: 'kiloclaw:sb1:conv2', badgeCount: 5 },
     ]);
-    const before = await snapshot(stub);
 
     expect(await stub.listNonZeroBuckets()).toEqual(await stub.listNonZeroBuckets());
     expect(await snapshot(stub)).toEqual(before);

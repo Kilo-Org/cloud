@@ -14,7 +14,7 @@ import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import type { RecordCheckResult } from '@kilocode/verify';
 import { drizzle } from 'drizzle-orm/pg-proxy';
-import { NotificationChannelDO, NotificationsService } from '../../../notifications/src/index';
+import { NotificationChannelSqlDO, NotificationsService } from '../../../notifications/src/index';
 import {
   GLANCEABLE_APPROVAL_MIN_INTERVAL_MS,
   GLANCEABLE_DELIVERY_MIN_INTERVAL_MS,
@@ -677,7 +677,7 @@ function setupGlanceableDelivery(foreignSessionIds: string[] = []) {
       get: () => channel,
     },
   };
-  const channel = new NotificationChannelDO(
+  const channel = new NotificationChannelSqlDO(
     {
       storage: {
         ...storage,

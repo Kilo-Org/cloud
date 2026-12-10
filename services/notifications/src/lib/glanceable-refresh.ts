@@ -607,7 +607,7 @@ export async function flushDueGlanceableRefreshes(
 
 /**
  * `flushDueGlanceableRefreshes` with its own failures contained. The
- * NotificationChannelDO alarm runs the flush before its idem/rate-limit GC, and
+ * notification channel alarm runs the flush before its idem/rate-limit GC, and
  * that GC is storage reclamation that must not be skipped by a transient
  * glanceable failure (a rejected `list`, a bug in the sweep). The alarm re-reads
  * the pending deadlines after the GC, so a swallowed failure still reschedules
@@ -629,7 +629,7 @@ export async function flushDueGlanceableRefreshesSafely(
 }
 
 /**
- * The NotificationChannelDO alarm's sweep under the staging push gate
+ * The notification channel alarm's sweep under the staging push gate
  * (`push-gate.ts`), in place of `flushDueGlanceableRefreshesSafely`: nothing is
  * delivered and no due time is rescheduled. A pending record whose change is
  * older than any card can show (`GLANCEABLE_SNAPSHOT_EXPIRY_MS` after it was

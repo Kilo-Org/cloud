@@ -5,7 +5,7 @@
  * deep-link handler and E2E fixture work without changes.
  *
  * Rate limiting, presence suppression, and the push sink are all enforced
- * by the recipient NotificationChannelDO; this helper composes the dispatch
+ * by the recipient's notification channel Durable Object; this helper composes the dispatch
  * input from resolved session data and maps the DO outcome to the RPC
  * result. The preference gate is read here (fail-closed) before any DO
  * call is made.

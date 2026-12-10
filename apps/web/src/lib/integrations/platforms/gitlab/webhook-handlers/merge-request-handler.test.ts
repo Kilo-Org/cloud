@@ -652,6 +652,85 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockCreateCodeReview).toHaveBeenCalledTimes(1);
   });
 
+  it('still migrates an in-flight review to a covered merge head for a blocked organization', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    mockIsAutomatedReviewAdmissionBlocked.mockResolvedValue(true);
+    mockFindActiveReviewsForPR.mockResolvedValue(['review-1']);
+    mockIsMergeCommit.mockResolvedValue(true);
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ message: 'Skipped merge commit' });
+    expect(mockUpdateReviewHeadShaAndCheckRun).toHaveBeenCalledTimes(1);
+    expect(mockUpdateReviewHeadShaAndCheckRun).toHaveBeenCalledWith(
+      'review-1',
+      'abc123',
+      null,
+      expect.objectContaining({ instanceUrl: 'https://gitlab.example.com' })
+    );
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('still cancels a superseded review for a blocked organization', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    mockIsAutomatedReviewAdmissionBlocked.mockResolvedValue(true);
+    mockCancelSupersededReviewsForPR.mockResolvedValue([
+      {
+        id: 'running-review',
+        prevStatus: 'running',
+        sessionId: 'session-running',
+        latestActiveAttemptId: 'running-attempt',
+        checkRunId: null,
+        headSha: 'old-running-sha',
+        headRef: 'feature/widgets',
+        prNumber: 42,
+        platform: 'gitlab',
+        platformProjectId: 123,
+        platformIntegrationId: 'integration-1',
+      },
+    ]);
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      message: 'Organization trial has expired. Code review skipped.',
+    });
+    expect(mockCancelSupersededReviewsForPR).toHaveBeenCalled();
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      'running-review',
+      'Superseded by new push',
+      'running-attempt'
+    );
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      'prat-token',
+      123,
+      'old-running-sha',
+      'canceled',
+      expect.objectContaining({ description: 'Superseded by new push' }),
+      'https://gitlab.example.com'
+    );
+    expect(mockSetCommitStatus).not.toHaveBeenCalledWith(
+      'prat-token',
+      123,
+      'abc123',
+      'pending',
+      expect.anything(),
+      expect.anything()
+    );
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+  });
+
   it('cancels each superseded commit on the pipeline its own commit ran on', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });

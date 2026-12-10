@@ -185,17 +185,6 @@ export async function handlePullRequestCodeReview(
       );
     }
 
-    // An access-blocked organization cannot run the review's session, so the
-    // delivery is skipped before a review row or check run exists. The next
-    // delivery, or the recovery sweep, re-evaluates the current plan state.
-    if (await isAutomatedReviewAdmissionBlocked(owner)) {
-      logAutomatedReviewAdmissionSkipped('github');
-      return NextResponse.json(
-        { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
-        { status: 200 }
-      );
-    }
-
     const appType = integration.github_app_type ?? 'standard';
     const reviewScope = {
       owner,
@@ -327,6 +316,19 @@ export async function handlePullRequestCodeReview(
     if (branchExclusionScope !== null) {
       logBranchExclusionSkip(reviewScope, branchExclusionScope);
       return NextResponse.json({ message: 'Skipped excluded branch' }, { status: 200 });
+    }
+
+    // An access-blocked organization cannot run a new review's session, so this
+    // delivery stops before a review row or check run exists. It runs after the
+    // merge-head carry-forward and supersession cleanup above, so a covered merge
+    // head still receives its verdict and a stale review is still cancelled.
+    // The next delivery, or the recovery sweep, re-evaluates the plan.
+    if (await isAutomatedReviewAdmissionBlocked(owner)) {
+      logAutomatedReviewAdmissionSkipped('github');
+      return NextResponse.json(
+        { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
+        { status: 200 }
+      );
     }
 
     // Feature-level guardrail: by default, skip automated reviews of bot-authored PRs

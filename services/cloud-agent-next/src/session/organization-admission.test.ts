@@ -133,6 +133,27 @@ describe('assertOrganizationAutomationAdmitted', () => {
     expect(JSON.stringify(record)).not.toContain('org-secret-identifier');
   });
 
+  it('admits the same organization after an active seat purchase is recorded', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const rows: FakeRows = { organization: [organizationRow()] };
+    const input = {
+      db: fakeDb(rows),
+      organizationId: 'org-1',
+      origin: 'webhook' as const,
+      procedure: 'prepareSession',
+      now,
+    };
+
+    await expect(assertOrganizationAutomationAdmitted(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization trial has expired.',
+    });
+
+    rows.purchase = [{ subscriptionStatus: 'active' }];
+
+    await expect(assertOrganizationAutomationAdmitted(input)).resolves.toBeUndefined();
+  });
+
   it('admits an active organization without a log line', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 

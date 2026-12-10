@@ -211,6 +211,24 @@ describe('session creation preflight', () => {
     expect(assertOrganizationAutomationAdmittedMock).not.toHaveBeenCalled();
   });
 
+  it('stops an automation create before registration when the organization is access-blocked', async () => {
+    const creation = request({ options: { kilocodeOrganizationId: 'org-1' } });
+    assertOrganizationAutomationAdmittedMock.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Organization trial has expired.' })
+    );
+
+    await expect(
+      preflightSessionCreation(
+        creation,
+        { ...context, internalServiceWorkload: 'cloudflare-webhook-agent-ingest' },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization trial has expired.',
+    });
+  });
+
   it('checks current parent authority and billing using trusted runtime credentials, not the scoped bearer', async () => {
     const authority = {
       version: 1 as const,

@@ -293,17 +293,6 @@ export async function handleMergeRequestCodeReview(
       `Project ${project.path_with_namespace} (ID: ${project.id}) is in allowed list, proceeding with review`
     );
 
-    // An access-blocked organization cannot run the review's session, so the
-    // delivery is skipped before a review row, commit status or session exists.
-    // The next merge-request event re-evaluates the current plan state.
-    if (await isAutomatedReviewAdmissionBlocked(owner)) {
-      logAutomatedReviewAdmissionSkipped('gitlab');
-      return NextResponse.json(
-        { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
-        { status: 200 }
-      );
-    }
-
     const headSha = mr.last_commit?.id;
     if (!headSha) {
       logExceptInTest('No head commit SHA found in MR payload:', {
@@ -486,6 +475,19 @@ export async function handleMergeRequestCodeReview(
     if (branchExclusionScope !== null) {
       logBranchExclusionSkip(reviewScope, branchExclusionScope);
       return NextResponse.json({ message: 'Skipped excluded branch' }, { status: 200 });
+    }
+
+    // An access-blocked organization cannot run a new review's session, so this
+    // delivery stops before a review row or commit status exists. It runs after
+    // the merge-head migration, superseded cancellation and provider status
+    // cleanup above, so those still happen. The next merge-request event
+    // re-evaluates the current plan state.
+    if (await isAutomatedReviewAdmissionBlocked(owner)) {
+      logAutomatedReviewAdmissionSkipped('gitlab');
+      return NextResponse.json(
+        { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
+        { status: 200 }
+      );
     }
 
     const existingReview = await findExistingReview(dedupScope, headSha);

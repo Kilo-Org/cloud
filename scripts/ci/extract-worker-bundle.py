@@ -6,13 +6,20 @@ import tarfile
 from pathlib import Path
 
 
+JS_WHITESPACE = (
+    " \t\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
+
 def check_source_map(file: Path) -> None:
     # Match Wrangler's trailing magic-comment scan. It also scans additional
     # modules; an artifact must not make it read a path outside the archive.
-    for line in reversed(file.read_bytes().decode("utf-8").split("\n")):
-        line = line.strip()
+    content = file.read_bytes().decode("utf-8").removeprefix("\ufeff")
+    for line in reversed(content.split("\n")):
+        line = line.strip(JS_WHITESPACE)
         if line.startswith("//# sourceMappingURL="):
-            reference = line.removeprefix("//# sourceMappingURL=").strip()
+            reference = line.removeprefix("//# sourceMappingURL=").strip(JS_WHITESPACE)
             if file.name != "index.js" or reference != "index.js.map":
                 sys.exit("Worker archive contains an unexpected source map reference")
             return

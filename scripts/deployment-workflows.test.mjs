@@ -5252,7 +5252,14 @@ test('dedicated deploys verify the archive before minting and extract only Worke
 set -eu
 while [[ "$1" != --outdir ]]; do shift; done
 printf '%s\\n' 'export default {};' '//# sourceMappingURL=index.js.map' > "$2/index.js"
-printf '%s' "$SOURCE_MAP" > "$2/index.js.map"
+node --input-type=module - "$2" <<'NODE'
+import { writeFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
+const output = process.argv[2];
+const map = JSON.parse(process.env.SOURCE_MAP);
+map.sources.push(relative(output, resolve('src/index.ts')));
+writeFileSync(join(output, 'index.js.map'), JSON.stringify(map));
+NODE
 printf '%s' 'fixture: true' > "$2/policy.yaml"
 `,
       { mode: 0o755 }
@@ -5268,6 +5275,17 @@ printf '%s' 'fixture: true' > "$2/policy.yaml"
       '//# sourceMappingURL=../outside\n//# debugId=fixture\n'
     );
     const outsideMap = tar('index.js', 'index.js.map', 'policy.yaml');
+    const bomMaps = ['index.js', 'data.sql', 'policy.yaml'].flatMap(module =>
+      [
+        ['before the directive', '\uFEFF//# sourceMappingURL=../outside'],
+        ['on the last line', '//# sourceMappingURL=../outside\n\uFEFF'],
+      ].map(([position, content]) => {
+        writeFileSync(join(fixture, 'index.js'), 'export default {};');
+        writeFileSync(join(fixture, module), content);
+        const bundle = module === 'index.js' ? tar(module) : tar('index.js', module);
+        return { bundle, label: `${module}: BOM ${position}` };
+      })
+    );
     const digest = contents => createHash('sha256').update(contents).digest('hex');
 
     for (const file of ['deploy-sts', 'deploy-uts', 'deploy-uts-feed']) {
@@ -5343,6 +5361,7 @@ printf '%s' 'fixture: true' > "$2/policy.yaml"
       assert.equal(readFileSync(join(valid.extracted, 'policy.yaml'), 'utf8'), 'fixture: true');
       const map = JSON.parse(readFileSync(join(valid.extracted, 'index.js.map'), 'utf8'));
       assert.equal(map.mappings, 'AAAA', `${file}: emitted source map survives the archive`);
+      assert.deepEqual(map.sources, ['node-built-in-modules:events', 'src/index.ts']);
       const mismatch = check(bundle, digest(linked));
       assert.equal(mismatch.result.status, 1, `${file}: mismatched archive fails`);
       assert.equal(existsSync(mismatch.extracted), false, `${file}: no extraction on mismatch`);
@@ -5352,6 +5371,11 @@ printf '%s' 'fixture: true' > "$2/policy.yaml"
       const badMap = check(outsideMap, digest(outsideMap));
       assert.equal(badMap.result.status, 1, `${file}: a map reference cannot escape the archive`);
       assert.match(badMap.result.stderr, /unexpected source map reference/);
+      for (const { bundle, label } of bomMaps) {
+        const rejected = check(bundle, digest(bundle)).result;
+        assert.equal(rejected.status, 1, `${file}/${label}`);
+        assert.match(rejected.stderr, /unexpected source map reference/, `${file}/${label}`);
+      }
     }
   } finally {
     rmSync(fixture, { recursive: true, force: true });

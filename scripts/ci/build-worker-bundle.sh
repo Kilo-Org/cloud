@@ -14,7 +14,7 @@ bundle=$(mktemp -d "$RUNNER_TEMP/wrangler-out.XXXXXX")
 ./node_modules/.bin/wrangler deploy --config wrangler.jsonc --dry-run --outdir "$bundle" "${args[@]}"
 
 # Source mappings must resolve after the other job extracts the archive. Rebase their names
-# to the original entry directory, as Wrangler does for a direct upload.
+# to the Worker project root, as Wrangler does for a direct upload.
 if [[ -f "$bundle/index.js.map" ]]; then
   node --input-type=module - "$bundle" <<'NODE'
   import { readFileSync, writeFileSync } from 'node:fs';
@@ -28,7 +28,7 @@ if [[ -f "$bundle/index.js.map" ]]; then
     const local = relative(bundle, absolute);
     return !isAbsolute(local) && local !== '..' && !local.startsWith('../')
       ? local
-      : relative('src', absolute);
+      : relative(process.cwd(), absolute);
   });
   writeFileSync(file, JSON.stringify(map));
 NODE

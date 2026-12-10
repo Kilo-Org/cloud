@@ -20,7 +20,7 @@ function runSetupSql(
   conn: { host: string; port: number; database: string; user: string; password: string },
   password = PROXY_PASSWORD
 ): string {
-  const sqlFile = join(serviceRoot(), 'sql/setup-internal-read-proxy.sql');
+  const sqlFile = join(serviceRoot, 'sql/setup-internal-read-proxy.sql');
   return execFileSync(
     'psql',
     ['-X', '-v', 'ON_ERROR_STOP=1', '-v', 'owner_role=kilocode_app', '-f', sqlFile],

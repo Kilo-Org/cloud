@@ -277,6 +277,7 @@ describe('STS scope registry', () => {
           'web:bot-token.benchmark.mint',
           'web:pages-auth.exchange',
           'web:pages-auth.organization-members.read',
+          'web:internal-read-proxy.eligibility.read',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
@@ -447,6 +448,9 @@ describe('STS scope registry', () => {
         ],
       },
       sts: { scopes: ['sts:secret-crud'] },
+      'internal-read-proxy': {
+        scopes: ['internal-read-proxy:tokens.manage', 'internal-read-proxy:subjects.revoke'],
+      },
     });
     expect(STS_RESERVED_SCOPES).toEqual(['canary:denied-probe']);
     expect(isRegisteredStsScope('web', 'web:sts.canary')).toBe(true);

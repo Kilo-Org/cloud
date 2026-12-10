@@ -547,7 +547,7 @@ describe('audit-relay direct hot path', () => {
     const sink = axiomSink(post => receipt(post.ids.length));
     vi.stubGlobal('fetch', sink.impl);
     const counters = emptyCounters();
-    const target = instrumentR2(env, counters);
+    const target: Env = { ...instrumentR2(env, counters), AUDIT_ENVIRONMENT: 'production' };
     const { result } = await runDelivery(
       'kilo-audit-internal-read-proxy',
       [{ body: await encodeAuditBatch(validBatch), attempts: 1 }],

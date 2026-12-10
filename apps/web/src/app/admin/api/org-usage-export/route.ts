@@ -14,6 +14,7 @@ import { jsonError, zipDownloadResponse } from '@/lib/admin/log-export';
 import {
   buildOrgUsageCsvs,
   loadOrgUsageExport,
+  OrgUsageExportTooLargeError,
   orgUsageExportFilename,
   parseOrgUsageExportParams,
 } from '@/lib/admin/org-usage-export';
@@ -42,7 +43,15 @@ export const GET = auditedAdminRoute(
     }
     const { params } = parsed;
 
-    const data = await loadOrgUsageExport(readDb, params);
+    let data;
+    try {
+      data = await loadOrgUsageExport(readDb, params);
+    } catch (error) {
+      if (error instanceof OrgUsageExportTooLargeError) {
+        return jsonError(error.message, 400);
+      }
+      throw error;
+    }
     if (!data) {
       return jsonError('Organization not found', 404);
     }

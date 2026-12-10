@@ -9,7 +9,10 @@ import {
   buildOrgUsageCsvs,
   formatMicrodollars,
   loadOrgUsageExport,
+  MAX_EXPORT_ORGANIZATIONS,
+  MAX_ORGANIZATION_DEPTH,
   monthsInRange,
+  OrgUsageExportTooLargeError,
   parseOrgUsageExportParams,
   type OrgUsageExportParams,
 } from './org-usage-export';
@@ -435,6 +438,40 @@ describe('organization usage export', () => {
 
     expect(data!.organizations.map(org => org.id).sort()).toEqual(
       [parent.id, child.id, grandchild.id].sort()
+    );
+  });
+
+  test('refuses a tree deeper than it supports instead of dropping levels', async () => {
+    let leaf = grandchild;
+    for (let level = 3; level <= MAX_ORGANIZATION_DEPTH + 1; level++) {
+      leaf = await createOrg(`Level ${level}`, leaf);
+    }
+
+    await expect(loadOrgUsageExport(db, params(parent.id))).rejects.toBeInstanceOf(
+      OrgUsageExportTooLargeError
+    );
+  });
+
+  test('accepts a tree exactly as deep as it supports', async () => {
+    let leaf = grandchild;
+    for (let level = 3; level <= MAX_ORGANIZATION_DEPTH; level++) {
+      leaf = await createOrg(`Level ${level}`, leaf);
+    }
+
+    const data = await loadOrgUsageExport(db, params(parent.id));
+
+    expect(Math.max(...data!.organizations.map(org => org.depth))).toBe(MAX_ORGANIZATION_DEPTH);
+  });
+
+  test('refuses a tree with more organizations than it supports', async () => {
+    await db.execute(sql`
+      INSERT INTO organizations (name, parent_organization_id)
+      SELECT 'Bulk ' || n, ${child.id}::uuid
+      FROM generate_series(1, ${MAX_EXPORT_ORGANIZATIONS}) AS n
+    `);
+
+    await expect(loadOrgUsageExport(db, params(parent.id))).rejects.toThrow(
+      `more than ${MAX_EXPORT_ORGANIZATIONS} organizations`
     );
   });
 });

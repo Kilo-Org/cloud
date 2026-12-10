@@ -14,8 +14,13 @@ import {
 
 export const MAX_ORG_USAGE_EXPORT_MONTHS = 24;
 
-// Guards the recursive CTE; a real hierarchy is far shallower.
-const MAX_ORGANIZATION_DEPTH = 50;
+// The export is built in memory, so it refuses trees beyond these bounds
+// rather than truncating them. Real hierarchies are far smaller.
+export const MAX_ORGANIZATION_DEPTH = 50;
+export const MAX_EXPORT_ORGANIZATIONS = 500;
+
+/** A tree the export refuses, with a message for the admin. */
+export class OrgUsageExportTooLargeError extends Error {}
 
 const STATEMENT_TIMEOUT_MS = 120_000;
 
@@ -159,13 +164,14 @@ async function loadOrganizationTree(
         t.depth + 1, t.path || c.id
       FROM organizations c
       JOIN tree t ON c.parent_organization_id = t.id
-      WHERE NOT c.id = ANY(t.path) AND t.depth < ${MAX_ORGANIZATION_DEPTH}
+      WHERE NOT c.id = ANY(t.path) AND t.depth <= ${MAX_ORGANIZATION_DEPTH}
     )
     SELECT id, name, parent_organization_id, depth,
       to_char(deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS deleted_at,
       organization_numeric_id
     FROM tree
     ORDER BY depth, name, id
+    LIMIT ${MAX_EXPORT_ORGANIZATIONS + 1}
   `);
   return result.rows.map(row => ({
     id: row.id,
@@ -203,6 +209,16 @@ export async function loadOrgUsageExport(
 
       const organizations = await loadOrganizationTree(tx, params.organizationId);
       if (organizations.length === 0) return null;
+      if (organizations.length > MAX_EXPORT_ORGANIZATIONS) {
+        throw new OrgUsageExportTooLargeError(
+          `The organization has more than ${MAX_EXPORT_ORGANIZATIONS} organizations in its tree, more than this export supports.`
+        );
+      }
+      if (organizations.some(org => org.depth > MAX_ORGANIZATION_DEPTH)) {
+        throw new OrgUsageExportTooLargeError(
+          `The organization tree is deeper than ${MAX_ORGANIZATION_DEPTH} levels, more than this export supports.`
+        );
+      }
 
       const numericIds = organizations.flatMap(org =>
         org.numericId === null ? [] : [org.numericId]

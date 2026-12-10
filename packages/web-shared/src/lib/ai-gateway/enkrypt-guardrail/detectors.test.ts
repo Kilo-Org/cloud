@@ -443,7 +443,12 @@ describe('buildEnkryptDetectRequestDetectors', () => {
       injection_attack: { enabled: true, need_explanation: false },
       pii: {
         enabled: true,
-        entities: [...ENKRYPT_PERSONAL_DATA_ENTITIES, ...ENKRYPT_CREDENTIAL_ENTITIES, 'ip_address', 'url'],
+        entities: [
+          ...ENKRYPT_PERSONAL_DATA_ENTITIES,
+          ...ENKRYPT_CREDENTIAL_ENTITIES,
+          'ip_address',
+          'url',
+        ],
       },
       keyword_detector: { enabled: true, banned_keywords: ['Project Phoenix'] },
       topic_detector: { enabled: true, topic: ['weapons'] },
@@ -527,7 +532,11 @@ describe('buildEnkryptDetectRequestDetectors', () => {
 describe('selectedPiiEntities', () => {
   it('maps request entities back to the selection they were built from', () => {
     expect(
-      selectedPiiEntities([...ENKRYPT_PERSONAL_DATA_ENTITIES, ...ENKRYPT_CREDENTIAL_ENTITIES, 'url'])
+      selectedPiiEntities([
+        ...ENKRYPT_PERSONAL_DATA_ENTITIES,
+        ...ENKRYPT_CREDENTIAL_ENTITIES,
+        'url',
+      ])
     ).toEqual(['pii', 'secrets', 'url']);
     expect(selectedPiiEntities(['password'])).toEqual(['secrets']);
     expect(selectedPiiEntities(['email_address'])).toEqual(['pii']);

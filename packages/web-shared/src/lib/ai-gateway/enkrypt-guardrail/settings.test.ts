@@ -77,7 +77,10 @@ describe('resolveEnkryptInputGuardrail', () => {
       status: 'ready',
       detectors: {
         injection_attack: { enabled: true, need_explanation: false },
-        pii: { enabled: true, entities: [...ENKRYPT_PERSONAL_DATA_ENTITIES, ...ENKRYPT_CREDENTIAL_ENTITIES] },
+        pii: {
+          enabled: true,
+          entities: [...ENKRYPT_PERSONAL_DATA_ENTITIES, ...ENKRYPT_CREDENTIAL_ENTITIES],
+        },
       },
       blockingDetectors: ['injection_attack', 'pii'],
     });
@@ -148,7 +151,12 @@ describe('resolveEnkryptInputGuardrail', () => {
     expect(logOnly).toEqual({
       ...config,
       blockingDetectors: [],
-      detectors: { pii: { enabled: true, entities: [...ENKRYPT_PERSONAL_DATA_ENTITIES, ...ENKRYPT_CREDENTIAL_ENTITIES] } },
+      detectors: {
+        pii: {
+          enabled: true,
+          entities: [...ENKRYPT_PERSONAL_DATA_ENTITIES, ...ENKRYPT_CREDENTIAL_ENTITIES],
+        },
+      },
     });
   });
 

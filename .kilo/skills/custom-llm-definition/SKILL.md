@@ -20,7 +20,7 @@ correct in platform admin UI and code.
 | Definition, credentials, public-id rules | `CustomLlmDefinitionSchema`, `CustomLlmCredentialsSchema`, `CustomLlmPublicIdSchema` in `packages/db/src/schema-types.ts` |
 | Public-id claim checks | `assertPublicIdIsClaimable` in `apps/web/src/routers/admin/custom-llm-router.ts` |
 | Request body rewriting; URL, auth, and signing | `providers/build-direct-provider.ts`; `providers/upstream-request.ts` (under `packages/web-shared/src/lib/ai-gateway/`) |
-| Reasoning request and response transforms | `applyReasoningDetailsTransform` and `replaceReasoningObjectWithReasoningEffort` in `providers/apply-provider-specific-logic.ts`; `custom-llm/reasoning-effort-map.ts` |
+| Reasoning request and response transforms | `applyReasoningDetailsTransform` in `providers/apply-provider-specific-logic.ts`; `replaceReasoningObjectWithReasoningEffort` in `providers/request-helpers.ts`; `applyReasoningDetailsResponseTransform` in `reasoning-details-transform.ts`; `custom-llm/reasoning-effort-map.ts` |
 | Variants that clients receive | `providers/legacy-variants.ts`; per-family options in `providers/reasoning-options.ts` |
 | Secure proxy | `apps/ai-gateway-secure-proxy/AGENTS.md`; `providers/secure-proxy-sender.ts` |
 
@@ -47,17 +47,22 @@ does not show.
    - If the upstream rejects unknown fields (for example Mistral's 422 `extra_forbidden`), send
      each field the gateway or clients may add, one at a time, and list the rejected ones in
      `remove_from_body`.
-3. **Write the definition** using the rules below, then validate it with
-   `CustomLlmDefinitionSchema.strict().safeParse` in a `tsx` script under `packages/db/src`
-   (in a fresh worktree, install dependencies first; see the `repository-verification` skill).
-   Unknown keys matter: the server silently drops them, and the admin UI rejects them.
+3. **Write the definition** using the rules below, then validate it the way the admin UI does
+   (`apps/web/src/app/admin/custom-llms/CustomLlmsContent.tsx`): parse it with
+   `deepStrict(CustomLlmDefinitionSchema)` from `apps/web/src/lib/zod/deep-strict.ts`, which
+   rejects unknown keys at every level, and then with `CustomLlmDefinitionSchema` for the
+   cross-field rules. Run it as a `tsx` script under `apps/web/src` (in a fresh worktree, install
+   dependencies first; see the `repository-verification` skill). Unknown keys matter: the server
+   silently drops them, and the admin UI rejects them.
 4. **Report** what was tested and any upstream gaps such as missing cached-token usage.
 
 ## Credentials
 
-Never print, log, or write secret values to files or chat output. Reference them as shell
-variables (`"$NOVITA_API_KEY"`) and print only non-secret results. If a needed variable is not
-set, ask the user for the key instead of guessing or searching for it.
+Never print, log, or write secret values to files or chat output, and print only non-secret
+results. Keep secrets out of command-line arguments too, where other local processes can read
+them: pass them to curl on stdin (`-H @-` or `-K -`) from the shell builtin `printf`, and read
+them in `jq` with `env.NAME` instead of `--arg`. If a needed variable is not set, ask the user for
+the key instead of guessing or searching for it.
 
 | Environment variable | Credentials type |
 |---|---|
@@ -68,7 +73,8 @@ set, ask the user for the key instead of guessing or searching for it.
 ### API keys
 
 ```sh
-curl -s https://api.novita.ai/openai/v1/models -H "Authorization: Bearer $NOVITA_API_KEY"
+printf 'Authorization: Bearer %s\n' "$NOVITA_API_KEY" |
+  curl -s https://api.novita.ai/openai/v1/models -H @-
 ```
 
 ### AWS Bedrock
@@ -78,8 +84,8 @@ with SigV4; the service is `bedrock-mantle` for `bedrock-mantle.*` hosts and `be
 matching `getBedrockSigningService`.
 
 ```sh
-curl -s --aws-sigv4 "aws:amz:us-east-1:bedrock-mantle" \
-  --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+printf 'user = "%s:%s"\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" |
+  curl -s -K - --aws-sigv4 "aws:amz:us-east-1:bedrock-mantle" \
   https://bedrock-mantle.us-east-1.api.aws/v1/models
 ```
 
@@ -92,18 +98,21 @@ calls, so run the Vertex probes in the same command or script as the token excha
 ```sh
 tok=$(gcloud auth application-default print-access-token)
 proj=$(jq -r .project_id "$GOOGLE_APPLICATION_CREDENTIALS")
-curl -s "https://aiplatform.googleapis.com/v1/projects/$proj/locations/global/endpoints/openapi/chat/completions" \
-  -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' -d '{"model":"google/gemini-2.5-flash","messages":[{"role":"user","content":"Say hi"}]}'
+printf 'Authorization: Bearer %s\n' "$tok" |
+  curl -s "https://aiplatform.googleapis.com/v1/projects/$proj/locations/global/endpoints/openapi/chat/completions" \
+  -H @- -H 'Content-Type: application/json' -d '{"model":"google/gemini-2.5-flash","messages":[{"role":"user","content":"Say hi"}]}'
 ```
 
 ### Secure proxy
 
 `secure_proxy` credentials route requests through `apps/ai-gateway-secure-proxy` (`sfo1` only).
 The gateway authenticates to the proxy with an STS service token that only the `ai-gateway`
-workload can hold, so the proxy cannot be probed by hand. Probe the upstream directly instead:
-the proxy removes `kilo_secure_proxy: { url, headers }` from the body and POSTs the rest to `url`
-with exactly those headers, which are the credentials' `config.extra_headers`. It does not follow
-upstream redirects; they become 502 errors.
+workload can hold, so the proxy cannot be probed by hand. Probe the upstream directly instead.
+The proxy removes `kilo_secure_proxy: { url, headers }` from the body and POSTs the rest to `url`
+with those headers and `Content-Type: application/json`. The gateway builds `headers` as for a
+direct upstream: its attribution headers, the credentials' `config.extra_headers` in place of the
+auth header, and the definition's `extra_headers`. The proxy does not follow upstream redirects;
+they become 502 errors.
 
 ## Definition rules
 
@@ -112,7 +121,8 @@ upstream redirects; they become 502 errors.
 - **`base_url`** is the API root, without a trailing slash; the gateway appends
   `/chat/completions`, `/responses`, or `/messages` and does not normalize slashes. Set
   `disable_url_suffix` only when `base_url` is the full endpoint URL. Production requires HTTPS
-  to a public host. With `secure_proxy` credentials, these rules apply to `config.url` instead.
+  to a public host. With `secure_proxy` credentials, these rules apply to `config.url` instead,
+  which the credentials schema requires to be HTTPS even in local development.
 - **`remove_from_body`** takes dotted paths where `*` matches every array element or object value,
   for example `messages.*.content.*.cache_control`. **`extra_body`** is shallowly merged after it.
   Neither can express a per-request choice such as a reasoning toggle.
@@ -143,12 +153,14 @@ upstream redirects; they become 502 errors.
 
 On Chat Completions requests with `reasoning-content` or `reasoning`, the gateway converts client
 `reasoning_details` back into that string and replaces OpenRouter's `reasoning` object with
-`reasoning_effort`. A `reasoning` object without an effort is dropped, not translated, so only
-`reasoning_effort: "none"` can turn reasoning off for these upstreams.
+`reasoning_effort`. A `reasoning` object without an effort, such as `{ "enabled": false }`, is
+dropped, not translated, so only an effort of `none` (in `reasoning` or `reasoning_effort`) or an
+upstream-native field that passes through can turn reasoning off for these upstreams.
 
 ### Reasoning options
 
-Kilo CLI v2 builds variants from `reasoning_options`; v1 receives legacy `variants` derived by
+Both fields live under `opencode_settings`. Kilo CLI v2 builds variants from
+`reasoning_options`; v1 receives legacy `variants` derived by
 `legacy-variants.ts`. A `toggle` yields `instant` (`effort: none`) and `thinking`
 (`effort: high`); an effort list yields one variant per effort. An explicit `variants` field
 overrides the derived ones.
@@ -157,9 +169,10 @@ overrides the derived ones.
   `[{ "type": "toggle" }]`.
 - Upstream honors distinct effort levels: use an `effort` option with the accepted values.
 - Upstream cannot disable reasoning: use `[]` (always on).
-- Upstream rejects an effort clients send: map it to an accepted one with
-  `reasoning_effort_map`, for example `{ "xhigh": "high" }`. The gateway rewrites the effort in
-  the request body before sending it upstream.
+- Upstream rejects an effort clients send: map it to an accepted one with the top-level
+  `reasoning_effort_map`, for example `{ "xhigh": "high" }`. The gateway rewrites recognized
+  effort values in each API's effort fields (`custom-llm/reasoning-effort-map.ts`) before
+  `remove_from_body` and `extra_body` apply.
 - Custom LLMs get no family fallback; with neither `reasoning_options` nor `variants`, clients get
   no variants. Start from the family's options in `reasoning-options.ts` and adjust to the probe
   results.
@@ -170,28 +183,34 @@ overrides the derived ones.
   must carry one of those organizations; anonymous and personal callers are refused. With neither
   field, nobody can reach the row.
 - **Public:** add `public: { inference_providers, description }` and remove `organization_ids`
-  and `group_ids`; the schema rejects both together. Public custom LLMs are free to every caller,
-  including anonymous ones, subject to free-model rate limits, and Kilo pays the upstream. Use
+  and `group_ids`; the schema rejects both together. Public custom LLMs are open to every
+  signed-in caller, and Kilo pays the upstream. A public model is free when its `public_id` is a
+  free model id (`isFreeModel`, for example one listed in the custom pricing config's
+  `free_models`); then `pricing` must be unset, and anonymous callers may use it too unless
+  `public.require_data_consent` is set. Otherwise `pricing` bills callers. Use
   the OpenRouter provider slug in `inference_providers` when one exists; an unknown slug becomes
   a synthesized provider. Organization model and provider allow lists apply to public models.
 - **`country_deny_list`** (uppercase ISO alpha-2 codes) hides the model from and refuses it to
   requests from those countries.
 - **Partner:** `partner: { inference_provider }` plus `pricing`, without `public`,
   `organization_ids`, `group_ids`, or `country_deny_list`. The `public_id` is the existing
-  OpenRouter catalog id it serves, which the admin page requires. Kilo-paid requests try the
-  partner first and fall back to the regular route on any unsuccessful status, so an upstream
-  rejection shows up only as a fallback in the logs. Clients see the catalog's metadata and
-  variants, not the definition's, so the upstream must accept every effort Kilo offers for that
-  family (or map it with `reasoning_effort_map`). Keep `pricing` at or below the catalog price,
-  including OpenRouter's off-peak rates, which tiers cannot express. Delete the row to turn the
-  partner off.
+  OpenRouter catalog id it serves, which the admin page requires. Kilo-paid requests try an
+  eligible partner first (`resolvePartnerRoute` in `providers/get-provider.ts` lists the skip
+  reasons) and fall back to the regular route on an unsuccessful status, unless the client went
+  away or the time budget is spent, so an upstream rejection shows up only as a fallback in the
+  logs. Clients see the catalog's metadata and variants, not the definition's. Map efforts the
+  upstream rejects with `reasoning_effort_map`, or declare the supported ones in
+  `opencode_settings.reasoning_options` so requests for other efforts skip the partner. Keep
+  `pricing` at or below the catalog price, including OpenRouter's off-peak rates, which tiers
+  cannot express. Set `is_enabled: false` to turn the partner off and keep the row.
 
 ## Naming and descriptions
 
-- `public_id`: the upstream id when it is free of OpenRouter collisions. It must be lowercase, and
-  must not exist in the OpenRouter model list, use a direct BYOK prefix or a Kilo prefix
-  (`kilo/`, `kilo-auto/`, `kilocode/`), contain `:` or `~`, match a built-in free model id, or
-  differ only in case from an existing row. Gateway model-specific rules match substrings of
+- `public_id`: for non-partner rows, the upstream id when it is free of OpenRouter collisions.
+  It must be lowercase, must not contain `:` or `~`, use a Kilo prefix (`kilo/`, `kilo-auto/`,
+  `kilocode/`), or differ only in case from an existing row (`CustomLlmPublicIdSchema`). A
+  non-partner id also must not exist in the OpenRouter model list or use a direct BYOK or
+  `private-` prefix (`assertPublicIdIsClaimable`); a partner id must exist in that list. Gateway model-specific rules match substrings of
   `public_id` (for example `claude`, `gemini`, `qwen`), not `internal_id`.
 - `display_name`: OpenRouter style, `Author: Model Name`, with ` (free)` appended for public
   free models.
@@ -213,11 +232,12 @@ overrides the derived ones.
 - When the admin needs the filled-in JSON, build it from the environment with `jq` and pipe it to
   the clipboard (`pbcopy` on macOS, `wl-copy` or `xclip -selection clipboard` on Linux), never
   to tool output or a file, for example
-  `jq -n --arg k "$NOVITA_API_KEY" '{type: "api_key", api_key: $k}' | pbcopy`, or
+  `jq -n '{type: "api_key", api_key: env.NOVITA_API_KEY}' | pbcopy`, or
   `jq . "$GOOGLE_APPLICATION_CREDENTIALS" | pbcopy` for a service account. Without a clipboard
   tool, give the admin the command to run themselves.
 - Upserting an existing `public_id` without credentials keeps the stored credentials, so
   converting a private row to public needs only the new definition. Creating a row requires
   credentials.
-- The public-id checks run when no row with that exact id exists, and on every copy. A copy drops
+- The public-id checks run when no row with that exact id exists, when a row switches between
+  partner and non-partner, and on every copy. A copy drops
   `internal_id` unless one is supplied.

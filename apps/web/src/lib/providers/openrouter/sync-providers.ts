@@ -40,7 +40,6 @@ import {
   MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
   reconcileModelAllowLists,
 } from '@/lib/organizations/model-allow-list';
-import { stripObsoleteOrganizationSettings } from '@/lib/organizations/obsolete-settings-cleanup';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
   LatestAliasTargetsConfigSchema,
@@ -537,14 +536,6 @@ export async function applySnapshotChangesAndAudit(params: {
   } catch (err) {
     console.error('[sync-providers] model allow list reconcile failed', err);
     captureException(err, { tags: { component: 'sync-providers-model-allow-list' } });
-  }
-
-  // Shares the reconcile's deadline, so a cycle that is already late leaves it to the next one.
-  try {
-    if (Date.now() < reconcileDeadline) await stripObsoleteOrganizationSettings();
-  } catch (err) {
-    console.error('[sync-providers] obsolete organization settings cleanup failed', err);
-    captureException(err, { tags: { component: 'sync-providers-obsolete-settings' } });
   }
 
   return { id: row.id, data: row.data, previousSnapshot };

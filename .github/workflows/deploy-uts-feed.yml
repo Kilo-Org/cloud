@@ -63,6 +63,17 @@ jobs:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
 
+      - name: Checkout split-deploy helpers from the workflow revision
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha || github.sha }}
+          path: .ci-helpers
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/ci/build-worker-bundle.sh
+
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
@@ -87,7 +98,7 @@ jobs:
         working-directory: ${{ env.WORKER }}
         env:
           TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/build-worker-bundle.sh"
+        run: bash "$GITHUB_WORKSPACE/.ci-helpers/scripts/ci/build-worker-bundle.sh"
 
       - name: Upload the Worker bundle
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -96,7 +107,7 @@ jobs:
           path: ${{ runner.temp }}/${{ env.BUNDLE_ARCHIVE }}
           archive: false
           overwrite: true
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
 
   deploy:
@@ -138,6 +149,23 @@ jobs:
           ref: ${{ inputs.source_sha || github.sha }}
           # No step here pushes, and an install script can read .git/config.
           persist-credentials: false
+
+      - name: Checkout split-deploy helpers from the workflow revision
+        if: inputs.pinned_version_id == ''
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha || github.sha }}
+          path: .ci-helpers
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/ci/deploy-bundle-args.sh
+            /scripts/ci/deploy-prebuilt-worker.mjs
+            /scripts/ci/extract-worker-bundle.py
+            /scripts/deploy-bundle.mjs
+            /scripts/jsonc.mjs
 
       # The deploy runs the checked-out commit, so its migration result must be the one this SHA
       # published. A pin selects an uploaded version instead and needs no migration.
@@ -185,7 +213,7 @@ jobs:
           [[ "$BUNDLE_SHA256" =~ ^[a-f0-9]{64}$ ]]
           archive="$RUNNER_TEMP/worker-artifact/$BUNDLE_ARCHIVE"
           printf '%s  %s\n' "$BUNDLE_SHA256" "$archive" | sha256sum --check --strict
-          python3 scripts/ci/extract-worker-bundle.py "$archive" "$RUNNER_TEMP/worker-bundle"
+          python3 "$GITHUB_WORKSPACE/.ci-helpers/scripts/ci/extract-worker-bundle.py" "$archive" "$RUNNER_TEMP/worker-bundle"
 
       - name: Validate pinned deployment inputs
         if: inputs.pinned_version_id != ''
@@ -257,9 +285,9 @@ jobs:
           DEPLOY_WORKER: ${{ env.WORKER }}
           DEPLOY_MANUAL: ${{ inputs.manual }}
         run: |
-          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          args="$(bash "$GITHUB_WORKSPACE/.ci-helpers/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
           [ -n "$args" ] || exit 1
-          node scripts/deploy-bundle.mjs decide \
+          node "$GITHUB_WORKSPACE/.ci-helpers/scripts/deploy-bundle.mjs" decide \
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
             --args "$args" \
@@ -289,7 +317,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
           BUNDLE_TAG: ${{ steps.bundle.outputs.hash }}
-        run: node "$GITHUB_WORKSPACE/scripts/ci/deploy-prebuilt-worker.mjs"
+        run: node "$GITHUB_WORKSPACE/.ci-helpers/scripts/ci/deploy-prebuilt-worker.mjs"
 
       - name: Deploy to Cloudflare Workers (retry)
         if: steps.deploy.outcome == 'failure'
@@ -298,7 +326,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
           BUNDLE_TAG: ${{ steps.bundle.outputs.hash }}
-        run: node "$GITHUB_WORKSPACE/scripts/ci/deploy-prebuilt-worker.mjs"
+        run: node "$GITHUB_WORKSPACE/.ci-helpers/scripts/ci/deploy-prebuilt-worker.mjs"
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token.
       - name: Revoke the deploy token

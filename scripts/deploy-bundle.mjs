@@ -12,7 +12,7 @@
 // The hash has two halves, because both decide the deployed version:
 //
 // * the bundle: every file `wrangler deploy --dry-run --outdir` writes except
-//   the two it never uploads (the source map of a bundled script, which does
+//   the two it excludes from this fingerprint (the source map of a bundled script, which does
 //   not change the uploaded code and embeds the checkout path, and wrangler's
 //   note with the time it ran) — an asset named `x.js.map` or `README.md` is
 //   uploaded, so only the dry-run output is filtered. A Worker that deploys a
@@ -172,9 +172,9 @@ export function configDigest(config, root) {
   return digestText(JSON.stringify(configDocument(config, root)));
 }
 
-// Files `wrangler deploy --dry-run --outdir` writes that the deploy never
-// uploads: the source map beside a bundled script (it does not change the
-// uploaded code, and it embeds the checkout path) and wrangler's own note at the
+// Files `wrangler deploy --dry-run --outdir` writes that this fingerprint skips:
+// the source map beside a bundled script (it does not change the uploaded code
+// and can embed the checkout path) and wrangler's own note at the
 // root, which carries the moment it ran. Only the dry-run output has them: a
 // static asset called `x.js.map` or `README.md` is uploaded like any other
 // asset, so the exclusion applies to the dry-run files alone. A `--no-bundle`

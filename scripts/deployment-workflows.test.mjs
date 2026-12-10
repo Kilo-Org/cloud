@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -5186,16 +5187,87 @@ test('dedicated deploys isolate OIDC from dependency scripts and builds', () => 
   }
 });
 
+test('dedicated workflows load split-deploy helpers from the workflow revision', () => {
+  for (const file of ['deploy-sts', 'deploy-uts', 'deploy-uts-feed']) {
+    const { jobs } = workflow(file);
+    for (const [job, scripts] of [
+      ['build', ['/scripts/ci/build-worker-bundle.sh']],
+      [
+        'deploy',
+        [
+          '/scripts/ci/deploy-bundle-args.sh',
+          '/scripts/ci/deploy-prebuilt-worker.mjs',
+          '/scripts/ci/extract-worker-bundle.py',
+          '/scripts/deploy-bundle.mjs',
+          '/scripts/jsonc.mjs',
+        ],
+      ],
+    ]) {
+      const label = `${file}/${job}`;
+      const steps = jobs[job].steps;
+      const [source, helpers] = steps.filter(step => step.uses?.includes('/checkout@'));
+      assert.equal(source.with.ref, '${{ inputs.source_sha || github.sha }}', label);
+      assert.equal(source.with.path, undefined, `${label}: Worker source stays at workspace root`);
+      assert.equal(
+        helpers.with.ref,
+        '${{ github.workflow_sha || github.sha }}',
+        `${label}: helper revision`
+      );
+      assert.equal(helpers.with.path, '.ci-helpers', label);
+      assert.equal(helpers.with['persist-credentials'], false, label);
+      assert.equal(helpers.with['sparse-checkout-cone-mode'], false, label);
+      assert.deepEqual(helpers.with['sparse-checkout'].trim().split('\n'), scripts, label);
+      if (job === 'deploy') assert.equal(helpers.if, "inputs.pinned_version_id == ''");
+      for (const script of scripts.filter(script => !script.endsWith('/jsonc.mjs'))) {
+        const references = steps.filter(step => step.run?.includes(script));
+        assert.notEqual(references.length, 0, `${label}: uses ${script}`);
+        for (const step of references) {
+          assert.ok(steps.indexOf(step) > steps.indexOf(helpers), label);
+          assert.ok(step.run.includes(`"$GITHUB_WORKSPACE/${helpers.with.path}${script}"`), label);
+        }
+      }
+    }
+  }
+});
+
 test('dedicated deploys verify the archive before minting and extract only Worker modules', () => {
-  const cwd = fileURLToPath(new URL('../', import.meta.url));
+  const repo = fileURLToPath(new URL('../', import.meta.url));
   const fixture = mkdtempSync(join(tmpdir(), 'worker-archive-'));
   try {
+    const cwd = join(fixture, 'older-source-sha');
+    const helpers = join(cwd, '.ci-helpers', 'scripts', 'ci');
+    mkdirSync(helpers, { recursive: true });
+    for (const file of ['build-worker-bundle.sh', 'extract-worker-bundle.py']) {
+      copyFileSync(join(repo, 'scripts', 'ci', file), join(helpers, file));
+    }
+    const sourceMap =
+      '{"version":3,"sources":["./node-built-in-modules:events"],"mappings":"AAAA"}';
+    const worker = join(cwd, 'services', 'fixture');
+    const bin = join(worker, 'node_modules', '.bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(worker, 'package.json'), '{}');
+    writeFileSync(
+      join(bin, 'wrangler'),
+      `#!/usr/bin/env bash
+set -eu
+while [[ "$1" != --outdir ]]; do shift; done
+printf '%s\\n' 'export default {};' '//# sourceMappingURL=index.js.map' > "$2/index.js"
+printf '%s' "$SOURCE_MAP" > "$2/index.js.map"
+printf '%s' 'fixture: true' > "$2/policy.yaml"
+`,
+      { mode: 0o755 }
+    );
     writeFileSync(join(fixture, 'index.js'), 'export default {};');
     writeFileSync(join(fixture, 'policy.yaml'), 'fixture: true\n');
     symlinkSync('policy.yaml', join(fixture, 'linked.yaml'));
     const tar = (...files) => execFileSync('tar', ['-czf', '-', '-C', fixture, ...files]);
-    const bundle = tar('index.js', 'policy.yaml');
+    writeFileSync(join(fixture, 'index.js.map'), sourceMap);
     const linked = tar('index.js', 'linked.yaml');
+    writeFileSync(
+      join(fixture, 'policy.yaml'),
+      '//# sourceMappingURL=../outside\n//# debugId=fixture\n'
+    );
+    const outsideMap = tar('index.js', 'index.js.map', 'policy.yaml');
     const digest = contents => createHash('sha256').update(contents).digest('hex');
 
     for (const file of ['deploy-sts', 'deploy-uts', 'deploy-uts-feed']) {
@@ -5208,6 +5280,7 @@ test('dedicated deploys verify the archive before minting and extract only Worke
       );
       assert.equal(upload.with.name, download.with.name);
       assert.equal(upload.with.archive, false);
+      assert.equal(upload.with['retention-days'], 7, `${file}: failed-job rerun window`);
       assert.equal(download.with['skip-decompress'], true);
       const verifyIndex = deploy.steps.findIndex(step => step.id === 'verify-bundle');
       const verify = deploy.steps[verifyIndex];
@@ -5218,6 +5291,31 @@ test('dedicated deploys verify the archive before minting and extract only Worke
       assert.equal(verify.if, download.if);
 
       const name = document.env.BUNDLE_ARCHIVE;
+      const buildStep = build.steps.find(step => step.id === 'bundle');
+      const buildArchive = () => {
+        const buildTemp = mkdtempSync(join(fixture, 'build-'));
+        const outputs = join(buildTemp, 'outputs');
+        const built = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', buildStep.run], {
+          cwd: worker,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GITHUB_WORKSPACE: cwd,
+            GITHUB_OUTPUT: outputs,
+            RUNNER_TEMP: buildTemp,
+            BUNDLE_ARCHIVE: name,
+            SOURCE_MAP: sourceMap,
+            TARGET_ENVIRONMENT: 'production',
+          },
+        });
+        assert.equal(built.status, 0, built.stderr);
+        return {
+          bundle: readFileSync(join(buildTemp, name)),
+          buildDigest: readFileSync(outputs, 'utf8').trim().slice('sha256='.length),
+        };
+      };
+      const { bundle, buildDigest } = buildArchive();
+      assert.equal(buildArchive().buildDigest, buildDigest, `${file}: stable archive digest`);
       const check = (contents, expected) => {
         const temp = mkdtempSync(join(fixture, 'runner-'));
         const artifactDir = join(temp, 'worker-artifact');
@@ -5226,20 +5324,34 @@ test('dedicated deploys verify the archive before minting and extract only Worke
         const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', verify.run], {
           cwd,
           encoding: 'utf8',
-          env: { ...process.env, RUNNER_TEMP: temp, BUNDLE_ARCHIVE: name, BUNDLE_SHA256: expected },
+          env: {
+            ...process.env,
+            GITHUB_WORKSPACE: cwd,
+            RUNNER_TEMP: temp,
+            BUNDLE_ARCHIVE: name,
+            BUNDLE_SHA256: expected,
+          },
         });
         return { result, extracted: join(temp, 'worker-bundle') };
       };
-      const valid = check(bundle, digest(bundle));
+      const valid = check(bundle, buildDigest);
       assert.equal(valid.result.status, 0, valid.result.stderr);
-      assert.equal(readFileSync(join(valid.extracted, 'index.js'), 'utf8'), 'export default {};');
-      assert.equal(readFileSync(join(valid.extracted, 'policy.yaml'), 'utf8'), 'fixture: true\n');
+      assert.match(
+        readFileSync(join(valid.extracted, 'index.js'), 'utf8'),
+        /sourceMappingURL=index\.js\.map/
+      );
+      assert.equal(readFileSync(join(valid.extracted, 'policy.yaml'), 'utf8'), 'fixture: true');
+      const map = JSON.parse(readFileSync(join(valid.extracted, 'index.js.map'), 'utf8'));
+      assert.equal(map.mappings, 'AAAA', `${file}: emitted source map survives the archive`);
       const mismatch = check(bundle, digest(linked));
       assert.equal(mismatch.result.status, 1, `${file}: mismatched archive fails`);
       assert.equal(existsSync(mismatch.extracted), false, `${file}: no extraction on mismatch`);
       const rejected = check(linked, digest(linked));
       assert.equal(rejected.result.status, 1, `${file}: even a verified symlink fails`);
       assert.match(rejected.result.stderr, /unexpected module path or type/);
+      const badMap = check(outsideMap, digest(outsideMap));
+      assert.equal(badMap.result.status, 1, `${file}: a map reference cannot escape the archive`);
+      assert.match(badMap.result.stderr, /unexpected source map reference/);
     }
   } finally {
     rmSync(fixture, { recursive: true, force: true });

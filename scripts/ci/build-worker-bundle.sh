@@ -13,9 +13,30 @@ fi
 bundle=$(mktemp -d "$RUNNER_TEMP/wrangler-out.XXXXXX")
 ./node_modules/.bin/wrangler deploy --config wrangler.jsonc --dry-run --outdir "$bundle" "${args[@]}"
 
-# Wrangler's note contains the build time and its map contains runner-local paths; neither is uploaded by deploy.
+# Source mappings must resolve after the other job extracts the archive. Rebase their names
+# to the original entry directory, as Wrangler does for a direct upload.
+if [[ -f "$bundle/index.js.map" ]]; then
+  node --input-type=module - "$bundle" <<'NODE'
+  import { readFileSync, writeFileSync } from 'node:fs';
+  import { isAbsolute, join, relative, resolve } from 'node:path';
+  const bundle = process.argv[2];
+  const file = join(bundle, 'index.js.map');
+  const { sourceRoot = '', ...map } = JSON.parse(readFileSync(file, 'utf8'));
+  map.sources = map.sources.map(source => {
+    if (/^[a-z][a-z\d+.-]*:/i.test(source)) return source;
+    const absolute = resolve(bundle, sourceRoot, source);
+    const local = relative(bundle, absolute);
+    return !isAbsolute(local) && local !== '..' && !local.startsWith('../')
+      ? local
+      : relative('src', absolute);
+  });
+  writeFileSync(file, JSON.stringify(map));
+NODE
+fi
+
+# Wrangler's outdir note contains the build time and is not part of the upload.
 archive="$RUNNER_TEMP/$BUNDLE_ARCHIVE"
-tar --sort=name --format=ustar --mtime=@0 --owner=0 --group=0 --mode=0644 \
-  --exclude='./README.md' --exclude='./index.js.map' -C "$bundle" -cf - . | gzip -n > "$archive"
+tar --sort=name --format=ustar --mtime=@0 --owner=0 --group=0 --mode='u=rwX,go=rX' \
+  --exclude='./README.md' -C "$bundle" -cf - . | gzip -n > "$archive"
 digest=$(sha256sum "$archive")
 printf 'sha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"

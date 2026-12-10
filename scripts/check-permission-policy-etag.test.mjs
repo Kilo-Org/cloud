@@ -97,6 +97,8 @@ function policyRequests(origin, bypassSecret) {
 
 test('refuses unsafe origins before performing even a lookup', () => {
   for (const origin of [
+    `http://${PREVIEW_HOST}`,
+    `https://operator@${PREVIEW_HOST}`,
     'https://app.kilo.ai',
     'https://api.kilo.ai',
     'https://localhost',

@@ -97,6 +97,12 @@ export async function webInternalSenderCredential(
   );
   if (mode === null) return unavailable(target, 'auth_misconfigured');
   if (mode === 'legacy') {
+    // Never send a non-production legacy secret to the canonical production web origin.
+    const { isWebProductionOrigin } =
+      await import('@kilocode/worker-utils/web-internal-credential');
+    if (isWebProductionOrigin(options.url)) {
+      return unavailable(target, 'origin_mismatch');
+    }
     const secret = await options.legacySecret();
     return secret
       ? { kind: 'ready', header: 'x-internal-api-key', value: secret }

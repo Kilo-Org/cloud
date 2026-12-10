@@ -21,6 +21,7 @@ internal object HomeWidgetUts {
   const val RENEWAL_MARGIN = 30_000L
   private const val REPLACEMENT_MARGIN = 7 * 86_400_000L
   private val aliasPattern = Regex("native:(production|development):[a-f0-9-]{36}")
+  private val retiredStagingAliasPattern = Regex("native:staging:[a-f0-9-]{36}")
   private const val BASE64 = Base64.NO_PADDING or Base64.NO_WRAP or Base64.URL_SAFE
   class Refused : Exception()
   class Expired : Exception()
@@ -52,7 +53,10 @@ internal object HomeWidgetUts {
     }
   }
 
-  fun deleteKey(key: String) = keyStore().deleteEntry(target(key).key)
+  fun deleteKey(key: String) {
+    val alias = if (retiredStagingAliasPattern.matches(key)) key else target(key).key
+    keyStore().deleteEntry(alias)
+  }
   private fun encoded(bytes: ByteArray): String = Base64.encodeToString(bytes, BASE64)
 
   private fun jwk(key: ECPublicKey): JSONObject {
@@ -132,7 +136,10 @@ internal object HomeWidgetUts {
   }
 
   fun revoke(grant: JSONObject): Boolean {
-    val connection = post(target(grant.getString("key")), "/revoke", mapOf(
+    val key = grant.getString("key")
+    // Retired staging keys cannot dial the removed issuer; discard them locally without retrying.
+    if (retiredStagingAliasPattern.matches(key)) return true
+    val connection = post(target(key), "/revoke", mapOf(
       "token_type_hint" to "refresh_token", "token" to grant.getString("refreshToken"),
     ))
     return try { connection.responseCode == 200 } finally { connection.disconnect() }

@@ -148,7 +148,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
-        url: PRODUCTION_WEB_ORIGIN,
+        url: 'http://localhost:3000',
         tokenWait: 1_000,
       })
     ).resolves.toEqual({
@@ -165,10 +165,25 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
-        url: PRODUCTION_WEB_ORIGIN,
+        url: 'http://localhost:3000',
         tokenWait: 1_000,
       })
     ).resolves.toEqual({ kind: 'unavailable', reason: 'secret_missing' });
+  });
+
+  it('refuses a non-production legacy handoff to the production web origin before reading the secret', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'staging';
+    await expect(
+      webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+        legacySecret: secretRead,
+        url: PRODUCTION_WEB_ORIGIN,
+        tokenWait: 1_000,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'origin_mismatch' });
+    expect(secretRead).not.toHaveBeenCalled();
+    expect(mintedToken).not.toHaveBeenCalled();
   });
 
   it('mints from the deployment STS environment under sts and never reads the secret', async () => {
@@ -260,7 +275,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
-        url: PRODUCTION_WEB_ORIGIN,
+        url: 'http://localhost:3000',
         tokenWait: 1_000,
       })
     ).resolves.toEqual({

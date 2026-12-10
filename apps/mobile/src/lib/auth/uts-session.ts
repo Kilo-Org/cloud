@@ -43,6 +43,12 @@ const recordSchema = z.discriminatedUnion('kind', [
   }),
 ]);
 
+const retiredStagingRecordSchema = z.object({
+  key: z
+    .string()
+    .regex(/^native:staging:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
+});
+
 export type MobileUtsSession = {
   key: string;
   refreshToken: string;
@@ -451,6 +457,19 @@ export async function retireMobileGrant(): Promise<void> {
   } catch (error) {
     if (!(error instanceof MobileUtsError) || error.code !== 'stored_grant_invalid') {
       throw error;
+    }
+    // Clean up any local retired staging widget key before discarding the unreadable record.
+    const raw = await readStoredValueWithRetry(storeKey(), storageOptions()).catch(() => null);
+    if (raw !== null) {
+      try {
+        const parsed = retiredStagingRecordSchema.safeParse(JSON.parse(raw));
+        if (parsed.success) {
+          const { deleteUtsWidgetKey } = await import('./uts-widget-key');
+          await deleteUtsWidgetKey(parsed.data.key).catch(() => undefined);
+        }
+      } catch {
+        // Malformed JSON has no recoverable widget key; discard below.
+      }
     }
     await deleteStoredValue(storeKey(), storageOptions());
     active = undefined;

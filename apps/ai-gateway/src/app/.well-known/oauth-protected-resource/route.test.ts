@@ -102,14 +102,24 @@ test.each(environments)(
 );
 
 test.each([
-  { name: 'a preview target is serving', env: { VERCEL_TARGET_ENV: 'preview' } },
-  { name: 'a retired staging target is serving', env: { VERCEL_TARGET_ENV: 'staging' } },
+  {
+    name: 'a preview target is serving',
+    env: { VERCEL_TARGET_ENV: 'preview' },
+    origin: 'https://ai-gateway.kilo.ai',
+  },
+  {
+    name: 'a retired staging target is serving with its former issuer and origin',
+    env: { VERCEL_TARGET_ENV: 'staging' },
+    stsUrl: 'https://sts-staging.kiloapps.io',
+    origin: 'https://staging-ai-gateway.kilo.ai',
+  },
   {
     name: 'the STS issuer is wrong for production',
     env: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
     stsUrl: 'http://localhost:8790',
+    origin: 'https://ai-gateway.kilo.ai',
   },
-])('does not advertise OAuth when $name', async ({ env, stsUrl }) => {
+])('does not advertise OAuth when $name', async ({ env, stsUrl, origin }) => {
   jest.replaceProperty(process, 'env', {
     NODE_ENV: 'test',
     VERCEL: '1',
@@ -120,7 +130,7 @@ test.each([
   await jest.isolateModulesAsync(async () => {
     const { GET } = await import('./route');
     const { GET: endpoint } = await import('./[...resource]/route');
-    const base = `https://ai-gateway.kilo.ai${UTS_PROTECTED_RESOURCE_METADATA_PATH}`;
+    const base = `${origin}${UTS_PROTECTED_RESOURCE_METADATA_PATH}`;
     expect(GET(new Request(base)).status).toBe(404);
     expect(endpoint(new Request(`${base}/api/v1/chat/completions`)).status).toBe(404);
   });

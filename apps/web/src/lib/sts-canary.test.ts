@@ -744,13 +744,13 @@ describe('stsCanaryConfiguration', () => {
     });
   });
 
-  it('returns null for a retired staging custom environment', () => {
+  it('returns null for a retired staging custom environment even with its former staging URLs', () => {
     expect(
       stsCanaryConfiguration(
         stagingRuntime,
-        'https://app.kilo.ai',
-        productionStsUrl,
-        productionUsageUrl
+        'https://staging-app.kilo.ai',
+        'https://sts-staging.kiloapps.io',
+        'https://usage-ingest-staging.engineering-e11.workers.dev/usage'
       )
     ).toBeNull();
   });

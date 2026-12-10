@@ -61,9 +61,12 @@ describe('GET /.well-known/oauth-protected-resource/api/internal/sts-canary', ()
     });
   });
 
-  it('answers 503 on a preview or retired staging target', async () => {
+  it('answers 503 on a retired staging target even with its former staging configuration', async () => {
     process.env.VERCEL_ENV = 'preview';
     process.env.VERCEL_TARGET_ENV = 'staging';
+    mockConfig.appUrl = 'https://staging-app.kilo.ai';
+    mockConfig.stsUrl = STS_ISSUERS.staging;
+    mockConfig.usageIngestUrl = 'https://usage-ingest-staging.engineering-e11.workers.dev/usage';
 
     const response = GET();
 

@@ -370,7 +370,7 @@ describe('createStsSecretReader', () => {
         waitUntil: () => undefined,
       });
       await expect(read('INTERNAL_API_SECRET')).rejects.toThrow(
-        'This deployment environment has no STS environment to read secrets from'
+        'STS_URL is not the STS issuer of this deployment environment'
       );
       expect(createSecrets).not.toHaveBeenCalled();
     }

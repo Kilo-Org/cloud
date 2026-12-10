@@ -88,16 +88,18 @@ export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndR
 }
 
 export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<EndAllResult> {
-  const { jkt, jti, expiresAt } = input.assertion;
+  const { handleHash, assertion } = input;
+  const accountId = await handleAccountId(tx, handleHash);
+  // Order end-all calls on different handles before any session row lock.
+  if (accountId !== null) await lockSubject(tx, accountId);
+  const state = accountId === null ? undefined : await webSessionState(tx, handleHash, 'update');
+  if (state && state.session.accountId === accountId && state.sessionLive && state.accountHeld)
+    return { outcome: 'temporarily_unavailable' };
+  const { jkt, jti, expiresAt } = assertion;
   if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt)))
     return { outcome: 'assertion_replay' };
-  const accountId = await handleAccountId(tx, input.handleHash);
-  if (accountId === null) return { outcome: 'invalid_session' };
-  // Order end-all calls on different handles before any session row lock.
-  await lockSubject(tx, accountId);
-  const state = await webSessionState(tx, input.handleHash, 'update');
-  if (state?.session.accountId !== accountId) return { outcome: 'invalid_session' };
-  const { session: named, sessionLive, accountActive, accountHeld } = state;
+  if (!state || state.session.accountId !== accountId) return { outcome: 'invalid_session' };
+  const { session: named, sessionLive, accountActive } = state;
   if (sessionLive && accountActive) {
     const rows = await tx
       .update(browserSessions)
@@ -120,7 +122,6 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
       ),
     };
   }
-  if (sessionLive && accountHeld) return { outcome: 'temporarily_unavailable' };
   const { revokeReason, revokedAt } = named;
   if (revokedAt === null) return { outcome: 'invalid_session' };
   if (revokeReason !== endAllReason) {
@@ -133,8 +134,7 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
           eq(auditEvents.createdAt, revokedAt),
           eq(auditEvents.accountId, named.accountId),
           eq(auditEvents.eventType, 'ai.kilo.uts.session.revoked'),
-          sql`${auditEvents.event} #>> '{data,attributes,extent}' = 'all_browser_sessions'`,
-          sql`${auditEvents.event} #>> '{data,attributes,sessionId}' = ${named.id}`
+          sql`${auditEvents.event} #>> '{data,attributes,extent}' = 'all_browser_sessions'`
         )
       )
       .limit(1);

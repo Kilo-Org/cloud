@@ -10,6 +10,7 @@ import {
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
+  UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_RECOVERY_CLEAR_SCOPE,
   resourceOriginOf,
@@ -1282,6 +1283,7 @@ describe('browser-session API', () => {
       status: 'ended',
       ended: 3,
     });
+    expect(response.headers.has(UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER)).toBe(false);
   });
 
   it('confirms an end-all replay only after publishing the committed batch', async () => {
@@ -1300,6 +1302,7 @@ describe('browser-session API', () => {
       webDeps(sessions, { publish: recordingPublisher('unpublished').publish })
     );
     expect(down.status).toBe(503);
+    expect(down.headers.has(UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER)).toBe(false);
 
     const publisher = recordingPublisher();
     const replay = await call(
@@ -1307,7 +1310,11 @@ describe('browser-session API', () => {
       webDeps(sessions, { publish: publisher.publish })
     );
     expect(replay.status).toBe(200);
-    expect(await replay.json()).toEqual({ status: 'ended', ended: 0, replayed: true });
+    expect(BrowserSessionEndAllSchema.parse(await replay.json())).toEqual({
+      status: 'ended',
+      ended: 0,
+    });
+    expect(replay.headers.get(UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER)).toBe('1');
     expect(publisher.batches).toEqual([[entry]]);
   });
 

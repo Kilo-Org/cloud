@@ -196,7 +196,18 @@ it('ends credentials from the old mailbox without ending OAuth API credentials o
        RETURNING id`,
       [subject, randomBytes(32), await insertGatePass(owner, subject, 'pat_create', session)]
     );
-    return { pat: rows[0].id, botKey: await insertBotKey(owner, subject, session) };
+    const policy = await owner.query<{ id: string }>(
+      `INSERT INTO uts.ci_trust_policies (account_id, gate_pass_id, repository, repository_id,
+         audience, scopes)
+       VALUES ($1, $2, 'kilo/e2e', 1, 'uts', '{uts:probe.read}')
+       RETURNING id`,
+      [subject, await insertGatePass(owner, subject, 'ci_policy_create', session)]
+    );
+    return {
+      pat: rows[0].id,
+      botKey: await insertBotKey(owner, subject, session),
+      ciTrustPolicy: policy.rows[0].id,
+    };
   };
   const email = await credentials(emailSession.id);
   const oauth = await credentials(oauthSession);
@@ -229,16 +240,19 @@ it('ends credentials from the old mailbox without ending OAuth API credentials o
   const { rows } = await owner.query(
     `SELECT id, status::text FROM uts.personal_access_tokens WHERE account_id = $1
      UNION ALL SELECT id, status::text FROM uts.org_bot_keys WHERE created_by = $1
+     UNION ALL SELECT id, status::text FROM uts.ci_trust_policies WHERE account_id = $1
      UNION ALL SELECT id, status::text FROM uts.workflow_grants WHERE account_id = $1`,
     [subject]
   );
-  expect(rows).toHaveLength(6);
+  expect(rows).toHaveLength(8);
   expect(rows).toEqual(
     expect.arrayContaining([
       { id: email.pat, status: 'revoked' },
       { id: email.botKey, status: 'flagged' },
+      { id: email.ciTrustPolicy, status: 'revoked' },
       { id: oauth.pat, status: 'active' },
       { id: oauth.botKey, status: 'active' },
+      { id: oauth.ciTrustPolicy, status: 'active' },
       { id: workflow, status: 'revoked' },
       { id: migrated, status: 'active' },
     ])

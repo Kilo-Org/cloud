@@ -1597,9 +1597,13 @@ describe('end, end-all and device revoke', () => {
     expect(await sessions.endAll(handleInput(token()))).toEqual({ outcome: 'invalid_session' });
   });
 
-  it.each(['end', 'end-all'] as const)(
-    'keeps the end-all batch replayable when %s wins the initiating row lock',
-    async first => {
+  it.each([
+    ['end', 'end-all'],
+    ['end-all', 'end'],
+    ['end-all', 'end-all'],
+  ] as const)(
+    'serializes a %s before replaying or refusing a competing %s on the same handle',
+    async (first, second) => {
       const { accountId, sessionId, handle } = await webSession();
       const other = await insertBrowserSession(owner, accountId);
       const holder = await db.connect('uts_app_b');
@@ -1613,7 +1617,7 @@ describe('end, end-all and device revoke', () => {
           first === 'end' ? await endWebSession(tx, input) : await endAllWebSessions(tx, input);
         if (ended.outcome !== 'ended') throw new Error('Expected the first sign-out to succeed');
         const nextInput = handleInput(handle);
-        const competing = first === 'end' ? sessions.endAll(nextInput) : sessions.end(nextInput);
+        const competing = second === 'end' ? sessions.end(nextInput) : sessions.endAll(nextInput);
         drained = Promise.allSettled([competing]);
         await waitForLockWaiters(owner, rows[0].pid, 1);
         await holder.query('COMMIT');
@@ -1626,15 +1630,17 @@ describe('end, end-all and device revoke', () => {
           expect(replay).toEqual({ outcome: 'invalid_session' });
           expect((await sessionRow(other)).status).toBe('active');
         } else {
-          expect(result).toMatchObject({ outcome: 'already_ended' });
           const ids = ended.feedEntries.map(entry => entry.id);
           expect(ids.sort()).toEqual([sessionId, other].sort());
-          expect(replay).toEqual({
+          const expected = {
             outcome: 'ended',
             ended: 0,
             replayed: true,
             feedEntries: ended.feedEntries,
-          });
+          };
+          expect(replay).toEqual(expected);
+          if (second === 'end-all') expect(result).toEqual(expected);
+          else expect(result).toMatchObject({ outcome: 'already_ended' });
         }
       } finally {
         await holder.query('ROLLBACK');
@@ -1648,6 +1654,10 @@ describe('end, end-all and device revoke', () => {
     async extent => {
       const { accountId, sessionId, handle } = await webSession();
       const other = await insertBrowserSession(owner, accountId);
+      const otherHandle = token();
+      expect(await exchange(await issueWebCode(accountId, other), otherHandle)).toMatchObject({
+        outcome: 'issued',
+      });
       const wasEndAll = extent === 'all_browser_sessions';
       const ids = wasEndAll ? [sessionId, other] : [sessionId];
       await new IdentityStore(owner).transaction(async tx => {
@@ -1680,6 +1690,7 @@ describe('end, end-all and device revoke', () => {
         expect(replay).toMatchObject({ outcome: 'ended', ended: 0, replayed: true });
         if (replay.outcome !== 'ended') throw new Error('Expected the historical end-all batch');
         expect(replay.feedEntries.map(entry => entry.id).sort()).toEqual(ids.sort());
+        expect(await sessions.endAll(handleInput(otherHandle))).toEqual(replay);
       } else {
         expect(replay).toEqual({ outcome: 'invalid_session' });
         expect((await sessionRow(other)).status).toBe('active');
@@ -1691,8 +1702,9 @@ describe('end, end-all and device revoke', () => {
     const { accountId, sessionId, handle } = await webSession();
     const other = await insertBrowserSession(owner, accountId);
     const held = await prepareCredentialRemoval(accountId);
+    const input = handleInput(handle);
 
-    expect(await sessions.endAll(handleInput(handle))).toEqual({
+    expect(await sessions.endAll(input)).toEqual({
       outcome: 'temporarily_unavailable',
     });
     expect((await sessionRow(other)).status).toBe('active');
@@ -1702,7 +1714,7 @@ describe('end, end-all and device revoke', () => {
       `UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1`,
       [sessionId]
     );
-    expect(await sessions.endAll(handleInput(handle))).toEqual({ outcome: 'invalid_session' });
+    expect(await sessions.endAll(input)).toEqual({ outcome: 'invalid_session' });
     expect((await sessionRow(other)).status).toBe('active');
   });
 

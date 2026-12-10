@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER } from '@kilocode/uts-contracts';
 import { jwtVerify } from 'jose';
 import {
   createFakeUts,
@@ -1001,8 +1002,13 @@ describe('readBrowserSession, touch and end', () => {
         if (attempts === 1) return new Response(null, { status: 503 });
         if (attempts === 2) return response;
         return Response.json(
-          { status: 'ended', ended: 0, replayed: true },
-          { headers: { 'Cache-Control': 'no-store' } }
+          { status: 'ended', ended: 0 },
+          {
+            headers: {
+              'Cache-Control': 'no-store',
+              [UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER]: '1',
+            },
+          }
         );
       }
     );

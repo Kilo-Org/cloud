@@ -180,11 +180,27 @@ async function flagBotKeys(
   return flagged.length;
 }
 
+async function revokeCiTrustPolicies(tx: UtsDb, subject: string, proofScope?: 'email') {
+  const ci = ciTrustPolicies;
+  const { rowCount } = await tx
+    .update(ci)
+    .set({ status: 'revoked', revokedAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(ci.accountId, subject),
+        eq(ci.status, 'active'),
+        proofScope === 'email' ? emailProvenPass(ci.gatePassId) : undefined
+      )
+    );
+  return rowCount;
+}
+
 export async function revokeEmailCredentials(tx: UtsDb, subject: string, environment: string) {
   const reason = 'scim_mailbox_move';
   return {
     revokedEmailPats: await revokePats(tx, subject, reason, environment, 'email'),
     flaggedEmailBotKeys: await flagBotKeys(tx, subject, environment, reason, 'email'),
+    revokedEmailCiTrustPolicies: await revokeCiTrustPolicies(tx, subject, 'email'),
   };
 }
 
@@ -224,11 +240,7 @@ export async function revokeEverything(
   const { environment, auditPats, botKeyReason = reason } = context;
   const pats = await revokePats(tx, subject, reason, auditPats ? environment : undefined);
   const flaggedBotKeys = await flagBotKeys(tx, subject, environment, botKeyReason);
-  const ci = ciTrustPolicies;
-  const policies = await tx
-    .update(ci)
-    .set({ status: 'revoked', revokedAt: now, updatedAt: now })
-    .where(and(eq(ci.accountId, subject), eq(ci.status, 'active')));
+  const policies = await revokeCiTrustPolicies(tx, subject);
   const s = sandboxGrants;
   const sandboxes = await tx
     .update(s)
@@ -247,7 +259,7 @@ export async function revokeEverything(
     thirdPartyFamilies,
     pats,
     flaggedBotKeys,
-    ciTrustPolicies: policies.rowCount,
+    ciTrustPolicies: policies,
     sandboxGrants: sandboxes.rowCount,
     authorizationCodes: removed.rowCount,
     consents: consents.rowCount,

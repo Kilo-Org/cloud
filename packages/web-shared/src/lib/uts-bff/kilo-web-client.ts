@@ -22,6 +22,7 @@ import {
   type BrowserRecoveryBinding,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
+  UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_READ_SCOPE,
@@ -111,6 +112,11 @@ export type KiloWebOutcome<T> =
       error: string | null;
       httpStatus: number | null;
     };
+
+type ResponseParser<T> = (
+  body: unknown,
+  headers: Headers
+) => { success: true; data: T } | { success: false };
 
 export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
   `${USER_DATA_EXPORT_AUDIENCE}:exports.download` as const;
@@ -364,7 +370,7 @@ export function createKiloWebClient(config: {
   async function call<T>(
     path: string,
     fields: Record<string, string> | URLSearchParams,
-    schema: z.ZodType<T>,
+    parser: z.ZodType<T> | ResponseParser<T>,
     recovery?: BrowserRecoveryBinding,
     outerSignal?: AbortSignal
   ): Promise<KiloWebOutcome<T>> {
@@ -478,7 +484,8 @@ export function createKiloWebClient(config: {
         .toLowerCase()
         .split(',')
         .some(directive => directive.trim() === 'no-store');
-      const parsed = schema.safeParse(json);
+      const parsed =
+        typeof parser === 'function' ? parser(json, response.headers) : parser.safeParse(json);
       if (contentType.toLowerCase() !== 'application/json' || !noStore || !parsed.success) {
         return { kind: 'failed', reason: 'malformed_response', error: null, httpStatus: 200 };
       }
@@ -709,15 +716,13 @@ export function createKiloWebClient(config: {
       }),
 
     endAllSessions: handle =>
-      onHandle(handle, async () => {
-        const answer = await call(
-          UTS_BROWSER_SESSION_END_ALL_PATH,
-          { session_handle: handle },
-          BrowserSessionEndAllSchema
-        );
-        if (answer.kind !== 'ok') return answer;
-        const { ended, replayed } = answer.value;
-        return { kind: 'ok', value: { ended, ...(replayed === undefined ? {} : { replayed }) } };
-      }),
+      onHandle(handle, () =>
+        call(UTS_BROWSER_SESSION_END_ALL_PATH, { session_handle: handle }, (body, headers) => {
+          const parsed = BrowserSessionEndAllSchema.safeParse(body);
+          if (!parsed.success) return parsed;
+          const replayed = headers.get(UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER) === '1';
+          return { success: true, data: { ended: parsed.data.ended, replayed } };
+        })
+      ),
   };
 }

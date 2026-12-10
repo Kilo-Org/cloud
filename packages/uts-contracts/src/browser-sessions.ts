@@ -86,6 +86,8 @@ export type BrowserRecoveryBinding = z.infer<typeof BrowserRecoveryBindingSchema
 export const UTS_BROWSER_SESSION_END_PATH = '/account/browser-sessions/end';
 /** `POST <issuer>/account/browser-sessions/end-all`: ends every browser session of the subject. */
 export const UTS_BROWSER_SESSION_END_ALL_PATH = '/account/browser-sessions/end-all';
+/** `1` confirms that a previous end-all batch was published, without changing its JSON shape. */
+export const UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER = 'x-uts-end-all-replayed';
 /** `POST <issuer>/account/devices/revoke`: ends one CLI or mobile grant of the subject. */
 export const UTS_DEVICE_REVOKE_PATH = '/account/devices/revoke';
 
@@ -221,11 +223,10 @@ export const BrowserSessionEndSchema = z.strictObject({
   session_id: LowercaseUuid.optional(),
 });
 
-/** `end-all` (200): new revocation count, or `replayed` for a confirmed previous batch. */
+/** `end-all` (200): how many browser sessions this call ended. */
 export const BrowserSessionEndAllSchema = z.strictObject({
   status: z.literal('ended'),
   ended: z.number().int().nonnegative(),
-  replayed: z.boolean().optional(),
 });
 
 /** `devices/revoke` (200): the same answer whether or not the `sid` was the caller's own. */

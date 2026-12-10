@@ -206,6 +206,9 @@ function vertexByokModelNotFoundResponse(
 const KILO_CREDENTIAL_REJECTED =
   "The model provider rejected Kilo's credentials. Please try again later or choose a different model.";
 
+const MODEL_CREDENTIAL_REJECTED =
+  "This model's provider rejected its credentials. Please try again later or choose a different model.";
+
 const NO_ALLOWED_PROVIDERS_MESSAGE_PREFIX =
   'No allowed providers are available for the selected model.';
 
@@ -335,9 +338,9 @@ async function rewriteUpstreamError({
  * Kilo clients read 401 and 403 as a rejected Kilo credential and prompt the user to sign in
  * again; the Kilo extension also does so for a 400 that names a rejected API key, or for an
  * authentication error code in the body. So an upstream provider's 401 or 403 is never forwarded
- * as is. A credential the caller can fix (a BYOK key, a ChatGPT or Claude connection, a private
- * custom LLM's endpoint key) answers 422. A credential the caller cannot fix (Kilo's, a partner's,
- * a public custom LLM owner's) answers 502. A 403 is the provider refusing the request, for example
+ * as is. A credential the caller can fix (a BYOK key, a ChatGPT or Claude connection) answers 422.
+ * A credential the caller cannot fix (Kilo's, a partner's, a custom LLM's, which only Kilo
+ * staff configure) answers 502. A 403 is the provider refusing the request, for example
  * after moderation (422).
  */
 function clientStatusForUpstreamStatus(status: number, payer: 'caller' | 'provider'): number {
@@ -359,25 +362,13 @@ const NON_BYOK_REJECTED_CREDENTIAL: Record<
     payer: 'caller',
     error: 'Anthropic rejected your Claude connection. Reconnect it, or choose a different model.',
   },
-  custom: {
-    payer: 'caller',
-    error:
-      "This model's provider rejected its credentials. Ask an organization admin to update them, or choose a different model.",
-  },
+  custom: { payer: 'provider', error: MODEL_CREDENTIAL_REJECTED },
   'direct-byok': {
     payer: 'caller',
     error: 'Your provider rejected your API key. Check your API key configuration.',
   },
-  'custom-public': {
-    payer: 'provider',
-    error:
-      "This model's provider rejected its credentials. Please try again later or choose a different model.",
-  },
-  partner: {
-    payer: 'provider',
-    error:
-      "This model's provider rejected its credentials. Please try again later or choose a different model.",
-  },
+  'custom-public': { payer: 'provider', error: MODEL_CREDENTIAL_REJECTED },
+  partner: { payer: 'provider', error: MODEL_CREDENTIAL_REJECTED },
   openrouter: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
   vercel: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
   mistral: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },

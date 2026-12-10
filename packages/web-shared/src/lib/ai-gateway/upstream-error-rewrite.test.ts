@@ -660,10 +660,6 @@ describe('makeErrorReadable', () => {
       'claude-billing',
       'Anthropic rejected your Claude connection. Reconnect it, or choose a different model.',
     ],
-    [
-      'custom',
-      "This model's provider rejected its credentials. Ask an organization admin to update them, or choose a different model.",
-    ],
   ] as const)(
     'answers an upstream 401 on a %s route with 422 and names the caller credential',
     async (provider, error) => {
@@ -685,7 +681,7 @@ describe('makeErrorReadable', () => {
     }
   );
 
-  it.each(['partner', 'custom-public'] as const)(
+  it.each(['partner', 'custom', 'custom-public'] as const)(
     'answers an upstream 401 on a %s route with 502 without blaming Kilo',
     async provider => {
       const result = await makeErrorReadable({

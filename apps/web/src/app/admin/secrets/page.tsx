@@ -652,7 +652,11 @@ function ProdTab({
           message === 'invalid_request' ||
           message === 'approver_revoked' ||
           message === 'operation_mismatch' ||
-          message === 'incomplete_visibility';
+          message === 'incomplete_visibility' ||
+          message === 'axiom_unavailable' ||
+          message === 'historical_index_warming_up' ||
+          message === 'still_referenced_in_policy' ||
+          message === 'imported_by_folder';
         const targetFolder =
           allRequests.find(request => request.id === variables.requestId)?.folder ?? '';
         const guidance = formatSecretCrudRefusal(message, targetFolder, 'delete');

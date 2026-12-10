@@ -29,7 +29,7 @@ export type UpstreamIdCapture = {
 export function createUpstreamIdFallback() {
   let fallback: Promise<string | undefined> | undefined;
   return {
-    capture(upstreamId: Promise<string | null | undefined>) {
+    capture: (upstreamId: Promise<string | null | undefined>) => {
       fallback = upstreamId.then(
         id => id || undefined,
         () => undefined

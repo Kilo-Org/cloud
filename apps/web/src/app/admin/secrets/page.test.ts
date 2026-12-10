@@ -645,6 +645,33 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(audit).not.toContain('Revoked by');
   });
 
+  it('does not render Rejected by for a blank rejectedBySub', () => {
+    mockActors = {
+      'sub-requester': { name: 'Rita Requester', email: 'rita@example.com' },
+    };
+    mockRequests = [
+      pendingRequest({
+        id: '77777777-7777-4777-8777-777777777777',
+        key: 'BLANK_REJECTOR_KEY',
+        status: 'rejected',
+        rejectedBySub: '',
+      }),
+      pendingRequest({
+        id: '88888888-8888-4888-8888-888888888888',
+        key: 'WHITESPACE_REJECTOR_KEY',
+        status: 'rejected',
+        rejectedBySub: '  ',
+      }),
+    ];
+    renderPage();
+    goProduction();
+
+    const audit = sectionByHeading('Audit history').textContent ?? '';
+    expect(audit).toContain('Requested by Rita Requester (rita@example.com)');
+    expect(audit).not.toContain('Rejected by');
+    expect(audit).not.toContain('Revoked by');
+  });
+
   it('shows non-blocking dev guidance for non-super-admins on new keys and hides it for existing keys', () => {
     mockDevSecrets = [{ folder: '/workloads/web', key: 'EXISTING', version: 1, updatedAt: null }];
     renderPage();

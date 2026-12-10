@@ -124,7 +124,7 @@ export type EndAllResult =
   | { outcome: 'assertion_replay' | 'invalid_session' | 'temporarily_unavailable' };
 export type DeviceRevokeResult =
   | { outcome: 'ended'; feedEntries: FeedEntry[] }
-  | { outcome: 'invalid_session' | 'assertion_replay' };
+  | { outcome: 'invalid_session' | 'assertion_replay' | 'temporarily_unavailable' };
 
 /** The caller's live device sign-ins, or the reason the handle names none. */
 export type DeviceListResult =

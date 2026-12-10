@@ -42,7 +42,16 @@ export async function listWebDevices(tx: UtsDb, input: HandleInput): Promise<Dev
     WITH session_state AS (
       SELECT
         bs.account_id,
-        (bs.status = 'active' AND bs.idle_expires_at > now() AND bs.expires_at > now()) AS session_live,
+        (bs.status = 'active'
+          AND bs.idle_expires_at > now()
+          AND bs.expires_at > now()
+          AND (a.revoked_before IS NULL OR a.revoked_before < bs.handle_issued_at)
+          AND NOT EXISTS (
+            SELECT 1 FROM uts.revocations AS r
+            WHERE r.kind = 'subject'
+              AND r.subject_id = bs.account_id
+              AND r.revoked_before >= bs.handle_issued_at
+          )) AS session_live,
         (a.status = 'active') AS account_active,
         (a.status = 'blocked' AND EXISTS (
           SELECT 1 FROM uts.authority_holds AS h

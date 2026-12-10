@@ -226,7 +226,7 @@ export function SignedInDevicesCard({
     (load.status !== 'ready' || !load.devices.some(d => d.sid === disconnect.sid))
       ? disconnect
       : null;
-
+  const blockNewDisconnect = pending || orphanDisconnectFailure?.retryable === true;
   return (
     <Card className="w-full text-left">
       <CardHeader>
@@ -343,7 +343,7 @@ export function SignedInDevicesCard({
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={pending}
+                      disabled={blockNewDisconnect}
                       onClick={() => setDisconnect({ status: 'confirming', device })}
                     >
                       <LogOut className="mr-1.5 h-3.5 w-3.5" />

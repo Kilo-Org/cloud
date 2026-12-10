@@ -1354,6 +1354,13 @@ describe('browser-session API', () => {
       webDeps(sessions)
     );
     expect(await errorOf(bad)).toBe('invalid_request');
+    const heldRevoke = fakeSessions({
+      revokeDevice: async () => ({ outcome: 'temporarily_unavailable' }),
+    });
+    const held = await call(formRequest(devicePath, await deviceFields(sid)), webDeps(heldRevoke));
+    expect(held.status).toBe(503);
+    expect(await errorOf(held)).toBe('account_held');
+    expect(held.headers.get('Retry-After')).toBe('2');
   });
 
   it('lists active device grants and answers 401 when the session ended', async () => {

@@ -15,7 +15,7 @@ type Read = {
   aborted: boolean;
 };
 
-const emitter: { listener?: Listener } = {};
+const emitter: { listener?: Listener; connection?: (connected: boolean) => void } = {};
 let reads: Read[] = [];
 
 jest.mock('@/lib/trpc/utils', () => ({
@@ -50,6 +50,10 @@ jest.mock('../CloudAgentProvider', () => ({
   useUserWebConnection: () => ({
     onSystemEvent: (listener: Listener) => {
       emitter.listener = listener;
+      return () => undefined;
+    },
+    onConnectionChange: (listener: (connected: boolean) => void) => {
+      emitter.connection = listener;
       return () => undefined;
     },
   }),
@@ -239,6 +243,7 @@ describe('useActiveSessions push invalidation', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     emitter.listener = undefined;
+    emitter.connection = undefined;
     reads = [];
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } },
@@ -352,6 +357,27 @@ describe('useActiveSessions push invalidation', () => {
     expect(readsFor(key).length - readsBefore).toBe(1);
     expect(cached(key).map(session => session.status)).toEqual(['busy']);
   });
+
+  it('re-reads the unscoped roster on a user-socket reconnect', async () => {
+    const key = keyHashOf(ORG_INPUT);
+    render({ organizationId: 'org-1', tenant: 'org-1', scoped: false });
+    await settle();
+    lastReadFor(key).resolve([row('busy', 'org-1')]);
+    await settle();
+    expect(cached(key).map(session => session.status)).toEqual(['busy']);
+    const readsBefore = readsFor(key).length;
+
+    await act(async () => {
+      emitter.connection?.(false);
+      emitter.connection?.(true);
+    });
+    await settle();
+
+    expect(readsFor(key).length - readsBefore).toBe(1);
+    lastReadFor(key).resolve([]);
+    await settle();
+    expect(cached(key)).toEqual([]);
+  });
 });
 
 describe('useActiveSessions scoped base poll', () => {
@@ -378,6 +404,7 @@ describe('useActiveSessions scoped base poll', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     emitter.listener = undefined;
+    emitter.connection = undefined;
     reads = [];
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } },

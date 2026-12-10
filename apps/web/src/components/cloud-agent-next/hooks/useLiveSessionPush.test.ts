@@ -380,6 +380,40 @@ describe('useLiveSessionPush', () => {
     off();
   });
 
+  it('flushes a trigger coalesced after a completed read', async () => {
+    renderOrganization();
+    await settle();
+    expect(readOrganizationSandboxStatus).toHaveBeenCalledTimes(1);
+
+    const frame = () =>
+      emitter.system?.({
+        event: 'cloud.sandbox.status',
+        data: {
+          v: 1,
+          cloudAgentSessionId: 'workspace_page',
+          worktreeId: 'worktree_shared',
+          organizationId: 'org-1',
+        },
+      });
+
+    // The first frame reads immediately; the second arrives inside the window
+    // after that read completed, so no in-flight read can consume the pending
+    // flag. The trailing timer must flush it.
+    await act(async () => frame());
+    await settle();
+    expect(readOrganizationSandboxStatus).toHaveBeenCalledTimes(2);
+
+    await act(async () => frame());
+    await settle();
+    expect(readOrganizationSandboxStatus).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 300));
+    });
+    await settle();
+    expect(readOrganizationSandboxStatus).toHaveBeenCalledTimes(3);
+  });
+
   it('cancels a delayed wakeup read before refetching it on a socket reconnect', async () => {
     type WakeupRead = { resolve: (value: unknown) => void; reject: (error: Error) => void };
     const wakeupReads: WakeupRead[] = [];

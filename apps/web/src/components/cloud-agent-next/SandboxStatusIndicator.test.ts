@@ -277,9 +277,12 @@ describe('SandboxStatusIndicator', () => {
     root = createRoot(dom.container);
     render();
     await settle();
-    expect(statusLabel()).toBe('Sandbox status: Active');
+    // The replayed snapshot carries no live evidence; the page's bootstrap read
+    // is what fills the badge again.
+    expect(statusLabel()).toBe('Sandbox status: Unknown');
     expect(dom.container.querySelector('a')?.textContent).toBe('Sign in again');
-    expect(mockCheck).toHaveBeenCalledTimes(1);
+    // The remount checks the still-outstanding failure once.
+    expect(mockCheck).toHaveBeenCalledTimes(2);
 
     // A fresh ticket clears the recovery through the provider.
     await act(async () => {

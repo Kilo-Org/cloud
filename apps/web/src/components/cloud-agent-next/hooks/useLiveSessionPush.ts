@@ -71,9 +71,14 @@ export function useLiveSessionPush({
     let readGeneration = 0;
     let sandboxRead: AbortController | null = null;
     let sandboxReadPending = false;
+    let sandboxReadTimer: ReturnType<typeof setTimeout> | null = null;
     let lastSandboxReadTriggerAt = 0;
 
     const readSandboxStatus = () => {
+      if (sandboxReadTimer !== null) {
+        clearTimeout(sandboxReadTimer);
+        sandboxReadTimer = null;
+      }
       sandboxRead?.abort();
       const controller = new AbortController();
       sandboxRead = controller;
@@ -119,8 +124,24 @@ export function useLiveSessionPush({
     const SANDBOX_READ_COALESCE_MS = 250;
     const triggerSandboxStatusRead = () => {
       const now = Date.now();
-      if (sandboxRead !== null || now - lastSandboxReadTriggerAt < SANDBOX_READ_COALESCE_MS) {
+      if (sandboxRead !== null) {
         sandboxReadPending = true;
+        return;
+      }
+      const elapsed = now - lastSandboxReadTriggerAt;
+      if (elapsed < SANDBOX_READ_COALESCE_MS) {
+        sandboxReadPending = true;
+        if (sandboxReadTimer === null) {
+          // No read is in flight to consume the pending flag, so flush it from
+          // a trailing timer; otherwise the last frame of a burst is lost.
+          sandboxReadTimer = setTimeout(() => {
+            sandboxReadTimer = null;
+            if (!sandboxReadPending) return;
+            sandboxReadPending = false;
+            lastSandboxReadTriggerAt = Date.now();
+            readSandboxStatus();
+          }, SANDBOX_READ_COALESCE_MS - elapsed);
+        }
         return;
       }
       lastSandboxReadTriggerAt = now;
@@ -136,6 +157,10 @@ export function useLiveSessionPush({
         sandboxRead?.abort();
         sandboxRead = null;
         sandboxReadPending = false;
+        if (sandboxReadTimer !== null) {
+          clearTimeout(sandboxReadTimer);
+          sandboxReadTimer = null;
+        }
         publishSandboxStatusDisconnected();
         return;
       }
@@ -159,6 +184,9 @@ export function useLiveSessionPush({
       if (event.event === 'cloud.wakeup.updated') {
         const parsed = cloudWakeupUpdatedEventSchema.safeParse(event.data);
         if (!parsed.success) return;
+        // Only the open chat's wakeup bar reads this key; a frame for another
+        // session would invalidate a key no component shows.
+        if (chatSessionId === null || parsed.data.cloudAgentSessionId !== chatSessionId) return;
         // The frame is a read trigger. Cancel first, then invalidate: a
         // pending read without data is only awaited by invalidateQueries, so
         // the cancel is what removes the older mount/reconnect response before
@@ -229,6 +257,10 @@ export function useLiveSessionPush({
       readGeneration += 1;
       sandboxRead?.abort();
       sandboxRead = null;
+      if (sandboxReadTimer !== null) {
+        clearTimeout(sandboxReadTimer);
+        sandboxReadTimer = null;
+      }
       if (typeof window !== 'undefined') window.removeEventListener('focus', onFocus);
       offEvents();
       offConnection();

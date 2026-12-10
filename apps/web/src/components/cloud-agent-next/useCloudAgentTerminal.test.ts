@@ -222,7 +222,10 @@ describe('useCloudAgentTerminal sandbox observation', () => {
     expect(createTerminal).toHaveBeenCalledTimes(2);
 
     await act(async () => {
-      statusListener().onSnapshot({ ...awakeSnapshot });
+      statusListener().onSnapshot(
+        { ...awakeSnapshot },
+        { receivedAt: Date.now(), replayed: false }
+      );
     });
     await settle();
 

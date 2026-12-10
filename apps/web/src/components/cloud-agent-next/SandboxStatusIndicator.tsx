@@ -172,11 +172,13 @@ export function SandboxStatusIndicator({
   const [streamState, setStreamState] = useState<SandboxStreamState>('idle');
   // Only a confirmed end of the browser session offers the link: a refused
   // ticket proves the transport failed, not that the user signed out. The
-  // confirmed state lives in the provider, so a worktree switch keeps it.
-  const lastAuthFailureAt = useRef(authFailureAt);
+  // confirmed state lives in the provider, so a worktree switch keeps it. The
+  // ref starts at 0 so a failure recorded before this indicator mounted is
+  // still checked once.
+  const lastAuthFailureAt = useRef(0);
 
   useEffect(() => {
-    if (authFailureAt === lastAuthFailureAt.current) return;
+    if (authFailureAt === 0 || authFailureAt === lastAuthFailureAt.current) return;
     lastAuthFailureAt.current = authFailureAt;
     const controller = new AbortController();
     let disposed = false;
@@ -280,14 +282,16 @@ export function SandboxStatusIndicator({
     const unsubscribe = subscribeSandboxStatus({
       scopeId,
       onDisconnected: () => setStreamState('transient'),
-      onSnapshot: snapshot => {
-        const receivedAt = Date.now();
+      onSnapshot: (snapshot, delivery) => {
+        const receivedAt = delivery.receivedAt;
         queryClient.setQueryData(key, {
           snapshot,
           requestedAt: receivedAt,
           receivedAt,
         });
-        setStreamState('live');
+        // A replayed cached value is not a live delivery: its original receive
+        // time keeps the freshness window honest until the next frame or read.
+        setStreamState(delivery.replayed ? 'idle' : 'live');
         // A cached or live snapshot is not authorization evidence: only a fresh
         // ticket or a confirmed session check may clear the recovery.
       },

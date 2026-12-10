@@ -40,6 +40,7 @@ export const TEST_SESSION_INGEST_LIVE_STATE_KEY = 'test:session-ingest:live-stat
 
 export type TestSessionIngestLiveState = {
   kind: 'wakeup' | 'background-activity' | 'sandbox-status';
+  kiloUserId: string;
   cloudAgentSessionId: string;
   worktreeId?: string | null;
   sandbox?: unknown;
@@ -115,6 +116,7 @@ export async function clearTestSessionIngestState(storage: StorageLike): Promise
     TEST_SESSION_INGEST_ROOTS_KEY,
     TEST_SESSION_INGEST_MESSAGES_KEY,
     TEST_SESSION_INGEST_SNAPSHOTS_KEY,
+    TEST_SESSION_INGEST_LIVE_STATE_KEY,
   ]);
 }
 
@@ -272,6 +274,7 @@ export function createTestSessionIngestDouble(storage: StorageLike): SessionInge
         ...recorded,
         {
           kind: params.update.kind,
+          kiloUserId: params.kiloUserId,
           cloudAgentSessionId: params.update.cloudAgentSessionId,
           ...('worktreeId' in params.update ? { worktreeId: params.update.worktreeId } : {}),
           ...('sandbox' in params.update ? { sandbox: params.update.sandbox } : {}),

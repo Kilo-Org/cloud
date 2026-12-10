@@ -172,8 +172,9 @@ export function WorkspaceArtifactsView({
     retry: false,
   });
 
-  // The pushed snapshot is the live evidence; the on-open read only covers a
-  // panel opened before the first frame arrived.
+  // A pushed snapshot is live evidence only while it is at least as new as the
+  // on-open read; a replay from before a sleep transition must not hide the
+  // read's newer state.
   const [pushedSandbox, setPushedSandbox] = useState<SandboxStatusSnapshot | null>(null);
   useEffect(
     () =>
@@ -184,7 +185,12 @@ export function WorkspaceArtifactsView({
       }),
     [cloudAgentSessionId, sandboxScopeId]
   );
-  const status = pushedSandbox?.status ?? sandboxStatus.data?.status;
+  const readSandbox = sandboxStatus.data;
+  const status =
+    pushedSandbox !== null &&
+    (readSandbox === undefined || pushedSandbox.observedAt >= readSandbox.observedAt)
+      ? pushedSandbox.status
+      : readSandbox?.status;
   const sandboxNotRunning = isSandboxNotRunning(status);
 
   return (

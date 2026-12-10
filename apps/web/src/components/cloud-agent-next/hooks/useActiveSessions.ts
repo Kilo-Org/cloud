@@ -404,7 +404,21 @@ export function useActiveSessions({
       if (pushMatchesRoster(payload, scopeOrganizationId, shownSessions)) invalidateRoster();
     });
 
-    return unsubscribe;
+    const offConnection = sharedConnection.onConnectionChange(connected => {
+      if (!connected) return;
+      // A dropped socket can miss a cli.disconnected, and the attach snapshot
+      // is the authoritative aggregate: converge with one exact read so a dead
+      // busy row cannot survive until focus or a later matching push.
+      const key = queryKeyRef.current;
+      void queryClient
+        .cancelQueries({ queryKey: key, exact: true })
+        .then(() => queryClient.invalidateQueries({ queryKey: key, exact: true }));
+    });
+
+    return () => {
+      unsubscribe();
+      offConnection();
+    };
   }, [organizationId, queryClient, scoped, sharedConnection, suspended, tenant]);
 
   return {

@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import type { ControlPlaneEvent } from '../../src/shared/control-plane-protocol.js';
@@ -12,7 +12,7 @@ import { seedRegistration } from './helpers/seed-registration.js';
 const sessions = (env as unknown as { SANDBOX_SESSION: DurableObjectNamespace<SandboxSessionV2> })
   .SANDBOX_SESSION;
 
-async function fixture() {
+async function fixture(organizationId?: string) {
   const sessionId = `workspace_${crypto.randomUUID()}`;
   const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
   const stub = sessions.getByName(sessionId);
@@ -20,7 +20,12 @@ async function fixture() {
   await stub.registerSessionFromMetadata({
     metadata: parseSessionMetadata({
       metadataSchemaVersion: 2,
-      identity: { sessionId, userId: 'live-state-user', createdOnPlatform: 'cloud-agent-web' },
+      identity: {
+        sessionId,
+        userId: 'live-state-user',
+        createdOnPlatform: 'cloud-agent-web',
+        ...(organizationId === undefined ? {} : { orgId: organizationId }),
+      },
       auth: { kiloSessionId, kilocodeToken: 'test-token' },
       agent: { mode: 'code', model: 'test/model' },
       workspace: { sandboxId },
@@ -174,6 +179,91 @@ describe('session live-state publications', () => {
     });
   });
 
+  it('closes a status-stream upgrade socket that resolves after the deadline', async () => {
+    const { stub } = await fixture();
+    await runInDurableObject(stub, async (instance, state) => {
+      const chat = new WebSocketPair();
+      state.acceptWebSocket(chat[1], ['stream']);
+      let closeSpy: ReturnType<typeof vi.spyOn> | null = null;
+      (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
+        fetch: async () => {
+          await new Promise(resolve => setTimeout(resolve, 5_200));
+          const upstream = new WebSocketPair();
+          closeSpy = vi.spyOn(upstream[0], 'close');
+          return new Response(null, { status: 101, webSocket: upstream[0] });
+        },
+        getStatusSnapshot: async () => unavailableSnapshot,
+      });
+      await (
+        instance as unknown as { openSandboxStatusSubscription: () => Promise<void> }
+      ).openSandboxStatusSubscription();
+      await new Promise(resolve => setTimeout(resolve, 500));
+      expect(closeSpy).not.toBeNull();
+      expect(closeSpy).toHaveBeenCalled();
+      expect(
+        (instance as unknown as { sandboxStatusSubscription: WebSocket | null })
+          .sandboxStatusSubscription
+      ).toBeNull();
+    });
+  }, 15_000);
+
+  it('closes the status proxy after closeOrgStreams closes the last chat socket', async () => {
+    const organizationId = crypto.randomUUID();
+    const { stub } = await fixture(organizationId);
+    await runInDurableObject(stub, async (instance, state) => {
+      const chat = new WebSocketPair();
+      state.acceptWebSocket(chat[1], ['stream']);
+      (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
+        fetch: async () => {
+          const upstream = new WebSocketPair();
+          return new Response(null, { status: 101, webSocket: upstream[0] });
+        },
+        getStatusSnapshot: async () => unavailableSnapshot,
+        release: async () => undefined,
+      });
+      await (
+        instance as unknown as { openSandboxStatusSubscription: () => Promise<void> }
+      ).openSandboxStatusSubscription();
+      expect(
+        (instance as unknown as { sandboxStatusSubscription: WebSocket | null })
+          .sandboxStatusSubscription
+      ).not.toBeNull();
+
+      (instance as unknown as { metadata: { identity: { orgId: string } } }).metadata = {
+        identity: { orgId: organizationId },
+      };
+
+      const closed = await (
+        instance as unknown as { closeOrgStreams: (id: string) => Promise<number> }
+      ).closeOrgStreams(organizationId);
+      expect(closed).toBeGreaterThan(0);
+      expect(
+        (
+          instance as unknown as { hasAttendingSandboxSocket: () => boolean }
+        ).hasAttendingSandboxSocket()
+      ).toBe(false);
+
+      expect(
+        (instance as unknown as { sandboxStatusSubscription: WebSocket | null })
+          .sandboxStatusSubscription
+      ).toBeNull();
+    });
+  });
+
+  it('does not arm an alarm for a due activity window without a registration', async () => {
+    const { stub } = await fixture();
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.kv.put('background_activity_publish_window', {
+        dueAt: Date.now() - 1_000,
+        dirty: true,
+      });
+      (instance as unknown as { registration: unknown }).registration = null;
+      await state.storage.deleteAlarm();
+      await (instance as unknown as { alarm: () => Promise<void> }).alarm();
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
   it('publishes a leading activity change inside a conversation.event and one trailing edge', async () => {
     const { stub, kiloSessionId } = await fixture();
 
@@ -182,6 +272,11 @@ describe('session live-state publications', () => {
       async () => (await recorded(stub)).some(entry => entry.kind === 'background-activity'),
       'the leading activity publication'
     );
+    expect(
+      (await recorded(stub))
+        .filter(entry => entry.kind === 'background-activity')
+        .every(entry => entry.kiloUserId === 'live-state-user')
+    ).toBe(true);
 
     // A second native event inside the coalescing window is suppressed.
     await stub.onEvents({ events: [nativeEvent(kiloSessionId, 'session.shell.ended')] });

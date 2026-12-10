@@ -557,6 +557,8 @@ const EVENT_RECEIPT_PREFIX = 'native_event_receipt/';
 const EVENT_RECEIPT_RETENTION_MS = 5 * 60_000;
 /** The sandbox status stream upgrade is a DO-to-DO call; keep a failed one cheap. */
 const SANDBOX_STATUS_OPEN_DEADLINE_MS = 5_000;
+/** One reopen attempt after a closed proxy; after that the bootstrap reads converge it. */
+const SANDBOX_STATUS_REOPEN_DELAY_MS = 2_000;
 
 /**
  * Kilo's last root `session.status` type; `settled` once an accepted message settled after it,
@@ -1124,6 +1126,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /** The open sandbox status stream this object proxies to the user socket. */
   private sandboxStatusSubscription: WebSocket | null = null;
   private sandboxStatusSubscriptionOpening = false;
+  private sandboxStatusRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private sandboxStatusReopenAttempted = false;
   /** The Kilo v2 root's session card summary, published with the list status. */
   private readonly nativeLiveSummary: NativeLiveSummary;
   private readonly runtimeHarnessRecorder: ReturnType<typeof createRuntimeHarnessRecorder>;
@@ -4983,7 +4987,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       },
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.backgroundActivity],
-        at: this.liveState.activityPublishDueAt(),
+        // Without a registration the alarm returns before publishing the due
+        // window; a candidate here would re-arm its past deadline forever.
+        at: this.registration === null ? null : this.liveState.activityPublishDueAt(),
       },
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.pruneEvents],
@@ -5591,6 +5597,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       closed++;
     }
     closed += this.terminals.closeBrowserSockets(1000, 'session access revoked');
+    // A server-initiated close delivers no webSocketClose event; release the
+    // outbound status proxy here when this was the last attending socket.
+    this.closeSandboxStatusSubscriptionIfIdle();
     const peer = this.sandboxPeer();
     if (peer !== null) {
       // No route (an unregistered or already released sandbox) makes this a
@@ -5911,6 +5920,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.publishWakeupEnd(wakeup.id);
       this.publishWakeupState();
     }
+    if (this.sandboxStatusRetryTimer !== null) {
+      clearTimeout(this.sandboxStatusRetryTimer);
+      this.sandboxStatusRetryTimer = null;
+    }
     this.sandboxStatusSubscription?.close(1001, 'Session deleted');
     this.sandboxStatusSubscription = null;
     for (const socket of this.ctx.getWebSockets())
@@ -6132,7 +6145,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async terminalClose(input: { ptyId: string }): Promise<OperationResult<{ success: boolean }>> {
     await this.initialized;
-    return this.terminals.close(input);
+    const result = await this.terminals.close(input);
+    // Closing the PTY also closes its browser socket without a webSocketClose
+    // event; release the status proxy if that was the last attending socket.
+    this.closeSandboxStatusSubscriptionIfIdle();
+    return result;
   }
 
   /**
@@ -6265,18 +6282,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     );
   }
 
-  private async openSandboxStatusSubscription(): Promise<void> {
+  private async openSandboxStatusSubscription(options: { reopen?: boolean } = {}): Promise<void> {
     if (!this.hasAttendingSandboxSocket()) return;
     if (this.sandboxStatusSubscription !== null || this.sandboxStatusSubscriptionOpening) return;
+    if (!options.reopen) this.sandboxStatusReopenAttempted = false;
     const registration = this.registration;
     if (registration === null) return;
     const peer = this.sandboxPeerFor(registration.sandboxId);
     const statusRequest = this.sandboxStatusStreamRequest(registration);
     if (peer === null || statusRequest === null) return;
+    const controller = new AbortController();
+    const attempt = peer.fetch(new Request(statusRequest, { signal: controller.signal }));
     this.sandboxStatusSubscriptionOpening = true;
     try {
       const response = await withTimeout(
-        peer.fetch(statusRequest),
+        attempt,
         SANDBOX_STATUS_OPEN_DEADLINE_MS,
         'Sandbox status stream open timed out'
       );
@@ -6300,18 +6320,45 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         return;
       }
       this.sandboxStatusSubscription = socket;
-      socket.addEventListener('message', event => this.onSandboxStatusFrame(event.data));
-      const forget = () => {
-        if (this.sandboxStatusSubscription !== socket) return;
-        this.sandboxStatusSubscription = null;
-        // A live chat socket still wants status; try once more while this object
-        // is awake. The next stream connect or bootstrap read reopens it anyway.
-        if (!this.hasAttendingSandboxSocket()) return;
-        setTimeout(() => this.ctx.waitUntil(this.openSandboxStatusSubscription()), 2_000);
+      const onMessage = (event: MessageEvent) => this.onSandboxStatusFrame(event.data);
+      const forget = (reason: string) => {
+        socket.removeEventListener('message', onMessage);
+        socket.removeEventListener('close', onClose);
+        socket.removeEventListener('error', onError);
+        const wasCurrent = this.sandboxStatusSubscription === socket;
+        if (wasCurrent) this.sandboxStatusSubscription = null;
+        try {
+          socket.close(1001, reason);
+        } catch {
+          // The peer may already have closed it.
+        }
+        if (wasCurrent) this.scheduleSandboxStatusReopen();
       };
-      socket.addEventListener('close', forget);
-      socket.addEventListener('error', forget);
+      const onClose = () => forget('Status stream closed');
+      const onError = () => forget('Status stream error');
+      socket.addEventListener('message', onMessage);
+      socket.addEventListener('close', onClose);
+      socket.addEventListener('error', onError);
     } catch {
+      // A timed-out upgrade can still resolve later. Its socket would otherwise
+      // stay open at the Sandbox DO with nobody to accept or close it.
+      controller.abort();
+      void attempt
+        .then(late => {
+          const socket = late.webSocket;
+          if (!socket) return;
+          try {
+            socket.accept();
+          } catch {
+            // The peer may already have closed it.
+          }
+          try {
+            socket.close(1000, 'Status stream open timed out');
+          } catch {
+            // Already closed by the peer.
+          }
+        })
+        .catch(() => undefined);
       logger
         .withFields({
           event: 'cloud_sandbox_status_proxy',
@@ -6322,6 +6369,25 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     } finally {
       this.sandboxStatusSubscriptionOpening = false;
     }
+  }
+
+  /**
+   * One reopen attempt per attendance episode after the proxy closes. A proxy
+   * that keeps closing must not refetch every window; the bootstrap read on
+   * focus, user-socket reconnect or mount converges it after this attempt.
+   */
+  private scheduleSandboxStatusReopen(): void {
+    if (this.sandboxStatusReopenAttempted) return;
+    if (this.sandboxStatusRetryTimer !== null) return;
+    if (!this.hasAttendingSandboxSocket()) return;
+    this.sandboxStatusReopenAttempted = true;
+    const retry = new Promise<void>(resolve => {
+      this.sandboxStatusRetryTimer = setTimeout(() => {
+        this.sandboxStatusRetryTimer = null;
+        resolve();
+      }, SANDBOX_STATUS_REOPEN_DELAY_MS);
+    });
+    this.ctx.waitUntil(retry.then(() => this.openSandboxStatusSubscription({ reopen: true })));
   }
 
   private onSandboxStatusFrame(data: unknown): void {
@@ -6366,8 +6432,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private closeSandboxStatusSubscriptionIfIdle(): void {
     if (this.hasAttendingSandboxSocket()) return;
-    this.sandboxStatusSubscription?.close(1000, 'No attending workspace client');
+    if (this.sandboxStatusRetryTimer !== null) {
+      clearTimeout(this.sandboxStatusRetryTimer);
+      this.sandboxStatusRetryTimer = null;
+    }
+    const socket = this.sandboxStatusSubscription;
     this.sandboxStatusSubscription = null;
+    socket?.close(1000, 'No attending workspace client');
   }
 
   /**

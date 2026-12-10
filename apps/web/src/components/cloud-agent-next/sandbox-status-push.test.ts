@@ -41,8 +41,8 @@ describe('sandbox status push fan-out', () => {
 
     publishSandboxStatusPush({ scopeId: WORKTREE, sessionId: SESSION, snapshot: active });
 
-    expect(worktree).toHaveBeenCalledWith(active);
-    expect(chat).toHaveBeenCalledWith(active);
+    expect(worktree).toHaveBeenCalledWith(active, expect.objectContaining({ replayed: false }));
+    expect(chat).toHaveBeenCalledWith(active, expect.objectContaining({ replayed: false }));
     offWorktree();
     offChat();
   });
@@ -62,7 +62,7 @@ describe('sandbox status push fan-out', () => {
       snapshot: sleeping,
     });
 
-    expect(sibling).toHaveBeenCalledWith(sleeping);
+    expect(sibling).toHaveBeenCalledWith(sleeping, expect.objectContaining({ replayed: false }));
     off();
   });
 
@@ -75,7 +75,7 @@ describe('sandbox status push fan-out', () => {
       onDisconnected: jest.fn(),
     });
 
-    expect(late).toHaveBeenCalledWith(sleeping);
+    expect(late).toHaveBeenCalledWith(sleeping, expect.objectContaining({ replayed: true }));
     off();
   });
 
@@ -98,7 +98,7 @@ describe('sandbox status push fan-out', () => {
       onDisconnected: jest.fn(),
     });
 
-    expect(late).toHaveBeenCalledWith(newer);
+    expect(late).toHaveBeenCalledWith(newer, expect.objectContaining({ replayed: true }));
     off();
   });
 

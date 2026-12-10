@@ -39,7 +39,13 @@ const mockRosterRefetch = jest.fn(async (_options?: { cancelRefetch?: boolean })
 const mockOnSystemEvent = jest.fn(
   (_listener: (event: { event: string; data?: unknown }) => void) => () => undefined
 );
-const mockRelay = { onSystemEvent: mockOnSystemEvent };
+const mockOnConnectionChange = jest.fn(
+  (_listener: (connected: boolean) => void) => () => undefined
+);
+const mockRelay = {
+  onSystemEvent: mockOnSystemEvent,
+  onConnectionChange: mockOnConnectionChange,
+};
 const mockRouterPush = jest.fn();
 const mockRouterReplace = jest.fn();
 let mockWorkspace: WorkspaceSummary | undefined;

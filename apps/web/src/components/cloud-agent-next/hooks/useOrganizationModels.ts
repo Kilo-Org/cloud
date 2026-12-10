@@ -1,4 +1,4 @@
-import { getModelVariantKeys, getModelVariants } from '@kilocode/app-shared/model-variants';
+import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useMemo } from 'react';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { useCloudAgentModelSelectorList } from '@/lib/hooks/use-openrouter-models';
@@ -57,9 +57,7 @@ export function useOrganizationModels(
         isFree: model.isFree,
         mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
         hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: getModelVariants(model.opencode)
-          ? getModelVariantKeys(model.opencode)
-          : undefined,
+        variants: findModelVariantKeys(model.opencode),
       })) ?? []
     );
   }, [openRouterModels]);

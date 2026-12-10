@@ -1,7 +1,7 @@
 /** Kilo commands tab for the profile editor. */
 'use client';
 
-import { getModelVariantKeys, getModelVariants } from '@kilocode/app-shared/model-variants';
+import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useId, useState, useMemo } from 'react';
 import { toast } from 'sonner';
 import { Loader2, Plus, Terminal, Pencil } from 'lucide-react';
@@ -209,7 +209,7 @@ function KiloCommandForm(props: KiloCommandFormProps) {
         isFree: m.isFree,
         mayTrainOnYourPrompts: m.mayTrainOnYourPrompts,
         hasUserByokAvailable: m.hasUserByokAvailable,
-        variants: getModelVariants(m.opencode) ? getModelVariantKeys(m.opencode) : undefined,
+        variants: findModelVariantKeys(m.opencode),
       })),
     [modelsData]
   );

@@ -27,6 +27,7 @@ import {
   EVENT_PRUNE_BATCH_DELAY_MS,
   EVENT_PRUNE_NEXT_AT_KEY,
   EVENT_PRUNABLE_COUNT_KEY,
+  EVENT_PRUNED_THROUGH_KEY,
   EVENT_RETENTION_BATCH,
   EVENT_RETENTION_KEEP,
 } from './event-pruning.js';
@@ -178,6 +179,11 @@ export function createSessionEventQueries(
   function readPrunableCountState(): { count: number; latestEventId: number } | null {
     const stored = kv?.get<unknown>(EVENT_PRUNABLE_COUNT_KEY);
     return isPrunableCountState(stored) ? stored : null;
+  }
+
+  function readPrunedThrough(): number {
+    const stored = kv?.get<unknown>(EVENT_PRUNED_THROUGH_KEY);
+    return typeof stored === 'number' && Number.isSafeInteger(stored) ? stored : 0;
   }
 
   /**
@@ -358,6 +364,8 @@ export function createSessionEventQueries(
         yield row;
       }
     },
+    /** The highest mutation cursor retention has deleted, or 0. */
+    getPrunedThrough: readPrunedThrough,
     getUpdateCursor(): number {
       return (
         db
@@ -425,6 +433,8 @@ export function createSessionEventQueries(
             latestEventId: latestEventId(),
           });
         }
+        const prunedThrough = Math.max(0, ...deleted.map(row => row.cursor ?? 0));
+        if (prunedThrough > readPrunedThrough()) kv?.put(EVENT_PRUNED_THROUGH_KEY, prunedThrough);
         return { deleted: deleted.length, hasMore: deleted.length >= batch };
       });
     },

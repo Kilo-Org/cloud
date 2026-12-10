@@ -1,0 +1,296 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  CHAT_EVENT_DELTA_COALESCE_MS,
+  chatFeedStatus,
+  createChatEventWaiters,
+  pollChatEvents,
+  resolveFeedStart,
+  type ChatEventItem,
+  type ChatEventPollDeps,
+  type ChatFeedStatus,
+} from './chat-event-feed.js';
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('chat event waiters', () => {
+  it('settles each waiter once, and clears its timer on a wake', async () => {
+    const waiters = createChatEventWaiters({ max: 8, onEvict: () => {} });
+    const first = waiters.register(1000, true);
+    waiters.wake('changed');
+    await expect(first.promise).resolves.toBe('changed');
+    expect(waiters.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('times out a waiter that nothing wakes', async () => {
+    const waiters = createChatEventWaiters({ max: 8, onEvict: () => {} });
+    const waiter = waiters.register(500, true);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(waiter.promise).resolves.toBe('timeout');
+    expect(waiters.size).toBe(0);
+  });
+
+  it('skips a waiter that does not accept live deltas', async () => {
+    const waiters = createChatEventWaiters({ max: 8, onEvict: () => {} });
+    const coalescing = waiters.register(1000, false);
+    waiters.wake('delta');
+    expect(waiters.size).toBe(1);
+    waiters.wake('changed');
+    await expect(coalescing.promise).resolves.toBe('changed');
+  });
+
+  it('evicts the oldest waiter at the cap and reports it', async () => {
+    const onEvict = vi.fn();
+    const waiters = createChatEventWaiters({ max: 2, onEvict });
+    const oldest = waiters.register(10_000, true);
+    waiters.register(10_000, true);
+    waiters.register(10_000, true);
+    await expect(oldest.promise).resolves.toBe('evicted');
+    expect(onEvict).toHaveBeenCalledTimes(1);
+    expect(waiters.size).toBe(2);
+  });
+
+  it('removes a cancelled waiter and its timer', () => {
+    const waiters = createChatEventWaiters({ max: 8, onEvict: () => {} });
+    waiters.register(1000, true).cancel();
+    expect(waiters.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('resolveFeedStart', () => {
+  const base = { epoch: 'e1', updateCursor: 50, prunedThrough: 10 };
+
+  it('starts at the beginning without a cursor', () => {
+    expect(resolveFeedStart({ ...base, cursor: null })).toEqual({ after: 0, expired: false });
+  });
+
+  it('resumes after a current cursor', () => {
+    const cursor = { mutationCursor: 20, epoch: 'e1' };
+    expect(resolveFeedStart({ ...base, cursor })).toEqual({ after: 20, expired: false });
+  });
+
+  it.each([
+    ['another epoch', { mutationCursor: 20, epoch: 'e0' }],
+    ['a cursor ahead of the log', { mutationCursor: 51, epoch: 'e1' }],
+    ['a cursor behind pruned rows', { mutationCursor: 9, epoch: 'e1' }],
+  ])('expires %s', (_name, cursor) => {
+    expect(resolveFeedStart({ ...base, cursor })).toEqual({ after: 0, expired: true });
+  });
+});
+
+describe('chatFeedStatus', () => {
+  it('reports needs_input over running', () => {
+    expect(chatFeedStatus([{ state: 'accepted' }], { questions: [{}], permissions: [] })).toBe(
+      'needs_input'
+    );
+  });
+
+  it('reports running for queued or accepted work, else idle', () => {
+    expect(chatFeedStatus([{ state: 'queued' }], undefined)).toBe('running');
+    expect(chatFeedStatus([{ state: 'completed' }], { questions: [], permissions: [] })).toBe(
+      'idle'
+    );
+  });
+});
+
+type Row = { cursor: number; item: ChatEventItem };
+
+/** A fake Session DO: rows by cursor, a text buffer that `flush` stores, and real waiters. */
+function fakeFeed() {
+  const rows: Row[] = [];
+  let cursor = 0;
+  let buffered: string | null = null;
+  let status: ChatFeedStatus = 'idle';
+  let exists = true;
+  let afterFirstRead: (() => void) | null = null;
+  const waiters = createChatEventWaiters({ max: 8, onEvict: () => {} });
+  const add = (text: string) => {
+    cursor += 1;
+    rows.push({
+      cursor,
+      item: { entityId: `e/${cursor}`, type: 'kilocode', timestamp: '', data: text },
+    });
+  };
+  const flush = vi.fn(() => {
+    if (buffered === null) return;
+    add(buffered);
+    buffered = null;
+  });
+  const deps: ChatEventPollDeps = {
+    exists: () => exists,
+    epoch: () => 'epoch-1',
+    updateCursor: () => cursor,
+    prunedThrough: () => 0,
+    flush,
+    read: (after, limit) => {
+      const page = rows.filter(row => row.cursor > after);
+      const items = page.slice(0, limit);
+      const hook = afterFirstRead;
+      afterFirstRead = null;
+      hook?.();
+      return {
+        items: items.map(row => row.item),
+        lastCursor: items.at(-1)?.cursor ?? null,
+        hasMore: page.length > limit,
+      };
+    },
+    status: () => status,
+    waiters,
+    now: () => Date.now(),
+  };
+  return {
+    deps,
+    flush,
+    waiters,
+    /** A stored change: a new row, then the wake that `broadcast` sends. */
+    store(text: string) {
+      add(text);
+      waiters.wake('changed');
+    },
+    /** A live text delta: buffered only, with the wake that `broadcast` sends for id 0. */
+    stream(text: string) {
+      buffered = (buffered ?? '') + text;
+      waiters.wake('delta');
+    },
+    setStatus(next: ChatFeedStatus) {
+      status = next;
+      waiters.wake('changed');
+    },
+    remove() {
+      exists = false;
+      waiters.wake('deleted');
+    },
+    /** Runs once, right after the first read: a change between the read and the wait. */
+    onFirstRead(hook: () => void) {
+      afterFirstRead = hook;
+    },
+  };
+}
+
+const poll = (deps: ChatEventPollDeps, cursor: number | null, waitMs: number) =>
+  pollChatEvents(deps, {
+    cursor: cursor === null ? null : { mutationCursor: cursor, epoch: 'epoch-1' },
+    waitMs,
+    limit: 100,
+  });
+
+describe('pollChatEvents', () => {
+  it('returns stored rows at once with the next cursor', async () => {
+    const feed = fakeFeed();
+    feed.store('a');
+    feed.store('b');
+    const page = await poll(feed.deps, null, 25_000);
+    expect(page).toMatchObject({
+      type: 'page',
+      items: [{ data: 'a' }, { data: 'b' }],
+      cursor: { mutationCursor: 2, epoch: 'epoch-1' },
+      cursorExpired: false,
+      hasMore: false,
+    });
+  });
+
+  it('flushes buffered streamed text before it reads', async () => {
+    const feed = fakeFeed();
+    feed.stream('partial');
+    const page = await poll(feed.deps, null, 0);
+    expect(feed.flush).toHaveBeenCalled();
+    expect(page).toMatchObject({ items: [{ data: 'partial' }] });
+  });
+
+  it('restarts an expired cursor and says so', async () => {
+    const feed = fakeFeed();
+    feed.store('a');
+    const page = await pollChatEvents(feed.deps, {
+      cursor: { mutationCursor: 1, epoch: 'epoch-0' },
+      waitMs: 25_000,
+      limit: 100,
+    });
+    expect(page).toMatchObject({ cursorExpired: true, items: [{ data: 'a' }] });
+  });
+
+  it('keeps the cursor and returns an empty page at the deadline', async () => {
+    const feed = fakeFeed();
+    feed.store('a');
+    const result = poll(feed.deps, 1, 2000);
+    await vi.advanceTimersByTimeAsync(2000);
+    await expect(result).resolves.toMatchObject({
+      items: [],
+      cursor: { mutationCursor: 1 },
+      hasMore: false,
+    });
+    expect(feed.waiters.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('wakes on a stored change while it waits', async () => {
+    const feed = fakeFeed();
+    const result = poll(feed.deps, null, 25_000);
+    await vi.advanceTimersByTimeAsync(100);
+    feed.store('late');
+    await expect(result).resolves.toMatchObject({ items: [{ data: 'late' }] });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not lose a change made between its first read and its wait', async () => {
+    const feed = fakeFeed();
+    // The change lands after the first read but before the waiter exists: no wake reaches it,
+    // so only the recheck after registration can see it.
+    feed.onFirstRead(() => feed.store('raced'));
+    const result = poll(feed.deps, null, 25_000);
+    await expect(result).resolves.toMatchObject({ items: [{ data: 'raced' }] });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('coalesces streamed deltas into one flushed row', async () => {
+    const feed = fakeFeed();
+    const result = poll(feed.deps, null, 25_000);
+    await vi.advanceTimersByTimeAsync(10);
+    feed.stream('a');
+    feed.stream('b');
+    let settled = false;
+    void result.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(CHAT_EVENT_DELTA_COALESCE_MS - 20);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(20);
+    await expect(result).resolves.toMatchObject({ items: [{ data: 'ab' }] });
+  });
+
+  it('returns when the chat status changes without a new row', async () => {
+    const feed = fakeFeed();
+    const result = poll(feed.deps, null, 25_000);
+    await vi.advanceTimersByTimeAsync(10);
+    feed.setStatus('needs_input');
+    await expect(result).resolves.toMatchObject({ items: [], chatStatus: 'needs_input' });
+  });
+
+  it('reports a chat deleted mid-wait as not found', async () => {
+    const feed = fakeFeed();
+    const result = poll(feed.deps, null, 25_000);
+    await vi.advanceTimersByTimeAsync(10);
+    feed.remove();
+    await expect(result).resolves.toEqual({ type: 'not-found' });
+  });
+
+  it('returns the current page to a waiter evicted at the cap', async () => {
+    const feed = fakeFeed();
+    const first = poll(feed.deps, null, 25_000);
+    const others = Array.from({ length: 8 }, () => poll(feed.deps, null, 25_000));
+    await expect(first).resolves.toMatchObject({ type: 'page', items: [] });
+    feed.store('x');
+    for (const other of others) await expect(other).resolves.toMatchObject({ items: [{}] });
+  });
+
+  it('bounds limit and wait', async () => {
+    const feed = fakeFeed();
+    for (let index = 0; index < 3; index += 1) feed.store(String(index));
+    const page = await pollChatEvents(feed.deps, { cursor: null, waitMs: 0, limit: 2 });
+    expect(page).toMatchObject({ items: [{}, {}], hasMore: true, cursor: { mutationCursor: 2 } });
+  });
+});

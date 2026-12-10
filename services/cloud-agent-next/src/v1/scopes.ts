@@ -72,6 +72,13 @@ export const V1_ROUTES = [
     path: '/v1/chats/:id/turns/:messageId',
   },
   {
+    id: 'GET /v1/chats/:id/turns/:messageId/digest',
+    method: 'GET',
+    path: '/v1/chats/:id/turns/:messageId/digest',
+  },
+  { id: 'GET /v1/chats/:id/events', method: 'GET', path: '/v1/chats/:id/events' },
+  { id: 'GET /v1/chats/:id/tools/:ref', method: 'GET', path: '/v1/chats/:id/tools/:ref' },
+  {
     id: 'GET /v1/chats/:id/interactions',
     method: 'GET',
     path: '/v1/chats/:id/interactions',
@@ -146,6 +153,9 @@ export const SANDBOX_V1_ROUTE_SCOPES: Readonly<Record<V1RouteId, readonly Sandbo
   'DELETE /v1/chats/:id': [use],
   'POST /v1/chats/:id/messages': [use],
   'GET /v1/chats/:id/turns/:messageId': [use, read],
+  'GET /v1/chats/:id/turns/:messageId/digest': [use, read],
+  'GET /v1/chats/:id/events': [use, read],
+  'GET /v1/chats/:id/tools/:ref': [use, read],
   'GET /v1/chats/:id/interactions': [use, read],
   'POST /v1/chats/:id/interactions/:iid/reply': [use],
   'POST /v1/chats/:id/interactions/:iid/reject': [use],

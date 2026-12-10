@@ -1,5 +1,5 @@
 import { createMessageId } from '../session/message-id.js';
-import type { Context, Hono } from 'hono';
+import type { Hono } from 'hono';
 import { TRPCError } from '@trpc/server';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
@@ -96,17 +96,12 @@ import {
 import type { V1RouteId } from './scopes.js';
 import { V1_ENTITLEMENT_EXEMPT_ROUTES, V1_ROUTES, V1_PUBLIC_ROUTE_IDS } from './scopes.js';
 import { v1OpenApiDocument } from './openapi.js';
+import { json, rememberAuth, requireAuth, type V1Handler } from './http.js';
+import { chatFeedHandlers } from './chat-feed-routes.js';
 
 const SANDBOX_BODY_BYTES = 64 * 1024;
 const EXEC_BODY_BYTES = 128 * 1024;
 const FILE_BYTES = 10 * 1024 * 1024;
-
-function json(value: unknown, status = 200, headers: Record<string, string> = {}): Response {
-  return Response.json(value, {
-    status,
-    headers: { 'cache-control': 'no-store', ...headers },
-  });
-}
 
 function accepted(
   input: { operationId: string; retryAfterSeconds: number; generation: string; status?: string },
@@ -124,15 +119,6 @@ function accepted(
       'retry-after': String(input.retryAfterSeconds),
     }
   );
-}
-
-/** The one authentication of a request, cached so a handler never verifies twice. */
-const v1Auths = new WeakMap<Request, V1Auth | null>();
-
-function requireAuth(c: Context<HonoContext>): V1Auth {
-  const auth = v1Auths.get(c.req.raw) ?? null;
-  if (auth === null) throw new V1Failure(401, 'unauthorized', 'Authentication is required');
-  return auth;
 }
 
 /** The request's `Prefer: wait=N` clamped to 0..20 seconds. */
@@ -230,7 +216,8 @@ function idempotentHeaders(key: string | null): Record<string, string> {
 
 /** Registers every `/v1` route. The route table and the scope map are the same list. */
 export function registerV1Routes(app: Hono<HonoContext>): void {
-  const handlers: Readonly<Record<V1RouteId, (c: Context<HonoContext>) => Promise<Response>>> = {
+  const handlers: Readonly<Record<V1RouteId, V1Handler>> = {
+    ...chatFeedHandlers,
     'GET /v1/openapi.json': async () =>
       json(v1OpenApiDocument(), 200, { 'cache-control': 'public, max-age=300' }),
 
@@ -943,7 +930,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       try {
         if (route.id !== 'GET /v1/openapi.json') {
           const auth = await authenticateV1(c.env, c.req.raw, route.id, requestContext(c));
-          v1Auths.set(c.req.raw, auth);
+          rememberAuth(c.req.raw, auth);
           if (auth !== null && !V1_ENTITLEMENT_EXEMPT_ROUTES.has(route.id)) {
             assertSandboxV1Enabled(c.env, auth.principal);
           }

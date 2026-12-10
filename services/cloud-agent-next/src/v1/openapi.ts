@@ -37,6 +37,13 @@ import {
   turnSchema,
   interactionSchema,
 } from './schemas.js';
+import {
+  chatEventsQuerySchema,
+  chatEventsResponseSchema,
+  toolRefSchema,
+  turnDigestQuerySchema,
+  turnDigestSchema,
+} from './chat-feed-schemas.js';
 
 type Success = {
   status: number;
@@ -236,6 +243,21 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'GET /v1/chats/:id/turns/:messageId': {
     summary: 'Read one turn with chat cost and pending interactions',
     success: { status: 200, schema: turnSchema },
+  },
+  'GET /v1/chats/:id/turns/:messageId/digest': {
+    summary: 'Read a compact text digest of one turn; tool lines name refs to full outputs',
+    query: turnDigestQuerySchema,
+    success: { status: 200, schema: turnDigestSchema },
+  },
+  'GET /v1/chats/:id/events': {
+    summary:
+      'Long-poll the chat entity changes after a cursor. It never starts or wakes the sandbox.',
+    query: chatEventsQuerySchema,
+    success: { status: 200, schema: chatEventsResponseSchema },
+  },
+  'GET /v1/chats/:id/tools/:ref': {
+    summary: 'Read the stored output of one tool call by its digest ref',
+    success: { status: 200, schema: toolRefSchema },
   },
   'GET /v1/chats/:id/interactions': {
     summary: 'List pending interactions',

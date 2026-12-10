@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { GATEWAY_CI_BOT_SLUGS, type GatewayCiBot } from './ci';
-import { UtsAudienceSchema, UtsScopeSchema } from './token';
+import { GATEWAY_CI_BOT_SLUGS, isGatewayCiBotAccountId } from './ci';
+import { UtsAudienceSchema, UtsScopeSchema, type UtsAccessTokenClaims } from './token';
 
 /**
  * The bot-token mint (design 5.3, 6.5): a workload that runs as an internal bot account, such as
@@ -28,27 +28,6 @@ export const UTS_BOT_TOKEN_MINT_SCOPE = 'uts:bot-token.mint';
 
 export const UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE = 'uts:ci-bot-account.provision';
 
-/**
- * The internal bots the admin ensure may provision, each a fixed account and payer organization.
- * A caller names only the key; the account, organization and `member` role are never inputs.
- * The per-job Gateway CI bots join the two fixed internal bots under their registry slugs.
- */
-export const UTS_INTERNAL_BOT_ACCOUNT_PATH = '/internal/internal-bot-account';
-export const InternalBotAccountInputSchema = z.strictObject({
-  bot: z.enum(['bouncer-watch', 'benchmark', ...GATEWAY_CI_BOT_SLUGS] as [
-    'bouncer-watch',
-    'benchmark',
-    ...GatewayCiBot['slug'][],
-  ]),
-});
-export type EnsurableInternalBot = z.infer<typeof InternalBotAccountInputSchema>['bot'];
-export const InternalBotAccountResponseSchema = z.strictObject({
-  outcome: z.literal('ensured'),
-  accountCreated: z.boolean(),
-  membershipCreated: z.boolean(),
-});
-export type InternalBotAccountResponse = z.infer<typeof InternalBotAccountResponseSchema>;
-
 /** Design 5.3: a bot token lives at most 1 hour; each policy sets its own lifetime up to it. */
 export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
 
@@ -58,6 +37,108 @@ export const BOUNCER_WATCH_BOT = {
   userId: 'bot-internal-bouncer-watch',
   organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
 } as const;
+
+export const KWF_INTERNAL_BOT_SLUGS = [
+  'kwf-security-janitors',
+  'kwf-other-janitors',
+  'kwf-endless-e2e',
+  'kwf-factory-control',
+  'kwf-factory-work-items',
+  'kwf-experiment-a',
+  'kwf-experiment-b',
+  'kwf-igor-review',
+] as const;
+
+const fixedInternalBotSlugs = ['bouncer-watch', 'benchmark', ...KWF_INTERNAL_BOT_SLUGS] as const;
+export const FixedInternalBotInputSchema = z.strictObject({ bot: z.enum(fixedInternalBotSlugs) });
+
+const INTERNAL_BOT_PAYER_ORGANIZATION_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+
+export function ensurableInternalBotAccount(bot: EnsurableInternalBot) {
+  return {
+    userId: `bot-internal-${bot}`,
+    email: `${bot}-internal-bot@kilocode.internal`,
+    organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+  } as const;
+}
+
+const fixedInternalBotAccountIds = fixedInternalBotSlugs.map(
+  slug => ensurableInternalBotAccount(slug).userId
+);
+
+export function isEnsurableInternalBotAccount(accountId: string): boolean {
+  return (
+    isGatewayCiBotAccountId(accountId) || fixedInternalBotAccountIds.some(id => id === accountId)
+  );
+}
+
+export const KWF_INTERNAL_BOT_GRANT = {
+  workload: 'kwf-bot-token-refresh',
+  organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+  subjects: KWF_INTERNAL_BOT_SLUGS.map(bot => ensurableInternalBotAccount(bot).userId),
+  maxLifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+} as const;
+
+export const KWF_FACTORY_CONTROL_ACCOUNT_ID =
+  ensurableInternalBotAccount('kwf-factory-control').userId;
+
+export type InternalBotGrant = {
+  readonly workload: string;
+  readonly organizationId: string;
+  readonly subjects: readonly string[];
+  readonly maxLifetimeSeconds: number;
+};
+
+type InternalBotGrantClaims = Pick<
+  UtsAccessTokenClaims,
+  | 'bot_user'
+  | 'client_id'
+  | 'req'
+  | 'sub'
+  | 'org'
+  | 'act'
+  | 'sid'
+  | 'auth_time'
+  | 'amr'
+  | 'exp'
+  | 'iat'
+>;
+
+/** Match only already verified access-token claims. Callers still bind the scope and request. */
+export function matchesInternalBotGrant(
+  claims: InternalBotGrantClaims,
+  grant: InternalBotGrant
+): boolean {
+  return (
+    claims.bot_user === true &&
+    claims.client_id === grant.workload &&
+    claims.req === claims.client_id &&
+    claims.org === grant.organizationId &&
+    grant.subjects.some(subject => subject === claims.sub) &&
+    claims.act === undefined &&
+    claims.sid === undefined &&
+    claims.auth_time === undefined &&
+    claims.amr === undefined &&
+    claims.exp - claims.iat <= grant.maxLifetimeSeconds
+  );
+}
+
+/**
+ * The internal bots the admin ensure may provision, each a fixed account and payer organization.
+ * A caller names only the key; the account, organization and `member` role are never inputs.
+ * The per-job Gateway CI bots and KWF roster join the two original fixed bots.
+ */
+export const UTS_INTERNAL_BOT_ACCOUNT_PATH = '/internal/internal-bot-account';
+export const InternalBotAccountInputSchema = z.strictObject({
+  bot: z.enum([...fixedInternalBotSlugs, ...GATEWAY_CI_BOT_SLUGS]),
+});
+export type EnsurableInternalBot = z.infer<typeof InternalBotAccountInputSchema>['bot'];
+export const InternalBotAccountResponseSchema = z.strictObject({
+  outcome: z.literal('ensured'),
+  accountCreated: z.boolean(),
+  membershipCreated: z.boolean(),
+});
+export type InternalBotAccountResponse = z.infer<typeof InternalBotAccountResponseSchema>;
 
 /**
  * A bot account id, in either shape the product makes: an internal bot as the web app makes it,

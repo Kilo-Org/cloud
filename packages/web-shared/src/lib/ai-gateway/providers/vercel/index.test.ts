@@ -870,9 +870,9 @@ describe('canRouteToVercel', () => {
         [{ providerId: 'anthropic', hasNoTraining: true, hasZdr: false }]
       );
 
-      await expect(
-        canRouteToVercel('anthropic/claude-sonnet-4.5', { zdr: true })
-      ).resolves.toBe(false);
+      await expect(canRouteToVercel('anthropic/claude-sonnet-4.5', { zdr: true })).resolves.toBe(
+        false
+      );
     });
 
     it('requires data_collection: deny and zdr: true to hold on the same Vercel endpoint', async () => {
@@ -895,9 +895,9 @@ describe('canRouteToVercel', () => {
       await expect(
         canRouteToVercel('anthropic/claude-sonnet-4.5', { data_collection: 'deny' })
       ).resolves.toBe(false);
-      await expect(
-        canRouteToVercel('anthropic/claude-sonnet-4.5', { zdr: true })
-      ).resolves.toBe(false);
+      await expect(canRouteToVercel('anthropic/claude-sonnet-4.5', { zdr: true })).resolves.toBe(
+        false
+      );
     });
   });
 });

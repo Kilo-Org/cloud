@@ -7,11 +7,10 @@ import {
   type SendUpstreamAttemptInput,
   type SendUpstreamAttemptResult,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
+import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 
 const MIN_FAILOVER_BUDGET_MS = 30_000;
-const ERROR_BODY_READ_TIMEOUT_MS = 1_000;
-const MAX_ERROR_BODY_CHARS = 16 * 1024;
 const ERROR_CODE_PATTERN = /^[\w.:-]{1,64}$/;
 
 type ByokFailoverResult = {
@@ -47,32 +46,6 @@ function attemptRoute(
   };
 }
 
-/** Reads a bounded error body, giving up on a slow or oversized one. Consumes the response. */
-async function readErrorBody(response: Response): Promise<unknown> {
-  const reader = response.body?.getReader();
-  if (!reader) return null;
-  const timeout = setTimeout(
-    () => void reader.cancel().catch(() => {}),
-    ERROR_BODY_READ_TIMEOUT_MS
-  );
-  const decoder = new TextDecoder();
-  let text = '';
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      text += decoder.decode(value, { stream: true });
-      if (text.length > MAX_ERROR_BODY_CHARS) return null;
-    }
-    return JSON.parse(text + decoder.decode());
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timeout);
-    void reader.cancel().catch(() => {});
-  }
-}
-
 function codeOf(value: unknown): string | undefined {
   return typeof value === 'string' && ERROR_CODE_PATTERN.test(value) ? value : undefined;
 }
@@ -84,7 +57,7 @@ function codeOf(value: unknown): string | undefined {
  */
 async function readErrorCode(response: Response): Promise<string | undefined> {
   try {
-    const body = await readErrorBody(response);
+    const body = await readBoundedErrorBody(response);
     if (!isRecord(body)) return undefined;
     const error = isRecord(body.error) ? body.error : {};
     return codeOf(body.error_type) ?? codeOf(error.code) ?? codeOf(error.type) ?? codeOf(body.code);

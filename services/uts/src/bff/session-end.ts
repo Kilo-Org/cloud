@@ -15,11 +15,7 @@ import { handleAccountId } from '../sso-authority/prefetch';
 import { lockSubject } from '../subjects/authority-locks';
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
-import {
-  acceptClientAssertion,
-  byteaParameter,
-  webSessionState,
-} from './session-queries';
+import { acceptClientAssertion, byteaParameter, webSessionState } from './session-queries';
 import type { DeviceRevokeResult, EndAllResult, EndResult, HandleInput } from './store';
 
 const endedAt = {

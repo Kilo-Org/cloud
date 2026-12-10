@@ -566,10 +566,15 @@ afterEach(() => {
 const mockedEmitApiMetricsForResponse = jest.mocked(emitApiMetricsForResponse);
 const mockedAccountForMicrodollarUsage = jest.mocked(accountForMicrodollarUsage);
 function usageAccountingResult(
-  usagePromise: Promise<UsageAccountingResult | null> = Promise.resolve(null)
+  usagePromise: Promise<UsageAccountingResult | null> = Promise.resolve(null),
+  /** The id accounting read from the upstream response. */
+  messageId: string | null = null
 ) {
-  // Metrics are mocked, so the parsed stats never need to settle.
-  return { statsPromise: new Promise<MicrodollarUsageStats>(() => {}), usagePromise };
+  // Metrics are mocked, so the parsed stats are only what the archive reads.
+  return {
+    statsPromise: Promise.resolve({ messageId } as MicrodollarUsageStats),
+    usagePromise,
+  };
 }
 const mockedFetchEfficientAutoDecision = jest.mocked(fetchEfficientAutoDecision);
 const NO_ROUTING_USAGE = toRoutingUsageMetadata(KILO_AUTO_EFFICIENT_MODEL.id, null);
@@ -2527,6 +2532,77 @@ describe('POST /api/v1/chat/completions request handling', () => {
         });
       }
     );
+
+    it('archives the id accounting read when the client leaves before the first event', async () => {
+      let upstreamStream: ReadableStreamDefaultController<Uint8Array> | undefined;
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: new Response(
+          new ReadableStream<Uint8Array>({ start: controller => (upstreamStream = controller) }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        ),
+      });
+      mockedAccountForMicrodollarUsage.mockReturnValue(
+        usageAccountingResult(Promise.resolve(null), UPSTREAM_ID)
+      );
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      const response = await handleLlmProxyRequest(
+        makeRequest({ ...makeBody(), stream: true }) as never
+      );
+      await response.body?.cancel();
+      upstreamStream?.close();
+      await runAfterTasks();
+
+      const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+      expect(
+        JSON.parse(fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? '')
+      ).toEqual({
+        schema_version: 1,
+        usage_id: usageId,
+        created_at: expect.any(String),
+        ...decision,
+        upstream_id: UPSTREAM_ID,
+      });
+    });
+
+    it('archives the header id accounting recovered for a body that is not JSON', async () => {
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: new Response('<html>not json</html>', {
+          headers: { 'content-type': 'application/json', 'x-generation-id': UPSTREAM_ID },
+        }),
+      });
+      mockedAccountForMicrodollarUsage.mockReturnValue(
+        usageAccountingResult(Promise.resolve(null), UPSTREAM_ID)
+      );
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
+      expect(await readBody(response)).toBe('<html>not json</html>');
+      await runAfterTasks();
+
+      const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+      expect(
+        JSON.parse(fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? '').upstream_id
+      ).toBe(UPSTREAM_ID);
+    });
+
+    it('keeps the id the rewrite captured over the one accounting read', async () => {
+      upstream(false);
+      mockedAccountForMicrodollarUsage.mockReturnValue(
+        usageAccountingResult(Promise.resolve(null), 'gen-from-accounting')
+      );
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      await readBody(await handleLlmProxyRequest(makeRequest(makeBody()) as never));
+      await runAfterTasks();
+
+      const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+      expect(
+        JSON.parse(fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? '').upstream_id
+      ).toBe(UPSTREAM_ID);
+    });
 
     it.each([false, true])(
       'still returns the full response when the R2 write fails, stream=%s',

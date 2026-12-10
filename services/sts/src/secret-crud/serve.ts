@@ -543,10 +543,12 @@ async function serveSecretCrudRoutes(
     case STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH: {
       const parsed = SecretCrudApprovalChallengeRequestSchema.safeParse(body);
       if (!parsed.success) return INVALID;
-      // The challenge itself may ride the base staff scope: the bound approve-scope token
-      // can only be minted once this nonce exists. Super-admin + freshness still apply.
-      const refusal = approverRefusal(staff, deps.superAdmins, Math.floor(now() / 1000));
-      if (refusal !== null) return refused(refusal);
+      // Issuing a five-minute single-use nonce mutates no secret and records no approval,
+      // so only the super-admin allowlist gates it. Freshness is enforced on approve and
+      // reject, after the browser reaches the UTS confirmation page and runs its live
+      // passkey ceremony, which refreshes the token's auth_time and amr; requiring a
+      // fresh step-up here would refuse the very navigation that produces it.
+      if (!deps.superAdmins.includes(staff.sub)) return refused('not_super_admin');
       const approvalNonce = randomToken();
       const result = await deps.ledger.issueChallenge({
         requestId: parsed.data.requestId,

@@ -2997,10 +2997,13 @@ STS is the only side that talks to Infisical EU and the only side that decides i
 - The production approval ledger lives in `SecretCrudDO` (one EU object per environment), not
   in App Postgres, where the web app holds full DML. A request moves
   `pending_approvals` → `approved_awaiting_write` → `executed` (or `expired`/`rejected`/
-  `failed`). Every production Create/Update/Delete needs two distinct super-admin approvals:
-  neither approver may be the requester, each approver's UTS subject must sit on
-  `SECRET_CRUD_SUPER_ADMINS`, and their token must carry a passkey `amr` with `auth_time`
-  at most 10 minutes old.
+  `failed`). Every production Create/Update/Delete needs one super-admin approval from
+  someone other than the requester: the approver's UTS subject must sit on
+  `SECRET_CRUD_SUPER_ADMINS`. Issuing an approval challenge checks only that allowlist, so
+  a super-admin whose base-scope token is stale can still reach the UTS confirmation page;
+  approve and reject then enforce the fresh passkey step-up (`auth_time` at most 10
+  minutes old, passkey `amr`) on the approve-scope token minted after the UTS passkey
+  ceremony.
 - Each approval decision also consumes a single-use challenge nonce this object issues for
   that exact (request, approver) pair and the staff token's `jti`, so an approval cannot be
   replayed onto another request. The decision token itself carries a UTS-signed
@@ -3017,7 +3020,7 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   ever receives. Only redeeming that code at the browser-session mint
   produces the approve-scope token, and its binding is copied from the consumed record —
   a caller-supplied binding at the mint is refused outright. A compromised BFF therefore
-  cannot choose or alter the decision an approver confirms. The second approval opens a single-use blind-write slot of
+  cannot choose or alter the decision an approver confirms. That one approval opens a single-use blind-write slot of
   15 minutes, bound to the requester; only the slot token's SHA-256 is stored, and claiming
   the slot (or a delete) moves the row to `executing` before any Infisical call. The
   requester pastes the value once in the admin page; it transits the BFF in memory, is

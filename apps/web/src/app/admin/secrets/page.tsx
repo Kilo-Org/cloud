@@ -56,7 +56,10 @@ export default function AdminSecretsPage() {
         toast.success('Approval recorded');
         invalidateAll();
       },
-      onError: error => toast.error(errorMessage(error)),
+      onError: error => {
+        if (errorMessage(error) === 'uts_step_up_required') setReauthRequired(true);
+        toast.error(errorMessage(error));
+      },
     })
   );
   const reject = useMutation(
@@ -65,7 +68,10 @@ export default function AdminSecretsPage() {
         toast.success('Request rejected');
         invalidateAll();
       },
-      onError: error => toast.error(errorMessage(error)),
+      onError: error => {
+        if (errorMessage(error) === 'uts_step_up_required') setReauthRequired(true);
+        toast.error(errorMessage(error));
+      },
     })
   );
 
@@ -142,7 +148,7 @@ export default function AdminSecretsPage() {
           <strong>{tab === 'dev' ? 'DEV' : 'PRODUCTION'}</strong>{' '}
           {tab === 'dev'
             ? '— isolated dev environment. Self-serve CRUD is immediate and never touches production.'
-            : '— metadata only. Every change needs 2 distinct super-admin approvals; values are blind-written and can never be read here.'}
+            : '— metadata only. Every change needs 1 super-admin approval (from someone other than the requester); values are blind-written and can never be read here.'}
         </div>
         {reauthRequired ? (
           <div
@@ -481,7 +487,7 @@ function ProdTab({
     },
   });
   const submit = useMutation(
-    trpc.admin.secrets.submitRequest.mutationOptions(onDone('Request submitted (0/2 approvals)'))
+    trpc.admin.secrets.submitRequest.mutationOptions(onDone('Request submitted (0/1 approval)'))
   );
   // While any slot is open, UTS approval navigation would abandon its one-shot token.
   const hasOpenSlot = Object.values(slots).some(slot => slot.expiresAt > Date.now());
@@ -675,7 +681,7 @@ function ProdTab({
             placeholder="PR#1234"
           />
           <Button type="submit" disabled={submit.isPending || key === '' || ticketRef === ''}>
-            Submit for 2 super-admin approvals
+            Submit for super-admin approval
           </Button>
         </form>
       </section>
@@ -704,7 +710,7 @@ function ProdTab({
               {request.operation} {request.folder}/{request.key}
             </span>
             <span>
-              {request.approvals}/2 approvals · {request.status}
+              {Math.min(request.approvals, 1)}/1 approval · {request.status}
               {request.slotExpiresAt ? ` · slot until ${request.slotExpiresAt}` : ''}
             </span>
             <span className="text-xs">

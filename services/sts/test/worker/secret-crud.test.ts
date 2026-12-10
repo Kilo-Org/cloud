@@ -438,44 +438,46 @@ describe('secret-crud approval state machine', () => {
   const now = 100_000;
   const ADMINS = ['admin-1', 'admin-2', 'admin-3'] as const;
 
-  it('refuses self-approval and duplicate approvers; 1/2 is not enough, 2/2 opens the slot window', () => {
+  it('refuses self-approval; one approval from another super-admin opens the slot window', () => {
     expect(applyApproval(baseRow(), 'requester', now, ADMINS)).toEqual({
       ok: false,
       reason: 'self_approval',
     });
     const first = applyApproval(baseRow(), 'admin-1', now, ADMINS);
     if (!first.ok) throw new Error('first approval refused');
-    expect(first.row.status).toBe('pending_approvals');
-    expect(applyApproval(first.row, 'admin-1', now, ADMINS)).toEqual({
-      ok: false,
-      reason: 'duplicate_approver',
+    expect(first.fullyApproved).toBe(true);
+    expect(first.row).toMatchObject({
+      approver1Sub: 'admin-1',
+      approver1At: now,
+      approver2Sub: null,
+      approver2At: null,
     });
-    const second = applyApproval(first.row, 'admin-2', now, ADMINS);
-    if (!second.ok) throw new Error('second approval refused');
-    expect(second.row.status).toBe('approved_awaiting_write');
-    expect(second.row.slotExpiresAt).toBe(now + 15 * 60 * 1000);
+    expect(first.row.status).toBe('approved_awaiting_write');
+    expect(first.row.slotExpiresAt).toBe(now + 15 * 60 * 1000);
+    // A second approval lands on a settled row, not a duplicate vote.
+    expect(applyApproval(first.row, 'admin-2', now, ADMINS)).toEqual({
+      ok: false,
+      reason: 'request_not_pending',
+    });
   });
 
-  it('voids an approval from a super-admin removed before the second vote', () => {
-    const first = applyApproval(baseRow(), 'admin-1', now, ADMINS);
-    if (!first.ok) throw new Error('first approval refused');
-    // admin-1 is no longer an admin: admin-2 replaces their void vote, gaining no quorum.
-    const replaced = applyApproval(first.row, 'admin-2', now, ['admin-2', 'admin-3']);
-    if (!replaced.ok) throw new Error('replacement approval refused');
-    expect(replaced.fullyApproved).toBe(false);
-    expect(replaced.row).toMatchObject({
-      status: 'pending_approvals',
+  it('a live super-admin completes a legacy pending row whose first voter was removed', () => {
+    const legacy = baseRow({ approver1Sub: 'admin-1', approver1At: now });
+    // admin-1 is no longer an admin: admin-2's vote replaces their void vote and, under
+    // the one-approval quorum, completes the request instead of leaving it pending.
+    const completed = applyApproval(legacy, 'admin-2', now, ['admin-2', 'admin-3']);
+    if (!completed.ok) throw new Error('replacement approval refused');
+    expect(completed.fullyApproved).toBe(true);
+    expect(completed.row).toMatchObject({
+      status: 'approved_awaiting_write',
       approver1Sub: 'admin-2',
       approver2Sub: null,
+      approver2At: null,
     });
-    // The replacing vote is only the first; a second live admin completes the pair.
-    const second = applyApproval(replaced.row, 'admin-3', now, ['admin-2', 'admin-3']);
-    if (!second.ok) throw new Error('second approval refused');
-    expect(second.fullyApproved).toBe(true);
-    expect(second.row.status).toBe('approved_awaiting_write');
+    expect(completed.row.slotExpiresAt).toBe(now + 15 * 60 * 1000);
   });
 
-  it('refuses every execution path once one approver leaves the allowlist', () => {
+  it('refuses every execution path once a recorded approver leaves the allowlist', () => {
     const approved = baseRow({
       status: 'approved_awaiting_write',
       approver1Sub: 'admin-1',
@@ -501,6 +503,29 @@ describe('secret-crud approval state machine', () => {
       slotExpiresAt: now + 15 * 60 * 1000,
     });
     expect(applyClaimDelete(deleteApproved, 'requester', now, 'attempt-1', onlyAdmin2)).toEqual({
+      ok: false,
+      reason: 'approver_revoked',
+    });
+    // The same refusal binds a row approved under the one-approval quorum, where the
+    // sole approver is the only recorded vote.
+    const soleApproved = baseRow({
+      status: 'approved_awaiting_write',
+      approver1Sub: 'admin-1',
+      approver2Sub: null,
+      slotExpiresAt: now + 15 * 60 * 1000,
+    });
+    expect(applyOpenSlot(soleApproved, 'requester', 'hash', now, onlyAdmin2)).toEqual({
+      ok: false,
+      reason: 'approver_revoked',
+    });
+    const soleDelete = baseRow({
+      operation: 'delete',
+      status: 'approved_awaiting_write',
+      approver1Sub: 'admin-1',
+      approver2Sub: null,
+      slotExpiresAt: now + 15 * 60 * 1000,
+    });
+    expect(applyClaimDelete(soleDelete, 'requester', now, 'attempt-1', onlyAdmin2)).toEqual({
       ok: false,
       reason: 'approver_revoked',
     });
@@ -651,15 +676,18 @@ describe('secret-crud approval state machine', () => {
     });
   });
 
-  it('expires a pending request after 72h, and one whose lone first approval aged 24h', () => {
+  it('expires a pending request after 72h, with no shorter lone-approval expiry', () => {
     const pending = baseRow({ createdAt: now });
     expect(expireIfStale(pending, now + 72 * 60 * 60 * 1000).status).toBe('expired');
     expect(expireIfStale(pending, now + 72 * 60 * 60 * 1000 - 1).status).toBe('pending_approvals');
+    // A legacy pending row carrying one early vote stays live until the same 72h bound.
     const first = baseRow({ createdAt: now, approver1Sub: 'admin-1', approver1At: now });
-    expect(expireIfStale(first, now + 24 * 60 * 60 * 1000).status).toBe('expired');
-    expect(expireIfStale(first, now + 24 * 60 * 60 * 1000 - 1).status).toBe('pending_approvals');
-    // An approval landing after either boundary is refused as no longer pending.
-    expect(applyApproval(first, 'admin-2', now + 24 * 60 * 60 * 1000, ADMINS)).toEqual({
+    expect(expireIfStale(first, now + 24 * 60 * 60 * 1000).status).toBe('pending_approvals');
+    const completed = applyApproval(first, 'admin-2', now + 24 * 60 * 60 * 1000, ADMINS);
+    if (!completed.ok) throw new Error('approval after 24h refused');
+    expect(completed.row.status).toBe('approved_awaiting_write');
+    // An approval landing at the 72h boundary is refused as no longer pending.
+    expect(applyApproval(first, 'admin-2', now + 72 * 60 * 60 * 1000, ADMINS)).toEqual({
       ok: false,
       reason: 'request_not_pending',
     });
@@ -1300,7 +1328,7 @@ describe('secret-crud serve flow', () => {
     ).resolves.toEqual({ status: 'refused', reason: 'not_staff' });
   });
 
-  it('runs submit -> 2/2 approvals -> blind write -> executed, and refuses slot reuse', async () => {
+  it('runs submit -> 1/1 approval -> blind write -> executed, and refuses slot reuse', async () => {
     const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
     const d = deps(entries);
     const submitted = await serveSecretCrud(
@@ -1329,15 +1357,15 @@ describe('secret-crud serve flow', () => {
     });
 
     const one = await approveVia(d, 'admin-1', requestId);
-    if (one.status !== 'ok') throw new Error(`first approval failed: ${JSON.stringify(one)}`);
+    if (one.status !== 'ok') throw new Error(`approval failed: ${JSON.stringify(one)}`);
     expect(one.request?.approvals).toBe(1);
-    await expect(approveVia(d, 'admin-1', requestId)).resolves.toEqual({
+    expect(one.request?.status).toBe('approved_awaiting_write');
+    expect(one.fullyApproved).toBe(true);
+    // The request already settled: any further approval is refused as not pending.
+    await expect(approveVia(d, 'admin-2', requestId)).resolves.toEqual({
       status: 'refused',
-      reason: 'duplicate_approver',
+      reason: 'request_not_pending',
     });
-    const two = await approveVia(d, 'admin-2', requestId);
-    if (two.status !== 'ok') throw new Error('second approval failed');
-    expect(two.request?.status).toBe('approved_awaiting_write');
 
     const slot = await serveSecretCrud(
       STS_SECRET_CRUD_OPEN_SLOT_PATH,
@@ -1385,7 +1413,6 @@ describe('secret-crud serve flow', () => {
     }
     const requestId2 = resubmitted.request.id;
     await approveVia(d, 'admin-1', requestId2);
-    await approveVia(d, 'admin-2', requestId2);
     const slot2 = await serveSecretCrud(
       STS_SECRET_CRUD_OPEN_SLOT_PATH,
       { requestId: requestId2 },
@@ -1456,7 +1483,6 @@ describe('secret-crud serve flow', () => {
     }
     const requestId = submitted.request.id;
     await approveVia(d, 'admin-1', requestId);
-    await approveVia(d, 'admin-2', requestId);
     const slot = await serveSecretCrud(
       STS_SECRET_CRUD_OPEN_SLOT_PATH,
       { requestId },
@@ -1525,7 +1551,6 @@ describe('secret-crud serve flow', () => {
     }
     const requestId = submitted.request.id;
     await approveVia(d, 'admin-1', requestId);
-    await approveVia(d, 'admin-2', requestId);
     const slot = await serveSecretCrud(
       STS_SECRET_CRUD_OPEN_SLOT_PATH,
       { requestId },
@@ -1583,7 +1608,6 @@ describe('secret-crud serve flow', () => {
     }
     const requestId = submitted.request.id;
     await approveVia(d, 'admin-1', requestId);
-    await approveVia(d, 'admin-2', requestId);
     const slot = await serveSecretCrud(
       STS_SECRET_CRUD_OPEN_SLOT_PATH,
       { requestId },
@@ -1656,12 +1680,30 @@ describe('secret-crud serve flow', () => {
         STS_SECRET_CRUD_APPROVE_PATH,
         { requestId, approvalNonce: nonce },
         {
-          ...staff('admin-2', 'sts:secret-crud.approve'),
+          ...staff('admin-1', 'sts:secret-crud.approve'),
           decisionBinding: { action: 'secret_crud_approve', request_id: requestId, nonce },
         },
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'approval_challenge_invalid' });
+    // One approval settled that request, so the jti replay runs on a second pending one.
+    const resubmitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'config_fix',
+        ticketRef: 'PR#5',
+      },
+      staff('requester-replay'),
+      d
+    );
+    if (resubmitted.status !== 'ok' || resubmitted.request === undefined) {
+      throw new Error('replay resubmit failed');
+    }
+    const requestId2 = resubmitted.request.id;
     // A fresh challenge but the same staff-token jti is a replay.
     const admin2SameJti: StaffIdentity = {
       ...staff('admin-2'),
@@ -1669,7 +1711,7 @@ describe('secret-crud serve flow', () => {
     };
     const challenge2 = await serveSecretCrud(
       STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
-      { requestId, decision: 'approve' },
+      { requestId: requestId2, decision: 'approve' },
       admin2SameJti,
       d
     );
@@ -1679,13 +1721,13 @@ describe('secret-crud serve flow', () => {
     await expect(
       serveSecretCrud(
         STS_SECRET_CRUD_APPROVE_PATH,
-        { requestId, approvalNonce: challenge2.approvalNonce },
+        { requestId: requestId2, approvalNonce: challenge2.approvalNonce },
         {
           ...admin2SameJti,
           scope: 'sts:secret-crud.approve',
           decisionBinding: {
             action: 'secret_crud_approve',
-            request_id: requestId,
+            request_id: requestId2,
             nonce: challenge2.approvalNonce,
           },
         },
@@ -1714,7 +1756,6 @@ describe('secret-crud serve flow', () => {
     }
     const requestId = submitted.request.id;
     await approveVia(d, 'admin-1', requestId);
-    await approveVia(d, 'admin-2', requestId);
     // A super-admin who is not the requester cannot execute the delete.
     await expect(
       serveSecretCrud(STS_SECRET_CRUD_EXECUTE_DELETE_PATH, { requestId }, staff('admin-1'), d)
@@ -1793,7 +1834,6 @@ describe('secret-crud serve flow', () => {
       throw new Error(`delete submit failed: ${JSON.stringify(submitted)}`);
     }
     await approveVia(d, 'admin-1', submitted.request.id);
-    await approveVia(d, 'admin-2', submitted.request.id);
     return submitted.request.id;
   }
 
@@ -2285,7 +2325,6 @@ describe('secret-crud serve flow', () => {
       authTimeSeconds: Math.floor(currentNow / 1000) - 30,
     });
     await approveVia(d, 'admin-1', requestId, pastStaff('admin-1'));
-    await approveVia(d, 'admin-2', requestId, pastStaff('admin-2'));
     const claimed = await d.ledger.claimDelete({
       requestId,
       requesterSub: 'requester-delete',
@@ -2417,7 +2456,6 @@ describe('secret-crud serve flow', () => {
     }
     const requestId = submitted.request.id;
     await approveVia(d, 'admin-1', requestId);
-    await approveVia(d, 'admin-2', requestId);
     // A wrong slot token must learn nothing about whether the value duplicates /shared.
     await expect(
       serveSecretCrud(
@@ -2462,6 +2500,85 @@ describe('secret-crud serve flow', () => {
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'scope_mismatch' });
+  });
+
+  it('a stale or non-passkey super-admin may open a challenge but never decide on it', async () => {
+    const d = deps([]);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'config_fix',
+        ticketRef: 'PR#43',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('stale step-up submit failed');
+    }
+    const requestId = submitted.request.id;
+    const staleAuthTime = Math.floor(NOW / 1000) - 11 * 60;
+    const stale = (sub: string): StaffIdentity => ({
+      ...staff(sub),
+      authTimeSeconds: staleAuthTime,
+    });
+
+    // The allowlist still gates the challenge, however fresh or stale the caller.
+    for (const outsider of [staff('requester-delete'), stale('requester-delete')]) {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+          { requestId, decision: 'approve' },
+          outsider,
+          d
+        )
+      ).resolves.toEqual({ status: 'refused', reason: 'not_super_admin' });
+    }
+
+    // A super-admin whose base token predates the UTS passkey ceremony gets a nonce, so
+    // the browser can reach the confirmation page; the decision itself stays refused
+    // until the approve-scope token carries a fresh passkey step-up.
+    const decisions = [
+      { path: STS_SECRET_CRUD_APPROVE_PATH, decision: 'approve', action: 'secret_crud_approve' },
+      { path: STS_SECRET_CRUD_REJECT_PATH, decision: 'reject', action: 'secret_crud_reject' },
+    ] as const;
+    for (const { path, decision, action } of decisions) {
+      for (const identity of [stale('admin-1'), { ...staff('admin-2'), amr: ['sso'] }]) {
+        const challenge = await serveSecretCrud(
+          STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+          { requestId, decision },
+          identity,
+          d
+        );
+        if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
+          throw new Error(`stale challenge refused: ${JSON.stringify(challenge)}`);
+        }
+        expect(challenge.request?.status).toBe('pending_approvals');
+        await expect(
+          serveSecretCrud(
+            path,
+            { requestId, approvalNonce: challenge.approvalNonce },
+            {
+              ...identity,
+              scope: 'sts:secret-crud.approve',
+              decisionBinding: { action, request_id: requestId, nonce: challenge.approvalNonce },
+            },
+            d
+          )
+        ).resolves.toEqual({ status: 'refused', reason: 'step_up_stale' });
+      }
+    }
+
+    // The refused decisions moved nothing: a fresh passkey approval still completes it.
+    const approved = await approveVia(d, 'admin-1', requestId);
+    if (approved.status !== 'ok') {
+      throw new Error(`fresh approval failed: ${JSON.stringify(approved)}`);
+    }
+    expect(approved.request?.status).toBe('approved_awaiting_write');
   });
 
   it('an approve-scope token never reaches a base staff route, before or after spending it', async () => {
@@ -2528,7 +2645,7 @@ describe('secret-crud serve flow', () => {
     await refusedEverywhere();
   });
 
-  it('a super-admin removed between votes never completes quorum', async () => {
+  it('a super-admin removed after approving blocks the slot', async () => {
     const d = deps([]);
     const submitted = await serveSecretCrud(
       STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
@@ -2547,50 +2664,26 @@ describe('secret-crud serve flow', () => {
       throw new Error('submit failed');
     }
     const requestId = submitted.request.id;
-    const first = await approveVia(d, 'admin-1', requestId);
-    if (first.status !== 'ok') throw new Error('first approval failed');
+    const approved = await approveVia(d, 'admin-1', requestId);
+    if (approved.status !== 'ok') throw new Error('approval failed');
+    expect(approved.request?.status).toBe('approved_awaiting_write');
     // The ledger's own allowlist decides: drive it with a deployment whose list no longer
-    // holds admin-1, so admin-2's vote replaces the void vote instead of completing quorum.
-    const approveDirect = async (superAdmins: string, approverSub: string) => {
-      const nonceHash = await sha256Hex(`nonce-${approverSub}-${requestId}`);
-      return runInDurableObject(getSecretCrudStub(env, config), async (_instance, state) => {
-        const ledger = new SecretCrudDO(state, { ...env, SECRET_CRUD_SUPER_ADMINS: superAdmins });
-        const issued = await ledger.issueChallenge({
-          requestId,
-          approverSub,
-          decision: 'approve',
-          nonceHash,
-          now: Date.now(),
-        });
-        if (!issued.ok) return issued;
-        return ledger.approve({
-          requestId,
-          approverSub,
-          nonceHash,
-          staffJti: `jti-${approverSub}-${requestId}`,
-          now: Date.now(),
-        });
-      });
-    };
-    const replacing = await approveDirect('admin-2,admin-3', 'admin-2');
-    if (!replacing.ok) throw new Error('replacing approval failed');
-    expect(replacing.request.status).toBe('pending_approvals');
-    expect(replacing.request.approvals).toBe(1);
-    const completing = await approveDirect('admin-2,admin-3', 'admin-3');
-    if (!completing.ok) throw new Error('completing approval failed');
-    expect(completing.request.status).toBe('approved_awaiting_write');
-    // Removing a recorded approver after quorum blocks the slot.
-    const opened = await runInDurableObject(
-      getSecretCrudStub(env, config),
-      async (_instance, state) =>
-        new SecretCrudDO(state, { ...env, SECRET_CRUD_SUPER_ADMINS: 'admin-1,admin-3' }).openSlot({
+    // holds the sole approver, then with one that still does.
+    const openSlotWith = (superAdmins: string) =>
+      runInDurableObject(getSecretCrudStub(env, config), async (_instance, state) =>
+        new SecretCrudDO(state, { ...env, SECRET_CRUD_SUPER_ADMINS: superAdmins }).openSlot({
           requestId,
           requesterSub: 'requester-serve',
           slotTokenHash: 'slot-hash',
           now: Date.now(),
         })
-    );
-    expect(opened).toEqual({ ok: false, reason: 'approver_revoked' });
+      );
+    await expect(openSlotWith('admin-2,admin-3')).resolves.toEqual({
+      ok: false,
+      reason: 'approver_revoked',
+    });
+    const opened = await openSlotWith('admin-1,admin-3');
+    expect(opened.ok).toBe(true);
   });
 
   it('a reject from a super-admin outside the ledger allowlist is refused', async () => {
@@ -2696,7 +2789,6 @@ describe('secret-crud serve flow', () => {
     }
     const requestId = submitted.request.id;
     await approveVia(d, 'admin-1', requestId);
-    await approveVia(d, 'admin-2', requestId);
     const slot = await serveSecretCrud(
       STS_SECRET_CRUD_OPEN_SLOT_PATH,
       { requestId },
@@ -2781,7 +2873,6 @@ environmentGrants:
     const d = deps([]);
     d.policies = aliasIndex.forEnvironment('production');
     await approveVia(d, 'admin-1', requestId);
-    await approveVia(d, 'admin-2', requestId);
     const slot = await serveSecretCrud(
       STS_SECRET_CRUD_OPEN_SLOT_PATH,
       { requestId },
@@ -2944,7 +3035,6 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
     const requestId = submitted.request.id;
     expect(submitted.request).not.toHaveProperty('rejectedBySub');
     await approveVia(d, 'admin-1', requestId);
-    await approveVia(d, 'admin-2', requestId);
     const slot = await serveSecretCrud(
       STS_SECRET_CRUD_OPEN_SLOT_PATH,
       { requestId },

@@ -432,6 +432,7 @@ describe('parseMessagesMicrodollarUsageFromStream', () => {
         captureEnkryptReport: jest.fn(),
         captureByokFailoverAttempts: jest.fn(),
         captureUpstreamId: jest.fn(),
+        captureUpstreamIdFallback: jest.fn(),
         waitFor: jest.fn(),
       }
     ).then(result => {

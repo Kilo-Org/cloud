@@ -14,7 +14,30 @@ const LOG_SOURCE = 'upstream-id';
 export type UpstreamIdCapture = {
   /** Only the first id is kept. */
   captureUpstreamId: (upstreamId: string) => void;
+  /**
+   * The id usage accounting read from the upstream response, which the client-facing rewrite may
+   * never have seen, such as when the client left first. Awaited at upload time, and only when
+   * `captureUpstreamId` was not called by then.
+   */
+  captureUpstreamIdFallback: (upstreamId: Promise<string | null | undefined>) => void;
 };
+
+/**
+ * Holds the fallback id promise so that a rejection never goes unhandled, and reads it at upload
+ * time. A rejected or empty fallback is no id.
+ */
+export function createUpstreamIdFallback() {
+  let fallback: Promise<string | undefined> | undefined;
+  return {
+    capture(upstreamId: Promise<string | null | undefined>) {
+      fallback = upstreamId.then(
+        id => id || undefined,
+        () => undefined
+      );
+    },
+    read: async () => await fallback,
+  };
+}
 
 /**
  * A `<usage_id>.json` object in the AI provider metadata bucket for a request that has no routing
@@ -39,26 +62,30 @@ export function createUpstreamIdArchive(usageId: string): UpstreamIdCapture | un
   const bucket = aiProviderMetadataBucketName(LOG_SOURCE);
   if (!bucket) return undefined;
   let upstreamId: string | undefined;
+  const fallback = createUpstreamIdFallback();
   const createdAt = new Date().toISOString();
   scheduleAiProviderMetadataArchive({
     bucket,
     logSource: LOG_SOURCE,
     logContext: { usageId },
     key: aiProviderMetadataKey(usageId),
-    body: () =>
-      upstreamId === undefined
+    body: async () => {
+      upstreamId ??= await fallback.read();
+      return upstreamId === undefined
         ? null
         : JSON.stringify({
             schema_version: 1,
             usage_id: usageId,
             created_at: createdAt,
             upstream_id: upstreamId,
-          } satisfies UpstreamIdRecord),
+          } satisfies UpstreamIdRecord);
+    },
   });
   return {
     captureUpstreamId(id) {
       upstreamId ??= id;
     },
+    captureUpstreamIdFallback: fallback.capture,
   };
 }
 

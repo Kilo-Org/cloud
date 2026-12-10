@@ -733,6 +733,45 @@ describe('upstream id', () => {
     expect(archivedRecord()).not.toHaveProperty('upstream_id');
   });
 
+  describe('fallback from usage accounting', () => {
+    test('is archived when nothing else captured an id', async () => {
+      const capture = createAiProviderMetadataCapture(USAGE_ID);
+      capture?.captureRoutingDecision(decision);
+      capture?.captureUpstreamIdFallback(Promise.resolve('gen-from-accounting'));
+
+      await runScheduledUpload();
+
+      expect(archivedRecord().upstream_id).toBe('gen-from-accounting');
+    });
+
+    test('yields to an id the rewrite captured, without being awaited', async () => {
+      const capture = createAiProviderMetadataCapture(USAGE_ID);
+      capture?.captureRoutingDecision(decision);
+      capture?.captureUpstreamId('gen-from-rewrite');
+      // A fallback that never settles would hang the upload if it were awaited.
+      capture?.captureUpstreamIdFallback(new Promise(() => {}));
+
+      await runScheduledUpload();
+
+      expect(archivedRecord().upstream_id).toBe('gen-from-rewrite');
+    });
+
+    test.each([
+      ['rejects', () => Promise.reject(new Error('gen-secret-id'))],
+      ['has no id', () => Promise.resolve(null)],
+      ['has an empty id', () => Promise.resolve('')],
+    ])('archives the decision without an upstream id when it %s', async (_name, fallback) => {
+      const capture = createAiProviderMetadataCapture(USAGE_ID);
+      capture?.captureRoutingDecision(decision);
+      capture?.captureUpstreamIdFallback(fallback());
+
+      await runScheduledUpload();
+
+      expect(archivedRecord()).not.toHaveProperty('upstream_id');
+      expect(errorExceptInTest).not.toHaveBeenCalled();
+    });
+  });
+
   test('does not by itself schedule an archive', () => {
     createAiProviderMetadataCapture(USAGE_ID)?.captureUpstreamId('gen-only');
 

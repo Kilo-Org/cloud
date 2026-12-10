@@ -4463,7 +4463,10 @@ describe('response ids', () => {
       test.each([false, true])(
         'returns the logging usage id and reports the upstream id, stream=%s',
         async isStream => {
-          const upstreamIdCapture = { captureUpstreamId: jest.fn() };
+          const upstreamIdCapture = {
+            captureUpstreamId: jest.fn(),
+            captureUpstreamIdFallback: jest.fn(),
+          };
           const logging = makeLogging({ usage_id: USAGE_ID });
           const result = await rewriteModelResponse({
             upstreamIdCapture,

@@ -72,6 +72,69 @@ describe('createUpstreamIdArchive', () => {
     });
   });
 
+  describe('fallback from usage accounting', () => {
+    test('is archived when nothing else captured an id', async () => {
+      const capture = createUpstreamIdArchive(USAGE_ID);
+      capture?.captureUpstreamIdFallback(Promise.resolve('gen-from-accounting'));
+
+      await runScheduledUpload();
+
+      expect(JSON.parse(fakeR2.objects.get(OBJECT_KEY) ?? '')).toMatchObject({
+        usage_id: USAGE_ID,
+        upstream_id: 'gen-from-accounting',
+      });
+    });
+
+    test('is awaited at upload time, after the response', async () => {
+      const capture = createUpstreamIdArchive(USAGE_ID);
+      const { promise, resolve } = Promise.withResolvers<string>();
+      capture?.captureUpstreamIdFallback(promise);
+      const upload = runScheduledUpload();
+      resolve('gen-late');
+      await upload;
+
+      expect(JSON.parse(fakeR2.objects.get(OBJECT_KEY) ?? '').upstream_id).toBe('gen-late');
+    });
+
+    test('yields to an id the rewrite captured, without being awaited', async () => {
+      const capture = createUpstreamIdArchive(USAGE_ID);
+      capture?.captureUpstreamId('gen-from-rewrite');
+      // A fallback that never settles would hang the upload if it were awaited.
+      capture?.captureUpstreamIdFallback(new Promise(() => {}));
+
+      await runScheduledUpload();
+
+      expect(JSON.parse(fakeR2.objects.get(OBJECT_KEY) ?? '').upstream_id).toBe('gen-from-rewrite');
+    });
+
+    test.each([
+      ['rejects', () => Promise.reject(new Error('gen-secret-id'))],
+      ['has no id', () => Promise.resolve(undefined)],
+      ['has a null id', () => Promise.resolve(null)],
+    ])('uploads nothing when it %s', async (_name, fallback) => {
+      const capture = createUpstreamIdArchive(USAGE_ID);
+      capture?.captureUpstreamIdFallback(fallback());
+
+      await runScheduledUpload();
+
+      expect(fakeR2.send).not.toHaveBeenCalled();
+      expect(errorExceptInTest).not.toHaveBeenCalled();
+    });
+
+    test('a rejection nobody reads is not an unhandled rejection', async () => {
+      const unhandled = jest.fn();
+      process.on('unhandledRejection', unhandled);
+      const capture = createUpstreamIdArchive(USAGE_ID);
+      capture?.captureUpstreamId('gen-from-rewrite');
+      capture?.captureUpstreamIdFallback(Promise.reject(new Error('boom')));
+      await runScheduledUpload();
+      await new Promise(resolve => setImmediate(resolve));
+      process.off('unhandledRejection', unhandled);
+
+      expect(unhandled).not.toHaveBeenCalled();
+    });
+  });
+
   test('archives a record that parses with the schema', async () => {
     const capture = createUpstreamIdArchive(USAGE_ID);
     capture?.captureUpstreamId('gen-upstream');

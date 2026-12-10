@@ -703,8 +703,8 @@ async function serveSecretCrudRoutes(
             refused(written.status === 'conflict' ? 'already_exists' : 'not_found')
           );
         }
-        if (written.status !== 'ok') {
-          // Outcome unknown: never retry blindly. The requester files a fresh request.
+        if (written.status === 'unreachable') {
+          mutationOutcome = written.mutationOutcome ?? 'unknown';
           return await settleFailed(
             settlement,
             UNAVAILABLE,
@@ -943,13 +943,15 @@ async function serveSecretCrudRoutes(
         });
         if (deleted.status === 'not_found') return release(refused('not_found'));
         if (deleted.status === 'conflict') return release(refused('already_exists'));
-        if (deleted.status !== 'ok')
+        if (deleted.status === 'unreachable') {
+          mutationOutcome = deleted.mutationOutcome ?? 'unknown';
           return await settleFailed(
             settlement,
             UNAVAILABLE,
             'infisical_unavailable',
             mutationOutcome
           );
+        }
         const settled = await settleExecuted(deps, {
           requestId: parsed.data.requestId,
           requesterSub: staff.sub,

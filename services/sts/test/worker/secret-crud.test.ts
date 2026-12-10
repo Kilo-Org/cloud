@@ -2192,7 +2192,7 @@ describe('secret-crud serve flow', () => {
     d.client.writeSecretForCrud = async () => ({
       status: 'unreachable',
       detail: 'manager request timed out',
-      uncertain: true,
+      mutationOutcome: 'unknown',
     });
     const requestId = await approvedDelete(d, '/workloads/fly-app', 'UNCERTAIN_KEY');
     await expect(
@@ -3160,65 +3160,77 @@ describe('secret-crud serve flow', () => {
     ).resolves.toEqual({ status: 'refused', reason: 'incomplete_visibility' });
   });
 
-  it('settlement outcome: a real write claim requires a subject and reports an unknown result', async () => {
-    const d = deps([]);
-    const stub = getSecretCrudStub(env, config);
-    const requester = staff('requester-serve');
-    const requestId = crypto.randomUUID();
-    await expect(
-      stub.submit({
-        id: requestId,
-        operation: 'update',
-        folder: '/workloads/fly-app',
-        key: 'APP_SECRET',
-        reasonCode: 'config_fix',
-        ticketRef: 'PR#42',
-        requesterSub: requester.sub,
-        now: Date.now(),
-      })
-    ).resolves.toMatchObject({ ok: true });
-    await approveVia(d, 'admin-1', requestId);
-    await approveVia(d, 'admin-2', requestId);
-    const slot = await serveSecretCrud(STS_SECRET_CRUD_OPEN_SLOT_PATH, { requestId }, requester, d);
-    if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('slot failed');
-    d.ledger = ledgerWith(stub, {
-      markFailed: params =>
-        runInDurableObject(stub, (_instance, state) =>
-          new SecretCrudDO(state, { ...env, CRUD_MANAGER_IDENTITY_ID: '' }).markFailed(params)
-        ),
-    });
-    if (d.client === null) throw new Error('missing CRUD client');
-    let subjectlessTarget: unknown;
-    let subjectlessSettlement: unknown;
-    d.client.writeSecretForCrud = async () => {
-      await runInDurableObject(stub, async instance => {
-        const now = Date.now();
-        subjectlessTarget = await Reflect.apply(instance.target, instance, [{ requestId, now }]);
-        subjectlessSettlement = await Reflect.apply(instance.markExecuted, instance, [
-          { requestId, now, infisicalVersion: null },
-        ]);
-      });
-      return { status: 'unreachable', detail: 'write reply was lost', uncertain: true };
-    };
-    await expect(
-      serveSecretCrud(
-        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
-        {
-          requestId,
-          slotToken: slot.slotToken,
-          value: 'new-value',
-          acknowledgeDuplicateOfShared: false,
-        },
+  it.each(['unknown', 'not_applied'] as const)(
+    'settlement outcome: a real write claim requires a subject and reports %s',
+    async mutationOutcome => {
+      const d = deps([]);
+      const stub = getSecretCrudStub(env, config);
+      const requester = staff('requester-serve');
+      const requestId = crypto.randomUUID();
+      await expect(
+        stub.submit({
+          id: requestId,
+          operation: 'update',
+          folder: '/workloads/fly-app',
+          key: 'APP_SECRET',
+          reasonCode: 'config_fix',
+          ticketRef: 'PR#42',
+          requesterSub: requester.sub,
+          now: Date.now(),
+        })
+      ).resolves.toMatchObject({ ok: true });
+      await approveVia(d, 'admin-1', requestId);
+      await approveVia(d, 'admin-2', requestId);
+      const slot = await serveSecretCrud(
+        STS_SECRET_CRUD_OPEN_SLOT_PATH,
+        { requestId },
         requester,
         d
-      )
-    ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
-    expect(subjectlessTarget).toBeNull();
-    expect(subjectlessSettlement).toEqual({ ok: false, reason: 'not_staff' });
-  });
+      );
+      if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('slot failed');
+      d.ledger = ledgerWith(stub, {
+        markFailed: params =>
+          runInDurableObject(stub, (_instance, state) =>
+            new SecretCrudDO(state, { ...env, CRUD_MANAGER_IDENTITY_ID: '' }).markFailed(params)
+          ),
+      });
+      if (d.client === null) throw new Error('missing CRUD client');
+      let subjectlessTarget: unknown;
+      let subjectlessSettlement: unknown;
+      d.client.writeSecretForCrud = async () => {
+        await runInDurableObject(stub, async instance => {
+          const now = Date.now();
+          subjectlessTarget = await Reflect.apply(instance.target, instance, [{ requestId, now }]);
+          subjectlessSettlement = await Reflect.apply(instance.markExecuted, instance, [
+            { requestId, now, infisicalVersion: null },
+          ]);
+        });
+        return { status: 'unreachable', detail: 'write unavailable', mutationOutcome };
+      };
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+          {
+            requestId,
+            slotToken: slot.slotToken,
+            value: 'new-value',
+            acknowledgeDuplicateOfShared: false,
+          },
+          requester,
+          d
+        )
+      ).resolves.toEqual(
+        mutationOutcome === 'not_applied'
+          ? { status: 'not_configured' }
+          : { status: 'unavailable', retryAfterSeconds: 30 }
+      );
+      expect(subjectlessTarget).toBeNull();
+      expect(subjectlessSettlement).toEqual({ ok: false, reason: 'not_staff' });
+    }
+  );
 
-  it.each(['unreachable', 'rejected'] as const)(
-    'settlement outcome: an uncertain delete stays unavailable when the %s call cannot settle',
+  it.each(['unknown', 'not_applied', 'rejected'] as const)(
+    'settlement outcome: delete response preserves the %s outcome after a settlement refusal',
     async outcome => {
       const d = deps([]);
       d.axiomToken = 'fixture';
@@ -3233,7 +3245,7 @@ describe('secret-crud serve flow', () => {
       if (d.client === null) throw new Error('missing CRUD client');
       d.client.deleteSecretForCrud = async () => {
         if (outcome === 'rejected') throw new Error('delete reply was lost');
-        return { status: 'unreachable', detail: 'delete reply was lost', uncertain: true };
+        return { status: 'unreachable', detail: 'delete unavailable', mutationOutcome: outcome };
       };
       const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
       stubAxiomOk();
@@ -3245,7 +3257,11 @@ describe('secret-crud serve flow', () => {
             staff('requester-delete'),
             d
           )
-        ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+        ).resolves.toEqual(
+          outcome === 'not_applied'
+            ? { status: 'not_configured' }
+            : { status: 'unavailable', retryAfterSeconds: 30 }
+        );
         expect(deleted).toHaveBeenCalledOnce();
       } finally {
         vi.unstubAllGlobals();
@@ -4105,7 +4121,7 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
     d.client.writeSecretForCrud = async () => ({
       status: 'unreachable',
       detail: 'manager request timed out',
-      uncertain: true,
+      mutationOutcome: 'unknown',
     });
     await expect(
       serveSecretCrud(

@@ -2434,6 +2434,8 @@
       "branchListIncomplete": "Only some branches are shown. The repository has more branches than this list can include.",
       "branchPlaceholder": "Select a branch",
       "runOnWithTarget": "Run on: {{target}}",
+      "personalCloudComputeBilling": "Starting January 5, 2027, Kilo charges for compute when you run a personal Cloud Agent session on Kilo's servers. Model inference is billed separately.",
+      "viewComputePricing": "View compute pricing",
       "environment": "Environment",
       "cloudEnvironment": "Cloud environment",
       "couldNotLoadEnvironment": "Couldn't load your environment",

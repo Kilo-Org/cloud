@@ -18,6 +18,7 @@ import {
 } from '@/components/agents/new-session-prompt-fit';
 import { NewSessionRepositorySection } from '@/components/agents/new-session-repository-section';
 import { NewSessionRunTarget } from '@/components/agents/new-session-run-target';
+import { PersonalCloudComputeNotice } from '@/components/agents/personal-cloud-compute-notice';
 import { NewSessionStartButton } from '@/components/agents/new-session-start-button';
 import { NewSessionRemoteSpawnFailure } from '@/components/agents/new-session-remote-spawn-failure';
 import { KeyboardLiftView } from '@/components/keyboard-lift-view';
@@ -332,6 +333,7 @@ export function NewSessionConfigureForm({
           pendingComputer={pendingComputer}
           disabled={isStarting}
         />
+        {!isRemote && organizationId === undefined ? <PersonalCloudComputeNotice /> : null}
       </View>
 
       {isRemote ? (

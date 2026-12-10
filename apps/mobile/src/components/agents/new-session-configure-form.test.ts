@@ -16,6 +16,7 @@ import { remoteSpawnInstanceDisconnectedNote } from '@/lib/remote-submit-outcome
 import { OrganizationPlanRefusal } from '@/components/organization/plan-refusal';
 import { FormFieldLabel } from '@/components/ui/form-field-label';
 import { NewSessionProfileRow } from './new-session-environment-row';
+import { PersonalCloudComputeNotice } from './personal-cloud-compute-notice';
 
 import { i18n as appI18n } from '@/i18n';
 import type * as ReactI18next from 'react-i18next';
@@ -120,6 +121,14 @@ vi.mock('@/components/agents/new-session-repository-section', () => ({
 
 vi.mock('@/components/agents/new-session-run-target', () => ({
   NewSessionRunTarget: 'NewSessionRunTarget',
+}));
+
+const storefront = vi.hoisted(() => ({ canLink: false }));
+vi.mock('@/lib/billing/external-purchase-link', () => ({
+  useCanLinkExternalPurchase: () => storefront.canLink,
+}));
+vi.mock('@/components/organization/external-billing-link', () => ({
+  ExternalBillingLink: 'ExternalBillingLink',
 }));
 
 vi.mock('@/components/agents/folder-selector', () => ({
@@ -380,6 +389,30 @@ function defaultProps() {
 }
 
 describe('NewSessionConfigureForm', () => {
+  it.each([
+    { organizationId: undefined, runOnInstance: null, pendingComputer: false, visible: true },
+    { organizationId: 'org-1', runOnInstance: null, pendingComputer: false, visible: false },
+    { organizationId: undefined, runOnInstance: INSTANCE, pendingComputer: false, visible: false },
+    { organizationId: undefined, runOnInstance: null, pendingComputer: true, visible: false },
+  ])('shows personal compute pricing only for a personal cloud start: %j', async testCase => {
+    const { NewSessionConfigureForm: renderForm } = await import('./new-session-configure-form');
+    const { visible, ...target } = testCase;
+    const element = renderForm({ ...defaultProps(), ...target });
+    expect(findElementByComponent(element, PersonalCloudComputeNotice) !== null).toBe(visible);
+  });
+
+  it.each([false, true])('keeps the billing disclosure when linking is allowed=%s', canLink => {
+    storefront.canLink = canLink;
+    const renderNotice = PersonalCloudComputeNotice;
+    const notice = renderNotice();
+    expect(findTextContent(notice, text => text.includes('January 5, 2027'))).toBe(true);
+    expect(findTextContent(notice, text => text.includes('inference is billed separately'))).toBe(
+      true
+    );
+    const link = findElementByType(notice, 'ExternalBillingLink');
+    expect(link?.url).toBe(canLink ? 'https://kilo.ai/pricing#cloud-compute-pricing' : undefined);
+  });
+
   it.each([false, true])(
     'passes the target state to the run-target block while fetching=%s',
     async isFetchingInstances => {

@@ -328,6 +328,8 @@ describe('UTS browser session routes', () => {
       expect(response.status).toBe(404);
       expect(response.headers.get('location')).toBeNull();
       expect(response.headers.getSetCookie()).toEqual([]);
+      expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(await response.text()).toContain('Sign-in is not available');
     } finally {
       if (prior === undefined) delete process.env.UTS_BROWSER_SESSIONS;
       else process.env.UTS_BROWSER_SESSIONS = prior;
@@ -424,6 +426,9 @@ describe('UTS browser session routes', () => {
       expect(response.status).toBe(200);
       expect(response.headers.get('Cache-Control')).toBe('no-store');
       expect(response.headers.get('Referrer-Policy')).toBe('same-origin');
+      expect(response.headers.get('Content-Security-Policy')).toContain(
+        `form-action 'self' ${APP} ${new URL(uts.issuer).origin};`
+      );
       expect(response.headers.getSetCookie()).toEqual([]);
       expect(response.headers.get('location')).toBeNull();
       const html = await response.text();

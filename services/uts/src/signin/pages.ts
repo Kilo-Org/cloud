@@ -5,6 +5,7 @@ import {
   UTS_EMAIL_START_PATH,
   UTS_SIGNUP_PATH,
   UTS_SSO_START_PATH,
+  resourceOriginOf,
   type UtsOAuthProvider,
   utsProviderStartPath,
 } from '@kilocode/uts-contracts';
@@ -96,6 +97,23 @@ const ESCAPES: Record<string, string> = {
 
 export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, character => ESCAPES[character] ?? character);
+}
+
+/** The app (Web) origin of an environment, or null where the table names none. */
+export function appOriginOf(environment: Parameters<typeof resourceOriginOf>[0]): string | null {
+  return resourceOriginOf(environment, 'kilo-api');
+}
+
+/** The Web sign-in URL of an environment: the next step every dead-end page must offer. */
+export function appSignInHref(environment: Parameters<typeof resourceOriginOf>[0]): string {
+  const origin = appOriginOf(environment);
+  return origin === null ? '/users/sign_in' : `${origin}/users/sign_in`;
+}
+
+/** The account-settings URL of an environment, or null where the table names no app origin. */
+export function appProfileHref(environment: Parameters<typeof resourceOriginOf>[0]): string | null {
+  const origin = appOriginOf(environment);
+  return origin === null ? null : `${origin}/profile`;
 }
 
 /**
@@ -209,7 +227,7 @@ export function passkeyStepUpPage(
     'Verify your identity',
     'passkey-step-up',
     `<p>Confirm with your passkey to continue to the admin page.</p>
-<div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}" data-session-id="${escapeHtml(sessionId)}"></div>
+<div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}" data-session-id="${escapeHtml(sessionId)}" hidden></div>
 <p id="passkey-step-up-failed" class="notice notice-error" role="alert" hidden>This sign-in cannot complete the passkey step-up. <a href="${escapeHtml(recoveryHref)}">Sign in again through Kilo</a>.</p>
 <button type="button" id="passkey-step-up-button" data-passkey>Verify with your passkey</button>`,
     200,
@@ -470,12 +488,12 @@ export function signUpStepUpPage(view: {
  * account cannot continue. It never presumes an existing account, only the verification this
  * sign-up needs.
  */
-export function signUpStepUpUnavailablePage(): Response {
+export function signUpStepUpUnavailablePage(nextHref: string | null = null): Response {
   return messagePage(
     'Create your Kilo account',
     'Creating your account requires additional verification that is not available here. This sign-up cannot continue. Start again from the app.',
     409,
-    null
+    nextHref
   );
 }
 
@@ -769,12 +787,12 @@ ${deviceCode}<div class="field">
  * as when a mail scanner or link rewriter dropped it. The fragment never leaves the browser, so
  * the page keeps the `same-origin` referrer policy, which the script's form post needs.
  */
-export function emailLinkLandingPage(): Response {
+export function emailLinkLandingPage(nextHref: string | null = null): Response {
   return render(
     'Sign in to Kilo',
     'email-link-landing',
     `<p id="email-link-opening">Opening your sign-in link.</p>
-<p id="email-link-missing" class="notice notice-error" role="alert" hidden>This link is incomplete or expired. Request a new link.</p>`,
+<p id="email-link-missing" class="notice notice-error" role="alert" hidden>This link is incomplete or expired. Request a new link.${nextHref === null ? '' : ` <a href="${escapeHtml(nextHref)}" class="back-link">Start sign-in again</a>`}</p>`,
     200,
     null,
     false,
@@ -788,7 +806,7 @@ export function emailLinkLandingPage(): Response {
  * cannot use the relying party's passkeys here cannot add one either: the page says so and asks
  * for no challenge (design 5.14).
  */
-export function passkeysPage(rpId: string): Response {
+export function passkeysPage(rpId: string, profileHref: string | null = null): Response {
   return render(
     'Add a passkey',
     'passkeys',
@@ -799,7 +817,7 @@ export function passkeysPage(rpId: string): Response {
 <input id="passkey-name" name="name" maxlength="100" autocomplete="off" required>
 </div>
 <button type="button" id="passkey-register">Add a passkey</button>
-</div>`,
+</div>${profileHref === null ? '' : `\n<p><a href="${escapeHtml(profileHref)}" class="back-link">Return to account settings</a></p>`}`,
     200,
     {
       rpId,
@@ -1066,7 +1084,7 @@ ${
   thirdParty === undefined
     ? ''
     : cannotApprove
-      ? `<div id="device-consent" data-device-code-id="${escapeHtml(thirdParty.deviceCodeId)}" data-page-binding="${escapeHtml(thirdParty.page)}" data-denial-binding="${escapeHtml(thirdParty.deny)}"></div>`
+      ? `<div id="device-consent" data-device-code-id="${escapeHtml(thirdParty.deviceCodeId)}" data-page-binding="${escapeHtml(thirdParty.page)}" data-denial-binding="${escapeHtml(thirdParty.deny)}" hidden></div>`
       : `<div id="device-consent" data-device-code-id="${escapeHtml(thirdParty.deviceCodeId)}" data-page-binding="${escapeHtml(thirdParty.page)}" data-denial-binding="${escapeHtml(thirdParty.deny)}"${thirdParty.personal === undefined ? '' : ` data-personal-binding="${escapeHtml(thirdParty.personal)}"`}>
 ${organizationPicker(thirdParty.picker, thirdParty.organizations)}
 ${consentBoxes(thirdParty.lines)}
@@ -1095,11 +1113,20 @@ ${approve}
 }
 
 /** A device page that only tells the user something, such as too many wrong codes. */
-export function deviceMessagePage(message: string, status: number): Response {
+export function deviceMessagePage(
+  message: string,
+  status: number,
+  back: string | null = UTS_DEVICE_VERIFICATION_PATH,
+  backLabel = 'Open device sign-in'
+): Response {
+  const link =
+    back === null
+      ? ''
+      : `\n<p><a href="${escapeHtml(back)}" class="back-link">${escapeHtml(backLabel)}</a></p>`;
   return page(
     'Sign in on a device',
     'device-message',
-    `<p class="notice notice-error" role="alert">${escapeHtml(message)}</p>`,
+    `<p class="notice notice-error" role="alert">${escapeHtml(message)}</p>${link}`,
     status
   );
 }
@@ -1127,9 +1154,9 @@ export function confirmAppPage(
   const access =
     scopes.length === 0
       ? ''
-      : `<p>Access requested by the app:</p><ul>${scopes
+      : `<dl class="details"><dt>Access requested</dt><dd><ul>${scopes
           .map(scope => `<li><code>${escapeHtml(scope)}</code></li>`)
-          .join('')}</ul>\n`;
+          .join('')}</ul></dd></dl>\n`;
   const organization =
     selected !== undefined
       ? `<p>Selected organization: <code>${escapeHtml(selected.organizationId)}</code></p>`
@@ -1209,10 +1236,16 @@ ${confirmationField(input.binding)}
 export function unavailablePage(
   retryable: boolean,
   back: string | null = null,
-  deviceRecoveryApprovalSession: string | null = null
+  deviceRecoveryApprovalSession: string | null = null,
+  fallbackHref: string | null = null,
+  fallbackLabel = 'Return to Kilo'
 ): Response {
   const link =
-    back === null ? '' : `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`;
+    back !== null
+      ? `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`
+      : fallbackHref === null
+        ? ''
+        : `\n<p><a href="${escapeHtml(fallbackHref)}" class="back-link">${escapeHtml(fallbackLabel)}</a></p>`;
   const response = page(
     'Kilo sign-in',
     'unavailable',

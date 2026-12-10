@@ -105,11 +105,21 @@ describe('start liveness', () => {
     expect(store).not.toHaveBeenCalled();
   });
 
-  test('an unavailable read answers the retry page without writes', async () => {
-    state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: null });
+  test('an unavailable read answers the styled retry page with Retry-After and no writes', async () => {
+    state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 9 });
     const response = await GET(start(undefined, 'kilo-web-session=handle'));
     expect(response.status).toBe(503);
-    expect(await response.text()).toContain('Could not check your sign-in');
+    expect(response.headers.get('retry-after')).toBe('9');
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    const html = await response.text();
+    expect(html).toContain('Could not check your sign-in');
+    expect(html).toContain('Wait 9 seconds, then try again.');
+    expect(html).toContain('href="/api/auth/uts/start?callbackPath=%2Fprofile"');
+    expect(html).toContain('href="/"');
     expect(response.headers.getSetCookie()).toEqual([]);
   });
 

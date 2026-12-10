@@ -161,6 +161,10 @@ describe('a signed-out browser', () => {
     const response = await GET(initiate());
     expect(response.status).toBe(503);
     expect(response.headers.get('location')).toBeNull();
+    const html = await response.text();
+    expect(html).toContain('Could not start the sign-in. Reload this page to try again.');
+    expect(html).toContain('href="/users/sign_in?sso=true"');
+    expect(response.headers.get('content-type')).toContain('text/html');
   });
 
   test('recovers an ended start binding with an ordinary sign-in, not a signed recovery', async () => {
@@ -248,6 +252,10 @@ describe('a signed-out browser', () => {
     const response = await GET(initiate());
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('12');
+    const html = await response.text();
+    expect(html).toContain('Could not check your sign-in. Reload this page to try again.');
+    expect(html).toContain('Try again');
+    expect(html).toContain('Wait 12 seconds, then try again.');
     expect(response.headers.getSetCookie()).toEqual([]);
   });
 
@@ -305,6 +313,7 @@ describe('another origin', () => {
     const response = await GET(initiate(undefined, { headers: { host: 'evil.example' } }));
     expect(response.status).toBe(403);
     expect(response.headers.getSetCookie()).toEqual([]);
+    expect(await response.text()).toContain('Start the sign-in from the app.');
     expect(state).not.toHaveBeenCalled();
   });
 });

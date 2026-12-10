@@ -38,6 +38,12 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { kiloWebSigningKeyProvider } from '@kilocode/web-shared/lib/uts-bff/kilo-web-key';
 import type { SignInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
+import {
+  renderUtsHtmlPage,
+  utsHtmlSecurityHeaders,
+  type UtsHtmlPageSpec,
+} from '@kilocode/web-shared/lib/uts-bff/html-page';
+export type { UtsHtmlPageSpec };
 
 /**
  * The browser sign-in of the web BFF `kilo-web` (design 5.1, 5.4, 5.5): an OAuth 2.1 authorization
@@ -1203,26 +1209,41 @@ export async function endBrowserSession(
 }
 
 /**
- * Every response of the browser-session routes: `no-store`, no referrer onward, its cookies, and
- * `Retry-After` when UTS named one. A `location` makes it a redirect; otherwise the body is JSON
- * or plain text.
+ * Every response of the browser-session routes: `no-store`, its cookies, and `Retry-After` when
+ * UTS named one. A `location` makes it a redirect; otherwise the body is HTML (`html`), JSON or
+ * plain text (kept for machine callers). HTML carries the strict page headers; `referrerPolicy`
+ * defaults to `no-referrer` and is `same-origin` only where the page posts back to this origin
+ * (the Continue page), because `no-referrer` makes Chromium send `Origin: null`.
  */
 export function browserSessionResponse(init: {
   status: number;
   location?: string;
   json?: unknown;
   text?: string;
+  html?: UtsHtmlPageSpec;
+  referrerPolicy?: 'no-referrer' | 'same-origin';
   setCookies?: readonly string[];
   retryAfterSeconds?: number | null;
 }): Response {
-  const headers = new Headers({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  const referrerPolicy = init.html?.referrerPolicy ?? init.referrerPolicy ?? 'no-referrer';
+  const headers =
+    init.html !== undefined
+      ? new Headers(utsHtmlSecurityHeaders({ ...init.html, referrerPolicy }))
+      : new Headers({ 'Cache-Control': 'no-store', 'Referrer-Policy': referrerPolicy });
   if (init.location !== undefined) headers.set('Location', init.location);
   if (init.retryAfterSeconds !== undefined && init.retryAfterSeconds !== null) {
     headers.set('Retry-After', String(init.retryAfterSeconds));
   }
   for (const value of init.setCookies ?? []) headers.append('Set-Cookie', value);
   let body: string | null = null;
-  if (init.json !== undefined) {
+  if (init.html !== undefined) {
+    body = renderUtsHtmlPage({
+      ...init.html,
+      ...(init.html.retryAfterSeconds === undefined
+        ? { retryAfterSeconds: init.retryAfterSeconds ?? null }
+        : {}),
+    });
+  } else if (init.json !== undefined) {
     headers.set('Content-Type', 'application/json');
     body = JSON.stringify(init.json);
   } else if (init.text !== undefined) {

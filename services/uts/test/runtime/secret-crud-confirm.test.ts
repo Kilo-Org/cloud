@@ -55,6 +55,10 @@ describe('secret-crud confirmation page and start', () => {
     expect(html).toContain(NONCE);
     expect(html).not.toContain('PWN');
     expect(html).toContain('secret-crud-confirm-button');
+    expect(html).toContain('<dl class="details">');
+    expect(html).toContain(
+      `id="secret-crud-confirm" data-request-id="${REQUEST_ID}" data-nonce="${NONCE}" hidden`
+    );
   });
 
   it('renders the related-origin passkey CSP, data-rp-id, and unavailable notice', async () => {
@@ -129,6 +133,11 @@ describe('secret-crud confirmation page and start', () => {
       deps
     );
     expect(response.status).toBe(400);
+    const refusedHtml = await response.text();
+    expect(refusedHtml).toContain('Return to the admin secrets page');
+    expect(refusedHtml).toContain(
+      `href="${resourceOriginOf(deps.config.environment, 'kilo-api') ?? ''}/admin/secrets"`
+    );
   });
 
   it('refuses an incomplete confirmation link', async () => {

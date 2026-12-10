@@ -179,6 +179,8 @@ describe('GET /api/auth/[...nextauth]', () => {
       context(['callback', 'google'])
     );
     expect(response.status).toBe(400);
+    expect(await response.text()).toContain('The sign-in moved. Start the sign-in again.');
+    expect(response.headers.get('content-type')).toContain('text/html');
     expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
   });
 

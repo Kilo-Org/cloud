@@ -3,6 +3,10 @@ import * as React from 'react';
 import type { Root } from 'react-dom/client';
 
 jest.mock('@/lib/auth/browser-sign-out', () => ({ useBrowserSignOut: () => jest.fn() }));
+jest.mock('@/components/auth/AuthPageLayout', () => ({
+  AuthPageLayout: ({ children }: { children: React.ReactNode }) =>
+    React.createElement('main', null, children),
+}));
 
 const origin = 'https://app.example.test';
 const location = '/users/after-sign-in?callbackPath=%2Fprofile';
@@ -10,7 +14,8 @@ const confirmed = { outcome: 'browser_session_signed_in', location, offerChatGpt
 
 async function mount(
   response: Response,
-  check: (container: HTMLElement, assign: jest.Mock) => void
+  check: (container: HTMLElement, assign: jest.Mock) => void,
+  holdResponse = false
 ) {
   const requireFromHere = createRequire(__filename);
   const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
@@ -35,7 +40,11 @@ async function mount(
   const originals = [...Object.keys(globals), 'location'].map(
     name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
   );
-  const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response);
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementationOnce(
+      holdResponse ? () => new Promise<Response>(() => undefined) : async () => response
+    );
   let root: Root | undefined;
   try {
     document.oninput = null;
@@ -112,5 +121,48 @@ test.each([
     expect(container.querySelector('a[href="/byok"]')).toBeNull();
     if (destination) expect(assign).toHaveBeenCalledWith(new URL(destination));
     else expect(assign).not.toHaveBeenCalled();
+  });
+});
+
+test('a pending check shows Checking this browser with a disabled button', async () => {
+  await mount(
+    Response.json({}, { status: 503 }),
+    container => {
+      expect(container.textContent).toContain('Checking this browser…');
+      const button = container.querySelector('button');
+      expect(button?.textContent).toContain('Checking this browser…');
+      expect(button?.hasAttribute('disabled')).toBe(true);
+    },
+    true
+  );
+});
+
+test('an unavailable result shows Retry-After guidance and a safe Try again', async () => {
+  await mount(
+    Response.json({ error: 'unavailable' }, { status: 503, headers: { 'Retry-After': '7' } }),
+    container => {
+      expect(container.textContent).toContain('Sign-in could not be confirmed.');
+      expect(container.textContent).toContain('Wait 7 seconds, then try again.');
+      expect(container.querySelector('button')?.textContent).toBe('Try again');
+      expect(container.querySelector('a[href="/users/sign_in"]')?.textContent).toContain(
+        'Back to sign-in'
+      );
+    }
+  );
+});
+
+test('a fresh sign-in result stops with a styled primary action', async () => {
+  await mount(Response.json({}, { status: 400 }), container => {
+    expect(container.textContent).toContain('This sign-in cannot continue.');
+    expect(container.querySelector('a[href="/users/sign_in"]')?.textContent).toContain(
+      'Start a new sign-in'
+    );
+  });
+});
+
+test('a different browser account result offers Sign out', async () => {
+  await mount(Response.json({ error: 'different_browser_account' }, { status: 409 }), container => {
+    expect(container.textContent).toContain('signed in to another account');
+    expect(container.querySelector('button')?.textContent).toBe('Sign out');
   });
 });

@@ -142,6 +142,8 @@ import {
 } from './workflow-grants/security-principal';
 import { handleRuntimeHandleRequest } from './local-credentials/runtime-handles';
 import { handlePreviewSessionRequest } from './local-credentials/preview-sessions';
+import { prefersHtml } from './http-negotiation';
+import { appOriginOf, escapeHtml, page } from './signin/pages';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -951,6 +953,19 @@ export async function handleRequest(
   if (account !== null) {
     const response = await handleAccountRequest(request, pathname, account);
     if (response !== null) return response;
+  }
+  if (prefersHtml(request)) {
+    const appOrigin = appOriginOf(config.environment);
+    const home =
+      appOrigin === null
+        ? ''
+        : `\n<p><a class="button" href="${escapeHtml(appOrigin)}">Return to Kilo</a></p>`;
+    return page(
+      'Page not found',
+      'message',
+      `<p>Page not found. Check the address and try again.</p>${home}`,
+      404
+    );
   }
   return jsonResponse({ error: 'not_found' }, 404);
 }

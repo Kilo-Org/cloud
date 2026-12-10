@@ -39,18 +39,52 @@ export default async function SignUpPage({
   const startPath = utsStartPath({ ...params, signup: 'true' }, hint, 'signup');
 
   if (params.error !== undefined) {
+    const errorCode = typeof params.error === 'string' ? params.error : '';
+    const nonRetryable = [
+      'AccessDenied',
+      'access_denied',
+      'Configuration',
+      'Verification',
+      'AccountRefused',
+      'account_refused',
+    ].includes(errorCode);
     return (
       <AuthPageLayout>
         <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">
           <h1 className="text-foreground mb-2 text-3xl font-bold tracking-tight">
             The sign-up did not finish.
           </h1>
-          <p className="text-muted-foreground mb-6 text-sm">
-            Your account is unchanged. Start the sign-up again to continue.
-          </p>
-          <Link className="underline" href={startPath}>
-            Start the sign-up again
-          </Link>
+          {nonRetryable ? (
+            <>
+              <p className="text-muted-foreground mb-6 text-sm">
+                Your account is unchanged. This sign-up method cannot continue. Try a different
+                sign-in method, contact your organization admin if your organization requires SSO,
+                or return home.
+              </p>
+              <div className="flex flex-col items-center gap-3">
+                <Button asChild>
+                  <Link href={startPath}>Start the sign-up again</Link>
+                </Button>
+                <Link className="underline" href="/">
+                  Return to Kilo
+                </Link>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="text-muted-foreground mb-6 text-sm">
+                Your account is unchanged. Start the sign-up again to continue.
+              </p>
+              <div className="flex flex-col items-center gap-3">
+                <Button asChild>
+                  <Link href={startPath}>Try again</Link>
+                </Button>
+                <Link className="underline" href="/">
+                  Return to Kilo
+                </Link>
+              </div>
+            </>
+          )}
         </div>
       </AuthPageLayout>
     );

@@ -21,6 +21,7 @@ import { beginConnectionFlow, returnPathOf, signInChoices } from './flows';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
 import {
+  appSignInHref,
   cliOrgSsoPage,
   confirmAppPage,
   idpSsoPage,
@@ -174,14 +175,17 @@ async function idpResponse(
  * The answer to a request whose return target the issuer must not round-trip: the page never
  * echoes it, so the user returns to the app and starts again.
  */
-function tooLongSignInRequest(): { status: 'interaction'; response: Response } {
+function tooLongSignInRequest(nextHref: string | null = null): {
+  status: 'interaction';
+  response: Response;
+} {
   return {
     status: 'interaction',
     response: messagePage(
       'Sign-in request too long',
       'Return to the app and start sign-in again.',
       400,
-      null
+      nextHref
     ),
   };
 }
@@ -216,7 +220,8 @@ async function cliOrgHandoff(
     const requested = `${url.pathname}${url.search}`;
     if (preflight.kind === 'anonymous') {
       const returnTo = returnPathOf(requested);
-      if (returnTo !== requested) return tooLongSignInRequest();
+      if (returnTo !== requested)
+        return tooLongSignInRequest(appSignInHref(deps.config.environment));
       return {
         status: 'interaction',
         response: signInPage(signInChoices(deps.methods, request, returnTo)),
@@ -266,7 +271,8 @@ async function cliOrgHandoff(
         };
       }
       const returnTo = returnPathOf(requested);
-      if (returnTo !== requested) return tooLongSignInRequest();
+      if (returnTo !== requested)
+        return tooLongSignInRequest(appSignInHref(deps.config.environment));
       const start = await beginConnectionFlow(
         request,
         deps.methods,
@@ -358,7 +364,15 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     } catch (error) {
       return {
         status: 'interaction',
-        response: unavailablePage(classifyFailure(error, 'authorize') === 'retryable'),
+        response: unavailablePage(
+          classifyFailure(error, 'authorize') === 'retryable',
+          (() => {
+            const u = new URL(request.url);
+            return `${u.pathname}${u.search}`;
+          })(),
+          null,
+          appSignInHref(deps.config.environment)
+        ),
       };
     }
     const freshAfter = pending.freshAfterMs;

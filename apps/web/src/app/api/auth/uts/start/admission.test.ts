@@ -47,6 +47,17 @@ describe('start route sign-in mode', () => {
     expect(html).toContain(
       'action="http://localhost:3000/api/auth/uts/start?callbackPath=%2Fprofile&amp;mode=signup"'
     );
+    expect(response.headers.get('referrer-policy')).toBe('same-origin');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('content-security-policy')).toContain(
+      "form-action 'self' http://localhost:3000"
+    );
+    expect(html).toContain('class="card"');
+    expect(html).toContain('Sign in to Kilo.');
+    expect(html).toContain('Finish signing in from this page.');
+    expect(html).toContain('Continue to Kilo');
   });
 
   it.each([

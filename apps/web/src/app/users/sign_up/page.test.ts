@@ -61,6 +61,25 @@ describe('SignUpPage', () => {
     expect(mockRedirect).toHaveBeenCalledWith(START_PATH);
   });
 
+  it('offers Try again for a retryable error', async () => {
+    const html = renderToStaticMarkup(
+      await SignUpPage({ searchParams: Promise.resolve({ error: 'OAuthCallback' }) })
+    );
+    expect(html).toContain('The sign-up did not finish.');
+    expect(html).toContain('Try again');
+    expect(html).toContain(`href="${START_PATH.replaceAll('&', '&amp;')}"`);
+  });
+
+  it('explains a different next step for a non-retryable error', async () => {
+    const html = renderToStaticMarkup(
+      await SignUpPage({ searchParams: Promise.resolve({ error: 'account_refused' }) })
+    );
+    expect(html).toContain('cannot continue');
+    expect(html).toContain('different');
+    expect(html).toContain('organization admin');
+    expect(html).toContain('href="/"');
+  });
+
   it('keeps attribution in the callback and drops repeated one-value names', async () => {
     await expect(
       SignUpPage({

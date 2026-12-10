@@ -18,6 +18,11 @@ The issuer, key set URL and local ports of each environment live in
   once the environment binds the identity store (`IDENTITY_STORE`); the device grant once
   `DEVICE_USER_CODE_KEY` is set. An endpoint joins the document when it answers, so no listed
   endpoint returns 404.
+- A browser navigation to `/authorize` that fails before its redirect URI is trusted, and a
+  browser request to an unknown path, receive the Kilo-styled HTML pages (`src/signin/pages.ts`)
+  at the same status (`src/http-negotiation.ts` reads `Sec-Fetch-Mode: navigate` or an `Accept`
+  that prefers `text/html`); every other caller keeps the JSON error. An untrusted `redirect_uri`
+  is never redirected to (RFC 6749 section 4.1.2.1).
 - The OAuth endpoints (`src/oauth/`, see "OAuth endpoints"), the sign-in pages and passkey calls
   (`src/signin/`), the device grant (`src/signin/device/`) and ticket minting (`src/tickets/`) run
   in this fetch handler. Staging and production bind no identity store yet, so they serve none of

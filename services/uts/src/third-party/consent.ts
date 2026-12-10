@@ -193,8 +193,15 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         return failed(error);
       }
     };
-    const failed = (error: unknown): HandoffResult =>
-      interaction(unavailablePage(classifyFailure(error, 'consent') === 'retryable'));
+    const failed = (error: unknown): HandoffResult => {
+      const url = new URL(request.url);
+      return interaction(
+        unavailablePage(
+          classifyFailure(error, 'consent') === 'retryable',
+          `${url.pathname}${url.search}`
+        )
+      );
+    };
 
     const existing = () =>
       deps.thirdParty(store =>
@@ -251,12 +258,14 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       return approved(session, pending, consentId);
     }
 
+    const consentRequestUrl = new URL(request.url);
+    const requestPath = `${consentRequestUrl.pathname}${consentRequestUrl.search}`;
     if (!isSameOriginPost(request)) {
-      return interaction(messagePage('Allow an app', 'Open this page again.', 403, null));
+      return interaction(messagePage('Allow an app', 'Open this page again.', 403, requestPath));
     }
     const form = await readForm(request);
     if (form.status === 'invalid') {
-      return interaction(messagePage('Allow an app', 'Open this page again.', 400, null));
+      return interaction(messagePage('Allow an app', 'Open this page again.', 400, requestPath));
     }
     const confirmation = form.params.one('confirmation');
     if (confirmation.status !== 'present' || confirmation.value !== formBinding) {
@@ -417,7 +426,7 @@ function encodeCursor(cursor: ConsentCursor): string {
 /** GET /signin/apps lists the account's apps; POST withdraws one, from this page only. */
 export async function handleAppsPage(request: Request, deps: AppsPageDeps): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') {
-    return messagePage('Apps with access', 'Use the apps page.', 405, null);
+    return messagePage('Apps with access', 'Use the apps page.', 405, UTS_APPS_PAGE_PATH);
   }
   const accountParam = paramsOf(new URL(request.url).searchParams).one('account');
   if (

@@ -107,6 +107,11 @@ describe('GET /pages-auth', () => {
       const response = await enter(query);
       expect(response.status).toBe(503);
       expect(await response.text()).toContain('temporarily unavailable');
+      expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+      expect(response.headers.get('x-frame-options')).toBe('DENY');
+      expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(response.headers.get('cache-control')).toBe('no-store');
     }
     expect(mockedGetUser).not.toHaveBeenCalled();
   });
@@ -121,7 +126,8 @@ describe('GET /pages-auth', () => {
 
     expect(response.status).toBe(400);
     expect(response.headers.get('location')).toBeNull();
-    expect(mockedGetUser).not.toHaveBeenCalled();
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(await response.text()).toContain('This sign-in link is not valid.');
   });
 
   test('refuses a repeated challenge without asking anyone to sign in', async () => {

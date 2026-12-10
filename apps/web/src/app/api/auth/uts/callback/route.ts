@@ -34,8 +34,18 @@ const ROUTE = '/api/auth/uts/callback';
  */
 export async function GET(request: NextRequest): Promise<Response> {
   const setup = browserSessionSetup();
-  if (setup === null) return browserSessionResponse({ status: 404 });
+  if (setup === null)
+    return browserSessionResponse({
+      status: 404,
+      html: {
+        title: 'Sign-in is not available',
+        message: 'Sign-in is not available on this deployment.',
+        tone: 'error',
+        primaryAction: { kind: 'link', label: 'Return to Kilo', href: '/' },
+      },
+    });
   const secure = setup.appOrigin.startsWith('https://');
+  const retryHref = `${request.nextUrl.pathname}${request.nextUrl.search}`;
   const cookieHeader = request.headers.get('cookie');
   let reservation:
     | { operation: string; authority: BrowserAuthority; continuation?: BrowserContinuation }
@@ -155,7 +165,14 @@ export async function GET(request: NextRequest): Promise<Response> {
         }
         return browserSessionResponse({
           status: 503,
-          text: 'This browser could not confirm its sign-in.',
+          html: {
+            title: 'Sign-in could not be confirmed',
+            message: 'This browser could not confirm its sign-in.',
+            tone: 'warning',
+            primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
+            secondaryAction: { label: 'Start sign-in again', href: '/users/sign_in' },
+            appOrigin: setup.appOrigin,
+          },
         });
       }
       if (priorHandles.length > 0) {
@@ -193,9 +210,16 @@ export async function GET(request: NextRequest): Promise<Response> {
       }
       return browserSessionResponse({
         status: 503,
-        text: 'The sign-in could not finish yet. Reload this page to try again.',
         retryAfterSeconds: outcome.retryAfterSeconds,
         setCookies: [...outcome.setCookies],
+        html: {
+          title: 'Sign-in could not finish yet',
+          message: 'The sign-in could not finish yet. Reload this page to try again.',
+          tone: 'warning',
+          primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
+          secondaryAction: { label: 'Start sign-in again', href: '/users/sign_in' },
+          appOrigin: setup.appOrigin,
+        },
       });
     case 'restart':
       await recordAuthEvent(audit, {
@@ -206,8 +230,15 @@ export async function GET(request: NextRequest): Promise<Response> {
       }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
       return browserSessionResponse({
         status: 400,
-        text: 'This sign-in can no longer finish. Start the sign-in again.',
         setCookies: [...outcome.setCookies],
+        html: {
+          title: 'This sign-in can no longer finish',
+          message: 'This sign-in can no longer finish. Start the sign-in again.',
+          tone: 'error',
+          primaryAction: { kind: 'link', label: 'Start sign-in again', href: '/users/sign_in' },
+          secondaryAction: { label: 'Return to Kilo', href: '/' },
+          appOrigin: setup.appOrigin,
+        },
       });
     case 'failed':
       if (claim !== undefined) {
@@ -216,7 +247,14 @@ export async function GET(request: NextRequest): Promise<Response> {
         } catch {
           return browserSessionResponse({
             status: 503,
-            text: 'This browser could not confirm its sign-in.',
+            html: {
+              title: 'Sign-in could not be confirmed',
+              message: 'This browser could not confirm its sign-in.',
+              tone: 'warning',
+              primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
+              secondaryAction: { label: 'Start sign-in again', href: '/users/sign_in' },
+              appOrigin: setup.appOrigin,
+            },
           });
         }
       }
@@ -230,10 +268,23 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: outcome.reason === 'account_refused' ? 403 : 400,
         setCookies: [...outcome.setCookies],
-        text:
-          outcome.reason === 'account_refused'
-            ? 'This account cannot sign in here.'
-            : 'The sign-in did not complete. Start the sign-in again.',
+        html: {
+          title:
+            outcome.reason === 'account_refused'
+              ? 'Account cannot sign in here'
+              : 'The sign-in did not complete',
+          message:
+            outcome.reason === 'account_refused'
+              ? 'This account cannot sign in here.'
+              : 'The sign-in did not complete. Start the sign-in again.',
+          tone: 'error',
+          primaryAction:
+            outcome.reason === 'account_refused'
+              ? { kind: 'link' as const, label: 'Use another account', href: '/users/sign_in' }
+              : { kind: 'link' as const, label: 'Start sign-in again', href: '/users/sign_in' },
+          secondaryAction: { label: 'Return to Kilo', href: '/' },
+          appOrigin: setup.appOrigin,
+        },
       });
   }
 }

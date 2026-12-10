@@ -84,6 +84,27 @@ describe('SignInPage', () => {
     expect(html).toContain(`href="${START_PATH}"`);
   });
 
+  it('offers Try again for a retryable UTS error', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({ error: 'SIGN-IN-UNFINISHED' }) })
+    );
+    expect(html).toContain('The sign-in did not finish.');
+    expect(html).toContain('Try again');
+    expect(html).toContain(`href="${START_PATH}"`);
+    expect(html).not.toContain('cannot continue');
+  });
+
+  it('explains a different next step for a non-retryable error', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({ error: 'Configuration' }) })
+    );
+    expect(html).toContain('cannot continue');
+    expect(html).toContain('different');
+    expect(html).toContain('organization admin');
+    expect(html).toContain('href="/"');
+    expect(html).toContain('Start the sign-in again');
+  });
+
   it.each(['cross-site', 'same-site'])(
     'offers an app-origin Continue action to a %s arrival',
     async fetchSite => {

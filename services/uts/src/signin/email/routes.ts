@@ -25,6 +25,7 @@ import {
 import {
   EMAIL_ROUTE,
   EMAIL_ROUTE_FIELD,
+  appSignInHref,
   emailCheckPage,
   emailLinkLandingPage,
   escapeHtml,
@@ -116,7 +117,8 @@ export function codeEntryPage(
   withCode: boolean,
   clientOrigin: string | null,
   message: string | null,
-  status = 200
+  status = 200,
+  nextHref: string | null = null
 ) {
   const address = maskedAddress(email);
   const intro = withCode
@@ -136,10 +138,14 @@ export function codeEntryPage(
     message === null
       ? ''
       : `<p id="email-code-error" class="notice notice-error" role="alert">${escapeHtml(message)}</p>\n`;
+  const next =
+    nextHref === null
+      ? ''
+      : `\n<p><a href="${escapeHtml(nextHref)}" class="back-link">Start sign-in again</a></p>`;
   return page(
     'Check your email',
     'email-code',
-    `${note}<p>${escapeHtml(intro)}</p>\n${form}`,
+    `${note}<p>${escapeHtml(intro)}</p>\n${form}${next}`,
     status,
     clientOrigin
   );
@@ -149,12 +155,12 @@ export function codeEntryPage(
  * The answer to a link with its token in the query, the form before the fragment. It shows no
  * token, and `no-referrer` keeps the page's URL out of the `Referer` of its script request.
  */
-function queryLinkPage(): Response {
+function queryLinkPage(nextHref: string | null = null): Response {
   const response = messagePage(
     'Sign in to Kilo',
     'This link has expired. Request a new link.',
     400,
-    null
+    nextHref
   );
   response.headers.set('Referrer-Policy', 'no-referrer');
   return response;
@@ -212,18 +218,24 @@ export async function handleEmailRequest(
   }
   const setting = methods.email;
   if (setting.status === 'off') return null;
-  if (setting.status === 'unavailable') return unavailablePage(true);
+  if (setting.status === 'unavailable')
+    return unavailablePage(true, null, null, appSignInHref(methods.config.environment));
   if (setting.status === 'misconfigured') {
     logMisconfigured('email', setting.missing);
-    return messagePage('Sign in to Kilo', 'Email sign-in is not available.', 500, null);
+    return messagePage(
+      'Sign in to Kilo',
+      'Email sign-in is not available.',
+      500,
+      appSignInHref(methods.config.environment)
+    );
   }
   const { hashKey, delivery } = setting;
   const { environment, endpoints } = methods.config;
 
   if (pathname === UTS_EMAIL_LINK_PATH && request.method === 'GET') {
     return new URL(request.url).searchParams.has('token')
-      ? queryLinkPage()
-      : emailLinkLandingPage();
+      ? queryLinkPage(appSignInHref(environment))
+      : emailLinkLandingPage(appSignInHref(environment));
   }
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
@@ -374,7 +386,12 @@ export async function handleEmailRequest(
     const email = mailAddress(form.get('email'));
     const code = form.get('code')?.trim() ?? '';
     if (email === null || !CODE_FORMAT.test(code)) {
-      return messagePage('Sign in to Kilo', 'Enter the six-digit code from the email.', 400, null);
+      return messagePage(
+        'Sign in to Kilo',
+        'Enter the six-digit code from the email.',
+        400,
+        appSignInHref(environment)
+      );
     }
     const { emailHash, codeHash } = await emailHashes(hashKey, email, code);
     let result;
@@ -390,7 +407,12 @@ export async function handleEmailRequest(
         })
       );
     } catch (error) {
-      return unavailablePage(classifyFailure(error, 'email_code') === 'retryable');
+      return unavailablePage(
+        classifyFailure(error, 'email_code') === 'retryable',
+        null,
+        null,
+        appSignInHref(environment)
+      );
     }
     if (result.outcome === 'redeemed_email') {
       const resolved = await completeRedeemedEmail(methods, result, 'email_code', {
@@ -428,18 +450,30 @@ export async function handleEmailRequest(
           environment
         ),
         message,
-        400
+        400,
+        result.entriesLeft > 0
+          ? null
+          : result.returnTo === null
+            ? appSignInHref(environment)
+            : plainReturnPath(result.returnTo)
       );
     }
-    if (result.outcome === 'codes_stopped') return refusalPage('codes_stopped', null);
-    if (result.outcome === 'network_limited') return refusalPage('network_limited', null);
-    return refusalPage(result.outcome, plainReturnPath(result.returnTo));
+    if (result.outcome === 'codes_stopped')
+      return refusalPage('codes_stopped', null, null, appSignInHref(environment));
+    if (result.outcome === 'network_limited')
+      return refusalPage('network_limited', null, null, appSignInHref(environment));
+    return refusalPage(
+      result.outcome,
+      plainReturnPath(result.returnTo),
+      null,
+      appSignInHref(environment)
+    );
   }
 
   const step = LinkStepSchema.safeParse(form.get('step'));
   const token = form.get('token');
   if (!step.success || token === null || !isRandomCredential(token)) {
-    return refusalPage('invalid_link', null);
+    return refusalPage('invalid_link', null, null, appSignInHref(environment));
   }
   const linkHash = await sha256(token);
   const binder = flowBinder(request, emailCookieName(linkHash));
@@ -448,9 +482,14 @@ export async function handleEmailRequest(
     try {
       read = await methods.store(store => store.readEmailLink(linkHash));
     } catch (error) {
-      return unavailablePage(classifyFailure(error, 'email_link_page') === 'retryable');
+      return unavailablePage(
+        classifyFailure(error, 'email_link_page') === 'retryable',
+        null,
+        null,
+        appSignInHref(environment)
+      );
     }
-    if (read === null) return refusalPage('invalid_link', null);
+    if (read === null) return refusalPage('invalid_link', null, null, appSignInHref(environment));
     const sameBrowser = binder !== null && sameBytes(await sha256(binder), read.binderHash);
     return linkConfirmPage(
       token,
@@ -475,7 +514,12 @@ export async function handleEmailRequest(
       })
     );
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'email_link') === 'retryable');
+    return unavailablePage(
+      classifyFailure(error, 'email_link') === 'retryable',
+      null,
+      null,
+      appSignInHref(environment)
+    );
   }
   if (result.outcome === 'redeemed_email') {
     const resolved = await completeRedeemedEmail(methods, result, 'email_link', {
@@ -513,12 +557,14 @@ export async function handleEmailRequest(
       'Sign in to Kilo',
       'This sign-in link was requested in another browser. Open the link from the email again to confirm.',
       409,
-      null
+      appSignInHref(environment)
     );
   }
   return refusalPage(
     result.outcome,
-    result.outcome === 'invalid_link' ? null : plainReturnPath(result.returnTo)
+    result.outcome === 'invalid_link' ? null : plainReturnPath(result.returnTo),
+    null,
+    appSignInHref(environment)
   );
 }
 

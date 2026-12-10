@@ -22,6 +22,7 @@ import { clientReturnOrigin } from '../form-action';
 import { anonymousWriteRetryAfter } from '../limits';
 import { requestNetwork } from '../network';
 import {
+  appSignInHref,
   messagePage,
   signUpCardPage,
   signUpStepUpPage,
@@ -67,12 +68,12 @@ function requiresVerification(pending: PendingSignUp, methods: SignInMethods): b
   return !pending.turnstilePassed && !devMailOff;
 }
 
-function expiredPage(): Response {
+function expiredPage(nextHref: string | null = null): Response {
   return messagePage(
     'Create your Kilo account',
     'This sign-up expired. Start again from the app.',
     400,
-    null
+    nextHref
   );
 }
 
@@ -113,8 +114,12 @@ function sealedContinuation(raw: string, issuerOrigin: string): boolean {
  * The expired card of a request that presented this pending id's binder cookie: the terminal
  * answer ends the cookie too. A request without the binder keeps whatever cookie it holds.
  */
-function expiredPageWithCleared(request: Request, id: string): Response {
-  const response = expiredPage();
+function expiredPageWithCleared(
+  request: Request,
+  id: string,
+  nextHref: string | null = null
+): Response {
+  const response = expiredPage(nextHref);
   if (cookieHeaderBinder(request.headers.get('Cookie') ?? '', signUpCookieName(id)) !== null) {
     response.headers.append('Set-Cookie', clearedSignUpCookie(id));
   }
@@ -133,7 +138,7 @@ export async function handleSignUpRequest(
       'Create your Kilo account',
       'This page takes GET or POST.',
       405,
-      null
+      appSignInHref(methods.config.environment)
     );
     response.headers.set('Allow', 'GET, POST');
     return response;
@@ -158,10 +163,10 @@ function cardPage(
   methods: SignInMethods,
   view: { notice: string | null; status?: number }
 ): Response {
-  if (pending.provider === 'workos') return expiredPage();
+  if (pending.provider === 'workos') return expiredPage(appSignInHref(methods.config.environment));
   const origin = new URL(methods.config.endpoints.issuer).origin;
   const returnTo = safeReturnTo(pending.returnTo, origin);
-  if (returnTo === null) return expiredPage();
+  if (returnTo === null) return expiredPage(appSignInHref(methods.config.environment));
   const siteKey = requiresVerification(pending, methods) ? siteKeyOf(methods) : null;
   // A card whose check cannot render has no usable submit. Keep the row and send the browser
   // back to the same card instead of showing an enabled button with no widget.
@@ -182,14 +187,18 @@ function cardPage(
 
 async function readCard(request: Request, methods: SignInMethods): Promise<Response> {
   const id = ID_FORMAT.safeParse(new URL(request.url).searchParams.get('id'));
-  if (!id.success) return expiredPage();
+  if (!id.success) return expiredPage(appSignInHref(methods.config.environment));
   let pending: PendingSignUp | null;
   try {
     pending = await loadPending(request, id.data, methods);
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'signup_card') === 'retryable');
+    return unavailablePage(
+      classifyFailure(error, 'signup_card') === 'retryable',
+      cardPath({ id: id.data })
+    );
   }
-  if (pending === null) return expiredPageWithCleared(request, id.data);
+  if (pending === null)
+    return expiredPageWithCleared(request, id.data, appSignInHref(methods.config.environment));
   return cardPage(pending, methods, { notice: null });
 }
 
@@ -207,11 +216,16 @@ function ja4Of(request: Request): string | undefined {
 
 async function createAccount(request: Request, methods: SignInMethods): Promise<Response> {
   if (!isSameOriginPost(request)) {
-    return messagePage('Create your Kilo account', 'This sign-up must come from Kilo.', 403, null);
+    return messagePage(
+      'Create your Kilo account',
+      'This sign-up must come from Kilo.',
+      403,
+      appSignInHref(methods.config.environment)
+    );
   }
   const form = await readForm(request);
   const id = ID_FORMAT.safeParse(form?.get('id'));
-  if (form === null || !id.success) return expiredPage();
+  if (form === null || !id.success) return expiredPage(appSignInHref(methods.config.environment));
 
   const network = requestNetwork(request);
   const retryAfter = anonymousWriteRetryAfter(network.clientIp, 'signup_create');
@@ -222,10 +236,14 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
     pending = await loadPending(request, id.data, methods);
   } catch (error) {
     const retryable = classifyFailure(error, 'signup_card') === 'retryable';
-    return unavailablePage(retryable, retryable ? cardPath({ id: id.data }) : null);
+    return unavailablePage(
+      retryable,
+      retryable ? cardPath({ id: id.data }) : appSignInHref(methods.config.environment)
+    );
   }
   // A row that is gone, expired or consumed answers plainly; no identity is echoed.
-  if (pending === null) return expiredPageWithCleared(request, id.data);
+  if (pending === null)
+    return expiredPageWithCleared(request, id.data, appSignInHref(methods.config.environment));
 
   const origin = new URL(methods.config.endpoints.issuer).origin;
   const storedReturnTo = safeReturnTo(pending.returnTo, origin);
@@ -234,7 +252,8 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
     response.headers.append('Set-Cookie', cleared);
     return response;
   };
-  if (storedReturnTo === null) return withCleared(expiredPage());
+  if (storedReturnTo === null)
+    return withCleared(expiredPage(appSignInHref(methods.config.environment)));
   const back = plainReturnPath(storedReturnTo);
   const retry = cardPath(pending);
 
@@ -334,7 +353,7 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
       const destination = await stepUpDestination(methods, pending, origin);
       if (destination === null) return upstreamFailurePage(true, retry);
       if (providers.length === 0) {
-        return withCleared(signUpStepUpUnavailablePage());
+        return withCleared(signUpStepUpUnavailablePage(appSignInHref(methods.config.environment)));
       }
       const response = withCleared(signUpStepUpPage({ providers, returnTo: destination.returnTo }));
       for (const cookie of destination.cookies) response.headers.append('Set-Cookie', cookie);

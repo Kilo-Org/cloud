@@ -627,12 +627,12 @@ describe('readSession refusals', () => {
 });
 
 describe('device grant endpoints', () => {
-  it('lists devices with a 64 KiB cap (accepting ~30 KB and refusing >64 KiB)', async () => {
+  it('lists devices with a 256 KiB cap (accepting 100 UTF-8 max-label grants and refusing >256 KiB)', async () => {
     const now = Math.floor(Date.now() / 1000);
     const makeDevice = (index: number) => ({
       sid: `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
       client_id: 'kilo-cli',
-      device_label: `MacBook-${'a'.repeat(110)}-${index}`,
+      device_label: `端末-${'あ'.repeat(118)}-${String(index).padStart(3, '0')}`,
       platform: 'darwin',
       org: null,
       signed_in_at: now - 3600,
@@ -641,8 +641,8 @@ describe('device grant endpoints', () => {
     });
     const devices = Array.from({ length: 100 }, (_, i) => makeDevice(i));
     const okBody = JSON.stringify({ devices });
-    expect(Buffer.byteLength(okBody, 'utf8')).toBeGreaterThan(25 * 1024);
-    expect(Buffer.byteLength(okBody, 'utf8')).toBeLessThan(64 * 1024);
+    expect(Buffer.byteLength(okBody, 'utf8')).toBeGreaterThan(50 * 1024);
+    expect(Buffer.byteLength(okBody, 'utf8')).toBeLessThan(256 * 1024);
 
     const okFetch = jest.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       expect(init?.body).toBeInstanceOf(URLSearchParams);
@@ -657,8 +657,8 @@ describe('device grant endpoints', () => {
     const ok = await clientWith('production', okFetch).listDevices(HANDLE);
     expect(ok).toEqual({ kind: 'ok', value: devices });
 
-    const tooBig = `${okBody.slice(0, -1)}${' '.repeat(65 * 1024)}}`;
-    expect(Buffer.byteLength(tooBig, 'utf8')).toBeGreaterThan(64 * 1024);
+    const tooBig = `${okBody.slice(0, -1)}${' '.repeat(257 * 1024)}}`;
+    expect(Buffer.byteLength(tooBig, 'utf8')).toBeGreaterThan(256 * 1024);
     const bigFetch = jest.fn(
       async () =>
         new Response(tooBig, {

@@ -21,12 +21,15 @@ const mockQueryResult: {
   error: null,
   refetch: mockRefetch,
 };
+let capturedQueryFn: ((ctx: { signal: AbortSignal }) => Promise<unknown>) | undefined;
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => mockQueryResult,
+  useQuery: (opts: { queryFn?: (ctx: { signal: AbortSignal }) => Promise<unknown> }) => {
+    capturedQueryFn = opts.queryFn;
+    return mockQueryResult;
+  },
   useQueryClient: () => mockQueryClient,
 }));
-
 jest.mock('@/components/ui/alert-dialog', () => {
   const Context = React.createContext(false);
 
@@ -236,8 +239,13 @@ describe('SignedInDevicesCard', () => {
     });
   });
 
-  it('keeps a failed disconnect retryable at card level even after the row leaves the list', async () => {
-    mockQueryResult.data = { status: 'ready', devices: [DEVICE] };
+  it('blocks sibling disconnects while a retryable disconnect is unresolved before and after refresh', async () => {
+    const otherDevice = {
+      ...DEVICE,
+      sid: '33333333-3333-4333-8333-333333333333',
+      device_label: 'Other Mac',
+    };
+    mockQueryResult.data = { status: 'ready', devices: [DEVICE, otherDevice] };
     mockFetch
       .mockResolvedValueOnce(Response.json({ error: 'credentials_unavailable' }, { status: 503 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
@@ -246,11 +254,12 @@ describe('SignedInDevicesCard', () => {
       await act(async () => {
         root.render(createElement(SignedInDevicesCard, BASE));
       });
-      const disconnectBtn = [...container.querySelectorAll('button')].find(
-        btn => btn.textContent?.trim() === 'Disconnect'
-      );
+      const disconnectButtons = () =>
+        [...container.querySelectorAll('button')].filter(
+          btn => btn.textContent?.trim() === 'Disconnect'
+        );
       await act(async () => {
-        disconnectBtn?.click();
+        disconnectButtons()[0]?.click();
       });
       const confirmBtn = [
         ...(container.querySelector('[role="dialog"]')?.querySelectorAll('button') ?? []),
@@ -259,22 +268,17 @@ describe('SignedInDevicesCard', () => {
         confirmBtn?.click();
       });
       expect(container.textContent).toContain('Try again');
+      // Even before the failed row disappears from the list, sibling Disconnect buttons stay locked.
+      expect(disconnectButtons().every(btn => btn.hasAttribute('disabled'))).toBe(true);
 
       // Simulate a list refresh that omits the already-committed grant while a sibling remains.
-      const otherDevice = {
-        ...DEVICE,
-        sid: '33333333-3333-4333-8333-333333333333',
-        device_label: 'Other Mac',
-      };
       mockQueryResult.data = { status: 'ready', devices: [otherDevice] };
       await act(async () => {
         root.render(createElement(SignedInDevicesCard, BASE));
       });
       expect(container.textContent).toContain('Other Mac');
       expect(container.textContent).toContain('Couldn’t disconnect this sign-in right now.');
-      const siblingDisconnectBtn = [...container.querySelectorAll('button')].find(
-        btn => btn.textContent?.trim() === 'Disconnect'
-      );
+      const siblingDisconnectBtn = disconnectButtons()[0];
       expect(siblingDisconnectBtn?.hasAttribute('disabled')).toBe(true);
       const retryBtn = [...container.querySelectorAll('button')].find(
         btn => btn.textContent?.trim() === 'Try again'
@@ -288,5 +292,50 @@ describe('SignedInDevicesCard', () => {
       expect(container.textContent).not.toContain('Couldn’t disconnect');
       expect(siblingDisconnectBtn?.hasAttribute('disabled')).toBe(false);
     });
+  });
+
+  it('exercises the real queryFn for 200 ready, 401 stale retire, 503 retryable, 403 failed, and malformed 200', async () => {
+    mockFetch
+      .mockResolvedValueOnce(Response.json({ devices: [DEVICE] }, { status: 200 }))
+      .mockResolvedValueOnce(Response.json({ error: 'uts_session_stale' }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ error: 'credentials_unavailable' }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ error: 'forbidden' }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ devices: [{ bad: true }] }, { status: 200 }));
+
+    await withDom(async (container, root) => {
+      await act(async () => {
+        root.render(createElement(SignedInDevicesCard, BASE));
+      });
+      expect(capturedQueryFn).toBeDefined();
+      const signal = new AbortController().signal;
+
+      const ok = await capturedQueryFn!({ signal });
+      expect(ok).toEqual({ status: 'ready', devices: [DEVICE] });
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/api/account/devices',
+        expect.objectContaining({
+          headers: { 'x-kilo-credential-session': 'session-reference' },
+        })
+      );
+
+      let stale: unknown;
+      await act(async () => {
+        stale = await capturedQueryFn!({ signal });
+      });
+      expect(stale).toEqual({ status: 'stale' });
+      expect(container.textContent).toContain('Your session changed.');
+
+      expect(await capturedQueryFn!({ signal })).toMatchObject({ status: 'retryable' });
+      expect(await capturedQueryFn!({ signal })).toMatchObject({ status: 'failed' });
+      expect(await capturedQueryFn!({ signal })).toMatchObject({ status: 'failed' });
+    });
+  });
+
+  it('explains when sign-in is unavailable and canSignIn is false', () => {
+    const html = renderToStaticMarkup(
+      createElement(SignedInDevicesCard, { ...BASE, sessionRef: null, canSignIn: false })
+    );
+    expect(html).toContain('A new sign-in is unavailable. Your current session has not ended.');
+    expect(html).not.toContain('Sign in with Kilo');
   });
 });

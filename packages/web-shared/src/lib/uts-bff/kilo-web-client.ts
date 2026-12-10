@@ -60,8 +60,8 @@ import {
 
 /** A UTS answer is a few short members around at most 8 access tokens of about 1 KB. */
 const MAX_RESPONSE_BYTES = 16 * 1024;
-/** Up to 100 active device grants with 128-char labels can exceed 16 KiB. */
-const DEVICE_LIST_MAX_RESPONSE_BYTES = 64 * 1024;
+/** Up to 100 active device grants with multi-byte UTF-8 labels/ids fit well within 256 KiB. */
+const DEVICE_LIST_MAX_RESPONSE_BYTES = 256 * 1024;
 /** One call: the key read, signing, the request and the body. */
 const CALL_BUDGET_MS = 8_000;
 /** How far this server's clock may disagree with UTS's. */

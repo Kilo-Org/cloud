@@ -234,8 +234,10 @@ export const DeviceRevokeSchema = z.strictObject({ status: z.literal('ended') })
 
 /** `POST <issuer>/account/devices/list`: the caller's live first-party device sign-ins. */
 export const UTS_DEVICE_LIST_PATH = '/account/devices/list';
-/** The most device sign-ins one list answers; the web client caps the body at 64 KiB. */
+/** The most device sign-ins one list answers; the web client caps the body at 256 KiB. */
 export const UTS_DEVICE_LIST_MAX = 100;
+/** JS Date range upper bound in Unix seconds (8.64e12). */
+const DeviceEpochSeconds = EpochSeconds.max(8_640_000_000_000);
 
 /** One live root device grant of the caller, as `devices/list` names it. */
 export const DeviceGrantSchema = z.strictObject({
@@ -244,9 +246,9 @@ export const DeviceGrantSchema = z.strictObject({
   device_label: z.string().min(1).max(128),
   platform: z.string().min(1).max(64),
   org: LowercaseUuid.nullable(),
-  signed_in_at: EpochSeconds,
-  last_used_at: EpochSeconds,
-  expires_at: EpochSeconds,
+  signed_in_at: DeviceEpochSeconds,
+  last_used_at: DeviceEpochSeconds,
+  expires_at: DeviceEpochSeconds,
 });
 export type DeviceGrant = z.infer<typeof DeviceGrantSchema>;
 

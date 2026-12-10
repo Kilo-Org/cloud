@@ -44,6 +44,18 @@ type OrganizationName = { id: string; name: string };
 
 const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
 
+function formatSignedInDate(epochSeconds: number): string {
+  const date = new Date(epochSeconds * 1000);
+  return Number.isNaN(date.getTime()) ? 'unknown date' : DATE.format(date);
+}
+
+function formatLastUsed(epochSeconds: number): string {
+  const date = new Date(epochSeconds * 1000);
+  return Number.isNaN(date.getTime())
+    ? 'unknown time'
+    : formatDistanceToNow(date, { addSuffix: true });
+}
+
 async function sessionRefusal(response: Response): Promise<string | undefined> {
   if (response.status !== 401) return undefined;
   return CredentialErrorSchema.safeParse(await response.json().catch(() => null)).data?.error;
@@ -52,7 +64,6 @@ async function sessionRefusal(response: Response): Promise<string | undefined> {
 function clientDisplayName(clientId: string): string {
   return firstPartyClient(clientId)?.name ?? clientId;
 }
-
 export function SignedInDevicesCard({
   sessionRef,
   canSignIn,
@@ -226,7 +237,7 @@ export function SignedInDevicesCard({
     (load.status !== 'ready' || !load.devices.some(d => d.sid === disconnect.sid))
       ? disconnect
       : null;
-  const blockNewDisconnect = pending || orphanDisconnectFailure?.retryable === true;
+  const blockNewDisconnect = pending || (disconnect.status === 'failed' && disconnect.retryable);
   return (
     <Card className="w-full text-left">
       <CardHeader>
@@ -242,8 +253,10 @@ export function SignedInDevicesCard({
       <CardContent className="space-y-4">
         {load.status === 'sign_in' && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-4">
-            <p className="text-muted-foreground text-sm">
-              Sign in with Kilo to view and disconnect signed-in apps and devices.
+            <p role="status" className="text-muted-foreground text-sm">
+              {canSignIn
+                ? 'Sign in with Kilo to view and disconnect signed-in apps and devices.'
+                : 'A new sign-in is unavailable. Your current session has not ended.'}
             </p>
             {canSignIn && (
               <Button asChild size="sm" variant="outline">
@@ -255,7 +268,7 @@ export function SignedInDevicesCard({
 
         {load.status === 'stale' && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-4">
-            <p className="text-muted-foreground text-sm">
+            <p role="status" className="text-muted-foreground text-sm">
               Your session changed. Reload this page to view signed-in apps and devices.
             </p>
             <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
@@ -265,16 +278,20 @@ export function SignedInDevicesCard({
         )}
 
         {load.status === 'loading' && (
-          <p className="text-muted-foreground text-sm">Loading signed-in apps and devices…</p>
+          <p role="status" className="text-muted-foreground text-sm">
+            Loading signed-in apps and devices…
+          </p>
         )}
 
         {load.status === 'empty' && (
-          <p className="text-muted-foreground text-sm">No apps or devices are signed in.</p>
+          <p role="status" className="text-muted-foreground text-sm">
+            No apps or devices are signed in.
+          </p>
         )}
 
         {load.status === 'retryable' && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-4">
-            <p className="text-destructive flex items-center gap-2 text-sm">
+            <p role="alert" className="text-destructive flex items-center gap-2 text-sm">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               {load.message}
             </p>
@@ -286,7 +303,7 @@ export function SignedInDevicesCard({
 
         {load.status === 'failed' && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-4">
-            <p className="text-destructive flex items-center gap-2 text-sm">
+            <p role="alert" className="text-destructive flex items-center gap-2 text-sm">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               {load.message}
             </p>
@@ -298,7 +315,7 @@ export function SignedInDevicesCard({
 
         {orphanDisconnectFailure && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-4">
-            <p className="text-destructive flex items-center gap-2 text-sm">
+            <p role="alert" className="text-destructive flex items-center gap-2 text-sm">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               {orphanDisconnectFailure.message}
             </p>
@@ -334,25 +351,26 @@ export function SignedInDevicesCard({
                       </div>
                       <p className="text-foreground break-all text-sm">{device.device_label}</p>
                       <p className="text-muted-foreground text-xs">
-                        Signed in {DATE.format(new Date(device.signed_in_at * 1000))} · Last used{' '}
-                        {formatDistanceToNow(new Date(device.last_used_at * 1000), {
-                          addSuffix: true,
-                        })}
+                        Signed in {formatSignedInDate(device.signed_in_at)} · Last used{' '}
+                        {formatLastUsed(device.last_used_at)}
                       </p>
                     </div>
                     <Button
                       size="sm"
                       variant="outline"
                       disabled={blockNewDisconnect}
+                      aria-label={`${isRowPending ? 'Disconnecting' : 'Disconnect'} ${clientDisplayName(device.client_id)} ${device.device_label}`}
                       onClick={() => setDisconnect({ status: 'confirming', device })}
                     >
-                      <LogOut className="mr-1.5 h-3.5 w-3.5" />
+                      <LogOut className="mr-1.5 h-3.5 w-3.5" aria-hidden />
                       {isRowPending ? 'Disconnecting…' : 'Disconnect'}
                     </Button>
                   </div>
                   {rowFailure && (
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <p className="text-destructive text-xs">{rowFailure.message}</p>
+                      <p role="alert" className="text-destructive text-xs">
+                        {rowFailure.message}
+                      </p>
                       {rowFailure.retryable && (
                         <Button
                           size="sm"

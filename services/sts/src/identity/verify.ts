@@ -6,10 +6,15 @@ import {
   errors,
   jwtVerify,
   type JWTPayload,
-  type RemoteJWKSet,
+  type JWTVerifyGetKey,
 } from 'jose';
 import { z } from 'zod';
-import { PROVIDER_FETCH_TIMEOUT_MS } from '../constants';
+import {
+  GCP_OIDC_ISSUER,
+  GCP_OIDC_JWKS_URL,
+  GCP_OIDC_MAX_LIFETIME_SECONDS,
+  PROVIDER_FETCH_TIMEOUT_MS,
+} from '../constants';
 import {
   JobWorkflowRefSchema,
   VERCEL_ISSUER_PREFIX,
@@ -28,7 +33,7 @@ const DiscoverySchema = z.object({
   jwks_uri: z.url(),
 });
 
-export type IdentityProvider = 'fly' | 'github' | 'vercel';
+export type IdentityProvider = 'fly' | 'github' | 'vercel' | 'gcp';
 export type DeniedReason = 'identity_rejected' | 'unknown_workload' | 'environment_mismatch';
 
 /**
@@ -108,6 +113,8 @@ function issuerFor(identity: PolicyIdentity): string | null {
       return `${FLY_ISSUER_PREFIX}${identity.org}`;
     case 'github-oidc':
       return GITHUB_ISSUER;
+    case 'gcp-oidc':
+      return GCP_OIDC_ISSUER;
     case 'vercel-oidc':
       return `${VERCEL_ISSUER_PREFIX}${identity.teamSlug}`;
   }
@@ -142,7 +149,7 @@ function githubRun(payload: JWTPayload, jobWorkflowRef: string): GithubRun | nul
 }
 
 function isKnownProviderIssuer(issuer: string): boolean {
-  if (issuer === GITHUB_ISSUER) return true;
+  if (issuer === GITHUB_ISSUER || issuer === GCP_OIDC_ISSUER) return true;
   if (issuer.startsWith(VERCEL_ISSUER_PREFIX)) {
     return ISSUER_SLUG.test(issuer.slice(VERCEL_ISSUER_PREFIX.length));
   }
@@ -154,6 +161,7 @@ function isKnownProviderIssuer(issuer: string): boolean {
 /** Only called for an issuer some policy names, so anything else is a Fly org issuer. */
 function providerFor(issuer: string): IdentityProvider {
   if (issuer === GITHUB_ISSUER) return 'github';
+  if (issuer === GCP_OIDC_ISSUER) return 'gcp';
   return issuer.startsWith(VERCEL_ISSUER_PREFIX) ? 'vercel' : 'fly';
 }
 
@@ -173,6 +181,7 @@ const STABLE_CLAIMS: Record<IdentityProvider, readonly string[]> = {
   // Ids only: team and project names can be renamed and never authorize. `user_id` names the
   // person whose `vercel env pull` or `vercel dev` token was refused.
   vercel: ['owner_id', 'project_id', 'environment', 'custom_environment_id', 'user_id'],
+  gcp: [],
 };
 
 /** GitHub's default subject: a repository, then the job's environment, its ref, or a pull request. */
@@ -218,6 +227,8 @@ function providerId(provider: IdentityProvider, claims: Record<string, string>):
       return `fly:${claims.org_id ?? 'unknown'}/${claims.app_id ?? 'unknown'}`;
     case 'vercel':
       return `vercel:${claims.owner_id ?? 'unknown'}/${claims.project_id ?? 'unknown'}`;
+    case 'gcp':
+      return 'gcp';
   }
 }
 
@@ -319,7 +330,7 @@ function isDependencyFailure(error: unknown): boolean {
  * needs a reload fetch for itself rather than share a pending fetch.
  */
 export class IdentityVerifier {
-  private readonly jwks = new Map<string, RemoteJWKSet>();
+  private readonly jwks = new Map<string, JWTVerifyGetKey>();
 
   constructor(
     private readonly options: {
@@ -331,7 +342,7 @@ export class IdentityVerifier {
     }
   ) {}
 
-  private async flyGithubFetch(url: string, init?: RequestInit): Promise<Response> {
+  private async providerFetch(url: string, init?: RequestInit): Promise<Response> {
     const timeout = AbortSignal.timeout(PROVIDER_FETCH_TIMEOUT_MS);
     const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
     let response: Response;
@@ -415,25 +426,49 @@ export class IdentityVerifier {
   }
 
   private async discoverJwks(issuer: string): Promise<string> {
-    const response = await this.flyGithubFetch(`${issuer}/.well-known/openid-configuration`);
+    const response = await this.providerFetch(`${issuer}/.well-known/openid-configuration`);
     const document = DiscoverySchema.safeParse(await response.json());
     if (!document.success || document.data.issuer !== issuer) throw new ProviderUnavailableError();
     return document.data.jwks_uri;
   }
 
-  private async jwksFor(issuer: string, provider: IdentityProvider): Promise<RemoteJWKSet> {
+  private async jwksFor(issuer: string, provider: IdentityProvider): Promise<JWTVerifyGetKey> {
     const existing = this.jwks.get(issuer);
     if (existing) return existing;
 
-    // The issuer already exactly matched policy. Vercel documents a team issuer's JWKS at this
-    // fixed HTTPS path; JOSE fetches it without following redirects. https://vercel.com/docs/oidc/api
+    // Vercel and Google use pinned key endpoints. JOSE's fetch does not follow redirects.
     const vercel = provider === 'vercel';
-    const url = vercel ? `${issuer}/.well-known/jwks` : await this.discoverJwks(issuer);
-    const created = createRemoteJWKSet(new URL(url), {
+    const url =
+      provider === 'gcp'
+        ? GCP_OIDC_JWKS_URL
+        : vercel
+          ? `${issuer}/.well-known/jwks`
+          : await this.discoverJwks(issuer);
+    const remote = createRemoteJWKSet(new URL(url), {
       timeoutDuration: PROVIDER_FETCH_TIMEOUT_MS,
       [customFetch]: (url, init) =>
-        vercel ? this.vercelJwksFetch(url, init) : this.flyGithubFetch(url, init),
+        vercel ? this.vercelJwksFetch(url, init) : this.providerFetch(url, init),
     });
+    // Only the resolver (not signature verification) sees key-import failures from the JWKS.
+    const created: JWTVerifyGetKey =
+      provider === 'gcp'
+        ? async (header, token) => {
+            try {
+              return await remote(header, token);
+            } catch (error) {
+              if (
+                isDependencyFailure(error) ||
+                error instanceof errors.JWKSNoMatchingKey ||
+                error instanceof errors.JWKSMultipleMatchingKeys
+              ) {
+                throw error;
+              }
+              // Do not keep a downloaded set with an unusable matching key.
+              if (this.jwks.get(issuer) === created) this.jwks.delete(issuer);
+              throw new ProviderUnavailableError();
+            }
+          }
+        : remote;
     this.jwks.set(issuer, created);
     return created;
   }
@@ -466,7 +501,7 @@ export class IdentityVerifier {
       stage = 'jwks';
       const result = await jwtVerify(token, jwks, {
         issuer,
-        audience: this.options.audience,
+        ...(provider === 'gcp' ? {} : { audience: this.options.audience }),
         algorithms: ALGORITHMS,
         clockTolerance: CLOCK_TOLERANCE_SECONDS,
       });
@@ -492,12 +527,22 @@ export class IdentityVerifier {
     if (exp === undefined || iat === undefined) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    if (iat > Math.floor(Date.now() / 1000) + CLOCK_TOLERANCE_SECONDS) {
+    const now = Math.floor(Date.now() / 1000);
+    if (iat > now + CLOCK_TOLERANCE_SECONDS) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    // An exchanged Vercel token carries exactly one audience; anything else (the team-wide default
-    // `https://vercel.com/<team>`, or a list naming STS among others) did not come from the exchange.
-    if (provider === 'vercel' && payload.aud !== this.options.audience) {
+    // Both profiles bind to this STS issuer as a single string, not an audience list.
+    if ((provider === 'vercel' || provider === 'gcp') && payload.aud !== this.options.audience) {
+      return { status: 'denied', reason: 'identity_rejected' };
+    }
+    if (
+      provider === 'gcp' &&
+      (!Number.isInteger(iat) ||
+        !Number.isInteger(exp) ||
+        exp <= now ||
+        exp <= iat ||
+        exp - iat > GCP_OIDC_MAX_LIFETIME_SECONDS)
+    ) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
     const verified = (
@@ -540,6 +585,21 @@ export class IdentityVerifier {
           if (claim(payload, 'app_id') !== identity.appId) continue;
           if (claim(payload, 'org_name') !== identity.org) continue;
           if (claim(payload, 'app_name') !== identity.app) continue;
+          if (!policy.environments.includes(this.options.environment)) {
+            mismatchedWorkload = policy.workload;
+            continue;
+          }
+          return verified(policy.workload);
+        }
+        case 'gcp-oidc': {
+          if (payload.sub !== identity.subject) continue;
+          if (
+            payload.azp !== identity.subject ||
+            payload.email_verified !== true ||
+            payload.email !== identity.serviceAccountEmail
+          ) {
+            return rejected(policy.workload, 'identity_rejected');
+          }
           if (!policy.environments.includes(this.options.environment)) {
             mismatchedWorkload = policy.workload;
             continue;

@@ -136,6 +136,8 @@ function canonicalIdentity(policy: Policy): string {
       return 'worker-binding';
     case 'fly-oidc':
       return `fly-oidc|${identity.org}|${identity.orgId}|${identity.app}|${identity.appId}`;
+    case 'gcp-oidc':
+      return `gcp-oidc|${identity.serviceAccountEmail}|${identity.subject}`;
     case 'github-oidc': {
       const overrides =
         identity.jobWorkflowEvents === undefined
@@ -171,6 +173,8 @@ function bindingKeys(policy: Policy): string[] {
       return [];
     case 'fly-oidc':
       return [`fly-oidc|${identity.orgId}|${identity.appId}`];
+    case 'gcp-oidc':
+      return [`gcp-oidc|${identity.subject}`];
     case 'github-oidc':
       return identity.jobWorkflowRefs.map(
         workflow =>

@@ -279,11 +279,22 @@ export function vercelEnvironmentKey(environment: VercelEnvironment): string {
     : `custom:${environment.customEnvironmentId}`;
 }
 
+const GcpIdentitySchema = z.strictObject({
+  kind: z.literal('gcp-oidc'),
+  serviceAccountEmail: z
+    .email()
+    .max(254)
+    .regex(/\.gserviceaccount\.com$/),
+  // IAM uniqueIds exceed the integer precision of YAML numbers. Require canonical decimal text.
+  subject: z.string().regex(/^[1-9][0-9]{0,31}$/),
+});
+
 export const PolicyIdentitySchema = z.discriminatedUnion('kind', [
   WorkerBindingIdentitySchema,
   FlyIdentitySchema,
   GithubIdentitySchema,
   VercelIdentitySchema,
+  GcpIdentitySchema,
 ]);
 
 function hasDuplicates(values: readonly string[]): boolean {

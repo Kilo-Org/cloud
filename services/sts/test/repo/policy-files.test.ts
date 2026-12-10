@@ -41,6 +41,12 @@ function publicSecretNamesInPolicy(policy: {
   return names.filter(name => publicName.test(name));
 }
 
+const KWF_WORKLOAD = 'kwf-bot-token-refresh';
+const KWF_FILE = `${KWF_WORKLOAD}.yaml`;
+const KWF_EMAIL = 'kwf-bot-token-refresh@kilocode.iam.gserviceaccount.com';
+const KWF_SUBJECT = '110554538817887462695';
+const KWF_SOURCE = readFileSync(join(serviceRoot, 'policy', KWF_FILE), 'utf8');
+
 describe('policy files', () => {
   it('registers every file in the policy directory and no other', () => {
     expect(policyFileNames()).toEqual([...POLICY_FILES].sort());
@@ -63,6 +69,83 @@ describe('policy files', () => {
       scopes: expect.arrayContaining(['uts:token-exchange', 'uts:delegation-renew']),
     });
   });
+
+  it('grants the KWF refresher only the production UTS mint scope under its two Google pins', () => {
+    const policies = loadPolicies({ [KWF_FILE]: KWF_SOURCE });
+    expect(policies.get('staging', KWF_WORKLOAD)).toBeNull();
+    expect(policies.all()).toEqual([
+      {
+        workload: KWF_WORKLOAD,
+        environments: ['production'],
+        identity: { kind: 'gcp-oidc', subject: KWF_SUBJECT, serviceAccountEmail: KWF_EMAIL },
+        audiences: ['uts'],
+        scopes: ['uts:bot-token.mint'],
+        secrets: [],
+        dynamic: [],
+        environmentGrants: {},
+      },
+    ]);
+  });
+
+  it.each([
+    ['numeric YAML', KWF_SUBJECT],
+    ['leading zeroes', `"0${KWF_SUBJECT}"`],
+    ['nondecimal text', `"${KWF_SUBJECT}z"`],
+    ['overlong decimal text', `"${'1'.repeat(33)}"`],
+  ])('refuses a Google subject with %s', (_, replacement) => {
+    const source = KWF_SOURCE.replace(`"${KWF_SUBJECT}"`, replacement);
+    expect(() => loadPolicies({ [KWF_FILE]: source })).toThrow(/does not match the policy schema/);
+  });
+
+  it.each(['not-an-email', 'bot@fixture.invalid', 'bot..job@fixture.iam.gserviceaccount.com'])(
+    'refuses a malformed service-account email (%s)',
+    email => {
+      const source = KWF_SOURCE.replace(KWF_EMAIL, email);
+      expect(() => loadPolicies({ [KWF_FILE]: source })).toThrow(
+        /does not match the policy schema/
+      );
+    }
+  );
+
+  it('refuses a Google identity field that would let policy override the key endpoint', () => {
+    const source = KWF_SOURCE.replace(
+      '  kind: gcp-oidc',
+      '  kind: gcp-oidc\n  jwks: https://keys.invalid/jwks'
+    );
+    expect(() => loadPolicies({ [KWF_FILE]: source })).toThrow(/does not match the policy schema/);
+  });
+
+  it('rejects duplicate IAM subjects despite different email pins', () => {
+    const other = KWF_SOURCE.replace(
+      KWF_EMAIL,
+      'other-job@example-project.iam.gserviceaccount.com'
+    ).replace(`workload: ${KWF_WORKLOAD}`, 'workload: other-job');
+    expect(() => loadPolicies({ [KWF_FILE]: KWF_SOURCE, 'other-job.yaml': other })).toThrow(
+      /declare the same identity/
+    );
+  });
+
+  it.each([
+    ['subject', KWF_SUBJECT, '110554538817887462696'],
+    ['email', KWF_EMAIL, 'other-job@example-project.iam.gserviceaccount.com'],
+  ])(
+    'includes the Google %s pin in the existing snapshot identity string and hash',
+    async (_, original, replacement) => {
+      const before = loadPolicies({ [KWF_FILE]: KWF_SOURCE });
+      const after = loadPolicies({ [KWF_FILE]: KWF_SOURCE.replace(original, replacement) });
+      expect(await after.hash('production')).not.toBe(await before.hash('production'));
+      expect(PolicySnapshotSchema.parse(before.snapshot('production'))).toEqual([
+        {
+          workload: KWF_WORKLOAD,
+          environments: ['production'],
+          identity: `gcp-oidc|${KWF_EMAIL}|${KWF_SUBJECT}`,
+          audiences: ['uts'],
+          scopes: ['uts:bot-token.mint'],
+          secrets: [],
+        },
+      ]);
+    }
+  );
 
   it('declares no NEXT_PUBLIC_* secret name or alias in any shipped policy', () => {
     for (const { file, document } of shippedPolicyDocuments()) {

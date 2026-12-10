@@ -377,6 +377,7 @@ describe('OpenID Connect identity', () => {
     const spec = testSpec();
     const cases: [Record<string, unknown>, string, boolean][] = [
       [{ email: 'Person@Gmail.com', email_verified: true }, 'person@gmail.com', true],
+      [{ email: 'Person@Googlemail.com', email_verified: true }, 'person@googlemail.com', true],
       [
         { email: 'person@corp.example', email_verified: true, hd: 'corp.example' },
         'person@corp.example',
@@ -389,6 +390,7 @@ describe('OpenID Connect identity', () => {
         false,
       ],
       [{ email: 'person@gmail.com', email_verified: false }, 'person@gmail.com', false],
+      [{ email: 'person@googlemail.com', email_verified: false }, 'person@googlemail.com', false],
     ];
     for (const [claims, email, proven] of cases) {
       oidcStandIn(spec, await idToken({ sub: 'user-1', nonce: 'n-1', ...claims }));

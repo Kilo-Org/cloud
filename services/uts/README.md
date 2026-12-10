@@ -1244,7 +1244,7 @@ so a callback's code never reaches the invocation logs, and the callback page se
 
 | Provider | Protocol | PKCE | ID-token `nonce` | Client authentication | Scopes | Proof of the address |
 |---|---|---|---|---|---|---|
-| Google | OpenID Connect | S256 | required | `client_secret_post` | `openid email profile` | `email_verified` and a `@gmail.com` address or an `hd` claim |
+| Google | OpenID Connect | S256 | required | `client_secret_post` | `openid email profile` | `email_verified` and a `@gmail.com` or `@googlemail.com` address, or an `hd` claim |
 | OpenAI | OpenID Connect, `resource` `https://api.openai.com/v1` | S256 | required | `client_secret_basic` | `openid profile email` | `email_verified` |
 | Anthropic (Claude) | OpenID Connect, ES256 ID tokens | S256 | required | `private_key_jwt` in a JSON body (no client secret exists) | `openid email profile` | `email_verified`, which Claude may leave out |
 | Anaconda | OpenID Connect | S256 | required | `client_secret_post` | `openid profile email` | `email_verified` |

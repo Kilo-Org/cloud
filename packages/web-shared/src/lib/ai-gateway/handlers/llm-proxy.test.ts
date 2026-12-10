@@ -89,9 +89,14 @@ import { isReleaseToggleEnabled } from '@kilocode/web-shared/lib/posthog-feature
 import {
   collectDataCollectionRequiredAutoRoutingModelIds,
   collectDeniedAutoRoutingModelIds,
+  dataCollectionRequiredAutoRoutingCandidates,
   deniedAutoRoutingCandidates,
   policyNeedsCandidateEvaluation,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import {
+  getConfiguredUnavailableModelIdSet,
+  isConfiguredUnavailableModel,
+} from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import {
   enabledStoredByokKeys,
   getStoredByokKeys,
@@ -585,6 +590,11 @@ const mockedCollectDeniedAutoRoutingModelIds = jest.mocked(collectDeniedAutoRout
 const mockedCollectDataCollectionRequiredAutoRoutingModelIds = jest.mocked(
   collectDataCollectionRequiredAutoRoutingModelIds
 );
+const mockedDataCollectionRequiredAutoRoutingCandidates = jest.mocked(
+  dataCollectionRequiredAutoRoutingCandidates
+);
+const mockedGetConfiguredUnavailableModelIdSet = jest.mocked(getConfiguredUnavailableModelIdSet);
+const mockedIsConfiguredUnavailableModel = jest.mocked(isConfiguredUnavailableModel);
 const mockedLogMicrodollarUsage = jest.mocked(logMicrodollarUsage);
 const mockedApplyResolvedAutoModel = jest.mocked(applyResolvedAutoModel);
 const mockedGetDirectByokModel = jest.mocked(getDirectByokModel);
@@ -7815,6 +7825,26 @@ describe('auto routing with organization gateway settings', () => {
     expect(response.status).toBe(503);
     expect(allowed).toBe(false);
     expect(mockedGatewaySettingsIneligibleCandidates).not.toHaveBeenCalled();
+  });
+
+  it('passes configured unavailable models in deniedModelIds and rejects routed configured unavailable models', async () => {
+    mockedGetConfiguredUnavailableModelIdSet.mockResolvedValueOnce(new Set(['inception/mercury-3']));
+    mockedApplyResolvedAutoModel.mockImplementation(async (params, req) => {
+      await params.efficientDecision?.();
+      req.body.model = 'inception/mercury-3';
+      return { kind: 'ok', resolved: { model: 'inception/mercury-3' }, routingOutcome: 'auto' };
+    });
+    mockedIsConfiguredUnavailableModel.mockImplementationOnce(
+      async modelId => modelId === 'inception/mercury-3'
+    );
+
+    const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+
+    expect(mockedFetchEfficientAutoDecision.mock.calls[0]?.[0].deniedModelIds).toContain(
+      'inception/mercury-3'
+    );
+    expect(response.status).toBe(400);
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
 
   describe('a classifier decision outside the region', () => {

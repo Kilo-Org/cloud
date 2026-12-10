@@ -33,7 +33,14 @@ export async function PUT(request: NextRequest, { params }: RouteParams): Promis
   }
 
   try {
-    return NextResponse.json(await upsertDirectoryUser(externalId, parsed.data));
+    const result = await upsertDirectoryUser(externalId, parsed.data);
+    console.info('[scim] directory user upsert', {
+      externalId,
+      directoryId: parsed.data.directoryId,
+      kiloUserId: result.id,
+      created: result.created,
+    });
+    return NextResponse.json(result);
   } catch (error) {
     return directorySyncErrorResponse('upsert user', externalId, error);
   }

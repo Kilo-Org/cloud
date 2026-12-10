@@ -13,7 +13,7 @@ import migrations from '../../drizzle/migrations';
 import * as state from '../db/state';
 import { applyEvent, directoryIdOf } from '../dispatch/apply-event';
 import type { AppCallContext, AttemptClass, AttemptOutcome } from '../dispatch/app-client';
-import type { EventFailureState, PollResult, ScimSyncDOStatus } from '../types';
+import type { EventFailureState, EventLogRow, PollResult, ScimSyncDOStatus } from '../types';
 import {
   CATCH_UP_DELAY_SECONDS,
   CONFLICT_RETRY_BUDGET_MS,
@@ -44,6 +44,7 @@ export class ScimSyncDO extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     retryable(this.prototype.getStatus);
+    retryable(this.prototype.getEventLog);
     /* oxlint-enable typescript/unbound-method */
   }
 
@@ -94,6 +95,25 @@ export class ScimSyncDO extends DurableObject<Env> {
     };
   }
 
+  /**
+   * The processed-event audit, newest attempt first. Bounded here rather than
+   * only by the caller so no single read can materialize the table.
+   */
+  async getEventLog(
+    options: { limit?: number; result?: string; directoryId?: string } = {}
+  ): Promise<EventLogRow[]> {
+    const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 500);
+    const result =
+      options.result === 'applied' || options.result === 'parked' || options.result === 'held'
+        ? options.result
+        : undefined;
+    return state.readEventLog(this.db, {
+      limit,
+      result,
+      directoryId: options.directoryId,
+    });
+  }
+
   override async alarm(): Promise<void> {
     // Retention rides on the poll loop rather than a second schedule: the alarm
     // already ticks here, so expiry needs no cron entry and no extra timer, and
@@ -102,9 +122,10 @@ export class ScimSyncDO extends DurableObject<Env> {
     // whose cutoff is later.
     try {
       this.pruneParkedEvents();
+      this.pruneEventLog();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      logger.error('SCIM sync parked-event prune failed', { error: message });
+      logger.error('SCIM sync retention prune failed', { error: message });
     }
 
     // `poll` reports failures rather than throwing, so the chain survives a
@@ -221,6 +242,26 @@ export class ScimSyncDO extends DurableObject<Env> {
           const outcome = await applyEvent(app, event);
 
           if (outcome.class === 'applied') {
+            const now = Date.now();
+            const priorFailure = state.currentFailure(this.db);
+            const attempts =
+              priorFailure !== null && priorFailure.eventId === event.id
+                ? priorFailure.attempts + 1
+                : 1;
+            state.recordEvent(
+              this.db,
+              event,
+              outcome,
+              {
+                directoryId,
+                result: 'applied',
+                class: 'applied',
+                reason: null,
+                attempts,
+                completedAt: now,
+              },
+              now
+            );
             state.commitCursor(this.db, event.id, seed);
             state.clearFailure(this.db, event.id);
             if (directoryId !== null) {
@@ -237,6 +278,12 @@ export class ScimSyncDO extends DurableObject<Env> {
             }
             cursor = event.id;
             eventsApplied += 1;
+            logger.info('SCIM sync applied an event', {
+              eventId: event.id,
+              eventType: event.event,
+              directoryId,
+              attempts,
+            });
             continue;
           }
 
@@ -248,6 +295,20 @@ export class ScimSyncDO extends DurableObject<Env> {
             // Parking advances the cursor past the event, which is the whole
             // point: the stream continues, and the event stays recoverable in
             // `parked_events` rather than being silently lost.
+            state.recordEvent(
+              this.db,
+              event,
+              outcome,
+              {
+                directoryId,
+                result: 'parked',
+                class: decision.class,
+                reason: decision.reason,
+                attempts: failure.attempts,
+                completedAt: now,
+              },
+              now
+            );
             state.parkEvent(this.db, event, outcome, decision, failure.attempts, now);
             if (event.event === 'dsync.activated' && directoryId !== null) {
               // A parked activation leaves the directory without a bound
@@ -275,6 +336,20 @@ export class ScimSyncDO extends DurableObject<Env> {
           // the backoff re-arm. Events behind this one wait, which is what
           // "never advance past an event that could not be applied" means.
           heldFailure = failure;
+          state.recordEvent(
+            this.db,
+            event,
+            outcome,
+            {
+              directoryId,
+              result: 'held',
+              class: outcome.class,
+              reason: outcome.reason,
+              attempts: failure.attempts,
+              completedAt: null,
+            },
+            now
+          );
           logger.warn('SCIM sync held the cursor on a failed event', {
             eventId: event.id,
             eventType: event.event,
@@ -340,6 +415,11 @@ export class ScimSyncDO extends DurableObject<Env> {
   private pruneParkedEvents(): void {
     const removed = state.pruneParkedEvents(this.db, Date.now());
     if (removed > 0) logger.info('SCIM sync expired parked events', { removed });
+  }
+
+  private pruneEventLog(): void {
+    const removed = state.pruneEventLog(this.db, Date.now());
+    if (removed > 0) logger.info('SCIM sync expired event-log rows', { removed });
   }
 
   /**

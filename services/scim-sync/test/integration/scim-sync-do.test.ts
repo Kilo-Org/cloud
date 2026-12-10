@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   directoryConflicts,
   eventFailures,
+  eventLog,
   parkedActivations,
   parkedEvents,
   syncState,
@@ -14,6 +15,7 @@ import {
   CONFLICT_RETRY_BUDGET_MS,
   CURSOR_KEY,
   DRAIN_BUDGET_MS,
+  EVENT_LOG_RETENTION_MS,
   LAST_POLL_KEY,
   PAGE_LIMIT,
   PARKED_EVENT_RETENTION_MS,
@@ -332,6 +334,105 @@ describe('event mapping', () => {
     expect(io.calls.map(c => `${c.method} ${c.path}`)).toEqual([
       'DELETE /api/internal/scim/organizations/directory_01',
     ]);
+  });
+});
+
+describe('event log', () => {
+  it('records an applied event with its result, attempts, and the response body', async () => {
+    const target = stub('event-log-applied');
+    const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
+
+    await runInDurableObject(target, instance => instance.poll());
+
+    const events = (await readState(target)).events;
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      eventId: 'evt_1',
+      eventType: 'dsync.group.user_added',
+      directoryId: 'directory_01',
+      result: 'applied',
+      class: 'applied',
+      status: null,
+      code: null,
+      reason: null,
+      attempts: 1,
+      completedAt: expect.any(Number),
+      detail: expect.any(String),
+    });
+    // The parsed 2xx body is what connects the event to the rows it changed.
+    expect(JSON.parse(events[0]!.detail!)).toMatchObject({ kiloUserId: 'user_1' });
+    // The full event is kept, and this route mid-event calls the app more than once.
+    expect(JSON.parse(events[0]!.payload)).toMatchObject({
+      id: 'evt_1',
+      event: 'dsync.group.user_added',
+    });
+    expect(io.calls.length).toBeGreaterThan(0);
+
+    const audit = await target.getEventLog({ limit: 10 });
+    expect(audit).toMatchObject([{ eventId: 'evt_1', result: 'applied' }]);
+    expect(JSON.parse(audit[0]!.detail!)).toMatchObject({ kiloUserId: 'user_1' });
+  });
+
+  it('records a held event with a null completed_at', async () => {
+    const target = stub('event-log-held');
+    harness({
+      pages: [[directoryEvent('evt_1')]],
+      routes: [{ method: 'PUT', path: '/organizations/directory_01', replies: [{ status: 500 }] }],
+    });
+
+    await runInDurableObject(target, instance => instance.poll());
+
+    const events = (await readState(target)).events;
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      eventId: 'evt_1',
+      eventType: 'dsync.activated',
+      directoryId: 'directory_01',
+      result: 'held',
+      class: 'unavailable',
+      status: 500,
+      attempts: 1,
+      completedAt: null,
+    });
+  });
+
+  it('records a parked event with the park decision class and reason', async () => {
+    const target = stub('event-log-parked');
+    harness({ pages: [[activationWithRejectedBody('evt_1')]] });
+
+    await runInDurableObject(target, instance => instance.poll());
+
+    const events = (await readState(target)).events;
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      eventId: 'evt_1',
+      result: 'parked',
+      class: 'terminal',
+      attempts: 1,
+      completedAt: expect.any(Number),
+    });
+    expect(events[0]!.reason).toContain('body rejected by the request contract');
+  });
+
+  it('updates one row when a held event later applies', async () => {
+    const clock = steppingClock(0);
+    const target = stub('event-log-retry');
+    const failing = harness({
+      pages: [[directoryEvent('evt_1')]],
+      routes: [{ method: 'PUT', path: '/organizations/directory_01', replies: [{ status: 500 }] }],
+    });
+
+    await runInDurableObject(target, instance => instance.poll());
+    expect((await readState(target)).events[0]?.result).toBe('held');
+    expect(failing.calls).toHaveLength(1);
+
+    harness({ pages: [[directoryEvent('evt_1')]] });
+    clock.advanceBy(1_000);
+    await runInDurableObject(target, instance => instance.poll());
+
+    const events = (await readState(target)).events;
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ eventId: 'evt_1', result: 'applied', attempts: 2 });
   });
 });
 
@@ -1416,7 +1517,7 @@ describe('parked-event retention', () => {
       expect(await instanceState.storage.get(LAST_POLL_KEY)).not.toBeNull();
     });
 
-    expect(errorSpy).toHaveBeenCalledWith('SCIM sync parked-event prune failed', {
+    expect(errorSpy).toHaveBeenCalledWith('SCIM sync retention prune failed', {
       error: message,
     });
     // The poll ran anyway, so nothing was lost to the failed delete: the next
@@ -1490,6 +1591,29 @@ describe('parked-event retention', () => {
   });
 });
 
+describe('event-log retention', () => {
+  it('removes only rows whose last attempt is strictly older than the window', async () => {
+    const target = stub('event-log-retention');
+    steppingClock(0);
+    const now = Date.now();
+    const retention = EVENT_LOG_RETENTION_MS;
+    const infoSpy = vi.spyOn(logger, 'info');
+
+    await seedEventLog(target, [
+      { eventId: 'expired', lastAttemptAt: now - retention - 1 },
+      { eventId: 'at_cutoff', lastAttemptAt: now - retention },
+      { eventId: 'inside', lastAttemptAt: now - retention + 1 },
+    ]);
+    harness({ pages: [[]] });
+
+    await runInDurableObject(target, instance => instance.alarm());
+
+    const ids = (await readState(target)).events.map(event => event.eventId).sort();
+    expect(ids).toEqual(['at_cutoff', 'inside']);
+    expect(infoSpy).toHaveBeenCalledWith('SCIM sync expired event-log rows', { removed: 1 });
+  });
+});
+
 /**
  * Writes `parked_events` rows at the dates the retention test needs. The loop
  * itself always parks at `Date.now()`, so a row outside the window can only be
@@ -1511,6 +1635,37 @@ async function seedParked(
           error: row.error ?? 'seeded',
           attempts: 1,
           parked_at: row.parkedAt,
+        }))
+      )
+      .run();
+  });
+}
+
+/** Writes `event_log` rows at the dates the retention test needs. */
+async function seedEventLog(
+  target: DurableObjectStub<ScimSyncDO>,
+  rows: { eventId: string; lastAttemptAt: number }[]
+): Promise<void> {
+  await runInDurableObject(target, (_instance, instanceState) => {
+    const db = drizzle(instanceState.storage);
+    db.insert(eventLog)
+      .values(
+        rows.map(row => ({
+          event_id: row.eventId,
+          event_type: 'dsync.user.created',
+          directory_id: 'directory_01',
+          event_created_at: new Date(row.lastAttemptAt).toISOString(),
+          first_seen_at: row.lastAttemptAt,
+          last_attempt_at: row.lastAttemptAt,
+          completed_at: row.lastAttemptAt,
+          result: 'applied',
+          class: 'applied',
+          status: null,
+          code: null,
+          reason: null,
+          attempts: 1,
+          detail: null,
+          payload: JSON.stringify({ id: row.eventId }),
         }))
       )
       .run();
@@ -1549,6 +1704,7 @@ async function storageSnapshot(target: DurableObjectStub<ScimSyncDO>) {
       keys,
       sync: db.select().from(syncState).all(),
       failures: db.select().from(eventFailures).all(),
+      events: db.select().from(eventLog).all(),
       parked: db.select().from(parkedEvents).all(),
       conflicts: db.select().from(directoryConflicts).all(),
       activations: db.select().from(parkedActivations).all(),

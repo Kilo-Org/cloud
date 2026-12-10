@@ -2,7 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { vi } from 'vitest';
 
-import { eventFailures, parkedEvents, syncState } from '../../src/db/sqlite-schema';
+import { eventFailures, eventLog, parkedEvents, syncState } from '../../src/db/sqlite-schema';
 import type { ScimSyncDO } from '../../src/dos/ScimSyncDO';
 
 /**
@@ -218,6 +218,20 @@ export async function readState(target: DurableObjectStub<ScimSyncDO>): Promise<
   /** The class and the reason each parked event was recorded with. */
   parkedClasses: Record<string, string>;
   parkedReasons: Record<string, string>;
+  events: {
+    eventId: string;
+    eventType: string;
+    directoryId: string | null;
+    result: string;
+    class: string | null;
+    status: number | null;
+    code: string | null;
+    reason: string | null;
+    attempts: number;
+    completedAt: number | null;
+    detail: string | null;
+    payload: string;
+  }[];
 }> {
   return runInDurableObject(target, (_instance, state) => {
     const db = drizzle(state.storage);
@@ -233,6 +247,24 @@ export async function readState(target: DurableObjectStub<ScimSyncDO>): Promise<
       parked: parkedRows.map(row => row.event_id),
       parkedClasses: Object.fromEntries(parkedRows.map(row => [row.event_id, row.class])),
       parkedReasons: Object.fromEntries(parkedRows.map(row => [row.event_id, row.error])),
+      events: db
+        .select()
+        .from(eventLog)
+        .all()
+        .map(row => ({
+          eventId: row.event_id,
+          eventType: row.event_type,
+          directoryId: row.directory_id,
+          result: row.result,
+          class: row.class,
+          status: row.status,
+          code: row.code,
+          reason: row.reason,
+          attempts: row.attempts,
+          completedAt: row.completed_at,
+          detail: row.detail,
+          payload: row.payload,
+        })),
     };
   });
 }

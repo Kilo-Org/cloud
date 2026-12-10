@@ -22,6 +22,31 @@ export default {
       return Response.json(await getScimSyncDOStub(env).getStatus());
     }
 
+    // Diagnostic only, under the same posture as `/status`: no `workers_dev`
+    // and no route, so nothing can reach it once deployed. It returns stored
+    // event payloads, which carry directory user data, so exposing it needs
+    // authentication first.
+    if (pathname === '/events') {
+      const { searchParams } = new URL(request.url);
+      const result = searchParams.get('result') ?? undefined;
+      if (result !== undefined && !['applied', 'parked', 'held'].includes(result)) {
+        return Response.json({ error: 'result must be applied, parked, or held' }, { status: 400 });
+      }
+      const limit = Number(searchParams.get('limit') ?? '50');
+      const events = await getScimSyncDOStub(env).getEventLog({
+        limit: Number.isFinite(limit) ? limit : 50,
+        result,
+        directoryId: searchParams.get('directoryId') ?? undefined,
+      });
+      return Response.json(
+        events.map(event => ({
+          ...event,
+          detail: event.detail === null ? null : (JSON.parse(event.detail) as unknown),
+          payload: JSON.parse(event.payload) as unknown,
+        }))
+      );
+    }
+
     return Response.json({ error: 'Not found' }, { status: 404 });
   },
 

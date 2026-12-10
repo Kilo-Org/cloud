@@ -1,12 +1,18 @@
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
-import { and, eq, gte, isNotNull, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNotNull, lt, sql } from 'drizzle-orm';
 
 import type { AttemptClass, AttemptOutcome } from '../dispatch/app-client';
-import type { CursorSource, EventFailureState } from '../types';
-import { CURSOR_KEY, PARKED_EVENT_RETENTION_MS, SEED_CURSOR_KEY } from '../util/constants';
+import type { CursorSource, EventFailureState, EventLogRow } from '../types';
+import {
+  CURSOR_KEY,
+  EVENT_LOG_RETENTION_MS,
+  PARKED_EVENT_RETENTION_MS,
+  SEED_CURSOR_KEY,
+} from '../util/constants';
 import {
   directoryConflicts,
   eventFailures,
+  eventLog,
   parkedActivations,
   parkedEvents,
   syncState,
@@ -311,6 +317,132 @@ export function pruneParkedEvents(db: Db, now: number): number {
       .where(lt(parkedEvents.parked_at, cutoff))
       .get()?.count ?? 0;
   db.delete(parkedEvents).where(lt(parkedEvents.parked_at, cutoff)).run();
+  return removed;
+}
+
+export type EventLogResult = 'applied' | 'parked' | 'held';
+
+/** How one attempt settled, in the shape the event log stores. */
+export type EventLogEntry = {
+  directoryId: string | null;
+  result: EventLogResult;
+  /** The attempt class, or the park decision's class for a parked event. */
+  class: AttemptClass | null;
+  reason: string | null;
+  attempts: number;
+  /** Null while the event is held; the instant it applied or parked. */
+  completedAt: number | null;
+};
+
+/**
+ * Writes one event's current outcome. The row is created on the first attempt
+ * and updated in place afterwards, so a replay or a held event that eventually
+ * applies still resolves to one row keyed on the WorkOS event id.
+ *
+ * `payload` is the whole event as the SDK parsed it. It is stored, not logged:
+ * it carries the directory user's address, name, and raw attributes, and the
+ * operator asked for the copy in the database rather than in Workers Logs.
+ */
+export function recordEvent(
+  db: Db,
+  event: { id: string; event: string; createdAt: Date; data: unknown },
+  outcome: AttemptOutcome,
+  entry: EventLogEntry,
+  now: number
+): void {
+  const row = {
+    event_id: event.id,
+    event_type: event.event,
+    directory_id: entry.directoryId,
+    event_created_at: event.createdAt.toISOString(),
+    first_seen_at: now,
+    last_attempt_at: now,
+    completed_at: entry.completedAt,
+    result: entry.result,
+    class: entry.class,
+    status: outcome.status,
+    code: outcome.code,
+    reason: entry.reason,
+    attempts: entry.attempts,
+    detail: outcome.response === undefined ? null : JSON.stringify(outcome.response),
+    payload: JSON.stringify(event),
+  };
+
+  db.insert(eventLog)
+    .values(row)
+    .onConflictDoUpdate({
+      target: eventLog.event_id,
+      set: {
+        event_type: row.event_type,
+        directory_id: row.directory_id,
+        event_created_at: row.event_created_at,
+        last_attempt_at: row.last_attempt_at,
+        completed_at: row.completed_at,
+        result: row.result,
+        class: row.class,
+        status: row.status,
+        code: row.code,
+        reason: row.reason,
+        attempts: row.attempts,
+        detail: row.detail,
+        payload: row.payload,
+      },
+    })
+    .run();
+}
+
+/**
+ * The most recent event-log rows, newest attempt first, narrowed by the
+ * operator's filters. The route clamps `limit` before it reaches here.
+ */
+export function readEventLog(
+  db: Db,
+  options: { limit: number; result?: EventLogResult; directoryId?: string }
+): EventLogRow[] {
+  const where = and(
+    options.result === undefined ? undefined : eq(eventLog.result, options.result),
+    options.directoryId === undefined ? undefined : eq(eventLog.directory_id, options.directoryId)
+  );
+  return db
+    .select()
+    .from(eventLog)
+    .where(where)
+    .orderBy(desc(eventLog.last_attempt_at))
+    .limit(options.limit)
+    .all()
+    .map(row => ({
+      eventId: row.event_id,
+      eventType: row.event_type,
+      directoryId: row.directory_id,
+      eventCreatedAt: row.event_created_at,
+      firstSeenAt: row.first_seen_at,
+      lastAttemptAt: row.last_attempt_at,
+      completedAt: row.completed_at,
+      result: row.result as EventLogRow['result'],
+      class: row.class as EventLogRow['class'],
+      status: row.status,
+      code: row.code,
+      reason: row.reason,
+      attempts: row.attempts,
+      detail: row.detail,
+      payload: row.payload,
+    }));
+}
+
+/**
+ * Expires event-log rows whose last attempt is older than
+ * `EVENT_LOG_RETENTION_MS`, and reports how many it removed. Count then delete
+ * in one synchronous turn, for the same reason as `pruneParkedEvents`.
+ */
+export function pruneEventLog(db: Db, now: number): number {
+  const cutoff = now - EVENT_LOG_RETENTION_MS;
+  const removed =
+    db
+      .select({ count: sql<number>`count(*)` })
+      .from(eventLog)
+      .where(lt(eventLog.last_attempt_at, cutoff))
+      .get()?.count ?? 0;
+  db.delete(eventLog).where(lt(eventLog.last_attempt_at, cutoff)).run();
   return removed;
 }
 

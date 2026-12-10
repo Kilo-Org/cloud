@@ -147,14 +147,14 @@ function suiteFor(label: string, superUrl: string | undefined) {
         await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
           await admin.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
           await admin.query('CREATE SCHEMA drizzle AUTHORIZATION kilocode_app');
-          await admin.query('REVOKE ALL ON SCHEMA drizzle FROM PUBLIC');
           await admin.query('CREATE SCHEMA custom_internal AUTHORIZATION kilocode_app');
-          await admin.query('REVOKE ALL ON SCHEMA custom_internal FROM PUBLIC');
 
           // Run DDL inside one explicit transaction so SET LOCAL ROLE kilocode_app actually takes
           // effect and all app relations are genuinely owned by kilocode_app.
           await admin.query('BEGIN');
           await admin.query('SET LOCAL ROLE kilocode_app');
+          await admin.query('REVOKE ALL ON SCHEMA drizzle FROM PUBLIC');
+          await admin.query('REVOKE ALL ON SCHEMA custom_internal FROM PUBLIC');
           await admin.query(`
             CREATE TABLE public.kilocode_users (
               id uuid PRIMARY KEY,

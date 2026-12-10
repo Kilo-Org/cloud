@@ -69,6 +69,7 @@ import {
   findPreviousCompletedReview,
   updatePreviousReviewSummary,
   updateRepositoryReviewInstructionsMetadata,
+  type PreviousReviewLookupOptions,
 } from '../db/code-reviews';
 import type { GitLabLegacyReviewIdentity } from '../db/gitlab-review-identity';
 import { DEFAULT_CODE_REVIEW_MODEL, DEFAULT_CODE_REVIEW_MODE } from '../core/constants';
@@ -97,7 +98,7 @@ import {
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { getGitLabMergeRequestCheckoutRef } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
-import { getManualCodeReviewConfig } from '../manual-config';
+import { getManualCodeReviewConfig, shouldPublishCodeReviewToProvider } from '../manual-config';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { PlatformIntegration } from '@kilocode/db/schema';
@@ -214,9 +215,10 @@ export type CodeReviewPayload = {
    */
   reviewAgents: ReviewAgentsConfig;
   /**
-   * Automatic follow-up only: the dispatch-time binding the completion callback
-   * may resolve fixed threads against. Absent when the setting is off, the run
-   * is manual, or the provider cannot prove ownership.
+   * The dispatch-time binding the completion callback may resolve fixed threads
+   * against: an automatic follow-up, or a manual run that publishes to the
+   * provider. Absent when the setting is off, the run is Kilo-only, or the
+   * provider cannot prove ownership.
    */
   threadResolution?: CodeReviewThreadResolutionBinding;
 };
@@ -761,32 +763,35 @@ export async function prepareReviewPayload(
     // Keep previousHeadSha for prompt diff context, but disable session continuation
     // for synthetic review refs: sendMessageV2 does not refetch refs/pull/<n>/head
     // or refs/merge-requests/<iid>/head.
+    const findPriorReview = (options: PreviousReviewLookupOptions = {}) =>
+      findPreviousCompletedReview(
+        {
+          owner,
+          platform,
+          repoFullName: review.repo_full_name,
+          prNumber: review.pr_number,
+          ...(platform === PLATFORM.GITLAB
+            ? {
+                providerRepositoryId: review.provider_repository_id,
+                gitLabInstanceUrl: gitlabInstanceUrl,
+                gitLabLegacyReview,
+              }
+            : {}),
+          platformIntegrationId: requireProviderIntegrationId(
+            review.platform_integration_id,
+            reviewId
+          ),
+        },
+        existingReviewState?.headCommitSha ?? review.head_sha,
+        options
+      );
+
     let previousHeadSha: string | null = null;
     let previousCloudAgentSessionId: string | undefined;
     try {
-      const previousReview =
-        manualConfig === null
-          ? await findPreviousCompletedReview(
-              {
-                owner,
-                platform,
-                repoFullName: review.repo_full_name,
-                prNumber: review.pr_number,
-                ...(platform === PLATFORM.GITLAB
-                  ? {
-                      providerRepositoryId: review.provider_repository_id,
-                      gitLabInstanceUrl: gitlabInstanceUrl,
-                      gitLabLegacyReview,
-                    }
-                  : {}),
-                platformIntegrationId: requireProviderIntegrationId(
-                  review.platform_integration_id,
-                  reviewId
-                ),
-              },
-              existingReviewState?.headCommitSha ?? review.head_sha
-            )
-          : null;
+      // A manual run always reviews the full change; only an automatic follow-up
+      // continues from the previous review.
+      const previousReview = manualConfig === null ? await findPriorReview() : null;
       previousHeadSha = previousReview?.head_sha ?? null;
 
       if (previousReview?.session_id) {
@@ -845,16 +850,36 @@ export async function prepareReviewPayload(
       );
     }
 
-    // 4b. Bind fixed-thread resolution only for an opt-in automatic follow-up. The
-    // binding pins this attempt's head and the prior reviewed head; the completion
-    // callback can resolve only a thread from this shortlist.
+    // 4b. Bind fixed-thread resolution for an opt-in automatic follow-up, or for
+    // a manual review that publishes to the provider. A Kilo-only manual run has
+    // no provider summary to correct, so it binds nothing. The binding pins this
+    // attempt's head and the prior reviewed head; the completion callback can
+    // resolve only a thread from this shortlist.
+    let threadResolutionPreviousHeadSha = previousHeadSha;
+    if (manualConfig !== null && shouldPublishCodeReviewToProvider(review)) {
+      try {
+        // This attempt is the review at the current head, so its prior head is
+        // the latest completed review at a different head. A prior manual review
+        // counts: it can be the one that published the threads.
+        threadResolutionPreviousHeadSha =
+          (await findPriorReview({ includeManualReviews: true }))?.head_sha ?? null;
+      } catch (error) {
+        // Non-critical: without a prior head the review simply resolves nothing.
+        threadResolutionPreviousHeadSha = null;
+        logExceptInTest(
+          '[prepareReviewPayload] Failed to fetch the prior review head for thread resolution:',
+          { reviewId, error }
+        );
+      }
+    }
+
     const threadResolution =
-      manualConfig === null && providerIntegration && previousHeadSha
+      providerIntegration && threadResolutionPreviousHeadSha
         ? await buildThreadResolutionBinding({
             review,
             config,
-            isManualReview: false,
-            previousHeadSha,
+            isManualReview: manualConfig !== null,
+            previousHeadSha: threadResolutionPreviousHeadSha,
             integration: providerIntegration,
             gitlab:
               platform === PLATFORM.GITLAB && gitlabToken && gitlabInstanceUrl

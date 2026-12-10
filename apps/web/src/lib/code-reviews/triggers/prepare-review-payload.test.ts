@@ -17,6 +17,8 @@ const mockFindPreviousCompletedReview = jest.fn();
 const mockUpdatePreviousReviewSummary = jest.fn();
 const mockUpdateRepositoryReviewInstructionsMetadata = jest.fn();
 const mockGenerateReviewPrompt = jest.fn();
+const mockReadGitHubThreadResolutionState = jest.fn();
+const mockSelectGitHubCandidates = jest.fn();
 
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
 import type * as CodeReviewsDb from '@/lib/code-reviews/db/code-reviews';
@@ -48,6 +50,12 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
 
 jest.mock('@/lib/code-reviews/prompts/generate-prompt', () => ({
   generateReviewPrompt: (...args: unknown[]) => mockGenerateReviewPrompt(...args),
+}));
+
+jest.mock('@/lib/provider-review/github-thread-resolution', () => ({
+  readGitHubThreadResolutionState: (...args: unknown[]) =>
+    mockReadGitHubThreadResolutionState(...args),
+  selectGitHubCandidates: (...args: unknown[]) => mockSelectGitHubCandidates(...args),
 }));
 
 jest.mock('@/lib/code-reviews/db/code-reviews', () => {
@@ -283,6 +291,11 @@ describe('prepareReviewPayload', () => {
       prompt: 'generated prompt',
       version: 'test-version',
     });
+    mockReadGitHubThreadResolutionState.mockResolvedValue({
+      canResolveThreads: true,
+      truncated: false,
+    });
+    mockSelectGitHubCandidates.mockReturnValue([]);
   });
 
   afterEach(async () => {
@@ -311,6 +324,8 @@ describe('prepareReviewPayload', () => {
     mockUpdatePreviousReviewSummary.mockReset();
     mockUpdateRepositoryReviewInstructionsMetadata.mockReset();
     mockGenerateReviewPrompt.mockReset();
+    mockReadGitHubThreadResolutionState.mockReset();
+    mockSelectGitHubCandidates.mockReset();
   });
 
   afterAll(async () => {
@@ -415,7 +430,8 @@ describe('prepareReviewPayload', () => {
         prNumber: 123,
         platformIntegrationId: integration.id,
       },
-      'headsha123'
+      'headsha123',
+      {}
     );
     expect(mockUpdatePreviousReviewSummary).toHaveBeenCalledWith(review.id, {
       body: null,
@@ -740,7 +756,8 @@ describe('prepareReviewPayload', () => {
           prUrl: `https://gitlab.example.com/${REPO}/-/merge_requests/123`,
         },
       },
-      'headsha123'
+      'headsha123',
+      {}
     );
     expect(mockFetchGitLabRootTextFileAtRef).toHaveBeenCalledWith(
       'gitlab-project-token',
@@ -1636,6 +1653,115 @@ describe('prepareReviewPayload', () => {
       '[prepareReviewPayload] Disabling GitLab session continuation for merge-request-ref checkout safety',
       expect.objectContaining({ reviewId: review.id })
     );
+  });
+
+  it('binds fixed-thread resolution for a manual review that publishes to the provider', async () => {
+    const previousHeadSha = '1'.repeat(40);
+    const pinnedHeadSha = '2'.repeat(40);
+    const candidate = {
+      threadId: 'THREAD_1',
+      rootCommentId: '9001',
+      path: 'src/a.ts',
+      line: 10,
+      issueExcerpt: 'Excerpt',
+      rootUpdatedAt: '2026-01-01T00:00:00Z',
+      reviewedHeadSha: previousHeadSha,
+    };
+    mockFindPreviousCompletedReview.mockResolvedValue({
+      head_sha: previousHeadSha,
+      session_id: null,
+    });
+    mockSelectGitHubCandidates.mockReturnValue([candidate]);
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, integration.id, {
+          provider_repository_id: '12345',
+          head_sha: pinnedHeadSha,
+          manual_config: {
+            agentConfig: { ...baseAgentConfig, auto_resolve_fixed_threads: true },
+            instructions: null,
+            outputMode: 'provider',
+          },
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'github',
+    });
+
+    expect(mockSelectGitHubCandidates).toHaveBeenCalledWith(
+      expect.objectContaining({ currentHeadSha: pinnedHeadSha })
+    );
+    expect(mockFindPreviousCompletedReview).toHaveBeenCalledWith(
+      expect.objectContaining({ repoFullName: REPO, prNumber: 123 }),
+      'headsha123',
+      { includeManualReviews: true }
+    );
+    expect(payload.threadResolution).toEqual({
+      version: 1,
+      platform: 'github',
+      ownerType: 'user',
+      ownerId: testUser.id,
+      integrationId: integration.id,
+      providerRepositoryId: '12345',
+      repoFullName: REPO,
+      prNumber: 123,
+      previousHeadSha,
+      pinnedHeadSha,
+      candidates: [candidate],
+    });
+    // The manual run still reviews the full change, not an incremental diff.
+    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
+      expect.any(Object),
+      REPO,
+      123,
+      expect.objectContaining({
+        outputMode: 'provider',
+        previousHeadSha: null,
+        threadResolutionCandidates: [candidate],
+      })
+    );
+  });
+
+  it('leaves provider thread state untouched for a Kilo-only manual review', async () => {
+    mockFindPreviousCompletedReview.mockResolvedValue({
+      head_sha: '1'.repeat(40),
+      session_id: null,
+    });
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, integration.id, {
+          provider_repository_id: '12345',
+          head_sha: '2'.repeat(40),
+          manual_config: {
+            agentConfig: { ...baseAgentConfig, auto_resolve_fixed_threads: true },
+            instructions: null,
+            outputMode: 'kilo',
+          },
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'github',
+    });
+
+    expect(payload.threadResolution).toBeUndefined();
+    expect(mockFindPreviousCompletedReview).not.toHaveBeenCalled();
+    expect(mockReadGitHubThreadResolutionState).not.toHaveBeenCalled();
+    expect(mockSelectGitHubCandidates).not.toHaveBeenCalled();
+    expect(mockGenerateGitHubInstallationToken).not.toHaveBeenCalled();
   });
 
   it('prepares an organization review with the organization integration', async () => {

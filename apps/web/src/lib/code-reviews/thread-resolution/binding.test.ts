@@ -143,8 +143,47 @@ describe('buildThreadResolutionBinding', () => {
     expect(mockReadGitHubState).not.toHaveBeenCalled();
   });
 
-  it('skips a manual review', async () => {
-    await expect(buildThreadResolutionBinding(input({ isManualReview: true }))).resolves.toBeNull();
+  it('skips a manual review that does not publish to the provider', async () => {
+    await expect(
+      buildThreadResolutionBinding(
+        input({
+          isManualReview: true,
+          review: review({
+            manual_config: { agentConfig: config(), instructions: null, outputMode: 'kilo' },
+          }),
+        })
+      )
+    ).resolves.toBeNull();
+    expect(mockReadGitHubState).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_binding_skipped',
+      expect.objectContaining({ reason: 'manual_review' })
+    );
+  });
+
+  it('binds a manual review that publishes to the provider', async () => {
+    await expect(
+      buildThreadResolutionBinding(
+        input({
+          isManualReview: true,
+          review: review({
+            manual_config: { agentConfig: config(), instructions: null, outputMode: 'provider' },
+          }),
+        })
+      )
+    ).resolves.toEqual({
+      version: 1,
+      platform: 'github',
+      ownerType: 'user',
+      ownerId: 'user-1',
+      integrationId: integration().id,
+      providerRepositoryId: '123',
+      repoFullName: 'o/r',
+      prNumber: 1,
+      previousHeadSha: PREVIOUS,
+      pinnedHeadSha: PINNED,
+      candidates: [candidate],
+    });
   });
 
   it('skips with a stable reason when the app identity is not verified', async () => {

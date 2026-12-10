@@ -25,7 +25,7 @@ import {
 } from '@/lib/code-reviews/provider-integration';
 import { ensureGitLabReviewInstance } from '@/lib/code-reviews/platform/gitlab-access';
 import type { Owner } from '@/lib/code-reviews/core';
-import { getManualCodeReviewConfig } from '@/lib/code-reviews/manual-config';
+import { shouldPublishCodeReviewToProvider } from '@/lib/code-reviews/manual-config';
 import {
   parseThreadResolutionManifest,
   type ThreadResolutionEvidence,
@@ -575,7 +575,9 @@ async function runConfirmedReviewThreads(
 
   try {
     if (signal.aborted) return;
-    if (getManualCodeReviewConfig(review) !== null) return;
+    // A manual run that publishes to the provider may resolve like an automatic
+    // follow-up. A Kilo-only manual run never touches provider thread state.
+    if (!shouldPublishCodeReviewToProvider(review)) return;
 
     const parsedBinding = bindingSchema.safeParse(threadResolution);
     if (!parsedBinding.success) {

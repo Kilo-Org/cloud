@@ -25,6 +25,10 @@ jest.mock('@/lib/code-reviews/provider-integration', () => ({
 
 jest.mock('@/lib/code-reviews/manual-config', () => ({
   getManualCodeReviewConfig: (...args: unknown[]) => mockGetManualConfig(...args),
+  shouldPublishCodeReviewToProvider: () => {
+    const config = mockGetManualConfig() as { outputMode?: string } | null;
+    return config === null || config.outputMode !== 'kilo';
+  },
 }));
 
 jest.mock('@/lib/code-reviews/platform/gitlab-access', () => ({
@@ -202,11 +206,23 @@ beforeEach(() => {
 });
 
 describe('resolveConfirmedReviewThreads', () => {
-  it('does nothing for a manual review', async () => {
-    mockGetManualConfig.mockReturnValue({ outputMode: 'provider' });
+  it('does nothing for a manual review that does not publish to the provider', async () => {
+    mockGetManualConfig.mockReturnValue({ outputMode: 'kilo' });
     await resolveConfirmedReviewThreads(params());
     expect(mockGetAgentConfig).not.toHaveBeenCalled();
     expect(mockResolveGitHub).not.toHaveBeenCalled();
+  });
+
+  it('resolves a confirmed fixed thread for a manual review that publishes', async () => {
+    mockGetManualConfig.mockReturnValue({ outputMode: 'provider' });
+    await resolveConfirmedReviewThreads(params());
+    expect(mockResolveGitHub).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: 'THREAD_1' })
+    );
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_resolved',
+      expect.objectContaining({ reviewId: 'review-1' })
+    );
   });
 
   it('stops when the owner turned the setting off after dispatch', async () => {

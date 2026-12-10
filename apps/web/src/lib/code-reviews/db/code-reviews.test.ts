@@ -2025,6 +2025,29 @@ describe('findPreviousCompletedReview', () => {
     return id;
   }
 
+  async function createManualReview(headSha: string) {
+    const id = await createCodeReview({
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      platformIntegrationId: githubIntegrationId,
+      repoFullName: REPO,
+      prNumber: 42,
+      prUrl: `https://github.com/${REPO}/pull/42`,
+      prTitle: 'test PR',
+      prAuthor: 'octocat',
+      baseRef: 'main',
+      headRef: 'feature/test',
+      headSha,
+      platform: 'github',
+      manualConfig: {
+        agentConfig: { review_style: 'balanced', focus_areas: [], model_slug: 'test-model' },
+        instructions: null,
+        outputMode: 'provider',
+      },
+    });
+    createdReviewIds.push(id);
+    return id;
+  }
+
   async function createGitLabReview(
     headSha: string,
     integrationId: string,
@@ -2200,6 +2223,21 @@ describe('findPreviousCompletedReview', () => {
       'current-gitlab-sha'
     );
     expect(result).toBeNull();
+  });
+
+  it('excludes a completed manual review unless manual reviews are requested', async () => {
+    const manualId = await createManualReview('sha-manual-newest');
+    await updateCodeReviewStatus(manualId, 'completed');
+
+    const automaticOnly = await findPreviousCompletedReview(githubReviewScope(), 'other-sha');
+    expect(automaticOnly).not.toBeNull();
+    expect(automaticOnly!.head_sha).not.toBe('sha-manual-newest');
+
+    await expect(
+      findPreviousCompletedReview(githubReviewScope(), 'other-sha', {
+        includeManualReviews: true,
+      })
+    ).resolves.toEqual({ head_sha: 'sha-manual-newest', session_id: null });
   });
 
   it('persists terminal_reason for failed reviews', async () => {

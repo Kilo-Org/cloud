@@ -2876,8 +2876,10 @@ export const CodeReviewAgentConfigSchema = z.object({
   gate_threshold: z.enum(GATE_THRESHOLDS).optional(),
   review_memory_enabled: z.boolean().optional(),
   review_analytics_enabled: z.boolean().optional(),
-  // Default-off: resolve Kilo's own inline review threads when a later automatic
-  // review confirms the reported problem is fixed at the reviewed head. Absent or
+  // Default-off: resolve Kilo's own inline review threads when a later review
+  // confirms the reported problem is fixed at the reviewed head. This covers an
+  // automatic follow-up and a manual review that publishes to the provider; a
+  // Kilo-only manual run never touches provider thread state. Absent or
   // non-boolean values mean off. Repository selection and branch exclusions are
   // honored before a review binds resolution candidates, and the completion
   // callback rechecks the live thread, head and opt-in before any write.

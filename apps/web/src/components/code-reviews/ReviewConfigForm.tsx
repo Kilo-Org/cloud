@@ -1532,9 +1532,10 @@ export function ReviewConfigForm({
                     Resolve fixed review threads
                   </Label>
                   <p className="text-muted-foreground text-sm">
-                    When a later automatic review confirms an earlier Kilo finding is fixed, resolve
-                    that review thread. Threads with replies, threads from other authors, and
-                    findings without certain evidence stay open.
+                    When a later review confirms an earlier Kilo finding is fixed, resolve that
+                    review thread. This includes a manual review that publishes to the pull request.
+                    Threads with replies, threads from other authors, and findings without certain
+                    evidence stay open.
                   </p>
                 </div>
                 <Switch

@@ -511,7 +511,8 @@ function suiteFor(label: string, superUrl: string | undefined) {
           );
           expect(after.rows[0]?.cnt).toBe('0');
         });
-        // Fail-closed check 7: unpinned SECURITY DEFINER routine in `pgsodium` fails setup.
+        // Fail-closed check 7: exact `pgsodium` signature pin allows `get_key_by_name(text)` but
+        // fails closed on a same-name overload `get_key_by_name(text, text)`.
         const superDbUrl = dbUrlFor(parsed.username, parsed.password);
         await withClient(superDbUrl, async superAdmin => {
           await superAdmin.query('CREATE SCHEMA IF NOT EXISTS pgsodium');
@@ -523,12 +524,12 @@ function suiteFor(label: string, superUrl: string | undefined) {
         runSetupSql(conn);
         await withClient(superDbUrl, async superAdmin => {
           await superAdmin.query(
-            'CREATE FUNCTION pgsodium.raw_secret_leak() RETURNS text LANGUAGE sql SECURITY DEFINER AS $$ SELECT current_user::text $$'
+            'CREATE FUNCTION pgsodium.get_key_by_name(text, text) RETURNS text LANGUAGE sql SECURITY DEFINER AS $$ SELECT $1 || $2 $$'
           );
         });
         expect(() => runSetupSql(conn)).toThrow();
         await withClient(superDbUrl, async superAdmin => {
-          await superAdmin.query('DROP FUNCTION pgsodium.raw_secret_leak()');
+          await superAdmin.query('DROP FUNCTION pgsodium.get_key_by_name(text, text)');
           await superAdmin.query('DROP FUNCTION pgsodium.get_key_by_name(text)');
           await superAdmin.query('DROP SCHEMA pgsodium');
         });

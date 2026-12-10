@@ -24,9 +24,9 @@
 -- - Grants `SELECT` on top-level base and partitioned tables (`relkind IN ('r', 'p') AND NOT
 --   relispartition`) in `public`, EXCEPT an explicit denylist of all auth, session, passkey, OAuth,
 --   BYOK/BYOC, share-token, IP/fingerprint, credential, webhook, payment-instrument, export,
---   email-log, and raw-request-log tables, and EXCEPT tables with column-level exclusions
---   (`kilocode_users`, `organizations`, `auto_top_up_configs`, `cli_sessions_v2`), which receive
---   explicit column-level `SELECT` grants excluding sensitive columns. Child partitions receive no
+--   the 5 column-excluded tables (`kilocode_users`, `organizations`, `auto_top_up_configs`,
+--   `cli_sessions_v2`, `anthropic_user_profile_deletions`), which receive explicit column-level
+--   `SELECT` grants excluding sensitive columns. Child partitions receive no
 --   direct grants (reads through granted parents inherit parent ACLs, and partitions of excluded
 --   parents such as `webhook_events_v2` stay unreadable even when queried directly).
 -- - Explicitly revokes both table-level AND column-level grants before re-granting so re-running
@@ -35,8 +35,8 @@
 --   any non-system schema outside `public`.
 -- - Fails closed and rolls back if any excluded table, partition of an excluded table, excluded
 --   column, write privilege, view/sequence privilege, non-public schema privilege (except Supabase
---   `pgsodium`'s default PUBLIC USAGE with zero relation/sequence privileges and an explicit 8-name
---   allowlist of Supabase's read-safe `pgsodium` SECURITY DEFINER metadata/write-blocked helpers),
+--   `pgsodium`'s default PUBLIC USAGE with zero relation/sequence privileges and an explicit 8-signature
+--   allowlist of Supabase's `pgsodium` SECURITY DEFINER helpers pinned by full `regprocedure`),
 --   PUBLIC default ACL, direct database TEMP grant, or unpinned callable SECURITY DEFINER routine
 --   is reachable by `kilocode_internal_read_proxy` (directly or through `PUBLIC`).
 -- Never run with `psql -a` or `-e`. Re-running rotates the password and refreshes grants cleanly.
@@ -673,10 +673,10 @@ BEGIN
   -- Zero callable EXECUTE on SECURITY DEFINER routines across all non-system schemas (requiring
   -- both schema USAGE and routine EXECUTE). Supabase's `pgsodium` ships exactly 8 PUBLIC-callable
   -- SECURITY DEFINER helpers (metadata readers over `valid_key` without `raw_key`, plus write
-  -- helpers blocked by read-only sessions and the replica). Pin those 8 exact names so any other
-  -- or newly added `pgsodium` SECURITY DEFINER routine fails closed, and refuse any direct grant.
+  -- helpers blocked by read-only sessions and the replica). Pin those 8 exact full `regprocedure`
+  -- signatures so any other routine or same-name overload fails closed, and refuse any direct grant.
   FOR fn IN
-    SELECT p.oid, p.oid::regprocedure AS sig, n.nspname, p.proname, p.proacl, p.proowner
+    SELECT p.oid, p.oid::regprocedure AS sig, n.nspname, p.proacl, p.proowner
     FROM pg_catalog.pg_proc p
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
@@ -694,15 +694,15 @@ BEGIN
       END IF;
       IF pg_catalog.has_schema_privilege(proxy_role, fn.nspname, 'USAGE')
         AND pg_catalog.has_function_privilege(proxy_role, fn.oid, 'EXECUTE')
-        AND fn.proname NOT IN (
-          'create_key',
-          'disable_security_label_trigger',
-          'enable_security_label_trigger',
-          'get_key_by_id',
-          'get_key_by_name',
-          'get_named_keys',
-          'mask_role',
-          'update_mask'
+        AND fn.sig::text NOT IN (
+          'pgsodium.create_key(pgsodium.key_type,text,bytea,bytea,uuid,bytea,timestamp with time zone,text)',
+          'pgsodium.disable_security_label_trigger()',
+          'pgsodium.enable_security_label_trigger()',
+          'pgsodium.get_key_by_id(uuid)',
+          'pgsodium.get_key_by_name(text)',
+          'pgsodium.get_named_keys(text)',
+          'pgsodium.mask_role(regrole,text,text)',
+          'pgsodium.update_mask(oid,boolean)'
         ) THEN
         RAISE EXCEPTION '% can execute unpinned pgsodium SECURITY DEFINER routine %',
           proxy_role, fn.sig;

@@ -186,21 +186,19 @@ function suiteFor(label: string, superUrl: string | undefined) {
           const usage = await proxy.query('SELECT request_count FROM public.usage_daily');
           expect(usage.rows).toEqual([{ request_count: 42 }]);
 
-          const user = await proxy.query(
-            'SELECT id, google_user_email FROM public.kilocode_users'
-          );
+          const user = await proxy.query('SELECT id, google_user_email FROM public.kilocode_users');
           expect(user.rows[0]?.google_user_email).toBe('dev@example.com');
 
           const org = await proxy.query('SELECT id, name, plan FROM public.organizations');
           expect(org.rows[0]?.name).toBe('Acme');
 
           // Excluded columns on kilocode_users and organizations are denied.
-          await expect(proxy.query('SELECT api_token_pepper FROM public.kilocode_users')).rejects.toThrow(
-            /permission denied/
-          );
-          await expect(proxy.query('SELECT web_session_pepper FROM public.kilocode_users')).rejects.toThrow(
-            /permission denied/
-          );
+          await expect(
+            proxy.query('SELECT api_token_pepper FROM public.kilocode_users')
+          ).rejects.toThrow(/permission denied/);
+          await expect(
+            proxy.query('SELECT web_session_pepper FROM public.kilocode_users')
+          ).rejects.toThrow(/permission denied/);
           await expect(proxy.query('SELECT signup_ip FROM public.kilocode_users')).rejects.toThrow(
             /permission denied/
           );

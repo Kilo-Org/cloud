@@ -35,11 +35,7 @@ export const INTERNAL_READ_PROXY_TTL_DAYS = [1, 7, 30] as const;
 export type InternalReadProxyTtlDays = (typeof INTERNAL_READ_PROXY_TTL_DAYS)[number];
 export const INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS: InternalReadProxyTtlDays = 7;
 export const INTERNAL_READ_PROXY_MAX_TTL_DAYS: InternalReadProxyTtlDays = 30;
-export const InternalReadProxyTtlDaysSchema = z.union([
-  z.literal(1),
-  z.literal(7),
-  z.literal(30),
-]);
+export const InternalReadProxyTtlDaysSchema = z.union([z.literal(1), z.literal(7), z.literal(30)]);
 
 export const INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE = 2;
 export const INTERNAL_READ_PROXY_RATE_LIMIT_PER_MINUTE = 60;
@@ -222,7 +218,11 @@ export const InternalReadProxyDbQueryResultSchema = z.discriminatedUnion('status
   z.strictObject({ status: z.literal('unauthorized') }),
   z.strictObject({ status: z.literal('forbidden'), reason: z.string().max(128) }),
   z.strictObject({ status: z.literal('rate_limited'), retryAfterSeconds: RetryAfterSchema }),
-  z.strictObject({ status: z.literal('query_error'), code: z.string().max(64), message: z.string().max(256) }),
+  z.strictObject({
+    status: z.literal('query_error'),
+    code: z.string().max(64),
+    message: z.string().max(256),
+  }),
   z.strictObject({ status: z.literal('timeout') }),
   z.strictObject({ status: z.literal('response_too_large') }),
   z.strictObject({ status: z.literal('unavailable'), retryAfterSeconds: RetryAfterSchema }),
@@ -239,7 +239,11 @@ export const InternalReadProxyDbExplainResultSchema = z.discriminatedUnion('stat
   z.strictObject({ status: z.literal('unauthorized') }),
   z.strictObject({ status: z.literal('forbidden'), reason: z.string().max(128) }),
   z.strictObject({ status: z.literal('rate_limited'), retryAfterSeconds: RetryAfterSchema }),
-  z.strictObject({ status: z.literal('query_error'), code: z.string().max(64), message: z.string().max(256) }),
+  z.strictObject({
+    status: z.literal('query_error'),
+    code: z.string().max(64),
+    message: z.string().max(256),
+  }),
   z.strictObject({ status: z.literal('timeout') }),
   z.strictObject({ status: z.literal('response_too_large') }),
   z.strictObject({ status: z.literal('unavailable'), retryAfterSeconds: RetryAfterSchema }),

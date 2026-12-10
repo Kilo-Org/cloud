@@ -194,9 +194,7 @@ export function streamRefusal(
   }
   const source = `kilo:${producer.kind}:${producer.environment}`;
   if (
-    !batch.events.every(
-      event => event.source === source && event.type !== CREDENTIAL_ISSUANCE_TYPE
-    )
+    !batch.events.every(event => event.source === source && event.type !== CREDENTIAL_ISSUANCE_TYPE)
   ) {
     return 'source_mismatch';
   }

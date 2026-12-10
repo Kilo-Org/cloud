@@ -2611,9 +2611,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
           .map(policy => policy.workload)
       ).toEqual(['web']);
       expect(
-        policyIndex
-          .forEnvironment('staging')
-          .filter(policy => policy.scopes.includes(entry.scope))
+        policyIndex.forEnvironment('staging').filter(policy => policy.scopes.includes(entry.scope))
       ).toEqual([]);
     }
   });

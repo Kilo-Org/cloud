@@ -1,5 +1,5 @@
 import { evictDurableObject, reset, runInDurableObject } from 'cloudflare:test';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PREVIEW_UPSTREAM_TIMEOUT_TEXT,
   PREVIEW_UNAVAILABLE_TEXT,
@@ -164,6 +164,41 @@ describe('PreviewTunnel WebSocket streams', () => {
     await expect(closed.promise).resolves.toBe(1008);
     expect(await peer.takeType('ws_close', open.stream)).toMatchObject({ code: 1008 });
   });
+
+  it.each(['wrapper open', 'alarm arming'])(
+    'refuses an upgrade that expires during %s and releases its slot',
+    async phase => {
+      const { stub, peer, allocationId } = await connectedTunnel();
+      await setTunnelLimits(stub, { webSocket: { capacity: 1, maxWaiters: 0, waitMs: 1_000 } });
+      const now = Date.now();
+      const expiresAt = now + 60_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      try {
+        if (phase === 'alarm arming') {
+          await runInDurableObject(stub, instance => {
+            const arm = instance['armBrowserExpiry'].bind(instance);
+            instance['armBrowserExpiry'] = async () => {
+              await arm();
+              clock.mockReturnValue(expiresAt);
+            };
+          });
+        }
+        const request = upgradeRequest(allocationId);
+        request.headers.set(PREVIEW_MARKER_EXPIRES_HEADER, String(expiresAt));
+        const pending = stub.fetch(request);
+        const open = await peer.takeType('ws_open');
+        if (phase === 'wrapper open') clock.mockReturnValue(expiresAt);
+        peer.send({ type: 'ws_accept', stream: open.stream, protocol: '' });
+        await expectFailure(await pending, 401, 'Preview session expired');
+        expect(await peer.takeType('ws_close', open.stream)).toMatchObject({ code: 1008 });
+
+        const next = await openBrowserSocket(stub, peer, allocationId);
+        next.socket.close(1000, 'done');
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  );
 
   it('closes the accepted browser and frees its slot when the expiry alarm fails', async () => {
     const { stub, peer, allocationId } = await connectedTunnel();

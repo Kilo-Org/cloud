@@ -775,6 +775,27 @@ describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
     });
   });
 
+  it.each([null, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'])(
+    'refuses signed legacy deletion of a same-owner workspace in tenant %s before reading its deletion ledger',
+    async organizationId => {
+      mocks.getPgDb.mockReturnValue(sequenceDb([{ organizationId, deletionStartedAt: null }]));
+      const ingest = vi.fn();
+      const deleteSession = vi.fn();
+      const caller = appRouter.createCaller({
+        ...liveDeleteContext(ingest, deleteSession),
+        legacyTokenOrganizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      });
+
+      await expect(caller.deleteHostedWorkspaceSession(liveDeleteInput)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      expect(mocks.getOperation).not.toHaveBeenCalled();
+      expect(mocks.admitOperation).not.toHaveBeenCalled();
+      expect(ingest).not.toHaveBeenCalled();
+      expect(deleteSession).not.toHaveBeenCalled();
+    }
+  );
+
   it('replays the recorded generation without the workspace or ownership row', async () => {
     const generation = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     const stored = {

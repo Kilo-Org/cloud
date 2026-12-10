@@ -46,7 +46,7 @@ export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
       kiloUserId: ctx.userId,
       cloudAgentSessionId: input.sessionId,
       validatedSessionAccess: ctx.validatedSessionAccess,
-      expectedOrganizationId: historyTenant(ctx, input.organizationId),
+      expectedOrganizationId: scopedPersonal ? null : historyTenant(ctx, input.organizationId),
     });
     if (
       scopedPersonal &&

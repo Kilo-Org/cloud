@@ -42,6 +42,5 @@ export function expectedSessionOrganizationId(ctx: TRPCContext): string | null |
   if (ctx.personalRuntimeControl) return null;
   if (ctx.cloudAgentAuthority) return ctx.cloudAgentAuthority.organizationId;
   if (ctx.utsSessionReaderOrganizationId !== undefined) return ctx.utsSessionReaderOrganizationId;
-  if (ctx.utsSessionReaderUserId !== undefined) return null;
   return effectiveHostedTenant(ctx)?.organizationId;
 }

@@ -103,13 +103,13 @@ app.use(
   })
 );
 
-async function writeBearer(organizationId = ORG_A) {
+async function writeBearer(organizationId: string | null = ORG_A) {
   return fixture.mint({
     aud: 'kilo-api',
     scope: 'kilo-api:cloud-agent.sessions.write',
     client_id: 'kilo-extension',
     sub: USER,
-    org: organizationId,
+    ...(organizationId === null ? {} : { org: organizationId }),
   });
 }
 
@@ -189,6 +189,27 @@ describe('UTS writes through auth, billing and tRPC', () => {
       );
     }
   );
+
+  it('admits an organization write with an unbound UTS bearer and no organization header', async () => {
+    answer.mockResolvedValue({ outcome: 'sent' });
+    const admission = vi.fn(async (url: URL, init: RequestInit) => {
+      expect(await new Request(url, init).json()).toMatchObject({
+        organizationId: ORG_A,
+        requiresBalance: false,
+      });
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', admission);
+    const response = await post('answerQuestion', await writeBearer(null), {
+      sessionId: SESSION_A,
+      questionId: 'question',
+      answers: [['yes']],
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ result: { data: { success: true } } });
+    expect(admission).toHaveBeenCalledOnce();
+  });
 
   it.each(['kilo-auto/free', 'kilo/kilo-auto/free'])(
     'admits low-balance prompts on %s but still requires balance for slash commands',

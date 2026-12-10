@@ -320,7 +320,7 @@ export class PreviewTunnel extends DurableObject<Env> {
     if (refused !== null) return previewTunnelFailureResponse(refused);
     if (!(await this.webSocketSlots.acquire())) return previewTunnelFailureResponse('busy');
     let release: (() => void) | null = () => this.webSocketSlots.release();
-    let closeAcceptedBrowser: (() => void) | undefined;
+    let closeAcceptedBrowser: ((code?: number, reason?: string) => void) | undefined;
     try {
       const opened = await this.openStream(tunnel => {
         const id = this.nextWebSocketId(tunnel);
@@ -331,8 +331,8 @@ export class PreviewTunnel extends DurableObject<Env> {
             const socket = pair[1];
             this.ctx.acceptWebSocket(socket, [BROWSER_TAG, streamTag(id)]);
             release = null;
-            closeAcceptedBrowser = () =>
-              this.onSocketClosed(socket, 1011, 'Preview upgrade failed');
+            closeAcceptedBrowser = (code = 1011, reason = 'Preview upgrade failed') =>
+              this.onSocketClosed(socket, code, reason);
             writeTunnelSeq(socket, tunnel.seq, expiresAtMs);
             const headers = new Headers();
             if (protocol !== '') headers.set('Sec-WebSocket-Protocol', protocol);
@@ -348,6 +348,10 @@ export class PreviewTunnel extends DurableObject<Env> {
         return previewTunnelFailureResponse(result.failure);
       }
       if (expiresAtMs !== undefined) {
+        if (expiresAtMs <= Date.now()) {
+          closeAcceptedBrowser?.(1008, 'Preview session expired');
+          return new Response('Preview session expired', { status: 401 });
+        }
         try {
           await this.armBrowserExpiry();
         } catch (error) {
@@ -356,6 +360,10 @@ export class PreviewTunnel extends DurableObject<Env> {
             .withFields({ error: error instanceof Error ? error.name : typeof error })
             .error('Failed to arm the preview browser expiry alarm');
           return previewTunnelFailureResponse('unavailable');
+        }
+        if (expiresAtMs <= Date.now()) {
+          closeAcceptedBrowser?.(1008, 'Preview session expired');
+          return new Response('Preview session expired', { status: 401 });
         }
       }
       return result.response;

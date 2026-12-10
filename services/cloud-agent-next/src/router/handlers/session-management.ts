@@ -521,7 +521,10 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            expectedOrganizationId: expectedSessionOrganizationId(ctx),
+            expectedOrganizationId:
+              utsUserId === undefined
+                ? expectedSessionOrganizationId(ctx)
+                : (ctx.utsSessionReaderOrganizationId ?? null),
           });
 
           const budget = createDOReplayBudget(signal);
@@ -1015,7 +1018,10 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            expectedOrganizationId: expectedSessionOrganizationId(ctx),
+            expectedOrganizationId:
+              utsSessionReaderUserId === undefined
+                ? expectedSessionOrganizationId(ctx)
+                : (ctx.utsSessionReaderOrganizationId ?? null),
           });
           const attempts: PreparationAttempt[] = await readSessionDO(
             env,

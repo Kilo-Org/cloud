@@ -321,7 +321,8 @@ export function createSessionQuestionHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            expectedOrganizationId: expectedSessionOrganizationId(ctx),
+            expectedOrganizationId:
+              utsSessionReaderUserId === undefined ? expectedSessionOrganizationId(ctx) : null,
           });
         }
         const pending = await readPendingInteractions(

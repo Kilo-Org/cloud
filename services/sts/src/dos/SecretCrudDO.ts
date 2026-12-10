@@ -324,18 +324,20 @@ export class SecretCrudDO extends DurableObject<Env> {
    * One Worker-side secret-CRUD record (a dev operation, a metadata listing, or a
    * refusal the Worker decided before reaching this ledger). The record type carries no
    * value field, so nothing a caller passes can put a secret into the stream. A record
-   * claiming a successful or attempted dev operation must come from staff this object
-   * itself recognizes while CRUD is enabled — a direct caller cannot forge a clean dev
-   * history — while denial and failure records always land, even while disabled, so a
-   * refusal is never lost with the switch that caused it.
+   * claiming a successful operation must come from staff this object itself recognizes
+   * while CRUD is enabled. Denial and failure records always land, even while disabled.
    */
   async recordAudit(record: SecretCrudAuditRecord): Promise<void> {
-    if (record.action.startsWith('dev_') && record.outcome === 'success') {
-      if (this.#crudDisabled()) {
-        throw new Error('secret-crud dev audit refused: CRUD is not configured');
+    if (
+      (record.action.startsWith('dev_') || record.action === 'metadata_listed') &&
+      record.outcome === 'success'
+    ) {
+      const reason = this.#staffRefusal(record.actorSub);
+      if (reason === 'not_configured') {
+        throw new Error('secret-crud audit refused: CRUD is not configured');
       }
-      if (!this.#staff().includes(record.actorSub)) {
-        throw new Error('secret-crud dev audit refused: actor is not staff');
+      if (reason === 'not_staff') {
+        throw new Error('secret-crud audit refused: actor is not staff');
       }
     }
     await this.#commitAudit([record]);
@@ -367,9 +369,11 @@ export class SecretCrudDO extends DurableObject<Env> {
     return this.#config.secretCrudSuperAdmins;
   }
 
-  /** Staff who may act on a request at all: the staff list plus every super-admin. */
-  #staff(): readonly string[] {
-    return [...this.#config.secretCrudStaff, ...this.#config.secretCrudSuperAdmins];
+  #staffRefusal(staffSub: string): 'not_configured' | 'not_staff' | null {
+    if (this.#crudDisabled()) return 'not_configured';
+    return this.#config.secretCrudStaff.includes(staffSub) || this.#superAdmins().includes(staffSub)
+      ? null
+      : 'not_staff';
   }
 
   /** The emergency CRUD disable: no CRUD identity, so no ledger mutation may land. */
@@ -383,18 +387,12 @@ export class SecretCrudDO extends DurableObject<Env> {
     return index.forEnvironment('production');
   }
 
-  /**
-   * Authorizes one dev reveal/export/write/delete against this object's own config: the
-   * emergency disable and the staff list decide here, not in the calling isolate, so a
-   * stale or direct caller cannot widen either. Denial auditing (`recordAudit`) stays
-   * available while disabled so refusals still land in the stream.
-   */
+  /** Authorizes staff-only dev, metadata, and validation calls that read outside the ledger. */
   async authorizeDev(params: {
     staffSub: string;
   }): Promise<{ ok: true } | { ok: false; reason: SecretCrudRefusalReason }> {
-    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
-    if (!this.#staff().includes(params.staffSub)) return { ok: false, reason: 'not_staff' };
-    return { ok: true };
+    const reason = this.#staffRefusal(params.staffSub);
+    return reason === null ? { ok: true } : { ok: false, reason };
   }
 
   /**
@@ -430,8 +428,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     requesterSub: string;
     now: number;
   }): Promise<CrudDoResult> {
-    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
-    if (!this.#staff().includes(params.requesterSub)) return { ok: false, reason: 'not_staff' };
+    const reason = this.#staffRefusal(params.requesterSub);
+    if (reason !== null) return { ok: false, reason };
     const pending = this.ctx.storage.sql
       .exec<StoredRow>(
         `SELECT * FROM secret_change_requests
@@ -500,11 +498,24 @@ export class SecretCrudDO extends DurableObject<Env> {
    * spends slots on dead rows; `activeHasMore`/`activeCursor` say when more active rows
    * remain past this page instead of dropping them silently.
    */
-  async list(params: { now: number; limit: number; activeCursor?: string }): Promise<{
-    requests: SecretChangeRequestView[];
-    activeHasMore: boolean;
-    activeCursor: string | null;
-  }> {
+  async list(params: {
+    staffSub: string;
+    now: number;
+    limit: number;
+    activeCursor?: string;
+  }): Promise<
+    | {
+        requests: SecretChangeRequestView[];
+        activeHasMore: boolean;
+        activeCursor: string | null;
+      }
+    | { reason: 'not_configured' | 'not_staff' }
+  > {
+    // The old Worker treats every fulfilled list RPC as success. Fail closed rather
+    // than return a refusal it would report as an empty 200 during a rolling update.
+    if (params.staffSub === undefined) throw new Error('secret-crud list requires a staff subject');
+    const reason = this.#staffRefusal(params.staffSub);
+    if (reason !== null) return { reason };
     // Candidates are selected with the same inclusive boundary `expireIfStale`
     // applies (`slot_expires_at <= now`, plus the shared executing grace), and the
     // persisted transition AND its audit payload both come from that one transition
@@ -639,8 +650,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     nonceHash: string;
     now: number;
   }): Promise<SecretCrudChallengeLookupResult> {
-    const row = await this.#load(params.requestId, params.now);
-    if (row === null || row.status !== 'pending_approvals') return null;
+    if (this.#crudDisabled()) return null;
     const challenges = this.ctx.storage.sql
       .exec<ChallengeRow>(
         'SELECT approver_sub, decision, nonce_hash, expires_at, consumed_at FROM approval_challenges WHERE request_id = ? AND nonce_hash = ?',
@@ -652,11 +662,14 @@ export class SecretCrudDO extends DurableObject<Env> {
     if (
       challenge === undefined ||
       challenge.consumed_at !== null ||
+      !this.#superAdmins().includes(challenge.approver_sub) ||
       params.now > challenge.expires_at ||
       (challenge.decision !== 'approve' && challenge.decision !== 'reject')
     ) {
       return null;
     }
+    const row = await this.#load(params.requestId, params.now);
+    if (row === null || row.status !== 'pending_approvals') return null;
     return {
       decision: challenge.decision,
       operation: row.operation,
@@ -728,6 +741,7 @@ export class SecretCrudDO extends DurableObject<Env> {
   }): Promise<CrudDoResult> {
     if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
     const superAdmins = this.#superAdmins();
+    if (!superAdmins.includes(params.approverSub)) return { ok: false, reason: 'not_super_admin' };
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const refusal = this.#checkChallenge({ ...params, decision: 'approve' });
@@ -785,8 +799,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     slotTokenHash: string;
     now: number;
   }): Promise<CrudDoResult> {
-    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
-    if (!this.#staff().includes(params.requesterSub)) return { ok: false, reason: 'not_staff' };
+    const reason = this.#staffRefusal(params.requesterSub);
+    if (reason !== null) return { ok: false, reason };
     // The later of the caller's clock and this object's own: a stale caller clock can never
     // claim an expired slot, while a future test clock stays deterministic.
     const now = Math.max(params.now, Date.now());
@@ -809,8 +823,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     slotTokenHash: string;
     now: number;
   }): Promise<CrudDoResult> {
-    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
-    if (!this.#staff().includes(params.requesterSub)) return { ok: false, reason: 'not_staff' };
+    const reason = this.#staffRefusal(params.requesterSub);
+    if (reason !== null) return { ok: false, reason };
     // Same authoritative clock as `openSlot`: the slot's expiry is judged on the later of
     // the two clocks, never on a caller's stale one.
     const now = Math.max(params.now, Date.now());
@@ -849,8 +863,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     deadlineMs: number;
     now: number;
   }): Promise<CrudDoResult | { ok: false; deadlineExceeded: true }> {
-    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
-    if (!this.#staff().includes(params.requesterSub)) return { ok: false, reason: 'not_staff' };
+    const reason = this.#staffRefusal(params.requesterSub);
+    if (reason !== null) return { ok: false, reason };
     // ONE authoritative ledger timestamp for the deadline, the approval/slot expiry
     // check and the transition: a stale caller-supplied `now` can never claim an
     // approval this object's own clock already sees as expired.
@@ -883,11 +897,13 @@ export class SecretCrudDO extends DurableObject<Env> {
    */
   async releaseDeleteClaim(params: {
     requestId: string;
+    requesterSub: string;
     attemptId: string;
     now: number;
   }): Promise<void> {
+    if (this.#staffRefusal(params.requesterSub) !== null) return;
     const row = await this.#load(params.requestId, params.now);
-    if (row === null) return;
+    if (row === null || row.requesterSub !== params.requesterSub) return;
     const result = applyReleaseDeleteClaim(row, params.attemptId, params.now);
     if (!result.ok) return;
     await this.#commitAudit(
@@ -903,27 +919,46 @@ export class SecretCrudDO extends DurableObject<Env> {
     );
   }
 
-  async releaseExecution(params: { requestId: string; now: number }): Promise<CrudDoResult> {
+  async releaseExecution(params: {
+    requestId: string;
+    requesterSub: string;
+    now: number;
+  }): Promise<CrudDoResult> {
+    const reason = this.#staffRefusal(params.requesterSub);
+    if (reason !== null) return { ok: false, reason };
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
+    if (row.requesterSub !== params.requesterSub) return { ok: false, reason: 'not_requester' };
     const result = applyReleaseExecution(row, params.now);
     if (!result.ok) return result;
     this.#save(result.row);
     return { ok: true, request: toView(result.row) };
   }
 
-  /** The target of an awaiting-write request, for the Worker's execute paths. */
-  async target(params: { requestId: string; now: number }): Promise<SecretChangeRow | null> {
+  /** The target of a request, for preview and settlement readback. */
+  async target(params: {
+    requestId: string;
+    staffSub: string;
+    now: number;
+  }): Promise<SecretChangeRow | null | { reason: 'not_configured' | 'not_staff' }> {
+    // A pre-update Worker sends no subject and understands null as no target.
+    if (params.staffSub === undefined) return null;
+    const reason = this.#staffRefusal(params.staffSub);
+    if (reason !== null) return { reason };
     return this.#load(params.requestId, params.now);
   }
 
   async markExecuted(params: {
     requestId: string;
+    requesterSub: string;
     infisicalVersion: number | null;
     now: number;
   }): Promise<CrudDoResult> {
+    const reason = this.#staffRefusal(params.requesterSub);
+    if (reason !== null) return { ok: false, reason };
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
+    if (row.requesterSub !== params.requesterSub) return { ok: false, reason: 'not_requester' };
     if (row.status !== 'executing') {
       return { ok: false, reason: 'request_not_awaiting_write' };
     }
@@ -936,11 +971,15 @@ export class SecretCrudDO extends DurableObject<Env> {
 
   async markFailed(params: {
     requestId: string;
+    requesterSub: string;
     failureCode: string;
     now: number;
   }): Promise<CrudDoResult> {
+    const reason = this.#staffRefusal(params.requesterSub);
+    if (reason !== null) return { ok: false, reason };
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
+    if (row.requesterSub !== params.requesterSub) return { ok: false, reason: 'not_requester' };
     // A terminal row is never overwritten: a lost reply from a committed execution makes the
     // caller retry settlement, and that retry must not turn `executed` back into `failed`.
     if (row.status !== 'executing') {

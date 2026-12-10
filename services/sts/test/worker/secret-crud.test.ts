@@ -6,14 +6,17 @@ import {
   STS_SECRET_CRUD_APPROVE_PATH,
   STS_SECRET_CRUD_DEV_DELETE_PATH,
   STS_SECRET_CRUD_DEV_EXPORT_PATH,
+  STS_SECRET_CRUD_DEV_LIST_PATH,
   STS_SECRET_CRUD_DEV_READ_PATH,
   STS_SECRET_CRUD_DEV_WRITE_PATH,
   STS_SECRET_CRUD_REJECT_PATH,
   STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
   STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
   STS_SECRET_CRUD_LIST_METADATA_PATH,
+  STS_SECRET_CRUD_LIST_REQUESTS_PATH,
   STS_SECRET_CRUD_OPEN_SLOT_PATH,
   STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+  STS_SECRET_CRUD_VALIDATE_CREATE_PATH,
   type SecretCrudPath,
 } from '@kilocode/sts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1440,9 +1443,16 @@ describe('secret-crud serve flow', () => {
     if (written.status !== 'ok') throw new Error('expected ok after re-read');
     expect(written.request?.status).toBe('executed');
     await expect(
-      real.markFailed({ requestId, failureCode: 'execution_error', now: NOW })
+      real.markFailed({
+        requestId,
+        requesterSub: 'requester-serve',
+        failureCode: 'execution_error',
+        now: NOW,
+      })
     ).resolves.toEqual({ ok: false, reason: 'request_not_awaiting_write' });
-    expect((await real.target({ requestId, now: NOW }))?.status).toBe('executed');
+    await expect(
+      real.target({ requestId, staffSub: 'requester-serve', now: NOW })
+    ).resolves.toMatchObject({ status: 'executed' });
   });
 
   it('retries only the ledger settlement when markExecuted fails before committing', async () => {
@@ -1510,7 +1520,9 @@ describe('secret-crud serve flow', () => {
     // Infisical ran exactly once: only the ledger RPC is retried.
     expect(infisicalWrites).toBe(1);
     expect(settlements).toBe(2);
-    expect((await real.target({ requestId, now: NOW }))?.status).toBe('executed');
+    await expect(
+      real.target({ requestId, staffSub: 'requester-serve', now: NOW })
+    ).resolves.toMatchObject({ status: 'executed' });
   });
 
   it('settles with a fresh ledger stub after the original stub keeps failing', async () => {
@@ -1567,7 +1579,9 @@ describe('secret-crud serve flow', () => {
     expect(written.request?.status).toBe('executed');
     // The wedged stub saw the first attempt only; the fresh one read back and committed.
     expect(wedgedCalls).toBe(1);
-    expect((await real.target({ requestId, now: NOW }))?.status).toBe('executed');
+    await expect(
+      real.target({ requestId, staffSub: 'requester-serve', now: NOW })
+    ).resolves.toMatchObject({ status: 'executed' });
   });
 
   it('an approval nonce and a staff jti are each single-use', async () => {
@@ -2190,9 +2204,9 @@ describe('secret-crud serve flow', () => {
         d
       )
     ).resolves.toMatchObject({ status: 'unavailable' });
-    const after = await d.ledger.target({ requestId, now: currentNow });
-    expect(after?.status).toBe('approved_awaiting_write');
-    expect(after?.claimAttemptId).toBeNull();
+    await expect(
+      d.ledger.target({ requestId, staffSub: 'requester-delete', now: currentNow })
+    ).resolves.toMatchObject({ status: 'approved_awaiting_write', claimAttemptId: null });
     const rows = await runInDurableObject(getSecretCrudStub(env, config), (_instance, state) =>
       state.storage.sql
         .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
@@ -2693,6 +2707,185 @@ describe('secret-crud serve flow', () => {
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'not_staff' });
+  });
+
+  it.each([
+    {
+      path: STS_SECRET_CRUD_LIST_REQUESTS_PATH,
+      body: {},
+      expected: { status: 'ok', requests: [], activeHasMore: false, activeCursor: null },
+    },
+    {
+      path: STS_SECRET_CRUD_LIST_METADATA_PATH,
+      body: { environment: 'production' },
+      expected: { status: 'ok', secrets: [] },
+    },
+    {
+      path: STS_SECRET_CRUD_DEV_LIST_PATH,
+      body: { environment: 'dev' },
+      expected: { status: 'ok', secrets: [] },
+    },
+    {
+      path: STS_SECRET_CRUD_VALIDATE_CREATE_PATH,
+      body: {
+        environment: 'production',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        operation: 'create',
+      },
+      expected: { status: 'ok' },
+    },
+  ] as const)(
+    'stale config: $path refuses removed staff but keeps the staff response',
+    async ({ path, body, expected }) => {
+      const d = deps([]);
+      d.staff = [...d.staff, 'removed-staff'];
+      if (d.client === null) throw new Error('expected CRUD client');
+      const listMetadata = vi.spyOn(d.client, 'listMetadataForCrud');
+      await expect(serveSecretCrud(path, body, staff('removed-staff'), d)).resolves.toEqual({
+        status: 'refused',
+        reason: 'not_staff',
+      });
+      expect(listMetadata).not.toHaveBeenCalled();
+      await expect(serveSecretCrud(path, body, staff('requester-serve'), d)).resolves.toEqual(
+        expected
+      );
+    }
+  );
+
+  it('stale config: a request list from a pre-update Worker cannot return success', async () => {
+    const stub = getSecretCrudStub(env, config);
+    await runInDurableObject(stub, async instance => {
+      // Older Workers do not send the subject and treat any fulfilled list RPC as success.
+      await expect(
+        Reflect.apply(instance.list, instance, [{ now: NOW, limit: 1 }])
+      ).rejects.toThrow('requires a staff subject');
+    });
+  });
+
+  it('stale config: write preview refuses removed staff before reading a request', async () => {
+    const d = deps([]);
+    d.staff = [...d.staff, 'removed-staff'];
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'PREVIEW_KEY');
+    const body = {
+      requestId,
+      slotToken: 'unused-slot-token-for-preview-test',
+      value: 'fixture-value',
+      acknowledgeDuplicateOfShared: false,
+    };
+    await expect(
+      serveSecretCrud(STS_SECRET_CRUD_EXECUTE_WRITE_PATH, body, staff('removed-staff'), d)
+    ).resolves.toEqual({ status: 'refused', reason: 'not_staff' });
+    await expect(
+      serveSecretCrud(STS_SECRET_CRUD_EXECUTE_WRITE_PATH, body, staff('requester-delete'), d)
+    ).resolves.toEqual({ status: 'refused', reason: 'operation_mismatch' });
+  });
+
+  it.each([
+    { method: 'releaseDeleteClaim', status: 'approved_awaiting_write' },
+    { method: 'releaseExecution', status: 'approved_awaiting_write' },
+    { method: 'markExecuted', status: 'executed' },
+    { method: 'markFailed', status: 'failed' },
+  ] as const)(
+    'stale config: $method cannot settle a removed requester’s claim',
+    async ({ method, status }) => {
+      const d = deps([]);
+      const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+      const requesterSub = 'requester-delete';
+      const attemptId = 'test-attempt';
+      const now = Date.now();
+      const params = { requestId, requesterSub, now };
+      await expect(
+        d.ledger.claimDelete({ ...params, attemptId, deadlineMs: now + 10_000 })
+      ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
+      const settle = async (ledger: SecretCrudDO) => {
+        switch (method) {
+          case 'releaseDeleteClaim':
+            return ledger.releaseDeleteClaim({ ...params, attemptId });
+          case 'releaseExecution':
+            return ledger.releaseExecution(params);
+          case 'markExecuted':
+            return ledger.markExecuted({ ...params, infisicalVersion: null });
+          case 'markFailed':
+            return ledger.markFailed({ ...params, failureCode: 'execution_error' });
+        }
+      };
+      const stub = getSecretCrudStub(env, config);
+      await runInDurableObject(stub, async (instance, state) => {
+        const readStatus = () =>
+          state.storage.sql
+            .exec<{ status: string }>(
+              'SELECT status FROM secret_change_requests WHERE id = ?',
+              requestId
+            )
+            .one().status;
+        await settle(new SecretCrudDO(state, { ...env, SECRET_CRUD_STAFF: 'requester-serve' }));
+        expect(readStatus(), `${method} must leave the claim unchanged`).toBe('executing');
+        await settle(instance);
+        expect(readStatus()).toBe(status);
+      });
+    }
+  );
+
+  it.each(['challengeView', 'approve'] as const)(
+    'stale config: %s refuses an outstanding challenge for a removed super-admin',
+    async method => {
+      const d = deps([]);
+      const requesterSub = 'requester-serve';
+      const approverSub = 'admin-1';
+      const now = Date.now();
+      const requestId = crypto.randomUUID();
+      const stub = getSecretCrudStub(env, config);
+      await expect(
+        stub.submit({
+          id: requestId,
+          operation: 'update',
+          folder: '/workloads/fly-app',
+          key: 'APP_SECRET',
+          requesterSub,
+          reasonCode: 'config_fix',
+          ticketRef: 'PR#42',
+          now,
+        })
+      ).resolves.toMatchObject({ ok: true });
+      const challenge = await serveSecretCrud(
+        STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+        { requestId, decision: 'approve' },
+        staff(approverSub),
+        d
+      );
+      if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
+        throw new Error('challenge setup failed');
+      }
+      const query = { requestId, nonceHash: await sha256Hex(challenge.approvalNonce), now };
+      const act = async (ledger: SecretCrudDO) =>
+        method === 'challengeView'
+          ? ledger.challengeView(query)
+          : ledger.approve({ ...query, approverSub, staffJti: 'approval-jti' });
+      const result = await runInDurableObject(stub, (_instance, state) =>
+        act(new SecretCrudDO(state, { ...env, SECRET_CRUD_SUPER_ADMINS: 'admin-2' }))
+      );
+      expect(result).toEqual(
+        method === 'challengeView' ? null : { ok: false, reason: 'not_super_admin' }
+      );
+      // A stale denial must not spend the live challenge.
+      const allowed = await runInDurableObject(stub, instance => act(instance));
+      expect(allowed).toMatchObject(method === 'challengeView' ? { approverSub } : { ok: true });
+    }
+  );
+
+  it('stale config: the ledger refuses unverified metadata success audit entries', async () => {
+    const stub = getSecretCrudStub(env, config);
+    await runInDurableObject(stub, async instance => {
+      await expect(
+        instance.recordAudit({
+          action: 'metadata_listed',
+          actorSub: 'removed-staff',
+          outcome: 'success',
+          targetEnvironment: 'production',
+        })
+      ).rejects.toThrow('actor is not staff');
+    });
   });
 
   it('the ledger refuses a literal claim over a newly declared local-only alias', async () => {

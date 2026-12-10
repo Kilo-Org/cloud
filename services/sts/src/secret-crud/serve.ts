@@ -171,7 +171,7 @@ const SETTLE_ATTEMPTS = 3;
  */
 async function settleExecuted(
   deps: SecretCrudDeps,
-  params: { requestId: string; infisicalVersion: number | null; now: number }
+  params: { requestId: string; requesterSub: string; infisicalVersion: number | null; now: number }
 ): Promise<
   | { kind: 'executed'; request: SecretChangeRequestView }
   | { kind: 'refused'; reason: SecretCrudRefusalReason }
@@ -189,9 +189,9 @@ async function settleExecuted(
       // Recreate the stub after a transport exception: the cached one may keep failing.
       ledger = freshLedger();
       const row = await ledger
-        .target({ requestId: params.requestId, now: params.now })
+        .target({ requestId: params.requestId, staffSub: params.requesterSub, now: params.now })
         .catch(() => null);
-      if (row === null) return { kind: 'unavailable' };
+      if (row === null || 'reason' in row) return { kind: 'unavailable' };
       if (row.status === 'executed') return { kind: 'executed', request: toView(row) };
       // Only `executing` is retryable: another status means this claim cannot be moved to
       // `executed` by repeating the RPC.
@@ -417,9 +417,10 @@ async function auditServeOutcome(
     if (base.requestId !== undefined && base.folder === undefined) {
       const target = await deps.ledger.target({
         requestId: base.requestId,
+        staffSub: staff.sub,
         now: (deps.now ?? Date.now)(),
       });
-      if (target !== null) {
+      if (target !== null && !('reason' in target)) {
         base.folder = target.folder;
         base.key = target.key;
         base.operation = target.operation;
@@ -480,6 +481,8 @@ async function serveSecretCrudRoutes(
   switch (path) {
     case STS_SECRET_CRUD_LIST_METADATA_PATH: {
       if (!SecretCrudListMetadataRequestSchema.safeParse(body).success) return INVALID;
+      const auth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      if (!auth.ok) return refused(auth.reason);
       const read = await client.listMetadataForCrud(prodSlug);
       if (read.status !== 'fresh') return UNAVAILABLE;
       return { status: 'ok', secrets: sortMetadata(read.secrets) };
@@ -488,6 +491,8 @@ async function serveSecretCrudRoutes(
     case STS_SECRET_CRUD_VALIDATE_CREATE_PATH: {
       const parsed = SecretCrudValidateCreateRequestSchema.safeParse(body);
       if (!parsed.success) return INVALID;
+      const auth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      if (!auth.ok) return refused(auth.reason);
       const gate = gateForOperation(
         deps.policies,
         parsed.data.operation,
@@ -524,12 +529,14 @@ async function serveSecretCrudRoutes(
       const parsed = SecretCrudListRequestsRequestSchema.safeParse(body);
       if (!parsed.success) return INVALID;
       const listed = await deps.ledger.list({
+        staffSub: staff.sub,
         now: now(),
         limit: 200,
         ...(parsed.data.activeCursor === undefined
           ? {}
           : { activeCursor: parsed.data.activeCursor }),
       });
+      if ('reason' in listed) return refused(listed.reason);
       return {
         status: 'ok',
         requests: listed.requests,
@@ -614,8 +621,13 @@ async function serveSecretCrudRoutes(
     case STS_SECRET_CRUD_EXECUTE_WRITE_PATH: {
       const parsed = SecretCrudExecuteWriteRequestSchema.safeParse(body);
       if (!parsed.success) return INVALID;
-      const target = await deps.ledger.target({ requestId: parsed.data.requestId, now: now() });
+      const target = await deps.ledger.target({
+        requestId: parsed.data.requestId,
+        staffSub: staff.sub,
+        now: now(),
+      });
       if (target === null) return refused('not_found');
+      if ('reason' in target) return refused(target.reason);
       if (target.operation === 'delete') return refused('operation_mismatch');
       // CRUD writes are literals only: a reference value is refused before the slot is
       // claimed, so this route can never create a cross-key dependency (and a refused
@@ -636,6 +648,7 @@ async function serveSecretCrudRoutes(
       const fail = async (result: SecretCrudResult): Promise<SecretCrudResult> => {
         await deps.ledger.markFailed({
           requestId: parsed.data.requestId,
+          requesterSub: staff.sub,
           failureCode: result.status === 'refused' ? result.reason : result.status,
           now: now(),
         });
@@ -680,6 +693,7 @@ async function serveSecretCrudRoutes(
           // Outcome unknown: never retry blindly. The requester files a fresh request.
           await deps.ledger.markFailed({
             requestId: parsed.data.requestId,
+            requesterSub: staff.sub,
             failureCode: 'infisical_unavailable',
             now: now(),
           });
@@ -687,6 +701,7 @@ async function serveSecretCrudRoutes(
         }
         const settled = await settleExecuted(deps, {
           requestId: parsed.data.requestId,
+          requesterSub: staff.sub,
           infisicalVersion: written.version,
           now: now(),
         });
@@ -702,6 +717,7 @@ async function serveSecretCrudRoutes(
         // Every post-claim error settles the row: uncertain outcomes fail, never hang.
         await deps.ledger.markFailed({
           requestId: parsed.data.requestId,
+          requesterSub: staff.sub,
           failureCode: 'execution_error',
           now: now(),
         });
@@ -740,6 +756,7 @@ async function serveSecretCrudRoutes(
             Promise.resolve(
               deps.ledger.releaseDeleteClaim({
                 requestId: parsed.data.requestId,
+                requesterSub: staff.sub,
                 attemptId,
                 now: now(),
               })
@@ -756,14 +773,13 @@ async function serveSecretCrudRoutes(
         return 'deadlineExceeded' in claimed ? UNAVAILABLE : refused(claimed.reason);
       }
       try {
-        const target = await withDeadline(
-          Promise.resolve(deps.ledger.target({ requestId: parsed.data.requestId, now: now() })),
-          deadlineMs,
-          now
-        );
-        if (target === null) return refused('not_found');
+        const target = claimed.request;
         const release = async (result: SecretCrudResult): Promise<SecretCrudResult> => {
-          await deps.ledger.releaseExecution({ requestId: parsed.data.requestId, now: now() });
+          await deps.ledger.releaseExecution({
+            requestId: parsed.data.requestId,
+            requesterSub: staff.sub,
+            now: now(),
+          });
           return result;
         };
         const refs = checkZeroPolicyRefs(deps.policies, target.folder, target.key);
@@ -797,6 +813,7 @@ async function serveSecretCrudRoutes(
         if (scan.status !== 'fresh') {
           await deps.ledger.markFailed({
             requestId: parsed.data.requestId,
+            requesterSub: staff.sub,
             failureCode: 'infisical_unavailable',
             now: now(),
           });
@@ -904,6 +921,7 @@ async function serveSecretCrudRoutes(
         if (deleted.status !== 'ok') {
           await deps.ledger.markFailed({
             requestId: parsed.data.requestId,
+            requesterSub: staff.sub,
             failureCode: 'infisical_unavailable',
             now: now(),
           });
@@ -911,6 +929,7 @@ async function serveSecretCrudRoutes(
         }
         const settled = await settleExecuted(deps, {
           requestId: parsed.data.requestId,
+          requesterSub: staff.sub,
           infisicalVersion: null,
           now: now(),
         });
@@ -920,6 +939,7 @@ async function serveSecretCrudRoutes(
       } catch {
         await deps.ledger.markFailed({
           requestId: parsed.data.requestId,
+          requesterSub: staff.sub,
           failureCode: 'execution_error',
           now: now(),
         });
@@ -929,6 +949,8 @@ async function serveSecretCrudRoutes(
 
     case STS_SECRET_CRUD_DEV_LIST_PATH: {
       if (!SecretCrudDevListRequestSchema.safeParse(body).success) return INVALID;
+      const auth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      if (!auth.ok) return refused(auth.reason);
       const read = await client.listMetadataForCrud(DEV_ENVIRONMENT_SLUG);
       if (read.status !== 'fresh') return UNAVAILABLE;
       return { status: 'ok', secrets: sortMetadata(read.secrets) };

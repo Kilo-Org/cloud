@@ -93,6 +93,12 @@ import {
   type SandboxAlarmObligation,
 } from '../alarm-failure-backoff.js';
 import {
+  firstAlarmAt,
+  MAINTENANCE_ALARM_AT_KEY,
+  runSocketOnlyAlarm,
+  saveMaintenanceAlarmAt,
+} from '../socket-alarm.js';
+import {
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
   readWorkspaceSnapshotRaw,
@@ -4198,15 +4204,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
+    const recheck = () =>
+      recheckUtsSockets(this.ctx.getWebSockets('sandbox-status'), record =>
+        checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record)
+      );
+    if (await runSocketOnlyAlarm(this.ctx.storage, () => this.utsSocketAlarmAt(), recheck)) {
+      return;
+    }
     try {
       await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.reconcileProviderLaunch, () =>
         this.reconcileProviderLaunch()
       );
       await this.enqueue(async () => {
         try {
-          await recheckUtsSockets(this.ctx.getWebSockets('sandbox-status'), record =>
-            checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record)
-          );
+          await recheck();
           await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.expireUnboundSockets, async () =>
             this.expireUnboundSockets(Date.now())
           );
@@ -4496,9 +4507,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * retires legacy credential grants must not wait for a later alarm.
    */
   private async armAlarmOnColdStart(state: AllocationState): Promise<void> {
-    const at = await this.alarmInstant(state);
-    if (at === null) return;
+    const maintenanceAt = await this.maintenanceAlarmAt(state);
     const existing = await this.ctx.storage.getAlarm();
+    const previous = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+    const earliestMaintenance = firstAlarmAt(
+      previous === undefined ? existing : previous,
+      maintenanceAt
+    );
+    saveMaintenanceAlarmAt(this.ctx.storage, earliestMaintenance);
+    const at = firstAlarmAt(earliestMaintenance, this.utsSocketAlarmAt());
+    if (at === null) return;
     if (existing === null || at < existing) {
       await this.ctx.storage.setAlarm(at);
       logAlarmSchedule({
@@ -11092,32 +11110,44 @@ export class SandboxControlV2 extends DurableObject<Env> {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.workspacePrepareGrant],
         at: readWorkspacePrepareGrant(this.db)?.expiresAt ?? null,
       },
-      { obligations: [], at: nextUtsSocketAlarm(this.ctx.getWebSockets('sandbox-status')) },
     ];
   }
 
-  private async alarmInstant(state: AllocationState): Promise<number | null> {
-    return nextAlarmAfterFailure(await this.alarmCandidates(state), this.alarmBackoffUntil);
+  private utsSocketAlarmAt(): number | null {
+    return nextUtsSocketAlarm(this.ctx.getWebSockets('sandbox-status'));
+  }
+
+  private async maintenanceAlarmAt(
+    state: AllocationState,
+    now = Date.now()
+  ): Promise<number | null> {
+    return nextAlarmAfterFailure(await this.alarmCandidates(state), this.alarmBackoffUntil, now);
   }
 
   private async armAlarm(state: AllocationState): Promise<void> {
     const now = Date.now();
     pruneExpiredBackoff(this.alarmBackoffUntil, now);
-    const at = nextAlarmAfterFailure(
-      await this.alarmCandidates(state),
-      this.alarmBackoffUntil,
-      now
-    );
+    const maintenanceAt = await this.maintenanceAlarmAt(state, now);
+    const at = firstAlarmAt(maintenanceAt, this.utsSocketAlarmAt());
     // Each write replaces the pending alarm, and a replacement that lands while
     // that alarm is due cancels its delivery. Keep an instant that is due or
     // earlier than the computed one, and advance only to an earlier urgent
     // instant. `getAlarm` is null inside the handler, so its re-arm still runs.
     const existing = await this.ctx.storage.getAlarm();
+    const previous = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+    const keepEarlier =
+      existing !== null && at !== null && (existing <= at || existing <= Date.now());
+    saveMaintenanceAlarmAt(
+      this.ctx.storage,
+      keepEarlier
+        ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
+        : maintenanceAt
+    );
     if (at === null) {
       if (existing !== null) await this.ctx.storage.deleteAlarm();
       return;
     }
-    if (existing !== null && (existing <= at || existing <= Date.now())) return;
+    if (keepEarlier) return;
     await this.ctx.storage.setAlarm(at);
     logAlarmSchedule({
       entrypoint: 'SandboxControl',

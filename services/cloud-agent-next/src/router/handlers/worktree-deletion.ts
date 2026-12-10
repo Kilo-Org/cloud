@@ -20,6 +20,7 @@ import { getPgDb } from '../../db/pg';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub';
 import { getSandboxControlStub } from '../../sandbox-control/stub';
+import { isControlSession } from '../../session-identity';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub';
 import { workspaceSessionIdForScope } from '../../cloud-agent-authority';
 import {
@@ -224,8 +225,8 @@ async function deleteWorktreeResourcesForOwner(
     const refusedRoots = new Set<string>();
     setStage('collect_sessions');
     const discoveries = await mapDeletionRoots(state.manifest.sessions, async session => {
-      if (!session.cloudAgentSessionId) return null;
       const cloudAgentSessionId = session.cloudAgentSessionId;
+      if (cloudAgentSessionId === null || !isControlSession(cloudAgentSessionId)) return null;
       let rawBegin: { location: unknown; children: unknown };
       try {
         rawBegin = await getSandboxSessionStub(
@@ -367,8 +368,8 @@ async function deleteWorktreeResourcesForOwner(
     if (runtimeComplete) {
       setStage('finish_sessions');
       const finished = await mapDeletionRoots(state.manifest.sessions, async session => {
-        if (!session.cloudAgentSessionId) return true;
         const cloudAgentSessionId = session.cloudAgentSessionId;
+        if (cloudAgentSessionId === null || !isControlSession(cloudAgentSessionId)) return true;
         if (refusedRoots.has(cloudAgentSessionId)) return false;
         try {
           await getSandboxSessionStub(

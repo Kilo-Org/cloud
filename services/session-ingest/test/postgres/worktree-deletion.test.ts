@@ -21,6 +21,8 @@ vi.mock('../../src/dos/UserConnectionDO', () => ({ getUserConnectionDO: vi.fn() 
 
 import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
 import {
+  recordCloudAgentWorktreeCleanupSchema,
+  retireCloudAgentWorktreeIfSoleMemberSchema,
   WORKTREE_MEMBERSHIP_CHANGED,
   WORKTREE_UNREGISTERED_CHILD_SESSIONS,
   type CloudAgentWorktreeDeletionParams,
@@ -32,6 +34,8 @@ import type { Env } from '../../src/env';
 import {
   beginWorktreeDeletion,
   completeWorktreeDeletion,
+  recordWorktreeCleanup,
+  retireWorktreeIfSoleMember,
   WORKTREE_ACCESS_DENIED,
 } from '../../src/services/worktree-deletion';
 
@@ -185,6 +189,66 @@ describe('worktree deletion PostgreSQL membership boundary', () => {
       },
       runtimeLocations: [],
     });
+  });
+
+  it('journals and completes deletion for a legacy root and its registered descendant', async () => {
+    const legacyId = 'agent_legacy_session';
+    await client.db.execute(sql`
+      UPDATE pg_temp.cli_sessions_v2 SET cloud_agent_session_id = ${legacyId}
+      WHERE session_id = ${rootSessionId};
+    `);
+    await client.db.execute(sql`
+      UPDATE pg_temp.cli_sessions_v2 SET cloud_agent_session_scope_id = ${legacyId}
+      WHERE session_id = ${registeredChildId};
+    `);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ clearForWorktree: vi.fn() } as never);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({ deleteSession: vi.fn() } as never);
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(),
+      notifySessionEvent: vi.fn(),
+    } as never);
+
+    await expect(
+      retireWorktreeIfSoleMember(
+        env,
+        retireCloudAgentWorktreeIfSoleMemberSchema.parse({
+          ...params,
+          cloudAgentSessionId: legacyId,
+        })
+      )
+    ).resolves.toEqual({ kind: 'exclusive' });
+    await expect(
+      recordWorktreeCleanup(
+        env,
+        recordCloudAgentWorktreeCleanupSchema.parse({
+          ...params,
+          childSessions: [
+            {
+              sessionId: registeredChildId,
+              parentSessionId: rootSessionId,
+              cloudAgentSessionId: legacyId,
+            },
+          ],
+        })
+      )
+    ).resolves.toMatchObject({
+      completed: false,
+      manifest: {
+        sessions: [
+          { sessionId: rootSessionId, cloudAgentSessionId: legacyId },
+          { sessionId: registeredChildId, cloudAgentSessionId: null },
+        ],
+      },
+    });
+    await expect(completeWorktreeDeletion(env, params)).resolves.toEqual({
+      success: true,
+      deletedSessionIds: [rootSessionId, registeredChildId],
+    });
+    const { sessions, worktrees } = await readState();
+    expect(sessions).toEqual([]);
+    expect(worktrees).toMatchObject([
+      { deletion_completed_at: expect.any(String), deletion_manifest: null },
+    ]);
   });
 
   it('keeps the sole root on the completed tombstone and refuses a mismatched scoped replay', async () => {

@@ -1302,6 +1302,7 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
         .where(eq(cli_sessions_v2.session_id, SESSION_ID));
       const oldest = await insertSession({
         organization_id: organizationId,
+        cloud_agent_session_id: 'agent_legacy_session',
         created_at: '2020-01-02 03:04:05.678+00',
       });
       await insertSession({
@@ -1312,6 +1313,12 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
       await insertSession({
         organization_id: organizationId === null ? ORGANIZATION_ID : null,
         created_at: '2010-01-01T00:00:00.000Z',
+      });
+      await insertSession({
+        organization_id: organizationId,
+        parent_session_id: oldest.session_id,
+        cloud_agent_session_id: null,
+        cloud_agent_session_scope_id: 'agent_legacy_session',
       });
       const sessionsBeforeRename = await readSessions();
       expect(await readWorktree()).toBeUndefined();
@@ -1329,6 +1336,14 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
         kilo_user_id: USER_ID,
         organization_id: organizationId,
         name: 'Historical worktree',
+        session_manifest: [
+          {
+            sessionId: oldest.session_id,
+            cloudAgentSessionId: 'agent_legacy_session',
+            createdAt: '2020-01-02T03:04:05.678Z',
+          },
+          { sessionId: SESSION_ID, cloudAgentSessionId: WORKSPACE_ID, createdAt: INITIAL_TIME },
+        ],
       });
       expect(worktree.created_at).toBe(oldest.created_at);
       expect(await readSessions()).toEqual(sessionsBeforeRename);

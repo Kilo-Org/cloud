@@ -201,7 +201,7 @@ export const cloudAgentWorktreeDeletionManifestSchema = z
       z
         .object({
           sessionId: sessionIdSchema,
-          cloudAgentSessionId: cloudAgentSessionIdSchema.nullable(),
+          cloudAgentSessionId: persistedCloudAgentSessionIdSchema.nullable(),
         })
         .strict()
     ),
@@ -251,7 +251,7 @@ export type CloudAgentWorktreeDeletionResult = {
 
 export const retireCloudAgentWorktreeIfSoleMemberSchema = cloudAgentWorktreeDeletionSchema
   .extend({
-    cloudAgentSessionId: cloudAgentSessionIdSchema,
+    cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
   })
   .strict();
 export type RetireCloudAgentWorktreeIfSoleMemberParams = z.infer<
@@ -276,7 +276,7 @@ export const recordCloudAgentWorktreeCleanupSchema = cloudAgentWorktreeDeletionS
     childSessions: z
       .array(
         cloudAgentChildSessionLineageSchema.extend({
-          cloudAgentSessionId: cloudAgentSessionIdSchema,
+          cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
         })
       )
       .optional(),

@@ -194,6 +194,30 @@ describe('deleteWorktree authorization and completion', () => {
     );
   });
 
+  it.each([0, 1])(
+    'deletes a legacy root without opening a retired session object (%i live roots)',
+    async rootCount => {
+      const f = fixture(rootCount);
+      const legacySessionId = kiloId(rootCount);
+      f.getState().manifest.sessions.push({
+        sessionId: legacySessionId,
+        cloudAgentSessionId: 'agent_legacy_session',
+      });
+      f.getState().runtimeLocations.push(location);
+      const sessionIds = rootCount === 0 ? [legacySessionId] : [kiloId(0), legacySessionId];
+
+      await expect(f.caller.deleteWorktree({ worktreeId })).resolves.toEqual({
+        success: true,
+        deletedSessionIds: sessionIds,
+        cleanup: 'complete',
+      });
+      expect(mocks.getSession.mock.calls.map(([, , id]) => id)).toEqual(
+        rootCount === 0 ? [] : [workspaceId(0), workspaceId(0)]
+      );
+      expect(f.cleanup).toHaveBeenCalledWith(expect.objectContaining({ location, sessionIds }));
+    }
+  );
+
   it('keeps deletion retryable when the workspace authority cannot be ended', async () => {
     const f = fixture(1);
     mocks.markWorkspaceDeleted.mockRejectedValue(new Error('workspace unavailable'));

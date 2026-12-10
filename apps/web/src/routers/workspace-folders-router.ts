@@ -34,6 +34,9 @@ import {
   workspaceSessionIdSchema,
   type SidebarScope,
 } from './cloud-agent-sidebar-scope';
+import { validatedRootManifestEntries } from './worktree-session-manifest';
+
+const storedWorktreeSessionManifestSchema = z.array(worktreeSessionManifestEntrySchema);
 
 const folderInputSchema = z.object({ folderId: uuidSchema });
 const folderOutputSchema = z.object({
@@ -73,21 +76,6 @@ function ownedRootSessions(tx: DrizzleTransaction, scope: SidebarScope, worktree
       )
     )
     .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id));
-}
-
-function validatedRootManifestEntries(
-  roots: { sessionId: string; cloudAgentSessionId: string | null; createdAt: string }[]
-): WorktreeSessionManifestEntry[] {
-  const entries: WorktreeSessionManifestEntry[] = [];
-  for (const root of roots) {
-    const parsed = worktreeSessionManifestEntrySchema.safeParse({
-      sessionId: root.sessionId,
-      cloudAgentSessionId: root.cloudAgentSessionId,
-      createdAt: new Date(root.createdAt).toISOString(),
-    });
-    if (parsed.success) entries.push(parsed.data);
-  }
-  return entries;
 }
 
 const worktreeRuntimeAllocationSchema = z.object({
@@ -648,11 +636,12 @@ export const workspaceFoldersRouter = createTRPCRouter({
             message: 'Session moved. Refresh and try again.',
           });
         }
+        const storedManifest =
+          storedWorktreeSessionManifestSchema.safeParse(worktree.sessionManifest).data ?? [];
         const entries = validatedRootManifestEntries(linked).filter(
-          entry =>
-            !worktree.sessionManifest.some(existing => existing.sessionId === entry.sessionId)
+          entry => !storedManifest.some(existing => existing.sessionId === entry.sessionId)
         );
-        if (entries.length > 0) sessionManifest = [...worktree.sessionManifest, ...entries];
+        if (entries.length > 0) sessionManifest = [...storedManifest, ...entries];
         // A standalone root's descendants carry a null worktree id. Link them
         // in the same transaction so worktree deletion, which discovers
         // members by worktree id and refuses roots with unregistered children,

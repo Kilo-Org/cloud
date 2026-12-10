@@ -582,6 +582,7 @@ describe('event retention', () => {
           utsRevocationCheckedAt: checkedAt,
         });
       });
+      expect(await readAlarm(stub)).toBe(checkedAt + UTS_SOCKET_RECHECK_INTERVAL_MS);
       clock.mockReturnValue(checkedAt + 21 * 60_000);
       expect(await runDurableObjectAlarm(stub)).toBe(true);
       await waitFor(() => expect(closeCode).toBe(1013));

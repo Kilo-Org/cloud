@@ -16,7 +16,7 @@ import {
   createSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
-import { and, asc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   workspaceFolderColorSchema,
   type WorkspaceFolderColor,
@@ -1270,6 +1270,34 @@ describe('workspaceFolders session moves', () => {
       session_manifest: [
         existing,
         { sessionId: root.session_id, cloudAgentSessionId: workspaceId, createdAt: LATER_TIME },
+      ],
+    });
+  });
+
+  it('files a standalone root even when the stored manifest is not an array', async () => {
+    const folder = await createFolder();
+    const workspaceId = newWorkspaceId();
+    const worktreeId = 'worktree_' + workspaceId.slice('workspace_'.length);
+    await insertWorktree({ worktree_id: worktreeId });
+    await db.execute(sql`
+      UPDATE ${cloud_agent_worktrees} SET session_manifest = '{"not":"an array"}'::jsonb
+      WHERE worktree_id = ${worktreeId}
+    `);
+    const root = await insertSession({
+      cloud_agent_session_id: workspaceId,
+      cloud_agent_worktree_id: null,
+    });
+
+    await callerFor().moveSession({
+      organizationId: null,
+      sessionId: workspaceId,
+      folderId: folder.id,
+    });
+
+    expect(await readWorktree(worktreeId)).toMatchObject({
+      folder_id: folder.id,
+      session_manifest: [
+        { sessionId: root.session_id, cloudAgentSessionId: workspaceId, createdAt: INITIAL_TIME },
       ],
     });
   });

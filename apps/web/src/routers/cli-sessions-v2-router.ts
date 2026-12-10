@@ -97,6 +97,7 @@ import {
   type SessionDiffRead,
 } from '@kilocode/session-ingest-contracts';
 import { baseGetSessionNextOutputSchema } from './cloud-agent-next-schemas';
+import { validatedRootManifestEntries } from './worktree-session-manifest';
 import { projectSessionGoal } from '@kilocode/cloud-agent-sdk';
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import { encodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
@@ -1287,34 +1288,6 @@ export const cliSessionsV2Router = createTRPCRouter({
       await assertWorktreeSignedScopeAndSso(ctx, input.organizationId);
       const result = await db.transaction(async tx => {
         const membershipCondition = worktreeMembershipCondition(ctx.user.id, input.organizationId);
-        const [session] = await tx
-          .select({ createdAt: cli_sessions_v2.created_at })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.cloud_agent_worktree_id, input.worktreeId),
-              eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
-              input.organizationId === null
-                ? isNull(cli_sessions_v2.organization_id)
-                : eq(cli_sessions_v2.organization_id, input.organizationId),
-              membershipCondition
-            )
-          )
-          .orderBy(asc(cli_sessions_v2.created_at))
-          .limit(1);
-
-        if (session) {
-          await tx
-            .insert(cloud_agent_worktrees)
-            .values({
-              worktree_id: input.worktreeId,
-              kilo_user_id: ctx.user.id,
-              organization_id: input.organizationId,
-              created_at: session.createdAt,
-            })
-            .onConflictDoNothing({ target: cloud_agent_worktrees.worktree_id });
-        }
-
         const scopeCondition = and(
           eq(cloud_agent_worktrees.worktree_id, input.worktreeId),
           eq(cloud_agent_worktrees.kilo_user_id, ctx.user.id),
@@ -1323,7 +1296,7 @@ export const cliSessionsV2Router = createTRPCRouter({
             : eq(cloud_agent_worktrees.organization_id, input.organizationId),
           membershipCondition
         );
-        const [worktree] = await tx
+        const readWorktree = tx
           .select({
             deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
             deletionCompletedAt: cloud_agent_worktrees.deletion_completed_at,
@@ -1331,6 +1304,42 @@ export const cliSessionsV2Router = createTRPCRouter({
           .from(cloud_agent_worktrees)
           .where(scopeCondition)
           .for('update');
+        let [worktree] = await readWorktree;
+        if (!worktree) {
+          const roots = await tx
+            .select({
+              sessionId: cli_sessions_v2.session_id,
+              cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+              createdAt: cli_sessions_v2.created_at,
+            })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.cloud_agent_worktree_id, input.worktreeId),
+                eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
+                input.organizationId === null
+                  ? isNull(cli_sessions_v2.organization_id)
+                  : eq(cli_sessions_v2.organization_id, input.organizationId),
+                isNull(cli_sessions_v2.parent_session_id),
+                membershipCondition
+              )
+            )
+            .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id));
+          const oldestRoot = roots[0];
+          if (oldestRoot) {
+            await tx
+              .insert(cloud_agent_worktrees)
+              .values({
+                worktree_id: input.worktreeId,
+                kilo_user_id: ctx.user.id,
+                organization_id: input.organizationId,
+                created_at: oldestRoot.createdAt,
+                session_manifest: validatedRootManifestEntries(roots),
+              })
+              .onConflictDoNothing({ target: cloud_agent_worktrees.worktree_id });
+            [worktree] = await readWorktree;
+          }
+        }
 
         if (!worktree) {
           throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });

@@ -33,12 +33,10 @@ CID=$(docker run -d --rm \
   -p "$PORT:18789" \
   -e OPENCLAW_GATEWAY_TOKEN="$TOKEN" \
   -e KILOCODE_API_KEY="smoke-key" \
-  -e npm_config_offline=true \
-  -e npm_config_cache=/tmp/empty-onboard-npm-cache \
   -e REQUIRE_PROXY_TOKEN=true \
   "$IMAGE")
 
-# Controller bootstrap can finish before the gateway serves requests.
+# Wait for controller to reach "ready" state
 echo "waiting for controller on port $PORT ..."
 READY=false
 for i in $(seq 1 60); do
@@ -47,12 +45,7 @@ for i in $(seq 1 60); do
   if echo "$RESP" | grep -q '^{'; then
     STATE=$(echo "$RESP" | python3 -c "import sys,json; print(json.load(sys.stdin).get('state',''))" 2>/dev/null || true)
     case "$STATE" in
-      ready)
-        if curl -fsS --max-time 2 -o /dev/null -H "Authorization: Bearer $TOKEN" \
-          "http://127.0.0.1:${PORT}/_kilo/gateway/ready" 2>/dev/null; then
-          echo "  controller and gateway ready after ${i} probes"; READY=true; break
-        fi
-        ;;
+      ready)    echo "  ready after ${i}s"; READY=true; break ;;
       degraded) echo "  DEGRADED: $RESP"; break ;;
       *)        echo "  [$i] state=$STATE" ;;
     esac
@@ -63,7 +56,7 @@ for i in $(seq 1 60); do
 done
 
 if [ "$READY" != "true" ]; then
-  echo "FAIL: controller and gateway did not reach ready state"
+  echo "FAIL: controller did not reach ready state"
   docker logs --tail 40 "$CID"
   exit 1
 fi

@@ -186,6 +186,46 @@ describe('buildThreadResolutionBinding', () => {
     });
   });
 
+  it('skips a manual GitLab review while automatic GitLab resolution stays on', async () => {
+    const gitlabReview = {
+      platform: 'gitlab' as const,
+      provider_repository_id: '1:o/r',
+      platform_project_id: 77,
+      gitlab_instance_url: 'https://gitlab.example.com',
+    };
+    const gitlabIntegration = integration({ platform: 'gitlab' });
+    const gitlabToken = { accessToken: 'prat', instanceUrl: 'https://gitlab.example.com' };
+
+    await expect(
+      buildThreadResolutionBinding(
+        input({
+          isManualReview: true,
+          review: review({
+            ...gitlabReview,
+            manual_config: { agentConfig: config(), instructions: null, outputMode: 'provider' },
+          }),
+          integration: gitlabIntegration,
+          gitlab: gitlabToken,
+        })
+      )
+    ).resolves.toBeNull();
+    expect(mockReadGitLabState).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_binding_skipped',
+      expect.objectContaining({ reason: 'manual_platform_unsupported' })
+    );
+
+    await expect(
+      buildThreadResolutionBinding(
+        input({
+          review: review(gitlabReview),
+          integration: gitlabIntegration,
+          gitlab: gitlabToken,
+        })
+      )
+    ).resolves.toEqual(expect.objectContaining({ platform: 'gitlab', candidates: [candidate] }));
+  });
+
   it('skips with a stable reason when the app identity is not verified', async () => {
     mockReadGitHubState.mockRejectedValueOnce(new GitHubAppIdentityError('app_id_unknown'));
     await expect(buildThreadResolutionBinding(input())).resolves.toBeNull();

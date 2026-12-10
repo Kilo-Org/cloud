@@ -41,7 +41,7 @@ export async function syncCredentialRemoval(
   tx: UtsDb,
   input: CredentialRemovalInput,
   mirroredLegacyRef?: Buffer,
-  ssoRequired = false,
+  ssoRequired: boolean | null = false,
   unmirrored: UnmirroredWorkos = new Map()
 ): Promise<SyncRow> {
   const { request, workload, environment } = input;
@@ -174,6 +174,7 @@ export async function syncCredentialRemoval(
     // it, so a WorkOS outage cannot roll the removal back with a retryable failure and
     // stall the very recovery flow that must clear it.
     if (!account.recovery && !quarantine) {
+      if (ssoRequired === null) throw remainingAuthorityUnavailable();
       const methods = await remainingMethods(tx, subject, account.email, ssoRequired, unmirrored);
       if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
       else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)

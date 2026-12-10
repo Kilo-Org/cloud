@@ -35,6 +35,7 @@ export async function serveBootstrap(
   https?: HttpsReadOptions
 ): Promise<BootstrapRead> {
   const keySetPromise = serveKeySet(env.UTS_MINT, config.environment, ctx);
+  keySetPromise.catch(() => undefined);
   const head = await serveHead(env.UTS_FEED_READS, config, ctx, https);
   // The list needs only the head's hash: fetch it in parallel with the key-set read instead of
   // waiting serially behind slow signer objects on a cold start.

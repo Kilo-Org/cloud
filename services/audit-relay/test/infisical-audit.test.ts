@@ -795,14 +795,76 @@ describe('runInfisicalAuditExport', () => {
     expect(text.trim().split('\n')).toHaveLength(300);
   });
 
-  it.each(['hourly', 'daily'])(
-    'fails visibly after repeated %s budget deferrals without progress',
-    async lane => {
+  it('stops before reading any slices when the hourly gap list is full', async () => {
+    await resetCursor();
+    const registry = getRegistryDOStub(env);
+    const cursor = await registry.readInfisicalAuditCursor();
+    const hour = '2026-12-18T00:00:00.000Z';
+    cursor.hourlyAnchor = hour;
+    cursor.dailyAnchor = hour;
+    cursor.hourlyGaps = Array.from({ length: 200 }, (_, index) =>
+      new Date(Date.parse(hour) - (index + 1) * 3_600_000).toISOString()
+    );
+    cursor.hourlyProgress = { hourStart: hour, slices: {}, gaps: [hour] };
+    await registry.writeInfisicalAuditCursor(cursor);
+
+    const result = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-18T01:10:00.000Z'),
+      async () => {
+        throw new Error('slice fetch at capacity');
+      }
+    );
+    expect(result).toMatchObject({ status: 'incomplete', hours: 0 });
+    expect(await registry.readInfisicalAuditCursor()).toMatchObject({
+      hourlyProgress: cursor.hourlyProgress,
+      hourlyScannedThrough: null,
+    });
+  });
+
+  it('persists the daily deferral reset when finalizing the last day', async () => {
+    await resetCursor();
+    const registry = getRegistryDOStub(env);
+    const cursor = await registry.readInfisicalAuditCursor();
+    const day = '2026-12-17T00:00:00.000Z';
+    cursor.hourlyAnchor = '2026-12-18T01:00:00.000Z';
+    cursor.dailyAnchor = day;
+    cursor.dailyDeferredAttempts = 2;
+    cursor.dailyProgress = {
+      day,
+      hours: {},
+      gaps: Array.from({ length: 24 }, (_, index) =>
+        new Date(Date.parse(day) + index * 3_600_000).toISOString()
+      ),
+    };
+    await registry.writeInfisicalAuditCursor(cursor);
+
+    expect(
+      await runInfisicalAuditExport(
+        testEnv(TOKEN),
+        new Date('2026-12-18T01:10:00.000Z'),
+        rangeStub([])
+      )
+    ).toMatchObject({ status: 'incomplete', days: 1 });
+    expect(await registry.readInfisicalAuditCursor()).toMatchObject({
+      dailyProgress: null,
+      dailyDeferredAttempts: 0,
+    });
+  });
+
+  it.each([
+    ['hourly', false],
+    ['daily', false],
+    ['hourly', true],
+    ['daily', true],
+  ] as const)(
+    'fails after repeated %s budget deferrals (checkpointed gap: %s)',
+    async (lane, withGap) => {
       await resetCursor();
       const registry = getRegistryDOStub(env);
       const cursor = await registry.readInfisicalAuditCursor();
       const hour = lane === 'hourly' ? '2026-12-16T00:00:00.000Z' : '2026-12-15T00:00:00.000Z';
-      const sliced = { hourStart: hour, slices: {}, gaps: [] };
+      const sliced = { hourStart: hour, slices: {}, gaps: withGap ? [hour] : [] };
       if (lane === 'hourly') {
         cursor.hourlyAnchor = hour;
         cursor.hourlyProgress = sliced;
@@ -812,7 +874,7 @@ describe('runInfisicalAuditExport', () => {
       }
       await registry.writeInfisicalAuditCursor(cursor);
 
-      const at = Date.parse(hour) + 5_000;
+      const at = Date.parse(hour) + (withGap ? 305_000 : 5_000);
       const rows = Array.from({ length: 1000 }, (_, index) =>
         rawLog(
           `22222222-2222-4222-8222-${String(index).padStart(12, '0')}`,
@@ -830,10 +892,9 @@ describe('runInfisicalAuditExport', () => {
         });
       };
       for (const attempts of [1, 2]) {
-        expect(await runInfisicalAuditExport(testEnv(TOKEN), now, shifted)).toMatchObject({
-          status: 'ok',
-          deferred: true,
-        });
+        expect(await runInfisicalAuditExport(testEnv(TOKEN), now, shifted)).toMatchObject(
+          withGap ? { status: 'incomplete', gaps: 1 } : { status: 'ok', deferred: true }
+        );
         const saved = await registry.readInfisicalAuditCursor();
         expect(lane === 'hourly' ? saved.hourlyDeferredAttempts : saved.dailyDeferredAttempts).toBe(
           attempts

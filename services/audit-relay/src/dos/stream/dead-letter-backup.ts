@@ -37,7 +37,7 @@ const ROW_PREFIX = 'dead_letter_backup:';
  */
 const DUE_PREFIX = 'dead_letter_backup_due:';
 const DUE_DIGITS = 15;
-const CONFLICT_PREFIX = 'dead_letter_backup_conflict:';
+export const CONFLICT_PREFIX = 'dead_letter_backup_conflict:';
 export const DEAD_LETTER_BACKUP_COUNTERS_KEY = 'dead_letter_backup_counters';
 const PAGE_KEY = 'dead_letter_backup_page';
 

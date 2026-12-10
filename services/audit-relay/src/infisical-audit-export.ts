@@ -435,6 +435,7 @@ async function finishDay(
     );
     cursor.dailyProgress = null;
   }
+  cursor.dailyDeferredAttempts = 0;
   await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
   return { key, digest, events, parts: hours.length, gaps: gaps.length, capacityReached };
 }
@@ -689,6 +690,9 @@ async function deliverHourSliced(
 ): Promise<WindowExport> {
   const registry = getRegistryDOStub(env);
   const hourIso = hour.toISOString();
+  if (!cursor.hourlyGaps.includes(hourIso) && cursor.hourlyGaps.length >= MAX_GAPS) {
+    throw new InfisicalAuditFetchError('size');
+  }
   const progress =
     cursor.hourlyProgress?.hourStart === hourIso
       ? cursor.hourlyProgress
@@ -712,13 +716,6 @@ async function deliverHourSliced(
     http,
     budget
   );
-  if (
-    progress.gaps.length > 0 &&
-    !cursor.hourlyGaps.includes(hourIso) &&
-    cursor.hourlyGaps.length >= MAX_GAPS
-  ) {
-    throw new InfisicalAuditFetchError('size');
-  }
   const manifest = JSON.stringify({ hour: hourIso, slices: result.entries, gaps: result.gaps });
   const digest = await sha256Hex(new TextEncoder().encode(manifest));
   const key = hourlyManifestKey(hour, digest);
@@ -1061,7 +1058,6 @@ export async function runInfisicalAuditExport(
       if (logDaily(nextDay, finished)) incomplete = true;
       if (finished.capacityReached) break;
       days += 1;
-      cursor.dailyDeferredAttempts = 0;
       nextDay = dayEnd;
     } catch (error) {
       logFailure('daily', nextDay, error);
@@ -1085,24 +1081,26 @@ export async function runInfisicalAuditExport(
   }
 
   if (failure !== null) return { status: 'failed', detail: failure };
+  const pendingHourlyGap =
+    cursor.hourlyProgress !== null &&
+    cursor.hourlyProgress.gaps.length > 0 &&
+    !cursor.hourlyGaps.includes(cursor.hourlyProgress.hourStart);
   const pendingDailyGap =
     cursor.dailyProgress !== null &&
-    cursor.dailyProgress.gaps.length > 0 &&
-    cursor.dailyGaps.length < MAX_GAPS &&
-    !cursor.dailyGaps.includes(dayKey(new Date(cursor.dailyProgress.day)))
-      ? 1
-      : 0;
-  if (
-    incomplete ||
-    cursor.hourlyGaps.length > 0 ||
-    cursor.dailyGaps.length > 0 ||
-    (cursor.dailyProgress?.gaps.length ?? 0) > 0
-  ) {
+    (cursor.dailyProgress.gaps.length > 0 ||
+      Object.values(cursor.dailyProgress.hourSlices ?? {}).some(slice => slice.gaps.length > 0)) &&
+    !cursor.dailyGaps.includes(dayKey(new Date(cursor.dailyProgress.day)));
+  const gaps =
+    cursor.hourlyGaps.length +
+    cursor.dailyGaps.length +
+    Number(pendingHourlyGap) +
+    Number(pendingDailyGap && cursor.dailyGaps.length < MAX_GAPS);
+  if (incomplete || gaps > 0) {
     return {
       status: 'incomplete',
       hours,
       days,
-      gaps: cursor.hourlyGaps.length + cursor.dailyGaps.length + pendingDailyGap,
+      gaps,
     };
   }
   return { status: 'ok', hours, days, deferred: deferred || dailyDeferred };

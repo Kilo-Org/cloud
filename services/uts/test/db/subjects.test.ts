@@ -930,7 +930,7 @@ describe('credential removal authority', () => {
     );
     const flakyRecovering = authorityStore(input =>
       input.kind === 'domain'
-        ? { ...serving(served, ['example.com']), enforcement: 'required' }
+        ? { outcome: 'retry' }
         : input.kind === 'connection' && input.workosConnectionId === recoveringOther
           ? { outcome: 'retry' }
           : serving(served, ['example.com'])

@@ -668,7 +668,7 @@ export class StreamDO extends DurableObject<Env> {
     // Parked dead-letter backup rows name their stream as `owner`, not `stream`.
     const [parked] = (
       await this.ctx.storage.list<{ owner?: unknown }>({
-        prefix: 'dead_letter_backup_conflict:',
+        prefix: backup.CONFLICT_PREFIX,
         limit: 1,
       })
     ).values();

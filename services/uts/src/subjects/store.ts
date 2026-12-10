@@ -328,15 +328,13 @@ export function identityStoreSubjects(
       const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
       const email = await store.drizzle(db => accountEmail(db, subject));
       const required =
-        email === null
-          ? { kind: 'not_required' as const }
-          : policyOf(await requiredSsoOrganization(ports.sso ?? null, email));
+        email === null ? null : await requiredSsoOrganization(ports.sso ?? null, email);
       return await store.transaction(async tx => {
         const result = await syncCredentialRemoval(
           tx,
           input,
           undefined,
-          required.kind === 'required',
+          required?.kind === 'unavailable' ? null : required?.kind === 'required',
           unmirrored
         );
         if (input.workload === 'web' && 'feedEntries' in result)

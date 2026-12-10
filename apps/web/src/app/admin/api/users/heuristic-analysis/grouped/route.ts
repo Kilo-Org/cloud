@@ -6,6 +6,9 @@ import { sql } from 'drizzle-orm';
 import type { GroupByDimension, GroupedData, HeuristicAnalysisResponse } from '../types';
 import { parseTimeWindow, timeWindowToInterval } from '../timeWindow';
 
+// Grouping by user agent over a long window can yield many groups, so cap the result.
+const MAX_GROUPS = 500;
+
 const DIMENSION_MAPPINGS = {
   day: { sql: 'DATE(created_at)', select: (i: number) => `DATE(created_at) as group_${i}` },
   week: {
@@ -79,12 +82,16 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
       WHERE kilo_user_id = ${userId}
         ${interval ? sql`AND created_at >= NOW() - ${sql.raw(`INTERVAL '${interval}'`)}` : sql``}
       GROUP BY ${sql.raw(groupByClause)}
-      order by ${sql.raw(orderByClause)}
+      ORDER BY ${sql.raw(orderByClause)}
+      LIMIT ${MAX_GROUPS + 1}
     `;
 
     const groupedResults = await db.execute(query);
 
-    const transformedData: GroupedData[] = groupedResults.rows.map(row => {
+    const truncated = groupedResults.rows.length > MAX_GROUPS;
+    const rows = truncated ? groupedResults.rows.slice(0, MAX_GROUPS) : groupedResults.rows;
+
+    const transformedData: GroupedData[] = rows.map(row => {
       const rowData = row as Record<string, string | number | boolean | Date | null>;
 
       const groups: GroupedData['groups'] = {};
@@ -103,7 +110,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
       };
     });
 
-    return NextResponse.json({ data: transformedData });
+    return NextResponse.json({ data: transformedData, truncated });
   } catch (error) {
     console.error('Error in grouped heuristic analysis:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });

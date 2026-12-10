@@ -137,6 +137,8 @@ export type SecretCrudDeps = {
   axiomRelayScript?: string | null;
   /** This STS deployment's environment, for the audit-stream watermark's producer source. */
   stsEnvironment: string;
+  /** Opt-in from the HTTP header: include `rejectedBySub` in list/reject views. Absent keeps legacy views. */
+  includeRejectedBy?: boolean;
   now?: () => number;
 };
 
@@ -545,6 +547,7 @@ async function serveSecretCrudRoutes(
         ...(parsed.data.activeCursor === undefined
           ? {}
           : { activeCursor: parsed.data.activeCursor }),
+        ...(deps.includeRejectedBy === true ? { includeRejectedBy: true } : {}),
       });
       if ('reason' in listed) return refused(listed.reason);
       return {
@@ -606,7 +609,10 @@ async function serveSecretCrudRoutes(
       const result =
         path === STS_SECRET_CRUD_APPROVE_PATH
           ? await deps.ledger.approve(decision)
-          : await deps.ledger.reject(decision);
+          : await deps.ledger.reject({
+              ...decision,
+              ...(deps.includeRejectedBy === true ? { includeRejectedBy: true } : {}),
+            });
       if (!result.ok) return refused(result.reason);
       return {
         status: 'ok',

@@ -1203,6 +1203,11 @@ function ProdTab({
                   .map(sub => formatSecretActor(sub, allActors))
                   .join(', ')}`
               : ''}
+            {request.rejectedBySub !== undefined &&
+            request.rejectedBySub !== null &&
+            request.rejectedBySub.trim() !== ''
+              ? ` · Rejected by ${formatSecretActor(request.rejectedBySub, allActors)}`
+              : ''}
           </div>
         ))}
       </section>

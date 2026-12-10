@@ -304,7 +304,10 @@ export function applyFailed(
   return { ...row, status: 'failed', slotTokenHash: null, failureCode, updatedAt: now };
 }
 
-export function toView(row: SecretChangeRow): SecretChangeRequestView {
+export function toView(
+  row: SecretChangeRow,
+  options?: { includeRejectedBy?: boolean }
+): SecretChangeRequestView {
   return {
     id: row.id,
     operation: row.operation,
@@ -316,6 +319,7 @@ export function toView(row: SecretChangeRow): SecretChangeRequestView {
     status: row.status,
     approver1Sub: row.approver1Sub,
     approver2Sub: row.approver2Sub,
+    ...(options?.includeRejectedBy === true ? { rejectedBySub: row.rejectedBySub } : {}),
     approvals: (row.approver1Sub === null ? 0 : 1) + (row.approver2Sub === null ? 0 : 1),
     slotExpiresAt: row.slotExpiresAt === null ? null : new Date(row.slotExpiresAt).toISOString(),
     infisicalVersion: row.infisicalVersion,

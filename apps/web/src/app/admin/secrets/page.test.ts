@@ -17,6 +17,7 @@ type MockRequest = {
   requesterSub: string;
   approver1Sub: string | null;
   approver2Sub: string | null;
+  rejectedBySub?: string | null;
   infisicalVersion: number | null;
   failureCode: string | null;
 };
@@ -568,6 +569,107 @@ describe('AdminSecretsPage production creation guidance', () => {
     const audit = sectionByHeading('Audit history').textContent ?? '';
     expect(audit).toContain('Requested by sub-ghost');
     expect(audit).toContain('Approved by sub-missing');
+  });
+
+  it('shows Rejected by in audit history for a request rejected while pending, with raw-sub fallback', () => {
+    mockActors = {
+      'sub-requester': { name: 'Rita Requester', email: 'rita@example.com' },
+      'sub-rejector': { name: 'Rob Rejector', email: 'rob@example.com' },
+    };
+    mockRequests = [
+      pendingRequest({
+        id: '33333333-3333-4333-8333-333333333333',
+        key: 'REJECTED_KEY',
+        status: 'rejected',
+        rejectedBySub: 'sub-rejector',
+      }),
+      pendingRequest({
+        id: '44444444-4444-4444-8444-444444444444',
+        key: 'REJECTED_GHOST_KEY',
+        status: 'rejected',
+        rejectedBySub: 'sub-ghost-rejector',
+      }),
+    ];
+    renderPage();
+    goProduction();
+
+    const audit = sectionByHeading('Audit history').textContent ?? '';
+    expect(audit).toContain('Requested by Rita Requester (rita@example.com)');
+    expect(audit).toContain('Rejected by Rob Rejector (rob@example.com)');
+    expect(audit).toContain('Rejected by sub-ghost-rejector');
+    expect(audit).not.toContain('Revoked by');
+  });
+
+  it('shows Approved by and Rejected by (never Revoked by) for a rejected row with an approver', () => {
+    mockActors = {
+      'sub-requester': { name: 'Rita Requester', email: 'rita@example.com' },
+      'sub-approver': { name: 'Adam Approver', email: 'adam@example.com' },
+      'sub-rejector': { name: 'Ruth Rejector', email: 'ruth@example.com' },
+    };
+    mockRequests = [
+      pendingRequest({
+        id: '55555555-5555-4555-8555-555555555555',
+        key: 'REJECTED_WITH_APPROVER_KEY',
+        status: 'rejected',
+        approver1Sub: 'sub-approver',
+        rejectedBySub: 'sub-rejector',
+      }),
+    ];
+    renderPage();
+    goProduction();
+
+    const audit = sectionByHeading('Audit history').textContent ?? '';
+    expect(audit).toContain('Requested by Rita Requester (rita@example.com)');
+    expect(audit).toContain('Approved by Adam Approver (adam@example.com)');
+    expect(audit).toContain('Rejected by Ruth Rejector (ruth@example.com)');
+    expect(audit).not.toContain('Revoked by');
+  });
+
+  it('renders a legacy rejected row without rejectedBySub cleanly, with no rejector label', () => {
+    mockActors = {
+      'sub-requester': { name: 'Rita Requester', email: 'rita@example.com' },
+    };
+    mockRequests = [
+      pendingRequest({
+        id: '66666666-6666-4666-8666-666666666666',
+        key: 'LEGACY_REJECTED_KEY',
+        status: 'rejected',
+      }),
+    ];
+    renderPage();
+    goProduction();
+
+    const audit = sectionByHeading('Audit history').textContent ?? '';
+    expect(audit).toContain('Requested by Rita Requester (rita@example.com)');
+    expect(audit).not.toContain('Rejected by');
+    expect(audit).not.toContain('Revoked by');
+  });
+
+  it('does not render Rejected by for a blank rejectedBySub', () => {
+    mockActors = {
+      'sub-requester': { name: 'Rita Requester', email: 'rita@example.com' },
+    };
+    mockRequests = [
+      pendingRequest({
+        id: '77777777-7777-4777-8777-777777777777',
+        key: 'BLANK_REJECTOR_KEY',
+        status: 'rejected',
+        rejectedBySub: '',
+      }),
+      pendingRequest({
+        id: '88888888-8888-4888-8888-888888888888',
+        key: 'WHITESPACE_REJECTOR_KEY',
+        status: 'rejected',
+        rejectedBySub: '  ',
+      }),
+    ];
+    renderPage();
+    goProduction();
+
+    const audit = sectionByHeading('Audit history').textContent ?? '';
+    expect(audit).toContain('Requested by Rita Requester (rita@example.com)');
+    expect(audit).not.toContain('Rejected by');
+    expect(audit).not.toContain('Revoked by');
   });
 
   it('shows non-blocking dev guidance for non-super-admins on new keys and hides it for existing keys', () => {

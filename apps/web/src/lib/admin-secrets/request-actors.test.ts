@@ -29,6 +29,27 @@ describe('collectRequestActorSubs', () => {
       collectRequestActorSubs([{ requesterSub: '', approver1Sub: null, approver2Sub: null }])
     ).toEqual([]);
   });
+
+  it('collects rejectedBySub, deduplicates it, and ignores null or undefined', () => {
+    expect(
+      collectRequestActorSubs([
+        {
+          requesterSub: 'user-1',
+          approver1Sub: 'user-2',
+          approver2Sub: null,
+          rejectedBySub: 'user-6',
+        },
+        {
+          requesterSub: 'user-3',
+          approver1Sub: null,
+          approver2Sub: 'user-2',
+          rejectedBySub: 'user-6',
+        },
+        { requesterSub: 'user-4', approver1Sub: null, approver2Sub: null, rejectedBySub: null },
+        { requesterSub: 'user-5', approver1Sub: null, approver2Sub: null },
+      ])
+    ).toEqual(['user-1', 'user-2', 'user-6', 'user-3', 'user-4', 'user-5']);
+  });
 });
 
 describe('approverSubs', () => {

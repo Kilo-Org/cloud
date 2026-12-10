@@ -1,6 +1,7 @@
 import {
   SECRET_CRUD_PATHS,
   STS_SECRET_CRUD,
+  STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER,
   ServiceTokenClaimsSchema,
   UTS_STAFF_AUTHORIZATION_HEADER,
   secretCrudResultHttpStatus,
@@ -194,6 +195,7 @@ export async function handleSecretCrudRequest(params: {
     axiomEdgeUrl: config.axiomEdgeUrl,
     axiomAuditDataset: config.axiomAuditDataset,
     axiomRelayScript: config.axiomRelayScript,
+    includeRejectedBy: request.headers.get(STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER) === '1',
     stsEnvironment: config.environment,
   });
   return json(result);

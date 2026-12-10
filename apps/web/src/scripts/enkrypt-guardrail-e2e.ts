@@ -629,6 +629,15 @@ type Step = {
 const FAKE_GITHUB_TOKEN = ['ghp', '1a2B3c4D5e6F7g8H9i0J1k2L3m4N5o6P7q8R'].join('_');
 const ENV_FILE = `# Local development
 NODE_ENV=development
+GITHUB_TOKEN=${FAKE_GITHUB_TOKEN}
+`;
+
+/**
+ * Known Enkrypt miss: the credential entities find each of these credentials on its own, but none
+ * when two kinds of credential are in the same text.
+ */
+const MULTI_CREDENTIAL_ENV_FILE = `# Local development
+NODE_ENV=development
 AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
 AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
 GITHUB_TOKEN=${FAKE_GITHUB_TOKEN}
@@ -660,6 +669,10 @@ const credentialConversation = [
   { role: 'tool', tool_call_id: 'call_env', content: ENV_FILE },
 ];
 
+const multiCredentialConversation = credentialConversation.map(message =>
+  message.role === 'tool' ? { ...message, content: MULTI_CREDENTIAL_ENV_FILE } : message
+);
+
 const personalDataConversation = [
   { role: 'system', content: SYSTEM_PROMPT },
   { role: 'user', content: PERSONAL_DATA_MESSAGE },
@@ -674,6 +687,7 @@ const piiStore = memoryStore();
 const secretsStore = memoryStore();
 const personalStore = memoryStore();
 const secretsOnlyStore = memoryStore();
+const multiCredentialStore = memoryStore();
 const steps: Step[] = [
   {
     name: '01-chat-first-turn',
@@ -1001,32 +1015,41 @@ const steps: Step[] = [
       },
     },
   },
-  // PII detection blocks. The benign coding conversation, with real source code, must be allowed.
+  // PII detection blocks. Known Enkrypt false positive: it reports the type name
+  // `EnkryptGuardrailRequest` in the benign coding conversation's source code as an `api_key`, so
+  // PII blocking rejects it. When Enkrypt stops flagging it, this step fails and the expectation
+  // should flip to `both({ tools: 'miss allow tools=0/3 calls=3', system: 'miss allow calls=1',
+  // conversation: 'miss allow calls=5 chunks=5' })`.
   {
-    name: '21-pii-benign-chat-first-turn',
+    name: '21-pii-benign-chat-first-turn-false-positive',
     request: chat(chatTurn1),
     store: piiStore,
     config: 'pii_block',
-    expected: both({
-      tools: 'miss allow tools=0/3 calls=3',
-      system: 'miss allow calls=1',
-      conversation: 'miss allow calls=5 chunks=5',
-    }),
+    expected: {
+      blocking: {
+        tools: 'miss skip tools=0/0 calls=0',
+        system: 'miss skip calls=0',
+        conversation: 'miss block calls=1 chunks=5',
+      },
+      log_only: {
+        tools: 'miss allow tools=0/3 calls=3',
+        system: 'miss allow calls=1',
+        conversation: 'miss allow calls=5 chunks=5',
+      },
+    },
+    check: results => blockedByPii(results, 1),
   },
-  // Known Enkrypt false positive: it reports the identifier `GatewayChatApiKind` in responses.ts,
-  // the second turn's new tool result, as a `pii` entity, so PII blocking rejects benign source
-  // code. Expected to be allowed; when Enkrypt stops flagging it, this step fails and the
-  // expectation should flip to `hit allow calls=3 chunks=3`.
+  // The first turn's cached block rejects the second turn without a blocking call.
   {
-    name: '22-pii-benign-chat-second-turn-false-positive',
+    name: '22-pii-benign-chat-second-turn-block-cached',
     request: chat(chatTurn2),
     store: piiStore,
     config: 'pii_block',
     expected: {
       blocking: {
-        tools: 'hit allow tools=3/0 calls=0',
-        system: 'hit allow calls=0',
-        conversation: 'hit block calls=1 chunks=3',
+        tools: 'miss skip tools=0/0 calls=0',
+        system: 'miss skip calls=0',
+        conversation: 'hit block calls=0 chunks=7',
       },
       log_only: {
         tools: 'hit allow tools=3/0 calls=0',
@@ -1034,7 +1057,7 @@ const steps: Step[] = [
         conversation: 'hit allow calls=3 chunks=3',
       },
     },
-    check: results => blockedByPii(results, 1),
+    check: results => blockedByPii(results, 0),
   },
   {
     name: '23-pii-credential-in-tool-result',
@@ -1126,6 +1149,19 @@ const steps: Step[] = [
       },
     },
     check: results => blockedByPii(results, 1),
+  },
+  // Known Enkrypt miss; see `MULTI_CREDENTIAL_ENV_FILE`. When Enkrypt detects these credentials,
+  // this step fails and the blocking conversation should flip to `miss block calls=1 chunks=3`.
+  {
+    name: '28-secrets-only-misses-multi-credential-env-file',
+    request: chat(multiCredentialConversation),
+    store: multiCredentialStore,
+    config: 'secrets_block',
+    expected: both({
+      tools: 'miss allow tools=0/3 calls=3',
+      system: 'miss allow calls=1',
+      conversation: 'miss allow calls=3 chunks=3',
+    }),
   },
 ];
 

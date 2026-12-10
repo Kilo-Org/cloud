@@ -163,8 +163,15 @@ import { handleLlmProxyRequest } from './llm-proxy';
 import {
   createEmptyEnkryptOutputDetectors,
   createDefaultEnkryptInputDetectors,
+  ENKRYPT_CREDENTIAL_ENTITIES,
+  ENKRYPT_PERSONAL_DATA_ENTITIES,
   storableEnkryptInputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
+
+const PII_AND_SECRETS_REQUEST_ENTITIES = [
+  ...ENKRYPT_PERSONAL_DATA_ENTITIES,
+  ...ENKRYPT_CREDENTIAL_ENTITIES,
+];
 import { ENKRYPT_MAX_SCAN_CHARACTERS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
 import { ENKRYPT_SLICE_OVERLAP_CHARACTERS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/scan-chunks';
 import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
@@ -10656,7 +10663,9 @@ describe('Enkrypt input guardrail', () => {
                 ...(injection === 'log'
                   ? { injection_attack: { enabled: true, need_explanation: false } }
                   : {}),
-                ...(pii === 'log' ? { pii: { enabled: true, entities: ['pii', 'secrets'] } } : {}),
+                ...(pii === 'log'
+                  ? { pii: { enabled: true, entities: PII_AND_SECRETS_REQUEST_ENTITIES } }
+                  : {}),
               },
             }),
           ]);
@@ -10820,7 +10829,7 @@ describe('Enkrypt input guardrail', () => {
           expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
         }
         expect(enkryptRequestBodies().map(body => body.detectors)).toEqual([
-          { pii: { enabled: true, entities: ['pii', 'secrets'] } },
+          { pii: { enabled: true, entities: PII_AND_SECRETS_REQUEST_ENTITIES } },
         ]);
         await runAfterTasks();
         expect(mockedRecordEnkryptUsage.mock.calls.map(([record]) => record.decision)).toEqual([
@@ -11235,7 +11244,7 @@ describe('Enkrypt input guardrail', () => {
             request: {
               text: HELLO_SCAN_TEXT,
               detectors: {
-                pii: { enabled: true, entities: ['pii', 'secrets'] },
+                pii: { enabled: true, entities: PII_AND_SECRETS_REQUEST_ENTITIES },
               },
               user_metadata: { organization_id: 'org-1' },
             },

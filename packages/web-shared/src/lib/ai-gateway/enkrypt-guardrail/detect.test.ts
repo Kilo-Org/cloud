@@ -26,7 +26,7 @@ const config = {
   status: 'ready',
   detectors: {
     injection_attack: { enabled: true, need_explanation: false },
-    pii: { enabled: true, entities: ['secrets'] },
+    pii: { enabled: true, entities: ['api_key'] },
     toxicity: { enabled: true },
     keyword_detector: { enabled: true, banned_keywords: ['Project Phoenix'] },
   },
@@ -1276,7 +1276,7 @@ describe('scanRequest', () => {
           {
             config: {
               status: 'ready',
-              detectors: { pii: { enabled: true, entities: ['secrets'] } },
+              detectors: { pii: { enabled: true, entities: ['api_key'] } },
               blockingDetectors: [],
             },
           },
@@ -1352,7 +1352,7 @@ describe('scanRequest', () => {
   describe('a log-only scan', () => {
     const logOnlyConfig = {
       status: 'ready',
-      detectors: { pii: { enabled: true, entities: ['secrets'] } },
+      detectors: { pii: { enabled: true, entities: ['api_key'] } },
       blockingDetectors: [],
     } satisfies EnkryptGuardrailScan['config'];
 

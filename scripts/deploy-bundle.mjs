@@ -12,7 +12,7 @@
 // The hash has two halves, because both decide the deployed version:
 //
 // * the bundle: every file `wrangler deploy --dry-run --outdir` writes except
-//   the two it never uploads (the source map of a bundled script, which does
+//   the two it excludes from this fingerprint (the source map of a bundled script, which does
 //   not change the uploaded code and embeds the checkout path, and wrangler's
 //   note with the time it ran) — an asset named `x.js.map` or `README.md` is
 //   uploaded, so only the dry-run output is filtered. A Worker that deploys a
@@ -80,6 +80,7 @@
 // Usage:
 //   node scripts/deploy-bundle.mjs hash   --worker <dir> [--args "<wrangler deploy arguments>"]
 //   node scripts/deploy-bundle.mjs decide --worker <dir> --environment <env> [--args <...>] [--manual true]
+//   `decide --bundle-dir <dir>` reads verified dry-run output instead of running any build.
 //
 // `hash` prints the digests as JSON. `decide` also prints one decision line for
 // the Worker (the live tag, the computed hash, the decision) and appends the row
@@ -171,9 +172,9 @@ export function configDigest(config, root) {
   return digestText(JSON.stringify(configDocument(config, root)));
 }
 
-// Files `wrangler deploy --dry-run --outdir` writes that the deploy never
-// uploads: the source map beside a bundled script (it does not change the
-// uploaded code, and it embeds the checkout path) and wrangler's own note at the
+// Files `wrangler deploy --dry-run --outdir` writes that this fingerprint skips:
+// the source map beside a bundled script (it does not change the uploaded code
+// and can embed the checkout path) and wrangler's own note at the
 // root, which carries the moment it ran. Only the dry-run output has them: a
 // static asset called `x.js.map` or `README.md` is uploaded like any other
 // asset, so the exclusion applies to the dry-run files alone. A `--no-bundle`
@@ -797,10 +798,10 @@ function dryRunFlags(flags) {
  * Compute the hash of what this Worker's deploy would upload. Throws when any
  * part cannot be computed; the caller turns that into a deploy.
  */
-export function computeBundleHash({ workerDir, args, root }) {
+export function computeBundleHash({ workerDir, args, root, bundleDir }) {
   const parsed = parseDeployArgs(args);
-  const wrangler = resolveWrangler(workerDir);
-  if (!wrangler) throw new Error('wrangler is not installed for this Worker');
+  const wrangler = bundleDir ? '' : resolveWrangler(workerDir);
+  if (!bundleDir && !wrangler) throw new Error('wrangler is not installed for this Worker');
   const config = readConfig(workerDir, parsed.config, parsed.env);
   const configHash = configDigest(config, root ?? resolve(workerDir, '..', '..'));
 
@@ -843,7 +844,7 @@ export function computeBundleHash({ workerDir, args, root }) {
   };
 
   let prebuilt = false;
-  if (noBundle) {
+  if (noBundle && !bundleDir) {
     if (!entry) throw new Error('the deploy command names no entry for a no-bundle upload');
     // A Python Worker uploads vendored packages the dry-run does not write.
     if (entry.endsWith('.py')) {
@@ -866,29 +867,31 @@ export function computeBundleHash({ workerDir, args, root }) {
   // the entry plus every additional module the upload attaches (wrangler's
   // `noBundleWorker` writes the same module list the deploy uploads), so a
   // change to a secondary module alone changes the hash.
-  const outdir = mkdtempSync(join(tmpdir(), 'deploy-bundle-'));
+  const outdir = bundleDir ?? mkdtempSync(join(tmpdir(), 'deploy-bundle-'));
   try {
-    const run = spawnSync(
-      process.execPath,
-      [
-        wrangler,
-        'deploy',
-        '--dry-run',
-        '--outdir',
-        outdir,
-        ...dryRunFlags(parsed.flags),
-        ...(parsed.entry ? [parsed.entry] : []),
-      ],
-      { cwd: workerDir, encoding: 'utf8', env: childEnv() }
-    );
-    if (run.status !== 0) {
-      throw new Error(
-        `wrangler deploy --dry-run failed: ${String(run.stderr || run.stdout || '')
-          .trim()
-          .split('\n')
-          .slice(-3)
-          .join(' ')}`
+    if (!bundleDir) {
+      const run = spawnSync(
+        process.execPath,
+        [
+          wrangler,
+          'deploy',
+          '--dry-run',
+          '--outdir',
+          outdir,
+          ...dryRunFlags(parsed.flags),
+          ...(parsed.entry ? [parsed.entry] : []),
+        ],
+        { cwd: workerDir, encoding: 'utf8', env: childEnv() }
       );
+      if (run.status !== 0) {
+        throw new Error(
+          `wrangler deploy --dry-run failed: ${String(run.stderr || run.stdout || '')
+            .trim()
+            .split('\n')
+            .slice(-3)
+            .join(' ')}`
+        );
+      }
     }
     const files = filesUnder(outdir);
     if (files.length === 0) throw new Error('wrangler deploy --dry-run wrote no bundle');
@@ -914,7 +917,7 @@ export function computeBundleHash({ workerDir, args, root }) {
       ...(prebuilt ? { prebuilt: true } : {}),
     };
   } finally {
-    rmSync(outdir, { recursive: true, force: true });
+    if (!bundleDir) rmSync(outdir, { recursive: true, force: true });
   }
 }
 
@@ -1341,6 +1344,7 @@ async function main(argv) {
           workerDir,
           args,
           root: process.cwd(),
+          bundleDir: options['bundle-dir'],
         });
         next = computed.hash;
       } catch (error) {

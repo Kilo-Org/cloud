@@ -6,7 +6,7 @@
   "scripts": {
     "deploy": "node scripts/deploy.mjs",
     "predev": "CI=1 wrangler d1 migrations apply auto-routing-benchmark --local",
-    "dev": "tsx ../../dev/local/auth/worker.ts",
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "types": "wrangler types --include-runtime=false --strict-vars=false",
     "typecheck": "tsgo --noEmit && tsgo --noEmit -p scripts/tsconfig.json",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/auto-routing-benchmark/src",

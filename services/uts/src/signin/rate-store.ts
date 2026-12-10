@@ -36,7 +36,7 @@ const dayAgo = sql<string>`now() - interval '1 day'`;
 const accountCodeLimit = 10;
 const networkCodeLimit = 30;
 const networkStartLimit = 30;
-// With six attempts per rolling hour, even 25 intersecting windows spend at most 150 decodes
+// At six attempts per fixed one-hour window, 25 intersecting windows spend at most 150 decodes
 // of the project's 5,000 on one network during a UTC day.
 const networkAttestationLimit = 6;
 /**

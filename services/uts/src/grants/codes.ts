@@ -275,6 +275,14 @@ export async function deviceSessionSsoOrganization(
   return session?.ssoOrganizationId ?? null;
 }
 
+async function consumeFreshCode(tx: UtsDb, key: SQL, grantId: string): Promise<boolean> {
+  const updated = await tx
+    .update(authorizationCodes)
+    .set({ status: 'consumed', consumedAt: sql`now()`, grantId })
+    .where(and(key, gt(authorizationCodes.expiresAt, sql`clock_timestamp()`)));
+  return updated.rowCount === 1;
+}
+
 export async function exchangeCode(
   tx: UtsDb,
   input: ExchangeCodeInput,
@@ -425,6 +433,9 @@ export async function exchangeCode(
       if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
         return { outcome: 'grant_limit', feedEntries: [] };
       }
+      if (!(await consumeFreshCode(tx, key, grantId))) {
+        return { outcome: 'invalid_grant', feedEntries: [] };
+      }
       const { clientClass, device } = binding;
       const idleDays = clientClass === 'desktop' ? 30 : 60;
       const maxDays = clientClass === 'desktop' ? 180 : 365;
@@ -482,6 +493,9 @@ export async function exchangeCode(
       if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
         return { outcome: 'grant_limit', feedEntries: [] };
       }
+      if (!(await consumeFreshCode(tx, key, grantId))) {
+        return { outcome: 'invalid_grant', feedEntries: [] };
+      }
       const codeOrgSso =
         code.orgId !== null &&
         code.browserSessionId !== null &&
@@ -505,10 +519,6 @@ export async function exchangeCode(
         ? await createThirdPartyRefresh(tx, grantId, refreshTokenHash)
         : null;
     }
-    await tx
-      .update(authorizationCodes)
-      .set({ status: 'consumed', consumedAt: sql`now()`, grantId })
-      .where(key);
   } else {
     const [grant] = await tx
       .select({

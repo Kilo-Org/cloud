@@ -218,6 +218,8 @@ describe('audit outbox relay against the identity store', () => {
         'authorization_codes',
         'blocked_client_families',
         'dpop_proofs',
+        'expired_first_party_grants',
+        'expired_third_party_families',
         'revocations',
         'third_party_refresh_tokens',
         'third_party_rotated_tokens',

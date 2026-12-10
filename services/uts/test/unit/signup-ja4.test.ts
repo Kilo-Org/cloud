@@ -164,9 +164,15 @@ describe('JA4 after identity proof', () => {
     expect(bind).not.toHaveBeenCalled();
   });
 
-  it('emits the binder cookie when a slow bind stays in flight past the deadline, not on miss or error', async () => {
+  it('emits no unconfirmed cookie when a concurrent or slow bind misses, fails, or times out', async () => {
     const stored = returnPath();
     const cookieName = signupJa4CookieName(await hashOf(stored));
+    const winnerCookie = await bindSignupJa4Cookie(
+      { bind: async () => true, read: async () => undefined },
+      config,
+      stored
+    );
+    expect(winnerCookie?.startsWith(`${cookieName}=`)).toBe(true);
     expect(
       await bindSignupJa4Cookie(
         { bind: async () => false, read: async () => undefined },
@@ -190,16 +196,15 @@ describe('JA4 after identity proof', () => {
     const held = Promise.withResolvers<boolean>();
     const bind = vi.fn(() => held.promise);
     try {
-      const cookie = await bindSignupJa4Cookie(
+      const timedOut = await bindSignupJa4Cookie(
         { bind, read: async () => undefined },
         config,
         stored
       );
-      expect(cookie).toBeDefined();
-      expect(cookie?.startsWith(`${cookieName}=`)).toBe(true);
+      expect(timedOut).toBeUndefined();
       expect(bind).toHaveBeenCalledOnce();
     } finally {
-      held.resolve(true);
+      held.resolve(false);
     }
   });
 });

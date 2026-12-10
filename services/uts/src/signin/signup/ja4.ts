@@ -126,6 +126,7 @@ export async function readSignupJa4(
 }
 
 const SIGNAL_DEADLINE_MS = 500;
+const SIGNAL_CONNECT_TIMEOUT_MS = 200;
 const MAX_IN_FLIGHT_REGISTRATIONS = 16;
 const MAX_IN_FLIGHT_BINDS = 8;
 const MAX_IN_FLIGHT_READS = 16;
@@ -148,18 +149,19 @@ export type SignupJa4BrowserAccess = {
 };
 
 export function signupJa4Access(connectionString: string, context: WaitUntil) {
-  // Bound both the connection wait and Postgres statement execution to 500ms so an optional
-  // signal lookup can never pin a primary Hyperdrive connection past the UI deadline.
+  // Keep connection acquisition (200ms) and Postgres statement execution (250ms) strictly inside
+  // the 500ms UI deadline so slow queries abort in Postgres rather than committing after the
+  // caller moves on, and never pin a primary Hyperdrive connection.
   const run = <T>(work: (db: UtsDb) => Promise<T>) =>
     withIdentityStore(
       connectionString,
       context,
       store =>
         store.transaction(async tx => {
-          await tx.execute(sql`SET LOCAL statement_timeout = '500ms'`);
+          await tx.execute(sql`SET LOCAL statement_timeout = '250ms'`);
           return await work(tx);
         }),
-      { connectionTimeoutMillis: SIGNAL_DEADLINE_MS }
+      { connectionTimeoutMillis: SIGNAL_CONNECT_TIMEOUT_MS }
     );
   return {
     register: async (txHash: Uint8Array, ja4: string) => {
@@ -219,26 +221,13 @@ export async function bindSignupJa4Cookie(
   // If this browser already carries a binder cookie for this transaction (for example a reload
   // of `/authorize`), keep it without touching the store.
   if (binderOf !== undefined && binderOf(cookieName) !== null) return undefined;
-  const binder = randomCredential();
-  const binderHash = await sha256(binder);
-  const cookie = `${cookieName}=${binder}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=None`;
-  const deadline = Promise.withResolvers<'timeout'>();
-  const timer = setTimeout(() => deadline.resolve('timeout'), SIGNAL_DEADLINE_MS);
-  try {
-    const outcome = await Promise.race([
-      store.bind(txHash, binderHash).then(
-        bound => (bound ? ('bound' as const) : ('missed' as const)),
-        () => 'failed' as const
-      ),
-      deadline.promise,
-    ]);
-    // Emit the cookie on confirmed bind or when the bind is still in flight at the UI deadline so
-    // a late commit is never stranded without its browser binder; a late miss or failure leaves a
-    // harmless cookie that `readSignupJa4` ignores.
-    return outcome === 'bound' || outcome === 'timeout' ? cookie : undefined;
-  } finally {
-    clearTimeout(timer);
-  }
+  return optionalSignal(async () => {
+    const binder = randomCredential();
+    // Emit the cookie only after Postgres confirms the bind; an unconfirmed or timed-out attempt
+    // must never emit Set-Cookie and risk overwriting a concurrent winner's binder.
+    if (!(await store.bind(txHash, await sha256(binder)))) return undefined;
+    return `${cookieName}=${binder}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=None`;
+  });
 }
 
 /** Look up the signal only after identity proof, using its stored return target and this browser. */

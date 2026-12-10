@@ -264,11 +264,10 @@ export type KiloWebClient = {
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
   createWorkflowGrant(handle: string, grant: WorkflowGrantRequest): Promise<KiloWebOutcome<string>>;
   /**
-   * Ends every browser session of this session's subject, this one included. `ended` is how many
-   * this call ended: 0 when the handle's own session had already ended, which proves nothing about
-   * the others.
+   * Ends every browser session of this session's subject. An older issuer can return an
+   * unmarked `ended: 0`, which does not confirm that the others ended.
    */
-  endAllSessions(handle: string): Promise<KiloWebOutcome<{ ended: number }>>;
+  endAllSessions(handle: string): Promise<KiloWebOutcome<{ ended: number; replayed?: boolean }>>;
 };
 
 const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
@@ -716,7 +715,9 @@ export function createKiloWebClient(config: {
           { session_handle: handle },
           BrowserSessionEndAllSchema
         );
-        return answer.kind === 'ok' ? { kind: 'ok', value: { ended: answer.value.ended } } : answer;
+        if (answer.kind !== 'ok') return answer;
+        const { ended, replayed } = answer.value;
+        return { kind: 'ok', value: { ended, ...(replayed === undefined ? {} : { replayed }) } };
       }),
   };
 }

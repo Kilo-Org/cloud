@@ -393,6 +393,7 @@ async function serve(
       return await afterPublish(deps, result.feedEntries, {
         status: 'ended',
         ended: result.ended,
+        ...(result.replayed ? { replayed: true } : {}),
       });
     }
     case UTS_DEVICE_REVOKE_PATH: {

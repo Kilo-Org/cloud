@@ -1,11 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import { PERSONAL_RUNTIME_CONTROL_SCOPES, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { JtiUse } from '../../src/bff/client-auth';
 import { browserRecoveryCodeChallenge } from '../../src/bff/client-auth';
+import { writeSessionAudit } from '../../src/bff/session-audit';
 import {
   type MintResult,
   type WebCodeInput,
@@ -1587,11 +1589,55 @@ describe('end, end-all and device revoke', () => {
 
     // A repeat with the dead handle ends nothing and hands back the batch's entries.
     const repeat = await sessions.endAll(handleInput(handle));
-    expect(repeat).toMatchObject({ outcome: 'ended', ended: 0 });
+    expect(repeat).toMatchObject({ outcome: 'ended', ended: 0, replayed: true });
     if (repeat.outcome !== 'ended') return;
     expect(repeat.feedEntries.map(entry => entry.id).sort()).toEqual([sessionId, second].sort());
     expect(await sessions.endAll(handleInput(token()))).toEqual({ outcome: 'invalid_session' });
   });
+
+  it.each([null, 'current_session', 'all_browser_sessions'] as const)(
+    'classifies a historical sign_out with audit extent %s',
+    async extent => {
+      const { accountId, sessionId, handle } = await webSession();
+      const other = await insertBrowserSession(owner, accountId);
+      const wasEndAll = extent === 'all_browser_sessions';
+      const ids = wasEndAll ? [sessionId, other] : [sessionId];
+      await new IdentityStore(owner).transaction(async tx => {
+        await tx.execute(sql`
+          UPDATE uts.browser_sessions
+          SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out'
+          WHERE id = ANY(${sql.param(ids)}::uuid[])
+        `);
+        if (extent !== null) {
+          await writeSessionAudit(tx, {
+            environment,
+            type: 'ai.kilo.uts.session.revoked',
+            classUid: 3002,
+            activity: 2,
+            accountId,
+            attributes: {
+              clientId: 'kilo-web',
+              sessionId,
+              sessionKind: 'browser',
+              reason: 'sign_out',
+              extent,
+              ended: ids.length,
+            },
+          });
+        }
+      });
+
+      const replay = await sessions.endAll(handleInput(handle));
+      if (wasEndAll) {
+        expect(replay).toMatchObject({ outcome: 'ended', ended: 0, replayed: true });
+        if (replay.outcome !== 'ended') throw new Error('Expected the historical end-all batch');
+        expect(replay.feedEntries.map(entry => entry.id).sort()).toEqual(ids.sort());
+      } else {
+        expect(replay).toEqual({ outcome: 'invalid_session' });
+        expect((await sessionRow(other)).status).toBe('active');
+      }
+    }
+  );
 
   it('refuses a prepared hold and an expired handle instead of claiming to end other sessions', async () => {
     const { accountId, sessionId, handle } = await webSession();

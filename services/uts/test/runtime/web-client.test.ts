@@ -1284,6 +1284,33 @@ describe('browser-session API', () => {
     });
   });
 
+  it('confirms an end-all replay only after publishing the committed batch', async () => {
+    const entry = {
+      kind: 'session' as const,
+      id: SESSION_ID,
+      revokedBefore: null,
+      revokedAt: Date.now(),
+      expiresAt: Date.now() + 1_200_000,
+    };
+    const sessions = fakeSessions({
+      endAll: async () => ({ outcome: 'ended', ended: 0, replayed: true, feedEntries: [entry] }),
+    });
+    const down = await call(
+      formRequest(path('end-all'), await fields('end-all')),
+      webDeps(sessions, { publish: recordingPublisher('unpublished').publish })
+    );
+    expect(down.status).toBe(503);
+
+    const publisher = recordingPublisher();
+    const replay = await call(
+      formRequest(path('end-all'), await fields('end-all')),
+      webDeps(sessions, { publish: publisher.publish })
+    );
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual({ status: 'ended', ended: 0, replayed: true });
+    expect(publisher.batches).toEqual([[entry]]);
+  });
+
   it.each([
     { outcome: 'temporarily_unavailable' as const, status: 503, error: 'account_held', retry: '2' },
     { outcome: 'invalid_session' as const, status: 401, error: 'invalid_session', retry: null },

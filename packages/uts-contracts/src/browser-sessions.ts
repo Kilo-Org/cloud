@@ -221,10 +221,11 @@ export const BrowserSessionEndSchema = z.strictObject({
   session_id: LowercaseUuid.optional(),
 });
 
-/** `end-all` (200): how many browser sessions this call ended; 0 only for a repeat. */
+/** `end-all` (200): new revocation count, or `replayed` for a confirmed previous batch. */
 export const BrowserSessionEndAllSchema = z.strictObject({
   status: z.literal('ended'),
   ended: z.number().int().nonnegative(),
+  replayed: z.boolean().optional(),
 });
 
 /** `devices/revoke` (200): the same answer whether or not the `sid` was the caller's own. */

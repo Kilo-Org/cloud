@@ -1,6 +1,7 @@
 import { and, eq, gt, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
+  auditEvents,
   browserSessions,
   deviceCodes,
   refreshGrants,
@@ -112,8 +113,25 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
     };
   }
   if (sessionLive && accountHeld) return { outcome: 'temporarily_unavailable' };
-  if (named.revokeReason !== endAllReason || named.revokedAt === null)
-    return { outcome: 'invalid_session' };
+  const { revokeReason, revokedAt } = named;
+  if (revokedAt === null) return { outcome: 'invalid_session' };
+  if (revokeReason !== endAllReason) {
+    if (revokeReason !== endedAt.revokeReason) return { outcome: 'invalid_session' };
+    const [historicalBatch] = await tx
+      .select({ id: auditEvents.id })
+      .from(auditEvents)
+      .where(
+        and(
+          eq(auditEvents.createdAt, revokedAt),
+          eq(auditEvents.accountId, named.accountId),
+          eq(auditEvents.eventType, 'ai.kilo.uts.session.revoked'),
+          sql`${auditEvents.event} #>> '{data,attributes,extent}' = 'all_browser_sessions'`,
+          sql`${auditEvents.event} #>> '{data,attributes,sessionId}' = ${named.id}`
+        )
+      )
+      .limit(1);
+    if (!historicalBatch) return { outcome: 'invalid_session' };
+  }
   const rows = await tx
     .select({ id: browserSessions.id })
     .from(revocations)
@@ -126,14 +144,15 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
     .where(
       and(
         eq(revocations.kind, 'session'),
-        eq(revocations.revokedAt, named.revokedAt),
+        eq(revocations.revokedAt, revokedAt),
         eq(browserSessions.accountId, named.accountId),
-        eq(browserSessions.revokeReason, endAllReason)
+        eq(browserSessions.revokeReason, revokeReason)
       )
     );
   return {
     outcome: 'ended',
     ended: 0,
+    replayed: true,
     feedEntries: await liveFeedEntries(
       tx,
       'session',

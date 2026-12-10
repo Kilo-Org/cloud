@@ -653,7 +653,7 @@ async function run(admin: pg.Client) {
     [accountId]
   );
   check(endAllBody.ended === live.rows[0].count && endAllBody.ended >= 2, 'every browser session');
-  check(endAllRepeat.ended === 0, 'repeat ends nothing');
+  check(endAllRepeat.ended === 0 && endAllRepeat.replayed === true, 'repeat confirms the batch');
   check(
     reads.every(status => status === 401),
     'both handles dead'

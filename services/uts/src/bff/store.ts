@@ -118,7 +118,7 @@ export type EndResult =
   /** `invalid_session`: the handle names no stored session (never issued, or replaced). */
   | { outcome: 'invalid_session' | 'assertion_replay' };
 export type EndAllResult =
-  | { outcome: 'ended'; ended: number; feedEntries: FeedEntry[] }
+  | { outcome: 'ended'; ended: number; replayed?: true; feedEntries: FeedEntry[] }
   | { outcome: 'assertion_replay' | 'invalid_session' | 'temporarily_unavailable' };
 export type DeviceRevokeResult =
   | { outcome: 'ended'; feedEntries: FeedEntry[] }

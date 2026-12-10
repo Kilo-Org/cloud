@@ -193,7 +193,13 @@ async function settleEmailRemoval(
     counts = await revokeMailboxAccess(tx, subject, input.environment);
   }
   const feedEntries = await feedEntriesOfTransaction(tx);
-  await auditEmail(tx, input, 'primary_email.sessions_revoked', { ...counts, recoveryRequired }, true);
+  await auditEmail(
+    tx,
+    input,
+    'primary_email.sessions_revoked',
+    { ...counts, recoveryRequired },
+    true
+  );
   return { feedEntries, recoveryRequired };
 }
 

@@ -989,6 +989,36 @@ describe('readBrowserSession, touch and end', () => {
     });
   });
 
+  test('confirms sign-out everywhere after a lost response only on a marked replay', async () => {
+    const { sessionCookie } = await signIn();
+    let attempts = 0;
+    const configured = browserSessionSetup(
+      { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk },
+      async (input, init) => {
+        const response = await uts.fetch(input, init);
+        if (input !== `${uts.issuer}/account/browser-sessions/end-all`) return response;
+        attempts += 1;
+        if (attempts === 1) return new Response(null, { status: 503 });
+        if (attempts === 2) return response;
+        return Response.json({ status: 'ended', ended: 0, replayed: true });
+      }
+    );
+    if (configured === null) throw new Error('expected a development setup');
+
+    expect(await endBrowserSession(configured, sessionCookie, true, 'all')).toMatchObject({
+      kind: 'retry',
+    });
+    expect([...uts.sessions.values()].every(session => session.ended)).toBe(true);
+    expect(await endBrowserSession(configured, sessionCookie, true, 'all')).toMatchObject({
+      kind: 'ended',
+      othersEnded: false,
+    });
+    expect(await endBrowserSession(configured, sessionCookie, true, 'all')).toMatchObject({
+      kind: 'ended',
+      othersEnded: true,
+    });
+  });
+
   test('a duplicate cookie ends every well-formed handle it names', async () => {
     const first = await signIn();
     const second = await signIn();

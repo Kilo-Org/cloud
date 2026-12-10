@@ -307,6 +307,7 @@ Usage-accounting transport is selected from deployment labels alone: staging wit
 - `CLAUDE_OPERATOR_FEDERATION_RULE_ID`, `CLAUDE_OPERATOR_ORGANIZATION_ID`, `CLAUDE_OPERATOR_SERVICE_ACCOUNT_ID` - Identify the Kilo operator service account and the federation rule that maps Kilo-signed JWTs to it. Without them, a linked owner's requests fail with an explicit error instead of falling back to Kilo credits. [SERVER]
 - `CLAUDE_OPERATOR_WORKSPACE_ID` - Optional; needed only when the operator federation rule covers more than one workspace. [SERVER]
 - `CLAUDE_OPERATOR_TOKEN_AUDIENCE` - The audience the operator federation rule expects on the identity JWT Kilo signs. [SERVER]
+- `ANTHROPIC_USER_PROFILE_HASH_KEY` - Base64 HMAC key of at least 32 bytes for the `email_hash` and `reference_id` of Anthropic user profiles, read by `kilocode-app` and `kilocode-ai-gateway`. Both must hold the same value, and it must not change: Anthropic only matches hashes made with the same key. Without it, no profiles are created and **Admin > Gateway > Features > Anthropic Profiles** shows a warning. Optional in both production STS bundles, so it falls back to the environment value until Infisical holds it. `[SECRET]`
 
 Claude sign-in, account linking, and Linked billing with Claude Platform require their app and operator credentials.
 There is no separate release toggle: the provider is offered only when `CLAUDE_SIGN_IN_CLIENT_ID` is set.

@@ -182,6 +182,7 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.featureInterest.timeline query [admin] -> trpc.admin.featureInterest",
   "admin.gatewayConfig.get query [admin] -> trpc.admin.gatewayConfig",
   "admin.gatewayConfig.getAnthropicUserProfiles query [admin] -> trpc.admin.gatewayConfig",
+  "admin.gatewayConfig.getAnthropicUserProfilesStatus query [admin] -> trpc.admin.gatewayConfig",
   "admin.gatewayConfig.getEnkryptLimits query [admin] -> trpc.admin.gatewayConfig",
   "admin.gatewayConfig.getOrganizationFeatures query [admin] -> trpc.admin.gatewayConfig",
   "admin.gatewayConfig.listAnthropicUserProfileDeletions query [admin] -> trpc.admin.gatewayConfig",

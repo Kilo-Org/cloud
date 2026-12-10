@@ -10,7 +10,8 @@ export function installWebRuntimeSecrets(): void {
   installStsSecretRead(WEB_PRODUCTION_SECRET_NAMES, {
     // A policy grants the admin-actions feed webhook before the manager publishes it. The feed
     // treats an empty value as "channel not configured", so this window is a silent no-op rather
-    // than a missing-secret failure on every `/admin` mutation.
-    optionalNames: ['ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL'],
+    // than a missing-secret failure on every `/admin` mutation. Without the Anthropic user profile
+    // hash key, no profiles are created and the admin page shows a warning.
+    optionalNames: ['ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL', 'ANTHROPIC_USER_PROFILE_HASH_KEY'],
   });
 }

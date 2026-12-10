@@ -183,6 +183,18 @@ async function readSummaries(
         ...(cursor === undefined ? {} : { cursor }),
       });
       if (!page.ok) {
+        // A user can inherit a parent-organization role for a child organization that Session
+        // Sync's direct-membership check refuses. That one tenant must not hide the personal index
+        // and every other tenant: skip it with a fixed reason and keep the rest of the list.
+        if (page.code === 'organization_access_denied' && tenant.type === 'organization') {
+          logger
+            .withFields({
+              logTag: 'session_sync_root_sessions',
+              reason: 'organization_access_denied',
+            })
+            .warn('A hosted root-session tenant is not readable');
+          break;
+        }
         logUnavailable(page.code);
         return null;
       }

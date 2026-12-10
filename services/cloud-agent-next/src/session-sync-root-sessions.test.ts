@@ -9,6 +9,7 @@ const summaries = vi.hoisted(() => ({
   value: [] as unknown[],
   fail: false,
   requests: [] as Array<Record<string, unknown>>,
+  deniedOrganizations: [] as string[],
 }));
 
 vi.mock('./db/pg.js', () => ({
@@ -43,6 +44,10 @@ vi.mock('@kilocode/worker-utils/session-sync-internal-client', () => ({
   createSessionSyncInternalClient: () => ({
     listSessionSummaries: async (_userID: string, request: Record<string, unknown>) => {
       summaries.requests.push(request);
+      const tenant = request.tenant as { type: string; id: string };
+      if (tenant.type === 'organization' && summaries.deniedOrganizations.includes(tenant.id)) {
+        return { ok: false, code: 'organization_access_denied' };
+      }
       return summaries.fail
         ? { ok: false, code: 'transport_error' }
         : { ok: true, value: { summaries: summaries.value, nextCursor: null } };
@@ -95,6 +100,7 @@ beforeEach(() => {
   summaries.value = [summary()];
   summaries.fail = false;
   summaries.requests = [];
+  summaries.deniedOrganizations = [];
 });
 
 describe('listHostedRootSessions discovery', () => {
@@ -135,6 +141,28 @@ describe('listHostedRootSessions discovery', () => {
         limit: 200,
       },
     ]);
+  });
+
+  it('skips an inherited organization tenant Session Sync refuses and keeps the personal list', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    pgResults.rows = [[{ id: organizationId }], [], []];
+    summaries.deniedOrganizations = [organizationId];
+
+    const page = await listHostedRootSessions(env, undefined, {
+      userId: USER_ID,
+      organizationId: undefined,
+      limit: 100,
+    });
+
+    // The refused tenant is skipped with a fixed reason instead of failing the whole page.
+    expect(page?.items.map(item => item.kiloSessionId)).toEqual([SESSION_ID]);
+    expect(summaries.requests.map(request => (request.tenant as { type: string }).type)).toEqual([
+      'user',
+      'organization',
+    ]);
+    const logged = warn.mock.calls.map(call => JSON.stringify(call[0])).join('\n');
+    expect(logged).toContain('organization_access_denied');
+    expect(logged).not.toContain(organizationId);
   });
 
   it('drops an unsafe repository URL and an invalid branch from the retired row', async () => {

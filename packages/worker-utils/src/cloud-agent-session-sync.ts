@@ -7,7 +7,13 @@ export const CLOUD_AGENT_SESSION_SYNC_ORIGIN = 'https://session-sync.kiloapps.io
 export const SESSION_TRANSCRIPT_TOKEN_SCHEME = 'SessionTranscript';
 export const SESSION_TRANSCRIPT_TOKEN_AUDIENCE = 'session-sync:transcript';
 export const SESSION_TRANSCRIPT_TOKEN_ISSUER = 'kilo-web';
-export const SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS = 60;
+/**
+ * Lifetime of a session transcript credential. It must cover one native snapshot read: the
+ * reader's total deadline is 120 s, with per-request deadlines inside it, and the verifier also
+ * accepts a small clock skew. The verifier rejects a token older or longer-lived than this value,
+ * so mint and verification stay on this one bound.
+ */
+export const SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS = 180;
 export const RUNTIME_PROXY_ORIGIN_HEADER = 'x-kilo-runtime-proxy-origin';
 
 export const SESSION_SYNC_LIVE_AUDIENCE = 'session-sync-live';

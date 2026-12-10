@@ -3,7 +3,6 @@ import {
   cloudAgentSessionIdSchema,
   worktreeSessionManifestEntrySchema,
 } from '@kilocode/session-ingest-contracts';
-import { z } from 'zod';
 import {
   cli_sessions_v2,
   cloud_agent_worktrees,
@@ -76,11 +75,17 @@ type ManifestWorkspaceRow = {
   session_manifest: unknown;
 };
 
-const manifestMemberListSchema = z.array(worktreeSessionManifestEntrySchema);
-
 function manifestMembers(value: unknown): ManifestMember[] {
-  const parsed = manifestMemberListSchema.safeParse(value);
-  return parsed.success ? parsed.data : [];
+  // Parse entry by entry: a chat created before the runtime-id shape existed keeps an id the
+  // strict entry schema rejects, and one such entry must not void the whole membership. A caller
+  // that finds no matching member falls through to the retired row, as the schema-miss branches do.
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(entry => {
+    const parsed = worktreeSessionManifestEntrySchema.safeParse(entry);
+    return parsed.success
+      ? [{ sessionId: parsed.data.sessionId, cloudAgentSessionId: parsed.data.cloudAgentSessionId }]
+      : [];
+  });
 }
 
 function manifestContains(
@@ -467,8 +472,11 @@ export async function checkWorkspaceChatTarget(
     const member = manifestMembers(workspace.sessionManifest).find(
       entry => entry.cloudAgentSessionId === cloudAgentSessionId
     );
-    if (member === undefined) return 'no_workspace';
-    return workspace.deletionStartedAt !== null ? 'not_found' : null;
+    // A manifest entry the strict shape rejects (an id created before that shape existed) does
+    // not deny the chat: the retired row below is the remaining ownership evidence.
+    if (member !== undefined) {
+      return workspace.deletionStartedAt !== null ? 'not_found' : null;
+    }
   }
 
   const [chat] = await db

@@ -683,6 +683,21 @@ function chatWithRuntimeId(chat: ManifestChat, cloudAgentSessionId: string | nul
 }
 
 /**
+ * A summary that Session Sync holds before it adopts the chat reports a null status or platform;
+ * the scoped legacy row for the same session still has them. A value the summary reports always
+ * wins, matching the router's `manifestChatStatus`.
+ */
+function chatWithLegacyFields(chat: ManifestChat, legacy: LegacyChatRow | undefined): ManifestChat {
+  if (legacy === undefined) return chat;
+  return {
+    ...chat,
+    sessionStatus: chat.sessionStatus ?? legacy.sessionStatus,
+    sessionStatusUpdatedAt: chat.sessionStatusUpdatedAt ?? legacy.sessionStatusUpdatedAt,
+    createdOnPlatform: chat.createdOnPlatform ?? legacy.createdOnPlatform,
+  };
+}
+
+/**
  * One chat a manifest entry names. Membership is the manifest; metadata comes from Session Sync
  * when the summary index knows the chat, otherwise from the scoped legacy row of the same session.
  * The manifest entry's runtime id is kept even when an unadopted summary carries none.
@@ -695,12 +710,18 @@ function manifestEntryChat(
 ): ManifestChat {
   if (summary === undefined) {
     return legacy === undefined
-      ? manifestChatOf(entry.sessionId, entry.createdAt, undefined, run)
+      ? chatWithRuntimeId(
+          manifestChatOf(entry.sessionId, entry.createdAt, undefined, run),
+          entry.cloudAgentSessionId
+        )
       : chatWithRuntimeId(legacyChatOf(legacy, run), entry.cloudAgentSessionId);
   }
-  return chatWithRuntimeId(
-    manifestChatOf(entry.sessionId, entry.createdAt, summary, run),
-    entry.cloudAgentSessionId
+  return chatWithLegacyFields(
+    chatWithRuntimeId(
+      manifestChatOf(entry.sessionId, entry.createdAt, summary, run),
+      entry.cloudAgentSessionId
+    ),
+    legacy
   );
 }
 

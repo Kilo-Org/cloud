@@ -287,6 +287,13 @@ function projectGroupedSessionTranscript<T extends object>(
 
 const PAGE_SIZE = 10;
 const RECENT_DAYS_LIMIT = 200;
+/**
+ * The largest row offset a search page may name. With Session Sync answering, the legacy arm
+ * reads from the start so the merged page can be sliced, and its `LIMIT` is the requested offset
+ * plus one page; an unbounded offset would let one request materialize the caller's whole session
+ * set. Twenty maximum-size pages cover any list a client can reach through paging.
+ */
+const MAX_SESSION_SEARCH_OFFSET = 20 * RECENT_DAYS_LIMIT;
 /** Upper bound of PostgreSQL `integer`; a larger needle cannot be a `pr_number`. */
 const PG_MAX_INTEGER = 2_147_483_647;
 
@@ -743,13 +750,13 @@ const ListSessionsInputSchema = z.object({
 const SearchInputSchema = z.object({
   search_string: z.string().min(1),
   limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
-  offset: z.number().min(0).optional().default(0),
+  offset: z.number().min(0).max(MAX_SESSION_SEARCH_OFFSET).optional().default(0),
   /**
    * Row offset for `useInfiniteQuery`. The tRPC TanStack integration injects
    * the page param under `cursor` and no other key, so offset paging has to
    * name it that. Takes precedence over `offset` when both arrive.
    */
-  cursor: z.number().int().min(0).optional(),
+  cursor: z.number().int().min(0).max(MAX_SESSION_SEARCH_OFFSET).optional(),
   orderBy: z.enum(['created_at', 'updated_at', 'activity']).optional().default('updated_at'),
   createdOnPlatform: z
     .union([createdOnPlatformField, z.array(createdOnPlatformField).min(1)])
@@ -1833,7 +1840,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         gitUrl,
       } = input;
 
-      const pageOffset = cursor ?? offset;
+      const pageOffset = Math.min(cursor ?? offset, MAX_SESSION_SEARCH_OFFSET);
 
       const orderColumn = sessionOrderColumn(orderBy);
 

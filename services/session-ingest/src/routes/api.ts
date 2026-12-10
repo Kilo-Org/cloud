@@ -813,6 +813,9 @@ async function deleteOwnedLeafSession(
         tx,
         leaf.cloud_agent_worktree_id == null ? [] : [leaf.cloud_agent_worktree_id]
       );
+      // A deleted chat's public generations stop resolving in the same transaction, so no share
+      // row outlives the row that authorized it.
+      await revokeSessionShareGenerations(tx, { kiloUserId, sessionIds: [sessionId] });
       await tx.delete(cli_sessions_v2).where(ownedSession);
       if (leaf.cloud_agent_worktree_id != null) {
         await removeWorkspaceSessionTabs(tx, kiloUserId, leaf);

@@ -1040,6 +1040,9 @@ export async function listActiveSessions({
   // Phase 2b outcome: merge the candidates read started before phase 2a was
   // awaited. An unfiltered caller keeps its heartbeat rows when this read
   // fails; a filtered caller cannot be answered without it (D16).
+  // The rows the heartbeat phase already owns. Both later phases defer to them: a CLI row keeps
+  // its real connectionId and live status, so a cloud or hosted candidate never replaces it.
+  const heartbeatIds = new Set(sessions.map(s => s.id));
   if (cloudRead) {
     const cloud = await cloudRead;
     if (!cloud.ok) {
@@ -1049,7 +1052,6 @@ export async function listActiveSessions({
       }
       // Unfiltered: skip cloud merge, return heartbeat rows as built.
     } else {
-      const heartbeatIds = new Set(sessions.map(s => s.id));
       for (const row of cloud.rows) {
         // CLI adoption wins: keep the worker row's real connectionId/status.
         if (heartbeatIds.has(row.session_id)) continue;
@@ -1082,10 +1084,13 @@ export async function listActiveSessions({
       }
     } else {
       // Session Sync owns a hosted chat's status and title, so its summary wins over a stale
-      // legacy row for the same chat.
+      // legacy row for the same chat. A heartbeat row is not stale: it keeps the real connection.
       const hostedIds = new Set(hosted.rows.map(candidate => candidate.summary.sessionID));
-      sessions = sessions.filter(session => !hostedIds.has(session.id));
+      sessions = sessions.filter(
+        session => !hostedIds.has(session.id) || heartbeatIds.has(session.id)
+      );
       for (const candidate of hosted.rows) {
+        if (heartbeatIds.has(candidate.summary.sessionID)) continue;
         sessions.push(mapHostedCandidate(candidate));
       }
     }

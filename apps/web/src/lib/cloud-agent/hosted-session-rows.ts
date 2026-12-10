@@ -217,20 +217,25 @@ export async function readHostedSessionCandidates(
 
   return {
     ok: true,
-    candidates: [...summaries.values()].map(summary => {
+    candidates: [...summaries.values()].flatMap(summary => {
       const placement =
         summary.cloudAgentSessionId === null
           ? indexBySession.get(summary.sessionID)
           : index.get(summary.cloudAgentSessionId);
       const runtimeId = runtimeIdOf(summary);
-      return {
-        summary,
-        worktreeId: placement?.worktreeId ?? null,
-        gitUrl: placement?.gitUrl ?? null,
-        gitBranch: placement?.gitBranch ?? null,
-        run: runtimeId === null ? undefined : runs.get(runtimeId),
-        pr: placement === undefined ? null : (prByWorktree.get(placement.worktreeId) ?? null),
-      };
+      // A local CLI summary has no Cloud Agent runtime id and no manifest placement. The retired
+      // row already serves it, with the fields this row shape does not carry.
+      if (runtimeId === null) return [];
+      return [
+        {
+          summary,
+          worktreeId: placement?.worktreeId ?? null,
+          gitUrl: placement?.gitUrl ?? null,
+          gitBranch: placement?.gitBranch ?? null,
+          run: runs.get(runtimeId),
+          pr: placement === undefined ? null : (prByWorktree.get(placement.worktreeId) ?? null),
+        },
+      ];
     }),
   };
 }

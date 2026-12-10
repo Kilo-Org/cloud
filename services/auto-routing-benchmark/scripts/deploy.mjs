@@ -674,6 +674,7 @@ async function deploy() {
     } catch (error) {
       if (abort.signal.aborted || !(error instanceof DeploymentError)) throw error;
       if (error.code === 'lock_timeout') throw error;
+      if (isD1AuthPropagationError(error) && Date.now() >= lockDeadline) throw error;
       report('deploy_intent_failed', { reason: error.code });
     }
     while (true) {

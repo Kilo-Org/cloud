@@ -2245,13 +2245,13 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'internal-read-proxy token management; granted to web in production only',
     [STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope]:
       'internal-read-proxy demotion revocation; granted to web in production only',
+    [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]:
+      'reverse eligibility callback; granted to internal-read-proxy in production only',
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
-    [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]:
-      'reverse eligibility callback; granted to internal-read-proxy in PR 2',
   };
 
   it('grants Security Sync the Web dispatch audience and the two egress audiences', () => {

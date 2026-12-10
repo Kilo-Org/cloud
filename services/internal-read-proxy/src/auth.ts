@@ -1,0 +1,306 @@
+import {
+  INTERNAL_READ_PROXY_AUDIENCE,
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+  InternalReadProxyEligibilityResponseSchema,
+  JWKS_PATH,
+  STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+  STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
+  STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
+  UTS_STAFF_AUTHORIZATION_HEADER,
+  WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH,
+  type InternalReadProxyEligibilityResponse,
+} from '@kilocode/sts-contracts';
+import { UTS_ENDPOINTS, feedReaderSources, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  createVerifier,
+  httpJwksSource,
+  type UtsScopeRegistry,
+  type Verifier,
+  type WaitUntil,
+} from '@kilocode/verify';
+import { z } from 'zod';
+import type { Env, ProxyConfig } from './env';
+
+const STEP_UP_MAX_AGE_SECONDS = 10 * 60;
+const ELIGIBILITY_TIMEOUT_MS = 5_000;
+
+const PASSKEY_AMR: Record<string, true> = {
+  passkey: true,
+  webauthn: true,
+  hwk: true,
+  fpt: true,
+  user: true,
+  pin: true,
+};
+
+const STAFF_SCOPE_REGISTRY: UtsScopeRegistry = (audience, scope) => {
+  const entry = utsScopeEntry(scope);
+  return entry !== null && entry.audience === audience
+    ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
+    : null;
+};
+
+const StaffClaimsSchema = z.looseObject({
+  sub: z.string().min(1).max(256),
+  aud: z.literal(INTERNAL_READ_PROXY_AUDIENCE),
+  scope: z.literal(INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE),
+  client_id: z.literal('kilo-web'),
+  sid: z.string().min(1),
+  jti: z.string().min(1),
+  auth_time: z.number().int().nonnegative(),
+  amr: z.array(z.string().min(1)).min(1).max(8),
+});
+
+export type VerifiedStaff = {
+  sub: string;
+  sid: string;
+  jti: string;
+  authTimeSeconds: number;
+  amr: readonly string[];
+};
+
+export type ManageAuthResult =
+  | { ok: true; staff: VerifiedStaff }
+  | { ok: false; kind: 'identity_rejected' | 'step_up_required' | 'unavailable'; retryAfterSeconds?: number };
+
+export type WorkloadAuthResult =
+  | { ok: true; workload: string }
+  | { ok: false; kind: 'identity_rejected' | 'unavailable'; retryAfterSeconds?: number };
+
+export type QueryAuthorityResult =
+  | { ok: true; permissionGeneration: number }
+  | { ok: false; kind: 'unauthorized' | 'forbidden' | 'unavailable'; reason?: string; retryAfterSeconds?: number };
+
+export type AuthDeps = {
+  verifier: Verifier<false>;
+  checkWebEligibility: (
+    subject: string,
+    waitUntil: WaitUntil
+  ) => Promise<
+    | { ok: true; response: InternalReadProxyEligibilityResponse }
+    | { ok: false; retryAfterSeconds: number }
+  >;
+};
+
+const cachedVerifiers = new WeakMap<object, Map<string, Verifier<false>>>();
+
+export function createProxyVerifier(env: Env, config: ProxyConfig): Verifier<false> | null {
+  if (env.UTS_FEED === undefined) return null;
+  const utsIssuer = UTS_ENDPOINTS[config.environment].issuer;
+  const key = `${config.environment}:${config.stsIssuer}:${utsIssuer}`;
+  let byKey = cachedVerifiers.get(env.UTS_FEED);
+  if (byKey === undefined) {
+    byKey = new Map();
+    cachedVerifiers.set(env.UTS_FEED, byKey);
+  }
+  let verifier = byKey.get(key);
+  if (verifier === undefined) {
+    const sources = feedReaderSources(env.UTS_FEED);
+    verifier = createVerifier({
+      audience: INTERNAL_READ_PROXY_AUDIENCE,
+      environment: config.environment,
+      sts: {
+        issuer: config.stsIssuer,
+        jwks: httpJwksSource(`${config.stsIssuer}${JWKS_PATH}`),
+      },
+      uts: {
+        issuer: utsIssuer,
+        jwks: sources.jwks,
+        revocation: sources.feed,
+        bootstrap: sources.bootstrap,
+        scopeRegistry: STAFF_SCOPE_REGISTRY,
+      },
+    });
+    byKey.set(key, verifier);
+  }
+  return verifier;
+}
+
+export function extractBearer(request: Request, headerName: string): string | null {
+  const raw = request.headers.get(headerName);
+  if (raw === null || !raw.startsWith('Bearer ')) return null;
+  const token = raw.slice('Bearer '.length).trim();
+  return token.length > 0 ? token : null;
+}
+
+export async function verifyWebWorkloadToken(
+  request: Request,
+  scope: string,
+  verifier: Verifier<false>,
+  waitUntil: WaitUntil
+): Promise<WorkloadAuthResult> {
+  const auth = request.headers.get('authorization');
+  if (auth === null) return { ok: false, kind: 'identity_rejected' };
+  const result = await verifier.verify(auth, { issuer: 'sts', scope }, { waitUntil });
+  if (!result.ok) {
+    return result.status === 503
+      ? { ok: false, kind: 'unavailable', retryAfterSeconds: 15 }
+      : { ok: false, kind: 'identity_rejected' };
+  }
+  if (
+    result.issuerKind !== 'sts' ||
+    result.caller.kind !== 'service' ||
+    result.caller.workload !== 'web'
+  ) {
+    return { ok: false, kind: 'identity_rejected' };
+  }
+  return { ok: true, workload: result.caller.workload };
+}
+
+export async function verifyManageRequest(
+  request: Request,
+  verifier: Verifier<false>,
+  waitUntil: WaitUntil,
+  nowSeconds = Math.floor(Date.now() / 1000)
+): Promise<ManageAuthResult> {
+  const workload = await verifyWebWorkloadToken(
+    request,
+    STS_INTERNAL_READ_PROXY_TOKENS_MANAGE.scope,
+    verifier,
+    waitUntil
+  );
+  if (!workload.ok) return workload;
+
+  const staffHeader = request.headers.get(UTS_STAFF_AUTHORIZATION_HEADER);
+  if (staffHeader === null) return { ok: false, kind: 'identity_rejected' };
+
+  const staffResult = await verifier.verify(
+    staffHeader,
+    {
+      issuer: 'uts',
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      requiresSession: true,
+      feed: 'refresh',
+    },
+    { waitUntil }
+  );
+  if (!staffResult.ok) {
+    return staffResult.status === 503
+      ? { ok: false, kind: 'unavailable', retryAfterSeconds: 15 }
+      : { ok: false, kind: 'identity_rejected' };
+  }
+  if (
+    staffResult.credential !== 'access_token' ||
+    staffResult.issuerKind !== 'uts' ||
+    staffResult.caller.kind !== 'user'
+  ) {
+    return { ok: false, kind: 'identity_rejected' };
+  }
+  const parsed = StaffClaimsSchema.safeParse(staffResult.claims);
+  if (!parsed.success) return { ok: false, kind: 'identity_rejected' };
+
+  const passkey = parsed.data.amr.some(m => Object.hasOwn(PASSKEY_AMR, m));
+  const fresh =
+    nowSeconds - parsed.data.auth_time <= STEP_UP_MAX_AGE_SECONDS &&
+    parsed.data.auth_time <= nowSeconds + 60;
+  if (!passkey || !fresh) {
+    return { ok: false, kind: 'step_up_required' };
+  }
+
+  return {
+    ok: true,
+    staff: {
+      sub: parsed.data.sub,
+      sid: parsed.data.sid,
+      jti: parsed.data.jti,
+      authTimeSeconds: parsed.data.auth_time,
+      amr: parsed.data.amr,
+    },
+  };
+}
+
+export async function verifyRevokeSubjectRequest(
+  request: Request,
+  verifier: Verifier<false>,
+  waitUntil: WaitUntil
+): Promise<WorkloadAuthResult> {
+  return await verifyWebWorkloadToken(
+    request,
+    STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope,
+    verifier,
+    waitUntil
+  );
+}
+
+export async function fetchWebEligibility(
+  env: Env,
+  config: ProxyConfig,
+  subject: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<
+  | { ok: true; response: InternalReadProxyEligibilityResponse }
+  | { ok: false; retryAfterSeconds: number }
+> {
+  if (env.STS === undefined) return { ok: false, retryAfterSeconds: 30 };
+  let minted;
+  try {
+    minted = await env.STS.mintTokens({
+      tokens: [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ],
+    });
+  } catch {
+    return { ok: false, retryAfterSeconds: 10 };
+  }
+  if (minted.status !== 'ok') {
+    return { ok: false, retryAfterSeconds: minted.status === 'unavailable' ? minted.retryAfterSeconds : 30 };
+  }
+  const entry = minted.tokens[0];
+  if (entry?.status !== 'issued') {
+    return { ok: false, retryAfterSeconds: 30 };
+  }
+  try {
+    const res = await fetchImpl(`${config.webOrigin}${WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${entry.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ subject }),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(ELIGIBILITY_TIMEOUT_MS),
+    });
+    if (!res.ok) return { ok: false, retryAfterSeconds: 10 };
+    const parsed = InternalReadProxyEligibilityResponseSchema.safeParse(
+      await res.json().catch(() => null)
+    );
+    if (!parsed.success) return { ok: false, retryAfterSeconds: 10 };
+    return { ok: true, response: parsed.data };
+  } catch {
+    return { ok: false, retryAfterSeconds: 10 };
+  }
+}
+
+/**
+ * Positive authority check on every query:
+ * 1. Refreshes the signed UTS revocation feed via `checkUtsPatRecord` (denies blocked accounts
+ *    without tying a 7d/30d token to an ephemeral browser session `sid`), and
+ * 2. Calls Web's reverse STS-authenticated eligibility endpoint to verify the caller is still an
+ *    unblocked eligible admin at the token's current `permissionGeneration`.
+ */
+export async function verifyQueryAuthority(
+  input: { subject: string; tokenId: string; permissionGeneration: number },
+  deps: AuthDeps,
+  waitUntil: WaitUntil
+): Promise<QueryAuthorityResult> {
+  const feed = await deps.verifier.checkUtsPatRecord(
+    { sub: input.subject, patId: input.tokenId },
+    { waitUntil, feed: 'refresh' }
+  );
+  if (!feed.ok) {
+    if (feed.status === 503) {
+      return { ok: false, kind: 'unavailable', retryAfterSeconds: feed.retryAfterSeconds ?? 10 };
+    }
+    return { ok: false, kind: 'forbidden', reason: feed.reason };
+  }
+
+  const eligibility = await deps.checkWebEligibility(input.subject, waitUntil);
+  if (!eligibility.ok) {
+    return { ok: false, kind: 'unavailable', retryAfterSeconds: eligibility.retryAfterSeconds };
+  }
+  if (eligibility.response.status !== 'eligible') {
+    return { ok: false, kind: 'forbidden', reason: eligibility.response.reason };
+  }
+  if (input.permissionGeneration !== eligibility.response.permissionGeneration) {
+    return { ok: false, kind: 'forbidden', reason: 'stale_permission_generation' };
+  }
+  return { ok: true, permissionGeneration: eligibility.response.permissionGeneration };
+}

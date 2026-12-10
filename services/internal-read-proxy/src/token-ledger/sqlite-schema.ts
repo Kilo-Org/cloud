@@ -1,0 +1,44 @@
+import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+
+export { auditEvent, auditPrune, auditWatermark } from '../audit/sqlite-schema';
+
+export const readProxyToken = sqliteTable(
+  'read_proxy_token',
+  {
+    tokenId: text('token_id').primaryKey(),
+    tokenHash: text('token_hash').notNull().unique(),
+    subject: text('subject').notNull(),
+    service: text('service').notNull(),
+    name: text('name').notNull(),
+    lastFour: text('last_four').notNull(),
+    permissionGeneration: integer('permission_generation').notNull(),
+    createdAt: integer('created_at').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+    lastUsedAt: integer('last_used_at'),
+    revokedAt: integer('revoked_at'),
+    revokedReason: text('revoked_reason'),
+  },
+  table => [
+    index('idx_read_proxy_token_subject_service').on(table.subject, table.service),
+    index('idx_read_proxy_token_expires_at').on(table.expiresAt),
+  ]
+);
+
+export const subjectRevocationFloor = sqliteTable('subject_revocation_floor', {
+  subject: text('subject').primaryKey(),
+  minGeneration: integer('min_generation').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});
+
+export const revocationOperation = sqliteTable('revocation_operation', {
+  operationId: text('operation_id').primaryKey(),
+  subject: text('subject').notNull(),
+  maxGeneration: integer('max_generation').notNull(),
+  appliedAt: integer('applied_at').notNull(),
+});
+
+export const tokenRateWindow = sqliteTable('token_rate_window', {
+  tokenId: text('token_id').primaryKey(),
+  windowStartMs: integer('window_start_ms').notNull(),
+  count: integer('count').notNull(),
+});

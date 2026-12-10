@@ -60,6 +60,7 @@ import cloudflareWebhookAgentIngestPolicy from '../../policy/cloudflare-webhook-
 import containerUsageMeterPolicy from '../../policy/container-usage-meter.yaml';
 import eventServicePolicy from '../../policy/event-service.yaml';
 import gitTokenServicePolicy from '../../policy/git-token-service.yaml';
+import internalReadProxyPolicy from '../../policy/internal-read-proxy.yaml';
 import kiloAiAttributionPolicy from '../../policy/kilo-ai-attribution.yaml';
 import kiloChatPolicy from '../../policy/kilo-chat.yaml';
 import kiloCodeReviewWorkerPolicy from '../../policy/kilo-code-review-worker.yaml';
@@ -138,6 +139,7 @@ export const POLICY_SOURCES: Record<string, string> = {
   'ci-kilocode-scan-notify.yaml': ciKilocodeScanNotifyPolicy,
   'ci-uts-migrate.yaml': ciUtsMigratePolicy,
   'cloud-agent-next.yaml': cloudAgentNextPolicy,
+  'internal-read-proxy.yaml': internalReadProxyPolicy,
   'cloudflare-gmail-push.yaml': cloudflareGmailPushPolicy,
   'cloudflare-scim-sync.yaml': cloudflareScimSyncPolicy,
   'cloudflare-security-sync.yaml': cloudflareSecuritySyncPolicy,

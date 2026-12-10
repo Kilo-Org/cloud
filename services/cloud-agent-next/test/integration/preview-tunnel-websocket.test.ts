@@ -10,6 +10,7 @@ import {
   PREVIEW_UNSUPPORTED_REQUEST_TEXT,
 } from '../../src/preview-tunnel/failures.js';
 import { PREVIEW_TUNNEL_LIMITS } from '../../src/preview-tunnel/preview-tunnel-do.js';
+import { PREVIEW_MARKER_EXPIRES_HEADER } from '../../src/shared/preview-headers.js';
 import {
   PREVIEW_TUNNEL_WS_ID_BASE,
   PREVIEW_TUNNEL_WS_MESSAGE_MAX_BYTES,
@@ -139,6 +140,29 @@ describe('PreviewTunnel WebSocket streams', () => {
     const httpOpen = await peer.takeType('open');
     peer.respond(httpOpen.stream, 200, 'awake');
     expect(await (await http).text()).toBe('awake');
+  });
+
+  it('closes an idle browser upgrade at the verified deadline after hibernation', async () => {
+    const { stub, peer, allocationId } = await connectedTunnel();
+    const request = upgradeRequest(allocationId);
+    request.headers.set(PREVIEW_MARKER_EXPIRES_HEADER, String(Date.now() + 1000));
+    const pending = stub.fetch(request);
+    const open = await peer.takeType('ws_open');
+    expect(open.open.headers).not.toContainEqual([
+      PREVIEW_MARKER_EXPIRES_HEADER,
+      expect.any(String),
+    ]);
+    peer.send({ type: 'ws_accept', stream: open.stream, protocol: '' });
+    const response = await pending;
+    expect(response.status).toBe(101);
+    const browser = response.webSocket;
+    if (!browser) throw new Error('The browser upgrade returned no socket');
+    const closed = Promise.withResolvers<number>();
+    browser.addEventListener('close', event => closed.resolve(event.code), { once: true });
+    browser.accept();
+    await evictDurableObject(stub);
+    await expect(closed.promise).resolves.toBe(1008);
+    expect(await peer.takeType('ws_close', open.stream)).toMatchObject({ code: 1008 });
   });
 
   it('sends the browser close to the wrapper and frees the slot', async () => {

@@ -25,8 +25,8 @@ export function browserStreamId(tags: readonly string[]): number | null {
   return Number.isInteger(id) && isPreviewTunnelWebSocketId(id) ? id : null;
 }
 
-export function writeTunnelSeq(socket: WebSocket, tunnelSeq: number): void {
-  socket.serializeAttachment({ tunnelSeq });
+export function writeTunnelSeq(socket: WebSocket, tunnelSeq: number, expiresAtMs?: number): void {
+  socket.serializeAttachment({ tunnelSeq, expiresAtMs });
 }
 
 export function readTunnelSeq(socket: WebSocket): number | null {
@@ -34,6 +34,14 @@ export function readTunnelSeq(socket: WebSocket): number | null {
   if (typeof attachment !== 'object' || attachment === null) return null;
   const seq = (attachment as { tunnelSeq?: unknown }).tunnelSeq;
   return typeof seq === 'number' && Number.isInteger(seq) ? seq : null;
+}
+
+export function readBrowserExpiry(socket: WebSocket): number | undefined {
+  const attachment: unknown = socket.deserializeAttachment();
+  if (typeof attachment !== 'object' || attachment === null || !('expiresAtMs' in attachment))
+    return undefined;
+  const expiry = attachment.expiresAtMs;
+  return typeof expiry === 'number' && Number.isSafeInteger(expiry) ? expiry : undefined;
 }
 
 function textOverBound(text: string): boolean {

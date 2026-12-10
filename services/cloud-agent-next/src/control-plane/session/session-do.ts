@@ -7295,11 +7295,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       event.id > 0 && event.mutation_cursor === undefined
         ? this.eventQueries.findById(event.id)
         : null;
-    void this.streamHandler()
-      .broadcastEvent(
-        stored === null ? event : { ...event, mutation_cursor: stored.mutation_cursor }
-      )
-      .catch(() => undefined);
+    this.ctx.waitUntil(
+      this.streamHandler()
+        .broadcastEvent(
+          stored === null ? event : { ...event, mutation_cursor: stored.mutation_cursor }
+        )
+        .catch((error: unknown) => {
+          logger
+            .withFields({
+              sessionId: this.sessionId,
+              eventId: event.id,
+              error: error instanceof Error ? error.name : 'UnknownError',
+            })
+            .error('Stream broadcast failed');
+        })
+    );
   }
 
   private deriveCloudStatus(): {

@@ -507,7 +507,9 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
             })
       );
       if (Object.keys(gate.patch).length > 0) {
-        browser.socket.serializeAttachment({ ...browser.attachment, ...gate.patch });
+        const latest = readAttachment(browser.socket);
+        if (!latest || !sameGeneration(latest, browser.attachment)) return;
+        browser.socket.serializeAttachment({ ...latest, ...gate.patch });
       }
       if (gate.action === 'close') {
         closeGeneration(attachment, gate.closeCode ?? 1008, gate.reason ?? 'Session revoked');
@@ -543,7 +545,10 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
       return;
     }
 
-    if (socket.readyState === SOCKET_OPEN) reportSocketActivity(socket, attachment);
+    const latest = readAttachment(socket);
+    if (socket.readyState === SOCKET_OPEN && latest && sameGeneration(latest, attachment)) {
+      reportSocketActivity(socket, latest);
+    }
   }
 
   async function handleClose(

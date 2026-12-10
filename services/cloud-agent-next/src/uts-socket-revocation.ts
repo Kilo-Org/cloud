@@ -11,6 +11,7 @@ import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 export const UTS_SOCKET_SID_HEADER = 'x-kilo-uts-sid';
 export const UTS_SOCKET_SUB_HEADER = 'x-kilo-uts-sub';
 export const UTS_SOCKET_ISSUED_AT_HEADER = 'x-kilo-uts-issued-at';
+const UTS_SOCKET_EXPIRES_AT_HEADER = 'x-kilo-uts-expires-at';
 
 /** How often an open UTS socket rechecks its grant against the feed. */
 export const UTS_SOCKET_RECHECK_INTERVAL_MS = 30_000;
@@ -35,20 +36,24 @@ export const UTS_SOCKET_UNCERTAIN_GRACE_MS = 5 * 60_000;
  */
 export const UTS_SOCKET_AUTHORIZATION_DEADLINE_MS = 12 * 60 * 60_000;
 
-/**
- * The record a revocation recheck answers for. `issuedAt` is the redemption
- * time in Unix seconds: redemption already proved the grant live then, so a
- * subject-wide revocation stamped after it also ends the socket.
- */
-export type UtsSocketRecord = { sub: string; sid: string; issuedAt: number };
+export type UtsSocketRecord = { sub: string; sid: string; issuedAt: number; expiresAt?: number };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Set the internal UTS socket headers on a forwarded WebSocket upgrade. */
-export function setUtsSocketHeaders(headers: Headers, record: UtsSocketRecord): void {
+export function setUtsSocketHeaders(headers: Headers, record?: UtsSocketRecord): void {
+  headers.delete(UTS_SOCKET_EXPIRES_AT_HEADER);
+  if (!record) {
+    headers.delete(UTS_SOCKET_SID_HEADER);
+    headers.delete(UTS_SOCKET_SUB_HEADER);
+    headers.delete(UTS_SOCKET_ISSUED_AT_HEADER);
+    return;
+  }
   headers.set(UTS_SOCKET_SID_HEADER, record.sid);
   headers.set(UTS_SOCKET_SUB_HEADER, record.sub);
   headers.set(UTS_SOCKET_ISSUED_AT_HEADER, String(record.issuedAt));
+  if (record.expiresAt !== undefined)
+    headers.set(UTS_SOCKET_EXPIRES_AT_HEADER, String(record.expiresAt));
 }
 
 /** The UTS socket record a forwarded upgrade carries, or null for legacy tickets. */
@@ -67,7 +72,11 @@ export function utsSocketRecordFromHeaders(headers: Headers): UtsSocketRecord | 
   ) {
     return null;
   }
-  return { sub, sid, issuedAt };
+  const expiry = headers.get(UTS_SOCKET_EXPIRES_AT_HEADER);
+  if (expiry === null) return { sub, sid, issuedAt };
+  const expiresAt = Number(expiry);
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0) return null;
+  return { sub, sid, issuedAt, expiresAt };
 }
 
 // `checkSession` reads only the feed configuration; the route table exists
@@ -85,8 +94,14 @@ export type UtsSocketRevocationOutcome = 'live' | 'revoked' | 'unavailable';
 /** Whether a socket's bounded authorization deadline has passed. */
 export function utsSocketAuthorizationExpired(state: UtsSocketLivenessState, now: number): boolean {
   if (state.utsSid === undefined) return false;
-  const authorizedAt = state.utsAuthorizedAt ?? state.utsRevocationCheckedAt ?? now;
-  return now - authorizedAt >= UTS_SOCKET_AUTHORIZATION_DEADLINE_MS;
+  const authorizedAt = state.utsAuthorizedAt ?? (state.utsIssuedAt ?? 0) * 1000;
+  return (
+    now >=
+    Math.min(
+      authorizedAt + UTS_SOCKET_AUTHORIZATION_DEADLINE_MS,
+      (state.utsExpiresAt ?? Infinity) * 1000
+    )
+  );
 }
 
 /** Whether a socket is due a revocation recheck before its next frame. */
@@ -122,6 +137,7 @@ export type UtsSocketLivenessState = {
   utsSid?: string;
   utsSub?: string;
   utsIssuedAt?: number;
+  utsExpiresAt?: number;
   utsAuthorizedAt?: number;
   utsRevocationCheckedAt?: number;
   utsUncertainSince?: number;
@@ -150,8 +166,7 @@ export async function gateUtsSocketFrame(
   if (state.utsSid === undefined || state.utsSub === undefined || state.utsIssuedAt === undefined) {
     return { action: 'allow', patch: {} };
   }
-  const authorizedAt = state.utsAuthorizedAt ?? state.utsRevocationCheckedAt ?? now;
-  if (now - authorizedAt >= UTS_SOCKET_AUTHORIZATION_DEADLINE_MS) {
+  if (utsSocketAuthorizationExpired(state, now)) {
     return { action: 'close', patch: {}, reason: 'Session expired' };
   }
   const uncertainSince = state.utsUncertainSince;

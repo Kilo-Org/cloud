@@ -11,7 +11,11 @@ import { whenAskBindingSettled } from './ask-binding';
 import { NotApprovableError, resolveCloudAgentSessionId } from './cloud-agent-session';
 import { createGlanceablePublisher } from './create-publisher';
 import { resolveAnsweredRaises } from './attention-rows';
-import { type PendingPermissionTarget, resolvePendingPermissionId } from './pending-permission';
+import {
+  type PendingPermissionTarget,
+  readPendingPermissionIds,
+  resolvePendingPermissionId,
+} from './pending-permission';
 import { readWaitingAsk, recordWaitingAsk } from './waiting-ask';
 
 /**
@@ -66,8 +70,6 @@ export type AnswerSessionPermissionInput = {
   response: PermissionResponse;
 };
 
-export { isPermissionNotPendingError, PermissionNotPendingError } from './permission-not-pending';
-
 /**
  * The single body that answers a cloud-agent permission: the in-app permission
  * card and the activity action both land here. Keeps the manager's
@@ -89,12 +91,12 @@ export async function answerSessionPermission(
     response: input.response,
   };
   if (input.organizationId) {
-    return await trpcClient.organizations.cloudAgentNext.answerPermission.mutate(
+    return trpcClient.organizations.cloudAgentNext.answerPermission.mutate(
       { ...payload, organizationId: input.organizationId },
       skipBatchOptions
     );
   }
-  return await trpcClient.cloudAgentNext.answerPermission.mutate(payload, skipBatchOptions);
+  return trpcClient.cloudAgentNext.answerPermission.mutate(payload, skipBatchOptions);
 }
 
 /** Terminal codes: the ask is already answered or no longer pending. */
@@ -303,8 +305,18 @@ async function answerPendingPermission(
       requestId: permissionId,
       response: 'once',
     });
-    if (answered?.success === false) {
-      return { kind: 'gone', replaced: true };
+    if (!answered.success) {
+      const pendingIds = await readPendingPermissionIds(
+        { cloudAgentSessionId, organizationId: target.organizationId },
+        options.now ? { now: options.now } : undefined
+      );
+      if (pendingIds.length === 0) {
+        return { kind: 'gone' };
+      }
+      if (pendingIds.some(id => id !== permissionId)) {
+        return { kind: 'gone', replaced: true };
+      }
+      return { kind: 'retryable' };
     }
     return { kind: 'approved' };
   } catch (error) {

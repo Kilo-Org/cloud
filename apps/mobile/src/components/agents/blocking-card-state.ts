@@ -10,6 +10,7 @@ import { type HostInstance } from 'react-native';
 
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
+import { isPermissionNotPendingError } from '@/lib/glanceable/permission-not-pending';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
 import { type BlockingInteraction } from './agent-interaction-policy';
@@ -225,11 +226,7 @@ function classifySubmissionError(input: {
 }): BlockingCardSubmissionError {
   const { error, kind, action, permissionResponse } = input;
   const code = readTrpcErrorField(error, 'code');
-  const notPending =
-    error instanceof Error &&
-    (error.name === 'PermissionNotPendingError' ||
-      ('kind' in error && error.kind === 'not_pending'));
-  if (code === 'NOT_FOUND' || notPending) {
+  if (code === 'NOT_FOUND' || isPermissionNotPendingError(error)) {
     return {
       kind: 'non-retryable',
       message:

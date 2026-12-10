@@ -10,6 +10,7 @@ type StreamTicketCommon = {
   ptyId?: string;
   /** The verified UTS grant (`sid`) behind a mobile UTS bearer, when present. */
   utsGrantId?: string;
+  utsGrantIssuedAt?: number;
   utsGrantExpiresAt?: number;
 };
 

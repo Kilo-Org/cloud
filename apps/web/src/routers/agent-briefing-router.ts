@@ -98,7 +98,15 @@ export const agentBriefingRouter = createTRPCRouter({
       })
     )
     .output(briefingPreferencesSchema)
-    .mutation(({ ctx, input }) => saveBriefingPreferences(ctx.user.id, input, briefingTenant(ctx))),
+    .mutation(({ ctx, input }) => {
+      if (briefingTenant(ctx) !== undefined) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Account-wide preferences require an unscoped credential',
+        });
+      }
+      return saveBriefingPreferences(ctx.user.id, input);
+    }),
   updateContextPreferences: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
     .input(

@@ -420,7 +420,7 @@ export async function deleteSharedSessionCopies(copyIds: string[]): Promise<void
 /** Attempts at deleting a link's objects before the deletion reports failure. */
 const SHARE_BLOB_DELETE_ATTEMPTS = 3;
 
-async function deleteShareBlobsWithRetry(copyIds: string[]): Promise<void> {
+export async function deleteShareBlobsWithRetry(copyIds: string[]): Promise<void> {
   let lastError: unknown;
 
   for (let attempt = 0; attempt < SHARE_BLOB_DELETE_ATTEMPTS; attempt += 1) {

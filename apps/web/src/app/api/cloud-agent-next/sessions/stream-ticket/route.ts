@@ -178,7 +178,11 @@ async function postStreamTicketHandler(request: Request) {
             ...(organizationId === undefined ? {} : { organizationId }),
             ...(auth.utsGrant === undefined
               ? {}
-              : { utsGrantId: auth.utsGrant.sid, utsGrantExpiresAt: auth.utsGrant.expiresAt }),
+              : {
+                  utsGrantId: auth.utsGrant.sid,
+                  utsGrantIssuedAt: auth.utsGrant.issuedAt,
+                  utsGrantExpiresAt: auth.utsGrant.expiresAt,
+                }),
           })
         );
       }

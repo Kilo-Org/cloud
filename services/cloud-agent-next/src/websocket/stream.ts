@@ -227,6 +227,7 @@ export function createStreamHandler(
                 utsSid: utsSocket.sid,
                 utsSub: utsSocket.sub,
                 utsIssuedAt: utsSocket.issuedAt,
+                utsExpiresAt: utsSocket.expiresAt,
                 utsAuthorizedAt: Date.now(),
                 utsRevocationCheckedAt: Date.now(),
               }),

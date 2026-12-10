@@ -37,6 +37,19 @@ it('schedules only through an explicit settings mutation and validates the whole
   const [row] = await db.select().from(agent_briefing_preferences);
   expect(new Date(row?.next_run_at ?? '').getUTCHours()).toBe(8);
 });
+
+it('refuses account-wide preference changes from a tenant-bound credential', async () => {
+  const user = await insertTestUser();
+  for (const scope of [
+    { utsPersonalScopeOnly: true as const },
+    { signedOrganizationId: crypto.randomUUID() },
+  ]) {
+    await expect(
+      agentBriefingRouter.createCaller({ user, ...scope }).updatePreferences({ timezone: 'UTC' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  }
+  expect(await db.select().from(agent_briefing_preferences)).toHaveLength(0);
+});
 it('requires a reviewed cost disclosure before enabling a paid scheduled context', async () => {
   const user = await insertTestUser();
   await expect(

@@ -97,6 +97,7 @@ const BRIDGE_GENERATION = '1f0c6d9a-2b3c-4d5e-8f90-123456789abc';
 type FakeSocket = {
   readyState: number;
   close: ReturnType<typeof vi.fn>;
+  send: ReturnType<typeof vi.fn>;
   serializeAttachment: (value: unknown) => void;
   deserializeAttachment: () => unknown;
   tags: string[];
@@ -107,6 +108,7 @@ function socket(tags: string[], attachment: unknown): FakeSocket {
   return {
     readyState: 1,
     close: vi.fn(),
+    send: vi.fn(),
     serializeAttachment: (value: unknown) => {
       current = value;
     },
@@ -142,6 +144,7 @@ function fakeState(
         return listed;
       },
     },
+    waitUntil: vi.fn(),
     getWebSockets: (tag: string) =>
       tag === undefined ? sockets : sockets.filter(candidate => candidate.tags.includes(tag)),
   } as unknown as DurableObjectState;
@@ -154,6 +157,7 @@ function fixture(
     getSandboxStatus?: () => Promise<SandboxStatusSnapshot>;
     sockets?: FakeSocket[];
     metadata?: ReturnType<typeof metadata>;
+    checkUtsRevoked?: () => Promise<'live'>;
     putFailure?: (key: string) => boolean;
   } = {}
 ) {
@@ -170,6 +174,7 @@ function fixture(
     getWrapperId: overrides.getWrapperId ?? (async () => CURRENT_WRAPPER),
     isRouteReady: () => overrides.isRouteReady ?? true,
     getSandboxStatus: overrides.getSandboxStatus ?? (async () => sandboxStatus('active')),
+    checkUtsRevoked: overrides.checkUtsRevoked,
     request,
   });
   return { terminals, values, request };
@@ -389,5 +394,37 @@ describe('V2 control-plane terminals projection', () => {
     expect(browser.deserializeAttachment() as Record<string, unknown>).not.toHaveProperty(
       'capabilityHash'
     );
+  });
+
+  it('preserves a live UTS recheck when the browser frame also reports terminal activity', async () => {
+    const now = Date.now();
+    const generation = {
+      ptyId: 'pty_1',
+      bridgeGeneration: BRIDGE_GENERATION,
+      wrapperInstanceId: CURRENT_WRAPPER,
+    };
+    const browser = socket(['terminal', 'terminal:browser:pty_1'], {
+      ...generation,
+      role: 'browser',
+      utsSid: 'abcdefab-0000-4000-8000-000000000001',
+      utsSub: 'user_1',
+      utsIssuedAt: Math.floor(now / 1000),
+      utsAuthorizedAt: now,
+      utsRevocationCheckedAt: now - 31_000,
+    });
+    const wrapper = socket(['terminal', 'terminal:wrapper:pty_1'], {
+      ...generation,
+      role: 'wrapper',
+    });
+    const checkUtsRevoked = vi.fn(async () => 'live' as const);
+    const { terminals } = fixture({ sockets: [browser, wrapper], checkUtsRevoked });
+    await terminals.handleMessage(browser as unknown as WebSocket, 'first');
+    await terminals.handleMessage(browser as unknown as WebSocket, 'second');
+    expect(wrapper.send.mock.calls).toEqual([['first'], ['second']]);
+    expect(checkUtsRevoked).toHaveBeenCalledOnce();
+    expect(browser.deserializeAttachment()).toMatchObject({
+      lastActivityReportedAt: expect.any(Number),
+      utsRevocationCheckedAt: expect.any(Number),
+    });
   });
 });

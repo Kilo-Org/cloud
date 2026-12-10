@@ -31,12 +31,13 @@ function fixture(legacyTokenOrganizationId?: string) {
     ],
     nextCursor: cursor,
   }));
+  const listTenantCloudAgentRootSessions = vi.fn(async () => ({ items: [], nextCursor: null }));
   const durableObjectAccess = vi.fn(() => {
     throw new Error('Hosted session discovery must not access Durable Objects');
   });
   const ctx = {
     env: {
-      SESSION_INGEST: { listCloudAgentRootSessions },
+      SESSION_INGEST: { listCloudAgentRootSessions, listTenantCloudAgentRootSessions },
       CLOUD_AGENT_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
       SANDBOX_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
     } as unknown as Env,
@@ -48,6 +49,7 @@ function fixture(legacyTokenOrganizationId?: string) {
   return {
     caller: router({ listHostedSessions }).createCaller(ctx),
     listCloudAgentRootSessions,
+    listTenantCloudAgentRootSessions,
     durableObjectAccess,
   };
 }
@@ -84,11 +86,18 @@ describe('listHostedSessions', () => {
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
   });
 
-  it('hides personal roots from an organization-bound legacy token', async () => {
-    const test = fixture('11111111-1111-4111-8111-111111111111');
-
-    await expect(test.caller.listHostedSessions({ limit: 25 })).resolves.toMatchObject({
+  it('paginates the organization roots directly instead of filtering an unscoped page', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const test = fixture(organizationId);
+    await expect(test.caller.listHostedSessions({ limit: 25, cursor })).resolves.toEqual({
       items: [],
+      nextCursor: null,
+    });
+    expect(test.listCloudAgentRootSessions).not.toHaveBeenCalled();
+    expect(test.listTenantCloudAgentRootSessions).toHaveBeenCalledWith(organizationId, {
+      kiloUserId: userId,
+      limit: 25,
+      cursor,
     });
   });
 });

@@ -47,18 +47,13 @@ export const listHostedSessions = protectedProcedure
   .input(listHostedSessionsInput)
   .output(listHostedSessionsOutput)
   .query(async ({ input, ctx }) => {
-    const effectiveTenant = effectiveHostedTenant(ctx);
-    const page = await ctx.env.SESSION_INGEST.listCloudAgentRootSessions({
-      kiloUserId: ctx.userId,
-      limit: input.limit,
-      cursor: input.cursor,
-    });
-    const items =
-      effectiveTenant === undefined
-        ? page.items
-        : page.items.filter(item => item.organizationId === effectiveTenant.organizationId);
+    const tenant = effectiveHostedTenant(ctx);
+    const params = { kiloUserId: ctx.userId, limit: input.limit, cursor: input.cursor };
+    const page = tenant
+      ? await ctx.env.SESSION_INGEST.listTenantCloudAgentRootSessions(tenant.organizationId, params)
+      : await ctx.env.SESSION_INGEST.listCloudAgentRootSessions(params);
     return {
-      items: items.map(item => ({ ...item, userId: ctx.userId })),
+      items: page.items.map(item => ({ ...item, userId: ctx.userId })),
       nextCursor: page.nextCursor,
     };
   });

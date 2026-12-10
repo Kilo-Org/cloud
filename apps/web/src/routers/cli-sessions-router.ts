@@ -29,12 +29,13 @@ import {
 import {
   blobUrlColumns,
   copySessionBlobs,
-  deleteSharedSessionCopyRow,
+  deleteShareBlobsWithRetry,
   discardReservedFork,
   publishSharedSessionCopy,
   reserveForkedSession,
   sessionBlobRefs,
   sharedSessionCopyColumns,
+  sharedSessionCopyIds,
   sharedSessionCurrentCopyId,
   sharedSessionCurrentCopyIds,
   withOwnerCopyTurn,
@@ -680,34 +681,43 @@ export const cliSessionsRouter = createTRPCRouter({
     const existing = await getSessionWithExistsCheck(session_id, ctx.user.id);
     await assertCliSessionTenant(ctx, existing);
 
-    const [deletedSession] = await db
-      .delete(cliSessions)
-      .where(
-        and(
-          eq(cliSessions.session_id, session_id),
-          eq(cliSessions.kilo_user_id, ctx.user.id),
-          sessionTenantCondition(existing.organization_id)
+    const shareCopyIds = await db.transaction(async tx => {
+      const [locked] = await tx
+        .select({ session_id: cliSessions.session_id })
+        .from(cliSessions)
+        .where(
+          and(
+            eq(cliSessions.session_id, session_id),
+            eq(cliSessions.kilo_user_id, ctx.user.id),
+            sessionTenantCondition(existing.organization_id)
+          )
         )
-      )
-      .returning({
-        session_id: cliSessions.session_id,
-      });
+        .for('update');
+      if (!locked) return null;
+      const shares = await tx
+        .delete(sharedCliSessions)
+        .where(eq(sharedCliSessions.session_id, session_id))
+        .returning(sharedSessionCopyColumns);
+      await tx
+        .delete(cliSessions)
+        .where(
+          and(
+            eq(cliSessions.session_id, session_id),
+            eq(cliSessions.kilo_user_id, ctx.user.id),
+            sessionTenantCondition(existing.organization_id)
+          )
+        );
+      return [...new Set(shares.flatMap(share => sharedSessionCopyIds(share)))];
+    });
 
-    if (!deletedSession) {
+    if (shareCopyIds === null) {
       throw new TRPCError({
         code: 'NOT_FOUND',
         message: 'Session not found',
       });
     }
 
-    const shares = await db
-      .select({ share_id: sharedCliSessions.share_id })
-      .from(sharedCliSessions)
-      .where(eq(sharedCliSessions.session_id, session_id));
-    for (const share of shares) {
-      await deleteSharedSessionCopyRow(share.share_id);
-    }
-
+    await deleteShareBlobsWithRetry(shareCopyIds);
     await deleteBlobs(session_id, sessionBlobRefs('sessions'));
 
     return { success: true, session_id };

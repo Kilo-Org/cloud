@@ -14,7 +14,7 @@ import {
   resetOwnerCopyTurnsForTests,
 } from '@/lib/cli-sessions/session-copies';
 import { copyBlobs, deleteBlobs, generateSignedUrls } from '@/lib/r2/cli-sessions';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, inArray, sql } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
 import { sanitizeGitUrl, isValidGitUrl, sanitizeForPostgres } from './cli-sessions-router';
 
@@ -1487,7 +1487,7 @@ describe('cli-sessions-router', () => {
         const remainingShares = await db
           .select({ share_id: sharedCliSessions.share_id })
           .from(sharedCliSessions)
-          .where(eq(sharedCliSessions.session_id, deleteSessionId));
+          .where(inArray(sharedCliSessions.share_id, [ownedShareId, otherPublisherShareId]));
         expect(remainingShares).toHaveLength(0);
 
         const [unrelatedShare] = await db
@@ -1518,7 +1518,7 @@ describe('cli-sessions-router', () => {
       }
     });
 
-    it('should retry share blob deletion before removing share rows', async () => {
+    it('retries transient blob cleanup failures after committing the delete', async () => {
       const caller = await createCallerForUser(regularUser.id);
       const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
       const shareId = await insertShare(deleteSessionId, otherUser.id);
@@ -1546,7 +1546,7 @@ describe('cli-sessions-router', () => {
       expect(share).toBeUndefined();
     });
 
-    it('should retain the source session and shares when share blob deletion keeps failing', async () => {
+    it('removes session and share records atomically even when blob cleanup fails', async () => {
       const caller = await createCallerForUser(regularUser.id);
       const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
       const shareId = await insertShare(deleteSessionId, otherUser.id);
@@ -1570,49 +1570,13 @@ describe('cli-sessions-router', () => {
         .select({ session_id: cliSessions.session_id })
         .from(cliSessions)
         .where(eq(cliSessions.session_id, deleteSessionId));
-      expect(session?.session_id).toBe(deleteSessionId);
+      expect(session).toBeUndefined();
 
       const [share] = await db
         .select({ share_id: sharedCliSessions.share_id })
         .from(sharedCliSessions)
         .where(eq(sharedCliSessions.share_id, shareId));
-      expect(share?.share_id).toBe(shareId);
-    });
-
-    it('should remove already-cleaned shares when a later share cleanup fails', async () => {
-      const caller = await createCallerForUser(regularUser.id);
-      const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
-      await insertShare(deleteSessionId, regularUser.id);
-      await insertShare(deleteSessionId, otherUser.id);
-      let shareDeletionAttempts = 0;
-
-      jest.mocked(deleteBlobs).mockImplementation(async (_id, blobs) => {
-        if (blobs.some(blob => blob.folderName === 'shared-sessions')) {
-          shareDeletionAttempts += 1;
-          if (shareDeletionAttempts > 1) {
-            throw new Error('Persistent R2 failure');
-          }
-        }
-      });
-
-      await expect(caller.cliSessions.delete({ session_id: deleteSessionId })).rejects.toThrow(
-        'Persistent R2 failure'
-      );
-
-      expect(shareDeletionAttempts).toBe(4);
-      expect(deleteBlobs).not.toHaveBeenCalledWith(deleteSessionId, expect.any(Array));
-
-      const remainingShares = await db
-        .select({ share_id: sharedCliSessions.share_id })
-        .from(sharedCliSessions)
-        .where(eq(sharedCliSessions.session_id, deleteSessionId));
-      expect(remainingShares).toHaveLength(1);
-
-      const [session] = await db
-        .select({ session_id: cliSessions.session_id })
-        .from(cliSessions)
-        .where(eq(cliSessions.session_id, deleteSessionId));
-      expect(session?.session_id).toBe(deleteSessionId);
+      expect(share).toBeUndefined();
     });
 
     it('should remove share blobs before the source session blobs', async () => {
@@ -1650,7 +1614,7 @@ describe('cli-sessions-router', () => {
       jest.mocked(deleteBlobs).mockReset().mockResolvedValue(undefined);
     });
 
-    it('removes a folder published while the earlier copy is being deleted', async () => {
+    it('refuses republication before the deleted share’s blobs finish cleanup', async () => {
       const caller = await createCallerForUser(regularUser.id);
       const { copyBlobs, deleteBlobs } = await import('@/lib/r2/cli-sessions');
 
@@ -1679,22 +1643,22 @@ describe('cli-sessions-router', () => {
       const pendingDelete = caller.cliSessions.delete({ session_id: deleteSessionId });
       await firstDeleteStarted.promise;
 
-      jest.mocked(copyBlobs).mockResolvedValueOnce({
-        ui_messages_blob_url: 'shared-sessions/second-fold/ui_messages.json',
-      });
-      const republished = await caller.cliSessions.share({
-        session_id: deleteSessionId,
-        shared_state: CliSessionSharedState.Public,
-      });
-
-      releaseFirstDelete.resolve();
+      try {
+        await expect(
+          caller.cliSessions.share({
+            session_id: deleteSessionId,
+            shared_state: CliSessionSharedState.Public,
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      } finally {
+        releaseFirstDelete.resolve();
+      }
       await expect(pendingDelete).resolves.toEqual({
         success: true,
         session_id: deleteSessionId,
       });
 
-      expect(republished.share_id).toBeDefined();
-      expect(deletedFolders).toContain('second-fold');
+      expect(deletedFolders).toEqual(['first-fold']);
 
       const remainingShares = await db
         .select({ share_id: sharedCliSessions.share_id })
@@ -2167,7 +2131,7 @@ describe('cli-sessions-router', () => {
       await caller.cliSessions.delete({ session_id: shareSessionId });
       releaseCopy.resolve();
 
-      await expect(pendingPublish).rejects.toThrow('Shared session not found');
+      await expect(pendingPublish).rejects.toMatchObject({ code: 'NOT_FOUND' });
       expect(abandonedCopyId).not.toBe('');
 
       const remainingShares = await db

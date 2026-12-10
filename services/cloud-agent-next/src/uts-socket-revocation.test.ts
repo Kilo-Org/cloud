@@ -3,6 +3,7 @@ import {
   gateUtsSocketFrame,
   setUtsSocketHeaders,
   utsSocketRecordFromHeaders,
+  UTS_SOCKET_AUTHORIZATION_DEADLINE_MS,
   UTS_SOCKET_RETRY_CLOSE_CODE,
   type UtsSocketLivenessState,
   type UtsSocketRecord,
@@ -60,5 +61,24 @@ describe('gateUtsSocketFrame', () => {
     const gate = await gateUtsSocketFrame(state, async () => 'revoked', 1_000_000);
     expect(gate.action).toBe('close');
     expect(gate.closeCode).toBeUndefined();
+  });
+
+  it('expires an older attachment from issuance even after a recent revocation recheck', async () => {
+    const now = record.issuedAt * 1000 + UTS_SOCKET_AUTHORIZATION_DEADLINE_MS;
+    const gate = await gateUtsSocketFrame(
+      { ...state, utsAuthorizedAt: undefined, utsRevocationCheckedAt: now - 1 },
+      async () => 'live',
+      now
+    );
+    expect(gate).toMatchObject({ action: 'close', reason: 'Session expired' });
+  });
+
+  it('closes at the signed grant expiry even when the socket cap has not elapsed', async () => {
+    const gate = await gateUtsSocketFrame(
+      { ...state, utsExpiresAt: 1000 },
+      async () => 'live',
+      1_000_000
+    );
+    expect(gate).toMatchObject({ action: 'close', reason: 'Session expired' });
   });
 });

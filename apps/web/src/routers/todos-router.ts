@@ -922,7 +922,12 @@ const itemsRouter = createTRPCRouter({
       if (!session) throw notFound('Session not found');
       assertSignedOrganizationScope(ctx, session.organizationId ?? undefined);
       if (session.organizationId) {
-        await ensureOrganizationAccess(ctx, session.organizationId);
+        try {
+          await ensureOrganizationAccess(ctx, session.organizationId);
+        } catch (error) {
+          if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') return [];
+          throw error;
+        }
       }
       const organizationId = session.organizationId;
       const rows = await selectOpenItemsWithList(ctx.user.id, organizationId);

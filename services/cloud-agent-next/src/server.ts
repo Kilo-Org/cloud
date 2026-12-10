@@ -56,7 +56,11 @@ import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { streamFilterQueryError } from './websocket/filters.js';
 import { isControlSession } from './session-identity.js';
 import { redeemUtsEntryTicket } from './uts-entry-ticket.js';
-import { setUtsSocketHeaders, type UtsSocketRecord } from './uts-socket-revocation.js';
+import {
+  checkUtsSocketRevocation,
+  setUtsSocketHeaders,
+  type UtsSocketRecord,
+} from './uts-socket-revocation.js';
 import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 import { PREVIEW_OPEN_PATH, handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
 import { matchPreviewHost } from './preview/host.js';
@@ -180,7 +184,7 @@ function createTerminalForwardRequest(
 }
 
 /** The same upgrade with the redeemed UTS grant named on internal headers for the DO. */
-function withUtsSocketHeaders(request: Request, utsSocket: UtsSocketRecord): Request {
+function withUtsSocketHeaders(request: Request, utsSocket?: UtsSocketRecord): Request {
   const headers = new Headers(request.headers);
   setUtsSocketHeaders(headers, utsSocket);
   return new Request(request, { headers });
@@ -1229,7 +1233,7 @@ app.get('/stream', async (c: Context<HonoContext>) => {
       if (!(await session.isDiscordRunStreamLive(target.kiloSessionId, target.organizationId))) {
         return c.text('Invalid ticket', 401);
       }
-      return await session.fetch(c.req.raw);
+      return await session.fetch(withUtsSocketHeaders(c.req.raw));
     } catch (error) {
       return webSocketUnavailable(error, '/stream', 'upgrade');
     }
@@ -1285,6 +1289,28 @@ app.get('/stream', async (c: Context<HonoContext>) => {
     return projectSessionAccessHttpError(error);
   }
 
+  const { utsGrantId, utsGrantIssuedAt, utsGrantExpiresAt, iat } = ticketResult.payload;
+  let utsSocket: UtsSocketRecord | undefined;
+  if (utsGrantId !== undefined) {
+    const issuedAt = utsGrantIssuedAt ?? iat;
+    if (
+      issuedAt === undefined ||
+      utsGrantExpiresAt === undefined ||
+      utsGrantExpiresAt * 1000 <= Date.now()
+    ) {
+      return c.text('UTS grant expired or incomplete', 401);
+    }
+    utsSocket = { sub: userId, sid: utsGrantId, issuedAt, expiresAt: utsGrantExpiresAt };
+    const verdict = await checkUtsSocketRevocation(
+      c.env,
+      promise => c.executionCtx.waitUntil(promise),
+      utsSocket
+    ).catch(() => 'unavailable' as const);
+    if (verdict === 'unavailable') return c.text('Session check unavailable', 503);
+    if (verdict === 'revoked' || utsGrantExpiresAt * 1000 <= Date.now())
+      return c.text('Invalid UTS grant', 401);
+  }
+
   const nonce = ticketResult.payload.nonce;
   if (!nonce) {
     logger.withFields({ cloudAgentSessionId, userId }).warn('/stream: Missing ticket nonce');
@@ -1304,17 +1330,7 @@ app.get('/stream', async (c: Context<HonoContext>) => {
   logger.withFields({ cloudAgentSessionId, userId }).info('/stream: WebSocket upgrade authorized');
 
   try {
-    const { utsGrantId, utsGrantExpiresAt } = ticketResult.payload;
-    const forwardRequest =
-      utsGrantId !== undefined &&
-      utsGrantExpiresAt !== undefined &&
-      utsGrantExpiresAt * 1000 > Date.now()
-        ? withUtsSocketHeaders(c.req.raw, {
-            sub: userId,
-            sid: utsGrantId,
-            issuedAt: Math.floor(Date.now() / 1000),
-          })
-        : c.req.raw;
+    const forwardRequest = withUtsSocketHeaders(c.req.raw, utsSocket);
     return await getSandboxSessionStub(c.env, userId, cloudAgentSessionId).fetch(forwardRequest);
   } catch (error) {
     return webSocketUnavailable(error, '/stream', 'upgrade');

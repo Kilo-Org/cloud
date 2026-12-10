@@ -266,12 +266,18 @@ async function assertExistingAssignmentTenant(
   },
   githubInstallationId: string,
   repositoryId: number
-): Promise<string | undefined> {
+): Promise<{ organizationId: string; exists: boolean } | undefined> {
   const scope = delegatedAssignmentOrganization(ctx);
   if (scope === undefined) return undefined;
+  if (scope === null) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
   const assignments = await listGitHubReviewRepositoryAssignments(githubInstallationId);
   const existing = assignments.find(assignment => assignment.repository_id === repositoryId);
-  if (existing === undefined) return scope ?? undefined;
+  if (existing === undefined) return { organizationId: scope, exists: false };
   assertSignedOrganizationTarget(ctx, existing.organization_id);
   if (existing.organization_id !== scope) {
     throw new TRPCError({
@@ -279,7 +285,7 @@ async function assertExistingAssignmentTenant(
       message: 'Organization does not match the credential',
     });
   }
-  return existing.organization_id;
+  return { organizationId: scope, exists: true };
 }
 
 export const githubAppsRouter = createTRPCRouter({
@@ -1137,7 +1143,7 @@ export const githubAppsRouter = createTRPCRouter({
         assertSignedOrganizationTarget(ctx, input.targetOrganizationId);
         await ensureOrganizationAccess(ctx, input.targetOrganizationId, ORGANIZATION_MANAGE_ROLES);
       }
-      const expectedOrganizationId = await assertExistingAssignmentTenant(
+      const admission = await assertExistingAssignmentTenant(
         ctx,
         integration.github_installation_id as string,
         input.repositoryId
@@ -1177,7 +1183,7 @@ export const githubAppsRouter = createTRPCRouter({
         repositoryId: input.repositoryId,
         organizationId: input.targetOrganizationId,
         createdBy: ctx.user.id,
-        ...(expectedOrganizationId === undefined ? {} : { expectedOrganizationId }),
+        ...(admission === undefined ? {} : { expectedOrganizationId: admission.organizationId }),
       });
       if (assigned === null) {
         throw new TRPCError({
@@ -1209,16 +1215,20 @@ export const githubAppsRouter = createTRPCRouter({
         ctx,
         input
       );
-      const expectedOrganizationId = await assertExistingAssignmentTenant(
+      const admission = await assertExistingAssignmentTenant(
         ctx,
         integration.github_installation_id as string,
         input.repositoryId
       );
+      if (admission?.exists === false) return { success: true };
       const removed = await unassignGitHubReviewRepository(
         integration.github_installation_id as string,
         input.repositoryId,
-        expectedOrganizationId
+        admission?.organizationId
       );
+      if (!removed && admission?.exists) {
+        throw new TRPCError({ code: 'CONFLICT', message: 'Repository assignment changed; retry' });
+      }
       if (removed) {
         await createAuditLog({
           organization_id: holderOrganizationId,

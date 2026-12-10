@@ -50,6 +50,12 @@ import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobil
 
 export { StreamTicketResponseSchema };
 
+function assertInteractionPending(result: { success: boolean } | undefined): void {
+  if (result?.success === false) {
+    throw new PermissionNotPendingError();
+  }
+}
+
 type SessionWithRuntimeState =
   inferRouterOutputs<MobileRouter>['cliSessionsV2']['getWithRuntimeState'];
 
@@ -540,14 +546,13 @@ export function createMobileAgentSessionManager({
             questionId: payload.requestId,
             answers: payload.answers,
           };
-          if (organizationId) {
-            await trpcClient.organizations.cloudAgentNext.answerQuestion.mutate(
-              { ...input, organizationId },
-              skipBatchOptions
-            );
-            return;
-          }
-          await trpcClient.cloudAgentNext.answerQuestion.mutate(input, skipBatchOptions);
+          const answered = organizationId
+            ? await trpcClient.organizations.cloudAgentNext.answerQuestion.mutate(
+                { ...input, organizationId },
+                skipBatchOptions
+              )
+            : await trpcClient.cloudAgentNext.answerQuestion.mutate(input, skipBatchOptions);
+          assertInteractionPending(answered);
         });
       },
       reject: async payload => {
@@ -556,14 +561,13 @@ export function createMobileAgentSessionManager({
             sessionId: payload.sessionId,
             questionId: payload.requestId,
           };
-          if (organizationId) {
-            await trpcClient.organizations.cloudAgentNext.rejectQuestion.mutate(
-              { ...input, organizationId },
-              skipBatchOptions
-            );
-            return;
-          }
-          await trpcClient.cloudAgentNext.rejectQuestion.mutate(input, skipBatchOptions);
+          const rejected = organizationId
+            ? await trpcClient.organizations.cloudAgentNext.rejectQuestion.mutate(
+                { ...input, organizationId },
+                skipBatchOptions
+              )
+            : await trpcClient.cloudAgentNext.rejectQuestion.mutate(input, skipBatchOptions);
+          assertInteractionPending(rejected);
         });
       },
       respondToPermission: async payload => {
@@ -576,9 +580,7 @@ export function createMobileAgentSessionManager({
             requestId: payload.requestId,
             response: payload.response,
           });
-          if (answered.success === false) {
-            throw new PermissionNotPendingError();
-          }
+          assertInteractionPending(answered);
         });
       },
     },

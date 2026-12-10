@@ -104,6 +104,13 @@ describe('getModelVariants', () => {
     ]);
   });
 
+  it('keeps explicit variants when reasoning_options offer none', () => {
+    const variants = { deep: { reasoning: { effort: 'high' } } };
+    expect(
+      getModelVariants({ reasoning_options: [{ type: 'effort', values: ['default'] }], variants })
+    ).toBe(variants);
+  });
+
   it('returns nothing without settings', () => {
     expect(getModelVariants(undefined)).toBeUndefined();
     expect(getModelVariantKeys({})).toEqual([]);

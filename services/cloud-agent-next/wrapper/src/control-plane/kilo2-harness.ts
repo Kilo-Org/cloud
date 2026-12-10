@@ -79,6 +79,8 @@ export function createKilo2Harness(options: {
         await wait(AGENT_CATALOG_READY_DELAY_MS, signal);
       }
     } catch (error) {
+      // An aborted turn is a cancellation, not a catalog failure.
+      signal?.throwIfAborted();
       options.log?.(
         `kilo2 agent_catalog_unavailable directory_read_failed error=${
           error instanceof Error ? error.message : String(error)
@@ -114,28 +116,36 @@ export function createKilo2Harness(options: {
     input: HarnessSession & { agent?: string; model?: string; variant?: string }
   ) {
     await options.lifecycle.waitForInterrupt(input.sessionId, input.signal);
-    if (input.agent) {
+    const resolveAgent = async () => {
+      if (!input.agent) return undefined;
       // A repository or profile agent keeps its own id; only a catalog that is
       // ready and confirms the runtime registers no such agent permits the
       // alias fallback. An unreadable or incomplete catalog preserves the mode.
       const registered = needsRegisteredAgents(input.agent)
         ? await readRegisteredAgents(input.directory, input.signal)
         : undefined;
-      const runtimeAgent = resolveRuntimeAgent(input.agent, registered);
-      if (runtimeAgent !== input.agent)
+      return {
+        agent: resolveRuntimeAgent(input.agent, registered),
+        unconfirmed: needsRegisteredAgents(input.agent) && registered === undefined,
+      };
+    };
+    const selectAgent = async (resolved: { agent: string; unconfirmed: boolean }) => {
+      if (resolved.agent !== input.agent)
         options.log?.(
-          `kilo2 agent_alias sessionId=${input.sessionId} mode=${input.agent} runtimeAgent=${runtimeAgent}`
+          `kilo2 agent_alias sessionId=${input.sessionId} mode=${input.agent} runtimeAgent=${resolved.agent}`
         );
-      else if (needsRegisteredAgents(input.agent) && registered === undefined)
+      else if (resolved.unconfirmed)
         options.log?.(
           `kilo2 agent_catalog_unconfirmed sessionId=${input.sessionId} mode=${input.agent}`
         );
       await post(
         `${kilo2SessionPath(input.sessionId)}/agent`,
-        { agent: runtimeAgent },
+        { agent: resolved.agent },
         input.signal
       );
-    }
+    };
+    let resolved = await resolveAgent();
+    if (resolved) await selectAgent(resolved);
     if (input.model) {
       await post(
         `${kilo2SessionPath(input.sessionId)}/model`,
@@ -149,6 +159,15 @@ export function createKilo2Harness(options: {
         input.signal
       );
       await waitForModel(input, input.model);
+      // The model wait proves the location's plugins have started. A catalog
+      // read that ran before it could not see an agent registered late.
+      if (resolved?.unconfirmed) {
+        const confirmed = await resolveAgent();
+        if (confirmed && confirmed.agent !== resolved.agent) {
+          resolved = confirmed;
+          await selectAgent(confirmed);
+        }
+      }
     }
   }
   async function interrupt(input: HarnessSession) {

@@ -142,7 +142,7 @@ export function missingAgentSlug(source: unknown): string | undefined {
   return (
     // Kilo v1 ends the sentence with a period and may list available agents;
     // Kilo v2's execution failure carries the bare sentence without one.
-    /^Agent not found: "([a-z][a-z0-9-]{0,49})"\.?/.exec(message)?.[1] ??
+    /^Agent not found: "([a-z][a-z0-9-]{0,49})"(?:\.|$)/.exec(message)?.[1] ??
     /^Agent "([a-z][a-z0-9-]{0,49})" was not found in the repository or profile$/.exec(message)?.[1]
   );
 }

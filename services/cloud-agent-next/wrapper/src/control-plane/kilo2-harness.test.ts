@@ -1132,6 +1132,33 @@ describe('Kilo v2 agent selection', () => {
     });
   });
 
+  it('re-reads an unconfirmed catalog after the model wait and falls back to plan', async () => {
+    let reads = 0;
+    const waits: number[] = [];
+    const stub = startStub((_request, url, requests) => {
+      if (url.pathname === '/api/agent') {
+        reads++;
+        // The location plugins start during the model wait, not within the
+        // catalog's own bounded retries.
+        return Response.json({
+          data: reads > 4 ? [{ id: 'code' }, { id: 'plan' }] : [],
+        });
+      }
+      return withModelCatalog(() => new Response(null, { status: 204 }))(_request, url, requests);
+    });
+    const harness = createHarness(stub.url, async ms => {
+      waits.push(ms);
+    });
+    await harness.submit({ ...input, agent: 'architect' });
+    expect(reads).toBe(5);
+    expect(waits).toEqual([250, 250, 250]);
+    expect(
+      stub.requests
+        .filter(request => request.method === 'POST' && request.pathname.endsWith('/agent'))
+        .map(request => request.body)
+    ).toEqual([{ agent: 'architect' }, { agent: 'plan' }]);
+  });
+
   it('reads a fresh catalog for every architect turn', async () => {
     let reads = 0;
     const stub = startStub((_request, url, requests) => {
@@ -1200,41 +1227,13 @@ describe('Kilo v2 agent selection', () => {
       },
     });
     await harness.submit({ ...input, agent: 'architect' });
-    expect(reads).toBe(4);
-    expect(waits).toEqual([250, 250, 250]);
+    // The first read and the post-model re-read each exhaust their retries.
+    expect(reads).toBe(8);
+    expect(waits).toEqual([250, 250, 250, 250, 250, 250]);
     expect(
-      stub.requests.find(
-        request => request.method === 'POST' && request.pathname.endsWith('/agent')
-      )?.body
-    ).toEqual({
-      agent: 'architect',
-    });
-  });
-
-  it('resolves the compaction agent with the same rule', async () => {
-    const stub = startStub((request, url, requests) => {
-      if (url.pathname === '/api/agent')
-        return Response.json({ data: [{ id: 'code' }, { id: 'plan' }] });
-      if (url.pathname.includes('/message/'))
-        return Response.json({
-          data: { id: input.messageId, type: 'compaction', status: 'completed' },
-        });
-      return withModelCatalog(() => new Response(null, { status: 204 }))(request, url, requests);
-    });
-    const outcome = await createHarness(stub.url).compact({
-      sessionId: input.sessionId,
-      directory: input.directory,
-      messageId: input.messageId,
-      model: input.model,
-      agent: 'architect',
-    });
-    expect(outcome).toBe('executed');
-    expect(
-      stub.requests.find(
-        request => request.method === 'POST' && request.pathname.endsWith('/agent')
-      )?.body
-    ).toEqual({
-      agent: 'plan',
-    });
+      stub.requests
+        .filter(request => request.method === 'POST' && request.pathname.endsWith('/agent'))
+        .map(request => request.body)
+    ).toEqual([{ agent: 'architect' }]);
   });
 });

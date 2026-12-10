@@ -137,8 +137,6 @@ export type Harness = {
       messageId: string;
       model: string;
       auto?: boolean;
-      /** Selects the agent for the compaction turn when the caller names one. */
-      agent?: string;
     }
   ): Promise<'executed' | 'replayed'>;
   condense(input: HarnessSession & { model: string }): Promise<CondenseResult>;

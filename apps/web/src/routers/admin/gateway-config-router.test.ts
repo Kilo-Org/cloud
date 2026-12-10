@@ -603,15 +603,19 @@ describe('adminGatewayConfigRouter', () => {
 
     it('reports whether the hash key is configured', async () => {
       const caller = await createSessionCallerForUser(admin.id);
-      await expect(caller.admin.gatewayConfig.getAnthropicUserProfilesStatus()).resolves.toEqual(
-        expect.objectContaining({ hashKeyConfigured: true })
-      );
-
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        ANTHROPIC_USER_PROFILE_HASH_KEY: '',
+        ANTHROPIC_USER_PROFILE_HASH_KEY: Buffer.alloc(32, 1).toString('base64'),
       });
       try {
+        await expect(caller.admin.gatewayConfig.getAnthropicUserProfilesStatus()).resolves.toEqual(
+          expect.objectContaining({ hashKeyConfigured: true })
+        );
+
+        jest.replaceProperty(process, 'env', {
+          ...process.env,
+          ANTHROPIC_USER_PROFILE_HASH_KEY: '',
+        });
         await expect(caller.admin.gatewayConfig.getAnthropicUserProfilesStatus()).resolves.toEqual(
           expect.objectContaining({ hashKeyConfigured: false })
         );

@@ -127,12 +127,14 @@ pnpm dev:status                              # services and ports
 pnpm dev:stop
 ```
 
-- `KILO_DEV_WITHOUT` in the env file skips agents services that fake-LLM sessions
-  on public repositories do not need: notifications, event-service,
-  webhook-agent-ingest, scim-sync, and git-token-service. The usage meter must run:
-  compute admission fails closed without it, even for fake inference. Add services back with
-  `--without=<smaller list>`. `--without=` starts everything, but the full agents
-  stack does not fit in the cap.
+- `KILO_DEV_WITHOUT` in the env file skips the agents service that fake-LLM
+  sessions on public repositories do not need: git-token-service. SCIM sync,
+  webhook ingest, the event service and kilo-mcp are opt-in companions
+  (`dev:start cloud-agent-extras` or by service name), not part of the default
+  stack. The usage meter must run: compute admission fails closed without it,
+  even for fake inference. Add services back with `--without=<smaller list>`.
+  `--without=` starts everything, but the full agents stack does not fit in the
+  cap.
 - GitHub-backed repositories need git-token-service and
   GitHub App credentials, which the sandbox does not have.
 - `--no-attach` returns once services are up: about 50 s for `app`. The first

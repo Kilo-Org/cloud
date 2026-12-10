@@ -261,8 +261,11 @@ env_default() {
   env_default AGENT_BROWSER_SOCKET_DIR /tmp/kilo-browser
   env_default AGENT_BROWSER_ARGS --disable-gpu
   env_default AGENT_BROWSER_DEFAULT_TIMEOUT 120000
-  # The full agents stack does not fit the sandbox budget; these are not needed for fake-LLM sessions on public repositories.
-  env_default KILO_DEV_WITHOUT notifications,event-service,cloudflare-webhook-agent-ingest,cloudflare-git-token-service,cloudflare-scim-sync
+  # The full agents stack does not fit the sandbox budget; git tokens are not
+  # needed for fake-LLM sessions on public repositories. The other optional
+  # companions (SCIM sync, webhook ingest, event service, kilo-mcp) are already
+  # outside the default cloud-agent group.
+  env_default KILO_DEV_WITHOUT cloudflare-git-token-service
   # Bound the web dev server's Turbopack memory. The cgroup cap sits below the
   # sandbox's MemTotal, so Turbopack's OS pressure feedback never sees the cap
   # and its `auto` eviction does not trigger; `full` evicts its persistent cache

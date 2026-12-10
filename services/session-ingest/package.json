@@ -2,7 +2,7 @@
   "name": "cloudflare-session-ingest",
   "type": "module",
   "scripts": {
-    "dev": "tsx ../../dev/local/auth/worker.ts",
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "deploy": "wrangler deploy --minify",
     "cf-typegen": "wrangler types --include-runtime=false --env-interface CloudflareBindings",
     "test": "vitest run",

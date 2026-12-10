@@ -87,6 +87,143 @@ describe('policy files', () => {
     ]);
   });
 
+  it('pins every shipped KWF workload to production-only gcp-oidc with exact subject, secrets, and scopes', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const expectedKwf = [
+      {
+        workload: 'kwf-dashboard',
+        subject: '105620112599043259002',
+        scopes: ['uts:bot-token.mint'],
+        secrets: ['KWF_GITHUB_TOKEN', 'KWF_MCP_KEYS'],
+      },
+      {
+        workload: 'kwf-drain',
+        subject: '113771608034185910046',
+        scopes: ['uts:bot-token.mint'],
+        secrets: ['KWF_GITHUB_TOKEN', 'KWF_MCP_KEYS', 'KWF_SLACK_BOT_TOKEN'],
+      },
+      {
+        workload: 'kwf-drain-webhook',
+        subject: '102699573859352595546',
+        scopes: ['uts:bot-token.mint'],
+        secrets: [
+          'KWF_DRAIN_WEBHOOK_SECRET',
+          'KWF_FORGE_BITBUCKET_TOKENS',
+          'KWF_FORGE_GITHUB_APP',
+          'KWF_FORGE_GITLAB_TOKEN',
+          'KWF_GITHUB_TOKEN',
+          'KWF_SLACK_BOT_TOKEN',
+        ],
+      },
+      {
+        workload: 'kwf-drain-webhook-audit',
+        subject: '111202229543457259040',
+        scopes: [],
+        secrets: ['KWF_SLACK_BOT_TOKEN'],
+      },
+      {
+        workload: 'kwf-drain-webhook-ingress',
+        subject: '112444005342885231438',
+        scopes: [],
+        secrets: ['KWF_DRAIN_WEBHOOK_SECRET'],
+      },
+      {
+        workload: 'kwf-drain-work',
+        subject: '112512116637185710405',
+        scopes: ['uts:bot-token.mint'],
+        secrets: [
+          'KWF_FORGE_BITBUCKET_TOKENS',
+          'KWF_FORGE_GITHUB_APP',
+          'KWF_FORGE_GITLAB_TOKEN',
+          'KWF_FORGE_RELAY_GITLAB_PATH',
+          'KWF_GITHUB_READER_APP',
+          'KWF_GITHUB_TOKEN',
+          'KWF_LANE_SECRET',
+          'KWF_MCP_KEYS',
+        ],
+      },
+      {
+        workload: 'kwf-forge-relay',
+        subject: '118267461364605171028',
+        scopes: [],
+        secrets: ['KWF_FORGE_GITHUB_APP', 'KWF_FORGE_RELAY_GITLAB_PATH'],
+      },
+      {
+        workload: 'kwf-janitor',
+        subject: '118171906541744520125',
+        scopes: ['uts:bot-token.mint'],
+        secrets: ['KWF_GITHUB_REPO_TOKEN'],
+      },
+      {
+        workload: 'kwf-janitor-exploit',
+        subject: '117323258777618861667',
+        scopes: ['uts:bot-token.mint'],
+        secrets: ['KWF_AUTH_BOUNCER_DEPLOY_KEY', 'KWF_GITHUB_REPO_TOKEN', 'KWF_ORCA_KEY'],
+      },
+      {
+        workload: 'kwf-janitor-parity',
+        subject: '107793066714827163226',
+        scopes: ['uts:bot-token.mint'],
+        secrets: ['KWF_GITHUB_REPO_TOKEN'],
+      },
+      {
+        workload: 'kwf-janitor-sentry',
+        subject: '105409492385325761915',
+        scopes: ['uts:bot-token.mint'],
+        secrets: ['KWF_GITHUB_REPO_TOKEN', 'KWF_SENTRY_TOKEN'],
+      },
+      {
+        workload: 'kwf-planner-task',
+        subject: '109085722379455860275',
+        scopes: ['uts:bot-token.mint'],
+        secrets: [
+          'KWF_CLOUD_DEV_ENV',
+          'KWF_FORGE_BITBUCKET_TOKENS',
+          'KWF_FORGE_GITHUB_APP',
+          'KWF_FORGE_GITLAB_TOKEN',
+          'KWF_FORGE_RELAY_GITLAB_PATH',
+          'KWF_GITHUB_REPO_TOKEN',
+          'KWF_LANE_SECRET',
+        ],
+      },
+      {
+        workload: 'kwf-review',
+        subject: '113342175009839136284',
+        scopes: ['uts:bot-token.mint'],
+        secrets: ['KWF_GITHUB_READER_APP', 'KWF_GITHUB_TOKEN', 'KWF_REVIEW_OAUTH'],
+      },
+      {
+        workload: 'kwf-review-work',
+        subject: '115784385933761156953',
+        scopes: ['uts:bot-token.mint'],
+        secrets: ['KWF_GITHUB_READER_APP', 'KWF_GITHUB_TOKEN'],
+      },
+    ];
+    const actualKwf = policies
+      .all()
+      .filter(policy => policy.workload.startsWith('kwf-'))
+      .sort((a, b) => a.workload.localeCompare(b.workload));
+    expect(actualKwf).toEqual(
+      expectedKwf.map(({ workload, subject, scopes, secrets }) => ({
+        workload,
+        environments: ['production'],
+        identity: {
+          kind: 'gcp-oidc',
+          subject,
+          serviceAccountEmail: `${workload}@kilocode.iam.gserviceaccount.com`,
+        },
+        audiences: scopes.length > 0 ? ['uts'] : [],
+        scopes,
+        secrets,
+        dynamic: [],
+        environmentGrants: {},
+      }))
+    );
+    for (const { workload } of expectedKwf) {
+      expect(policies.get('staging', workload)).toBeNull();
+    }
+  });
+
   it.each([
     ['numeric YAML', KWF_SUBJECT],
     ['leading zeroes', `"0${KWF_SUBJECT}"`],

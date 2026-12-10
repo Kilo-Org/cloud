@@ -109,6 +109,23 @@ test('isolates verified Gateway bot grants by workload, subject, route and payer
       });
     }
   }
+  const nowSec = Math.floor(Date.now() / 1000);
+  expect(
+    await verify(
+      {
+        sub: subject,
+        client_id: workload,
+        req: workload,
+        iat: nowSec,
+        exp: nowSec + 3600,
+      },
+      route
+    )
+  ).toEqual({
+    kind: 'uts-internal-bot',
+    subject,
+    organizationId: payer,
+  });
   expect(
     await verify(
       {

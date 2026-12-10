@@ -14,13 +14,9 @@ import {
 } from '../db/client';
 import { accounts } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
-import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
+import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
-import {
-  lockSelectedOrgAuthority,
-  orgAuthorityIsMember,
-  orgAuthorityRole,
-} from '../subjects/selected-sso';
+import { lockSelectedOrgAuthority, orgAuthorityUnavailable } from '../subjects/selected-sso';
 import { botAccountRevoked } from './revocation';
 
 export type BotTokenInput = {
@@ -43,7 +39,7 @@ export type BotTokenAccess = <Result>(
   work: (store: BotTokenStore) => Promise<Result>
 ) => Promise<Result>;
 
-export function identityStoreBotTokens(store: IdentityStore, ports: AuthorityPorts): BotTokenStore {
+export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory): BotTokenStore {
   return {
     async mint(input) {
       if (
@@ -70,9 +66,7 @@ export function identityStoreBotTokens(store: IdentityStore, ports: AuthorityPor
         ciBot &&
         gatewayCiBotAccountId(input.workload) === input.accountId &&
         orgId === KILO_CI_BOT_PAYER_ORGANIZATION_ID;
-      const authority = ciBot
-        ? null
-        : await resolveOrgAuthorityOrNull(ports, input.accountId, orgId);
+      const membership = ciBot ? null : await orgMembershipOf(orgs, input.accountId, orgId);
       return store.transaction<BotTokenResult>(async tx => {
         if (ciBot) await lockSubject(tx, input.accountId);
         await lockSelectedOrgAuthority(tx, input.accountId, orgId);
@@ -84,8 +78,9 @@ export function identityStoreBotTokens(store: IdentityStore, ports: AuthorityPor
           .from(accounts)
           .where(eq(accounts.id, input.accountId));
         const active = state?.accountStatus === 'active' && !state.ciRevoked;
-        const member = active && (ciBot ? ciMember : orgAuthorityIsMember(authority));
-        const role = member ? (ciBot ? 'member' : orgAuthorityRole(authority)) : null;
+        if (active && membership?.kind === 'unavailable') orgAuthorityUnavailable();
+        const membershipRole = membership?.kind === 'ok' ? membership.organization.role : null;
+        const role = active ? (ciMember ? 'member' : membershipRole) : null;
         const denial = !active
           ? 'account_inactive'
           : (role !== 'owner' && role !== 'member') || !roleAllowsScopes([input.scope], role)
@@ -129,10 +124,10 @@ export function identityStoreBotTokens(store: IdentityStore, ports: AuthorityPor
 export function botTokenAccess(
   connectionString: string,
   context: WaitUntil,
-  ports: AuthorityPorts
+  orgs: OrgsDirectory
 ): BotTokenAccess {
   return work =>
     withIdentityStore(connectionString, context, store =>
-      work(identityStoreBotTokens(store, ports))
+      work(identityStoreBotTokens(store, orgs))
     );
 }

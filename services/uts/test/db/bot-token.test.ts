@@ -12,6 +12,9 @@ import {
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+  UTS_BOT_TOKEN_PATH,
+  UTS_ENDPOINTS,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { ensureInternalBotAccount } from '../../src/bot-token/ci-account';
 import {
@@ -20,6 +23,9 @@ import {
   identityStoreBotTokens,
 } from '../../src/bot-token/store';
 import { IdentityStore } from '../../src/db/client';
+import type { Env } from '../../src/env';
+import { handleRequest } from '../../src/http';
+import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase } from './harness';
 import { AuthorityFixture, type OrgRole } from './sso-stub';
@@ -41,7 +47,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   const app = new IdentityStore(await db.connect('uts_app_a'));
-  store = identityStoreBotTokens(app, authorityFixture.ports);
+  store = identityStoreBotTokens(app, authorityFixture.orgs);
   subjects = identityStoreSubjects(app);
 });
 afterAll(() => db.drop());
@@ -79,6 +85,51 @@ function input(accountId: string, overrides: Partial<BotTokenInput> = {}): BotTo
     scope: 'kilo-gateway:inference',
     lifetimeSeconds: 3600,
     ...overrides,
+  };
+}
+
+function httpMint(
+  { accountId, orgId, workload, scope, lifetimeSeconds }: BotTokenInput,
+  ports: AuthorityPorts
+) {
+  const env = {
+    UTS_ENVIRONMENT: 'development',
+    DO_JURISDICTION: 'none',
+    WEBAUTHN_RP_ID: 'localhost',
+    WEBAUTHN_ORIGINS: 'http://localhost:8800',
+    IDENTITY_STORE: { connectionString: db.url('uts_app_a') },
+    BOT_TOKEN_POLICIES: JSON.stringify([
+      { workload, account: accountId, org: orgId, scopes: [scope], lifetimeSeconds },
+    ]),
+  } as Env;
+  return async () => {
+    const pending: Promise<unknown>[] = [];
+    try {
+      return await handleRequest(
+        new Request(`${UTS_ENDPOINTS.development.issuer}${UTS_BOT_TOKEN_PATH}`, {
+          method: 'POST',
+          body: JSON.stringify({ account: accountId, audience: KILO_GATEWAY_AUDIENCE, scope }),
+        }),
+        env,
+        { waitUntil: (work: Promise<unknown>) => void pending.push(work) } as ExecutionContext,
+        {
+          authorizationHandoff: null,
+          signer: async () => ({ status: 'signed', tokens: ['test-bot-token'] }),
+          scopes: utsScopeEntry,
+          recordingMailer: null,
+          serviceTokens: async () => ({ status: 'missing' }),
+          botTokenCallers: async () => ({ status: 'verified', workload }),
+          metadataFetcher: async () => {
+            throw new Error('unexpected metadata fetch');
+          },
+          stsCallers: null,
+          orgsDirectory: ports.orgs,
+          ssoAuthority: ports.sso,
+        }
+      );
+    } finally {
+      await Promise.all(pending);
+    }
   };
 }
 
@@ -194,6 +245,34 @@ describe('uts.mint_bot_token', () => {
       });
       expect(rows[0].event.data.attributes).not.toHaveProperty('tokenRefs');
     }
+  });
+
+  it('refuses the next HTTP mint after membership ends on a warm Worker', async () => {
+    const accountId = await insertBot();
+    authorityFixture.member(accountId, ORG);
+    const mint = httpMint(input(accountId), authorityFixture.ports);
+    expect((await mint()).status).toBe(200);
+    authorityFixture.removeMember(accountId, ORG);
+    const response = await mint();
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error_description: 'membership_denied' });
+  });
+
+  it('mints for an SSO-enforcing org when WorkOS resolution is unavailable', async () => {
+    const accountId = await insertBot();
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId).policy(orgId, 'required');
+    let directoryAvailable = true;
+    const mint = httpMint(input(accountId, { orgId }), {
+      orgs: async query =>
+        directoryAvailable ? await authorityFixture.orgs(query) : { outcome: 'retry' },
+      sso: async () => ({ outcome: 'retry' }),
+    });
+    expect((await mint()).status).toBe(200);
+    directoryAvailable = false;
+    const response = await mint();
+    expect(response.status).toBe(503);
+    expect(response.headers.has('Retry-After')).toBe(true);
   });
 
   it('checks the live membership and scope after each change in Web', async () => {

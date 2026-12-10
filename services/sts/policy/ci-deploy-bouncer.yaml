@@ -16,11 +16,13 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-deploy
     permissionGroups: # ids from GET /accounts/<account>/tokens/permission_groups (setup step 3)
-      - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
       - { id: bdbcd690c763475a985e8641dddc09f7, name: Workers Containers Write, scope: account }
-      - { id: 28f4b596e7d643029c524985477ae49a, name: Workers Routes Write, scope: zone }
-    zones: ['9f7103cbcadbe93a052c120f231e8507'] # kiloapps.io
     intendedScripts: [bouncer, bouncer-watch]
+    # One token serves both deploys. These are the immutable tags from Workers Scripts (2026-12-10).
+    scriptTags:
+      bouncer: 'a542c210332645b7bad8e8424ef5cedb'
+      bouncer-watch: 'd844de0c3b4b4606bf2bc5ce8f3c381b'
+    allowAllScripts: true
     intendedRoutes: [] # bouncer uses a Custom Domain
     ttlSeconds: 900
     maxActive: 2

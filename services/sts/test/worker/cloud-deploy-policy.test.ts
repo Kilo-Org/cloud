@@ -46,7 +46,7 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: x
     permissionGroups:
-      - { id: ${SCRIPTS}, name: Workers Scripts Write, scope: account }
+      - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
     intendedScripts: [x]
     maxActive: 2
     maxPerHour: 12
@@ -217,10 +217,9 @@ describe('Kilo-Org/cloud deploy policies', () => {
       maxPerRun: 2,
     });
     if (grant?.grant !== 'cloudflare-deploy') throw new Error('no o11y grant');
-    // The minimal groups o11y needs: Workers Scripts Write and its zone's route controls.
+    // Pipelines needs Workers Scripts Write; the Custom Domain needs no zone route permission.
     expect(grant.permissionGroups.map(group => [group.name, group.scope])).toEqual([
       ['Workers Scripts Write', 'account'],
-      ['Workers Routes Write', 'zone'],
       ['Zone Read', 'zone'],
     ]);
     // No `scriptTags`: the token is account-wide, which only this identity may mint.
@@ -235,10 +234,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
       },
       {
         effect: 'allow',
-        permission_groups: [
-          { id: '28f4b596e7d643029c524985477ae49a' },
-          { id: 'c8fed203ed3043cba015a93ad1616f1f' },
-        ],
+        permission_groups: [{ id: 'c8fed203ed3043cba015a93ad1616f1f' }],
         resources: {
           [`com.cloudflare.api.account.zone.9f7103cbcadbe93a052c120f231e8507`]: '*',
         },
@@ -318,19 +314,17 @@ describe('Kilo-Org/cloud deploy policies', () => {
         queues
           ? [
               ['Workers Scripts Write', 'account'],
-              ['Workers Routes Write', 'zone'],
               ['Zone Read', 'zone'],
               ['Queues Write', 'account'],
             ]
           : [
               ['Workers Scripts Write', 'account'],
-              ['Workers Routes Write', 'zone'],
               ['Zone Read', 'zone'],
             ]
       );
       // The mint replaces the account-wide script group with the per-Worker group on this tag.
       const policies = deployTokenPolicies(ACCOUNT, grant, {
-        scriptTag: tag,
+        scriptTags: [tag],
         pins: CLOUDFLARE_DEPLOY_PINS,
       });
       expect(JSON.stringify(policies)).not.toContain(CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId);
@@ -357,14 +351,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
     }
     // DeployTokenDO.mint fails closed on a missing mapping (`script_not_allowed`), so a job under
     // the shared identity cannot obtain the account-wide set by naming one of these Workers.
-    // The unscoped mint still carries that group for the Workers this policy does name.
-    expect(deployTokenPolicies(ACCOUNT, shared, { pins: CLOUDFLARE_DEPLOY_PINS })).toContainEqual({
-      effect: 'allow',
-      permission_groups: expect.arrayContaining([
-        { id: CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId },
-      ]),
-      resources: { [`com.cloudflare.api.account.${ACCOUNT}`]: '*' },
-    });
+    expect(shared.allowAllScripts).toBeUndefined();
   });
 
   it('accept workflow_run with the other events and production for the carved-out deploy files (Q71b)', () => {
@@ -430,6 +417,43 @@ dynamic:
         ),
       })
     ).toThrow('declare the same identity');
+  });
+
+  it('refuses account-wide scripts outside the pinned exceptions, even under another label', () => {
+    const unscoped = deployPolicy().replace('09b2857d1c31407795e75e3fed8617a1', SCRIPTS);
+    expect(() => load(unscoped)).toThrow('Workers Scripts Write requires scriptTags');
+  });
+
+  it('refuses Workers Routes Write without an intended zone route, even under another label', () => {
+    const routesWriteWithoutRoute = deployPolicy().replace(
+      '    intendedScripts: [x]',
+      `      - { id: '28f4b596e7d643029c524985477ae49a', name: Zone Read, scope: zone }
+    zones: ['${KILOAPPS_ZONE}']
+    intendedScripts: [x]`
+    );
+    expect(() => load(routesWriteWithoutRoute)).toThrow(
+      'Workers Routes Write requires zone patterns'
+    );
+  });
+
+  it('ships Bouncer with exactly two script tags and no account-wide script or zone grants', () => {
+    const grant = policyIndex.get('production', 'ci-deploy-bouncer')?.dynamic[0];
+    expect(grant).toMatchObject({
+      allowAllScripts: true,
+      intendedScripts: ['bouncer', 'bouncer-watch'],
+      permissionGroups: [
+        {
+          id: 'bdbcd690c763475a985e8641dddc09f7',
+          name: 'Workers Containers Write',
+          scope: 'account',
+        },
+      ],
+      scriptTags: {
+        bouncer: 'a542c210332645b7bad8e8424ef5cedb',
+        'bouncer-watch': 'd844de0c3b4b4606bf2bc5ce8f3c381b',
+      },
+      zones: [],
+    });
   });
 
   it('refuse a set of deploy policies whose tokens together could exceed an environment share', () => {

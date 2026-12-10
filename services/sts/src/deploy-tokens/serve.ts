@@ -77,13 +77,22 @@ export async function serveDeployToken(
     recordDeployTokenDenial(env, config, caller, waitUntil, 'identity_rejected', 'create');
     return { status: 'denied', reason: 'identity_rejected' };
   }
-  // A policy that maps scripts grants only per-Worker tokens. A request that names none must
-  // never fall back to the account-wide `Workers Scripts Write` set.
-  if (grant.scriptTags !== undefined && parsed.data.script === undefined) {
+  if (
+    grant.scriptTags !== undefined &&
+    grant.allowAllScripts !== true &&
+    parsed.data.script === undefined
+  ) {
     recordDeployTokenDenial(env, config, caller, waitUntil, 'script_not_allowed', 'create');
     return { status: 'denied', reason: 'script_not_allowed' };
   }
 
+  // The object resolves scope from its own policy. Keep the legacy RPC grant shape so an older
+  // object can still serve existing callers during a rolling deploy.
+  let wireGrant = grant;
+  if (grant.allowAllScripts === true) {
+    const { allowAllScripts: _allowAllScripts, ...legacyGrant } = grant;
+    wireGrant = legacyGrant;
+  }
   const requestedAt = Date.now();
   const result = await callCiObject({
     label: 'deploy-token',
@@ -92,7 +101,7 @@ export async function serveDeployToken(
       await getDeployTokenStub(env, config).mint({
         environment: config.environment,
         caller: auditCaller,
-        grant,
+        grant: wireGrant,
         ...(parsed.data.script === undefined ? {} : { script: parsed.data.script }),
         requestedAt,
       }),

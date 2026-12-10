@@ -151,22 +151,20 @@ export function deployTokenNamePrefix(environment: string): string {
 /**
  * The policies a token of `grant` carries: the account-scoped groups on the account, the
  * zone-scoped groups on each listed zone (https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/).
- * With `scriptTag`, the account-wide `pins.scriptsWriteGroupId` group is replaced by
- * `pins.perWorkerScriptsGroup` on that one script's nested resource, so the token can change that
- * Worker alone:
- * `{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`.
+ * With `scriptTags`, Individual Workers Editor applies only to the selected nested resources,
+ * and the account policy omits Workers Scripts Write.
  */
 export function deployTokenPolicies(
   accountId: string,
   grant: CloudflareDeployGrant,
-  options: { scriptTag?: string; pins: CloudflareDeployPins }
+  options: { scriptTags?: readonly string[]; pins: CloudflareDeployPins }
 ): CloudflareTokenPolicy[] {
-  const { scriptTag, pins } = options;
+  const { scriptTags, pins } = options;
   const policies: CloudflareTokenPolicy[] = [];
   const account = grant.permissionGroups.filter(
     group =>
       group.scope === 'account' &&
-      (scriptTag === undefined || group.id !== pins.scriptsWriteGroupId)
+      (scriptTags === undefined || group.id !== pins.scriptsWriteGroupId)
   );
   if (account.length > 0) {
     policies.push({
@@ -175,14 +173,14 @@ export function deployTokenPolicies(
       resources: { [`com.cloudflare.api.account.${accountId}`]: '*' },
     });
   }
-  if (scriptTag !== undefined) {
+  if (scriptTags !== undefined) {
     policies.push({
       effect: 'allow',
       permission_groups: [{ id: pins.perWorkerScriptsGroup.id }],
       resources: {
-        [`com.cloudflare.api.account.${accountId}`]: {
-          [`com.cloudflare.edge.worker.script.${scriptTag}`]: '*',
-        },
+        [`com.cloudflare.api.account.${accountId}`]: Object.fromEntries<'*'>(
+          scriptTags.map(tag => [`com.cloudflare.edge.worker.script.${tag}`, '*'])
+        ),
       },
     });
   }
@@ -414,33 +412,28 @@ export class DeployTokenDO extends DurableObject<Env> {
       });
       return { status: 'refused', reason: 'grant_not_allowed' };
     }
-    if (grant.scriptTags !== undefined && input.script === undefined) {
-      console.error('sts: deploy token refused: a scoped grant minted without a script', {
-        workload: caller.workload,
-      });
-      return { status: 'refused', reason: 'script_not_allowed' };
-    }
-    // A request for one Worker's own scope fails closed: the grant must own that Worker's tag and
-    // still declare the account-wide script group the mint replaces. Checked before the budget
-    // and any Cloudflare hold, so a permanent refusal always answers 403 and logs.
-    let scopedScript: { name: string; tag: string } | undefined;
-    if (input.script !== undefined) {
-      const tags = grant.scriptTags;
+    const { script } = input;
+    const { scriptTags } = grant;
+    let selectedTags: readonly string[] | undefined;
+    if (script !== undefined) {
       const tag =
-        tags !== undefined && Object.hasOwn(tags, input.script) ? tags[input.script] : undefined;
-      if (
-        tag === undefined ||
-        !grant.permissionGroups.some(
-          group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
-        )
-      ) {
+        scriptTags !== undefined && Object.hasOwn(scriptTags, script) && scriptTags[script];
+      if (!tag) {
         console.error('sts: deploy token refused: the grant maps no script tag for this Worker', {
           workload: caller.workload,
-          script: input.script,
+          script,
         });
         return { status: 'refused', reason: 'script_not_allowed' };
       }
-      scopedScript = { name: input.script, tag };
+      selectedTags = [tag];
+    } else if (scriptTags !== undefined) {
+      if (grant.allowAllScripts !== true) {
+        console.error('sts: deploy token refused: a scoped grant minted without a script', {
+          workload: caller.workload,
+        });
+        return { status: 'refused', reason: 'script_not_allowed' };
+      }
+      selectedTags = Object.values(scriptTags);
     }
     const callStartedAt = Date.now();
     // A Worker clock ahead of this one must not lengthen the budget.
@@ -497,11 +490,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         state: 'pending',
         createdAt: callStartedAt,
         expiresAt: deadline,
-        // A scoped mint's window expects only its one Worker, so a change to any other Worker
-        // during that deploy still raises `unexpected_script`.
-        intendedScripts: JSON.stringify(
-          scopedScript === undefined ? grant.intendedScripts : [scopedScript.name]
-        ),
+        intendedScripts: JSON.stringify(script === undefined ? grant.intendedScripts : [script]),
         intendedRoutes: JSON.stringify(grant.intendedRoutes),
         zones: JSON.stringify(grant.zones),
       })
@@ -512,7 +501,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       this.#ensureSweepScheduled(callStartedAt);
       // Should this instance stop during the creation, the alarm finds the row past its budget.
       await scheduleAlarmAt(this.ctx.storage, deadline);
-      return await this.#create(slot, caller, grant, scopedScript, accountId, deadline);
+      return await this.#create(slot, caller, grant, { script, selectedTags }, accountId, deadline);
     } finally {
       this.#creating.delete(slot);
     }
@@ -523,7 +512,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     slot: number,
     caller: DeployTokenAuditCaller,
     grant: CloudflareDeployGrant,
-    scopedScript: { name: string; tag: string } | undefined,
+    scope: { script?: string; selectedTags?: readonly string[] },
     accountId: string,
     deadline: number
   ): Promise<DeployTokenMintResult> {
@@ -539,7 +528,10 @@ export class DeployTokenDO extends DurableObject<Env> {
     }
     const pins = (this.constructor as typeof DeployTokenDO).cloudflareDeployPins;
     const name = this.#tokenName(caller.workload, caller.run.runId, slot);
-    const policies = deployTokenPolicies(accountId, grant, { scriptTag: scopedScript?.tag, pins });
+    const policies = deployTokenPolicies(accountId, grant, {
+      scriptTags: scope.selectedTags,
+      pins,
+    });
     const notBefore = Date.now();
     const requestedExpiry = Date.parse(cloudflareTime(notBefore + grant.ttlSeconds * 1000));
     if (Date.now() >= deadline) {
@@ -604,7 +596,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       const problem = returnedGrantProblem(
         token.policies,
         policies,
-        scopedScript === undefined
+        scope.selectedTags === undefined
           ? grant.permissionGroups
           : [...grant.permissionGroups, pins.perWorkerScriptsGroup]
       );
@@ -631,12 +623,12 @@ export class DeployTokenDO extends DurableObject<Env> {
             // An unscoped mint keeps the YAML declaration order, so legacy audit rows stay
             // byte-compatible; a scoped one reports the groups its token carries.
             permissionGroups:
-              scopedScript === undefined
+              scope.selectedTags === undefined
                 ? grant.permissionGroups.map(group => group.id)
                 : policies.flatMap(policy => policy.permission_groups.map(group => group.id)),
             zones: grant.zones,
             intendedScripts: grant.intendedScripts,
-            ...(scopedScript === undefined ? {} : { script: scopedScript.name }),
+            ...(scope.script === undefined ? {} : { script: scope.script }),
           })
         );
         // The row is written; the token still goes back only while STS is waiting for it.

@@ -1,6 +1,6 @@
 # o11y's production deploy: its own workflow (deploy-o11y.yml) and therefore its own verified
-# GitHub OIDC identity, so no other Worker's deploy job can mint this token. o11y is the one Worker
-# that keeps the account-wide Workers Scripts Write group: its version upload carries two Basin
+# GitHub OIDC identity, so no other Worker's deploy job can mint this token. o11y keeps the
+# account-wide Workers Scripts Write group because its version upload carries two Basin
 # Pipelines bindings (services/o11y/wrangler.jsonc), and Cloudflare refuses that upload under
 # `Individual Workers Editor` with "You do not have permission to perform this Pipelines
 # operation. [code: 10164]" (production runs 48223046301 and 48227509027; the second already held
@@ -30,7 +30,6 @@ dynamic:
     permissionSet: cloud-o11y-deploy
     permissionGroups:
       - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
-      - { id: 28f4b596e7d643029c524985477ae49a, name: Workers Routes Write, scope: zone }
       - { id: c8fed203ed3043cba015a93ad1616f1f, name: Zone Read, scope: zone }
     zones:
       - '9f7103cbcadbe93a052c120f231e8507' # kiloapps.io; o11y.kiloapps.io is its custom domain

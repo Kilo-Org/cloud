@@ -81,7 +81,8 @@ function dynamicKey(entry: DynamicGrant): string {
       : `:tags:${JSON.stringify(
           Object.entries(entry.scriptTags).sort(([left], [right]) => left.localeCompare(right))
         )}`;
-  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}`;
+  const allScripts = entry.allowAllScripts === true ? ':allScripts' : '';
+  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}${allScripts}`;
 }
 
 /**

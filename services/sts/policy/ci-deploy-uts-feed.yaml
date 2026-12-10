@@ -28,7 +28,6 @@ dynamic:
     permissionSet: cloud-uts-feed-deploy
     permissionGroups:
       - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
-      - { id: 28f4b596e7d643029c524985477ae49a, name: Workers Routes Write, scope: zone }
       - { id: c8fed203ed3043cba015a93ad1616f1f, name: Zone Read, scope: zone }
     zones:
       - '9f7103cbcadbe93a052c120f231e8507' # kiloapps.io; uts-feed.kiloapps.io is its custom domain

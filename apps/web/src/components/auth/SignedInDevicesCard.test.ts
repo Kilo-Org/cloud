@@ -264,7 +264,7 @@ describe('SignedInDevicesCard', () => {
       const otherDevice = {
         ...DEVICE,
         sid: '22222222-2222-4222-8222-222222222222',
-        deviceLabel: 'Other Mac',
+        label: 'Other Mac',
       };
       mockQueryResult.data = { status: 'ready', devices: [otherDevice] };
       await act(async () => {

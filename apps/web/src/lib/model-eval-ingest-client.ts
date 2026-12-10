@@ -34,8 +34,8 @@ const MODEL_EVAL_INGEST_PRODUCTION_ORIGIN = 'https://model-eval-ingest.engineeri
 /**
  * The Worker's `/internal/sync` route admits only an STS `model-eval-ingest:internal.call`
  * token, so this sender always resolves `sts`: production mints from production STS for its own
- * origin only, and a local development run mints from the loopback STS to the loopback Worker. A
- * staging or preview deployment has no STS environment and refuses, as it has no receiver.
+ * origin only, and a local development run mints from the loopback STS to the loopback Worker.
+ * Vercel previews and other targets have no STS environment and cannot send.
  */
 const modelEvalIngestSender = resolveServiceSenderAuth({
   auth: 'sts',

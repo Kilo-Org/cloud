@@ -80,7 +80,6 @@ describe('browserSessionCookieNames', () => {
       session: '__Host-kilo-web-session',
       transaction: '__Host-kilo-web-tx',
     });
-    expect(browserSessionCookieNames('staging').session).toBe('__Host-kilo-web-session');
     expect(browserSessionCookieNames('development')).toEqual({
       session: 'kilo-web-session',
       transaction: 'kilo-web-tx',

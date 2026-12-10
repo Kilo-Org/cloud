@@ -1,4 +1,5 @@
 import { afterEach, expect, jest, test } from '@jest/globals';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   KILO_GATEWAY_ENDPOINT_PATHS,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
@@ -15,7 +16,7 @@ const environments = [
   {
     name: 'development',
     env: { NODE_ENV: 'development' as const },
-    stsUrl: 'http://localhost:8790',
+    stsUrl: LOCAL_STS_ISSUER,
     origin: 'http://localhost:3010',
     issuer: 'http://localhost:8800',
   },
@@ -116,7 +117,7 @@ test.each([
   {
     name: 'the STS issuer is wrong for production',
     env: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
-    stsUrl: 'http://localhost:8790',
+    stsUrl: 'https://sts.example.test',
     origin: 'https://ai-gateway.kilo.ai',
   },
 ])('does not advertise OAuth when $name', async ({ env, stsUrl, origin }) => {

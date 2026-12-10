@@ -336,7 +336,7 @@ describe('createStsSecretReader', () => {
   );
 
   it.each([
-    ['production with staging STS', 'production', STS_ISSUERS.staging],
+    ['production with a foreign STS issuer', 'production', 'https://sts.example.test'],
     ['production naming the loopback issuer', 'production', LOCAL_STS_ISSUER],
   ])('refuses %s before building a client', async (_case, target, stsUrl) => {
     const createSecrets = jest.fn(fakeSecrets);
@@ -376,35 +376,35 @@ describe('createStsSecretReader', () => {
     }
   );
 
-  it('refuses a local run naming another environment STS before building a client', async () => {
-    const createSecrets = jest.fn(fakeSecrets);
-    const read = createStsSecretReader({
-      runtime: {},
-      stsUrl: STS_ISSUERS.production,
-      createSecrets,
-      waitUntil: () => undefined,
-    });
-    await expect(read('INTERNAL_API_SECRET')).rejects.toThrow(
-      'STS_URL is not the STS issuer of this deployment environment'
-    );
-    expect(createSecrets).not.toHaveBeenCalled();
-  });
+  it.each([STS_ISSUERS.production, 'https://sts.example.test'])(
+    'refuses a local run naming %s before building a client',
+    async stsUrl => {
+      const createSecrets = jest.fn(fakeSecrets);
+      const read = createStsSecretReader({
+        runtime: {},
+        stsUrl,
+        createSecrets,
+        waitUntil: () => undefined,
+      });
+      await expect(read('INTERNAL_API_SECRET')).rejects.toThrow(
+        'STS_URL is not the STS issuer of this deployment environment'
+      );
+      expect(createSecrets).not.toHaveBeenCalled();
+    }
+  );
 
-  it.each([
-    ['a local run naming staging STS', STS_ISSUERS.staging],
-    ['a local run naming the sts-local issuer', LOCAL_STS_ISSUER],
-  ])('builds one client for the issuer %s names', async (_case, stsUrl) => {
+  it('builds one client for the loopback issuer outside Vercel', async () => {
     const secrets = fakeSecrets();
     const createSecrets = jest.fn(() => secrets);
     const read = createStsSecretReader({
       runtime: {},
-      stsUrl,
+      stsUrl: LOCAL_STS_ISSUER,
       createSecrets,
       waitUntil: () => undefined,
     });
     await expect(read('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
     expect(createSecrets).toHaveBeenCalledTimes(1);
-    expect(createSecrets).toHaveBeenCalledWith(stsUrl);
+    expect(createSecrets).toHaveBeenCalledWith(LOCAL_STS_ISSUER);
   });
 });
 

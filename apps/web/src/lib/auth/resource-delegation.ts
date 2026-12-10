@@ -72,8 +72,7 @@ export type OrgResourceScope =
   | (typeof BFF_ATTRIBUTION_RESOURCE_SCOPES)[number];
 
 /**
- * The attribution scopes join the route only when its receiver's origin is registered; staging
- * registers none, so it never advertises them.
+ * The route advertises attribution scopes only when the receiver's origin is registered.
  */
 export function orgResourceScopes(
   environment: UtsEnvironment | null = browserSessionSetup(undefined, undefined, 'existing')

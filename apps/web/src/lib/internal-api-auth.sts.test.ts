@@ -83,8 +83,7 @@ jest.mock('@kilocode/sts-contracts', () => {
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  // STS_ISSUERS.staging: outside Vercel this process's STS environment is staging.
-  STS_URL: 'https://sts-staging.kiloapps.io',
+  STS_URL: 'http://localhost:8825',
   SECURITY_AUTO_ANALYSIS_WORKER_URL: 'http://127.0.0.1:8797',
 }));
 
@@ -153,10 +152,7 @@ const KID = 'internal-service-test';
 const ORIGIN = new URL(APP_URL).origin;
 // The STS resource `/api/internal`, never the origin document that describes the UTS `kilo-api`.
 const CHALLENGE = `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/api/internal"`;
-// A local run may name either the staging issuer or the loopback `sts-local` issuer.
-const JWKS_URLS = [STS_ISSUERS.staging, STS_ISSUERS.production, LOCAL_STS_ISSUER].map(
-  issuer => `${issuer}${JWKS_PATH}`
-);
+const JWKS_URLS = [LOCAL_STS_ISSUER, STS_ISSUERS.production].map(issuer => `${issuer}${JWKS_PATH}`);
 const mockStsConfig = jest.requireMock<{ STS_URL: string }>(
   '@kilocode/web-shared/lib/config.server'
 );
@@ -210,7 +206,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
-  mockStsConfig.STS_URL = STS_ISSUERS.staging;
+  mockStsConfig.STS_URL = LOCAL_STS_ISSUER;
   for (const name of SWITCHES) delete process.env[name];
   delete process.env.INTERNAL_AUTH_OBSERVATION_ENABLED;
   resetInternalAuthObservation();
@@ -237,11 +233,11 @@ async function token(options: TokenOptions): Promise<string> {
   return await new SignJWT({
     client_id: options.workload,
     req: options.workload,
-    env: options.env ?? 'staging',
+    env: options.env ?? 'development',
     scope: options.scope,
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
-    .setIssuer(options.issuer ?? STS_ISSUERS.staging)
+    .setIssuer(options.issuer ?? LOCAL_STS_ISSUER)
     .setSubject(`service:${options.workload}`)
     .setAudience(options.audience ?? 'web')
     .setJti(crypto.randomUUID())
@@ -394,9 +390,9 @@ describe('strict internal service edges', () => {
 });
 
 describe('an edge that retains its receiver switch', () => {
-  it('keeps staging SCIM on the legacy credential until its sender migrates', async () => {
+  it('keeps SCIM on the legacy credential in Vercel previews', async () => {
     process.env.VERCEL_ENV = 'preview';
-    process.env.VERCEL_TARGET_ENV = 'staging';
+    process.env.VERCEL_TARGET_ENV = 'preview';
     expect(await authorize('scim_sync', secret)).toEqual({
       result: { credential: 'legacy' },
       legacyCalls: 1,
@@ -1006,7 +1002,7 @@ describe('one verifier for every edge', () => {
       { credential: 'sts', scope: 'web:byoc-credentials.read' },
       null,
     ]);
-    expect(keySetFetches.length - before).toBe(1);
+    expect(keySetFetches.slice(before)).toEqual([`${LOCAL_STS_ISSUER}${JWKS_PATH}`]);
   });
 });
 
@@ -1235,35 +1231,16 @@ describe('the /api/internal protected-resource metadata', () => {
   });
 });
 
-describe('a local run naming the loopback issuer sts-local serves', () => {
-  const config = jest.requireMock<{ STS_URL: string }>('@kilocode/web-shared/lib/config.server');
-  let savedStsUrl: string;
-
+describe('a local run using the loopback issuer', () => {
   beforeEach(() => {
-    savedStsUrl = config.STS_URL;
-    config.STS_URL = LOCAL_STS_ISSUER;
     process.env.SCIM_SYNC_RECEIVER_AUTH = 'sts';
   });
 
-  afterEach(() => {
-    config.STS_URL = savedStsUrl;
-  });
-
-  it('accepts a token the local issuer signed, fetching its key set from loopback', async () => {
-    const before = keySetFetches.length;
-
+  it('refuses a token from a foreign issuer', async () => {
     const outcome = await authorize(
       'scim_sync',
-      await bearer({ ...SCIM, issuer: LOCAL_STS_ISSUER }),
-      'scim_user'
+      await bearer({ ...SCIM, issuer: 'https://sts.example.test' })
     );
-
-    expect(outcome.result).toEqual({ credential: 'sts', scope: 'web:scim.sync' });
-    expect(keySetFetches.slice(before)).toEqual([`${LOCAL_STS_ISSUER}${JWKS_PATH}`]);
-  });
-
-  it('refuses a token of the hosted staging issuer once the local issuer is named', async () => {
-    const outcome = await authorize('scim_sync', await bearer(SCIM));
 
     await expectRefused(outcome, 401, { error: 'invalid_token' });
     expect(outcome.legacyCalls).toBe(0);

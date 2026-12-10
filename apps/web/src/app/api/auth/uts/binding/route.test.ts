@@ -32,7 +32,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 }));
 
 const origin = 'https://app.example.test';
-const serving = { appOrigin: origin, environment: 'staging' } as BrowserSessionSetup;
+const serving = { appOrigin: origin, environment: 'development' } as BrowserSessionSetup;
 const binding = 'b'.repeat(43);
 const bindingHash = createHash('sha256').update(binding).digest('hex');
 const legacy = 'next-auth.session-token=older-unscoped';

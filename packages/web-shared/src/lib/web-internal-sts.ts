@@ -133,8 +133,7 @@ async function webInternalStsCredential(
     environment === 'production' &&
     isWebProductionOrigin(options.url);
   const local =
-    process.env.VERCEL_ENV === undefined &&
-    process.env.VERCEL_TARGET_ENV === undefined &&
+    environment === 'development' &&
     STS_URL === LOCAL_STS_ISSUER &&
     parsed !== null &&
     parsed.search === '' &&

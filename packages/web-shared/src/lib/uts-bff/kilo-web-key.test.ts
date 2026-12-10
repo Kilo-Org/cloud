@@ -73,15 +73,13 @@ describe('kiloWebSigningKeyProvider', () => {
     expect(await onVercel()).toEqual({ status: 'invalid' });
   });
 
-  test('deployed environments read only the bundle, never their environment', async () => {
+  test('production reads only the bundle, never its environment', async () => {
     const key = await generateKiloWebTestKey();
     const runtime = { [KILO_WEB_CLIENT_KEY_SECRET]: key.privateJwk };
-    for (const environment of ['production', 'staging'] as const) {
-      const provider = kiloWebSigningKeyProvider(environment, runtime, () =>
-        Promise.reject(new ClientError('missing'))
-      );
-      expect(await provider()).toEqual({ status: 'invalid' });
-    }
+    const missing = kiloWebSigningKeyProvider('production', runtime, () =>
+      Promise.reject(new ClientError('missing'))
+    );
+    expect(await missing()).toEqual({ status: 'invalid' });
     for (const [reason, status] of [
       ['not_granted', 'invalid'],
       ['denied', 'invalid'],

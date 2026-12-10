@@ -531,7 +531,7 @@ describe.each(EDGES)('$name', edge => {
       expect(headers.has(edge.legacyHeader)).toBe(false);
     });
 
-    test('outside production it sends nothing: neither receiver has a staging deployment', async () => {
+    test('sends nothing from a retired staging target', async () => {
       setRuntime(STAGING);
       const call = await load(edge, undefined);
       await edge.expectFailure(call(), 'refused');

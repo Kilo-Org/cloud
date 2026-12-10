@@ -27,7 +27,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
   ...jest.requireActual('@/lib/auth/uts-sign-out-everywhere'),
   endUtsBrowserSessionsOf: jest.fn(),
-  utsSignOutEnvironment: jest.fn(() => 'staging'),
+  utsSignOutEnvironment: jest.fn(() => 'development'),
 }));
 jest.mock('@/lib/auth/auth-audit', () => ({
   auditAuthRoute: (_request: unknown, _attempt: unknown, run: () => Promise<Response>) => run(),
@@ -59,7 +59,7 @@ beforeEach(() => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
   // No UTS app origin by default: the legacy flow is the one under test.
   jest.mocked(browserSessionSetup).mockReturnValue(null);
-  jest.mocked(utsSignOutEnvironment).mockReturnValue('staging');
+  jest.mocked(utsSignOutEnvironment).mockReturnValue('development');
   jest.mocked(endUtsBrowserSessionsOf).mockResolvedValue(true);
   jest.mocked(revokeWebSessions).mockResolvedValue({ user, rotationId: 'synthetic-rotation' });
 });
@@ -120,7 +120,11 @@ test('without a UTS app origin the legacy flow still requires same-origin', asyn
 
     jest.mocked(getUserFromAuth).mockResolvedValueOnce({ user, authFailedResponse: null });
     expect((await revoke('next-auth.session-token=fixture')).status).toBe(200);
-    expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', user.id, expect.any(String));
+    expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith(
+      'development',
+      user.id,
+      expect.any(String)
+    );
     expect(revokeWebSessions).toHaveBeenCalledWith(user.id);
   } finally {
     if (saved.vercel === undefined) delete process.env.VERCEL;
@@ -155,7 +159,7 @@ test('untagged email/NextAuth revocation and the existing unavailable result are
   jest.mocked(getUserFromAuth).mockResolvedValueOnce({ user, authFailedResponse: null });
   const legacy = 'next-auth.session-token=fixture';
   expect((await revoke(legacy)).status).toBe(200);
-  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', user.id, expect.any(String));
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('development', user.id, expect.any(String));
   expect(revokeWebSessions).toHaveBeenCalledWith(user.id);
   jest.mocked(getUserFromAuth).mockResolvedValueOnce({
     user: null,
@@ -199,7 +203,7 @@ test('a revocation bound to the current account revokes it', async () => {
   );
   expect(revoked.status).toBe(200);
   expect(await revoked.json()).toEqual({ success: true, revoked: true });
-  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', user.id, expect.any(String));
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('development', user.id, expect.any(String));
   expect(revokeWebSessions).toHaveBeenCalledWith(user.id);
   // The confirmed answer clears this request's NextAuth cookie, so the caller needs no second,
   // unbound NextAuth sign-out request to discard its proof.
@@ -294,7 +298,11 @@ test('a revocation whose UTS end is still pending answers retryable without rota
     error: 'uts_revocation_unavailable',
     retryable: true,
   });
-  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', user.id, expect.any(String));
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith(
+    'development',
+    user.id,
+    expect.any(String)
+  );
   expect(revokeWebSessions).not.toHaveBeenCalled();
 });
 
@@ -321,7 +329,11 @@ test('a legacy-authority-only deployment still requires the UTS end', async () =
       { expectedUserId: user.id }
     );
     expect(pending.status).toBe(503);
-    expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', user.id, expect.any(String));
+    expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith(
+      'development',
+      user.id,
+      expect.any(String)
+    );
     expect(revokeWebSessions).not.toHaveBeenCalled();
   } finally {
     if (saved.copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
@@ -400,7 +412,7 @@ describe('initial browser binding', () => {
     expect(revoked.status).toBe(200);
     expect(await revoked.json()).toEqual({ success: true, revoked: true });
     expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith(
-      'staging',
+      'development',
       user.id,
       'pepper:synthetic-pepper'
     );
@@ -425,7 +437,11 @@ describe('initial browser binding', () => {
       error: 'uts_revocation_unavailable',
       retryable: true,
     });
-    expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', user.id, expect.any(String));
+    expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith(
+      'development',
+      user.id,
+      expect.any(String)
+    );
     expect(endInitialBrowserSession).not.toHaveBeenCalled();
   });
 
@@ -465,7 +481,7 @@ describe('initial browser binding', () => {
       expect(confirmed.status).toBe(200);
       expect(await confirmed.json()).toEqual({ success: true, revoked: true });
       expect(endUtsBrowserSessionsOf).toHaveBeenLastCalledWith(
-        'staging',
+        'development',
         user.id,
         'pepper:synthetic-pepper'
       );

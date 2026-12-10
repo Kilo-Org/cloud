@@ -5,7 +5,6 @@ import {
 import {
   isAutoRoutingReceiverOrigin,
   type AutoRoutingReceiverEnvironment,
-  type AutoRoutingSender,
   type AutoRoutingSenderRoute,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender';
 import { AUTO_ROUTING_SENDER_SCOPES } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender-scopes';
@@ -21,9 +20,8 @@ import {
  * `src/instrumentation.ts`. Both receivers admit only the scoped STS token in every environment,
  * so every route here sends one: production mints from production STS for the receiver's own
  * origin (`https://auto-routing.kiloapps.io` or `https://auto-routing-benchmark.kiloapps.io`), and
- * a local development run from the loopback STS to the local Worker on loopback (neither Worker
- * has a staging deployment). Any other destination sends nothing. The web app sends no
- * `POST /decide`, so that route is not sent.
+ * a local development run from the loopback STS to the local Worker on loopback. Any other
+ * destination sends nothing. The web app sends no `POST /decide`, so that route is not sent.
  */
 type WebReceiver = 'auto-routing' | 'auto-routing-benchmark';
 
@@ -104,10 +102,7 @@ export function createWebAutoRoutingSender(
         `the ${receiver} receiver refuses the sender`
       );
     }
-    // Local development reads staging STS, against the local Worker on loopback.
-    const environment: AutoRoutingReceiverEnvironment =
-      sender.environment === 'production' ? 'production' : 'staging';
-    if (!isAutoRoutingReceiverOrigin(route, url, environment)) {
+    if (!isAutoRoutingReceiverOrigin(route, url, sender.environment)) {
       return refusedOnce(receiver, 'origin_mismatch', 'destination is not the receiver origin');
     }
     try {

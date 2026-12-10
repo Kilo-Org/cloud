@@ -123,7 +123,7 @@ const authority = {
 } as BrowserAuthority;
 const setup = {
   appOrigin: origin,
-  environment: 'staging',
+  environment: 'development',
   cookies: { session: '__Host-kilo-web-session' },
 } as BrowserSessionSetup;
 const receipt = 'r'.repeat(43);

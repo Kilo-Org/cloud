@@ -715,7 +715,7 @@ describe('gateway models audience authentication', () => {
       ['truncated header', (await fixture.token(claims)).split('.')[0], 401],
       ['audience', await fixture.token({ ...claims, aud: KILO_API_AUDIENCE }), 403],
       ['scope', await fixture.token({ ...claims, scope: 'kilo-api:profile.read' }), 403],
-      ['environment', await fixture.token({ ...claims, env: 'staging' }), 401],
+      ['environment', await fixture.token({ ...claims, env: 'production' }), 401],
       ['client', await fixture.token({ ...claims, client_id: 'fixture-disallowed-client' }), 403],
       ['expired', await fixture.token({ ...claims, iat: 1, exp: 2 }), 401],
       ['STS', await fixture.token({ ...claims, iss: 'https://sts.test' }), 401],
@@ -757,7 +757,7 @@ describe('gateway models audience authentication', () => {
       status: 'configured',
       transport: {
         ...transport,
-        environment: 'staging',
+        environment: 'production',
         scopeRegistry: (audience, scope) =>
           audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
             ? { requiresSession: false, patEligible: true }
@@ -870,7 +870,7 @@ describe('gateway models audience authentication', () => {
       status: 'configured',
       transport: {
         ...transport,
-        environment: 'staging',
+        environment: 'production',
         scopeRegistry: (audience, scope) =>
           audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
             ? { requiresSession: false, patEligible: true }
@@ -1048,7 +1048,7 @@ describe('gateway models audience authentication', () => {
       status: 'configured',
       transport: {
         ...plain,
-        environment: 'staging',
+        environment: 'production',
         scopeRegistry: (audience, scope) =>
           audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
             ? { requiresSession: false, patEligible: true }
@@ -1244,7 +1244,7 @@ describe('gateway models audience authentication', () => {
       [await orgRequest(apiBot, otherOrg), 403],
       [await orgRequest(apiBot, organizationId, '?audience=shared_services'), 403],
       [await modelsRequest(await fixture.foreignToken(claims)), 401],
-      [await modelsRequest(await fixture.token({ ...claims, env: 'staging' })), 401],
+      [await modelsRequest(await fixture.token({ ...claims, env: 'production' })), 401],
       [await modelsRequest(await fixture.token({ ...claims, sub: 'bot-internal-revoked' })), 401],
       [await modelsRequest(await fixture.token({ ...claims, sub: 'bot-internal-other' })), 403],
       [await modelsRequest(await fixture.token({ ...claims, req: 'web' })), 403],

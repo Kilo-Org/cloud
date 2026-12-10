@@ -102,8 +102,6 @@ function callbackRequest(input: { requestUrl: string; cookieHeader: string }): R
   return new Request(input.requestUrl, { headers: { cookie: input.cookieHeader } });
 }
 
-const STAGING = 'https://staging-app.kilo.ai';
-
 /**
  * A setup whose issuer answers wait for the test to release them, so a read can be held in flight
  * while the clock moves or the session ends.
@@ -131,14 +129,14 @@ function gatedSetup() {
   return { setup: configured, reached, release };
 }
 
-/** The development setup's client and cookies, on the staging app origin. */
-function stagingSetup(): BrowserSessionSetup {
-  return {
-    ...setup,
-    environment: 'staging',
-    redirectUri: `${STAGING}/api/auth/uts/callback`,
-    appOrigin: STAGING,
-  };
+function productionSetup(): BrowserSessionSetup {
+  const configured = browserSessionSetup({
+    UTS_BROWSER_SESSIONS: 'on',
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+  });
+  if (configured === null) throw new Error('expected a production setup');
+  return { ...configured, issuer: setup.issuer, client: setup.client };
 }
 
 function codeFor(pending: Pending, subject = SUBJECT): string {
@@ -578,11 +576,13 @@ describe('completeBrowserSignIn', () => {
   });
 
   test('a deployment completes a sign-in only at its own HTTPS URL, whatever the signals say', async () => {
-    const staging = stagingSetup();
-    const pending = start();
+    const production = productionSetup();
+    const { appOrigin, redirectUri } = production;
+    const host = new URL(appOrigin).host;
+    const pending = pendingOf(startBrowserSignIn(production, '/profile'));
     const code = uts.issueCode(
       SUBJECT,
-      staging.redirectUri,
+      redirectUri,
       createHash('sha256').update(pending.verifier).digest('base64url')
     );
     const query = new URLSearchParams({ code, state: pending.state, iss: uts.issuer });
@@ -597,14 +597,14 @@ describe('completeBrowserSignIn', () => {
       });
 
     for (const request of [
-      vercel(STAGING, 'staging-app.kilo.ai', 'http'),
-      vercel(STAGING, 'cloud-git-main-kilocode.vercel.app', 'https'),
+      vercel(appOrigin, host, 'http'),
+      vercel(appOrigin, 'cloud-git-main-kilocode.vercel.app', 'https'),
       // Another origin in the URL is refused even when every signal names the app.
-      vercel('https://cloud-git-main-kilocode.vercel.app', 'staging-app.kilo.ai', 'https'),
-      vercel('http://staging-app.kilo.ai', 'staging-app.kilo.ai', 'https'),
-      vercel('https://0.0.0.0', 'staging-app.kilo.ai', 'https'),
+      vercel('https://cloud-git-main-kilocode.vercel.app', host, 'https'),
+      vercel(`http://${host}`, host, 'https'),
+      vercel('https://0.0.0.0', host, 'https'),
     ]) {
-      expect(await completeBrowserSignIn(staging, request, admitAll)).toEqual({
+      expect(await completeBrowserSignIn(production, request, admitAll)).toEqual({
         kind: 'restart',
         reason: 'malformed_callback',
         setCookies: [],
@@ -612,33 +612,29 @@ describe('completeBrowserSignIn', () => {
     }
     expect(uts.calls).toEqual([]);
     expect(
-      await completeBrowserSignIn(
-        staging,
-        vercel(STAGING, 'staging-app.kilo.ai', 'https'),
-        admitAll
-      )
-    ).toMatchObject({ kind: 'signed_in', location: `${STAGING}/profile` });
+      await completeBrowserSignIn(production, vercel(appOrigin, host, 'https'), admitAll)
+    ).toMatchObject({ kind: 'signed_in', location: `${appOrigin}/profile` });
   });
 
   test('an end submission needs the app origin in its URL, its signals and its Origin', () => {
-    const staging = stagingSetup();
+    const production = productionSetup();
+    const { appOrigin } = production;
+    const host = new URL(appOrigin).host;
     const signals = {
-      host: 'staging-app.kilo.ai',
-      'x-forwarded-host': 'staging-app.kilo.ai',
+      host,
+      'x-forwarded-host': host,
       'x-forwarded-proto': 'https',
-      origin: STAGING,
+      origin: appOrigin,
     };
     const post = (url: string, headers: Record<string, string>) =>
-      isAppOriginSubmission(staging, new Request(url, { method: 'POST', headers }));
+      isAppOriginSubmission(production, new Request(url, { method: 'POST', headers }));
     const END = '/api/auth/uts/end';
-    expect(post(`${STAGING}${END}`, signals)).toBe(true);
+    expect(post(`${appOrigin}${END}`, signals)).toBe(true);
     expect(post(`https://cloud-git-main-kilocode.vercel.app${END}`, signals)).toBe(false);
     expect(post(`https://0.0.0.0${END}`, signals)).toBe(false);
-    expect(post(`${STAGING}${END}`, { ...signals, 'x-forwarded-proto': 'http' })).toBe(false);
-    expect(post(`${STAGING}${END}`, { ...signals, host: 'evil.example' })).toBe(false);
-    expect(post(`${STAGING}${END}`, { ...signals, origin: 'http://staging-app.kilo.ai' })).toBe(
-      false
-    );
+    expect(post(`${appOrigin}${END}`, { ...signals, 'x-forwarded-proto': 'http' })).toBe(false);
+    expect(post(`${appOrigin}${END}`, { ...signals, host: 'evil.example' })).toBe(false);
+    expect(post(`${appOrigin}${END}`, { ...signals, origin: `http://${host}` })).toBe(false);
   });
 
   test('an expired transaction is cleared', async () => {

@@ -163,9 +163,21 @@ describe('registerSignupJa4', () => {
       setupFor('production'),
       { ...PRODUCTION_RUNTIME, VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' },
     ],
-    ['a production setup under a preview runtime', setupFor('production'), STAGING_RUNTIME],
-    ['a staging setup under the retired staging runtime', setupFor('staging'), STAGING_RUNTIME],
-    ['a staging setup under a production runtime', setupFor('staging'), PRODUCTION_RUNTIME],
+    [
+      'a production setup under the retired staging runtime',
+      setupFor('production'),
+      STAGING_RUNTIME,
+    ],
+    [
+      'a development setup under the retired staging runtime',
+      setupFor('development'),
+      STAGING_RUNTIME,
+    ],
+    [
+      'a development setup under a production runtime',
+      setupFor('development'),
+      PRODUCTION_RUNTIME,
+    ],
   ])('does nothing in %s, without minting or fetching', async (_label, setup, runtime) => {
     const { mint, fetchImpl } = standIns();
     await registerSignupJa4(
@@ -216,8 +228,7 @@ describe('registerSignupJa4', () => {
   test.each([
     [
       'another issuer origin',
-      (setup: SignupJa4Setup) =>
-        authorizeUrl({ ...setup, issuer: 'https://uts-staging.kiloapps.io' }),
+      (setup: SignupJa4Setup) => authorizeUrl({ ...setup, issuer: 'https://uts.example.test' }),
     ],
     [
       'another authorize path',

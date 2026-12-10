@@ -48,8 +48,8 @@ const provider = {
 
 const organizationIds: string[] = [];
 const grant = { workload: 'uts', caller: 'uts', scope: 'web:uts-sso.resolve' };
-const staging = {
-  environment: 'staging',
+const development = {
+  environment: 'development',
   issuer: 'http://localhost:3000',
   origin: 'http://localhost:3000',
 } as const;
@@ -112,7 +112,7 @@ function resetProvider() {
 
 beforeEach(() => {
   jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
-  deployment.mockReset().mockResolvedValue(staging);
+  deployment.mockReset().mockResolvedValue(development);
   mockWorkos.mockReset().mockResolvedValue(workosClient);
   mockGetConnection.mockReset();
   mockListConnections.mockReset();

@@ -28,6 +28,7 @@ import {
   type JwksSource,
   type RevocationFeedSource,
 } from '@kilocode/verify';
+import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { SignJWT, base64url, exportJWK, generateKeyPair, type JWK } from 'jose';
 import { SecretsBroker } from '../../src/broker';
 import { FolderCopySchema } from '../../src/bundle/resolve';
@@ -35,6 +36,7 @@ import { SecretCrudDO, type CrudDoResult } from '../../src/dos/SecretCrudDO';
 import { getSecretCrudStub } from '../../src/dos/stubs';
 import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
 import { loadPolicies } from '../../src/policy/load';
+import type { TokenJwk } from '../../src/tokens/key-ring';
 import { handleSecretCrudRequest } from '../../src/secret-crud/http';
 import {
   axiomMaxSeqApl,
@@ -2829,6 +2831,175 @@ describe('secret-crud serve flow', () => {
     expect(response.status).toBe(401);
     expect(loads).toBe(1);
     expect(reads).toBe(0);
+  });
+
+  it('HTTP list omits rejectedBySub without the opt-in header and includes it with the header', async () => {
+    const d = deps([]);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#20021',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error(`submit failed: ${JSON.stringify(submitted)}`);
+    }
+    const requestId = submitted.request.id;
+    const challenge = await serveSecretCrud(
+      STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+      { requestId, decision: 'reject' },
+      staff('admin-2'),
+      d
+    );
+    if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
+      throw new Error(`reject challenge refused: ${JSON.stringify(challenge)}`);
+    }
+    const nonce = challenge.approvalNonce;
+    const rejected = await serveSecretCrud(
+      STS_SECRET_CRUD_REJECT_PATH,
+      { requestId, approvalNonce: nonce },
+      {
+        ...staff('admin-2', 'sts:secret-crud.approve'),
+        decisionBinding: { action: 'secret_crud_reject', request_id: requestId, nonce },
+      },
+      d
+    );
+    if (rejected.status !== 'ok') throw new Error(`reject failed: ${JSON.stringify(rejected)}`);
+
+    type TestSigner = { kid: string; privateKey: CryptoKey; jwk: JWK };
+    async function makeSigner(kid: string): Promise<TestSigner> {
+      const { publicKey, privateKey } = await generateKeyPair('Ed25519', { extractable: true });
+      const jwk = { ...(await exportJWK(publicKey)), kid, alg: ACCESS_TOKEN_ALGORITHM, use: 'sig' };
+      return { kid, privateKey, jwk };
+    }
+    async function signToken(signer: TestSigner, claims: Record<string, unknown>): Promise<string> {
+      return new SignJWT(claims)
+        .setProtectedHeader({
+          alg: ACCESS_TOKEN_ALGORITHM,
+          typ: ACCESS_TOKEN_TYPE,
+          kid: signer.kid,
+        })
+        .sign(signer.privateKey);
+    }
+    const workloadSigner = await makeSigner('sts-http-workload-1');
+    const utsTokenSigner = await makeSigner(`${UTS_TOKEN_KID_PREFIX}http-1`);
+    const utsFeedSigner = await makeSigner(`${UTS_FEED_KID_PREFIX}http-1`);
+    if (workloadSigner.jwk.x === undefined) throw new Error('workload key has no x');
+    const workloadJwk: TokenJwk = {
+      kty: 'OKP',
+      crv: 'Ed25519',
+      x: workloadSigner.jwk.x,
+      kid: workloadSigner.kid,
+      alg: ACCESS_TOKEN_ALGORITHM,
+      use: 'sig',
+    };
+    const listBytes = new TextEncoder().encode(
+      JSON.stringify({
+        revoked_before: {},
+        revoked_sids: [],
+        revoked_kids: [],
+        revoked_pat_ids: [],
+        blocked_accounts: [],
+      })
+    );
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const listHash = base64url.encode(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', listBytes))
+    );
+    const head = await new SignJWT({ iat: nowSeconds, list_hash: listHash })
+      .setProtectedHeader({
+        alg: ACCESS_TOKEN_ALGORITHM,
+        typ: FEED_HEAD_TYPE,
+        kid: utsFeedSigner.kid,
+      })
+      .sign(utsFeedSigner.privateKey);
+    const utsKeys = { keys: [utsTokenSigner.jwk, utsFeedSigner.jwk] };
+    const feed = {
+      head: async () => ({ status: 'ok', head }),
+      list: async () => ({ status: 'ok', list: listBytes }),
+      bootstrap: async () => ({
+        status: 'ok',
+        jwks: utsKeys,
+        keyAges: { newest: 0, oldest: 0 },
+        head,
+        list: listBytes,
+      }),
+      jwks: async () => ({
+        status: 'ok',
+        jwks: utsKeys,
+        keyAges: { newest: 0, oldest: 0 },
+      }),
+    };
+    const workloadToken = await signToken(workloadSigner, {
+      iss: config.issuer,
+      aud: STS_SECRET_CRUD.audience,
+      sub: 'service:web',
+      client_id: 'web',
+      req: 'web',
+      scope: STS_SECRET_CRUD.scope,
+      env: config.environment,
+      iat: nowSeconds,
+      exp: nowSeconds + 120,
+      jti: 'http-workload-1',
+    });
+    const staffToken = await signToken(utsTokenSigner, {
+      iss: UTS_ENDPOINTS[config.environment].issuer,
+      aud: STS_SECRET_CRUD.audience,
+      sub: 'requester-serve',
+      client_id: 'kilo-web',
+      scope: STS_SECRET_CRUD.scope,
+      sid: 'http-session-1',
+      jti: 'http-staff-1',
+      iat: nowSeconds,
+      exp: nowSeconds + 300,
+      env: config.environment,
+      auth_time: nowSeconds - 60,
+      amr: ['passkey'],
+    });
+    const callList = (extraHeaders: Record<string, string>) =>
+      handleSecretCrudRequest({
+        request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_REQUESTS_PATH}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${workloadToken}`,
+            'x-uts-staff-authorization': `Bearer ${staffToken}`,
+            ...extraHeaders,
+          },
+          body: JSON.stringify({}),
+        }),
+        env: { ...env, UTS_FEED: feed },
+        config,
+        policies: policiesIndex,
+        loadTokenJwks: async () => [workloadJwk],
+        readBody: async () => ({ status: 'ok', text: '{}' }),
+        waitUntil: () => undefined,
+      });
+    const listedRow = async (extraHeaders: Record<string, string>) => {
+      const response = await callList(extraHeaders);
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as {
+        status: string;
+        requests?: Array<Record<string, unknown>>;
+      };
+      expect(body.status).toBe('ok');
+      const row = body.requests?.find(request => request.id === requestId);
+      if (row === undefined) throw new Error('rejected request missing from HTTP list');
+      return row;
+    };
+
+    const withoutHeader = await listedRow({});
+    expect('rejectedBySub' in withoutHeader).toBe(false);
+    const withHeader = await listedRow({ 'x-sts-secret-crud-include-rejected-by': '1' });
+    expect('rejectedBySub' in withHeader).toBe(true);
+    expect(withHeader.rejectedBySub).toBe('admin-2');
   });
 
   it('never compares values before the slot claim (no equality oracle)', async () => {

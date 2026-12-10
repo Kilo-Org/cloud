@@ -1204,9 +1204,7 @@ function ProdTab({
                   .join(', ')}`
               : ''}
             {request.rejectedBySub !== undefined && request.rejectedBySub !== null
-              ? ` · ${
-                  approverSubs(request).length > 0 ? 'Revoked by' : 'Rejected by'
-                } ${formatSecretActor(request.rejectedBySub, allActors)}`
+              ? ` · Rejected by ${formatSecretActor(request.rejectedBySub, allActors)}`
               : ''}
           </div>
         ))}

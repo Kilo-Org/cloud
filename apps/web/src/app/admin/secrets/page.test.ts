@@ -600,19 +600,19 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(audit).not.toContain('Revoked by');
   });
 
-  it('shows Revoked by in audit history for an approved request that was later rejected', () => {
+  it('shows Approved by and Rejected by (never Revoked by) for a rejected row with an approver', () => {
     mockActors = {
       'sub-requester': { name: 'Rita Requester', email: 'rita@example.com' },
       'sub-approver': { name: 'Adam Approver', email: 'adam@example.com' },
-      'sub-revoker': { name: 'Ruth Revoker', email: 'ruth@example.com' },
+      'sub-rejector': { name: 'Ruth Rejector', email: 'ruth@example.com' },
     };
     mockRequests = [
       pendingRequest({
         id: '55555555-5555-4555-8555-555555555555',
-        key: 'REVOKED_KEY',
+        key: 'REJECTED_WITH_APPROVER_KEY',
         status: 'rejected',
         approver1Sub: 'sub-approver',
-        rejectedBySub: 'sub-revoker',
+        rejectedBySub: 'sub-rejector',
       }),
     ];
     renderPage();
@@ -621,8 +621,8 @@ describe('AdminSecretsPage production creation guidance', () => {
     const audit = sectionByHeading('Audit history').textContent ?? '';
     expect(audit).toContain('Requested by Rita Requester (rita@example.com)');
     expect(audit).toContain('Approved by Adam Approver (adam@example.com)');
-    expect(audit).toContain('Revoked by Ruth Revoker (ruth@example.com)');
-    expect(audit).not.toContain('Rejected by');
+    expect(audit).toContain('Rejected by Ruth Rejector (ruth@example.com)');
+    expect(audit).not.toContain('Revoked by');
   });
 
   it('renders a legacy rejected row without rejectedBySub cleanly, with no rejector label', () => {

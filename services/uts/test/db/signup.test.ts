@@ -225,6 +225,28 @@ describe('Web sign-up JA4 storage', () => {
       )
     ).toBe('23514');
   });
+
+  it('refuses binding an unbound row once its 60-second bind window has elapsed', async () => {
+    const txHash = randomBytes(32);
+    const binder = randomBytes(32);
+    const identity = new IdentityStore(app);
+    await identity.transaction(tx => registerSignupJa4(tx, txHash, 'stale_bind_digest'));
+    await owner.query(
+      `UPDATE uts.sign_in_signup_ja4
+       SET created_at = now() - interval '61 seconds', expires_at = now() + interval '5 minutes'
+       WHERE tx_hash = $1`,
+      [txHash]
+    );
+    expect(await identity.transaction(tx => bindSignupJa4(tx, txHash, binder))).toBe(false);
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          'UPDATE uts.sign_in_signup_ja4 SET binder_hash = $2, bound_at = now() WHERE tx_hash = $1',
+          [txHash, binder]
+        )
+      )
+    ).toBe('23514');
+  });
 });
 
 describe('pending sign-ups', () => {

@@ -1,7 +1,9 @@
 import { STS_UTS_SIGNUP_JA4_WRITE } from '@kilocode/sts-contracts';
 import {
+  KILO_WEB_CLIENT_ID,
   UTS_ENDPOINTS,
   UTS_SIGNUP_JA4_PATH,
+  firstPartyClient,
   type UtsSignupJa4Request,
 } from '@kilocode/uts-contracts';
 import {
@@ -31,12 +33,16 @@ const DEVELOPMENT_RUNTIME = {
 };
 
 function setupFor(environment: SignupJa4Setup['environment']): SignupJa4Setup {
+  const webClient = firstPartyClient(KILO_WEB_CLIENT_ID);
+  const redirectUri =
+    webClient?.kind === 'confidential_web' ? webClient.redirectUris[environment][0] : undefined;
+  if (redirectUri === undefined) {
+    throw new Error(`no registered kilo-web callback for ${environment}`);
+  }
   return {
     environment,
     issuer: UTS_ENDPOINTS[environment].issuer,
-    redirectUri: `https://app.example${
-      environment === 'development' ? ':3000' : ''
-    }/api/auth/uts/callback`,
+    redirectUri,
   };
 }
 

@@ -10,6 +10,7 @@ import {
   firstPartyClient,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
+import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsBrowserSessionServingEnvironment } from './browser-session-config';
 
 /**

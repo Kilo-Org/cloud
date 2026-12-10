@@ -937,7 +937,7 @@ describe('relation privileges', () => {
       ...APP_SELECT_TABLES.filter(table => table !== 'sign_in_signup_ja4').map(table =>
         app(`uts.${table}`, 'SELECT')
       ),
-      ...['tx_hash', 'ja4', 'binder_hash', 'expires_at'].map(column =>
+      ...['tx_hash', 'ja4', 'binder_hash', 'created_at', 'expires_at'].map(column =>
         app(`uts.sign_in_signup_ja4(${column})`, 'SELECT')
       ),
       app('uts.refresh_grants_widget_revision_seq', 'USAGE'),

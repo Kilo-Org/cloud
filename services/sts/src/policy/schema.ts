@@ -1120,6 +1120,56 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
   return problems;
 }
 
+const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
+  'ci-deploy-o11y': 'deploy-o11y.yml',
+  'ci-deploy-sts': 'deploy-sts.yml',
+  'ci-deploy-uts': 'deploy-uts.yml',
+  'ci-deploy-uts-feed': 'deploy-uts-feed.yml',
+};
+const KILOAPPS_IO_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
+
+function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
+  const { identity } = policy;
+  if (
+    identity.kind !== 'github-oidc' ||
+    identity.repositoryOwnerId !== KILO_ORG_CLOUD_REPOSITORY.repositoryOwnerId ||
+    identity.environment !== 'production' ||
+    !sameList(policy.environments, ['production']) ||
+    !sameList(identity.refs, [GITHUB_PRODUCTION_REF]) ||
+    identity.directWorkflow !== undefined ||
+    identity.jobWorkflowEvents !== undefined ||
+    identity.legacySubject !== undefined ||
+    identity.repoContextRef !== undefined
+  ) {
+    return false;
+  }
+  if (policy.workload === 'ci-deploy-bouncer') {
+    return (
+      identity.repository === 'Kilo-Org/bouncer' &&
+      identity.repositoryId === '1395255492' &&
+      sameList(identity.jobWorkflowRefs, [
+        'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main',
+      ]) &&
+      identity.callerWorkflowRefs === undefined &&
+      sameList(identity.events, ['push'])
+    );
+  }
+  return (
+    Object.hasOwn(CUSTOM_DOMAIN_CLOUD_WORKFLOWS, policy.workload) &&
+    identity.repository === KILO_ORG_CLOUD_REPOSITORY.repository &&
+    identity.repositoryId === KILO_ORG_CLOUD_REPOSITORY.repositoryId &&
+    sameList(identity.jobWorkflowRefs, [
+      `Kilo-Org/cloud/.github/workflows/${CUSTOM_DOMAIN_CLOUD_WORKFLOWS[policy.workload]}@refs/heads/main`,
+    ]) &&
+    sameList(identity.callerWorkflowRefs ?? [], [
+      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
+    ]) &&
+    sameList(identity.events, ['workflow_run', 'schedule', 'workflow_dispatch'])
+  );
+}
+
 /**
  * o11y's Basin Pipelines upload fails with Cloudflare 10164 under Individual Workers Editor.
  * The bench workflow deploys both Workers with one token; only dashboard has a script tag until
@@ -1137,20 +1187,7 @@ function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant):
   }
   switch (policy.workload) {
     case 'ci-deploy-o11y':
-      return (
-        identity.repository === KILO_ORG_CLOUD_REPOSITORY.repository &&
-        identity.repositoryId === KILO_ORG_CLOUD_REPOSITORY.repositoryId &&
-        sameList(identity.jobWorkflowRefs ?? [], [
-          'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main',
-        ]) &&
-        sameList(identity.callerWorkflowRefs ?? [], [
-          'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
-          'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
-          'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
-        ]) &&
-        sameList(identity.events, ['workflow_run', 'schedule', 'workflow_dispatch']) &&
-        sameList(entry.intendedScripts, ['o11y'])
-      );
+      return matchesCustomDomainDeployIdentity(policy) && sameList(entry.intendedScripts, ['o11y']);
     case 'ci-deploy-kilo-bench':
       return (
         identity.repository === 'Kilo-Org/kilo-bench' &&
@@ -1165,16 +1202,6 @@ function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant):
       return false;
   }
 }
-
-// These jobs reconcile Custom Domains in the kiloapps.io zone, not zone route patterns.
-const CUSTOM_DOMAIN_WORKLOADS = {
-  'ci-deploy-bouncer': true,
-  'ci-deploy-o11y': true,
-  'ci-deploy-sts': true,
-  'ci-deploy-uts': true,
-  'ci-deploy-uts-feed': true,
-};
-const KILOAPPS_IO_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
 
 /**
  * A Cloudflare deploy-token grant serves only a GitHub job bound to a protected GitHub environment.
@@ -1296,10 +1323,7 @@ function cloudflareDeployProblems(
     if (
       group.id === CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID &&
       entry.intendedRoutes.length === 0 &&
-      !(
-        Object.hasOwn(CUSTOM_DOMAIN_WORKLOADS, policy.workload) &&
-        sameList(entry.zones, [KILOAPPS_IO_ZONE_ID])
-      )
+      !(sameList(entry.zones, [KILOAPPS_IO_ZONE_ID]) && matchesCustomDomainDeployIdentity(policy))
     ) {
       problems.push(
         `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: Workers Routes Write requires zone patterns in intendedRoutes or a pinned Custom Domain workload and zone`

@@ -2218,8 +2218,8 @@ patterns for review and audit, not for individual route authorization.
 
 Staging and production share one Cloudflare account (below). The loader holds every
 `cloudflare-deploy` grant to `refs/heads/main`, even in staging. To keep staging jobs from gaining
-weaker access to the shared account, its GitHub deploy environment needs the same protection
-rules as production (setup step 6).
+production access under weaker protection, its GitHub deploy environment needs the same
+protection rules as production (setup step 6).
 An account-wide deploy right also lets its holder deploy a Worker that binds STS with any
 `props.caller` and so read that workload's bundle (design 6.4, deploy-level trust): for its hour,
 a minted token is as strong as the stored deploy token it replaces (design decision Q65). That

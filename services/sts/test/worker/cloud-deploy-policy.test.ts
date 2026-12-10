@@ -7,7 +7,11 @@ import { deployTokenPolicies } from '../../src/dos/DeployTokenDO';
 import { IdentityVerifier } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
-import { policyFileProblems, Q71_CLOUDFLARE_DEPLOY_CARVE_OUT } from '../../src/policy/schema';
+import {
+  policyFileProblems,
+  Q71_CLOUDFLARE_DEPLOY_CARVE_OUT,
+  type GithubIdentity,
+} from '../../src/policy/schema';
 import { createProvider, providerFetch, signToken } from './support';
 
 const DEPLOY_WORKERS = 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main';
@@ -504,6 +508,55 @@ dynamic:
     const extraZone = '1417bcc629d528e478b1da6615ea3799'; // a permitted production zone
     const widened = { ...policy, dynamic: [{ ...grant, zones: [KILOAPPS_ZONE, extraZone] }] };
     expect(policyFileProblems(widened).join('\n')).toContain(
+      'Workers Routes Write requires zone patterns'
+    );
+  });
+
+  it.each<[string, Partial<GithubIdentity>]>([
+    ['repository name', { repository: 'Kilo-Org/other' }],
+    ['repository ID', { repositoryId: '1395255493' }],
+    ['owner ID', { repositoryOwnerId: '201822504' }],
+    ['GitHub environment', { environment: 'preview' }],
+    ['ref', { refs: ['refs/heads/deploy'] }],
+    [
+      'job workflow',
+      { jobWorkflowRefs: ['Kilo-Org/bouncer/.github/workflows/other.yml@refs/heads/main'] },
+    ],
+    ['caller workflow', { callerWorkflowRefs: [DEPLOY_WORKERS] }],
+    ['event', { events: ['push', 'workflow_dispatch'] }],
+    [
+      'workflow event override',
+      {
+        jobWorkflowEvents: {
+          'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main': ['workflow_dispatch'],
+        },
+      },
+    ],
+  ])(
+    'refuses the Custom Domain route permission after changing Bouncer’s %s',
+    (_field, override) => {
+      const policy = policyIndex.get('production', 'ci-deploy-bouncer');
+      if (policy?.identity.kind !== 'github-oidc') throw new Error('missing Bouncer deploy policy');
+      const identity = { ...policy.identity, ...override };
+      expect(policyFileProblems({ ...policy, identity }).join('\n')).toContain(
+        'Workers Routes Write requires zone patterns'
+      );
+    }
+  );
+
+  it('refuses the Custom Domain route permission for a widened STS environment', () => {
+    const policy = policyIndex.get('production', 'ci-deploy-bouncer');
+    if (policy === null) throw new Error('missing Bouncer deploy policy');
+    expect(
+      policyFileProblems({ ...policy, environments: ['production', 'staging'] }).join('\n')
+    ).toContain('Workers Routes Write requires zone patterns');
+  });
+
+  it('refuses the Custom Domain route permission when a cloud deploy borrows a sibling workflow', () => {
+    const policy = policyIndex.get('production', 'ci-deploy-uts');
+    if (policy?.identity.kind !== 'github-oidc') throw new Error('missing UTS deploy policy');
+    const identity = { ...policy.identity, jobWorkflowRefs: [DEPLOY_UTS_FEED] };
+    expect(policyFileProblems({ ...policy, identity }).join('\n')).toContain(
       'Workers Routes Write requires zone patterns'
     );
   });

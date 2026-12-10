@@ -111,6 +111,31 @@ describe('platform catalog expansion', () => {
     ).toEqual([{ model: 'vendor/current', variant: 'thinking' }]);
   });
 
+  it('derives variants from reasoning_options when the catalog sends no variants', () => {
+    const catalog = BenchmarkModelCatalogSchema.parse({
+      data: [
+        {
+          id: 'vendor/options',
+          opencode: {
+            reasoning_options: [{ type: 'effort', values: ['low', 'high'] }],
+          },
+        },
+      ],
+    });
+    expect(platformRegistryEntries({ deciderModels: [{ id: 'vendor/options' }] }, catalog)).toEqual(
+      [
+        { model: 'vendor/options', variant: 'low' },
+        { model: 'vendor/options', variant: 'high' },
+      ]
+    );
+    expect(
+      catalogSupportsBenchmarkPair(catalog, { model: 'vendor/options', variant: 'high' })
+    ).toBe(true);
+    expect(catalogSupportsBenchmarkPair(catalog, { model: 'vendor/options', variant: null })).toBe(
+      false
+    );
+  });
+
   it('requests a new concrete pair when an alias is retargeted', () => {
     const config = { deciderModels: [{ id: '~vendor/latest' }] };
     const entriesForTarget = (target: string) =>

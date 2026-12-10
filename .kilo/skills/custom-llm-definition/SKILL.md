@@ -21,7 +21,7 @@ correct in platform admin UI and code.
 | Public-id claim checks | `assertPublicIdIsClaimable` in `apps/web/src/routers/admin/custom-llm-router.ts` |
 | Request body rewriting; URL, auth, and signing | `providers/build-direct-provider.ts`; `providers/upstream-request.ts` (under `packages/web-shared/src/lib/ai-gateway/`) |
 | Reasoning request and response transforms | `applyReasoningDetailsTransform` in `providers/apply-provider-specific-logic.ts`; `replaceReasoningObjectWithReasoningEffort` in `providers/request-helpers.ts`; `applyReasoningDetailsResponseTransform` in `reasoning-details-transform.ts`; `custom-llm/reasoning-effort-map.ts` |
-| Variants that clients receive | `providers/legacy-variants.ts`; per-family options in `providers/reasoning-options.ts` |
+| Variants that clients receive | `packages/app-shared/src/model-variants.ts`; per-family options in `providers/reasoning-options.ts` |
 | Secure proxy | `apps/ai-gateway-secure-proxy/AGENTS.md`; `providers/secure-proxy-sender.ts` |
 
 Read the schema before writing JSON; fields change. The rules below are the behavior the schema
@@ -162,11 +162,12 @@ upstream-native field that passes through can turn reasoning off for these upstr
 
 ### Reasoning options
 
-Both fields live under `opencode_settings`. Kilo CLI v2 builds variants from
-`reasoning_options`; v1 receives legacy `variants` derived by
-`legacy-variants.ts`. A `toggle` yields `instant` (`effort: none`) and `thinking`
-(`effort: high`); an effort list yields one variant per effort. An explicit `variants` field
-overrides the derived ones.
+Both fields live under `opencode_settings`. Kilo clients (Kilo CLI v1 since v7.8.30 and v2) and
+this repository's readers build variants from `reasoning_options`
+(`@kilocode/app-shared/model-variants`) and use an explicit `variants` field only when a model
+has no `reasoning_options`. The catalog still sends `variants` derived by
+`providers/legacy-variants.ts` for older v1 clients. A `toggle` yields `instant`
+(`effort: none`) and `thinking` (`effort: high`); an effort list yields one variant per effort.
 
 - Upstream honors `reasoning_effort: "none"` and ignores other effort levels: use
   `[{ "type": "toggle" }]`.

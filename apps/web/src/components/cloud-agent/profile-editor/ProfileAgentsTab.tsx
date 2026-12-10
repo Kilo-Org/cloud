@@ -1,6 +1,7 @@
 /** Agents tab for the profile editor (modern replacement for "custom modes"). */
 'use client';
 
+import { getModelVariantKeys, getModelVariants } from '@kilocode/app-shared/model-variants';
 import { useId, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Loader2, Plus, Bot, Pencil, ChevronDown, Info } from 'lucide-react';
@@ -286,7 +287,7 @@ function AgentForm({
         isFree: m.isFree,
         mayTrainOnYourPrompts: m.mayTrainOnYourPrompts,
         hasUserByokAvailable: m.hasUserByokAvailable,
-        variants: m.opencode?.variants ? Object.keys(m.opencode.variants) : undefined,
+        variants: getModelVariants(m.opencode) ? getModelVariantKeys(m.opencode) : undefined,
       })),
     [modelsData]
   );

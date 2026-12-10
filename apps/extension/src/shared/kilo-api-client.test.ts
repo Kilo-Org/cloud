@@ -152,6 +152,46 @@ describe('kilo API client', () => {
     ]);
   });
 
+  it('derives variants from reasoning options, falling back to explicit variants', () => {
+    expect(
+      parseKiloGatewayModelsResponse({
+        data: [
+          {
+            id: 'options-only',
+            name: 'Options Only',
+            opencode: {
+              ai_sdk_provider: 'anthropic',
+              reasoning_options: [{ type: 'effort', values: ['low', 'high', 'budget_tokens'] }],
+            },
+          },
+          {
+            id: 'options-win',
+            name: 'Options Win',
+            opencode: {
+              reasoning_options: [{ type: 'toggle' }],
+              variants: { high: {}, low: {} },
+            },
+          },
+          {
+            id: 'always-on',
+            name: 'Always On',
+            opencode: { reasoning_options: [] },
+          },
+          {
+            id: 'bad-options',
+            name: 'Bad Options',
+            opencode: { ai_sdk_provider: 7, reasoning_options: 'nope', variants: { medium: {} } },
+          },
+        ],
+      }).map(({ id, variants }) => ({ id, variants }))
+    ).toStrictEqual([
+      { id: 'always-on', variants: ['thinking'] },
+      { id: 'bad-options', variants: ['medium'] },
+      { id: 'options-only', variants: ['low', 'high'] },
+      { id: 'options-win', variants: ['instant', 'thinking'] },
+    ]);
+  });
+
   it('rejects malformed model responses', () => {
     expect(() => parseKiloGatewayModelsResponse({ data: {} })).toThrow(
       'Gateway models response did not include a model list.'

@@ -1,5 +1,6 @@
 'use client';
 
+import { getModelVariantKeys, getModelVariants } from '@kilocode/app-shared/model-variants';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Arrow as PopoverArrow } from '@radix-ui/react-popover';
@@ -224,7 +225,9 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
         isFree: model.isFree,
         mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
         hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
+        variants: getModelVariants(model.opencode)
+          ? getModelVariantKeys(model.opencode)
+          : undefined,
       })),
     [allModels]
   );

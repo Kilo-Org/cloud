@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { getModelVariants } from '@kilocode/app-shared/model-variants';
 import * as z from 'zod';
 import { promptText } from '../src/decider-prompt';
 import type { ProbeTranscript } from '../src/datasets/probe-transcripts';
@@ -64,6 +65,7 @@ const CatalogSchema = z.object({
         .object({
           prompt: z.string().nullish(),
           ai_sdk_provider: z.string().nullish(),
+          reasoning_options: z.array(z.unknown()).nullish(),
           variants: z
             .record(
               z.string(),
@@ -128,7 +130,7 @@ type VariantChoice = { variant: string | null; effort: string | null; rank: numb
 
 // The variant the capture drives: "high" when the model has it, else its highest effort.
 function variantChoice(model: CatalogModel): VariantChoice {
-  const variants = model.opencode?.variants ?? {};
+  const variants = getModelVariants(model.opencode) ?? {};
   const rated = Object.entries(variants).flatMap(([variant, value]) => {
     const effort = value.reasoning?.effort;
     if (!effort) return [];

@@ -1,5 +1,6 @@
 'use client';
 
+import { getModelVariantKeys, getModelVariants } from '@kilocode/app-shared/model-variants';
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useOrganizationDefaults } from '@/app/api/organizations/hooks';
@@ -66,7 +67,9 @@ export function useEnvironmentSetupAgent({
         isFree: model.isFree,
         mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
         hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
+        variants: getModelVariants(model.opencode)
+          ? getModelVariantKeys(model.opencode)
+          : undefined,
       })),
     [modelsData]
   );

@@ -1,5 +1,6 @@
 'use client';
 
+import { getModelVariantKeys, getModelVariants } from '@kilocode/app-shared/model-variants';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Check, Lock, RotateCcw } from 'lucide-react';
@@ -49,7 +50,9 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
         isFree: model.isFree,
         mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
         hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
+        variants: getModelVariants(model.opencode)
+          ? getModelVariantKeys(model.opencode)
+          : undefined,
       })),
     [modelsData]
   );

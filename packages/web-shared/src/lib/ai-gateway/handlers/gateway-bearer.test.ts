@@ -157,7 +157,7 @@ describe('legacy gateway organization header policy', () => {
   beforeEach(() => {
     legacyAuth.mockReset().mockResolvedValue(orgAuth);
     ssoStatus.mockReset().mockResolvedValue('required');
-    jest.mocked(after).mockClear();
+    jest.mocked(after).mockReset();
   });
 
   afterEach(() => {
@@ -248,6 +248,27 @@ describe('legacy gateway organization header policy', () => {
         message: 'Sign in again to use this organization.',
       });
     }
+  });
+
+  test.each(['allow', 'reject_all'])('%s keeps its decision when after throws', async policy => {
+    setPolicy(policy);
+    jest.mocked(after).mockImplementation(() => {
+      throw new Error('after was called outside a request scope');
+    });
+
+    for (const authenticate of [getGatewayCatalogAuth, getGatewayUserFromAuth]) {
+      const auth = await authenticate(legacyHeaders(ORG));
+      if (policy === 'allow') {
+        expect(auth).toBe(orgAuth);
+      } else {
+        expect(auth?.user).toBeNull();
+        expect(auth?.authFailedResponse?.status).toBe(403);
+        await expect(auth?.authFailedResponse?.json()).resolves.toMatchObject({
+          error: 'access_denied',
+        });
+      }
+    }
+    expect(ssoStatus).not.toHaveBeenCalled();
   });
 
   test.each(['reject_sso_orgs', 'reject_all'])(

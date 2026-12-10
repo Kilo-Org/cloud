@@ -101,6 +101,7 @@ import {
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  app_min_versions,
   auto_routing_custom_routers,
   blacklisted_domains,
   kilocode_users,
@@ -257,6 +258,13 @@ function signToken(
 describe('gateway models audience authentication', () => {
   beforeAll(async () => {
     fixture = await createUtsFixture([]);
+    await db.transaction(async tx => {
+      await tx.delete(app_min_versions);
+      await tx.insert(app_min_versions).values({
+        ios_min_version: '1.0.0',
+        android_min_version: '1.0.0',
+      });
+    });
   });
 
   afterEach(() => {

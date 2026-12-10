@@ -459,9 +459,16 @@ export async function refuseVerifiedLegacyGatewayOrganization(organizationId: st
     return ssoPolicy;
   };
   if (policy !== 'reject_sso_orgs') {
-    after(async () => {
-      await readSsoPolicy();
-    });
+    try {
+      after(async () => {
+        await readSsoPolicy();
+      });
+    } catch {
+      // Outside a Next.js request, record the observation without a policy read.
+      console.info(
+        JSON.stringify({ event: 'legacy_gateway_org_header', policy, ssoPolicy: 'not_checked' })
+      );
+    }
     if (policy === 'reject_all') {
       return refuse({
         status: 403,

@@ -1,7 +1,11 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { BLIND_WRITE_SLOT_TTL_MS } from '@kilocode/sts-contracts';
+import {
+  BLIND_WRITE_SLOT_TTL_MS,
+  SecretFolderSchema,
+  SecretKeySchema,
+} from '@kilocode/sts-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import AdminPage from '@/app/admin/components/AdminPage';
@@ -11,6 +15,19 @@ import { Input } from '@/components/ui/input';
 import { useTRPC } from '@/lib/trpc/utils';
 import { dotenvLine } from '@/lib/admin-secrets/dotenv';
 import { pruneSettledSlots, settledRequestIds } from '@/lib/admin-secrets/open-slots';
+import { formatSecretCrudRefusal, isPublicBrowserKey } from '@/lib/admin-secrets/creation-guidance';
+import {
+  hasEdgeWhitespace,
+  isWhitespaceOnlySecret,
+  resolveSecretValueForSubmit,
+} from '@/lib/admin-secrets/secret-value';
+import {
+  approverSubs,
+  formatSecretActor,
+  type SecretRequestActors,
+} from '@/lib/admin-secrets/request-actors';
+import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
+import { SecretCreationGuidance } from './SecretCreationGuidance';
 import {
   StepUpSignInAgainButton,
   reauthRequiredFromSearch,
@@ -37,6 +54,12 @@ const REASON_CODES = [
   'config_fix',
 ] as const;
 
+const VALIDATE_NON_RETRYABLE_CODES = [
+  'undeclared_in_production_policy',
+  'folder_not_canonical_owner',
+  'minting_folder_blocked',
+] as const;
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Request failed';
 }
@@ -44,6 +67,9 @@ function errorMessage(error: unknown): string {
 export default function AdminSecretsPage() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const permissions = useAdminPermissions();
+  const isNonSuperadmin = !(permissions.isPermissionResolved && permissions.isSuperadmin);
+  const canApprove = permissions.isPermissionResolved && permissions.isSuperadmin;
   const [tab, setTab] = useState<EnvTab>('dev');
   const [slots, setSlots] = useState<OpenSlots>({});
   const [reauthRequired, setReauthRequired] = useState(false);
@@ -215,9 +241,15 @@ export default function AdminSecretsPage() {
           </div>
         ) : null}
         {tab === 'dev' ? (
-          <DevTab onChanged={invalidateAll} />
+          <DevTab onChanged={invalidateAll} isNonSuperadmin={isNonSuperadmin} />
         ) : (
-          <ProdTab onChanged={invalidateAll} slots={slots} setSlots={setSlots} />
+          <ProdTab
+            onChanged={invalidateAll}
+            slots={slots}
+            setSlots={setSlots}
+            isNonSuperadmin={isNonSuperadmin}
+            canApprove={canApprove}
+          />
         )}
       </div>
     </AdminPage>
@@ -227,7 +259,9 @@ export default function AdminSecretsPage() {
 /**
  * Multiline-safe secret editor: a textarea (password inputs strip newlines, which would
  * corrupt PEM keys), masked with `-webkit-text-security` so it reads as dots while typing.
- * Dev may reveal while editing; the production blind write never reveals.
+ * Both dev and production inputs start masked and, with `allowReveal`, allow a local preview
+ * while typing so the user can verify what they pasted; stored production values still can
+ * never be read back here.
  */
 function MaskedSecretTextarea(props: {
   value: string;
@@ -261,11 +295,56 @@ function MaskedSecretTextarea(props: {
   );
 }
 
-function DevTab({ onChanged }: { onChanged: () => void }) {
+function SecretValueWhitespaceNotice(props: {
+  value: string;
+  keepExactWhitespace: boolean;
+  onKeepExactWhitespaceChange: (value: boolean) => void;
+}) {
+  if (!hasEdgeWhitespace(props.value)) {
+    return props.value.includes('\n') ? (
+      <p className="text-xs text-muted-foreground">
+        Multiline input normalizes pasted line endings to LF.
+      </p>
+    ) : null;
+  }
+  if (isWhitespaceOnlySecret(props.value)) {
+    return (
+      <p role="alert" className="text-xs text-red-700">
+        This value contains only whitespace and cannot be saved.
+      </p>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-1 text-xs text-amber-900">
+      <p>
+        {props.keepExactWhitespace
+          ? 'Leading or trailing whitespace will be kept on save (line endings normalize to LF).'
+          : 'Leading or trailing whitespace/newlines detected — will be trimmed on save (line endings normalize to LF).'}
+      </p>
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={props.keepExactWhitespace}
+          onChange={e => props.onKeepExactWhitespaceChange(e.target.checked)}
+        />
+        Keep leading/trailing whitespace
+      </label>
+    </div>
+  );
+}
+
+function DevTab({
+  onChanged,
+  isNonSuperadmin,
+}: {
+  onChanged: () => void;
+  isNonSuperadmin: boolean;
+}) {
   const trpc = useTRPC();
   const [folder, setFolder] = useState('/workloads/web');
   const [key, setKey] = useState('');
   const [value, setValue] = useState('');
+  const [keepExactWhitespace, setKeepExactWhitespace] = useState(false);
   const [revealed, setRevealed] = useState<string | null>(null);
   const [exportFolder, setExportFolder] = useState<string | null>(null);
   const [exported, setExported] = useState<string | null>(null);
@@ -276,11 +355,15 @@ function DevTab({ onChanged }: { onChanged: () => void }) {
       onSuccess: () => {
         toast.success('Dev secret written');
         setValue('');
+        setKeepExactWhitespace(false);
         onChanged();
       },
       onError: error => toast.error(errorMessage(error)),
     })
   );
+  useEffect(() => {
+    if (!hasEdgeWhitespace(value) || isWhitespaceOnlySecret(value)) setKeepExactWhitespace(false);
+  }, [value]);
   const remove = useMutation(
     trpc.admin.secrets.devDelete.mutationOptions({
       onSuccess: () => {
@@ -330,7 +413,13 @@ function DevTab({ onChanged }: { onChanged: () => void }) {
         onSubmit={event => {
           event.preventDefault();
           const exists = secrets.some(s => s.folder === folder && s.key === key);
-          write.mutate({ folder, key, value, operation: exists ? 'update' : 'create' });
+          const valueToSubmit = resolveSecretValueForSubmit(value, keepExactWhitespace);
+          write.mutate({
+            folder,
+            key,
+            value: valueToSubmit,
+            operation: exists ? 'update' : 'create',
+          });
         }}
       >
         <Input
@@ -345,17 +434,31 @@ function DevTab({ onChanged }: { onChanged: () => void }) {
           placeholder="MY_SECRET"
           aria-label="Key"
         />
-        <MaskedSecretTextarea
-          value={value}
-          onChange={setValue}
-          placeholder="Value"
-          label="Value"
-          allowReveal
-        />
-        <Button type="submit" disabled={write.isPending || key === '' || value === ''}>
+        <div className="flex flex-col gap-1">
+          <MaskedSecretTextarea
+            value={value}
+            onChange={setValue}
+            placeholder="Value"
+            label="Value"
+            allowReveal
+          />
+          <SecretValueWhitespaceNotice
+            value={value}
+            keepExactWhitespace={keepExactWhitespace}
+            onKeepExactWhitespaceChange={setKeepExactWhitespace}
+          />
+        </div>
+        <Button
+          type="submit"
+          disabled={write.isPending || key === '' || value === '' || isWhitespaceOnlySecret(value)}
+        >
           Create / update
         </Button>
       </form>
+      {isNonSuperadmin &&
+      (key.trim() === '' || !secrets.some(s => s.folder === folder && s.key === key)) ? (
+        <SecretCreationGuidance keyName={key} requireAttestation={false} />
+      ) : null}
 
       {list.isLoading ? <p>Loading dev secrets…</p> : null}
       {list.isError ? (
@@ -456,10 +559,14 @@ function ProdTab({
   onChanged,
   slots,
   setSlots,
+  isNonSuperadmin,
+  canApprove,
 }: {
   onChanged: () => void;
   slots: OpenSlots;
   setSlots: (updater: (previous: OpenSlots) => OpenSlots) => void;
+  isNonSuperadmin: boolean;
+  canApprove: boolean;
 }) {
   const trpc = useTRPC();
   const [folder, setFolder] = useState('/workloads/web');
@@ -467,11 +574,20 @@ function ProdTab({
   const [operation, setOperation] = useState<'create' | 'update' | 'delete'>('create');
   const [reasonCode, setReasonCode] = useState<(typeof REASON_CODES)[number]>('new_integration');
   const [ticketRef, setTicketRef] = useState('');
-  const [slotRequestId, setSlotRequestId] = useState<string | null>(null);
+  const [selectedSlot, setSelectedSlot] = useState<{
+    requestId: string;
+    slotToken: string;
+  } | null>(null);
+  const slotRequestId = selectedSlot?.requestId ?? null;
   const activeSlot = slotRequestId === null ? undefined : slots[slotRequestId];
   const slotToken =
-    activeSlot !== undefined && activeSlot.expiresAt > Date.now() ? activeSlot.slotToken : null;
+    activeSlot !== undefined &&
+    activeSlot.slotToken === selectedSlot?.slotToken &&
+    activeSlot.expiresAt > Date.now()
+      ? activeSlot.slotToken
+      : null;
   const [blindValue, setBlindValue] = useState('');
+  const [keepExactWhitespace, setKeepExactWhitespace] = useState(false);
   const [ackDuplicate, setAckDuplicate] = useState(false);
   const [stepUpNeeded, setStepUpNeeded] = useState(false);
   const [extraRequests, setExtraRequests] = useState<
@@ -480,12 +596,26 @@ function ProdTab({
   const [nextCursor, setNextCursor] = useState<string | null | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
   const queryClient = useQueryClient();
+  const [attestation, setAttestation] = useState<[boolean, boolean, boolean]>([
+    false,
+    false,
+    false,
+  ]);
+  const [extraActors, setExtraActors] = useState<SecretRequestActors>({});
+  const draftRef = useRef({ folder, key, operation });
+  draftRef.current = { folder, key, operation };
 
   // The draft belongs to one target: a new slot (or a different request) starts empty.
   useEffect(() => {
     setBlindValue('');
+    setKeepExactWhitespace(false);
     setAckDuplicate(false);
-  }, [slotRequestId]);
+  }, [slotRequestId, slotToken]);
+  useEffect(() => {
+    if (!hasEdgeWhitespace(blindValue) || isWhitespaceOnlySecret(blindValue)) {
+      setKeepExactWhitespace(false);
+    }
+  }, [blindValue]);
 
   const list = useQuery(trpc.admin.secrets.prodList.queryOptions());
   const requests = useQuery(trpc.admin.secrets.listRequests.queryOptions({}));
@@ -493,6 +623,7 @@ function ProdTab({
     onSuccess: () => {
       toast.success(message);
       setExtraRequests([]);
+      setExtraActors({});
       setNextCursor(undefined);
       onChanged();
     },
@@ -501,9 +632,64 @@ function ProdTab({
       toast.error(errorMessage(error));
     },
   });
+  const submitDone = onDone('Request submitted (0/1 approval)');
   const submit = useMutation(
-    trpc.admin.secrets.submitRequest.mutationOptions(onDone('Request submitted (0/1 approval)'))
+    trpc.admin.secrets.submitRequest.mutationOptions({
+      ...submitDone,
+      onSuccess: (_data, variables) => {
+        submitDone.onSuccess();
+        const draft = draftRef.current;
+        if (
+          draft.folder === variables.folder &&
+          draft.key === variables.key &&
+          draft.operation === variables.operation
+        ) {
+          setAttestation([false, false, false]);
+        }
+      },
+      onError: (error, variables) => {
+        if (error.message === 'uts_step_up_required') setStepUpNeeded(true);
+        toast.error(formatSecretCrudRefusal(errorMessage(error), variables.folder));
+      },
+    })
   );
+  useEffect(() => {
+    setAttestation([false, false, false]);
+  }, [operation, folder, key]);
+  const [debouncedTarget, setDebouncedTarget] = useState<{
+    folder: string;
+    key: string;
+  } | null>(null);
+  useEffect(() => {
+    if (operation !== 'create') {
+      setDebouncedTarget(null);
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedTarget({ folder, key }), 300);
+    return () => clearTimeout(timer);
+  }, [operation, folder, key]);
+  const validateEnabled =
+    operation === 'create' &&
+    debouncedTarget !== null &&
+    debouncedTarget.folder === folder &&
+    debouncedTarget.key === key &&
+    SecretFolderSchema.safeParse(folder).success &&
+    SecretKeySchema.safeParse(key).success &&
+    !isPublicBrowserKey(key);
+  const validate = useQuery({
+    ...trpc.admin.secrets.validate.queryOptions({
+      folder: debouncedTarget?.folder ?? folder,
+      key: debouncedTarget?.key ?? key,
+      operation,
+    }),
+    enabled: validateEnabled,
+    retry: false,
+  });
+  useEffect(() => {
+    if (validate.isError && errorMessage(validate.error) === 'uts_step_up_required') {
+      setStepUpNeeded(true);
+    }
+  }, [validate.isError, validate.error]);
   // While any slot is open, UTS approval navigation would abandon its one-shot token.
   const hasOpenSlot = Object.values(slots).some(slot => slot.expiresAt > Date.now());
   const approvalChallenge = useMutation(
@@ -521,8 +707,13 @@ function ProdTab({
   const executeDelete = useMutation(
     trpc.admin.secrets.executeDelete.mutationOptions({
       ...onDone('Delete executed'),
-      onError: error => {
-        toast.error(`${errorMessage(error)} — request state refreshed; do not retry blindly`);
+      onError: (error, variables) => {
+        if (errorMessage(error) === 'uts_step_up_required') setStepUpNeeded(true);
+        const targetFolder =
+          allRequests.find(request => request.id === variables.requestId)?.folder ?? '';
+        toast.error(
+          `${formatSecretCrudRefusal(errorMessage(error), targetFolder)} — request state refreshed; do not retry blindly`
+        );
         onChanged();
       },
     })
@@ -538,7 +729,7 @@ function ProdTab({
           ...previous,
           [variables.requestId]: { slotToken: data.slotToken, expiresAt },
         }));
-        setSlotRequestId(variables.requestId);
+        setSelectedSlot({ requestId: variables.requestId, slotToken: data.slotToken });
       },
       onError: error => toast.error(errorMessage(error)),
     })
@@ -547,13 +738,19 @@ function ProdTab({
     trpc.admin.secrets.executeWrite.mutationOptions({
       onSuccess: (_data, variables) => {
         toast.success('Blind write executed');
-        setBlindValue('');
         setSlots(previous => {
+          if (previous[variables.requestId]?.slotToken !== variables.slotToken) return previous;
           const next = { ...previous };
           delete next[variables.requestId];
           return next;
         });
-        setSlotRequestId(null);
+        setSelectedSlot(current =>
+          current !== null &&
+          current.requestId === variables.requestId &&
+          current.slotToken === variables.slotToken
+            ? null
+            : current
+        );
         onChanged();
       },
       onError: (error, variables) => {
@@ -563,12 +760,19 @@ function ProdTab({
         onChanged();
         if (message !== 'reference_not_allowed') {
           setSlots(previous => {
+            if (previous[variables.requestId]?.slotToken !== variables.slotToken) return previous;
             const next = { ...previous };
             delete next[variables.requestId];
             return next;
           });
           // A late error from an older form must not close the form another request opened.
-          setSlotRequestId(current => (current === variables.requestId ? null : current));
+          setSelectedSlot(current =>
+            current !== null &&
+            current.requestId === variables.requestId &&
+            current.slotToken === variables.slotToken
+              ? null
+              : current
+          );
         }
         toast.error(`${message} — request state refreshed; do not retry blindly`);
       },
@@ -583,12 +787,18 @@ function ProdTab({
     ],
     [requests.data, extraRequests]
   );
+  const allActors = useMemo<SecretRequestActors>(
+    () => ({ ...extraActors, ...requests.data?.actors }),
+    [requests.data?.actors, extraActors]
+  );
   // A revoked, expired or settled request leaves its cached token unspendable: drop it and
   // close its blind-write form, so `hasOpenSlot` no longer blocks other decisions.
   useEffect(() => {
     const settled = settledRequestIds(allRequests);
     setSlots(previous => pruneSettledSlots(previous, settled));
-    setSlotRequestId(current => (current !== null && settled.has(current) ? null : current));
+    setSelectedSlot(current =>
+      current !== null && settled.has(current.requestId) ? null : current
+    );
   }, [allRequests, setSlots]);
   const activeHasMore =
     nextCursor === undefined ? (requests.data?.activeHasMore ?? false) : nextCursor !== null;
@@ -604,6 +814,7 @@ function ProdTab({
         ...previous,
         ...(page.requests as unknown as Array<{ id: string } & Record<string, unknown>>),
       ]);
+      setExtraActors(previous => ({ ...previous, ...page.actors }));
       setNextCursor(page.activeHasMore ? page.activeCursor : null);
     } catch (error) {
       toast.error(errorMessage(error));
@@ -626,36 +837,6 @@ function ProdTab({
 
   return (
     <div className="flex flex-col gap-6">
-      <section>
-        <h3 className="font-semibold">Production inventory (metadata only — no reveal)</h3>
-        {list.isLoading ? <p>Loading production metadata…</p> : null}
-        {list.isError ? (
-          <p className="text-red-700">Failed to load: {errorMessage(list.error)}</p>
-        ) : null}
-        {secrets.length > 0 ? (
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr>
-                <th>Folder</th>
-                <th>Key</th>
-                <th>Version</th>
-                <th>Updated</th>
-              </tr>
-            </thead>
-            <tbody>
-              {secrets.map(secret => (
-                <tr key={`${secret.folder}/${secret.key}`} className="border-t">
-                  <td>{secret.folder}</td>
-                  <td className="font-mono">{secret.key}</td>
-                  <td>{secret.version}</td>
-                  <td>{secret.updatedAt ?? '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : null}
-      </section>
-
       <section>
         <h3 className="font-semibold">Request a production change</h3>
         <form
@@ -705,10 +886,73 @@ function ProdTab({
             aria-label="Ticket or PR reference"
             placeholder="PR#1234"
           />
-          <Button type="submit" disabled={submit.isPending || key === '' || ticketRef === ''}>
+          <Button
+            type="submit"
+            disabled={
+              submit.isPending ||
+              key === '' ||
+              ticketRef === '' ||
+              (operation === 'create' &&
+                (isPublicBrowserKey(key) || (isNonSuperadmin && !attestation.every(Boolean))))
+            }
+          >
             Submit for super-admin approval
           </Button>
         </form>
+        {operation === 'create' && isNonSuperadmin ? (
+          <SecretCreationGuidance
+            keyName={key}
+            requireAttestation={true}
+            attestation={attestation}
+            onAttestationChange={(index, checked) =>
+              setAttestation(previous => {
+                const next: [boolean, boolean, boolean] = [previous[0], previous[1], previous[2]];
+                if (index === 0) next[0] = checked;
+                else if (index === 1) next[1] = checked;
+                else if (index === 2) next[2] = checked;
+                return next;
+              })
+            }
+          />
+        ) : null}
+        {operation === 'create' && isPublicBrowserKey(key) && !isNonSuperadmin ? (
+          <p role="alert" className="text-red-700">
+            NEXT_PUBLIC_* variables are exposed to every browser visitor, so they are not secrets:
+            put them in Vercel environment variables instead of Infisical.
+          </p>
+        ) : null}
+        {validateEnabled ? (
+          validate.isLoading || validate.isFetching ? (
+            <p>Checking production policy…</p>
+          ) : validate.isError ? (
+            errorMessage(validate.error) === 'uts_step_up_required' ? (
+              <p role="alert" className="text-amber-900">
+                Policy check needs a fresh UTS passkey sign-in — re-authenticate with UTS passkey
+                below, then retry the check.
+              </p>
+            ) : VALIDATE_NON_RETRYABLE_CODES.some(code =>
+                errorMessage(validate.error).includes(code)
+              ) ? (
+              <p role="alert" className="text-red-700">
+                {formatSecretCrudRefusal(errorMessage(validate.error), folder)}
+              </p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-red-700">Policy check failed: {errorMessage(validate.error)}</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void validate.refetch()}
+                >
+                  Retry policy check
+                </Button>
+              </div>
+            )
+          ) : validate.isSuccess ? (
+            <p className="text-green-700">Policy check passed — key is declared for production</p>
+          ) : null
+        ) : null}
       </section>
 
       {stepUpNeeded ? (
@@ -728,7 +972,13 @@ function ProdTab({
 
       <section>
         <h3 className="font-semibold">Pending approvals</h3>
-        {pending.length === 0 ? <p>No pending requests.</p> : null}
+        {requests.isLoading ? <p>Loading requests…</p> : null}
+        {requests.isError ? (
+          <p className="text-red-700">Failed to load requests: {errorMessage(requests.error)}</p>
+        ) : null}
+        {!requests.isLoading && !requests.isError && pending.length === 0 ? (
+          <p>No pending requests.</p>
+        ) : null}
         {pending.map(request => (
           <div key={request.id} className="flex flex-wrap items-center gap-2 border-t py-2 text-sm">
             <span className="font-mono">
@@ -739,10 +989,19 @@ function ProdTab({
               approval · {request.status}
               {request.slotExpiresAt ? ` · slot until ${request.slotExpiresAt}` : ''}
             </span>
+            <span>Requested by {formatSecretActor(request.requesterSub, allActors)}</span>
+            {approverSubs(request).length > 0 ? (
+              <span>
+                Approved by{' '}
+                {approverSubs(request)
+                  .map(sub => formatSecretActor(sub, allActors))
+                  .join(', ')}
+              </span>
+            ) : null}
             <span className="text-xs">
               {request.reasonCode} · {request.ticketRef}
             </span>
-            {request.status === 'pending_approvals' ? (
+            {request.status === 'pending_approvals' && canApprove ? (
               <>
                 <Button
                   size="sm"
@@ -778,7 +1037,14 @@ function ProdTab({
             ) : null}
             {request.status === 'approved_awaiting_write' && request.operation !== 'delete' ? (
               slots[request.id] !== undefined && slots[request.id].expiresAt > Date.now() ? (
-                <Button size="sm" onClick={() => setSlotRequestId(request.id)}>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    const existing = slots[request.id];
+                    if (existing)
+                      setSelectedSlot({ requestId: request.id, slotToken: existing.slotToken });
+                  }}
+                >
                   Continue blind write (slot open)
                 </Button>
               ) : (
@@ -800,7 +1066,7 @@ function ProdTab({
                 Execute delete
               </Button>
             ) : null}
-            {request.status === 'approved_awaiting_write' ? (
+            {request.status === 'approved_awaiting_write' && canApprove ? (
               <Button
                 size="sm"
                 variant="destructive"
@@ -833,10 +1099,11 @@ function ProdTab({
             data-ph-no-capture
             onSubmit={event => {
               event.preventDefault();
+              const valueToSubmit = resolveSecretValueForSubmit(blindValue, keepExactWhitespace);
               executeWrite.mutate({
                 requestId: slotRequestId,
                 slotToken,
-                value: blindValue,
+                value: valueToSubmit,
                 acknowledgeDuplicateOfShared: ackDuplicate,
               });
             }}
@@ -852,10 +1119,17 @@ function ProdTab({
               · request {slotRequestId}
             </p>
             <MaskedSecretTextarea
+              key={`${slotRequestId}:${slotToken}`}
               value={blindValue}
               onChange={setBlindValue}
               placeholder="Paste the secret value"
               label="Secret value"
+              allowReveal
+            />
+            <SecretValueWhitespaceNotice
+              value={blindValue}
+              keepExactWhitespace={keepExactWhitespace}
+              onKeepExactWhitespaceChange={setKeepExactWhitespace}
             />
             <label className="flex gap-2 text-sm">
               <input
@@ -865,16 +1139,56 @@ function ProdTab({
               />
               Proceed even if a /shared secret already holds the same value
             </label>
-            <Button type="submit" disabled={blindValue === '' || executeWrite.isPending}>
+            <Button
+              type="submit"
+              disabled={
+                blindValue === '' || executeWrite.isPending || isWhitespaceOnlySecret(blindValue)
+              }
+            >
               Submit blind write (single use)
             </Button>
           </form>
         ) : null}
       </section>
+      <section>
+        <h3 className="font-semibold">Production inventory (metadata only — no reveal)</h3>
+        {list.isLoading ? <p>Loading production metadata…</p> : null}
+        {list.isError ? (
+          <p className="text-red-700">Failed to load: {errorMessage(list.error)}</p>
+        ) : null}
+        {secrets.length > 0 ? (
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr>
+                <th>Folder</th>
+                <th>Key</th>
+                <th>Version</th>
+                <th>Updated</th>
+              </tr>
+            </thead>
+            <tbody>
+              {secrets.map(secret => (
+                <tr key={`${secret.folder}/${secret.key}`} className="border-t">
+                  <td>{secret.folder}</td>
+                  <td className="font-mono">{secret.key}</td>
+                  <td>{secret.version}</td>
+                  <td>{secret.updatedAt ?? '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : null}
+      </section>
 
       <section>
         <h3 className="font-semibold">Audit history</h3>
-        {history.length === 0 ? <p>No completed requests yet.</p> : null}
+        {requests.isLoading ? <p>Loading requests…</p> : null}
+        {requests.isError ? (
+          <p className="text-red-700">Failed to load requests: {errorMessage(requests.error)}</p>
+        ) : null}
+        {!requests.isLoading && !requests.isError && history.length === 0 ? (
+          <p>No completed requests yet.</p>
+        ) : null}
         {history.map(request => (
           <div key={request.id} className="border-t py-1 text-sm">
             <span className="font-mono">
@@ -882,7 +1196,13 @@ function ProdTab({
             </span>{' '}
             · {request.status} · {request.reasonCode} · {request.ticketRef}
             {request.infisicalVersion !== null ? ` · v${request.infisicalVersion}` : ''}
-            {request.failureCode !== null ? ` · ${request.failureCode}` : ''}
+            {request.failureCode !== null ? ` · ${request.failureCode}` : ''} · Requested by{' '}
+            {formatSecretActor(request.requesterSub, allActors)}
+            {approverSubs(request).length > 0
+              ? ` · Approved by ${approverSubs(request)
+                  .map(sub => formatSecretActor(sub, allActors))
+                  .join(', ')}`
+              : ''}
           </div>
         ))}
       </section>

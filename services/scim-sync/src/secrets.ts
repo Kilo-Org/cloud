@@ -34,8 +34,9 @@ export type ScimSyncSecretsEnv = Partial<Record<ScimSyncSecretName, SecretBindin
 };
 
 /**
- * Production reads only STS. Local `development` reads `WORKOS_API_KEY` and `INTERNAL_API_SECRET`
- * from `env` bindings (`.dev.vars`) so standalone `wrangler dev` works without an STS broker.
+ * Production reads only STS. Local `development` reads a direct `env` binding (`.dev.vars`)
+ * when present so standalone `wrangler dev` works without an STS broker, and falls back to STS
+ * for `WORKOS_API_KEY` when only the STS binding is provided (e.g. integration harness).
  */
 export async function readScimSyncSecret(
   env: ScimSyncSecretsEnv,
@@ -44,8 +45,13 @@ export async function readScimSyncSecret(
 ): Promise<string> {
   if (env.ENVIRONMENT === 'development') {
     const value = env[name];
-    if (value === undefined) throw new Error(`${name} is not configured`);
-    return typeof value === 'string' ? value : value.get();
+    if (value !== undefined) {
+      return typeof value === 'string' ? value : value.get();
+    }
+    if (name === LEGACY_INTERNAL_API_SECRET) {
+      throw new Error(`${LEGACY_INTERNAL_API_SECRET} is not configured`);
+    }
+    return workerSecretsFor(env.STS).get(name, ctx);
   }
   if (name === LEGACY_INTERNAL_API_SECRET) {
     // Production pins the scoped token and no policy grants the shared secret; any other

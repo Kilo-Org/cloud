@@ -56,8 +56,8 @@ Keep publishers paused through cutover and post-deployment verification below.
 ## Automatic deployment preparation
 
 Normal CI runs the [same helper](scripts/provision-queues.mjs) before uploading the
-selected usage-ingest Worker. It reads production's top-level config or staging's
-config, verifies existing queues have explicit `jurisdiction: "eu"`, and creates
+production usage-ingest Worker. It reads production's top-level config,
+verifies existing queues have explicit `jurisdiction: "eu"`, and creates
 only missing members with that API field (DLQ first, with detail readback). Names
 alone do not prove jurisdiction. Unknown/wrong jurisdiction, incomplete/ambiguous
 lookup or API failures stop upload; reruns reuse compatible resources. The helper
@@ -119,10 +119,9 @@ even if an old relay file remains. Use a reviewed direct-writer source; this
 workflow does not deploy or fall back to the retired relay.
 
 For an authorized local production deployment, run
-`pnpm --filter cloudflare-usage-ingest exec node scripts/provision-queues.mjs production`
+`pnpm --filter cloudflare-usage-ingest queues:prepare:production`
 before `pnpm --filter cloudflare-usage-ingest exec wrangler deploy --experimental-provision=false`.
-Staging keeps `pnpm --filter cloudflare-usage-ingest queues:prepare` before its
-existing deployment commands. The helper requires an already injected
+The helper requires an already injected
 `CLOUDFLARE_API_TOKEN`; it does not load credentials/dotenv or log token/body values.
 Actual token permissions must support Queue reads/create/update/consumer removal and
 normal Worker deployment; account admin UI access is not required. See
@@ -152,7 +151,6 @@ To return to global, **retain the helper and deployment workflow** and restore
 only the four source/DLQ references for that environment:
 
 - Production: `usage-ingest-processing` / `usage-ingest-processing-dlq` at top-level.
-- Staging: `usage-ingest-processing-staging` / `usage-ingest-processing-dlq-staging`.
 
 Redeploy with that environment paused/drained. Preparation requires the original
 global pair to exist, detaches the EU consumer, then Wrangler reconnects global. Keep the

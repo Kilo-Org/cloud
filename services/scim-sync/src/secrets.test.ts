@@ -73,6 +73,17 @@ describe('readScimSyncSecret', () => {
     }
   );
 
+  it('reads WORKOS_API_KEY from STS in development when no direct binding is present', async () => {
+    const sts = stsBinding(okBundle({ WORKOS_API_KEY: 'bundle-workos' }));
+    const env = {
+      ENVIRONMENT: 'development',
+      STS: sts.binding,
+    };
+
+    expect(await readScimSyncSecret(env, 'WORKOS_API_KEY')).toBe('bundle-workos');
+    expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ WORKOS_API_KEY: 'bundle-internal' }));
     const env = { STS: sts.binding };

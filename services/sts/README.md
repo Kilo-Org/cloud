@@ -1889,9 +1889,11 @@ Rules the loader enforces (`src/policy/schema.ts`):
     permits granting `kilocode_app` even when `postgres` has `admin_option = false` (requiring
     `USAGE` for `REASSIGN OWNED`); on PG 16+, setup fails closed unless `postgres` holds `ADMIN` on
     `migration_role`.
-  - On **`uts`** (`sql/setup-lease-issuer-uts.sql`, PG 17): `kilo_lease_issuer` holds `CREATEROLE`
-    and `GRANT uts_owner TO kilo_lease_issuer WITH ADMIN TRUE, INHERIT FALSE, SET FALSE`, with no
-    temporary issuer grant (UTS migrations issue `SET LOCAL ROLE uts_owner` explicitly).
+  - On **`uts`** (`sql/setup-lease-issuer-uts.sql`, PG 17): `kilo_lease_issuer` has
+    `NOCREATEROLE`, no `uts_owner` membership, and no `TEMP` privilege. A postgres-owned
+    `SECURITY DEFINER` function creates and tracks each lease, granting the lease login `SET`
+    on `uts_owner` and direct ledger access. UTS migrations explicitly run
+    `SET LOCAL ROLE uts_owner`.
 - **`app` target (`sql/setup-lease-issuer-app.sql -v migration_role=kilocode_app`):** uses the
   existing `NOLOGIN` owner role (`kilocode_app` on staging and production) without changing the
   ownership or privileges of any existing app object. Setup fails closed unless `migration_role`

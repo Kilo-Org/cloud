@@ -801,6 +801,32 @@ describe('empty bundle objects', () => {
     ]);
   });
 
+  it('refills a legacy bundle at the same snapshot generation', async () => {
+    const manager = installManager({
+      secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'current-fixture')],
+    });
+    const generation = await runInDurableObject(getRefresherStub(env, config), async refresher => {
+      const snapshot = await refresher.buildBundleV2({ workload: 'o11y', fillId: 1 });
+      if (snapshot.status !== 'built') throw new Error('expected cached snapshot');
+      return snapshot.bundle.generation;
+    });
+    const stub = getBundleStub(env, config, 'o11y');
+    const old = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } });
+    const legacy = { ...old, policyHash: 'unprefixed-policy-hash', generation };
+    expect(await stub.putBundleV2(legacy)).toMatchObject({ status: 'stored' });
+    expect(await stub.putBundleV2({ ...old, generation: generation - 1 })).toEqual({
+      status: 'superseded',
+    });
+    expect(await stub.putBundleV2(legacy)).toEqual({ status: 'superseded' });
+
+    expect(await read(stub)).toMatchObject({
+      status: 'ok',
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'current-fixture', version: 1 } },
+    });
+    expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
+    expect(await stub.putBundleV2({ ...old, generation })).toEqual({ status: 'superseded' });
+  });
+
   it.each(['before dispatch', 'after commit', 'missing v2 method'] as const)(
     'does not replay a failed v2 fill: %s',
     async failure => {
@@ -843,13 +869,18 @@ describe('empty bundle objects', () => {
       });
       const stub = getBundleStub(env, config, 'o11y');
       const startedAt = Date.now();
+      const legacyGeneration = failure === 'before dispatch' ? 1 : undefined;
+      if (legacyGeneration !== undefined) {
+        const legacy = await workloadBundle({}, { policyHash: 'unprefixed-policy-hash' });
+        await stub.putBundleV2({ ...legacy, generation: legacyGeneration });
+      }
       const previousFillId = startedAt + 60_000;
       await runInDurableObject(stub, (_object, state) =>
         state.storage.kv.put('bundle-fill-id', previousFillId)
       );
 
       // One application attempt: the runtime owns retrying, and a fresh application retry would
-      // carry a new request identity. The failure reaches the read, which holds no copy.
+      // carry a new request identity. The failure reaches the read, which holds no usable copy.
       const first = await runInDurableObject(stub, (_object, state) =>
         new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
           'o11y',
@@ -869,7 +900,7 @@ describe('empty bundle objects', () => {
         await runInDurableObject(stub, (_object, state) =>
           state.storage.kv.get('bundle-generation')
         )
-      ).toBeUndefined();
+      ).toBe(legacyGeneration);
       expect((await auditRows(stub)).count).toBe(0);
 
       // The next read is a new logical fill with its own id, and it builds the bundle.

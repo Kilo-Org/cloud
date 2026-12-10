@@ -210,21 +210,26 @@ DO $$
 DECLARE
   pw text;
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
+  admin record;
 BEGIN
   IF session_user <> 'postgres' OR current_user <> 'postgres' THEN
     RAISE EXCEPTION 'setup-lease-issuer-uts.sql must be run as postgres, not %', session_user;
   END IF;
-  IF to_regrole('uts_owner') IS NULL THEN
+  IF pg_catalog.to_regrole('uts_owner') IS NULL THEN
     RAISE EXCEPTION 'uts_owner role does not exist; apply services/uts/migrations/0000_roles.sql first';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'postgres' AND rolcreaterole) THEN
+  SELECT rolsuper, rolcreaterole INTO STRICT admin
+  FROM pg_catalog.pg_roles WHERE rolname = current_user;
+  IF NOT (admin.rolsuper OR admin.rolcreaterole) THEN
     RAISE EXCEPTION 'postgres must have CREATEROLE to own the UTS lease helpers';
   END IF;
   IF pg_ver >= 160000 THEN
-    IF NOT pg_catalog.pg_has_role('postgres', 'uts_owner', 'SET') OR NOT EXISTS (
-      SELECT 1 FROM pg_catalog.pg_auth_members
-      WHERE roleid = 'uts_owner'::regrole AND member = 'postgres'::regrole AND admin_option
-    ) THEN
+    IF NOT admin.rolsuper AND (
+        NOT pg_catalog.pg_has_role('postgres', 'uts_owner', 'SET') OR NOT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_auth_members
+          WHERE roleid = 'uts_owner'::regrole AND member = 'postgres'::regrole AND admin_option
+        )
+      ) THEN
       RAISE EXCEPTION 'postgres must hold SET and ADMIN on uts_owner';
     END IF;
   ELSIF NOT pg_catalog.pg_has_role('postgres', 'uts_owner', 'USAGE') THEN
@@ -254,13 +259,13 @@ DECLARE
 BEGIN
   SELECT password INTO STRICT pw FROM kilo_mig_lease_secret;
   BEGIN
-    IF to_regrole('kilo_lease_issuer') IS NULL THEN
-      EXECUTE format(
+    IF pg_catalog.to_regrole('kilo_lease_issuer') IS NULL THEN
+      EXECUTE pg_catalog.format(
         'CREATE ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
         pw
       );
     ELSE
-      EXECUTE format(
+      EXECUTE pg_catalog.format(
         'ALTER ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
         pw
       );
@@ -290,6 +295,10 @@ BEGIN
     IF pg_catalog.pg_has_role('kilo_lease_issuer', 'uts_owner', 'MEMBER') THEN
       RAISE EXCEPTION 'kilo_lease_issuer still has membership in uts_owner';
     END IF;
+  END IF;
+  IF pg_catalog.has_database_privilege('kilo_lease_issuer', pg_catalog.current_database(), 'TEMP')
+  THEN
+    RAISE EXCEPTION 'kilo_lease_issuer must not hold TEMP on the UTS database';
   END IF;
 END
 $$;
@@ -334,12 +343,13 @@ CREATE TABLE IF NOT EXISTS kilo_mig_lease.lease_role (
 
 DO $$
 BEGIN
-  IF to_regprocedure('kilo_mig_lease.track_and_grant_uts_ledger(text)') IS NOT NULL AND EXISTS (
-    SELECT 1
-    FROM kilo_mig_lease.lease_role l
-    JOIN pg_catalog.pg_roles r ON r.oid = l.role
-    WHERE l.target = 'uts'
-  ) THEN
+  IF pg_catalog.to_regprocedure('kilo_mig_lease.track_and_grant_uts_ledger(text)') IS NOT NULL
+    AND EXISTS (
+      SELECT 1
+      FROM kilo_mig_lease.lease_role l
+      JOIN pg_catalog.pg_roles r ON r.oid = l.role
+      WHERE l.target = 'uts'
+    ) THEN
     RAISE EXCEPTION 'pause issuance and drop outstanding UTS migration leases before upgrading';
   END IF;
 END
@@ -415,7 +425,7 @@ BEGIN
   END IF;
 
   BEGIN
-    EXECUTE format(
+    EXECUTE pg_catalog.format(
       'CREATE ROLE %I LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 2 PASSWORD %L VALID UNTIL %L',
       username, password_verifier, valid_until
     );
@@ -430,9 +440,9 @@ BEGIN
   END;
 
   IF pg_ver >= 160000 THEN
-    EXECUTE format('GRANT uts_owner TO %I WITH SET TRUE, INHERIT FALSE', username);
+    EXECUTE pg_catalog.format('GRANT uts_owner TO %I WITH SET TRUE, INHERIT FALSE', username);
   ELSE
-    EXECUTE format('GRANT uts_owner TO %I', username);
+    EXECUTE pg_catalog.format('GRANT uts_owner TO %I', username);
   END IF;
 
   SELECT oid INTO STRICT lease_oid FROM pg_catalog.pg_roles WHERE rolname = username;
@@ -440,8 +450,10 @@ BEGIN
   VALUES (lease_oid, 'uts', 'uts_owner'::regrole);
 
   -- The UTS migrator resets to the lease login before recording an applied migration.
-  EXECUTE format('GRANT USAGE ON SCHEMA uts_migrations TO %I', username);
-  EXECUTE format('GRANT SELECT, INSERT ON TABLE uts_migrations.applied TO %I', username);
+  EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA uts_migrations TO %I', username);
+  EXECUTE pg_catalog.format(
+    'GRANT SELECT, INSERT ON TABLE uts_migrations.applied TO %I', username
+  );
 END
 $$;
 
@@ -455,11 +467,11 @@ BEGIN
   FROM kilo_mig_lease.lease_role l
   JOIN pg_catalog.pg_roles r ON r.oid = l.role
   WHERE l.target = 'uts' AND r.rolname = username AND NOT r.rolsuper;
-  IF NOT FOUND AND to_regrole(username) IS NOT NULL THEN
+  IF NOT FOUND AND pg_catalog.to_regrole(username) IS NOT NULL THEN
     RAISE EXCEPTION 'role % is not a tracked UTS migration lease', username;
   END IF;
   IF can_login THEN
-    EXECUTE format('ALTER ROLE %I NOLOGIN VALID UNTIL %L', username, '-infinity');
+    EXECUTE pg_catalog.format('ALTER ROLE %I NOLOGIN VALID UNTIL %L', username, '-infinity');
   END IF;
   PERFORM kilo_mig_lease.end_sessions(username);
 END
@@ -489,11 +501,11 @@ BEGIN
   END IF;
   PERFORM kilo_mig_lease.end_sessions(username);
   BEGIN
-    EXECUTE format('REVOKE uts_owner FROM %I', username);
+    EXECUTE pg_catalog.format('REVOKE uts_owner FROM %I', username);
     IF pg_ver >= 160000 THEN
-      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', username);
+      EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', username);
     ELSE
-      EXECUTE format('GRANT %I TO postgres', username);
+      EXECUTE pg_catalog.format('GRANT %I TO postgres', username);
     END IF;
     -- Older PostgreSQL 17 minor versions also require USAGE on the REASSIGN OWNED
     -- destination. Preserve the bootstrap's SET-only grant once cleanup is complete.
@@ -509,15 +521,15 @@ BEGIN
         GRANT uts_owner TO postgres WITH INHERIT TRUE, SET FALSE;
       END IF;
     END IF;
-    EXECUTE format('REASSIGN OWNED BY %I TO uts_owner', username);
+    EXECUTE pg_catalog.format('REASSIGN OWNED BY %I TO uts_owner', username);
     IF had_self_grant THEN
       REVOKE INHERIT OPTION FOR uts_owner FROM postgres GRANTED BY postgres;
     ELSIF had_self_grant = false THEN
       REVOKE uts_owner FROM postgres GRANTED BY postgres;
     END IF;
-    EXECUTE format('DROP OWNED BY %I', username);
+    EXECUTE pg_catalog.format('DROP OWNED BY %I', username);
     PERFORM kilo_mig_lease.end_sessions(username);
-    EXECUTE format('DROP ROLE %I', username);
+    EXECUTE pg_catalog.format('DROP ROLE %I', username);
   EXCEPTION WHEN OTHERS THEN
     RAISE WARNING 'UTS migration lease role % kept without login: %', username, SQLERRM;
     RETURN 'kept';

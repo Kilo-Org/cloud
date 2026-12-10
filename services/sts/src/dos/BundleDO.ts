@@ -195,8 +195,8 @@ export class BundleDO extends DurableObject<Env> {
     const policyPrefix = bundlePolicyHashPrefix(policy);
     let row = this.#readBundle();
     if (row === null || !row.policyHash.startsWith(policyPrefix)) {
-      const filled = await this.#fill(target.workload);
-      row = filled === 'retry_soon' ? null : (this.#readBundle() ?? filled);
+      const filled = await this.#fill(target.workload, policyPrefix);
+      row = this.#readBundle() ?? (filled === 'retry_soon' ? null : filled);
       if (row === null || !row.policyHash.startsWith(policyPrefix)) {
         return {
           status: 'unavailable',
@@ -357,17 +357,17 @@ export class BundleDO extends DurableObject<Env> {
     );
   }
 
-  /** Concurrent reads of an empty object share one fill. */
-  #fill(workload: string): Promise<BundleFill> {
+  /** Concurrent reads without a usable copy share one fill. */
+  #fill(workload: string, policyPrefix: string): Promise<BundleFill> {
     if (this.#pendingFill !== null) return this.#pendingFill;
-    const pending = this.#performFill(workload).finally(() => {
+    const pending = this.#performFill(workload, policyPrefix).finally(() => {
       this.#pendingFill = null;
     });
     this.#pendingFill = pending;
     return pending;
   }
 
-  async #performFill(workload: string): Promise<BundleFill> {
+  async #performFill(workload: string, policyPrefix: string): Promise<BundleFill> {
     try {
       const now = Date.now();
       const kv = this.ctx.storage.kv;
@@ -389,7 +389,8 @@ export class BundleDO extends DurableObject<Env> {
     } catch (error) {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
       // An interrupted fill is not a manager outage: tell the client to retry the cold fill soon.
-      return this.#readBundle() ?? 'retry_soon';
+      const row = this.#readBundle();
+      return row?.policyHash.startsWith(policyPrefix) ? row : 'retry_soon';
     }
   }
 
@@ -447,6 +448,17 @@ export class BundleDO extends DurableObject<Env> {
     return this.#db.select().from(schema.bundle).where(eq(schema.bundle.id, 1)).get() ?? null;
   }
 
+  #isSuperseded(row: BundleRow, fence: number | undefined, bundle: VersionedWorkloadBundle) {
+    if (fence === undefined || bundle.generation > fence) return false;
+    if (bundle.generation < fence) return true;
+
+    // The refresher can rebuild under the current policy from the same cached snapshot.
+    const policy = this.#policies.get(this.#config.environment, bundle.workload);
+    if (policy === null) return true;
+    const prefix = bundlePolicyHashPrefix(policy);
+    return row.policyHash.startsWith(prefix) || !bundle.policyHash.startsWith(prefix);
+  }
+
   async #writeBundle(bundle: VersionedWorkloadBundle): Promise<BundleWrite> {
     const keys = await this.#bundleKeys();
     const etag = await computeBundleEtag(
@@ -457,7 +469,7 @@ export class BundleDO extends DurableObject<Env> {
     );
     const beforeSeal = this.#readBundle();
     const fence = this.ctx.storage.kv.get<number>(BUNDLE_GENERATION_KEY);
-    if (beforeSeal !== null && fence !== undefined && bundle.generation <= fence) {
+    if (beforeSeal !== null && this.#isSuperseded(beforeSeal, fence, bundle)) {
       return { status: 'superseded', row: beforeSeal };
     }
     // Sealing yields, so fence the generation again once the row is ready to commit. A row whose
@@ -475,7 +487,7 @@ export class BundleDO extends DurableObject<Env> {
     return this.ctx.storage.transactionSync(() => {
       const existing = sealed === null ? beforeSeal : this.#readBundle();
       const currentFence = this.ctx.storage.kv.get<number>(BUNDLE_GENERATION_KEY);
-      if (existing !== null && currentFence !== undefined && bundle.generation <= currentFence) {
+      if (existing !== null && this.#isSuperseded(existing, currentFence, bundle)) {
         return { status: 'superseded', row: existing };
       }
       this.ctx.storage.kv.put(BUNDLE_GENERATION_KEY, bundle.generation);

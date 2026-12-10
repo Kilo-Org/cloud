@@ -479,6 +479,8 @@ export async function decideDeviceCode(
       }
     }
   }
+  if (!thirdParty && !(await grantIssuanceAllowed(tx, accountId, code.clientId)))
+    return 'grant_limit';
 
   const g = gatePasses;
   const {

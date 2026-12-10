@@ -26,10 +26,10 @@
     "logs": { "enabled": true, "invocation_logs": true },
     "traces": { "enabled": false },
   },
-  "logpush": true,
   "routes": [
     {
       "pattern": "internal-read-proxy.kiloapps.io",
+      "zone_name": "kiloapps.io",
       "custom_domain": true,
     },
   ],

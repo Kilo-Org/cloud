@@ -353,7 +353,9 @@ async function defaultPlacement(
         isEntitled = (await byocEntitlement(env, principal, provider)) !== null;
       } catch (error) {
         if (!(error instanceof V1Failure)) throw error;
-        unknown = true;
+        // Only a provider that could serve the size makes the answer retryable; an unknown
+        // lookup of an incompatible provider cannot change the outcome, so it stays definitive.
+        if (resolveAllocation(provider, size) !== null) unknown = true;
         continue;
       }
     }
@@ -438,6 +440,11 @@ export async function assertWorkspaceInputOwnership(
       environment.owner.type !== owner.type ||
       environment.owner.id !== owner.id
     ) {
+      logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+        reason: 'environment_access_denied',
+        reference: 'environment',
+        hasOrganization: principal.orgId !== null,
+      });
       throw forbidden(
         'environment_access_denied',
         'The environment is unavailable to this account'
@@ -449,6 +456,11 @@ export async function assertWorkspaceInputOwnership(
       await verifyProfileOwnership(db, input.profileId, owner);
     } catch (error) {
       if (error instanceof TRPCError && error.code === 'NOT_FOUND') {
+        logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+          reason: 'profile_access_denied',
+          reference: 'profile',
+          hasOrganization: principal.orgId !== null,
+        });
         throw forbidden('profile_access_denied', 'The profile is unavailable to this account');
       }
       throw error;

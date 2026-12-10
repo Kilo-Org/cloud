@@ -260,4 +260,20 @@ describe('the default provider of a new create', () => {
       code: 'unsupported_size',
     });
   });
+
+  it('ignores an unknown lookup of a provider that cannot serve the requested size', async () => {
+    const owner = { userId: 'user-default-medium-incompatible', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready')
+    );
+    vi.mocked(fetchByocVercelEnrollmentForUser).mockRejectedValueOnce(
+      new ByocCredentialResolverError()
+    );
+
+    // Vercel is unknown here, but it cannot serve `medium`; only a compatible unknown retries.
+    await expect(resolvePlacement(unmanagedEnv, owner, { size: 'medium' })).rejects.toMatchObject({
+      status: 403,
+      code: 'byoc_or_paid_compute_required',
+    });
+  });
 });

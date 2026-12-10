@@ -60,7 +60,7 @@ const snapshot = {
 function sessionStub(overrides: { states?: unknown; file?: unknown } = {}) {
   return {
     getWorktreeChangeStates: vi.fn(async () => overrides.states ?? { snapshot: null, states: [] }),
-    getWorktreeFile: vi.fn(async () => overrides.file),
+    getWorktreeFile: vi.fn(async (_input: Record<string, unknown>) => overrides.file),
   };
 }
 
@@ -208,18 +208,20 @@ describe('the captured change file read', () => {
   });
 
   it('answers a path outside the capture as not found and a missing capture as retryable', async () => {
-    useSessionStub(
-      sessionStub({
-        states: { snapshot, states: [] },
-        file: { status: 'no_longer_listed', currentRevision: 101 },
-      })
-    );
+    const missing = sessionStub({
+      states: { snapshot, states: [] },
+      file: { status: 'no_longer_listed', currentRevision: 101 },
+    });
+    useSessionStub(missing);
     await expect(
       readChangeFile(env, auth, worktreeId, repositoryWorkspace, {
         path: 'src/gone.ts',
         revision: 101,
       })
     ).rejects.toMatchObject({ status: 404, code: 'not_found' });
+    const [query] = missing.getWorktreeFile.mock.calls[0] ?? [];
+    expect(query).toEqual({ path: 'src/gone.ts', expectedRevision: 101 });
+    expect(Object.keys(query ?? {})).not.toContain('scope');
 
     useSessionStub(
       sessionStub({ states: { snapshot, states: [] }, file: { status: 'not_captured' } })
@@ -230,6 +232,29 @@ describe('the captured change file read', () => {
         revision: 101,
       })
     ).rejects.toMatchObject({ status: 409, code: 'changes_not_captured' });
+  });
+
+  it('passes a scope that differs from the stored file through to the capture', async () => {
+    const stub = sessionStub({
+      states: { snapshot, states: [] },
+      file: { status: 'no_longer_listed', currentRevision: 101 },
+    });
+    useSessionStub(stub);
+
+    // The stored file is uncommitted. A differing scope is passed through unchanged, so the
+    // capture identity does not match and the route reports the file as outside the capture.
+    await expect(
+      readChangeFile(env, auth, worktreeId, repositoryWorkspace, {
+        path: 'src/a.ts',
+        scope: 'against-base-branch',
+        revision: 9,
+      })
+    ).rejects.toMatchObject({ status: 404, code: 'not_found' });
+    expect(stub.getWorktreeFile).toHaveBeenCalledExactlyOnceWith({
+      path: 'src/a.ts',
+      scope: 'against-base-branch',
+      expectedRevision: 9,
+    });
   });
 });
 

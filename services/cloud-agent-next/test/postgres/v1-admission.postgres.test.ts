@@ -16,6 +16,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import type { WorkspaceSpecRecord } from '../../src/control-plane/sandbox/workspace-spec.js';
+import type * as DiagnosticsModule from '../../src/sandbox-control/diagnostics.js';
 import type { HonoContext } from '../../src/hono-context.js';
 import type { Env } from '../../src/types.js';
 import { resolvePlacement } from '../../src/v1/admission.js';
@@ -35,6 +36,12 @@ vi.mock('../../src/v1/admission.js', async importOriginal => {
   const original = await importOriginal<typeof Admission>();
   return { ...original, resolvePlacement: vi.fn(original.resolvePlacement) };
 });
+
+const diagnostics = vi.hoisted(() => ({ log: vi.fn() }));
+vi.mock('../../src/sandbox-control/diagnostics.js', async importOriginal => ({
+  ...(await importOriginal<typeof DiagnosticsModule>()),
+  logControlDiagnostic: diagnostics.log,
+}));
 
 const connectionString = process.env.POSTGRES_URL;
 if (
@@ -606,6 +613,15 @@ it('checks environment and profile ownership before claiming an operation', asyn
     expect(await foreignEnvironment.json()).toMatchObject({
       error: { code: 'environment_access_denied' },
     });
+    expect(diagnostics.log).toHaveBeenCalledWith(
+      'cloud_agent_sandbox_v1_admission_refused',
+      {
+        reason: 'environment_access_denied',
+        reference: 'environment',
+        hasOrganization: false,
+      },
+      'warn'
+    );
     const ownedProfile = await http(
       'POST',
       '/v1/sandboxes',
@@ -636,6 +652,15 @@ it('checks environment and profile ownership before claiming an operation', asyn
     );
     expect(foreignProfile.status).toBe(403);
     expect(await foreignProfile.json()).toMatchObject({ error: { code: 'profile_access_denied' } });
+    expect(diagnostics.log).toHaveBeenCalledWith(
+      'cloud_agent_sandbox_v1_admission_refused',
+      {
+        reason: 'profile_access_denied',
+        reference: 'profile',
+        hasOrganization: true,
+      },
+      'warn'
+    );
     expect(await client.db.select().from(operation_ledgers).where(ledgers())).toEqual([]);
     expect(register).not.toHaveBeenCalled();
   } finally {
@@ -646,6 +671,51 @@ it('checks environment and profile ownership before claiming an operation', asyn
     await client.db
       .delete(cloud_agent_environments)
       .where(eq(cloud_agent_environments.id, environment.id));
+  }
+});
+
+it('refuses an environment owned by another organization', async () => {
+  const otherOrgId = randomUUID();
+  await client.db.insert(organizations).values({ id: otherOrgId, name: 'Other tenant' });
+  const [environment] = await client.db
+    .insert(cloud_agent_environments)
+    .values({
+      owned_by_organization_id: otherOrgId,
+      name: 'Other environment',
+      platform: 'github',
+      repo_full_name: 'o/r',
+    })
+    .returning({ id: cloud_agent_environments.id });
+  try {
+    auth.principal.orgId = orgId;
+    const response = await http(
+      'POST',
+      '/v1/sandboxes',
+      { environmentId: environment.id },
+      'references'
+    );
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'environment_access_denied' },
+    });
+    expect(diagnostics.log).toHaveBeenCalledWith(
+      'cloud_agent_sandbox_v1_admission_refused',
+      {
+        reason: 'environment_access_denied',
+        reference: 'environment',
+        hasOrganization: true,
+      },
+      'warn'
+    );
+    expect(await client.db.select().from(operation_ledgers).where(ledgers())).toEqual([]);
+    expect(register).not.toHaveBeenCalled();
+  } finally {
+    auth.principal.orgId = null;
+    await client.db
+      .delete(cloud_agent_environments)
+      .where(eq(cloud_agent_environments.id, environment.id));
+    await client.db.delete(organizations).where(eq(organizations.id, otherOrgId));
   }
 });
 

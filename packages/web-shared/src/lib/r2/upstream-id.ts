@@ -70,7 +70,11 @@ export function createUpstreamIdArchive(usageId: string): UpstreamIdCapture | un
     logContext: { usageId },
     key: aiProviderMetadataKey(usageId),
     body: async () => {
-      upstreamId ??= await fallback.read();
+      if (upstreamId === undefined) {
+        // The rewrite may capture an id while this awaits, and that id wins.
+        const fallbackId = await fallback.read();
+        upstreamId ??= fallbackId;
+      }
       return upstreamId === undefined
         ? null
         : JSON.stringify({

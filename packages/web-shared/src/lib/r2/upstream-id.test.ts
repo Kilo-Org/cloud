@@ -96,6 +96,19 @@ describe('createUpstreamIdArchive', () => {
       expect(JSON.parse(fakeR2.objects.get(OBJECT_KEY) ?? '').upstream_id).toBe('gen-late');
     });
 
+    test('yields to an id the rewrite captures while the fallback is pending', async () => {
+      const capture = createUpstreamIdArchive(USAGE_ID);
+      const { promise, resolve } = Promise.withResolvers<string>();
+      capture?.captureUpstreamIdFallback(promise);
+      const upload = runScheduledUpload();
+      await new Promise(done => setImmediate(done));
+      capture?.captureUpstreamId('gen-from-rewrite');
+      resolve('gen-from-accounting');
+      await upload;
+
+      expect(JSON.parse(fakeR2.objects.get(OBJECT_KEY) ?? '').upstream_id).toBe('gen-from-rewrite');
+    });
+
     test('yields to an id the rewrite captured, without being awaited', async () => {
       const capture = createUpstreamIdArchive(USAGE_ID);
       capture?.captureUpstreamId('gen-from-rewrite');

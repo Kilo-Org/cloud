@@ -66,7 +66,11 @@ export function createAiProviderMetadataCapture(
         key: aiProviderMetadataKey(usageId),
         body: async () => {
           if (parsing) await Promise.race([parsing, vercel.completed]);
-          upstreamId ??= await upstreamIdFallback.read();
+          if (upstreamId === undefined) {
+            // The rewrite may capture an id while this awaits, and that id wins.
+            const fallbackId = await upstreamIdFallback.read();
+            upstreamId ??= fallbackId;
+          }
           const metadata = vercel.snapshot();
           const [enkrypt, failoverAttempts] = await Promise.all([
             readReport('Enkrypt report', enkryptReport),

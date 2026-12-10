@@ -514,6 +514,7 @@ export async function decideDeviceCode(
     // re-check the same organization, whichever scope the device requested.
     const ssoProof = consent.selectedSso ?? selectedSso;
     await createThirdPartyFamily(tx, {
+      refreshable: true,
       id: code.id,
       accountId,
       clientId: code.clientId,

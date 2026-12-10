@@ -1,10 +1,12 @@
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
+import { and, eq, exists, gt, isNull, or, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   authorizationCodes,
   deviceCodes,
   refreshGrants,
   thirdPartyGrantFamilies,
+  thirdPartyRefreshTokens,
 } from '../db/schema';
 
 const CODES_PER_ACCOUNT = 30;
@@ -14,6 +16,7 @@ const GRANTS_PER_CLIENT = 30;
 
 // Longer than any access token: a recently expired refresh credential can still need a feed row.
 export const grantFeedCutoff = sql`now() - interval '20 minutes'`;
+const bearerFeedCutoff = sql`${grantFeedCutoff} - make_interval(secs => ${UTS_ACCESS_TOKEN_LIFETIME_SECONDS})`;
 
 // Creation is serialized across clients and isolates. Revocation never needs these locks.
 async function lockIssuance(tx: UtsDb, accountId: string, kind: 'code' | 'grant'): Promise<void> {
@@ -80,14 +83,38 @@ export async function grantIssuanceAllowed(tx: UtsDb, accountId: string, clientI
       )
     )
     .limit(GRANTS_PER_ACCOUNT);
+  const family = thirdPartyGrantFamilies;
+  const token = thirdPartyRefreshTokens;
+  const activeApproval = exists(
+    tx
+      .select({ id: deviceCodes.id })
+      .from(deviceCodes)
+      .where(
+        and(
+          eq(deviceCodes.id, family.id),
+          eq(deviceCodes.status, 'approved'),
+          gt(deviceCodes.expiresAt, sql`now()`)
+        )
+      )
+  );
   const families = await tx
-    .select({ clientId: thirdPartyGrantFamilies.clientId })
-    .from(thirdPartyGrantFamilies)
+    .select({ clientId: family.clientId })
+    .from(family)
     .where(
       and(
-        eq(thirdPartyGrantFamilies.accountId, accountId),
-        eq(thirdPartyGrantFamilies.status, 'active'),
-        gt(thirdPartyGrantFamilies.expiresAt, grantFeedCutoff)
+        eq(family.accountId, accountId),
+        eq(family.status, 'active'),
+        gt(family.expiresAt, grantFeedCutoff),
+        or(
+          exists(
+            tx.select({ id: token.familyId }).from(token).where(eq(token.familyId, family.id))
+          ),
+          activeApproval,
+          and(
+            sql`'device_grant'::uts.auth_method <> all(${family.amr})`,
+            gt(family.createdAt, bearerFeedCutoff)
+          )
+        )
       )
     )
     .limit(GRANTS_PER_ACCOUNT);

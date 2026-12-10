@@ -1761,6 +1761,33 @@ describe('anonymous token endpoint limits', () => {
     expect((await submit(THIRD_PARTY, '192.0.2.22')).status).toBe(200);
     expect(grants.calls).toHaveLength(61);
   });
+
+  it('uses the same introspection limit before checking a first-party DPoP proof', async () => {
+    const grants = fakeGrants({ introspect: async () => ({ outcome: 'inactive' }) });
+    const deps = oauthDeps(grants.access);
+    const address = '192.0.2.23';
+    const headers = { 'CF-Connecting-IP': address };
+    const body = {
+      token: firstPartyRefreshToken(crypto.randomUUID(), randomCredential()),
+      client_id: 'kilo-cli',
+    };
+    const proof = await dpopProof(await dpopKey(), INTROSPECT_URL);
+    const first = await call(formRequest('/introspect', body, { ...headers, DPoP: proof }), deps);
+    expect(first.status).toBe(200);
+    for (let request = 0; request < 59; request++) {
+      const form = formRequest(
+        '/introspect',
+        { token: randomCredential(), client_id: THIRD_PARTY },
+        headers
+      );
+      expect((await call(form, deps)).status).toBe(200);
+    }
+
+    const limited = await call(formRequest('/introspect', body, headers), deps);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(grants.calls).toHaveLength(60);
+  });
 });
 
 describe('revocation endpoint', () => {

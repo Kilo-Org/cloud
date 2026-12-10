@@ -26,8 +26,8 @@ import { anonymousWriter } from './network';
  * autofill asks for one on every sign-in page view and ordinary page loads from a shared egress
  * must leave the button's 60 free; 30 create-card POSTs in a window of their own, so confirming a
  * sign-up never uses up a sign-in start; and two metadata fetches per IPv4 /24 or IPv6 /48,
- * separate from sign-in. Revocation and third-party introspection each get 60 requests per
- * writer before reaching the identity store, in separate windows.
+ * separate from sign-in. Revocation and introspection each get 60 requests per writer before
+ * reaching the identity store, in separate windows.
  * The count is plain data in the isolate, like the PAT miss limit:
  * a caller spread over many isolates gets more, which the rows' short lives, the store's
  * per-writer cap on pending device codes and the pruning of unconsented clients

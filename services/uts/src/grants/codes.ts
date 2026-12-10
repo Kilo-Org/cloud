@@ -488,6 +488,7 @@ export async function exchangeCode(
         code.selectedSsoConnection !== null &&
         code.selectedSsoOrganization !== null;
       await createThirdPartyFamily(tx, {
+        refreshable: activeConsent.refreshToken,
         id: grantId,
         accountId: code.accountId,
         clientId,

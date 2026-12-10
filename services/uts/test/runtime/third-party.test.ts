@@ -118,7 +118,6 @@ const activeClient = (fresh: boolean): Extract<CachedClient, { status: 'active' 
   etag: '"v1"',
   fetchedAt: '2026-01-01 00:00:00+00',
   fresh,
-  withinStaleGrace: true,
 });
 
 const metadataDocument = {
@@ -323,14 +322,13 @@ describe('the third-party client resolver', () => {
     expect(fetches).toBe(1);
   });
 
-  it('reserves revalidation capacity and only serves recently stale active clients', async () => {
+  it('reserves revalidation capacity but never serves expired metadata when capped', async () => {
     const newIds = ['one', 'two', 'three'].map(host => `https://${host}.example.com/client.json`);
     const newClient = 'https://four.example.com/client.json';
     const recentlyStale = activeClient(false);
     const store = fakeStore({
       readClient: async id => {
         if (id === CLIENT_ID || id.includes('standby.')) return recentlyStale;
-        if (id.includes('old.')) return { ...recentlyStale, withinStaleGrace: false };
         if (id.includes('blocked.')) return { status: 'blocked' };
         return null;
       },
@@ -355,12 +353,9 @@ describe('the third-party client resolver', () => {
     expect((await resolve(newClient, ADDRESS)).kind).toBe('rate_limited');
     expect((await resolve(CLIENT_ID, ADDRESS)).kind).toBe('client');
     expect(await resolve('https://standby.example.com/client.json', ADDRESS)).toEqual({
-      kind: 'client',
-      client: recentlyStale.record,
+      kind: 'rate_limited',
+      retryAfterSeconds: 60,
     });
-    expect((await resolve('https://old.example.com/client.json', ADDRESS)).kind).toBe(
-      'rate_limited'
-    );
     expect(await resolve('https://blocked.example.com/client.json', ADDRESS)).toEqual({
       kind: 'refused',
       reason: 'blocked',

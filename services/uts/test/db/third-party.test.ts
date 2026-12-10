@@ -8,10 +8,12 @@ import {
   UTS_GRANT_TYPES,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_SCOPE_REGISTRY,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { maintainRows } from '../../src/audit/outbox';
 import { createUtsDb, IdentityStore, type UtsDb } from '../../src/db/client';
 import { exchangeCode } from '../../src/grants/codes';
 import { maintainThirdPartyClients } from '../../src/grants/maintenance';
@@ -149,6 +151,78 @@ class ApprovalAfterPrefetch extends IdentityStore {
 }
 
 describe('third-party device approval and redemption', () => {
+  it('releases an expired approval slot and retires the family when cleaning up its code', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionTokenHash = await browserSession(accountId);
+    const clientId = await client(true);
+    const device = async () => {
+      const userCodeHash = randomBytes(32);
+      const deviceCodeHash = randomBytes(32);
+      expect(
+        await signIn.createDeviceCode({
+          deviceCodeHash,
+          userCodeHash,
+          clientId,
+          scopes: [SCOPE],
+          orgId: null,
+          network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
+        })
+      ).toMatchObject({ outcome: 'created' });
+      const pending = await signIn.readDeviceCode({
+        userCodeHash,
+        sessionTokenHash,
+        clientIp: null,
+        rpId: RP_ID,
+      });
+      if (pending.outcome !== 'pending_third_party') throw new Error('expected pending code');
+      return {
+        environment,
+        userCodeHash,
+        sessionTokenHash,
+        source: 'typed' as const,
+        clientIp: null,
+        approve: true,
+        deviceCodeId: pending.deviceCodeId,
+        thirdParty: { orgId: null, consent: [SCOPE], scopes: utsScopeEntry },
+      };
+    };
+    const abandoned = await device();
+    expect(await signIn.decideDeviceCode(abandoned)).toBe('approved');
+    await owner.query(
+      `INSERT INTO uts.third_party_grant_families
+         (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at)
+       SELECT account_id, client_id, consent_id, scopes, auth_time, '{passkey}', expires_at
+       FROM uts.third_party_grant_families CROSS JOIN generate_series(1, 29) WHERE id = $1`,
+      [abandoned.deviceCodeId]
+    );
+    const next = await device();
+    expect(await signIn.decideDeviceCode(next)).toBe('grant_limit');
+    const ageCode = (minutes: number) =>
+      owner.query(
+        `UPDATE uts.device_codes
+         SET created_at = now() - make_interval(mins => $2::int + 10),
+             expires_at = now() - make_interval(mins => $2::int),
+             approved_at = now() - make_interval(mins => $2::int + 9)
+         WHERE id = $1`,
+        [abandoned.deviceCodeId, minutes]
+      );
+    await ageCode(1);
+    expect(await signIn.decideDeviceCode(next)).toBe('approved');
+
+    await ageCode(61);
+    await maintainRows(new IdentityStore(app), 'sign_in_rows');
+    const states = await owner.query(
+      `SELECT family.status, code.id AS code, entry.id AS feed
+       FROM uts.third_party_grant_families AS family
+       LEFT JOIN uts.device_codes AS code ON code.id = family.id
+       LEFT JOIN uts.revocations AS entry
+         ON entry.kind = 'third_party_family' AND entry.subject_id = family.id::text
+       WHERE family.id = $1`,
+      [abandoned.deviceCodeId]
+    );
+    expect(states.rows).toEqual([{ status: 'revoked', code: null, feed: null }]);
+  });
+
   it.each(['refresh_token', 'device_code', 'withdrawal'] as const)(
     'ends the device family on %s',
     async action => {
@@ -640,6 +714,61 @@ it('issues no refresh token when grant_types omits refresh_token, and refuses re
       proof: null,
     })
   ).toMatchObject({ outcome: 'inactive' });
+});
+
+it('counts bearer-only grants only while their access credentials can still affect the feed', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const clientId = await client(false, [UTS_GRANT_TYPES.authorizationCode]);
+  const consent = await thirdParty.grantConsent({
+    environment,
+    sessionTokenHash,
+    clientId,
+    orgId: null,
+    scopes: [SCOPE],
+  });
+  if (consent.outcome !== 'granted') throw new Error('expected a granted consent');
+  const first = await consentCode(accountId, clientId, consent.consentId);
+  expect(await grants.exchangeCode(first)).toMatchObject({
+    outcome: 'issued',
+    refreshExpiresAt: null,
+  });
+  await owner.query(
+    `INSERT INTO uts.third_party_grant_families
+       (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at)
+     SELECT account_id, client_id, consent_id, scopes, auth_time, amr, expires_at
+     FROM uts.third_party_grant_families CROSS JOIN generate_series(1, 29) WHERE id = $1`,
+    [first.grantId]
+  );
+  const next = await consentCode(accountId, clientId, consent.consentId);
+  expect(await grants.exchangeCode(next)).toEqual({ outcome: 'grant_limit', feedEntries: [] });
+  await owner.query(
+    `UPDATE uts.third_party_grant_families SET created_at = now() - interval '45 minutes',
+       expires_at = now() + interval '89 days' WHERE consent_id = $1`,
+    [consent.consentId]
+  );
+  expect(await grants.exchangeCode(next)).toMatchObject({
+    outcome: 'issued',
+    refreshExpiresAt: null,
+  });
+  const { rows } = await owner.query(
+    `SELECT extract(epoch FROM expires_at - created_at)::int AS lifetime
+     FROM uts.third_party_grant_families WHERE id = $1`,
+    [next.grantId]
+  );
+  expect(rows).toEqual([{ lifetime: 660 }]);
+
+  const withdrawn = await thirdParty.withdrawConsent({
+    environment,
+    sessionTokenHash,
+    consentId: consent.consentId,
+  });
+  expect(withdrawn).toMatchObject({
+    outcome: 'withdrawn',
+    feedEntries: expect.arrayContaining([
+      expect.objectContaining({ id: next.grantId, kind: 'third_party_family' }),
+    ]),
+  });
 });
 
 async function consentCode(

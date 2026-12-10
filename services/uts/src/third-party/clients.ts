@@ -10,8 +10,8 @@ import type { CachedClient, ThirdPartyAccess, ThirdPartyClientRecord } from './s
 
 /**
  * The third-party client a request names (design 5.9). The identity store caches each Client ID
- * Metadata Document for its HTTP cache time; a stale copy is revalidated before the client is
- * served unless fetch admission fails inside its short grace. A blocked client is never served.
+ * Metadata Document for its HTTP cache time. An expired copy must be revalidated before the
+ * client is served. A blocked client is never served.
  *
  * Each isolate fetches one document at a time per client id, and after a failed fetch it does not
  * fetch that id again for 60 seconds, doubling per consecutive failure up to an hour, so a client
@@ -169,11 +169,7 @@ export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClient
         budgetCheck.status === 'spent'
           ? budgetCheck.retryAfterSeconds
           : deps.fetchRetryAfter(address);
-      if (retryAfter !== null) {
-        return cached?.withinStaleGrace
-          ? served(cached)
-          : { kind: 'rate_limited', retryAfterSeconds: retryAfter };
-      }
+      if (retryAfter !== null) return { kind: 'rate_limited', retryAfterSeconds: retryAfter };
       deps.budget.take(now, known);
       const started = refresh(deps, clientId, cached);
       deps.inFlight.set(clientId, started);

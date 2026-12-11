@@ -58,7 +58,6 @@ import {
   kiloclaw_instances,
   kiloclaw_subscriptions,
   microdollar_usage,
-  microdollar_usage_daily,
 } from '@kilocode/db/schema';
 import {
   KiloPassCadence,
@@ -97,6 +96,8 @@ import {
 } from '@kilocode/web-shared/lib/kilo-pass/issuance';
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
+import { readProfileUsage } from '@/lib/profile-usage';
+import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
 import { timedUsageQuery } from '@/lib/usage-query';
 import {
   billingHistoryResponseSchema,
@@ -1325,32 +1326,41 @@ export const kiloPassRouter = createTRPCRouter({
   getAverageMonthlyUsageLast3Months: baseProcedure
     .output(GetAverageMonthlyUsageLast3MonthsOutputSchema)
     .query(async ({ ctx }) => {
-      const result = await timedUsageQuery(
+      const now = dayjs().utc();
+      const since = now.subtract(3, 'months').startOf('day');
+      const coverage = await getUsageCoverage();
+      // Allow the usual few hours of rollup lag, but never recommend a tier from partial history.
+      if (
+        !coverage ||
+        since.isBefore(coverage.startDate) ||
+        now.subtract(8, 'hours').isAfter(coverage.endDate)
+      ) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Three months of usage history are temporarily unavailable',
+        });
+      }
+
+      const usage = await timedUsageQuery(
         {
           db: readDb,
           route: 'kiloPass.getAverageMonthlyUsageLast3Months',
           queryLabel: 'kilo_pass_avg_3mo_usage',
           scope: 'user',
           period: '3months',
+          snapshot: true,
         },
         tx =>
-          tx
-            .select({
-              totalCost_mUsd: sql<unknown>`COALESCE(${sum(microdollar_usage_daily.total_cost_microdollars)}, 0)`,
-            })
-            .from(microdollar_usage_daily)
-            .where(
-              and(
-                eq(microdollar_usage_daily.kilo_user_id, ctx.user.id),
-                isNull(microdollar_usage_daily.organization_id),
-                sql`${microdollar_usage_daily.usage_date} >= (CURRENT_DATE - INTERVAL '3 months')::date`
-              )
-            )
+          readProfileUsage(tx, {
+            userId: ctx.user.id,
+            scope: { kind: 'personal' },
+            since: since.toISOString(),
+            groupBy: {},
+            coverage,
+          })
       );
 
-      const totalCostRaw = Number(result[0]?.totalCost_mUsd);
-      const totalCost_mUsd = isNaN(totalCostRaw) ? 0 : totalCostRaw;
-
+      const totalCost_mUsd = usage.reduce((total, day) => total + day.total_cost, 0);
       const averageMonthlyUsageUsd = roundToCents(fromMicrodollars(totalCost_mUsd) / 3);
       return { averageMonthlyUsageUsd };
     }),

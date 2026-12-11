@@ -27,6 +27,7 @@ import type { UpstreamIdCapture } from '@kilocode/web-shared/lib/r2/upstream-id'
 import { rewriteModelResponse_ChatCompletions } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.chatCompletions';
 import { rewriteModelResponse_Messages } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.messages';
 import { rewriteModelResponse_Responses } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.responses';
+import { rewriteModelResponse_GenerateContent } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.generateContent';
 
 export type RequestLoggingParams = {
   /** The `microdollar_usage` id of the request, which is also the log row id. */
@@ -237,6 +238,17 @@ export async function rewriteModelResponse({
   }
   if (kind === 'responses') {
     return rewriteModelResponse_Responses({
+      response,
+      usageContext,
+      responseIds,
+      capture,
+      reasoningEffort,
+      vercelRequestId,
+      keepAliveUntilFirstByte,
+    });
+  }
+  if (kind === 'generate_content') {
+    return rewriteModelResponse_GenerateContent({
       response,
       usageContext,
       responseIds,

@@ -1,4 +1,4 @@
-export const USER_DELETION_CATALOG_VERSION = 2;
+export const USER_DELETION_CATALOG_VERSION = 4;
 export const USER_DELETION_ID_ONLY_CATALOG_VERSION = 3;
 export const USER_DELETION_MAX_ORDINARY_ATTEMPTS = 8;
 export const USER_DELETION_RETRY_BASE_MS = 60_000;
@@ -31,4 +31,5 @@ export const USER_DELETION_PYLON_REPLY_HTML =
 export const USER_DELETION_PYLON_API_BASE = 'https://api.usepylon.com';
 export const USER_DELETION_CUSTOMERIO_TRACK_BASE = 'https://track.customer.io';
 export const USER_DELETION_DEFAULT_POSTHOG_HOST = 'https://us.posthog.com';
+export const USER_DELETION_DEFAULT_ITERABLE_API_BASE = 'https://api.iterable.com';
 export const USER_DELETION_SUBSTACK_PAGE_SIZE = 50;

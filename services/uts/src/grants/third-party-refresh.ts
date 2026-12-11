@@ -15,6 +15,7 @@ import {
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityForBoundRow,
   browserSessionSatisfiesOrgSsoById,
   orgAuthorityRole,
   selectedOrgAuthorityIsCurrent,
@@ -191,6 +192,7 @@ export async function refreshThirdParty(
     grant.scopes[0] === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
   ) {
     if (input.selectedMcpEnabled !== true) return { outcome: 'invalid_scope', feedEntries: [] };
+    authorityForBoundRow(grant.orgId, authority);
     if (
       !(await selectedOrgMcpGrantIsCurrent(
         tx,
@@ -206,11 +208,15 @@ export async function refreshThirdParty(
   }
   if (!grant.live || grant.clientId !== input.clientId)
     return { outcome: 'invalid_grant', feedEntries: [] };
+  authorityForBoundRow(grant.orgId, authority);
   if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority)))
     return { outcome: 'invalid_grant', feedEntries: [] };
   const role = orgAuthorityRole(authority);
   const chosen = selectTokenScopes(grant.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
+  // Under the family lock: a token rotated moments ago waits, and keeps working once it may.
+  if (grant.rotationRetryAfter !== null)
+    return { outcome: 'slow_down', retryAfterSeconds: grant.rotationRetryAfter };
 
   await tx.insert(thirdPartyRotatedTokens).values({
     tokenKey: sql`encode(substring(${input.tokenHash}::bytea FROM 1 FOR 16), 'hex')::uuid`,

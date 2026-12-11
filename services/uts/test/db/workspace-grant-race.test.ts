@@ -2,7 +2,11 @@ import { WorktreeGrantBindingSchema } from '@kilocode/worker-utils/worktree-runt
 import { WorkspaceParentBindingSchema } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
-import { sidebarGrant, worktreeGrant } from '../../src/exchange/workspace-grant-store';
+import {
+  revokeWorktreeGrant,
+  sidebarGrant,
+  worktreeGrant,
+} from '../../src/exchange/workspace-grant-store';
 import { insertAccount, insertBrowserSession, randomHash, TestDatabase } from './harness';
 
 const environment = 'development';
@@ -109,14 +113,7 @@ it('serializes workspace retirement against renewal and derivation on two connec
       "SELECT pg_advisory_xact_lock(hashtextextended('worktree_runtime_grant:' || $1::uuid::text, 0))",
       [destination.grantId]
     );
-    const stop = worktreeGrant(
-      storeA,
-      environment,
-      { action: 'revoke', binding },
-      destination,
-      null,
-      null
-    );
+    const stop = revokeWorktreeGrant(storeA, binding);
     let renewal: Promise<unknown> | undefined;
     try {
       await blocked(pa);
@@ -132,7 +129,8 @@ it('serializes workspace retirement against renewal and derivation on two connec
     } finally {
       await owner.query('ROLLBACK');
     }
-    expect(await stop).toBeNull();
+    // The revoke answers the entry its tombstone wrote, for the route to publish before its 204.
+    expect(await stop).toMatchObject([{ kind: 'workflow_grant', id: destination.grantId }]);
     expect(await renewal).toBeNull();
 
     await owner.query('BEGIN');

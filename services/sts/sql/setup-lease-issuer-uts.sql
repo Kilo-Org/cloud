@@ -300,9 +300,79 @@ BEGIN
   THEN
     RAISE EXCEPTION 'kilo_lease_issuer must not hold TEMP on the UTS database';
   END IF;
+  IF pg_catalog.current_setting('max_prepared_transactions')::int <> 0 THEN
+    RAISE EXCEPTION 'max_prepared_transactions must be 0 so revocation cannot be bypassed by prepared transactions';
+  END IF;
+  IF pg_catalog.has_database_privilege('public', pg_catalog.current_database(), 'CREATE') THEN
+    RAISE EXCEPTION 'PUBLIC holds CREATE on UTS database %', pg_catalog.current_database();
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_default_acl d
+    CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) acl
+    WHERE acl.grantee = 0
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC appears in pg_default_acl on UTS database';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_namespace n
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))
+    ) acl
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND n.nspname NOT LIKE 'pg_toast%'
+      AND n.nspname NOT LIKE 'pg_temp%'
+      AND acl.grantee = 0
+      AND NOT (n.nspname IN ('public', 'pgsodium') AND acl.privilege_type = 'USAGE')
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC holds unexpected schema privilege on UTS database';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))
+    ) acl
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND n.nspname NOT LIKE 'pg_toast%'
+      AND n.nspname NOT LIKE 'pg_temp%'
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND acl.grantee = 0
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC holds relation privilege on UTS database';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))
+    ) acl
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND n.nspname NOT LIKE 'pg_toast%'
+      AND n.nspname NOT LIKE 'pg_temp%'
+      AND p.prosecdef
+      AND acl.grantee = 0
+      AND NOT (
+        n.nspname = 'pgsodium'
+        AND p.oid::regprocedure::text IN (
+          'pgsodium.create_key(pgsodium.key_type,text,bytea,bytea,uuid,bytea,timestamp with time zone,text)',
+          'pgsodium.disable_security_label_trigger()',
+          'pgsodium.enable_security_label_trigger()',
+          'pgsodium.get_key_by_id(uuid)',
+          'pgsodium.get_key_by_name(text)',
+          'pgsodium.get_named_keys(text)',
+          'pgsodium.mask_role(regrole,text,text)',
+          'pgsodium.update_mask(oid,boolean)'
+        )
+      )
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC can execute SECURITY DEFINER function on UTS database';
+  END IF;
 END
 $$;
-
 -- Keep issuer statements out of server logs when permitted.
 DO $$
 BEGIN
@@ -470,6 +540,7 @@ BEGIN
   IF NOT FOUND AND pg_catalog.to_regrole(username) IS NOT NULL THEN
     RAISE EXCEPTION 'role % is not a tracked UTS migration lease', username;
   END IF;
+  PERFORM kilo_mig_lease.end_sessions(username);
   IF can_login THEN
     EXECUTE pg_catalog.format('ALTER ROLE %I NOLOGIN VALID UNTIL %L', username, '-infinity');
   END IF;

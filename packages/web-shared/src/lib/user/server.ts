@@ -64,9 +64,11 @@ import {
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { actionClassForRoute } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 import {
+  freshUtsSessionStepUpState,
   stepUpRefusalPayload,
   stepUpRequirement,
 } from '@kilocode/web-shared/lib/admin/step-up-guard';
+import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import {
   admitStaff,
@@ -499,10 +501,14 @@ async function resolveUtsBrowserSession(
       }
       if (touched.kind === 'ended') return ended('pending');
     }
+    const utsPasskeyVerifiedAt = session.amr.includes('passkey')
+      ? new Date(session.auth_time * 1000)
+      : undefined;
     return {
       auth: {
         ...auth,
         browserSessionFamily: 'uts',
+        ...(utsPasskeyVerifiedAt === undefined ? {} : { utsPasskeyVerifiedAt }),
         ...(session.sso_organization === undefined
           ? {}
           : { browserSessionSsoOrganization: session.sso_organization }),
@@ -952,6 +958,7 @@ export type GetAuthResponse =
        */
       sessionCheckUnavailable?: { retryAfterSeconds: number | null };
       browserSessionFamily?: undefined;
+      utsPasskeyVerifiedAt?: undefined;
       browserSessionSsoOrganization?: undefined;
       browserSessionSsoRequired?: true;
       scopedUtsBrowserSession?: undefined;
@@ -1020,9 +1027,10 @@ export type GetAuthResponse =
       sessionCheckUnavailable?: undefined;
       /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
       browserSessionFamily?: 'uts';
+      /** UTS-verified passkey `auth_time` when the live UTS browser session `amr` includes `'passkey'`. */
+      utsPasskeyVerifiedAt?: Date;
       /** The WorkOS organization attested by the live UTS session, independent of email domain. */
       browserSessionSsoOrganization?: string;
-      browserSessionSsoRequired?: undefined;
       /** Set only when the current scoped authority supplied the authenticated UTS credential. */
       scopedUtsBrowserSession?: true;
       /**
@@ -1143,16 +1151,17 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
         ip: clientIpFromHeaders(headersList),
       });
 
-    let admitted: StaffAdmissionResult;
-    try {
-      admitted = await admitStaff({
-        user: admin,
+    let activeResult = result;
+    const runAdmission = async (currentResult: Extract<GetAuthResponse, { user: User }>) =>
+      admitStaff({
+        user: currentResult.user,
         // An admin browser session read its row from the primary (see
         // `resolveUserFromAuth`), so the admission reuses it.
-        primaryUser: isBearer ? undefined : admin,
+        primaryUser: isBearer ? undefined : currentResult.user,
         credential,
-        webSessionId: result.webSessionId,
-        webSessionPepper: result.webSessionPepper,
+        webSessionId: currentResult.webSessionId,
+        webSessionPepper: currentResult.webSessionPepper,
+        utsPasskeyVerifiedAt: currentResult.utsPasskeyVerifiedAt,
         headers: headersList,
         surface,
         route,
@@ -1160,6 +1169,29 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
         actionClass,
         proof: requestProof(opts.requestTarget, targetKind),
       });
+    let admitted: StaffAdmissionResult;
+    try {
+      admitted = await runAdmission(activeResult);
+      // Returning from UTS `/signin/passkey/step-up` may land on a warm isolate holding a 30s
+      // pre-step-up cached read. Re-read UTS authoritatively once before refusing step-up.
+      if (
+        !admitted.ok &&
+        admitted.refusal.kind === 'step_up' &&
+        activeResult.browserSessionFamily === 'uts' &&
+        !isOperationStepUpClass(actionClass) &&
+        freshUtsSessionStepUpState(activeResult.utsPasskeyVerifiedAt, actionClass) === null
+      ) {
+        const refreshed = await resolveUserFromAuth(opts, headersList, true);
+        if (
+          refreshed.user &&
+          refreshed.user.id === activeResult.user.id &&
+          refreshed.webSessionId === activeResult.webSessionId &&
+          freshUtsSessionStepUpState(refreshed.utsPasskeyVerifiedAt, actionClass) !== null
+        ) {
+          activeResult = refreshed;
+          admitted = await runAdmission(activeResult);
+        }
+      }
     } catch (error) {
       // Fail closed. Only the proof check can throw here, after the role and
       // network checks passed: the step-up guard converts evaluation failures
@@ -1185,9 +1217,9 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
     emitAdminGuard();
     if (!admitted.ok) {
       emitBearerDenied();
-      return staffRefusalAuthFailure(admitted.refusal, result);
+      return staffRefusalAuthFailure(admitted.refusal, activeResult);
     }
-    return { ...result, user: admitted.admission.user, credential };
+    return { ...activeResult, user: admitted.admission.user, credential };
   }
 
   if (result.user) {
@@ -1361,27 +1393,53 @@ export async function requireStaffAuthorityForRequest(
   }
 ): Promise<GetAuthResponse> {
   const headersList = params.requestHeaders ?? (await headers());
-  const admitted = await admitStaff({
-    user: auth.user,
-    credential: auth.credential,
-    webSessionId: auth.webSessionId,
-    webSessionPepper: auth.webSessionPepper,
-    headers: headersList,
-    surface: params.surface ?? 'rest',
-    route: routeFromHeaders(headersList),
-    method: methodFromHeaders(headersList, params.requestMethod),
-    actionClass: params.actionClass,
-    proof: { kind: 'request', target: params.target, authorize: params.authorize },
-    // `auth` came from the request's shared session read; staff authority asks the issuer.
-    freshSession: () =>
-      freshStaffSessionRefusal({
-        userId: auth.user.id,
-        credential: auth.credential,
-        headers: headersList,
-      }),
-  });
+  const run = (passkeyAt: Date | undefined) =>
+    admitStaff({
+      user: auth.user,
+      credential: auth.credential,
+      webSessionId: auth.webSessionId,
+      webSessionPepper: auth.webSessionPepper,
+      utsPasskeyVerifiedAt: passkeyAt,
+      headers: headersList,
+      surface: params.surface ?? 'rest',
+      route: routeFromHeaders(headersList),
+      method: methodFromHeaders(headersList, params.requestMethod),
+      actionClass: params.actionClass,
+      proof: { kind: 'request', target: params.target, authorize: params.authorize },
+      // `auth` came from the request's shared session read; staff authority asks the issuer.
+      freshSession: () =>
+        freshStaffSessionRefusal({
+          userId: auth.user.id,
+          credential: auth.credential,
+          headers: headersList,
+        }),
+    });
+  let activePasskeyAt = auth.utsPasskeyVerifiedAt;
+  let admitted = await run(activePasskeyAt);
+  if (
+    !admitted.ok &&
+    admitted.refusal.kind === 'step_up' &&
+    auth.browserSessionFamily === 'uts' &&
+    auth.webSessionId &&
+    !isOperationStepUpClass(params.actionClass) &&
+    freshUtsSessionStepUpState(activePasskeyAt, params.actionClass) === null
+  ) {
+    const refreshed = await refreshUtsPasskeyVerifiedAt(
+      headersList,
+      auth.user.id,
+      auth.webSessionId
+    );
+    if (freshUtsSessionStepUpState(refreshed, params.actionClass) !== null) {
+      activePasskeyAt = refreshed ?? undefined;
+      admitted = await run(activePasskeyAt);
+    }
+  }
   if (!admitted.ok) return staffRefusalAuthFailure(admitted.refusal, auth);
-  return { ...auth, user: admitted.admission.user };
+  return {
+    ...auth,
+    user: admitted.admission.user,
+    ...(activePasskeyAt === undefined ? {} : { utsPasskeyVerifiedAt: activePasskeyAt }),
+  };
 }
 
 /** The REST answer for a refused staff admission. */
@@ -2077,11 +2135,60 @@ function mayCarryBrowserSessionCookie(cookieHeader: string | null): boolean {
   return [...UTS_SESSION_COOKIE_NAMES].some(name => cookieValues(cookieHeader, name).length > 0);
 }
 
+/**
+ * Authoritatively re-reads the current UTS browser session to pick up a fresh passkey step-up
+ * completed on UTS when a warm isolate still holds a pre-step-up cached read.
+ */
+export async function refreshUtsPasskeyVerifiedAt(
+  headersList: Headers,
+  expectedUserId: string,
+  expectedSessionId: string
+): Promise<Date | null> {
+  const cookieHeader = headersList.get('cookie');
+  if (!cookieHeader) return null;
+  const scoped = await resolveScopedBrowserSession(
+    { adminOnly: false },
+    db,
+    cookieHeader,
+    true,
+    true
+  );
+  if (scoped !== null) {
+    const { auth } = scoped;
+    if (
+      auth.user &&
+      auth.user.id === expectedUserId &&
+      auth.webSessionId === expectedSessionId &&
+      auth.browserSessionFamily === 'uts'
+    ) {
+      return auth.utsPasskeyVerifiedAt ?? null;
+    }
+    return null;
+  }
+  const bare = await resolveUtsBrowserSession(
+    { adminOnly: false },
+    db,
+    cookieHeader,
+    undefined,
+    true
+  );
+  if (
+    bare !== null &&
+    bare.auth.user &&
+    bare.auth.user.id === expectedUserId &&
+    bare.auth.webSessionId === expectedSessionId &&
+    bare.auth.browserSessionFamily === 'uts'
+  ) {
+    return bare.auth.utsPasskeyVerifiedAt ?? null;
+  }
+  return null;
+}
+
 async function resolveUserFromAuth(
   opts: RequiredPermissions,
-  headersList: Awaited<ReturnType<typeof headers>>
+  headersList: Awaited<ReturnType<typeof headers>>,
+  freshIssuerRead?: boolean
 ): Promise<GetAuthResponse> {
-  // This path is executed for non-next-auth requests
   // all calls from the extension including the openrouter proxy call use this auth method
   // also val.town and other blessed API users who are given their own custom JWTs use this path
   if (authViaTokenFromHeaders(headersList)) {
@@ -2223,7 +2330,7 @@ async function resolveUserFromAuth(
   return resolveUserFromSession(opts, opts.adminOnly ? db : readDb, cookieHeader, {
     discoveryCookieHeader:
       opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined,
-    ...(opts.adminOnly === true && { freshIssuerRead: true as const }),
+    ...((opts.adminOnly === true || freshIssuerRead) && { freshIssuerRead: true as const }),
   });
 }
 

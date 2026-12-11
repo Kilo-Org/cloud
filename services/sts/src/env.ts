@@ -177,6 +177,15 @@ export const EnvVarsSchema = z.object({
     .optional()
     .default(''),
   /**
+   * Dedicated `dev`-only Infisical machine identity for `/admin/secrets` DEV routes. Empty or
+   * absent: every dev secret-crud route answers `503 not_configured` while production routes keep
+   * working. Its Infisical role grants `environment == "dev"` only and denies `/ci/minting`.
+   */
+  DEV_CRUD_MANAGER_IDENTITY_ID: z
+    .union([z.literal(''), z.string().min(1)])
+    .optional()
+    .default(''),
+  /**
    * UTS subjects allowed to approve production secret changes (comma list). Empty: nobody can
    * approve (fail closed) until the allowlist is provisioned.
    */
@@ -241,7 +250,7 @@ export const EnvVarsSchema = z.object({
  * `minting` for the deploy-token object's `/ci/minting` read alone (README "Cloudflare deploy
  * tokens").
  */
-export type ManagerPrincipal = 'refresher' | 'minting' | 'crud';
+export type ManagerPrincipal = 'refresher' | 'minting' | 'crud' | 'dev-crud';
 
 /** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */
 export type ManagerLoginClaims = {
@@ -268,6 +277,8 @@ export type StsConfig = {
   minting: ManagerConfig;
   /** The secret-CRUD identity's login (production slug), or null when not provisioned. */
   crud: ManagerConfig | null;
+  /** The `dev`-only secret-CRUD identity's login, or null when not provisioned. */
+  devCrud: ManagerConfig | null;
   /** UTS subjects on the secret-CRUD super-admin approver allowlist. */
   secretCrudSuperAdmins: readonly string[];
   /** UTS subjects on the secret-CRUD staff allowlist (approvers are staff too). */
@@ -313,6 +324,7 @@ export type Env = {
   MANAGER_IDENTITY_ID: string;
   MINTING_MANAGER_IDENTITY_ID: string;
   CRUD_MANAGER_IDENTITY_ID?: string;
+  DEV_CRUD_MANAGER_IDENTITY_ID?: string;
   SECRET_CRUD_SUPER_ADMINS?: string;
   SECRET_CRUD_STAFF?: string;
   AXIOM_QUERY_TOKEN?: string;
@@ -388,6 +400,10 @@ export function readConfig(env: Env): StsConfig {
       vars.CRUD_MANAGER_IDENTITY_ID === ''
         ? null
         : managerConfig(vars, vars.CRUD_MANAGER_IDENTITY_ID, 'crud'),
+    devCrud:
+      vars.DEV_CRUD_MANAGER_IDENTITY_ID === ''
+        ? null
+        : managerConfig(vars, vars.DEV_CRUD_MANAGER_IDENTITY_ID, 'dev-crud'),
     secretCrudSuperAdmins: vars.SECRET_CRUD_SUPER_ADMINS,
     secretCrudStaff: vars.SECRET_CRUD_STAFF,
     axiomQueryToken: vars.AXIOM_QUERY_TOKEN === '' ? null : vars.AXIOM_QUERY_TOKEN,

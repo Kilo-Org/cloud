@@ -67,6 +67,10 @@ export async function handleProviderRequest(
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
     }
+    // A start stores a flow and spends the network's start window, so only a top-level navigation
+    // may run one: an image, script or frame load and a prefetch never start a sign-in.
+    // Cross-site navigations stay allowed (an `/authorize` hint redirect, an app link).
+    if (!isDocumentNavigation(request)) return jsonResponse({ error: 'forbidden' }, 403);
     const params = new URL(request.url).searchParams;
     return await beginFlow(
       request,
@@ -106,4 +110,15 @@ export async function handleProviderRequest(
       nonce: secrets.nonce,
     })
   );
+}
+
+/** True unless the browser marked the request as a subresource load or a prefetch. */
+function isDocumentNavigation(request: Request): boolean {
+  const headers = request.headers;
+  const mode = headers.get('Sec-Fetch-Mode');
+  const dest = headers.get('Sec-Fetch-Dest');
+  if (mode !== null && mode !== 'navigate') return false;
+  if (dest !== null && dest !== 'document') return false;
+  const purpose = headers.get('Sec-Purpose') ?? headers.get('Purpose');
+  return purpose === null || !purpose.toLowerCase().includes('prefetch');
 }

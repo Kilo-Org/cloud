@@ -10,7 +10,7 @@ import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useTRPC } from '@/lib/trpc/utils';
-import { dotenvLine } from '@/lib/admin-secrets/dotenv';
+import { MAX_DEV_EXPORT_FOLDERS, buildDotenvExport } from '@/lib/admin-secrets/dotenv';
 import { formatSecretCrudRefusal, isPublicBrowserKey } from '@/lib/admin-secrets/creation-guidance';
 import {
   hasEdgeWhitespace,
@@ -29,11 +29,10 @@ import {
   SecretKeyHints,
 } from './SecretCreationGuidance';
 import {
-  StepUpSignInAgainButton,
   reauthRequiredFromSearch,
   scrubbedReauthUrl,
 } from '@/components/admin/step-up/StepUpSignInAgainButton';
-
+import { UtsStepUpButton } from '@/components/admin/step-up/UtsStepUpButton';
 type EnvTab = 'dev' | 'production';
 
 const REASON_CODES = [
@@ -112,7 +111,7 @@ export default function AdminSecretsPage() {
   const [tab, setTab] = useState<EnvTab>('dev');
   const hydratedRef = useRef(false);
   const [reauthRequired, setReauthRequired] = useState(false);
-
+  const [reauthFromReturn, setReauthFromReturn] = useState(false);
   const invalidateRequests = () => {
     void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.listRequests.queryKey() });
   };
@@ -209,6 +208,7 @@ export default function AdminSecretsPage() {
     );
     setTab('production');
     setReauthRequired(true);
+    setReauthFromReturn(true);
   }, []);
 
   // Keep the active tab in `?tab=` so a re-authentication round trip (which
@@ -276,8 +276,9 @@ export default function AdminSecretsPage() {
               browser and sign in to Kilo again with a fresh session — your other browsers stay
               signed in — then return here and retry.
             </p>
-            <StepUpSignInAgainButton
-              revokeAllBrowsers={false}
+            <UtsStepUpButton
+              forceSignInAgain={reauthFromReturn}
+              verifyHint="Or verify with your passkey directly without signing out:"
               callbackPath={
                 tab === 'production' ? '/admin/secrets?tab=production' : '/admin/secrets'
               }
@@ -407,8 +408,10 @@ function DevTab({
   const [value, setValue] = useState('');
   const [keepExactWhitespace, setKeepExactWhitespace] = useState(false);
   const [revealed, setRevealed] = useState<string | null>(null);
-  const [exportFolder, setExportFolder] = useState<string | null>(null);
-  const [exported, setExported] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<{
+    kind: 'empty' | 'warning';
+    text: string;
+  } | null>(null);
 
   const list = useQuery(trpc.admin.secrets.devList.queryOptions());
   useEffect(() => {
@@ -453,35 +456,66 @@ function DevTab({
     })
   );
 
+  const secrets = list.data?.secrets ?? [];
+  const folders = useMemo(
+    () => [...new Set(secrets.map(secret => secret.folder))].sort(),
+    [secrets]
+  );
+  const foldersRef = useRef<readonly string[]>([]);
+  foldersRef.current = folders;
+  const overExportFolderLimit = folders.length > MAX_DEV_EXPORT_FOLDERS;
+
   const exportSecrets = useMutation(
     trpc.admin.secrets.devExport.mutationOptions({
-      onSuccess: data => {
-        const lines: string[] = [];
-        const skipped: string[] = [];
-        for (const entry of data.entries) {
-          const line = dotenvLine(entry.key, entry.value);
-          if (line === null) skipped.push(entry.key);
-          else lines.push(line);
+      onSuccess: (data, variables) => {
+        const currentFolders = foldersRef.current;
+        if (
+          variables.folders.length !== currentFolders.length ||
+          variables.folders.some((folderName, idx) => currentFolders[idx] !== folderName)
+        ) {
+          setExportNotice({
+            kind: 'warning',
+            text: 'Dev folders changed while exporting — click Download .env.local again.',
+          });
+          return;
         }
-        setExported(
-          [...lines, ...skipped.map(k => `# SKIPPED (unrepresentable value): ${k}`)].join('\n')
-        );
+        const result = buildDotenvExport(data.folders, '/workloads/web');
+        const warnings: string[] = [];
+        if (result.conflicts.length > 0) {
+          warnings.push(
+            `Conflicting values were omitted: ${result.conflicts.map(c => c.key).join(', ')}.`
+          );
+        }
+        if (result.skipped.length > 0) {
+          warnings.push(`Unrepresentable values were skipped: ${result.skipped.join(', ')}.`);
+        }
+        if (result.count === 0) {
+          setExportNotice(
+            warnings.length > 0
+              ? { kind: 'warning', text: `No dev secrets exported. ${warnings.join(' ')}` }
+              : { kind: 'empty', text: 'No dev secrets to download.' }
+          );
+          return;
+        }
+        const blob = new Blob([`${result.text}\n`], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        try {
+          const anchor = document.createElement('a');
+          anchor.href = url;
+          anchor.download = '.env.local';
+          anchor.click();
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+        setExportNotice(warnings.length > 0 ? { kind: 'warning', text: warnings.join(' ') } : null);
+        toast.success('Downloaded .env.local');
       },
-      onError: (error, variables) => {
+      onError: error => {
         if (isStepUpRequired(error)) onReauthRequired();
-        toast.error(
-          `${formatSecretCrudRefusal(errorMessage(error), variables.folder)} — request state refreshed; do not retry blindly`
-        );
-        onChanged();
+        toast.error(formatSecretCrudRefusal(errorMessage(error), ''));
       },
     })
   );
-
-  const secrets = list.data?.secrets ?? [];
-  const folders = [...new Set(secrets.map(secret => secret.folder))].sort();
-  const selectedExportFolder =
-    exportFolder !== null && folders.includes(exportFolder) ? exportFolder : folders[0];
-
   return (
     <div className="flex flex-col gap-4">
       <form
@@ -612,40 +646,41 @@ function DevTab({
       {secrets.length > 0 ? (
         <div className="flex flex-col gap-2">
           <h3 className="font-semibold">.env.local export (dev only)</h3>
-          <div className="flex gap-2">
-            <select
-              value={selectedExportFolder ?? ''}
-              onChange={e => setExportFolder(e.target.value)}
-              aria-label="Export folder"
-              className="rounded-md border px-2 py-2"
-            >
-              {folders.map(folderName => (
-                <option key={folderName} value={folderName}>
-                  {folderName}
-                </option>
-              ))}
-            </select>
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
-              disabled={selectedExportFolder === undefined || exportSecrets.isPending}
+              disabled={folders.length === 0 || overExportFolderLimit || exportSecrets.isPending}
               onClick={() => {
-                if (selectedExportFolder !== undefined) {
-                  exportSecrets.mutate({ folder: selectedExportFolder });
+                if (folders.length > 0 && !overExportFolderLimit) {
+                  setExportNotice(null);
+                  exportSecrets.mutate({ folders });
                 }
               }}
             >
-              Export real values
+              {exportSecrets.isPending ? 'Downloading…' : 'Download .env.local'}
             </Button>
           </div>
-          {exported !== null ? (
-            <pre
-              className="ph-no-capture rounded-md border p-3 font-mono text-xs whitespace-pre-wrap"
-              data-ph-no-capture
-            >
-              {exported}
-            </pre>
+          {overExportFolderLimit ? (
+            <p role="alert" className="text-xs text-amber-900">
+              Too many dev folders to export at once ({folders.length} / {MAX_DEV_EXPORT_FOLDERS}).
+            </p>
           ) : null}
-          <p className="text-xs">Dev values only — never commit an exported file.</p>
+          {exportNotice !== null ? (
+            exportNotice.kind === 'empty' ? (
+              <p className="text-sm text-muted-foreground">{exportNotice.text}</p>
+            ) : (
+              <p role="alert" className="text-xs text-amber-900">
+                {exportNotice.text}
+              </p>
+            )
+          ) : null}
+          <p className="text-xs">
+            Merge into your repo-root <code className="font-mono">.env.local</code> (or save as{' '}
+            <code className="font-mono">.env.local</code> if new; browsers may drop the leading dot
+            to <code className="font-mono">env.local</code>), then run{' '}
+            <code className="font-mono">pnpm dev:env</code>. Dev values only — never commit this
+            file.
+          </p>
         </div>
       ) : null}
     </div>

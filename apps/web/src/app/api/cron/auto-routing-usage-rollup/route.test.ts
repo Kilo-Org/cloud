@@ -1,13 +1,15 @@
 import { captureException } from '@sentry/nextjs';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { withCronRunLock } from '@/lib/cron-run-lock';
-import { buildRoutingUsageHours } from '@/lib/routing-usage-hourly-rollup';
+import { buildAutoRoutingUsageHours } from '@/lib/auto-routing-usage-hourly-rollup';
 import { GET } from './route';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/server-secret', () => ({ readServerSecret: jest.fn() }));
 jest.mock('@/lib/cron-run-lock', () => ({ withCronRunLock: jest.fn() }));
-jest.mock('@/lib/routing-usage-hourly-rollup', () => ({ buildRoutingUsageHours: jest.fn() }));
+jest.mock('@/lib/auto-routing-usage-hourly-rollup', () => ({
+  buildAutoRoutingUsageHours: jest.fn(),
+}));
 
 beforeEach(() => {
   jest.resetAllMocks();
@@ -15,7 +17,7 @@ beforeEach(() => {
 });
 
 function request(authorization?: string) {
-  return new Request('http://localhost/api/cron/routing-usage-rollup', {
+  return new Request('http://localhost/api/cron/auto-routing-usage-rollup', {
     headers: authorization ? { authorization } : {},
   });
 }
@@ -24,7 +26,7 @@ test('requires cron authorization before acquiring the routing job lock or writi
   expect((await GET(request())).status).toBe(401);
   expect((await GET(request('Bearer wrong'))).status).toBe(401);
   expect(withCronRunLock).not.toHaveBeenCalled();
-  expect(buildRoutingUsageHours).not.toHaveBeenCalled();
+  expect(buildAutoRoutingUsageHours).not.toHaveBeenCalled();
 });
 
 test('a secret-store read failure returns 500 without the secret or credentials', async () => {
@@ -37,7 +39,7 @@ test('a secret-store read failure returns 500 without the secret or credentials'
   expect(response.status).toBe(500);
   expect(await response.json()).toEqual({ error: 'Cron secret unavailable' });
   expect(withCronRunLock).not.toHaveBeenCalled();
-  expect(buildRoutingUsageHours).not.toHaveBeenCalled();
+  expect(buildAutoRoutingUsageHours).not.toHaveBeenCalled();
   expect(captureException).toHaveBeenCalledTimes(1);
   const reported = String(jest.mocked(captureException).mock.calls[0]);
   expect(reported).toContain('CRON_SECRET');
@@ -58,7 +60,7 @@ test('an authorized run uses the separate routing lock and reports failed builds
     resumeEnd: null,
     withoutTaskCoverage: ['2026-11-10T08:00:00Z'],
   };
-  jest.mocked(buildRoutingUsageHours).mockResolvedValue(summary);
+  jest.mocked(buildAutoRoutingUsageHours).mockResolvedValue(summary);
 
   const response = await GET(request('Bearer fixture-secret'));
   expect(withCronRunLock).toHaveBeenCalledWith(

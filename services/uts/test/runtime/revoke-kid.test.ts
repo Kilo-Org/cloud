@@ -299,4 +299,44 @@ describe('the emergency key removal route', () => {
       vi.useRealTimers();
     }
   });
+
+  it('reads the whole body before it checks the staff token, so a stalled body cannot outlive it', async () => {
+    await resetSigner(SIGNER);
+    const { deps: route, recorded } = deps();
+    const signed = await signToken();
+    const order: string[] = [];
+    // The body's first chunk is queued; the stream asks for more only once the handler has taken
+    // it and waits on the rest, which is when a staff check made first would already have run.
+    const waiting = Promise.withResolvers<void>();
+    let open!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        open = controller;
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ kid: signed.kid })));
+      },
+      pull() {
+        waiting.resolve();
+      },
+    });
+    const answered = handleRevokeKid(
+      new Request(`${config.endpoints.issuer}/internal/keys/revoke-kid`, {
+        method: 'POST',
+        headers: { Authorization: TOKEN, [UTS_KEYS_STAFF_TOKEN_HEADER]: 'Bearer staff-token' },
+        body,
+      }),
+      {
+        ...route,
+        staff: async () => {
+          order.push('staff');
+          return { status: 'ok' as const, ...STAFF };
+        },
+      }
+    );
+    await waiting.promise;
+    order.push('body');
+    open.close();
+    expect((await answered).status).toBe(200);
+    expect(order).toEqual(['body', 'staff']);
+    expect(recorded.map(row => row.kid)).toEqual([signed.kid]);
+  });
 });

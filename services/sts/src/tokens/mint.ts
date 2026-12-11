@@ -22,13 +22,48 @@ import type { PolicyIndex } from '../policy/load';
 import type { Policy } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 
-/** What a mint is checked against: the policy files and the scope registry. */
-export type MintAuthority = { policies: PolicyIndex; scopes: StsScopeRegistry };
+/** What a mint is checked against: the policy files, scope registry, and optional rate limit. */
+export type MintAuthority = {
+  policies: PolicyIndex;
+  scopes: StsScopeRegistry;
+  mintRateLimit?: { limit: number; windowMs?: number };
+};
 
 export const defaultMintAuthority: MintAuthority = {
   policies: policyIndex,
   scopes: STS_SCOPE_REGISTRY,
 };
+
+/**
+ * A best-effort, per-isolate circuit breaker on one workload's mints, not a fleet-wide limit:
+ * each isolate counts only the calls it serves. 30,000 a minute (500/s) sits above the documented
+ * bursts of the largest single workload (about 211 calls/s per signer shard), so it trips only on
+ * a runaway caller.
+ */
+const DEFAULT_MINT_RATE_LIMIT = 30_000;
+const DEFAULT_MINT_RATE_WINDOW_MS = 60_000;
+const workloadMintBuckets = new Map<string, { windowStart: number; count: number }>();
+
+export function resetMintRateBuckets(): void {
+  workloadMintBuckets.clear();
+}
+
+function consumeWorkloadMintBudget(
+  key: string,
+  limit: number,
+  windowMs: number,
+  nowMs = Date.now()
+): boolean {
+  const entry = workloadMintBuckets.get(key);
+  if (entry === undefined || nowMs - entry.windowStart >= windowMs) {
+    if (workloadMintBuckets.size >= 512) workloadMintBuckets.clear();
+    workloadMintBuckets.set(key, { windowStart: nowMs, count: 1 });
+    return true;
+  }
+  if (entry.count >= limit) return false;
+  entry.count += 1;
+  return true;
+}
 
 /** An identified caller: a Worker binding's props, or a provider token that verified. */
 export type MintCaller = {
@@ -104,6 +139,19 @@ export async function serveMint(
   let signed = new Map<string, IssuedToken>();
   let signerElapsedMs = 0;
   if (allowed.length > 0) {
+    const rateLimit = authority.mintRateLimit?.limit ?? DEFAULT_MINT_RATE_LIMIT;
+    const rateWindowMs = authority.mintRateLimit?.windowMs ?? DEFAULT_MINT_RATE_WINDOW_MS;
+    if (
+      !consumeWorkloadMintBudget(
+        `${config.environment}:${caller.workload}`,
+        rateLimit,
+        rateWindowMs
+      )
+    ) {
+      // The policy refusals of this call are still audited, as on a failed signer hop.
+      recordRefusals(env, config, caller, decisions, waitUntil);
+      return { status: 'unavailable', retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS };
+    }
     const shard = pickTokenSignerShard();
     const started = performance.now();
     const outcome = await callWithDeadline(

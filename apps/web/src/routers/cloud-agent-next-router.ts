@@ -17,6 +17,7 @@ import { releaseRefusedSend } from '@/lib/cloud-agent-next/release-refused-send'
 import { rethrowAsTerminalError } from '@/lib/cloud-agent-next/terminal-errors';
 import { terminalClientFailureSchema } from '@/lib/cloud-agent-next/terminal-client-failure';
 import { sandboxStatusStreamFailureSchema } from '@/lib/cloud-agent-next/sandbox-status-stream-failure';
+import { chatStreamTicketFailureSchema } from '@/lib/cloud-agent-next/chat-stream-ticket-failure';
 import { createWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-access';
 import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
@@ -817,6 +818,12 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .input(sandboxStatusStreamFailureSchema)
     .mutation(({ input }) => {
       console.warn('cloud_agent_sandbox_status_stream_failure', { code: input.code });
+    }),
+
+  reportChatStreamTicketFailure: baseProcedure
+    .input(chatStreamTicketFailureSchema)
+    .mutation(({ input }) => {
+      console.warn('cloud_agent_chat_stream_ticket_failure', { code: input.code });
     }),
 
   createTerminal: baseProcedure

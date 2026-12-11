@@ -138,6 +138,22 @@ export type ListedRoute = { id: string; pattern: string; script: string | null }
 
 export type RouteList = { status: 'ok'; routes: ListedRoute[] } | CloudflareUnreachable;
 
+export type ListedCustomDomain = { id: string; hostname: string; service: string };
+
+export type CustomDomainList =
+  | { status: 'ok'; domains: ListedCustomDomain[] }
+  | CloudflareUnreachable;
+
+const ListedCustomDomainsSchema = z.object({
+  success: z.literal(true),
+  result: z.array(
+    z.object({
+      id: z.string(),
+      hostname: z.string(),
+      service: z.string(),
+    })
+  ),
+});
 /** A 429 without a readable `Retry-After` still asks STS to wait this long. */
 const RATE_LIMITED_DEFAULT_WAIT_MS = 60_000;
 
@@ -147,7 +163,9 @@ const CREATE_RETRY_AFTER_CAP_MS = 3_600_000;
 function retryAfterMs(response: Response): number | null {
   if (response.status !== 429) return null;
   const seconds = Number(response.headers.get('retry-after'));
-  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : RATE_LIMITED_DEFAULT_WAIT_MS;
+  return Number.isFinite(seconds) && seconds > 0
+    ? Math.min(CREATE_RETRY_AFTER_CAP_MS, seconds * 1000)
+    : RATE_LIMITED_DEFAULT_WAIT_MS;
 }
 
 /** Parses a bounded `Retry-After` header on a 503 create response without affecting other calls. */
@@ -440,6 +458,25 @@ export class CloudflareTokens {
         id: route.id,
         pattern: route.pattern,
         script: route.script ?? null,
+      })),
+    };
+  }
+
+  /** `GET /accounts/{account_id}/workers/domains`: Workers Custom Domains attached to the account. */
+  async listCustomDomains(credential: string): Promise<CustomDomainList> {
+    const read = await this.getJson(
+      credential,
+      `/accounts/${encodeURIComponent(this.accountId)}/workers/domains`,
+      'custom domain list',
+      ListedCustomDomainsSchema
+    );
+    if (read.status !== 'ok') return read;
+    return {
+      status: 'ok',
+      domains: read.body.result.map(domain => ({
+        id: domain.id,
+        hostname: domain.hostname,
+        service: domain.service,
       })),
     };
   }

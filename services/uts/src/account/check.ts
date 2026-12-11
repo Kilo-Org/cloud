@@ -12,6 +12,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import {
   NO_VERIFIER_RETRY_SECONDS,
@@ -25,6 +26,9 @@ import {
   accountCanaryRefused,
   logAccountCanaryRefused,
 } from './canary';
+
+/** An account check names one subject or one email: no caller needs more. */
+const MAX_BODY_BYTES = 4 * 1024;
 
 /**
  * `POST /internal/accounts/check`, scope `uts:accounts.read`: whether UTS holds an account with
@@ -155,7 +159,7 @@ export async function handleAccountCheckRequest(
     const readReservation = deps.emailReserved;
     if (!readReservation) return unavailable(NO_VERIFIER_RETRY_SECONDS);
     const parsed = AccountEmailReservedRequestSchema.safeParse(
-      await request.json().catch(() => undefined)
+      await readBoundedJson(request, MAX_BODY_BYTES)
     );
     if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
     const { app_user_id: subject, email } = parsed.data;
@@ -163,7 +167,7 @@ export async function handleAccountCheckRequest(
   }
   const read = byEmail ? deps.emailExists : deps.check;
   if (!read) return unavailable(NO_VERIFIER_RETRY_SECONDS);
-  const body: unknown = await request.json().catch(() => undefined);
+  const body = await readBoundedJson(request, MAX_BODY_BYTES);
   let key: string;
   if (byEmail) {
     const parsed = AccountEmailExistsRequestSchema.safeParse(body);

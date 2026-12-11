@@ -104,7 +104,9 @@ the `kilo-audit` dataset. It is off until the read-only token exists:
    **Audit Logs** only. Do not grant secret or config reads.
 2. Store it as `INFISICAL_EU_AUDIT_READ_TOKEN` in the environment's `/workloads/audit-relay`
    path. The policy `services/sts/policy/audit-relay.yaml` grants the name; while the value is
-   absent the scheduled run logs `infisical_audit.export_skipped` and writes nothing.
+   absent the scheduled run logs `infisical_audit.export_skipped` and writes nothing. Once a run
+   has exported, a missing or empty value fails every run (`token_missing`, `token_empty`), so the
+   cron alert fires instead of the export stopping silently.
 3. Confirm the bucket-lock rule covers the `infisical-audit/` prefix before enabling the
    exporter. The production bucket lock is bucket-wide today; if it is ever narrowed to
    `streams/` and `dead-letter/`, add `infisical-audit/` to the rule in the same change.
@@ -121,6 +123,11 @@ can never rewrite an object. The checkpoint lives in the `AUDIT_REGISTRY` Durabl
 each part's exact key/digest and the last Axiom-delivered digest, and advances only after both the
 R2 write and the Axiom receipt; a failed post retries the same part on the next run and an
 unchanged part is never re-ingested.
+
+A window that can never export (a row that fails validation, events Axiom rejects with 400, 413
+or 422, a slice too large at the one-minute floor) or that stays out of budget after two
+deferrals becomes a durable gap: later windows keep exporting, the delivered boundary stays
+pinned before the gap, and every run reports `incomplete` until an operator replays it.
 
 The archives strip the raw user agent, actor email, username and permission blocks, expiry
 fields, and every event-metadata field except `environment`, `secretPath`, `secretKey` and

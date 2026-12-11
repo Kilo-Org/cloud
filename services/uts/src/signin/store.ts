@@ -3,7 +3,12 @@ import {
   type UtsEnvironment,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
-import { readIssuerBrowserSession, type SelectedOrganizationSession } from '../bff/issuer-session';
+import {
+  issuerSessionConnection,
+  readIssuerBrowserSession,
+  type IssuerSessionRead,
+  type SelectedOrganizationSession,
+} from '../bff/issuer-session';
 import {
   deviceCodeAuthorityTarget,
   deviceFamilyBinding,
@@ -11,6 +16,8 @@ import {
 } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
+  type OrgAuthority,
   type OrgAuthorityAnswer,
   type OrgsDirectory,
 } from '../sso-authority/ports';
@@ -79,8 +86,18 @@ export type CliOrgPreflight =
   | { kind: 'anonymous' }
   | { kind: 'not_member' }
   | { kind: 'invalid_sso' }
-  | { kind: 'eligible'; session: BrowserSession; hasSelectedProof: boolean }
-  | { kind: 'needs_sso'; session: BrowserSession; activation: string };
+  | {
+      kind: 'eligible';
+      session: BrowserSession;
+      hasSelectedProof: boolean;
+      organizationName?: string | null;
+    }
+  | {
+      kind: 'needs_sso';
+      session: BrowserSession;
+      activation: string;
+      organizationName?: string | null;
+    };
 
 /** Where a request came from, for a browser session's row (design 8.2 network fields). */
 export type NetworkContext = {
@@ -387,7 +404,8 @@ export type DeviceExchangeResult =
 export type SignInStore = {
   readSession(
     sessionTokenHash: Uint8Array,
-    selectedOrganization?: SelectedOrganizationSession
+    selectedOrganization?: SelectedOrganizationSession,
+    options?: Pick<IssuerSessionRead, 'renew'>
   ): Promise<BrowserSession | null>;
   cliOrgPreflight(sessionTokenHash: Uint8Array, orgId: string): Promise<CliOrgPreflight>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
@@ -497,30 +515,50 @@ export function identityStoreSignIn(
           requireSsoAuthority,
         });
   };
+  const sessionSsoOf = async (
+    sessionTokenHash: Uint8Array
+  ): Promise<OrgAuthority | null | undefined> => {
+    if (freshSso === null) return undefined;
+    const connection = await store.drizzle(db => issuerSessionConnection(db, sessionTokenHash));
+    if (connection === null) return null;
+    return await ssoAuthorityForConnection(freshSso, connection);
+  };
   return {
-    readSession: async (sessionTokenHash, selectedOrganization) => {
-      const authority =
+    readSession: async (sessionTokenHash, selectedOrganization, options) => {
+      const [authority, sessionSso] = await Promise.all([
         selectedOrganization === undefined
-          ? null
-          : await authorityOf(
+          ? Promise.resolve(null)
+          : authorityOf(
               sessionTokenHash,
               selectedOrganization.organizationId,
               // The mobile and MCP selected-org scopes require the organization's proof even
               // where its policy is optional, so the authority is resolved to compare it.
               selectedOrganization.requireSso
-            );
+            ),
+        sessionSsoOf(sessionTokenHash),
+      ]);
       return store.transaction(tx =>
-        readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization, authority)
+        readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization, authority, {
+          renew: options?.renew,
+          sessionSso,
+        })
       );
     },
     cliOrgPreflight: async (sessionTokenHash, orgId) => {
-      const authority = await authorityOf(sessionTokenHash, orgId);
+      const [authority, sessionSso] = await Promise.all([
+        authorityOf(sessionTokenHash, orgId),
+        sessionSsoOf(sessionTokenHash),
+      ]);
       return store.transaction(async tx => {
-        const session = await readIssuerBrowserSession(tx, sessionTokenHash);
+        const session = await readIssuerBrowserSession(tx, sessionTokenHash, undefined, null, {
+          sessionSso,
+        });
         if (session === null) return { kind: 'anonymous' };
         const cli = selectedCliOrgAuthority(authority);
         if (cli.kind === 'not_member' || cli.kind === 'invalid_sso') return { kind: cli.kind };
-        if (cli.kind === 'open') return { kind: 'eligible', session, hasSelectedProof: false };
+        const organizationName = authority?.kind === 'member' ? authority.organization.name : null;
+        if (cli.kind === 'open')
+          return { kind: 'eligible', session, hasSelectedProof: false, organizationName };
         const proof = await selectedOrgSsoFromBrowser(
           tx,
           authority,
@@ -532,11 +570,12 @@ export function identityStoreSignIn(
         return proof !== null &&
           proof.connection === cli.connection &&
           proof.organization === cli.organization
-          ? { kind: 'eligible', session, hasSelectedProof: true }
+          ? { kind: 'eligible', session, hasSelectedProof: true, organizationName }
           : {
               kind: 'needs_sso',
               session,
               activation: proof?.activation ?? localSsoActivation(session.sessionId, orgId),
+              organizationName,
             };
       });
     },
@@ -585,22 +624,30 @@ export function identityStoreSignIn(
       }
     },
     decideDeviceCode: async input => {
-      // A first-party decision reads the organization off the code it may still act on; a
-      // third-party code names the organization the page selected, which the consent checks.
+      // A denial reads no organization authority. An approval reads it only for a pending code
+      // this session may still act on: the first-party code's own organization, or the one a
+      // third-party page selected, so a caller-chosen org id never drives a Web read by itself.
+      const target = input.approve
+        ? await store.drizzle(db => deviceCodeAuthorityTarget(db, input))
+        : null;
       const orgId =
-        input.thirdParty !== undefined
-          ? input.thirdParty.orgId
-          : ((await store.drizzle(db => deviceCodeAuthorityTarget(db, input)))?.orgId ?? null);
-      let authority = await authorityOf(
-        input.sessionTokenHash,
-        orgId,
-        input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true
-      );
+        target === null
+          ? null
+          : input.thirdParty !== undefined
+            ? input.thirdParty.orgId
+            : target.orgId;
+      const requireSso =
+        input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true;
+      let authority = await authorityOf(input.sessionTokenHash, orgId, requireSso);
       try {
         return await store.transaction(tx => decideDeviceCode(tx, input, authority));
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
-        authority = await authorityOf(input.sessionTokenHash, error.orgId);
+        authority = await authorityOf(
+          input.sessionTokenHash,
+          error.orgId,
+          error.requireSsoAuthority
+        );
         return store.transaction(tx => decideDeviceCode(tx, input, authority));
       }
     },

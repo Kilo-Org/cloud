@@ -394,6 +394,7 @@ export type SupportStepUpPort = {
     approval?: { grantId: string; durationSeconds: number };
     credential?: SupportStepUpCredential;
     webSessionId?: string | null;
+    utsPasskeyVerifiedAt?: Date | null;
     route?: string | null;
     method?: string | null;
     surface?: SupportSurface;

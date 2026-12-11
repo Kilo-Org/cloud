@@ -694,6 +694,81 @@ export class InfisicalClient {
     return this.performCrudRead({ folder, recursive: false, environmentSlug, viewValues: true });
   }
 
+  /**
+   * Whether one key exists in one folder, without fetching values.
+   * `performCrudRead` with `viewValues: false` still populates `entries` for every
+   * non-minting `shared` secret even when its value is hidden, so presence is exact.
+   */
+  async hasSecretForCrud(
+    environmentSlug: string,
+    folder: string,
+    key: string
+  ): Promise<{ status: 'fresh'; exists: boolean } | { status: 'unreachable'; detail: string }> {
+    const read = await this.performCrudRead({
+      folder,
+      recursive: false,
+      environmentSlug,
+      viewValues: false,
+      missingFolder: 'empty',
+    });
+    if (read.status !== 'fresh') return { status: 'unreachable', detail: read.detail };
+    return {
+      status: 'fresh',
+      exists: read.entries.some(entry => entry.path === folder && entry.name === key),
+    };
+  }
+
+  /**
+   * Creates every missing segment of `folder` parent-first in one environment.
+   * Minting folders are hard-blocked before any fetch.
+   */
+  async ensureFolderForCrud(
+    environmentSlug: string,
+    folder: string
+  ): Promise<{ status: 'ok' } | { status: 'unreachable'; detail: string }> {
+    if (isMintingFolder(folder)) return { status: 'unreachable', detail: 'minting folder blocked' };
+    let parentPath = '/';
+    for (const name of folder.split('/').filter(Boolean)) {
+      const children = await this.listSubfolders(environmentSlug, parentPath);
+      if (children === null) return { status: 'unreachable', detail: 'manager folder list failed' };
+      if (!children.includes(name)) {
+        const created = await this.createFolder(environmentSlug, parentPath, name);
+        if (!created) {
+          const relisted = await this.listSubfolders(environmentSlug, parentPath);
+          if (relisted?.includes(name) !== true) {
+            return { status: 'unreachable', detail: 'manager folder create failed' };
+          }
+        }
+      }
+      parentPath = parentPath === '/' ? `/${name}` : `${parentPath}/${name}`;
+    }
+    return { status: 'ok' };
+  }
+
+  private async createFolder(
+    environmentSlug: string,
+    parentPath: string,
+    name: string
+  ): Promise<boolean> {
+    try {
+      const token = await this.login();
+      const response = await managerFetch(`${this.config.baseUrl}/api/v1/folders`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          workspaceId: this.config.projectId,
+          environment: environmentSlug,
+          name,
+          path: parentPath,
+        }),
+      });
+      if (response.status === 401 || response.status === 403) this.token = null;
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
+
   /** Metadata-only inventory: values are never fetched (`viewSecretValue=false`). */
   async listMetadataForCrud(environmentSlug: string): Promise<CrudMetadataRead> {
     const folders = await this.enumerateFolders(environmentSlug);

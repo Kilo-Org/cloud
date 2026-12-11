@@ -194,6 +194,12 @@ export const TOKEN_KEY_SET_NOTIFY_DEADLINE_MS = 2_000;
 export const TOKEN_SIGNER_SHARDS = 4;
 
 /**
+ * Signer identity of STS's own relay service token. Only STS objects call the signer with it, and
+ * the signer lets it mint the GitHub App relay scope alone.
+ */
+export const STS_INTERNAL_IDENTITY = 'sts-internal';
+
+/**
  * A token signer deletes a relayed audit row after this long. The audit queue is the record once
  * the relay sent a row; the short window keeps a busy shard's table near 211 rows/s x 1 h, about
  * 0.8 M rows, far below the 10 GB a Durable Object holds. An unrelayed row is never deleted.

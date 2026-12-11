@@ -7,6 +7,7 @@ import { accounts, deviceSessions, refreshGrants, tickets } from '../db/schema';
 import { consumeProof, roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityForBoundRow,
   lockSelectedOrgAuthority,
   orgAuthorityRole,
   selectedOrgAuthorityIsCurrent,
@@ -130,15 +131,21 @@ async function issue(
     if (orgId !== null && requestedOrgId !== null && requestedOrgId !== orgId)
       return { outcome: 'org_denied' };
     orgId ??= requestedOrgId;
-    if (orgId !== null) await lockSelectedOrgAuthority(tx, grant.accountId, orgId);
+    if (orgId !== null) {
+      authorityForBoundRow(orgId, authority);
+      await lockSelectedOrgAuthority(tx, grant.accountId, orgId);
+    }
     if (
       !selectedOrgAuthorityIsCurrent(authority, proof) ||
       !roleAllowsScopes([scoped.scope], orgAuthorityRole(authority))
     )
       return { outcome: 'org_denied' };
   } else {
-    if (grant.orgId !== null && !selectedOrgAuthorityIsCurrent(authority, proof))
-      return { outcome: 'invalid_grant' };
+    if (grant.orgId !== null) {
+      authorityForBoundRow(grant.orgId, authority);
+      await lockSelectedOrgAuthority(tx, grant.accountId, grant.orgId);
+      if (!selectedOrgAuthorityIsCurrent(authority, proof)) return { outcome: 'invalid_grant' };
+    }
     if (!grant.allowedScopes.some(scope => scope.startsWith(`${input.audience}:`)))
       return { outcome: 'invalid_target' };
   }

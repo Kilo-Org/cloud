@@ -10,7 +10,11 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import {
+  getChatApiBody,
+  getChatApiPath,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
+import { toGeminiThinkingLevel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import {
@@ -25,7 +29,7 @@ const TEST_MAX_TOKENS = 256;
 const TEST_TASK_ID = 'byok-private-provider-test';
 
 /** The first effort clients offer for the model, which they send as OpenRouter's `reasoning`. */
-function testReasoningEffort(model: DirectByokModel): ReasoningEffort | undefined {
+function testReasoningEffort(model: DirectByokModel): Exclude<ReasoningEffort, 'none'> | undefined {
   for (const option of model.reasoning_options ?? []) {
     if (option.type !== 'effort') continue;
     for (const value of option.values) {
@@ -38,7 +42,7 @@ function testReasoningEffort(model: DirectByokModel): ReasoningEffort | undefine
 function testRequest(
   apiKind: GatewayChatApiKind,
   model: string,
-  effort: ReasoningEffort | undefined
+  effort: Exclude<ReasoningEffort, 'none'> | undefined
 ): GatewayRequest {
   const messages = [{ role: 'user' as const, content: TEST_PROMPT }];
   const reasoning = effort && { reasoning: { effort } };
@@ -54,6 +58,18 @@ function testRequest(
       return {
         kind: apiKind,
         body: { model, input: TEST_PROMPT, max_output_tokens: TEST_MAX_TOKENS, ...reasoning },
+      };
+    case 'generate_content':
+      return {
+        kind: apiKind,
+        body: {
+          model,
+          contents: [{ role: 'user', parts: [{ text: TEST_PROMPT }] }],
+          generationConfig: {
+            maxOutputTokens: TEST_MAX_TOKENS,
+            ...(effort && { thinkingConfig: { thinkingLevel: toGeminiThinkingLevel(effort) } }),
+          },
+        },
       };
   }
 }
@@ -101,8 +117,6 @@ export async function testByokPrivateProvider({
     throw error;
   }
   const gatewayProvider = createDirectByokGatewayProvider(provider, model, upstream);
-  const apiUrl = upstream.apiUrlOverrides[apiKind] ?? upstream.apiUrl;
-  const url = upstream.disableUrlSuffix ? apiUrl : apiUrl + CHAT_API_PATHS[apiKind];
   const requestedModel = formatDirectByokModelId(provider, model);
   const request = testRequest(apiKind, requestedModel, testReasoningEffort(model));
   const extraHeaders: Record<string, string> = {};
@@ -121,12 +135,15 @@ export async function testByokPrivateProvider({
     isNonTrialEnterprise: false,
     dataRegion: null,
   });
+  // After the request transforms: `generateContent` names the upstream model in the path.
+  const apiUrl = upstream.apiUrlOverrides[apiKind] ?? upstream.apiUrl;
+  const url = upstream.disableUrlSuffix ? apiUrl : apiUrl + getChatApiPath(request);
 
   try {
     const response = await fetchByokPrivateProvider({
       url,
       method: 'POST',
-      body: JSON.stringify(request.body),
+      body: JSON.stringify(getChatApiBody(request)),
       auth: upstream,
       headers: extraHeaders,
     });

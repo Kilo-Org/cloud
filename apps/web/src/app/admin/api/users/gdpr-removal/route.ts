@@ -4,6 +4,7 @@ import type { UserDeletionRequest, UserDeletionStep } from '@kilocode/db/schema'
 import { captureException } from '@sentry/nextjs';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { USER_DELETION_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { getUserDeletionRequestById, getUserDeletionRequestForUser } from '@/lib/user/deletion';
 import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
 import { DeletionRefusalCode } from '@/lib/user/deletion-queue/deletion-intake';
@@ -91,7 +92,7 @@ export const POST = auditedAdminRoute(
       const [result] = await enqueueUserDeletionTargets({
         actor: { kiloUserId: admin.id, email: admin.google_user_email },
         targets: [{ email: user.google_user_email, trustedUserId: user.id }],
-        catalogVersion: 2,
+        catalogVersion: USER_DELETION_CATALOG_VERSION,
       });
 
       if (!result) {

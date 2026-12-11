@@ -25,6 +25,8 @@ type MockRequest = {
 const mockPermissions = { resolved: true, isSuperadmin: false, isLoading: false };
 const mockRefetch = jest.fn<() => Promise<unknown>>();
 const mockToastError = jest.fn();
+const mockToastSuccess = jest.fn();
+const mockInvalidateQueries = jest.fn();
 const mockValidateCalls: Array<{ enabled: boolean | undefined; input: unknown }> = [];
 const mockMutateCalls: Array<{ kind: string; variables: unknown }> = [];
 let mockValidateKind: 'success' | 'refusal' | 'retryable' | 'loading' | 'stepup' = 'success';
@@ -33,12 +35,20 @@ let mockRequestsLoading = false;
 let mockRequestsError: string | null = null;
 let mockDevListError: string | null = null;
 let mockProdListError: string | null = null;
+let mockUtsStepUp: { issuer: string; sessionId: string } | null = null;
+let mockReauthFromSearch = false;
 const mockMutationErrors: Record<string, string> = {};
+let mockDevExportResult: {
+  folders: Array<{ folder: string; entries: Array<{ key: string; value: string }> }>;
+} | null = null;
 let mockExecuteDeleteError = 'recent_reads_in_axiom';
 let mockDeferredWriteError: Error | null = null;
 let mockPendingWriteOnError: ((error: Error, variables: unknown) => void) | null = null;
 let mockPendingWriteOnSuccess: ((data: unknown, variables: unknown) => void) | null = null;
 let mockPendingWriteVariables: unknown = null;
+let mockDeferDevExport = false;
+let mockPendingDevExportOnSuccess: ((data: unknown, variables: unknown) => void) | null = null;
+let mockPendingDevExportVariables: unknown = null;
 let mockActors: Record<string, { name: string; email: string }> = {};
 let mockViewerSub = 'sub-requester';
 let mockDevSecrets: Array<{
@@ -120,6 +130,14 @@ jest.mock('@tanstack/react-query', () => ({
         error: mockDevListError === null ? null : new Error(mockDevListError),
       };
     }
+    if (kind === 'stepUpStatus') {
+      return {
+        data: { utsStepUp: mockUtsStepUp },
+        isLoading: false,
+        isError: false,
+        error: null,
+      };
+    }
     if (kind === 'listRequests') {
       return {
         data: {
@@ -137,7 +155,7 @@ jest.mock('@tanstack/react-query', () => ({
     return { data: undefined, isLoading: false, isError: false, error: null };
   },
   useQueryClient: () => ({
-    invalidateQueries: jest.fn(),
+    invalidateQueries: mockInvalidateQueries,
     fetchQuery: jest.fn(async () => ({
       requests: [],
       actors: {},
@@ -170,6 +188,15 @@ jest.mock('@tanstack/react-query', () => ({
           new Error(mockMutationErrors[options.__mockKind] ?? 'mutation failed'),
           variables
         );
+      } else if (options.__mockKind === 'devExport' && mockDeferDevExport) {
+        mockPendingDevExportOnSuccess =
+          (options.onSuccess as ((data: unknown, variables: unknown) => void) | undefined) ?? null;
+        mockPendingDevExportVariables = variables;
+      } else if (options.__mockKind === 'devExport' && mockDevExportResult !== null) {
+        const onSuccess = options.onSuccess as
+          | ((data: unknown, variables: unknown) => void)
+          | undefined;
+        onSuccess?.(mockDevExportResult, variables);
       }
     },
   }),
@@ -178,6 +205,7 @@ jest.mock('@tanstack/react-query', () => ({
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     admin: { secrets: mockSecretsProcedure, getPermissions: procedure('getPermissions') },
+    stepUp: { getStatus: procedure('stepUpStatus') },
   }),
 }));
 
@@ -229,13 +257,13 @@ jest.mock('@/components/admin/step-up/StepUpSignInAgainButton', () => {
         'data-revoke-all-browsers': String(props.revokeAllBrowsers ?? 'default'),
         'data-callback-path': props.callbackPath ?? '',
       }),
-    reauthRequiredFromSearch: () => false,
+    reauthRequiredFromSearch: () => mockReauthFromSearch,
     scrubbedReauthUrl: (pathname: string) => pathname,
   };
 });
 
 jest.mock('sonner', () => ({
-  toast: { success: jest.fn(), error: mockToastError, message: jest.fn() },
+  toast: { success: mockToastSuccess, error: mockToastError, message: jest.fn() },
 }));
 
 function pendingRequest(overrides: Partial<MockRequest> = {}): MockRequest {
@@ -284,7 +312,13 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockRequestsError = null;
     mockDevListError = null;
     mockProdListError = null;
+    mockUtsStepUp = null;
+    mockReauthFromSearch = false;
     for (const kind of Object.keys(mockMutationErrors)) delete mockMutationErrors[kind];
+    mockDevExportResult = null;
+    mockDeferDevExport = false;
+    mockPendingDevExportOnSuccess = null;
+    mockPendingDevExportVariables = null;
     mockActors = {};
     mockViewerSub = 'sub-requester';
     mockDevSecrets = [];
@@ -1706,5 +1740,283 @@ describe('AdminSecretsPage production creation guidance', () => {
       variables: { requestId: 'req-1', approvalNonce: 'nonce-value', confirmationCode: 'code123' },
     });
     expect(removeItem).not.toHaveBeenCalled();
+  });
+
+  it('offers direct UTS passkey verification on step-up error and hides it on reauth_required return', () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { hash: '', search: '', pathname: '/admin/secrets', assign },
+    });
+    mockUtsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
+    mockRequestsError = 'uts_step_up_required';
+    renderPage();
+    goProduction();
+
+    const verifyBtn = buttonByText('Verify with passkey');
+    act(() => verifyBtn.click());
+    expect(assign).toHaveBeenCalledWith(
+      `https://uts.kiloapps.io/signin/passkey/step-up?return_to=%2Fadmin%2Fsecrets%3Ftab%3Dproduction&session_id=${sessionId}`
+    );
+  });
+
+  it('hides direct UTS passkey verification on ?reauth_required=1 return', () => {
+    mockUtsStepUp = {
+      issuer: 'https://uts.kiloapps.io',
+      sessionId: '11111111-1111-4111-8111-111111111111',
+    };
+    mockReauthFromSearch = true;
+    Object.defineProperty(window, 'history', {
+      configurable: true,
+      value: { replaceState: jest.fn() },
+    });
+    renderPage();
+
+    expect(container.textContent).not.toContain('verify with your passkey');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        button => button.textContent?.trim() === 'Verify with passkey'
+      )
+    ).toBe(false);
+    expect(container.querySelector('[data-testid="step-up-reauth-button"]')).not.toBeNull();
+  });
+
+  it('downloads one merged root .env.local file with /workloads/web precedence on a single click', async () => {
+    mockDevSecrets = [
+      { folder: '/shared', key: 'SHARED_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/web', key: 'GITHUB_APP_PRIVATE_KEY', version: 1, updatedAt: null },
+      {
+        folder: '/workloads/git-token-service',
+        key: 'GITHUB_APP_PRIVATE_KEY',
+        version: 1,
+        updatedAt: null,
+      },
+    ];
+    mockDevExportResult = {
+      folders: [
+        { folder: '/shared', entries: [{ key: 'SHARED_KEY', value: 'shared-val' }] },
+        {
+          folder: '/workloads/web',
+          entries: [{ key: 'GITHUB_APP_PRIVATE_KEY', value: 'web-pkcs1-val' }],
+        },
+        {
+          folder: '/workloads/git-token-service',
+          entries: [{ key: 'GITHUB_APP_PRIVATE_KEY', value: 'worker-pkcs8-val' }],
+        },
+      ],
+    };
+
+    let capturedBlob: Blob | null = null;
+    const createObjectURL = jest.fn((blob: Blob) => {
+      capturedBlob = blob;
+      return 'blob:dev-export';
+    });
+    const revokeObjectURL = jest.fn();
+    Object.defineProperty(globalThis, 'URL', {
+      configurable: true,
+      value: { createObjectURL, revokeObjectURL },
+    });
+    const origCreateElement = document.createElement.bind(document);
+    type AnchorCapture = { download?: string; clicked: boolean };
+    let capturedAnchor: AnchorCapture | null = null;
+    const createSpy = jest.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      const el = origCreateElement(tag);
+      if (tag === 'a') {
+        const record: AnchorCapture = { clicked: false };
+        capturedAnchor = record;
+        Object.defineProperty(el, 'download', {
+          set(v: string) {
+            record.download = v;
+          },
+          get() {
+            return record.download ?? '';
+          },
+        });
+        el.click = () => {
+          record.clicked = true;
+        };
+      }
+      return el;
+    });
+
+    renderPage();
+    // No folder checkboxes or conflict dropdown should exist in the export section.
+    expect(container.querySelector('select[aria-label="Wins on conflict"]')).toBeNull();
+    expect(container.textContent).not.toContain('All folders');
+
+    act(() => buttonByText('Download .env.local').click());
+    const exportCall = mockMutateCalls.find(call => call.kind === 'devExport');
+    expect(exportCall?.variables).toEqual({
+      folders: ['/shared', '/workloads/git-token-service', '/workloads/web'],
+    });
+    expect(capturedAnchor).toEqual({ download: '.env.local', clicked: true });
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:dev-export');
+    expect(mockToastSuccess).toHaveBeenCalledWith('Downloaded .env.local');
+    const downloadedText = capturedBlob ? await (capturedBlob as Blob).text() : '';
+    expect(downloadedText).toContain('SHARED_KEY=shared-val');
+    expect(downloadedText).toContain('GITHUB_APP_PRIVATE_KEY=web-pkcs1-val');
+    expect(downloadedText).not.toContain('worker-pkcs8-val');
+    expect(downloadedText.endsWith('\n')).toBe(true);
+    createSpy.mockRestore();
+  });
+
+  it('shows empty notice without downloading and leaves retryable failures retryable without invalidating queries', () => {
+    mockDevSecrets = [{ folder: '/shared', key: 'ONLY_KEY', version: 1, updatedAt: null }];
+    mockDevExportResult = { folders: [{ folder: '/shared', entries: [] }] };
+    const createObjectURL = jest.fn(() => 'blob:should-not-happen');
+    Object.defineProperty(globalThis, 'URL', {
+      configurable: true,
+      value: { createObjectURL, revokeObjectURL: jest.fn() },
+    });
+    renderPage();
+
+    act(() => buttonByText('Download .env.local').click());
+    expect(container.textContent).toContain('No dev secrets to download.');
+    expect(
+      Array.from(container.querySelectorAll('[role="alert"]')).some(el =>
+        el.textContent?.includes('No dev secrets to download.')
+      )
+    ).toBe(false);
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(mockToastError).not.toHaveBeenCalled();
+    // Retryable failure
+    mockDevExportResult = null;
+    mockMutationErrors.devExport = 'unavailable';
+    act(() => buttonByText('Download .env.local').click());
+    expect(mockToastError).toHaveBeenCalledWith('unavailable');
+    expect(mockInvalidateQueries).not.toHaveBeenCalled();
+    const downloadButton = buttonByText('Download .env.local');
+    expect(downloadButton.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('disables Download .env.local with a clear notice when dev folders exceed MAX_DEV_EXPORT_FOLDERS', () => {
+    mockDevSecrets = Array.from({ length: 201 }, (_, idx) => ({
+      folder: `/workloads/svc-${idx}`,
+      key: 'KEY',
+      version: 1,
+      updatedAt: null,
+    }));
+    renderPage();
+    const downloadButton = buttonByText('Download .env.local');
+    expect(downloadButton.hasAttribute('disabled')).toBe(true);
+    expect(container.textContent).toContain('Too many dev folders to export at once (201 / 200).');
+  });
+
+  it('surfaces conflict and skipped key warnings without leaking values, and skips download when zero keys export', () => {
+    mockDevSecrets = [
+      { folder: '/workloads/alpha', key: 'CONFLICT_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/beta', key: 'CONFLICT_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/alpha', key: 'DOLLAR_KEY', version: 1, updatedAt: null },
+    ];
+    const createObjectURL = jest.fn(() => 'blob:dev-export');
+    const revokeObjectURL = jest.fn();
+    Object.defineProperty(globalThis, 'URL', {
+      configurable: true,
+      value: { createObjectURL, revokeObjectURL },
+    });
+
+    // Zero exportable keys (every key conflicts or is unrepresentable): warn, do NOT download.
+    mockDevExportResult = {
+      folders: [
+        {
+          folder: '/workloads/alpha',
+          entries: [
+            { key: 'CONFLICT_KEY', value: 'secret-alpha-val' },
+            { key: 'DOLLAR_KEY', value: 'has$dollar-val' },
+          ],
+        },
+        {
+          folder: '/workloads/beta',
+          entries: [{ key: 'CONFLICT_KEY', value: 'secret-beta-val' }],
+        },
+      ],
+    };
+    renderPage();
+    act(() => buttonByText('Download .env.local').click());
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    const alerts = Array.from(container.querySelectorAll('[role="alert"]'))
+      .map(el => el.textContent ?? '')
+      .join('\n');
+    expect(alerts).toContain('No dev secrets exported.');
+    expect(alerts).toContain('Conflicting values were omitted: CONFLICT_KEY.');
+    expect(alerts).toContain('Unrepresentable values were skipped: DOLLAR_KEY.');
+    expect(container.textContent).not.toContain('secret-alpha-val');
+    expect(container.textContent).not.toContain('secret-beta-val');
+    expect(container.textContent).not.toContain('has$dollar-val');
+
+    // Partial export (1 valid key + 1 conflict + 1 skipped): downloads AND warns without leaking values.
+    mockDevExportResult = {
+      folders: [
+        {
+          folder: '/workloads/alpha',
+          entries: [
+            { key: 'GOOD_KEY', value: 'good-val' },
+            { key: 'CONFLICT_KEY', value: 'secret-alpha-val' },
+            { key: 'DOLLAR_KEY', value: 'has$dollar-val' },
+          ],
+        },
+        {
+          folder: '/workloads/beta',
+          entries: [{ key: 'CONFLICT_KEY', value: 'secret-beta-val' }],
+        },
+      ],
+    };
+    act(() => buttonByText('Download .env.local').click());
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:dev-export');
+    expect(mockToastSuccess).toHaveBeenCalledWith('Downloaded .env.local');
+    const partialAlerts = Array.from(container.querySelectorAll('[role="alert"]'))
+      .map(el => el.textContent ?? '')
+      .join('\n');
+    expect(partialAlerts).toContain('Conflicting values were omitted: CONFLICT_KEY.');
+    expect(partialAlerts).toContain('Unrepresentable values were skipped: DOLLAR_KEY.');
+    expect(container.textContent).not.toContain('secret-alpha-val');
+    expect(container.textContent).not.toContain('good-val');
+  });
+
+  it('skips downloading and warns when the dev folder list changes while an export is in flight', () => {
+    mockDevSecrets = [
+      { folder: '/shared', key: 'SHARED_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/web', key: 'WEB_KEY', version: 1, updatedAt: null },
+    ];
+    mockDeferDevExport = true;
+    const createObjectURL = jest.fn(() => 'blob:stale-export');
+    Object.defineProperty(globalThis, 'URL', {
+      configurable: true,
+      value: { createObjectURL, revokeObjectURL: jest.fn() },
+    });
+    renderPage();
+
+    act(() => buttonByText('Download .env.local').click());
+    expect(mockPendingDevExportOnSuccess).not.toBeNull();
+
+    // Dev inventory refetches and drops `/workloads/web` before the export response arrives.
+    mockDevSecrets = [{ folder: '/shared', key: 'SHARED_KEY', version: 1, updatedAt: null }];
+    act(() => {
+      root?.render(createElement(Page));
+    });
+
+    act(() => {
+      mockPendingDevExportOnSuccess?.(
+        {
+          folders: [
+            { folder: '/shared', entries: [{ key: 'SHARED_KEY', value: 's' }] },
+            { folder: '/workloads/web', entries: [{ key: 'WEB_KEY', value: 'w' }] },
+          ],
+        },
+        mockPendingDevExportVariables
+      );
+    });
+
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    const alerts = Array.from(container.querySelectorAll('[role="alert"]'))
+      .map(el => el.textContent ?? '')
+      .join('\n');
+    expect(alerts).toContain(
+      'Dev folders changed while exporting — click Download .env.local again.'
+    );
   });
 });

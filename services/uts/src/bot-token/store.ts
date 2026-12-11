@@ -1,6 +1,7 @@
 import {
   gatewayCiBotAccountId,
   isGatewayCiBotAccountId,
+  isEnsurableInternalBotAccount,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -67,17 +68,20 @@ export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory
         gatewayCiBotAccountId(input.workload) === input.accountId &&
         orgId === KILO_CI_BOT_PAYER_ORGANIZATION_ID;
       const membership = ciBot ? null : await orgMembershipOf(orgs, input.accountId, orgId);
+      // A CI bot and an ensurable internal bot keep their `active` status after a revocation, so
+      // the revocation itself is read, under the subject lock that orders it against this mint.
+      const revocable = ciBot || isEnsurableInternalBotAccount(input.accountId);
       return store.transaction<BotTokenResult>(async tx => {
-        if (ciBot) await lockSubject(tx, input.accountId);
+        if (revocable) await lockSubject(tx, input.accountId);
         await lockSelectedOrgAuthority(tx, input.accountId, orgId);
         const [state] = await tx
           .select({
             accountStatus: accounts.status,
-            ciRevoked: ciBot ? botAccountRevoked(tx, input.accountId) : sql<boolean>`false`,
+            revoked: revocable ? botAccountRevoked(tx, input.accountId) : sql<boolean>`false`,
           })
           .from(accounts)
           .where(eq(accounts.id, input.accountId));
-        const active = state?.accountStatus === 'active' && !state.ciRevoked;
+        const active = state?.accountStatus === 'active' && !state.revoked;
         if (active && membership?.kind === 'unavailable') orgAuthorityUnavailable();
         const membershipRole = membership?.kind === 'ok' ? membership.organization.role : null;
         const role = active ? (ciMember ? 'member' : membershipRole) : null;

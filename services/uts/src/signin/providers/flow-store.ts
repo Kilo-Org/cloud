@@ -1,4 +1,4 @@
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, sql } from 'drizzle-orm';
 import type { UtsDb } from '../../db/client';
 import { accounts, browserSessions, gatePasses, signInFlows, signInMethods } from '../../db/schema';
 import {
@@ -196,10 +196,13 @@ export async function startFlow(
   if (input.intent.kind === 'link') {
     const live = await liveBrowserSession(tx, input.intent.sessionTokenHash);
     if (!live) return { outcome: 'no_session' };
+    // The pass row is locked through the insert, so concurrent starts on one pass run one at a
+    // time and the supersession below leaves exactly one issued flow.
     const pass = await tx
       .select({ id: g.id })
       .from(g)
-      .where(linkPass(input.intent.gatePassId, live.accountId, live.id));
+      .where(linkPass(input.intent.gatePassId, live.accountId, live.id))
+      .for('update');
     if (pass.length === 0) {
       await auditSessionGateRefusal(
         tx,
@@ -212,6 +215,19 @@ export async function startFlow(
     }
     sessionId = live.id;
     gatePassId = input.intent.gatePassId;
+    // One gate pass keeps at most one issued link flow: a new start spends the earlier ones, so
+    // repeated starts on one pass cannot pile up rows. A flow another transaction holds is being
+    // completed, which spends it and then this pass: skipping it, instead of waiting, keeps the
+    // completion's flow-then-pass lock order from meeting this start's pass-then-flow order.
+    const superseded = tx
+      .select({ stateHash: f.stateHash })
+      .from(f)
+      .where(and(eq(f.gatePassId, gatePassId), eq(f.status, 'issued')))
+      .for('update', { skipLocked: true });
+    await tx
+      .update(f)
+      .set({ status: 'consumed', consumedAt: now })
+      .where(inArray(f.stateHash, superseded));
   }
   // The marker binds this flow to its session and its grants locally; it is compared only against
   // other UTS rows. No WorkOS flow writes one of its own: a CLI flow carries the marker its
@@ -279,6 +295,19 @@ export async function readFlow(
     .from(f)
     .where(liveFlow(state, binder, provider));
   return flow ?? null;
+}
+
+/** Spends a live flow without a sign-in; a flow already spent or expired stays as it is. */
+export async function consumeFlow(
+  tx: UtsDb,
+  state: Uint8Array,
+  binder: Uint8Array,
+  provider: CompleteFlowInput['provider']
+): Promise<void> {
+  await tx
+    .update(f)
+    .set({ status: 'consumed', consumedAt: now })
+    .where(liveFlow(state, binder, provider));
 }
 
 export async function completeFlow(

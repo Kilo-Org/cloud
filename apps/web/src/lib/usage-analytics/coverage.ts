@@ -87,7 +87,7 @@ export async function getUsageCoverage({
  * general coverage cache. Label/identity availability for an org is a
  * separate measure.
  */
-export async function getRoutingUsageCoverage(): Promise<UsageCoverage | null> {
+export async function getAutoRoutingUsageCoverage(): Promise<UsageCoverage | null> {
   const [row] = await timedUsageQuery(
     {
       db: readDb,

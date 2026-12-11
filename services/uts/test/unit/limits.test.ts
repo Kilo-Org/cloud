@@ -5,6 +5,7 @@ import {
   emailStartPlayDecodeAllowed,
 } from '../../src/signin/limits';
 import { anonymousWriter, requestNetwork } from '../../src/signin/network';
+import { ticketIssueRetryAfter } from '../../src/tickets/routes';
 
 /**
  * The isolate's anonymous sign-in write limit (design 3, "Anonymous sign-in writes"). The windows
@@ -251,5 +252,19 @@ describe('anonymous sign-in write limit', () => {
       ).toBeNull();
     }
     expect(anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + 30_000)).toBe(30);
+  });
+});
+
+describe('ticket issue limit', () => {
+  it('answers a wait once one network spent its 120 ticket requests of the minute', () => {
+    const start = Date.UTC(2026, 0, 1, 12);
+    const request = (ip: string) =>
+      new Request('https://uts.example/tickets', { headers: { 'CF-Connecting-IP': ip } });
+    for (let issue = 0; issue < 120; issue++) {
+      expect(ticketIssueRetryAfter(request('198.51.13.13'), start + issue)).toBeNull();
+    }
+    expect(ticketIssueRetryAfter(request('198.51.13.13'), start + 30_000)).toBe(30);
+    expect(ticketIssueRetryAfter(request('198.51.13.14'), start + 30_000)).toBeNull();
+    expect(ticketIssueRetryAfter(request('198.51.13.13'), start + 60_000)).toBeNull();
   });
 });

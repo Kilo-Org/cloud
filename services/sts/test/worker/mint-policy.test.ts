@@ -20,7 +20,7 @@ import {
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { decodeJwt } from 'jose';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TOKEN_SIGNER_RETRY_AFTER_SECONDS } from '../../src/constants';
 import type { TokenSignerDO, TokenSignRequest, TokenSignResult } from '../../src/dos/TokenSignerDO';
 import { handleRequest } from '../../src/http';
@@ -40,6 +40,7 @@ import {
   issuedRows,
   mintAsShipped,
   refusalReason,
+  signUnder,
   waitUntil,
 } from './mint-support';
 
@@ -378,6 +379,10 @@ scopes: ['uts:accounts.read']
     attestationExp: null,
     claims: {},
   };
+
+  beforeEach(() => {
+    signUnder(authority);
+  });
 
   it.each(SANDBOX_SCOPES)('mints $scope for the workload its policy grants', async entry => {
     const result = await serveMint(

@@ -117,6 +117,7 @@ export type SandboxTokenResponse = z.infer<typeof SandboxTokenResponseSchema>;
  * * `subject_reset`: the account's tokens were reset after this request arrived, less a fixed
  *   10-second clock-skew bound; the launch it carries predates the reset. A launch within 10
  *   seconds after a reset is refused this way too, and a retry after the window succeeds.
+ * * `sso_required`: the organization requires SSO and the account has no active SSO proof for it.
  *
  * A scope outside the sandbox destination allowlist, or one the organization role does not admit,
  * answers `400 invalid_scope`.
@@ -125,6 +126,7 @@ export const SANDBOX_GRANT_DENIALS = [
   'account_inactive',
   'membership_denied',
   'session_conflict',
+  'sso_required',
   'subject_reset',
 ] as const;
 export type SandboxGrantDenial = (typeof SANDBOX_GRANT_DENIALS)[number];
@@ -138,6 +140,7 @@ export type SandboxGrantDenial = (typeof SANDBOX_GRANT_DENIALS)[number];
  *   admits it for the account's current organization role.
  * * `account_inactive`: the grant's account is missing or blocked.
  * * `membership_denied`: the account is no longer an active member of the grant's organization.
+ * * `sso_required`: the grant's organization requires SSO and the proof is no longer current.
  *
  * A mint in the same second as an account reset answers `503 temporarily_unavailable`; a retry
  * after that second succeeds when the grant still holds.
@@ -148,5 +151,6 @@ export const SANDBOX_TOKEN_DENIALS = [
   'scope_not_granted',
   'account_inactive',
   'membership_denied',
+  'sso_required',
 ] as const;
 export type SandboxTokenDenial = (typeof SANDBOX_TOKEN_DENIALS)[number];

@@ -2,7 +2,11 @@ import * as z from 'zod';
 import type OpenAI from 'openai';
 import type Anthropic from '@anthropic-ai/sdk';
 import { createParser } from 'eventsource-parser';
-import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import type {
+  GatewayRequest,
+  GeminiPart,
+  GeminiTool,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 export const toolCallArgumentErrorSchema = z.discriminatedUnion('kind', [
   z.object({
@@ -234,6 +238,44 @@ function detectMessagesSseErrors(
 }
 
 /**
+ * Gemini streams each function call whole, with its arguments as a JSON object, so there is no
+ * text to parse; calls are checked against the declared names and their JSON Schema
+ * (`parametersJsonSchema`). The OpenAPI-style `parameters` schema is not JSON Schema, so it is not
+ * validated.
+ */
+function detectGenerateContentSseErrors(
+  lines: string[],
+  tools: GeminiTool[] | undefined
+): ToolCallError[] {
+  const toolSchemaByName = new Map<string, unknown>();
+  const knownToolNames = new Set<string>();
+  for (const declaration of (tools ?? []).flatMap(tool => tool.functionDeclarations ?? [])) {
+    if (!declaration.name) continue;
+    knownToolNames.add(declaration.name);
+    toolSchemaByName.set(declaration.name, declaration.parametersJsonSchema);
+  }
+
+  const errors: ToolCallError[] = [];
+  for (const line of lines) {
+    const chunk = JSON.parse(line) as { candidates?: { content?: { parts?: GeminiPart[] } }[] };
+    for (const part of chunk.candidates?.[0]?.content?.parts ?? []) {
+      const call = part.functionCall;
+      if (!call?.name) continue;
+      const callId = call.id ?? '';
+      if (!checkKnownTool(knownToolNames, callId, call.name, errors)) continue;
+      validateAgainstSchema(
+        call.args ?? {},
+        toolSchemaByName.get(call.name),
+        callId,
+        call.name,
+        errors
+      );
+    }
+  }
+  return errors;
+}
+
+/**
  * Checks SSE-streamed response tool call arguments for JSON parse errors or schema mismatches.
  * Returns null if the response is not an SSE stream or if no errors are found.
  */
@@ -250,8 +292,10 @@ export function detectToolCallArgumentErrors(
       errors = detectChatCompletionSseErrors(lines, request.body.tools);
     } else if (request.kind === 'responses') {
       errors = detectResponsesSseErrors(lines, request.body.tools);
-    } else {
+    } else if (request.kind === 'messages') {
       errors = detectMessagesSseErrors(lines, request.body.tools);
+    } else {
+      errors = detectGenerateContentSseErrors(lines, request.body.tools);
     }
   } catch {
     return null;

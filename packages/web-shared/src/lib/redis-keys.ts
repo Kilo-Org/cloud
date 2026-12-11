@@ -45,6 +45,10 @@ export const partnerUpstreamErrorRedisKey = (digest: string) =>
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);
 
+/** `digest` is a hex SHA-256 over the caller and session; see `auto-free-stickiness.ts`. */
+export const autoFreeStickyModelRedisKey = (digest: string) =>
+  redisKey(`auto-free:sticky-model:v1:${digest}`);
+
 export const autoRoutingPreviewRedisKey = (userId: string, minute: number) =>
   redisKey(`auto-routing:preview:v1:${userId}:${minute}`);
 

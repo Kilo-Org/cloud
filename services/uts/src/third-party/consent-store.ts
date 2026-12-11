@@ -24,6 +24,7 @@ import {
 } from '../sso-authority/ports';
 import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
+import { subjectNotRevoked } from '../bff/session-queries';
 import type {
   GrantConsentInput,
   GrantConsentResult,
@@ -47,7 +48,8 @@ async function readSession(tx: UtsDb, tokenHash: Uint8Array) {
         eq(browserSessions.status, 'active'),
         eq(accounts.status, 'active'),
         gt(browserSessions.expiresAt, sql`now()`),
-        gt(browserSessions.idleExpiresAt, sql`now()`)
+        gt(browserSessions.idleExpiresAt, sql`now()`),
+        subjectNotRevoked(tx, browserSessions.accountId, browserSessions.createdAt)
       )
     );
   return session;

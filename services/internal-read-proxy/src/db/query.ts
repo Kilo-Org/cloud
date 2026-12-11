@@ -252,7 +252,7 @@ export async function executeReadOnlyQuery(
     wireLimit = attachWireByteLimit(client, MAX_SINGLE_FETCH_WIRE_BYTES);
     // One simple-query exchange for the whole trusted preamble (was 4 sequential exchanges).
     await client.query(
-      `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${Math.max(1, afterConnectMs)}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public`
+      `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${Math.max(1, afterConnectMs)}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public; SET LOCAL standard_conforming_strings = on`
     );
 
     // Wrap user SELECT on its own line (so trailing `--` comments never swallow `) AS ...`) with
@@ -470,7 +470,7 @@ export async function executeReadOnlyExplain(
     await client.connect();
     wireLimit = attachWireByteLimit(client, MAX_EXPLAIN_WIRE_BYTES_IN);
     await client.query(
-      `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${timeoutMs}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public`
+      `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${timeoutMs}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public; SET LOCAL standard_conforming_strings = on`
     );
 
     const explained = await client.query<Record<string, unknown>>({

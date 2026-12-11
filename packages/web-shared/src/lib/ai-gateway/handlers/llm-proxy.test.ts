@@ -116,6 +116,11 @@ import {
   toInsertableDbUsageRecord,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { applyResolvedAutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
+import {
+  autoFreeStickyKey,
+  readAutoFreeStickyModel,
+  rememberAutoFreeStickyModel,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import type * as AutoModelResolution from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
@@ -534,6 +539,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => {
     logMicrodollarUsage: jest.fn(),
   };
 });
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness'
+  ),
+  readAutoFreeStickyModel: jest.fn(async () => null),
+  rememberAutoFreeStickyModel: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution');
   return {
@@ -607,6 +619,8 @@ const mockedGetConfiguredUnavailableModelIdSet = jest.mocked(getConfiguredUnavai
 const mockedIsConfiguredUnavailableModel = jest.mocked(isConfiguredUnavailableModel);
 const mockedLogMicrodollarUsage = jest.mocked(logMicrodollarUsage);
 const mockedApplyResolvedAutoModel = jest.mocked(applyResolvedAutoModel);
+const mockedReadAutoFreeStickyModel = jest.mocked(readAutoFreeStickyModel);
+const mockedRememberAutoFreeStickyModel = jest.mocked(rememberAutoFreeStickyModel);
 const mockedGetDirectByokModel = jest.mocked(getDirectByokModel);
 const mockedSupportsCatalogMode = jest.mocked(supportsCatalogMode);
 const mockedCreateDirectByokReferenceResolver = jest.mocked(createDirectByokReferenceResolver);
@@ -656,7 +670,7 @@ const provider = {
   disableUrlSuffix: false,
   apiKey: 'test-key',
   apiKeyHeader: null,
-  supportedChatApis: ['chat_completions', 'responses', 'messages'],
+  supportedChatApis: ['chat_completions', 'responses', 'messages', 'generate_content'],
   responseTransforms: null,
   transformRequest: jest.fn(),
 } satisfies Provider;
@@ -1136,7 +1150,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
             organizationId,
             kiloUserId: user.id,
           });
-          expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(pick);
+          expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(pick);
         });
       });
     });
@@ -2203,7 +2217,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.stream).toBe(true);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.stream).toBe(true);
     expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].isStreaming).toBe(true);
   });
 
@@ -2232,6 +2246,103 @@ describe('POST /api/v1/chat/completions request handling', () => {
     expect(response.status).toBe(400);
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
+
+  it('rejects a streamed generateContent request that does not ask for server-sent events', async () => {
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(
+        { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
+        undefined,
+        '/models/openai/gpt-4o:streamGenerateContent'
+      ) as never
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error_type: 'invalid_path' });
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it('sends a generateContent request with the model and streaming mode of its path', async () => {
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(
+        {
+          model: 'ignored/model',
+          stream: false,
+          contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
+        },
+        undefined,
+        '/models/openai/gpt-4o:streamGenerateContent?alt=sse'
+      ) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request).toMatchObject({
+      kind: 'generate_content',
+      body: { model: 'openai/gpt-4o', stream: true },
+    });
+    expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].isStreaming).toBe(true);
+  });
+
+  it('sends a generateContent request under the v1beta API version Google SDKs default to', async () => {
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(
+        { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
+        undefined,
+        '/models/openai/gpt-4o:streamGenerateContent?alt=sse',
+        '/api/v1beta'
+      ) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request).toMatchObject({
+      kind: 'generate_content',
+      body: { model: 'openai/gpt-4o', stream: true },
+    });
+  });
+
+  it.each(['/api/v1', '/api/v1beta'])(
+    'refuses a generateContent path with a second API version under %s',
+    async prefix => {
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      const response = await handleLlmProxyRequest(
+        makeRequest(
+          { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
+          undefined,
+          '/v1beta/models/gemini-4-argon:generateContent',
+          prefix
+        ) as never
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: 'Invalid path',
+        error_type: 'invalid_path',
+        message: expect.stringContaining('/api/v1beta'),
+      });
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['/chat/completions', '/responses', '/messages'])(
+    'does not serve %s under /api/v1beta',
+    async path => {
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      const response = await handleLlmProxyRequest(
+        makeRequest(makeBody(), undefined, path, '/api/v1beta') as never
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error_type: 'invalid_path' });
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    }
+  );
 
   it('archives the routing decision under the id of the usage row it bills', async () => {
     const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
@@ -3230,7 +3341,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       return {
         routingProvider,
         kiloIgnoredProviders,
-        upstreamProvider: mockedUpstreamRequest.mock.calls[0]?.[0].body.provider,
+        upstreamProvider: mockedUpstreamRequest.mock.calls[0]?.[0].request.body.provider,
       };
     }
 
@@ -3733,7 +3844,8 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
       expect(response.status).toBe(200);
       expect(
-        mockedUpstreamRequest.mock.calls[0]?.[0].body.providerOptions?.gateway?.inferenceRegion
+        mockedUpstreamRequest.mock.calls[0]?.[0].request.body.providerOptions?.gateway
+          ?.inferenceRegion
       ).toEqual({ scope: 'zone', geoRegion: 'jp' });
       expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].inference_region).toBe('jp');
     });
@@ -3830,7 +3942,8 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
       expect(response.status).toBe(200);
       expect(
-        mockedUpstreamRequest.mock.calls[0]?.[0].body.providerOptions?.gateway?.inferenceRegion
+        mockedUpstreamRequest.mock.calls[0]?.[0].request.body.providerOptions?.gateway
+          ?.inferenceRegion
       ).toBeUndefined();
       expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].inference_region).toBeNull();
     });
@@ -3850,7 +3963,8 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
       expect(response.status).toBe(200);
       expect(
-        mockedUpstreamRequest.mock.calls[0]?.[0].body.providerOptions?.gateway?.inferenceRegion
+        mockedUpstreamRequest.mock.calls[0]?.[0].request.body.providerOptions?.gateway
+          ?.inferenceRegion
       ).toBeUndefined();
       expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].inference_region).toBeNull();
     });
@@ -3900,7 +4014,8 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
       expect(response.status).toBe(200);
       expect(
-        mockedUpstreamRequest.mock.calls[0]?.[0].body.providerOptions?.gateway?.inferenceRegion
+        mockedUpstreamRequest.mock.calls[0]?.[0].request.body.providerOptions?.gateway
+          ?.inferenceRegion
       ).toBeUndefined();
     });
 
@@ -4011,7 +4126,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
       expect(response.status).toBe(200);
       expect(mockedUpstreamRequest).toHaveBeenCalled();
-      expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.provider?.only).toBeUndefined();
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.provider?.only).toBeUndefined();
       expect(mockedIsModelAllowedForProviderKey).toHaveBeenCalledWith(
         expect.anything(),
         'moonshotai/kimi-k2.6',
@@ -4914,6 +5029,11 @@ describe.each([
     kind: 'messages',
     input: { messages: makeBody().messages, max_tokens: 100 },
   },
+  {
+    path: '/models/openai/gpt-4o:generateContent',
+    kind: 'generate_content',
+    input: { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
+  },
 ])('effective provider privacy for $kind', ({ path, kind, input }) => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -4948,8 +5068,10 @@ describe.each([
     );
 
     expect(response.status).toBe(200);
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0]).toMatchObject({ chatApi: kind });
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.provider).toEqual({
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0]).toMatchObject({
+      request: { kind },
+    });
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.provider).toEqual({
       ...requestProvider,
       ignore: ['amazon-bedrock'],
     });
@@ -4971,7 +5093,7 @@ describe.each([
     );
 
     expect(response.status).toBe(200);
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.provider).toEqual({
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.provider).toEqual({
       order: ['openai'],
       ignore: ['amazon-bedrock'],
     });
@@ -5006,7 +5128,7 @@ describe.each([
     );
 
     expect(response.status).toBe(200);
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.provider).toEqual({
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.provider).toEqual({
       ...requestProvider,
       ignore: ['azure', 'amazon-bedrock'],
     });
@@ -5087,7 +5209,9 @@ describe.each([
         order: ['openai'],
         ignore: ['amazon-bedrock'],
       };
-      expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.provider).toEqual(expectedProvider);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.provider).toEqual(
+        expectedProvider
+      );
     }
   );
 
@@ -5132,7 +5256,9 @@ describe.each([
       ignore: ['amazon-bedrock'],
       ...privacy,
     };
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.provider).toEqual(expectedProvider);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.provider).toEqual(
+      expectedProvider
+    );
   });
 
   it('forwards the request provider lists with an organization data collection policy', async () => {
@@ -5168,7 +5294,7 @@ describe.each([
     );
 
     expect(response.status).toBe(200);
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.provider).toEqual({
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.provider).toEqual({
       ...requestProvider,
       ignore: ['azure', 'amazon-bedrock'],
       data_collection: 'deny',
@@ -5216,7 +5342,7 @@ describe.each([
     );
 
     expect(response.status).toBe(200);
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.provider).toEqual({
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.provider).toEqual({
       only: ['openai'],
       ignore: ['google-vertex', 'amazon-bedrock'],
       order: ['openai'],
@@ -5257,7 +5383,7 @@ describe.each([
     );
 
     expect(response.status).toBe(200);
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.provider).toEqual({
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.provider).toEqual({
       ignore: ['azure', 'amazon-bedrock'],
       zdr: true,
       data_collection: 'deny',
@@ -5553,6 +5679,69 @@ describe('kilo-auto/efficient classifier billing', () => {
     });
   });
 
+  describe('kilo-auto/free session stickiness', () => {
+    const stickiness = {
+      key: autoFreeStickyKey('task-1'),
+      model: 'vendor/model:free',
+    };
+
+    beforeEach(() => {
+      mockedApplyResolvedAutoModel.mockImplementation(async (_opts, request) => {
+        request.body.model = stickiness.model;
+        return {
+          kind: 'ok',
+          resolved: { model: stickiness.model },
+          autoFreeStickiness: stickiness,
+        };
+      });
+    });
+
+    it('remembers the model once the upstream answers successfully', async () => {
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.status).toBe(200);
+      expect(mockedRememberAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
+    });
+
+    it('does not remember the model when the upstream fails', async () => {
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: upstreamJsonResponse({ error: { message: 'overloaded' } }, 503),
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.ok).toBe(false);
+      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+    });
+
+    it('reads the sticky model with the session and caller from the request', async () => {
+      const actualResolution = jest.requireActual<typeof AutoModelResolution>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+      );
+      mockedApplyResolvedAutoModel.mockImplementation(actualResolution.applyResolvedAutoModel);
+      const request = makeRequest(makeBody('kilo-auto/free'));
+      request.headers.set('x-kilocode-taskid', 'task-1');
+
+      await handleLlmProxyRequest(request);
+
+      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(stickiness.key);
+    });
+
+    it('falls back to the client prompt cache key as the session without a task id', async () => {
+      const actualResolution = jest.requireActual<typeof AutoModelResolution>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+      );
+      mockedApplyResolvedAutoModel.mockImplementation(actualResolution.applyResolvedAutoModel);
+
+      await handleLlmProxyRequest(
+        makeRequest({ ...makeBody('kilo-auto/free'), prompt_cache_key: 'client-key' })
+      );
+
+      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(autoFreeStickyKey('client-key'));
+    });
+  });
+
   it('routes Frontier through the worker without reading a release toggle', async () => {
     mockedIsReleaseToggleEnabled.mockImplementation(async () => {
       throw new Error('Frontier must not read a release toggle');
@@ -5580,7 +5769,9 @@ describe('kilo-auto/efficient classifier billing', () => {
 
     expect(response.status).toBe(200);
     expect(mockedIsReleaseToggleEnabled).not.toHaveBeenCalled();
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe('anthropic/claude-haiku-4');
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
+      'anthropic/claude-haiku-4'
+    );
     expect(mockedFetchEfficientAutoDecision).toHaveBeenCalledWith(
       expect.objectContaining({ requestedModel: 'kilo-auto/frontier', router: 'frontier' })
     );
@@ -5789,7 +5980,7 @@ describe('kilo-auto/efficient classifier billing', () => {
       expect.anything(),
       'openai/gpt-4o'
     );
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.provider).toEqual({
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.provider).toEqual({
       only: ['openai'],
       ...expectedPrivacy,
       order: ['openai'],
@@ -6560,7 +6751,7 @@ describe('kilo-auto/efficient classifier billing', () => {
     expect(mockedDeniedAutoRoutingCandidates).toHaveBeenCalledWith(expect.anything(), [
       'anthropic/claude-haiku-4',
     ]);
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(PRIMARY_DEFAULT_MODEL);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(PRIMARY_DEFAULT_MODEL);
   });
 
   it('does not recheck a pick the denials already evaluated', async () => {
@@ -6645,7 +6836,9 @@ describe('kilo-auto/efficient classifier billing', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe('anthropic/claude-haiku-4');
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
+      'anthropic/claude-haiku-4'
+    );
   });
 
   it('passes models forbidden by provider access policy to the efficient decision worker', async () => {
@@ -7003,7 +7196,7 @@ describe('kilo-auto/efficient classifier billing', () => {
         );
 
         expect(response.status).toBe(200);
-        expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(PICK);
+        expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(PICK);
         const usage = answerUsage();
         expect(usage?.auto_model).toBe(autoModel);
         expect(usage?.feature).toBe('cli');
@@ -7192,7 +7385,9 @@ describe('kilo-auto/efficient classifier billing', () => {
       );
 
       expect(response.status).toBe(200);
-      expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(PRIMARY_DEFAULT_MODEL);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
+        PRIMARY_DEFAULT_MODEL
+      );
       const usage = answerUsage();
       const { routing_outcome, ...decisionFields } = usage?.routing_usage ?? {};
       expect(routing_outcome).toBe(2);
@@ -7456,7 +7651,7 @@ describe('custom routers and signed auto decisions', () => {
       });
       expect(decideParams).not.toHaveProperty('clientEntries');
       expect(mockedFetchEfficientAutoDecision).not.toHaveBeenCalled();
-      expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(haiku);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(haiku);
       expect(usageContext()).toMatchObject({
         auto_model: 'kilo-auto/custom/mine',
         requested_model: haiku,
@@ -7714,7 +7909,7 @@ describe('custom routers and signed auto decisions', () => {
       expect(call?.[0]).toEqual({ type: 'user', id: 'user-123' });
       expect(call?.[1]).toBe('mine');
       expect(call?.[2] === db).toBe(true);
-      expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(DECISION_MODEL);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(DECISION_MODEL);
       expect(usageContext()).toMatchObject({
         auto_model: 'kilo-auto/custom/mine',
         requested_model: DECISION_MODEL,
@@ -7778,7 +7973,7 @@ describe('custom routers and signed auto decisions', () => {
 
       expect(response.status).toBe(200);
       expect(mockedReadLatestAliasTargets).toHaveBeenCalled();
-      expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(FALLBACK_MODEL);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(FALLBACK_MODEL);
       expect(usageContext()).toMatchObject({
         auto_model: 'kilo-auto/custom/mine',
         requested_model: FALLBACK_MODEL,
@@ -7818,7 +8013,7 @@ describe('custom routers and signed auto decisions', () => {
       );
 
       expect(response.status).toBe(200);
-      expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(PINNED_MODEL);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(PINNED_MODEL);
       expect(usageContext()).toMatchObject({
         auto_model: 'kilo-auto/custom/mine',
         requested_model: PINNED_MODEL,
@@ -8265,7 +8460,9 @@ describe('auto routing with organization gateway settings', () => {
         expect.objectContaining({ ...regionRouting, policy: groupPolicy }),
         [outOfRegionModel]
       );
-      expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(PRIMARY_DEFAULT_MODEL);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
+        PRIMARY_DEFAULT_MODEL
+      );
     });
 
     it('saves the discarded pick beside the fallback that served the answer', async () => {
@@ -8299,7 +8496,9 @@ describe('auto routing with organization gateway settings', () => {
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
 
       expect(response.status).toBe(200);
-      expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(PRIMARY_DEFAULT_MODEL);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
+        PRIMARY_DEFAULT_MODEL
+      );
       expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].routing_usage).toMatchObject({
         picked_model: outOfRegionModel,
         classification_source: 1,
@@ -8327,7 +8526,7 @@ describe('auto routing with organization gateway settings', () => {
         const response = await handleLlmProxyRequest(makeRequest(makeBody(autoModel)));
 
         expect(response.status).toBe(200);
-        expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(inRegionModel);
+        expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(inRegionModel);
       }
     );
 
@@ -8343,7 +8542,7 @@ describe('auto routing with organization gateway settings', () => {
         const response = await handleLlmProxyRequest(makeRequest(makeBody(autoModel)));
 
         expect(response.status).toBe(200);
-        expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(outOfRegionModel);
+        expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(outOfRegionModel);
         expect(mockedGatewaySettingsIneligibleCandidates).not.toHaveBeenCalled();
       }
     );
@@ -8737,7 +8936,9 @@ describe('auto routing with organization gateway settings', () => {
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
 
       expect(response.status).toBe(200);
-      expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(PRIMARY_DEFAULT_MODEL);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
+        PRIMARY_DEFAULT_MODEL
+      );
     });
 
     it('still names a region when the settings set one as well', async () => {
@@ -9375,7 +9576,7 @@ describe('custom LLM requests', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.provider).toMatchObject({
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.provider).toMatchObject({
       only: ['acme'],
     });
   });
@@ -11855,7 +12056,7 @@ describe('BYOK failover', () => {
   }
 
   function sentBodies() {
-    return mockedUpstreamRequest.mock.calls.map(([args]) => args.body);
+    return mockedUpstreamRequest.mock.calls.map(([args]) => args.request.body);
   }
 
   beforeEach(() => {

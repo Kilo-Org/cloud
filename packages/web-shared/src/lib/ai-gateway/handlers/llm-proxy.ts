@@ -6,6 +6,7 @@ import {
   resolveGatewayAnthropicUserProfile,
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
 import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
+import { rememberAutoFreeStickyModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/determineFallbackFeature';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
@@ -83,9 +84,9 @@ import { enkryptGuardrailRejectionResponse } from '@kilocode/web-shared/lib/ai-g
 import { admitEnkryptGuardrail } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/admission';
 import { extractRequestParts } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/request-text';
 import {
+  parseLlmProxyPath,
   parseLlmProxyRequest,
   readLlmProxyHeaders,
-  type LlmProxyPath,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-request';
 import {
   autoRoutingFailureResponse,
@@ -129,19 +130,6 @@ export type BenchmarkCaseContext = {
   state: { admitted: boolean };
 };
 
-function llmProxyPath(url: URL): LlmProxyPath | null {
-  switch (url.pathname) {
-    case '/api/v1/chat/completions':
-      return '/chat/completions';
-    case '/api/v1/responses':
-      return '/responses';
-    case '/api/v1/messages':
-      return '/messages';
-    default:
-      return null;
-  }
-}
-
 /**
  * The status a benchmark call's terminal zero-charge receipt should carry, or null when the
  * gateway cannot prove the provider was never dialled.
@@ -173,7 +161,7 @@ export async function handleLlmProxyRequest(
   const benchmark = options?.benchmark;
 
   const url = new URL(request.url);
-  const path = llmProxyPath(url);
+  const path = parseLlmProxyPath(url);
   if (!path) return invalidPathResponse();
 
   const rawIpAddress = rawClientIp(request);
@@ -185,19 +173,17 @@ export async function handleLlmProxyRequest(
   // Direct installation grants serve only bot chat completions. A bot runtime lease
   // arrives through the Cloud Agent proxy with the caller's own feature header (or
   // none) and on whichever inference endpoint the model uses, so it gets its own
-  // route on all three; the lease branch itself stays selector-gated.
+  // route on every one; the lease branch itself stays selector-gated.
   const bearerRoute =
     request.method !== 'POST'
       ? undefined
-      : path === '/chat/completions'
+      : path.kind === 'chat_completions'
         ? request.headers.get(FEATURE_HEADER) === 'bot'
           ? 'bot-chat'
           : 'ci-chat'
-        : path === '/responses'
+        : path.kind === 'responses'
           ? 'responses'
-          : path === '/messages'
-            ? 'other-chat'
-            : undefined;
+          : 'other-chat';
   const gatewayBearer = benchmark
     ? undefined
     : await resolveGatewayBearer(request.headers, bearerRoute);
@@ -365,7 +351,7 @@ export async function handleLlmProxyRequest(
       'AI gateway client disconnected (aborting in-flight upstream work for this request), requested model: %s',
       requestedModelLowerCased,
       {
-        path,
+        path: url.pathname,
         elapsed_ms: Math.round(performance.now() - requestStartedAt),
         client_request_id: headers.clientRequestId,
         session_id: headers.sessionId,
@@ -744,6 +730,13 @@ export async function handleLlmProxyRequest(
     return unknownModelResponse(effectiveModelIdLowerCased);
   }
   if (attempt.type === 'error') return attempt.response;
+  if (
+    attempt.response.ok &&
+    modelResolution.kind === 'routed' &&
+    modelResolution.autoFreeStickiness
+  ) {
+    rememberAutoFreeStickyModel(modelResolution.autoFreeStickiness);
+  }
   usageContext.provider = providerContext.provider.type;
   // A Kilo-credits fallback after failed BYOK attempts is billed like any Kilo-paid request. Its
   // free class matches the BYOK route's, since catalog-mode keys never serve free models.

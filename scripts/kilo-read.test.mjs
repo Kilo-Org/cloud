@@ -241,3 +241,65 @@ test('main strips terminal escapes from a server error detail', async () => {
     else process.env.KILO_READ_TOKEN = prevToken;
   }
 });
+
+test('formatCsv strips terminal escapes when sanitize is true and preserves bytes when false, and sql validates truncation counters', async () => {
+  const osc52 = '\u001b]52;c;cHduZWQ=\u0007ok';
+  const ttyCsv = formatCsv([{ name: 'v' }], [[osc52]], { sanitize: true });
+  const pipeCsv = formatCsv([{ name: 'v' }], [[osc52]], { sanitize: false });
+  assert.ok(!ttyCsv.includes('\u001b'));
+  assert.ok(pipeCsv.includes('\u001b'));
+
+  const prevToken = process.env.KILO_READ_TOKEN;
+  process.env.KILO_READ_TOKEN = tokenFor('db');
+  const stderrWrites = [];
+  const origErr = process.stderr.write.bind(process.stderr);
+  process.stderr.write = chunk => {
+    stderrWrites.push(String(chunk));
+    return true;
+  };
+  try {
+    const fetchImpl = async () =>
+      new Response(
+        JSON.stringify({
+          status: 'ok',
+          columns: [{ name: 'v' }],
+          rows: [[osc52]],
+          truncated: true,
+          rowCount: '\u001b[2J',
+          durationMs: 12,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    const outChunks = [];
+    await main(['sql', 'SELECT 1', '--csv'], fetchImpl, {
+      isTTY: true,
+      write: chunk => {
+        outChunks.push(String(chunk));
+        return true;
+      },
+    });
+    assert.ok(!outChunks.join('').includes('\u001b'));
+    assert.equal(stderrWrites.join(''), '');
+
+    const prevAxiomToken = process.env.KILO_READ_AXIOM_TOKEN;
+    process.env.KILO_READ_AXIOM_TOKEN = tokenFor('axiom');
+    try {
+      const axiomOut = [];
+      await main(['apl', "['kilo-audit'] | take 1", '--csv'], fetchImpl, {
+        isTTY: true,
+        write: chunk => {
+          axiomOut.push(String(chunk));
+          return true;
+        },
+      });
+      assert.ok(!axiomOut.join('').includes('\u001b'));
+    } finally {
+      if (prevAxiomToken === undefined) delete process.env.KILO_READ_AXIOM_TOKEN;
+      else process.env.KILO_READ_AXIOM_TOKEN = prevAxiomToken;
+    }
+  } finally {
+    process.stderr.write = origErr;
+    if (prevToken === undefined) delete process.env.KILO_READ_TOKEN;
+    else process.env.KILO_READ_TOKEN = prevToken;
+  }
+});

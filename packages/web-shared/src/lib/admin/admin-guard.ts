@@ -74,6 +74,7 @@ export type StaffAdmissionRequest = {
   credential: PrivilegedCredentialKind | undefined;
   webSessionId: string | null | undefined;
   webSessionPepper: string | null | undefined;
+  utsPasskeyVerifiedAt?: Date | null;
   headers: Headers;
   surface: StepUpSurface;
   route: string | null;
@@ -243,6 +244,7 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
       userId: current.id,
       credential: request.credential,
       webSessionId: request.webSessionId,
+      utsPasskeyVerifiedAt: request.utsPasskeyVerifiedAt,
       actionClass: request.actionClass,
       target,
       enabled: isAdminStepUpEnabled(),

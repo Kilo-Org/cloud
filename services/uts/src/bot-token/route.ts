@@ -9,7 +9,9 @@ import {
   audienceOfScope,
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
+import { type ExchangeWindows, exchangeRetryAfter, newExchangeWindows } from '../exchange/limits';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ScopeRegistry } from '../scopes/policy';
 import {
@@ -54,7 +56,15 @@ export type BotTokenDeps = {
   sign: SignerAccess;
   mint: BotTokenService;
   nowSeconds: () => number;
+  /** The per-workload mint budget; this isolate's own unless a caller passes one. */
+  windows?: ExchangeWindows;
 };
+
+/** This isolate's mint budget per calling workload. */
+const MINT_WINDOWS = newExchangeWindows();
+
+/** A bot-token request names an account, an audience and a scope: nothing needs more. */
+const MAX_BODY_BYTES = 4 * 1024;
 
 /** Logs a refusal of a known caller; the denials of the statement also write their audit row. */
 function refused(reason: 'scope_not_granted' | BotTokenDenial, workload: string, account: string) {
@@ -104,10 +114,17 @@ export async function handleBotTokenRequest(
       'Retry-After': String(NO_VERIFIER_RETRY_SECONDS),
     });
   }
+  // The workload's budget is charged before the body is read or the store is reached.
+  const wait = exchangeRetryAfter(deps.windows ?? MINT_WINDOWS, 'caller', workload, Date.now());
+  if (wait !== null) {
+    return jsonResponse({ error: 'slow_down', limit: 'caller' }, 429, {
+      'Retry-After': String(wait),
+    });
+  }
 
   // 3. The request.
   const ci = isGatewayCiBotWorkload(workload);
-  const raw = await request.json().catch(() => undefined);
+  const raw = await readBoundedJson(request, MAX_BODY_BYTES);
   const body = ci ? CiBotTokenRequestSchema.safeParse(raw) : BotTokenRequestSchema.safeParse(raw);
   if (!body.success) {
     return oauthError(

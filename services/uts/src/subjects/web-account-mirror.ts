@@ -33,6 +33,7 @@ import {
   mailboxDomain,
   passkeyRef,
   type RequiredSso,
+  type SsoRequirement,
   type UnmirroredWorkos,
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
@@ -245,6 +246,8 @@ export async function reconcileWebAccount(
 
   const required = authority.required.kind === 'required' ? authority.required.orgId : undefined;
   const ssoRequired = required !== undefined;
+  const requirement: SsoRequirement =
+    authority.required.kind === 'required' ? authority.required : { kind: 'not_required' };
   const orgId = sso?.app_organization_id.toLowerCase();
   const workos = identities.filter(identity => identity.provider === 'workos');
   if (
@@ -658,7 +661,7 @@ export async function reconcileWebAccount(
         },
       },
       row.legacyCredentialRef ?? undefined,
-      ssoRequired,
+      requirement,
       authority.unmirrored,
       mirrorFeedMode
     );
@@ -680,7 +683,7 @@ export async function reconcileWebAccount(
         },
       },
       undefined,
-      ssoRequired,
+      requirement,
       authority.unmirrored,
       mirrorFeedMode
     );

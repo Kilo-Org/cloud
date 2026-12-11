@@ -696,6 +696,25 @@ describe('token endpoint: refresh_token', () => {
     });
   });
 
+  it('answers 429 with Retry-After when a third-party token rotated moments ago (B3-28)', async () => {
+    const grants = fakeGrants({
+      refreshThirdParty: async () => ({ outcome: 'slow_down', retryAfterSeconds: 17 }),
+    });
+    const feed = recordingPublisher('published');
+    const response = await call(
+      formRequest('/token', {
+        grant_type: 'refresh_token',
+        refresh_token: randomCredential(),
+        client_id: THIRD_PARTY,
+      }),
+      oauthDeps(grants.access, { publish: feed.publish })
+    );
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('17');
+    expect(await errorOf(response)).toBe('temporarily_unavailable');
+    expect(feed.batches).toEqual([]);
+  });
+
   it('answers 503 for a retryable store failure or a signer that does not answer', async () => {
     const failing = fakeGrants({
       refreshThirdParty: async () => {
@@ -2532,5 +2551,119 @@ describe('token endpoint: refused grants', () => {
     } finally {
       errors.mockRestore();
     }
+  });
+});
+
+describe('kilo-cli silent org refresh (/token org parameter)', () => {
+  const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+  it('forwards canonical lowercase org UUID to refreshFirstParty and mints org-scoped token', async () => {
+    const key = await dpopKey();
+    const grantId = crypto.randomUUID();
+    const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
+    let seen: FirstPartyRefreshInput | undefined;
+    const store = fakeGrants({
+      refreshFirstParty: async input => {
+        seen = input;
+        return {
+          outcome: 'issued',
+          ...minted({
+            orgId: input.requestedOrgId ?? null,
+            orgRole: 'member',
+            scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+          }),
+        };
+      },
+    });
+    const deps = oauthDeps(store.access);
+    const response = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: 'refresh_token',
+          client_id: 'kilo-cli',
+          refresh_token: refreshToken,
+          org: orgId.toUpperCase(),
+          scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+          resource: 'urn:kilo:service:kilo-api',
+        },
+        { DPoP: await dpopProof(key) }
+      ),
+      deps
+    );
+    expect(response.status).toBe(200);
+    expect(seen?.requestedOrgId).toBe(orgId);
+    const body = TokenResponseSchema.parse(await response.json());
+    const { claims } = await verifiedClaims(body.issued_tokens[0].access_token, KILO_API_AUDIENCE);
+    expect(claims.org).toBe(orgId);
+    expect(claims.scope).toBe(KILO_API_UTS_SCOPES.permissionPolicyRead);
+  });
+
+  it('returns interaction_required when silent org mint hits SSO-enforced org', async () => {
+    const key = await dpopKey();
+    const grantId = crypto.randomUUID();
+    const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
+    const store = fakeGrants({
+      refreshFirstParty: async () => ({ outcome: 'interaction_required' }),
+    });
+    const deps = oauthDeps(store.access);
+    const response = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: 'refresh_token',
+          client_id: 'kilo-cli',
+          refresh_token: refreshToken,
+          org: orgId,
+          scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+          resource: 'urn:kilo:service:kilo-api',
+        },
+        { DPoP: await dpopProof(key) }
+      ),
+      deps
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'interaction_required',
+      error_description: 'organization_sso_required',
+    });
+  });
+
+  it('rejects malformed org or non-kilo-cli client before touching the store', async () => {
+    const key = await dpopKey();
+    const grantId = crypto.randomUUID();
+    const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
+    const deps = oauthDeps(unexpectedStore);
+    const badUuid = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: 'refresh_token',
+          client_id: 'kilo-cli',
+          refresh_token: refreshToken,
+          org: 'not-a-uuid',
+        },
+        { DPoP: await dpopProof(key) }
+      ),
+      deps
+    );
+    expect(badUuid.status).toBe(400);
+    expect(await errorOf(badUuid)).toBe('invalid_request');
+
+    const wrongClient = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: 'refresh_token',
+          client_id: KILO_MOBILE_CLIENT_ID,
+          refresh_token: refreshToken,
+          org: orgId,
+        },
+        { DPoP: await dpopProof(key) }
+      ),
+      deps
+    );
+    expect(wrongClient.status).toBe(400);
+    expect(await errorOf(wrongClient)).toBe('invalid_request');
   });
 });

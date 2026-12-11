@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  AuthorityHoldCancelAnswerSchema,
   SubjectOperationAnswerSchema,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -86,6 +87,9 @@ function deps(stub: Stub = {}): InternalDeps & {
         batch_digest: 'a'.repeat(64),
         applied_count: 0,
       };
+    },
+    async cancelHold({ request }) {
+      return { outcome: 'canceled', intent_id: request.intent_id, subject: request.subject };
     },
   };
   const publish: FeedPublish = async entries => {
@@ -184,6 +188,33 @@ describe('Web authority holds', () => {
       outcome: 'prepared',
       intent_id: body.intent_id,
     });
+  });
+
+  it('routes Web’s cancel of an unprepared intent, which answered 404 before', async () => {
+    const path = '/internal/authority/hold/cancel';
+    const bearer = 'web uts:authority.sync';
+    const body = { intent_id: randomUUID(), subject: 'user-1' };
+    expect((await call(post(path, body, REVOKE), deps())).status).toBe(403);
+    const withDigest = { ...body, batch_digest: 'a'.repeat(64) };
+    expect((await call(post(path, withDigest, bearer), deps())).status).toBe(400);
+    const answer = await call(post(path, body, bearer), deps());
+    expect(answer.status).toBe(200);
+    expect(AuthorityHoldCancelAnswerSchema.parse(answer.body)).toEqual({
+      outcome: 'canceled',
+      ...body,
+    });
+  });
+
+  it('refuses a valid body padded past the internal cap without parsing it', async () => {
+    const path = '/internal/authority/hold/cancel';
+    const body = { intent_id: randomUUID(), subject: 'user-1' };
+    const padded = new Request(`${ISSUER}${path}`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer web uts:authority.sync' },
+      body: `${JSON.stringify(body)}${' '.repeat(300 * 1024)}`,
+    });
+    expect((await call(padded, deps())).status).toBe(400);
+    expect((await call(post(path, body, 'web uts:authority.sync'), deps())).status).toBe(200);
   });
 });
 describe('admission', () => {

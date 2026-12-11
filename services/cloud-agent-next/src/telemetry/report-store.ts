@@ -115,16 +115,72 @@ async function readReportingParent(
   return rows[0];
 }
 
-function parentConflictsWithAnchor(
+/**
+ * How a stored reporting parent differs from the anchor its report carries.
+ * The Kilo session is the session identity. The initial message is only the
+ * first message the creating caller intended: a lazy prepare records one
+ * before any message is admitted, and the client may instead send its first
+ * prompt as a follow-up. The anchor names the message actually queued first,
+ * so a different initial message rewrites the stored parent instead of
+ * refusing every report of a legitimate session.
+ */
+type ParentIdentity =
+  | { kind: 'match' }
+  | {
+      kind: 'stale_initial_message';
+      storedInitialMessageId: string;
+      anchorInitialMessageId: string;
+    }
+  | { kind: 'different_session' };
+
+function compareParentIdentity(
   parent: ReportingParent,
   report: CloudAgentRunStateReport
-): boolean {
+): ParentIdentity {
   const { kiloSessionId, initialMessageId } = report.session;
-  if (kiloSessionId === undefined || initialMessageId === undefined) return false;
-  return (
-    (parent.kiloSessionId != null && parent.kiloSessionId !== kiloSessionId) ||
-    (parent.initialMessageId != null && parent.initialMessageId !== initialMessageId)
-  );
+  if (kiloSessionId === undefined || initialMessageId === undefined) return { kind: 'match' };
+  if (parent.kiloSessionId != null && parent.kiloSessionId !== kiloSessionId) {
+    return { kind: 'different_session' };
+  }
+  if (parent.initialMessageId != null && parent.initialMessageId !== initialMessageId) {
+    return {
+      kind: 'stale_initial_message',
+      storedInitialMessageId: parent.initialMessageId,
+      anchorInitialMessageId: initialMessageId,
+    };
+  }
+  return { kind: 'match' };
+}
+
+/**
+ * Renames the planned initial message to the first message actually queued.
+ * The caller holds the reporting-session lock, and the unique initial-message
+ * index is checked first so a genuine collision cannot abort the transaction.
+ * Returns false when another parent already owns the anchor message.
+ */
+async function repairReportingParentInitialMessage(
+  tx: DatabaseTransaction,
+  cloudAgentSessionId: string,
+  storedInitialMessageId: string,
+  anchorInitialMessageId: string
+): Promise<boolean> {
+  const occupants = await tx
+    .select({ cloudAgentSessionId: cloud_agent_sessions.cloud_agent_session_id })
+    .from(cloud_agent_sessions)
+    .where(eq(cloud_agent_sessions.initial_message_id, anchorInitialMessageId))
+    .limit(1);
+  if (occupants.length > 0) return false;
+  const rows = await tx
+    .update(cloud_agent_sessions)
+    .set({ initial_message_id: anchorInitialMessageId })
+    .where(
+      and(
+        eq(cloud_agent_sessions.cloud_agent_session_id, cloudAgentSessionId),
+        eq(cloud_agent_sessions.initial_message_id, storedInitialMessageId)
+      )
+    )
+    .returning({ cloudAgentSessionId: cloud_agent_sessions.cloud_agent_session_id });
+  return rows.length > 0;
 }
 
 /**
@@ -229,15 +285,37 @@ export function createCloudAgentReportStore(db: WorkerDb) {
       parent = await ensureReportingParent(tx, report, now);
       if (!parent) return { outcome: 'missing_parent' };
     }
-    if (parentConflictsWithAnchor(parent, report)) {
+    const identity = compareParentIdentity(parent, report);
+    if (identity.kind === 'different_session') {
       console.error('Cloud Agent report anchor conflicts with existing session parent', {
         cloudAgentSessionId,
         messageId: report.run.messageId,
+        mismatch: identity.kind,
       });
       return { outcome: 'conflict' };
     }
     if (Date.parse(parent.createdAt) <= Date.parse(retentionCutoff(now))) {
       return { outcome: 'expired' };
+    }
+    if (identity.kind === 'stale_initial_message') {
+      const repaired = await repairReportingParentInitialMessage(
+        tx,
+        cloudAgentSessionId,
+        identity.storedInitialMessageId,
+        identity.anchorInitialMessageId
+      );
+      if (!repaired) {
+        console.error('Cloud Agent report anchor conflicts with existing session parent', {
+          cloudAgentSessionId,
+          messageId: report.run.messageId,
+          mismatch: 'anchor_message_owned_by_other_parent',
+        });
+        return { outcome: 'conflict' };
+      }
+      console.warn('Repaired a Cloud Agent session parent from the first queued message', {
+        cloudAgentSessionId,
+        messageId: report.run.messageId,
+      });
     }
 
     const rows = await tx

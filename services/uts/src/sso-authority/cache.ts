@@ -68,11 +68,11 @@ function prune(now: number): void {
   }
 }
 
-/** Stores one answer as the newest entry, moving a refreshed key to the back. */
-function remember(key: string, response: UtsSsoResolveResponse, now: number): void {
+/** Stores one answer, asked at `askedAt`, as the newest entry, moving a refreshed key to the back. */
+function remember(key: string, response: UtsSsoResolveResponse, askedAt: number): void {
   entries.delete(key);
-  entries.set(key, { response, at: now });
-  prune(now);
+  entries.set(key, { response, at: askedAt });
+  prune(Date.now());
 }
 
 /** Empties the cache; only a test needs it, because the store lives for the isolate. */
@@ -101,7 +101,9 @@ export function memoizeSsoAuthority(inner: SsoAuthority): SsoAuthority {
     claimGeneration(ssoGenerations, key, gen);
     const response = await inner(request);
     if (ssoGenerations.get(key) !== gen) return response;
-    if (response.outcome !== 'retry') remember(key, response, Date.now());
+    // Stamped with the request's start, not its finish: a slow upstream call must not extend the
+    // answer's lifetime past the TTL counted from when it was asked.
+    if (response.outcome !== 'retry') remember(key, response, now);
     return response;
   };
 }
@@ -166,7 +168,7 @@ export function memoizeOrgsDirectory(inner: OrgsDirectory): OrgsDirectory {
     if (orgGenerations.get(key) !== gen) return response;
     if (response.outcome === 'ok' && response.organizations.length > 0) {
       orgEntries.delete(key);
-      orgEntries.set(key, { response, at: Date.now() });
+      orgEntries.set(key, { response, at: now });
       pruneOrgs(Date.now());
     } else if (response.outcome === 'ok') {
       orgEntries.delete(key);

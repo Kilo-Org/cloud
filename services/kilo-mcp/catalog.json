@@ -4074,7 +4074,6 @@
                         "moonshotai",
                         "nebius",
                         "novita",
-                        "perplexity",
                         "vertex",
                         "xai",
                         "xiaomi",
@@ -5620,7 +5619,8 @@
           "enum": [
             "chat_completions",
             "responses",
-            "messages"
+            "messages",
+            "generate_content"
           ]
         }
       },

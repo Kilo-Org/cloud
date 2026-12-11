@@ -14,6 +14,7 @@ import {
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import {
@@ -50,6 +51,12 @@ export type SandboxRouteDeps = {
  */
 const ISSUE_CLOCK_SKEW_MS = 10_000;
 
+/**
+ * The largest sandbox body: an issue names at most 64 scopes and three ids of at most 256
+ * characters each, well under this; nothing larger is read into the isolate.
+ */
+const MAX_BODY_BYTES = 16 * 1024;
+
 function refused(event: string, reason: string, workload: string | null) {
   console.warn(JSON.stringify({ event, reason, workload }));
 }
@@ -83,7 +90,7 @@ async function answerIssue(request: Request, deps: SandboxRouteDeps): Promise<Re
     });
   }
 
-  const body = SandboxGrantRequestSchema.safeParse(await request.json().catch(() => undefined));
+  const body = SandboxGrantRequestSchema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!body.success) {
     return oauthError(
       'invalid_request',
@@ -132,7 +139,7 @@ async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Res
     });
   }
 
-  const body = SandboxTokenRequestSchema.safeParse(await request.json().catch(() => undefined));
+  const body = SandboxTokenRequestSchema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!body.success) {
     return oauthError('invalid_request', 400, 'the body names grant_id and scope');
   }
@@ -194,7 +201,9 @@ async function answerEnd(request: Request, deps: SandboxRouteDeps): Promise<Resp
   const caller = await callerOf(request, deps, UTS_SANDBOX_GRANT_ISSUE_SCOPE);
   if (caller instanceof Response) return caller;
   if (deps.grants === null) return temporarilyUnavailable();
-  const body = SandboxGrantEndRequestSchema.safeParse(await request.json().catch(() => undefined));
+  const body = SandboxGrantEndRequestSchema.safeParse(
+    await readBoundedJson(request, MAX_BODY_BYTES)
+  );
   if (!body.success) return oauthError('invalid_request', 400);
   const { session_id, authorization_id, allocation_id } = body.data;
   let entries;

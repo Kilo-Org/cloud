@@ -40,15 +40,23 @@ export class AuditDO extends DurableObject<Env> {
       throw new Error('invalid internal-read-proxy audit event');
     }
     const stream = INTERNAL_READ_PROXY_AUDIT_STREAMS.query(this.#config.environment, shard);
-    // Persist the shard synchronously before appending so alarm() can never observe a missing shard.
-    await this.ctx.storage.put(SHARD_KEY, shard);
+    // Check-and-pin shard synchronously via SQLite KV (zero await gap between read and write).
+    const existingShard = this.ctx.storage.kv.get<0 | 1 | 2 | 3>(SHARD_KEY);
+    if (existingShard !== undefined && existingShard !== shard) {
+      throw new Error('audit shard mismatch');
+    }
+    if (existingShard === undefined) {
+      this.ctx.storage.kv.put(SHARD_KEY, shard);
+    }
     await this.#outbox.append(stream, event);
     await scheduleAlarmAt(this.ctx.storage, Date.now() + AUDIT_RELAY_DELAY_MS);
     return { ok: true };
   }
 
   override async alarm(): Promise<void> {
-    const shard = await this.ctx.storage.get<0 | 1 | 2 | 3>(SHARD_KEY);
+    const shard =
+      this.ctx.storage.kv.get<0 | 1 | 2 | 3>(SHARD_KEY) ??
+      (await this.ctx.storage.get<0 | 1 | 2 | 3>(SHARD_KEY));
     if (shard === undefined) return;
     const stream = INTERNAL_READ_PROXY_AUDIT_STREAMS.query(this.#config.environment, shard);
     let failed = false;

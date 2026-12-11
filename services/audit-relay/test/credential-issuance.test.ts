@@ -407,7 +407,12 @@ it('quarantines a malformed C4 marker on a legacy queue without retaining its wi
   await deliver(queue, wire);
   const stored = await env.AUDIT_ARCHIVE.get(await directBatchKey(stream, legacy));
   if (stored === null) throw new Error('Missing legacy archive batch');
-  expect(new Uint8Array(await stored.arrayBuffer())).toEqual(new Uint8Array(wire));
+  const rawStored = new Uint8Array(await stored.arrayBuffer());
+  const storedText = await new Response(
+    new Blob([rawStored]).stream().pipeThrough(new DecompressionStream('gzip'))
+  ).text();
+  expect(JSON.parse(storedText)).toEqual(legacy);
+  expect(rawStored).not.toEqual(new Uint8Array(wire));
   expect(sink.requests.map(eventIds)).toEqual([[event.id]]);
 });
 

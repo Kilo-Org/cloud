@@ -36,7 +36,6 @@ export const VERCEL_BYOK_PROVIDER_NAMES = {
   moonshotai: 'Moonshot AI',
   nebius: 'Nebius Token Factory',
   novita: 'Novita AI',
-  perplexity: 'Perplexity',
   vertex: 'Google Vertex AI',
   xai: 'SpaceXSI',
   xiaomi: 'Xiaomi (pay as you go)',
@@ -117,6 +116,8 @@ const STORED_ONLY_BYOK_PROVIDER_NAMES = new Map<string, string>([
   [OPENAI_CHATGPT_PROVIDER_ID, OPENAI_CHATGPT_PROVIDER_NAME],
   // Vercel AI Gateway no longer offers GMI Cloud, so these keys can only be deleted.
   ['gmicloud', 'GMI Cloud (no longer supported)'],
+  // Perplexity keys went unused, so the provider was removed and these keys can only be deleted.
+  ['perplexity', 'Perplexity (no longer supported)'],
 ]);
 
 /**

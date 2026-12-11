@@ -13,7 +13,6 @@
  * app rename, which changes the slug.
  */
 export const KILO_GITHUB_BOT_SLUGS: Record<string, true> = {
-  kiloconnect: true,
   'kiloconnect-lite': true,
   'kilo-code': true,
   'kilo-code-bot': true,

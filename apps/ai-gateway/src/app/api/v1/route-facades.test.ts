@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import * as llmProxy from './[...path]/route';
+import * as llmProxyV1beta from '../v1beta/[...path]/route';
 import * as audioTranscriptions from './audio/transcriptions/route';
 import * as embeddingModels from './embedding-models/route';
 import * as embeddings from './embeddings/route';
@@ -57,6 +58,7 @@ describe('ai-gateway route facades', () => {
 
   test.each<[string, unknown, unknown]>([
     ['[...path]', llmProxy.POST, handleLlmProxyRequest],
+    ['v1beta/[...path]', llmProxyV1beta.POST, handleLlmProxyRequest],
     ['audio/transcriptions', audioTranscriptions.POST, handleAudioTranscriptionsRequest],
     ['models', models.GET, handleModelsRequest],
     ['models-by-provider', modelsByProvider.GET, handleModelsByProviderRequest],
@@ -72,6 +74,7 @@ describe('ai-gateway route facades', () => {
 
   test.each([
     ['[...path]', llmProxy.maxDuration, 1800],
+    ['v1beta/[...path]', llmProxyV1beta.maxDuration, 1800],
     ['audio/transcriptions', audioTranscriptions.maxDuration, 1800],
     ['embeddings', embeddings.maxDuration, 1800],
     ['fim/completions', fimCompletions.maxDuration, 1800],
@@ -82,6 +85,7 @@ describe('ai-gateway route facades', () => {
 
   test.each([
     ['[...path]', llmProxy.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
+    ['v1beta/[...path]', llmProxyV1beta.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
     ['audio/transcriptions', audioTranscriptions.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
     ['embeddings', embeddings.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
     ['fim/completions', fimCompletions.maxDuration, UPSTREAM_DURATION_BUDGET_MS],

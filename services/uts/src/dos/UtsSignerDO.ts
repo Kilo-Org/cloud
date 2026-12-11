@@ -14,10 +14,13 @@ import { generateSigningKey, importSigningKey } from '../keys/ed25519';
 import {
   advance,
   bootstrapState,
+  FORGOTTEN_KIDS_KEY,
+  ForgottenKidsSchema,
   nextChangeAt,
   publishedKeys,
   removeKey,
   SignerStateSchema,
+  storedSignerState,
   type KidRemoval,
   type SignerKeyEvent,
   type SignerState,
@@ -409,7 +412,11 @@ export class UtsSignerDO extends DurableObject<Env> {
     const now = Date.now();
     const stored: unknown = await this.ctx.storage.get(STATE_KEY);
     if (stored !== undefined) {
-      const state = SignerStateSchema.parse(stored);
+      const persisted = SignerStateSchema.parse(stored);
+      const forgotten = ForgottenKidsSchema.parse(
+        (await this.ctx.storage.get(FORGOTTEN_KIDS_KEY)) ?? []
+      );
+      const state: SignerState = { ...persisted, forgotten };
       const owner = storedSignerCheck(this.env, this.#config, this.ctx.id, state.signer);
       if (owner.status === 'refused') {
         this.#refuse(owner.reason);
@@ -477,7 +484,9 @@ export class UtsSignerDO extends DurableObject<Env> {
         : await importSigningKey(state.current.privateJwk);
     const at = nextChangeAt(state);
     await this.ctx.storage.transaction(async txn => {
-      await txn.put(STATE_KEY, state);
+      await txn.put(STATE_KEY, storedSignerState(state));
+      if (state.forgotten.length > 0) await txn.put(FORGOTTEN_KIDS_KEY, state.forgotten);
+      else await txn.delete(FORGOTTEN_KIDS_KEY);
       if ((await txn.getAlarm()) !== at) await txn.setAlarm(at);
     });
     this.#alarmAt = at;

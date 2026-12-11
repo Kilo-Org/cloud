@@ -33,9 +33,23 @@ let held: HeldKeySet | null = null;
 /** Counts the login JWTs this isolate signed; a key-set read that overlaps one is not kept. */
 let signedLogins = 0;
 
+/**
+ * The isolate's key-set read in flight per environment, as plain data: a concurrent miss polls
+ * `held` for a short while instead of asking the key object too. It never awaits another request's
+ * promise, which workerd may cancel with that request.
+ */
+const reading = new Map<string, { startedAt: number }>();
+
+/** How long a miss waits for another request's read before it reads the key object itself. */
+const JOIN_DEADLINE_MS = 2_000;
+
+/** How often a waiting miss looks at `held` again. */
+const JOIN_POLL_MS = 10;
+
 /** Drops the isolate's key-set read; tests only. */
 export function resetManagerKeySet(): void {
   held = null;
+  reading.clear();
 }
 
 /** Copies a workerd RPC result into plain data, then releases the result's disposer. */
@@ -77,9 +91,36 @@ function heldResponse(entry: HeldKeySet): Response {
  * so the key that login created is served at once.
  */
 export async function managerKeySet(env: Env, config: UtsConfig): Promise<Response> {
-  if (held !== null && held.environment === config.environment && held.expiresAt > Date.now()) {
-    return heldResponse(held);
+  const environment = config.environment;
+  const fresh = () =>
+    held !== null && held.environment === environment && held.expiresAt > Date.now() ? held : null;
+  // A miss waits on whichever read is in flight, also one another waiter started after an earlier
+  // read ended without a fresh set, until its own deadline; only then does it read itself.
+  const deadline = Date.now() + JOIN_DEADLINE_MS;
+  for (;;) {
+    const cached = fresh();
+    if (cached !== null) return heldResponse(cached);
+    const other = reading.get(environment);
+    if (
+      other === undefined ||
+      Date.now() - other.startedAt >= JOIN_DEADLINE_MS ||
+      Date.now() >= deadline
+    ) {
+      break;
+    }
+    await scheduler.wait(JOIN_POLL_MS);
   }
+  const slot = { startedAt: Date.now() };
+  reading.set(environment, slot);
+  try {
+    return heldResponse(await readKeySet(env, config));
+  } finally {
+    if (reading.get(environment) === slot) reading.delete(environment);
+  }
+}
+
+/** One read of the key object, kept in `held` unless a login signed while it was in flight. */
+async function readKeySet(env: Env, config: UtsConfig): Promise<HeldKeySet> {
   const loginsBefore = signedLogins;
   let result: ManagerJwksResult | { status: 'failed' };
   try {
@@ -117,7 +158,7 @@ export async function managerKeySet(env: Env, config: UtsConfig): Promise<Respon
   // A login signed while this read was in flight may have created the key after the object
   // answered, so an older answer must not replace what that login cleared.
   if (signedLogins === loginsBefore) held = entry;
-  return heldResponse(entry);
+  return entry;
 }
 
 /**
@@ -137,6 +178,8 @@ export async function signManagerLoginJwt(
   if (signed.status === 'signed') {
     signedLogins += 1;
     if (held?.kind !== 'keys') held = null;
+    // A read already in flight may predate the key this login created: the next miss asks again.
+    reading.clear();
   }
   return signed;
 }

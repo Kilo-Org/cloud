@@ -1,5 +1,3 @@
-import { formatCsv, formatTable, readQueryText } from '../kilo-read.mjs';
-
 const USAGE = 'kilo-read ae "SELECT ..." [--max-rows N] [--timeout-ms N] [--json|--csv|--table]';
 
 function validateIntegerOption(value, option, min, max) {
@@ -17,7 +15,7 @@ export const ANALYTICS_ENGINE_COMMANDS = {
       validateIntegerOption(timeoutMs, '--timeout-ms', 1_000, 30_000);
       return (timeoutMs ?? 15_000) + 30_000;
     },
-    async run(opts, client, stdout) {
+    async run(opts, client, stdout, { formatCsv, formatTable, readQueryText }) {
       if (opts.params.length > 0) throw new Error('kilo-read ae does not accept --param.');
       const sql = await readQueryText(opts, USAGE);
       const body = await client.post('/v1/analytics-engine/sql', {

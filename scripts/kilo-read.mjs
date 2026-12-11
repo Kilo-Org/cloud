@@ -451,8 +451,8 @@ const DB_COMMANDS = {
 
 /**
  * Data-plane commands by name. Each names the service whose token it sends, its usage lines, its
- * client timeout, and `run(opts, client, stdout)`. A service adds its commands in its own module,
- * `scripts/kilo-read/<service>.mjs`, and spreads them in here with one line.
+ * client timeout, and `run(opts, client, stdout, helpers)`. A service adds its commands in its own
+ * module, `scripts/kilo-read/<service>.mjs`, and spreads them in here with one line.
  */
 export const COMMANDS = {
   ...ANALYTICS_ENGINE_COMMANDS,
@@ -501,7 +501,7 @@ export async function main(
     timeoutMs: entry.clientTimeoutMs(opts),
     fetchImpl,
   });
-  await entry.run(opts, client, stdout);
+  await entry.run(opts, client, stdout, { formatCsv, formatTable, readQueryText });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

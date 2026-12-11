@@ -1,4 +1,5 @@
 import {
+  INTERNAL_READ_PROXY_AE_MAX_COLUMNS,
   InternalReadProxyAeColumnSchema,
   InternalReadProxyAeSqlRequestSchema,
   type InternalReadProxyAeSqlResult,
@@ -30,12 +31,12 @@ const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
 const SENSITIVE_KEY =
-  /^(?:(?:access|refresh|id|auth|bearer|api|session|oauth|csrf|jwt|pat|secret)[_-]?token|token|secret|(?:client|webhook|signing|api)[_-]?secret|password|passwd|api[_-]?key|x[_-]?api[_-]?key|x[_-]?auth[_-]?token|authorization|cookie|set[_-]?cookie|credentials?|private[_-]?key)$/i;
+  /^(?:(?:access|refresh|id|auth|bearer|api|session|oauth|csrf|jwt|pat|secret|x[_-]?auth)[_-]?token|token|(?:client|webhook|signing|api|oauth)[_-]?secret|secret|(?:x[_-]?api|api|private|session|encryption|master|service|secret|signing|hmac)[_-]?key|session[_-]?id|auth[_-]?header|bearer|password|passwd|passphrase|authorization|cookie|set[_-]?cookie|credentials?|jwt|pat|dsn|connection[_-]?string|database[_-]?url)$/i;
 const MAX_REDACTION_DEPTH = 32;
 const REDACTED_SECRET = '[secret]';
 
 const UpstreamResultSchema = z.object({
-  meta: z.array(InternalReadProxyAeColumnSchema),
+  meta: z.array(InternalReadProxyAeColumnSchema).max(INTERNAL_READ_PROXY_AE_MAX_COLUMNS),
   data: z.array(z.record(z.string(), z.unknown())),
 });
 
@@ -62,7 +63,9 @@ function redactAeText(text: string): string {
 }
 
 function redactAeField(key: string, value: unknown, depth = 0): unknown {
-  if (value !== null && value !== undefined && SENSITIVE_KEY.test(key)) return REDACTED_SECRET;
+  const canContainCredential =
+    typeof value === 'string' || (value !== null && typeof value === 'object');
+  if (canContainCredential && SENSITIVE_KEY.test(key)) return REDACTED_SECRET;
   return redactAeValue(value, depth);
 }
 

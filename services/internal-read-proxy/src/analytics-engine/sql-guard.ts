@@ -7,8 +7,10 @@ const ALLOWED_DATASETS = Object.fromEntries(
 const CREDENTIAL_PREFIX = /kilo_irp_|xaat-|xapt-|sntry[su]_|postgres(?:ql)?:\/\//i;
 const FORBIDDEN_KEYWORD = /^(?:FORMAT|INTO|SETTINGS|WITH|UNION|INTERSECT|EXCEPT|SAMPLE|FINAL)$/;
 const SINGLE_EXPRESSION_CLAUSE = /^(?:WHERE|PREWHERE|HAVING|LIMIT|OFFSET)$/;
-const WORD = /\w+/y;
-const NONDECIMAL_LITERAL = /^0[xXbBoO][0-9a-fA-F_]+$/;
+const WORD = /[A-Za-z_]\w*/y;
+const NUMBER =
+  /(?:0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?(?:[eE][+-]?\d(?:_?\d)*)?)/y;
+const IDENTIFIER_CHAR = /[A-Za-z_$]/;
 
 export function isAllowedAeDataset(value: unknown): value is Dataset {
   return typeof value === 'string' && Object.hasOwn(ALLOWED_DATASETS, value);
@@ -52,6 +54,16 @@ function lex(sql: string): { tokens: Token[]; previewSql: string } | null {
       i = end;
       continue;
     }
+    NUMBER.lastIndex = i;
+    if (NUMBER.test(sql)) {
+      const end = NUMBER.lastIndex;
+      if (IDENTIFIER_CHAR.test(sql.charAt(end))) return null;
+      tokens.push({ kind: 'literal' });
+      previewParts.push(sql.slice(previewStart, i), '?');
+      previewStart = end;
+      i = end;
+      continue;
+    }
     if ('(),.;[]+-*/%<>=!|&^~?:'.includes(char)) {
       tokens.push({ kind: 'punctuation', text: char });
       i++;
@@ -61,14 +73,7 @@ function lex(sql: string): { tokens: Token[]; previewSql: string } | null {
     WORD.lastIndex = i;
     const word = WORD.exec(sql);
     if (word === null) return null;
-    const text = word[0];
-    if (NONDECIMAL_LITERAL.test(text)) {
-      tokens.push({ kind: 'literal' });
-      previewParts.push(sql.slice(previewStart, i), '?');
-      previewStart = WORD.lastIndex;
-    } else {
-      tokens.push({ kind: 'word', text });
-    }
+    tokens.push({ kind: 'word', text: word[0] });
     i = WORD.lastIndex;
   }
   previewParts.push(sql.slice(previewStart));

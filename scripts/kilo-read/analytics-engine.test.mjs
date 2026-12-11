@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
+// Load the service first to exercise both sides of CLI module initialization.
+import './analytics-engine.mjs';
 import { main, saveToken } from '../kilo-read.mjs';
 
 const TOKEN_ENV = 'KILO_READ_ANALYTICS_ENGINE_TOKEN';

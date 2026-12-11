@@ -21,6 +21,8 @@ import { fakeAuthDeps } from './fake-auth';
 
 const SECRET = 'IRP_CF_AE_READ_TOKEN';
 const UPSTREAM_TOKEN = 'fixture-ae-token';
+const AE_SQL_URL =
+  'https://api.cloudflare.com/client/v4/accounts/e115e769bcdd4c3d66af59d3332cb394/analytics_engine/sql';
 const VALID_SQL = 'SELECT blob1 FROM o11y_api_metrics';
 const MAX_BYTES = 2 * 1024 * 1024;
 const config = readConfig(env);
@@ -163,9 +165,7 @@ describe('Analytics Engine data plane', () => {
     });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [url, init] = fetchImpl.mock.calls[0] ?? [];
-    expect(url).toBe(
-      'https://api.cloudflare.com/client/v4/accounts/e115e769bcdd4c3d66af59d3332cb394/analytics_engine/sql'
-    );
+    expect(url).toBe(AE_SQL_URL);
     expect(init).toMatchObject({
       method: 'POST',
       redirect: 'manual',
@@ -209,7 +209,7 @@ describe('Analytics Engine data plane', () => {
     }
   });
 
-  it.each(['0xdeadbeef', '0B101_010', '0o123'])(
+  it.each(['0xdeadbeef', '0B101_010', '0o123', '1_000_000', '12_34.56_78', '1_000e5'])(
     'elides %s from the SQL audit preview without changing the forwarded SQL',
     async literal => {
       const sql = `SELECT ${literal} FROM o11y_api_metrics`;
@@ -310,6 +310,55 @@ describe('Analytics Engine data plane', () => {
     });
   });
 
+  it('masks common credential names without masking longer telemetry aliases', async () => {
+    const credentialKeys = [
+      'session_id',
+      'session_key',
+      'auth_header',
+      'bearer',
+      'passphrase',
+      'encryption_key',
+      'master_key',
+      'service_key',
+      'secret_key',
+      'jwt',
+      'pat',
+      'oauth_secret',
+      'signing_key',
+      'hmac_key',
+      'dsn',
+      'connection_string',
+      'database_url',
+      'accessToken',
+      'refreshToken',
+      'idToken',
+      'authToken',
+      'apiKey',
+      'privateKey',
+      'clientSecret',
+      'webhookSecret',
+      'secretKey',
+      'sessionId',
+      'setCookie',
+      'databaseUrl',
+      'connectionString',
+    ];
+    const metrics = { authorization_mode: 'enabled', prompt_tokens: '1234' };
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [{ name: 'blob1', type: 'Object' }],
+        data: [
+          { blob1: { ...metrics, ...Object.fromEntries(credentialKeys.map(key => [key, 'opaque'])) } },
+        ],
+      })
+    );
+    const result = await query({ sql: VALID_SQL }, fetchImpl);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      rows: [[{ ...metrics, ...Object.fromEntries(credentialKeys.map(key => [key, '[secret]'])) }]],
+    });
+  });
+
   it('filters SHOW TABLES before applying maxRows without disclosing hidden names or counts', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({
@@ -354,6 +403,9 @@ describe('Analytics Engine data plane', () => {
     "SELECT * FROM url('https://example.test/data')",
     'SELECT * FROM o11y_api_metrics()',
     'SELECT * FROM o11y_api_metrics WHERE blob1 IN other_dataset',
+    'SELECT 1FROM secret_ds',
+    'SELECT 1UNION SELECT 1',
+    'SELECT 1FORMAT JSON',
     'SELECT 1 FORMAT CSV',
     'SELECT 1 -- comment',
     'SELECT /* comment */ 1',
@@ -397,11 +449,28 @@ describe('Analytics Engine data plane', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects upstream results wider than the Analytics Engine response contract', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: Array.from({ length: 201 }, (_, index) => ({ name: `v${index}`, type: 'UInt64' })),
+        data: [],
+      })
+    );
+    const result = await query({ sql: VALID_SQL }, fetchImpl);
+    expect(result.status).toBe(503);
+    expect(result.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+  });
+
   it('returns 408 when the upstream deadline aborts a pending response read', async () => {
     const deadline = new AbortController();
     const deadlineError = new DOMException('deadline', 'TimeoutError');
-    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
-    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+    const timeoutMs = 1_731;
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation(ms => (ms === timeoutMs ? deadline.signal : nativeTimeout(ms)));
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      expect(url).toBe(AE_SQL_URL);
       const signal = init?.signal;
       if (signal !== deadline.signal) throw new Error('expected the upstream deadline signal');
       return new Response(
@@ -421,8 +490,8 @@ describe('Analytics Engine data plane', () => {
       );
     });
     try {
-      const result = await query({ sql: VALID_SQL, timeoutMs: 1_000 }, fetchImpl);
-      expect(timeout).toHaveBeenCalledWith(1_000);
+      const result = await query({ sql: VALID_SQL, timeoutMs }, fetchImpl);
+      expect(timeout).toHaveBeenCalledWith(timeoutMs);
       expect(result.status).toBe(408);
       expect(result.body).toEqual({ status: 'timeout' });
     } finally {

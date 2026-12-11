@@ -18,20 +18,42 @@ export const InternalReadProxyAeSqlRequestSchema = z.strictObject({
 });
 export type InternalReadProxyAeSqlRequest = z.infer<typeof InternalReadProxyAeSqlRequestSchema>;
 
+export const INTERNAL_READ_PROXY_AE_MAX_COLUMNS = 200;
+
 export const InternalReadProxyAeColumnSchema = z.strictObject({
   name: z.string(),
   type: z.string(),
 });
 
-export const InternalReadProxyAeSqlResultSchema = z.discriminatedUnion('status', [
-  z.strictObject({
-    status: z.literal('ok'),
-    columns: z.array(InternalReadProxyAeColumnSchema),
-    rows: z.array(z.array(z.unknown())).max(1_000),
-    rowCount: z.number().int().min(0).max(1_000),
-    truncated: z.boolean(),
-    durationMs: z.number().int().nonnegative(),
-  }),
-  InternalReadProxyServiceErrorSchema,
-]);
+export const InternalReadProxyAeSqlResultSchema = z
+  .discriminatedUnion('status', [
+    z.strictObject({
+      status: z.literal('ok'),
+      columns: z.array(InternalReadProxyAeColumnSchema).max(INTERNAL_READ_PROXY_AE_MAX_COLUMNS),
+      rows: z.array(z.array(z.unknown()).max(INTERNAL_READ_PROXY_AE_MAX_COLUMNS)).max(1_000),
+      rowCount: z.number().int().min(0).max(1_000),
+      truncated: z.boolean(),
+      durationMs: z.number().int().nonnegative(),
+    }),
+    InternalReadProxyServiceErrorSchema,
+  ])
+  .superRefine((result, ctx) => {
+    if (result.status !== 'ok') return;
+    if (result.rowCount !== result.rows.length) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['rowCount'],
+        message: 'rowCount must equal rows.length',
+      });
+    }
+    for (const [index, row] of result.rows.entries()) {
+      if (row.length !== result.columns.length) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['rows', index],
+          message: 'row width must equal columns.length',
+        });
+      }
+    }
+  });
 export type InternalReadProxyAeSqlResult = z.infer<typeof InternalReadProxyAeSqlResultSchema>;

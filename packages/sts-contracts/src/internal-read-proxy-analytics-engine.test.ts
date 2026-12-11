@@ -54,4 +54,42 @@ describe('Analytics Engine SQL contracts', () => {
       InternalReadProxyAeSqlResultSchema.safeParse({ ...result, durationMs: 0.1 }).success
     ).toBe(false);
   });
+
+  it('accepts 200 columns and rejects wider results', () => {
+    const column = { name: 'v', type: 'UInt64' };
+    const row = Array.from({ length: 200 }, () => 1);
+    const result = {
+      status: 'ok',
+      columns: Array.from({ length: 200 }, () => column),
+      rows: [row],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 1,
+    };
+    expect(InternalReadProxyAeSqlResultSchema.safeParse(result).success).toBe(true);
+    expect(
+      InternalReadProxyAeSqlResultSchema.safeParse({
+        ...result,
+        columns: [...result.columns, column],
+        rows: [[...row, 1]],
+      }).success
+    ).toBe(false);
+  });
+
+  it.each([
+    { rows: [['one']], rowCount: 0 },
+    { rows: [[]], rowCount: 1 },
+    { rows: [['one', 'two']], rowCount: 1 },
+  ])('refuses inconsistent row shape (case %#)', ({ rows, rowCount }) => {
+    expect(
+      InternalReadProxyAeSqlResultSchema.safeParse({
+        status: 'ok',
+        columns: [{ name: 'blob1', type: 'String' }],
+        rows,
+        rowCount,
+        truncated: false,
+        durationMs: 1,
+      }).success
+    ).toBe(false);
+  });
 });

@@ -123,6 +123,9 @@
     // Third-party OAuth device-code sign-in and consent organization picker (migration 0045).
     "UTS_THIRD_PARTY_DEVICE_GRANTS": "on",
     "UTS_THIRD_PARTY_CONSENT_ORG_PICKER": "on",
+    // Emit the proven WorkOS organization id (`sso_org`) on interactive SSO access tokens so
+    // verifiers reject cross-org SSO reuse (B4-33). DO NOT MERGE BEFORE 2027-01-13 (client drain).
+    "UTS_EMIT_SSO_ORG_CLAIM": "on",
   },
   "durable_objects": {
     "bindings": [

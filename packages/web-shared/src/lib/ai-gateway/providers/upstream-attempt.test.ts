@@ -504,7 +504,7 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     });
   }
 
-  it('disables the connection when OpenAI refuses the account, and passes the 403 on', async () => {
+  it('marks the connection errored when OpenAI refuses the account, and passes the 403 on', async () => {
     const result = await send(
       jsonResponse(403, {
         error: {
@@ -516,14 +516,14 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
 
     expect(result.type === 'success' && result.response.status).toBe(403);
     const stored = await getOpenAiChatGptStoredConnection(owner);
-    expect(stored?.isEnabled).toBe(false);
+    expect(stored?.isEnabled).toBe(true);
     expect(stored?.connection).toMatchObject({
       status: 'error',
       error_message: OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
     });
   });
 
-  it('passes the 403 on and still disables the connection when the KMS service cannot create a data key', async () => {
+  it('passes the 403 on and still removes the refused credential when the KMS service cannot create a data key', async () => {
     kms.fail('/data-key');
 
     const result = await send(

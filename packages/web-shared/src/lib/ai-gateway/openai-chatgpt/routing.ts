@@ -171,14 +171,16 @@ export type OpenAiChatGptRoutingResult =
 
 /**
  * Why a connection that exists for an eligible request cannot serve it:
- * - `disabled`: turned off, or disabled after OpenAI rejected its tokens;
- * - `not-connected`: the stored connection is not in the connected state, or it vanished or
+ * - `disabled`: the owner turned it off;
+ * - `reconnect`: OpenAI rejected its tokens or its account, so the owner must reconnect it;
+ * - `not-connected`: the stored connection is not usable for another reason, or it vanished or
  *   turned unparseable between the eligibility read and the token refresh;
  * - `refresh-failed`: the token refresh failed transiently;
  * - `connector-gone`: the account that connected the organization's shared connection is gone.
  */
 export type OpenAiChatGptUnservableReason =
   | 'disabled'
+  | 'reconnect'
   | 'not-connected'
   | 'refresh-failed'
   | 'connector-gone';
@@ -189,6 +191,7 @@ export type OpenAiChatGptUnservableReason =
  */
 const UNSERVABLE_REASON_RANK: Record<OpenAiChatGptUnservableReason, number> = {
   'refresh-failed': 3,
+  reconnect: 2,
   'not-connected': 2,
   'connector-gone': 2,
   disabled: 1,
@@ -292,7 +295,8 @@ function logSharedConnectorGone(organizationId: string, connectorId: string): vo
 
 /**
  * The owner's stored connection when it may serve traffic, `unreadable` when the KMS service did
- * not open it, `disabled` when the row is disabled, or null. The shared-services connector rule
+ * not open it, `disabled` when the row is disabled, `reconnect` when the enabled row's credential
+ * was terminally rejected, or null. The shared-services connector rule
  * applies here so routing and the models-list tag cannot disagree; only a caller that reports the
  * condition passes `onSharedConnectorGone`.
  */
@@ -303,6 +307,7 @@ async function readServableStoredConnection(
   | OpenAiChatGptStoredConnection
   | OpenAiChatGptStoredConnectionUnreadable
   | OpenAiChatGptStoredConnectionDisabled
+  | { kind: 'reconnect' }
   | { kind: 'not-connected' }
   | { kind: 'connector-gone' }
   | null
@@ -320,8 +325,11 @@ async function readServableStoredConnection(
       stored.causeName,
       openAiChatGptOwnerKey(owner)
     );
-  } else if (!('kind' in stored) && !isUsableStoredConnection(stored)) {
-    return { kind: 'not-connected' };
+  } else if (!('kind' in stored)) {
+    // An enabled row in the error state lost its credential to OpenAI's refusal. The owner still
+    // chose this connection, so every request it would serve is told to reconnect it.
+    if (stored.isEnabled && stored.connection.status === 'error') return { kind: 'reconnect' };
+    if (!isUsableStoredConnection(stored)) return { kind: 'not-connected' };
   }
 
   if (owner.scope === 'shared_services' && (await openAiChatGptConnectorGone(stored))) {

@@ -993,7 +993,7 @@ describe('checkOpenAiChatGptByok', () => {
     await expect(checkOpenAiChatGptByok(routingInput())).resolves.toBeNull();
   });
 
-  it('reports a payload in the error state as not connected', async () => {
+  it('reports an enabled payload in the error state as needing a reconnect', async () => {
     jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(
       storedConnection({
         connection: { ...connectedConnection(), status: 'error', error_message: 'expired' },
@@ -1002,9 +1002,24 @@ describe('checkOpenAiChatGptByok', () => {
 
     await expect(checkOpenAiChatGptByok(routingInput())).resolves.toEqual({
       kind: 'unservable',
-      reason: 'not-connected',
+      reason: 'reconnect',
     });
     expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('keeps reporting a reconnect on every request after the terminal failure', async () => {
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(
+      storedConnection({
+        connection: { ...connectedConnection(), status: 'error', error_message: 'expired' },
+      })
+    );
+
+    for (let request = 0; request < 3; request += 1) {
+      await expect(checkOpenAiChatGptByok(routingInput())).resolves.toEqual({
+        kind: 'unservable',
+        reason: 'reconnect',
+      });
+    }
   });
 
   describe('when the enabled row has no usable payload', () => {
@@ -1616,7 +1631,13 @@ describe('shared-services routing', () => {
   });
 
   describe('ranking the reasons of the shared and the caller own connection', () => {
-    type State = 'disabled' | 'not-connected' | 'connector-gone' | 'refresh-failed' | 'vanished';
+    type State =
+      | 'disabled'
+      | 'reconnect'
+      | 'not-connected'
+      | 'connector-gone'
+      | 'refresh-failed'
+      | 'vanished';
 
     /** Makes the owner's connection fail in the given way, in the stored read or the refresh. */
     function arrange(shared: State, own: State) {
@@ -1625,7 +1646,8 @@ describe('shared-services routing', () => {
       });
       const read = (state: State, scope: 'shared' | 'own') => {
         if (state === 'disabled') return { kind: 'disabled' } as const;
-        if (state === 'not-connected') return erroredPayload;
+        if (state === 'reconnect') return erroredPayload;
+        if (state === 'not-connected') return { kind: 'invalid' } as const;
         return storedConnection({ createdBy: scope === 'shared' ? 'gone-connector' : USER_ID });
       };
       jest
@@ -1653,6 +1675,9 @@ describe('shared-services routing', () => {
       ['disabled', 'vanished', 'not-connected'],
       ['not-connected', 'disabled', 'not-connected'],
       ['connector-gone', 'disabled', 'connector-gone'],
+      ['reconnect', 'refresh-failed', 'refresh-failed'],
+      ['disabled', 'reconnect', 'reconnect'],
+      ['reconnect', 'disabled', 'reconnect'],
       ['disabled', 'disabled', 'disabled'],
     ] as const)(
       'reports %s of the shared connection against %s of the caller own as %s',
@@ -1669,6 +1694,8 @@ describe('shared-services routing', () => {
       ['connector-gone', 'not-connected', 'connector-gone'],
       ['not-connected', 'vanished', 'not-connected'],
       ['connector-gone', 'vanished', 'connector-gone'],
+      ['reconnect', 'not-connected', 'reconnect'],
+      ['not-connected', 'reconnect', 'not-connected'],
     ] as const)(
       'keeps the first of equally ranked reasons: %s then %s is %s',
       async (shared, own, expected) => {
@@ -1718,7 +1745,7 @@ describe('shared-services routing', () => {
     });
   });
 
-  it('reports an own connection that is not connected after a disabled shared connection', async () => {
+  it('reports an own connection that must be reconnected after a missing shared connection', async () => {
     jest.mocked(readOpenAiChatGptStoredConnection).mockImplementation(async owner =>
       owner.scope === 'shared_services'
         ? null
@@ -1729,7 +1756,7 @@ describe('shared-services routing', () => {
 
     await expect(
       checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
-    ).resolves.toEqual({ kind: 'unservable', reason: 'not-connected' });
+    ).resolves.toEqual({ kind: 'unservable', reason: 'reconnect' });
   });
 
   it('fails readably when the shared connection credential is terminally dead', async () => {

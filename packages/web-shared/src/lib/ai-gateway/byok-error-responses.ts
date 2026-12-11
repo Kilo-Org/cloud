@@ -5,8 +5,8 @@ import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 
 /**
  * Returned when an enabled "Sign in with ChatGPT" connection can no longer be
- * refreshed. The stored credential is terminal: the connection has been cleared
- * and disabled, so this is never a retryable condition and must not be served
+ * refreshed. The stored credential is terminal: its tokens have been cleared and
+ * it is marked errored, so this is never a retryable condition and must not be served
  * by another billing path. The person is told what happened and what to do.
  */
 export function chatGptReconnectResponse(message: string, organizationId: string | undefined) {

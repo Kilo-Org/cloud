@@ -780,7 +780,7 @@ describe('the ChatGPT connection', () => {
     skipBalanceCheck: true,
   } as const;
 
-  test.each(['not-connected', 'refresh-failed', 'connector-gone'] as const)(
+  test.each(['reconnect', 'not-connected', 'refresh-failed', 'connector-gone'] as const)(
     'an unservable (%s) connection is refused when falling back is off',
     async reason => {
       jest.mocked(checkOpenAiChatGptByok).mockResolvedValue({ kind: 'unservable', reason });
@@ -799,7 +799,7 @@ describe('the ChatGPT connection', () => {
     }
   );
 
-  test.each(['not-connected', 'refresh-failed', 'connector-gone'] as const)(
+  test.each(['reconnect', 'not-connected', 'refresh-failed', 'connector-gone'] as const)(
     'an unservable (%s) connection takes Kilo’s route when falling back is on',
     async reason => {
       jest.mocked(checkOpenAiChatGptByok).mockResolvedValue({ kind: 'unservable', reason });

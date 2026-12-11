@@ -338,8 +338,9 @@ export type OpenAiChatGptStoredConnectionUnreadable = {
 };
 
 /**
- * The owner's row exists but is disabled: turned off by a person, or disabled after OpenAI
- * rejected its tokens. It is never decrypted, so the two are not told apart.
+ * The owner's row exists but is turned off, which a person does through the connection card's
+ * switch. It is never decrypted. A terminal failure no longer turns the row off, but rows it
+ * turned off earlier read the same until their owner reconnects.
  */
 export type OpenAiChatGptStoredConnectionDisabled = { kind: 'disabled' };
 
@@ -480,10 +481,10 @@ export type SetOpenAiChatGptConnectionEnabledResult = 'updated' | 'no_connection
  * keeps its credential and connector, and routing skips it until it is turned
  * back on.
  *
- * Turning a row on requires a connected payload, checked under the row lock: a
- * terminal failure also disables the row, and re-enabling it would route
- * requests to a credential OpenAI already rejected. Turning a row off needs no
- * check, so it never waits on the KMS service.
+ * Turning a row on requires a connected payload, checked under the row lock: an
+ * errored payload holds no usable credential, so only a reconnect can make it
+ * serve again. Turning a row off needs no check, so it never waits on the KMS
+ * service.
  */
 export async function setOpenAiChatGptConnectionEnabled(
   owner: OpenAiChatGptOwner,
@@ -680,8 +681,14 @@ export async function clearOpenAiChatGptUsageLimit(
 /**
  * Records a terminal connection failure and clears the stored token set: the
  * access and refresh tokens are dropped because OpenAI has already rejected
- * them, the row is disabled so no request retries the dead credential, and the
- * status fields tell the UI to show the reconnect message.
+ * them, and the status fields tell the UI to show the reconnect message.
+ *
+ * `is_enabled` is left alone. It is the owner's "Use for requests" choice, and a
+ * connection the owner turned off does not count as configured for the
+ * Kilo-credits fallback setting. Disabling the row here would let every later
+ * request spend Kilo credits although the owner never chose that. The `error`
+ * status alone keeps routing from using the dead credential, and each request
+ * the connection would have served is reported as needing a reconnect.
  *
  * The caller passes the connection it decided on, and the database to write
  * through. The refresh path calls this inside the transaction that holds the
@@ -708,7 +715,7 @@ export async function markOpenAiChatGptConnectionErrored(
 
   await fromDb
     .update(openai_chatgpt_connections)
-    .set({ ...sealOpenAiChatGptConnection(errored, sealingKey), is_enabled: false })
+    .set(sealOpenAiChatGptConnection(errored, sealingKey))
     .where(openAiChatGptOwnerWhere(owner));
 }
 

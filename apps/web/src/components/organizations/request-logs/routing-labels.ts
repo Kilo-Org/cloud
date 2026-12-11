@@ -278,6 +278,7 @@ const CHATGPT_SKIP_ONLY_REASON_LABELS: Record<string, string> = {
 };
 
 const CHATGPT_SKIP_REASON_LABELS: Record<string, string> = {
+  reconnect: 'The ChatGPT connection must be reconnected',
   'not-connected': 'The ChatGPT connection is not connected',
   'refresh-failed': 'The ChatGPT connection could not be refreshed',
   'connector-gone': 'The account that connected the ChatGPT connection is gone',

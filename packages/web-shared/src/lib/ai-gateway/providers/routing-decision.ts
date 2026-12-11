@@ -196,13 +196,15 @@ const RoutingDecisionStepSchema = z.union([
     step: z.literal('chatgpt'),
     outcome: z.literal('skipped'),
     /**
-     * `disabled`: the connection exists but is disabled, either turned off by a person or
-     * after OpenAI rejected its tokens. The row is not decrypted, so the two are not told apart.
+     * `disabled`: the connection exists but its owner turned it off. Records written before
+     * terminal failures stopped turning the row off also use it for those.
+     * `reconnect`: the enabled connection's credential was terminally rejected.
      * The other reasons are those of `ByokUnservableReasonSchema`.
      */
     reason: z.enum([
       'unavailable',
       'disabled',
+      'reconnect',
       'not-connected',
       'refresh-failed',
       'connector-gone',

@@ -520,7 +520,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     expect(txUpdateSetCalls).toHaveLength(0);
   });
 
-  it('disables the connection with the reconnect message on invalid_grant', async () => {
+  it('marks the connection errored with the reconnect message on invalid_grant and leaves it enabled', async () => {
     storedRow = encryptedRow(buildConnection());
     fetchMock.mockResolvedValue(jsonResponse({ error: 'invalid_grant' }, 400));
 
@@ -533,7 +533,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     expect(markUpdateSetCalls).toHaveLength(0);
     // The terminal write goes through the locked transaction, not a bare update.
     expect(txUpdateSetCalls).toHaveLength(1);
-    expect(txUpdateSetCalls[0].is_enabled).toBe(false);
+    expect(txUpdateSetCalls[0]).not.toHaveProperty('is_enabled');
     const persisted = decodeStored(txUpdateSetCalls[0]);
     expect(persisted.status).toBe('error');
     expect(persisted.error_message).toBe(OPENAI_CHATGPT_RECONNECT_MESSAGE);
@@ -616,6 +616,25 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     });
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('reports an enabled errored row as terminal without calling OpenAI or rewriting it', async () => {
+    storedRow = encryptedRow(
+      buildConnection({
+        access_token: '',
+        refresh_token: undefined,
+        expires_at: 0,
+        status: 'error',
+        error_message: OPENAI_CHATGPT_RECONNECT_MESSAGE,
+      })
+    );
+
+    await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+      kind: 'terminal',
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(txUpdateSetCalls).toHaveLength(0);
   });
 
   it('issues exactly one fetch for two concurrent calls', async () => {
@@ -901,7 +920,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
         error_message: OPENAI_CHATGPT_RECONNECT_MESSAGE,
       });
       expect(JSON.stringify(written)).not.toContain('stored-refresh-token');
-      expect(written.is_enabled).toBe(false);
+      expect(written).not.toHaveProperty('is_enabled');
     });
 
     it('refreshes with the envelope refresh token', async () => {

@@ -644,18 +644,24 @@ export function createAwsEc2Lifecycle(deps: {
     retainedDisk() {
       return serialized(async () => {
         const workspace = await read();
-        return workspace
-          ? { generation: workspace.generation, allocationId: workspace.allocation.id }
-          : undefined;
+        if (!workspace) return undefined;
+        return {
+          generation: workspace.generation,
+          allocationId: workspace.allocation.id,
+          retained: workspace.phase === 'retained',
+        };
       });
     },
     destroy(disk: RetainedWorkspaceTeardown) {
       return serialized(async () => {
         const workspace = await read();
         if (!workspace || workspace.generation !== disk.generation) return 'ready';
-        // A newer allocation can reserve the same generation; its disk is not ours.
-        if (disk.allocationId !== undefined && workspace.allocation.id !== disk.allocationId)
-          return 'ready';
+        if (disk.allocationId !== undefined) {
+          // A first release may only target a retained disk; a committed
+          // teardown continues from `destroying`. A live allocation keeps its disk.
+          if (workspace.phase !== 'retained' && workspace.phase !== 'destroying') return 'ready';
+          if (workspace.allocation.id !== disk.allocationId) return 'ready';
+        }
         return destroy(workspace);
       });
     },

@@ -1500,6 +1500,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
   private provider: ProviderAdapter;
   private providerPin: StoredProviderPin | null = null;
+  /**
+   * One queue for the AWS EC2 workspace storage this object owns. The provider
+   * adapters are created per allocation and their own locks are not shared, so
+   * a reserve and a teardown would otherwise interleave on the same record.
+   */
+  private providerStorageQueue: Promise<unknown> = Promise.resolve();
   private readonly egressIdentities = createEgressIdentityCache();
   private createInFlight = false;
   /**
@@ -2498,7 +2504,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (this.retainedWorkspaceRelease() !== undefined) return;
     if ((await this.retainedWorkspaceReleaseBlocker(state)) !== undefined) return;
     const disk = await provider.target();
-    if (!disk) return;
+    // A first release only targets a disk the provider holds for a resume. A
+    // reserved or live disk belongs to an allocation that is still starting.
+    if (!disk?.retained) return;
     const now = Date.now();
     const graceMs = retainedWorkspaceReleaseMs(this.env);
     this.ctx.storage.kv.put(RETAINED_WORKSPACE_RELEASE_KEY, {
@@ -2583,20 +2591,32 @@ export class SandboxControlV2 extends DurableObject<Env> {
           });
           return 'cancelled';
         }
+        // A first release needs the disk the provider still holds for a resume
+        // under the allocation that retained it. A newer allocation keeps it,
+        // and a disk already under another teardown is not ours to take.
+        const disk = await provider.target();
+        if (
+          !disk?.retained ||
+          disk.generation !== current.generation ||
+          disk.allocationId !== current.allocationId
+        ) {
+          this.ctx.storage.kv.delete(RETAINED_WORKSPACE_RELEASE_KEY);
+          logControlDiagnostic('retained_workspace_release_cancelled', {
+            sandboxId: this.sandboxId,
+            reason:
+              disk === undefined
+                ? 'disk_gone'
+                : disk.retained
+                  ? 'allocation_changed'
+                  : 'disk_not_retained',
+            idleMs: Math.max(0, Date.now() - current.scheduledAt),
+            diskSizeGiB: provider.diskSizeGiB,
+          });
+          return 'cancelled';
+        }
       }
-      // The disk must still belong to the allocation that retained it. A newer
-      // allocation can reserve the same generation; its disk is not ours.
-      const disk = await provider.target();
-      if (disk?.generation !== current.generation || disk.allocationId !== current.allocationId) {
-        this.ctx.storage.kv.delete(RETAINED_WORKSPACE_RELEASE_KEY);
-        logControlDiagnostic('retained_workspace_release_cancelled', {
-          sandboxId: this.sandboxId,
-          reason: disk === undefined ? 'disk_gone' : 'allocation_changed',
-          idleMs: Math.max(0, Date.now() - current.scheduledAt),
-          diskSizeGiB: provider.diskSizeGiB,
-        });
-        return 'cancelled';
-      }
+      // A started release does not re-read the target: the provider's teardown
+      // fence decides, so a record can never be cancelled after it committed.
       const attempts = (current.attempts ?? 0) + 1;
       this.ctx.storage.kv.put(RETAINED_WORKSPACE_RELEASE_KEY, {
         ...current,
@@ -10959,12 +10979,26 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Serialize every AWS EC2 workspace storage operation for this sandbox, so a
+   * teardown cannot interleave with a reserve from another adapter instance.
+   */
+  private serializeProviderStorage<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.providerStorageQueue.then(run);
+    this.providerStorageQueue = result.then(
+      () => {},
+      () => {}
+    );
+    return result;
+  }
+
   private createProviderAdapter(pin: StoredProviderPin): ProviderAdapter {
     return createProviderAdapter(pin, {
       env: this.env,
       ctx: this.ctx,
       sandboxId: this.sandboxId,
       operationStorage: this.ctx.storage,
+      serializeWorkspaceStorage: run => this.serializeProviderStorage(run),
       persistRuntimeLocator: (allocationName, locator) =>
         this.enqueue(async () => {
           if (
@@ -12133,6 +12167,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
           current.prepareSpecJson !== persisted)
       )
         throw new Error('The preparation was superseded');
+      // The release can commit between the wake's early check and this
+      // admission. Report the retryable disk state instead of recording an
+      // attempt that the create gate is about to refuse.
+      if (this.retainedWorkspaceRelease()?.startedAt !== undefined)
+        throw new V1Failure(
+          503,
+          'disk_recovery_pending',
+          'The current workspace disk is being released',
+          { retryable: true }
+        );
       this.fenceWorkspaceSnapshot('preparation');
       if (credentials !== undefined) {
         const now = Date.now();

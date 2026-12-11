@@ -55,6 +55,11 @@ export type ProviderAdapterDeps = {
   readAcceptedRuntimeProxyHandles: () => Promise<ReadonlyMap<string, readonly string[]>>;
   getSandboxContainer: (id: string) => DurableObjectStub<SandboxContainers>;
   operationStorage: Parameters<typeof awsEc2WorkspaceStorage>[0];
+  /**
+   * Serializes AWS EC2 workspace storage operations for this sandbox. Every
+   * adapter the object builds shares the storage, so it must share the lock.
+   */
+  serializeWorkspaceStorage?: <T>(run: () => Promise<T>) => Promise<T>;
 };
 
 export function createProviderAdapter(
@@ -74,6 +79,9 @@ export function createProviderAdapter(
           ? { instanceType: pin.configuration.instanceType }
           : {}),
         storage: awsEc2WorkspaceStorage(deps.operationStorage),
+        ...(deps.serializeWorkspaceStorage === undefined
+          ? {}
+          : { serialize: deps.serializeWorkspaceStorage }),
         egress: {
           ...(pin.egressAllowlist === undefined ? {} : { allowlist: pin.egressAllowlist }),
           audit: pin.egressAudit === true,

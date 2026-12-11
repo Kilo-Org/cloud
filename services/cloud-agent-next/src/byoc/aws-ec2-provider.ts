@@ -55,6 +55,11 @@ export function createByocAwsEc2ProviderAdapter(input: {
   instanceType?: AwsEc2InstanceType;
   storage: AwsEc2WorkspaceStorage;
   egress: Omit<AwsStackProxyEgressPolicy, 'build'>;
+  /**
+   * Serializes storage operations across every adapter of one workspace. The
+   * adapters are created per allocation and their own locks are not shared.
+   */
+  serialize?: <T>(run: () => Promise<T>) => Promise<T>;
 }): ProviderAdapter {
   const configuration = () => resolveAwsEc2ByocConfiguration(input.env, input.source, input.ctx);
   const runtime = createAwsEc2RuntimeAccess(input.env, input.ctx);
@@ -66,6 +71,7 @@ export function createByocAwsEc2ProviderAdapter(input: {
     runtime,
     instanceType,
     egress: awsStackProxyEgress(input.env, input.egress),
+    ...(input.serialize === undefined ? {} : { serialize: input.serialize }),
   });
   async function restoreId(snapshot: SnapshotRestoreRequest, config: AwsEc2ByocConfiguration) {
     if (snapshot.provider !== 'aws-ec2') throw new ProviderSnapshotCreationError('provenance');

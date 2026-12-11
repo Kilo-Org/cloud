@@ -113,6 +113,8 @@ export type StopResult = 'terminal' | 'retryable';
 export type RetainedWorkspaceTarget = {
   generation: string;
   allocationId: string;
+  /** True only while the provider holds the disk for a resume. */
+  retained: boolean;
 };
 
 /** A teardown request. A caller that already owns the disk names only its generation. */

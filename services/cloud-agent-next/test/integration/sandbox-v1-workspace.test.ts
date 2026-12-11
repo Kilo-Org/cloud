@@ -3651,8 +3651,12 @@ describe('retained workspace release', () => {
     const availableCalls: number[] = [];
     // The provider's view of the disk. A newer allocation can take the same
     // generation, so the tests change `allocationId` while the DO still reports
-    // `stopped`.
-    const retained = { generation: GENERATION, allocationId: RETAINED_ALLOCATION };
+    // `stopped`. `phase` mirrors the EC2 workspace lifecycle.
+    const retained = {
+      generation: GENERATION,
+      allocationId: RETAINED_ALLOCATION,
+      phase: 'retained' as 'retained' | 'reserved' | 'destroying',
+    };
     Object.assign(provider.adapter, {
       retainedWorkspace: {
         diskSizeGiB: 32,
@@ -3662,13 +3666,19 @@ describe('retained workspace release', () => {
         },
         verifyCurrentDisk: async () => true,
         stopVerified: async () => 'terminal' as const,
-        target: async () => ({ ...retained }),
+        target: async () => ({
+          generation: retained.generation,
+          allocationId: retained.allocationId,
+          retained: retained.phase === 'retained',
+        }),
         destroy: async (disk: { generation: string; allocationId?: string }) => {
-          if (
-            disk.generation !== retained.generation ||
-            (disk.allocationId !== undefined && disk.allocationId !== retained.allocationId)
-          )
-            return 'terminal' as const;
+          if (disk.generation !== retained.generation) return 'terminal' as const;
+          if (disk.allocationId !== undefined) {
+            if (retained.phase !== 'retained' && retained.phase !== 'destroying')
+              return 'terminal' as const;
+            if (disk.allocationId !== retained.allocationId) return 'terminal' as const;
+          }
+          retained.phase = 'destroying';
           destroyed.push(disk.generation);
           return results.shift() ?? ('terminal' as const);
         },
@@ -3842,6 +3852,36 @@ describe('retained workspace release', () => {
     expect(destroyed).toEqual([]);
     expect(await release(stub)).toBeUndefined();
     expect((await stub.getAllocationState()).kind).toBe('stopped');
+  });
+
+  it('does not schedule a release after a newer allocation reserved the disk', async () => {
+    const { stub, provider, destroyed, retained } = await adoptedRetained(3_600_000);
+    await prepareAndStop(stub, provider);
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.kv.delete(RELEASE_KEY);
+    });
+    // The reserve wins before the alarm schedules: the provider reports a
+    // reserved disk, not a retained one.
+    retained.phase = 'reserved';
+    retained.allocationId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+    await runInDurableObject(stub, async instance => {
+      await instance['scheduleRetainedWorkspaceRelease'](await instance['readAllocation']());
+    });
+    expect(await release(stub)).toBeUndefined();
+    expect(destroyed).toEqual([]);
+  });
+
+  it('refuses preparation admission when the release started after the early check', async () => {
+    const { stub, provider } = await adoptedRetained(3_600_000);
+    await prepareAndStop(stub, provider);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const record = state.storage.kv.get<Record<string, unknown>>(RELEASE_KEY);
+      if (!record) throw new Error('expected a scheduled release');
+      state.storage.kv.put(RELEASE_KEY, { ...record, startedAt: Date.now() });
+    });
+    await expect(stub.prepareV1WorkspaceSandbox({ spec: prepareSpec })).resolves.toMatchObject({
+      error: { code: 'disk_recovery_pending', retryable: true },
+    });
   });
 
   it('keeps a started release through a wake and finishes it from the alarm', async () => {

@@ -121,7 +121,10 @@ test('Sentry refuses missing IDs, mismatched flags, and unsafe service overrides
   await assert.rejects(cli.run('projects', '--cursor'), /requires a value/);
   await assert.rejects(cli.run('projects', '--service', 'db'), /queries the "sentry" service/);
   for (const flag of ['--file', '-f', '--max-rows', '--timeout-ms', '--param', '-p']) {
-    await assert.rejects(cli.run('issues', flag, 'filters.txt'), /Unknown option for sentry issues/);
+    await assert.rejects(
+      cli.run('issues', flag, 'filters.txt'),
+      /Unknown option for sentry issues/
+    );
   }
   assert.equal(cli.requests.length, 0);
 });

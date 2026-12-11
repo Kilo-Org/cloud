@@ -5,12 +5,13 @@ import { redactSensitive } from '../upstream';
 const Email = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const CookieHeader = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
 const CredentialHeader = /\b(?:x-api-key|x-auth-token)[ \t]*[:=][^\r\n;]*/gi;
-const Text = z.string().transform(value =>
-  redactSensitive(value.replace(CookieHeader, '[secret]').replace(CredentialHeader, '[secret]')).replace(
-    Email,
-    '[email]'
-  )
-);
+const Text = z
+  .string()
+  .transform(value =>
+    redactSensitive(
+      value.replace(CookieHeader, '[secret]').replace(CredentialHeader, '[secret]')
+    ).replace(Email, '[email]')
+  );
 const OptionalText = Text.nullish().catch(undefined);
 const OptionalInt = z.number().int().nullish().catch(undefined);
 

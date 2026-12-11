@@ -1,4 +1,3 @@
-import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 export function isMuseModel(model: string) {
@@ -11,9 +10,9 @@ export function isMuseModel(model: string) {
  * reasons at its default effort; valid efforts and the settings that only hide reasoning
  * (`reasoning.exclude`, `include_reasoning`) are kept.
  */
-export function dropMuseReasoningDisable(request: GatewayRequest) {
+export function dropMuseReasoningDisable(request: GatewayRequest): string[] {
   if (!isMuseModel(request.body.model?.toLowerCase() ?? '')) {
-    return;
+    return [];
   }
   const removed: string[] = [];
   switch (request.kind) {
@@ -60,11 +59,5 @@ export function dropMuseReasoningDisable(request: GatewayRequest) {
       }
       break;
   }
-  if (removed.length > 0) {
-    reportCompatHack('muse-reasoning-disable-removed', {
-      model: request.body.model,
-      kind: request.kind,
-      removed,
-    });
-  }
+  return removed;
 }

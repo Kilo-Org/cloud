@@ -1,4 +1,3 @@
-import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import type {
   GatewayRequest,
   OpenRouterChatCompletionRequest,
@@ -21,7 +20,6 @@ export function replaceMaxTokensWithMaxCompletionTokens(body: OpenRouterChatComp
   if (body.max_tokens == null) return;
   body.max_completion_tokens ??= body.max_tokens;
   delete body.max_tokens;
-  reportCompatHack('max-tokens-replaced-with-max-completion-tokens', { model: body.model });
 }
 
 export function applyOpenAiModelSettings(requestToMutate: GatewayRequest) {

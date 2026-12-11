@@ -2,7 +2,7 @@ import { isMuseModel } from '@kilocode/web-shared/lib/ai-gateway/providers/meta'
 import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import { isGrokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/xai';
 import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
-import { isOpenAiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
+import { isOpenAiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openai-model';
 import type { AutoFreeModelConfig } from '@kilocode/db/schema-types';
 import { hashSeedToIndex } from '@kilocode/web-shared/lib/ai-gateway/hashSeedToIndex';
 

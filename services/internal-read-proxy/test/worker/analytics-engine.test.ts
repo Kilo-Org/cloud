@@ -348,7 +348,12 @@ describe('Analytics Engine data plane', () => {
       Response.json({
         meta: [{ name: 'blob1', type: 'Object' }],
         data: [
-          { blob1: { ...metrics, ...Object.fromEntries(credentialKeys.map(key => [key, 'opaque'])) } },
+          {
+            blob1: {
+              ...metrics,
+              ...Object.fromEntries(credentialKeys.map(key => [key, 'opaque'])),
+            },
+          },
         ],
       })
     );

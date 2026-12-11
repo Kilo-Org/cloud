@@ -12,13 +12,17 @@ const eventId = 'a0'.repeat(16);
 
 describe('Sentry request contracts', () => {
   it('accepts cursor pagination, scoped filters, and both forms of issue ID without coercion', () => {
-    expect(SentryProjectsListRequestSchema.parse({ cursor: '0:100:0' })).toEqual({ cursor: '0:100:0' });
+    expect(SentryProjectsListRequestSchema.parse({ cursor: '0:100:0' })).toEqual({
+      cursor: '0:100:0',
+    });
     const issues = { project: 'my-app_v2', query: '', statsPeriod: '90d', limit: 100 };
     expect(SentryIssuesListRequestSchema.parse(issues)).toEqual(issues);
     expect(SentryIssuesGetRequestSchema.parse({ issueId: '00000000000000000042' })).toEqual({
       issueId: '00000000000000000042',
     });
-    expect(SentryIssuesGetRequestSchema.parse({ shortId: 'MY-APP-A1' })).toEqual({ shortId: 'MY-APP-A1' });
+    expect(SentryIssuesGetRequestSchema.parse({ shortId: 'MY-APP-A1' })).toEqual({
+      shortId: 'MY-APP-A1',
+    });
     expect(SentryIssuesEventsRequestSchema.parse({ issueId: '42', limit: 1 })).toEqual({
       issueId: '42',
       limit: 1,
@@ -56,10 +60,18 @@ describe('Sentry request contracts', () => {
 
 describe('Sentry response contracts', () => {
   it('accepts empty pages and typed refusals', () => {
-    expect(InternalReadProxySentryResultSchema.safeParse({
-      status: 'ok', durationMs: 1, rowCount: 0, events: [], nextCursor: null,
-    }).success).toBe(true);
-    expect(InternalReadProxySentryResultSchema.parse({ status: 'not_found' })).toEqual({ status: 'not_found' });
+    expect(
+      InternalReadProxySentryResultSchema.safeParse({
+        status: 'ok',
+        durationMs: 1,
+        rowCount: 0,
+        events: [],
+        nextCursor: null,
+      }).success
+    ).toBe(true);
+    expect(InternalReadProxySentryResultSchema.parse({ status: 'not_found' })).toEqual({
+      status: 'not_found',
+    });
   });
 
   it.each([
@@ -70,9 +82,17 @@ describe('Sentry response contracts', () => {
     { event: { eventID: eventId, release: { version: 'v1' } } },
     { event: { eventID: eventId, tags: [{ key: 'user.email', value: 'private' }] } },
     { event: { eventID: eventId, breadcrumbs: [{ category: 'test', data: {} }] } },
-    { event: { eventID: eventId, exception: { values: [{ stacktrace: { frames: [{ vars: {} }] } }] } } },
+    {
+      event: {
+        eventID: eventId,
+        exception: { values: [{ stacktrace: { frames: [{ vars: {} }] } }] },
+      },
+    },
     { events: [], rowCount: 0, nextCursor: 'https://example.test/page' },
   ])('rejects out-of-contract data: %j', payload => {
-    expect(InternalReadProxySentryResultSchema.safeParse({ status: 'ok', durationMs: 1, ...payload }).success).toBe(false);
+    expect(
+      InternalReadProxySentryResultSchema.safeParse({ status: 'ok', durationMs: 1, ...payload })
+        .success
+    ).toBe(false);
   });
 });

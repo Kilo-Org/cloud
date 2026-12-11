@@ -47,7 +47,10 @@ const Frame = z
     colNo: OptionalInt,
     inApp: z.boolean().nullish().catch(undefined),
     contextLine: OptionalText,
-    context: z.array(z.tuple([z.number(), z.string()])).optional().catch(undefined),
+    context: z
+      .array(z.tuple([z.number(), z.string()]))
+      .optional()
+      .catch(undefined),
   })
   .transform(({ context, contextLine, ...frame }) => {
     // Sentry's REST serializer also puts the source line in numbered `context` pairs.
@@ -64,7 +67,10 @@ const Exception = z.object({
       type: OptionalText,
       value: OptionalText,
       module: OptionalText,
-      stacktrace: z.object({ frames: z.array(Frame) }).optional().catch(undefined),
+      stacktrace: z
+        .object({ frames: z.array(Frame) })
+        .optional()
+        .catch(undefined),
     })
   ),
 });
@@ -97,12 +103,12 @@ export const Event = z
       .catch(undefined),
     environment: OptionalText,
     tags: z
-      .array(Tag.catch(null))
+      .array(Tag.nullable().catch(null))
       .transform(tags => tags.filter(tag => tag !== null))
       .optional()
       .catch(undefined),
     entries: z
-      .array(z.object({ type: z.string(), data: z.unknown() }).catch(null))
+      .array(z.object({ type: z.string(), data: z.unknown() }).nullable().catch(null))
       .optional()
       .catch(undefined),
   })

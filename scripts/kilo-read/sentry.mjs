@@ -116,7 +116,10 @@ export function sentryCommands(formatTable) {
         }
         if (opts.format === 'csv') throw new Error('Sentry supports --json or --table');
         const action = ACTIONS[input];
-        const body = await client.post(`/v1/sentry/${action.path}`, parseAction(input, action, args));
+        const body = await client.post(
+          `/v1/sentry/${action.path}`,
+          parseAction(input, action, args)
+        );
         if (opts.format === 'json') {
           stdout.write(`${JSON.stringify(body, null, 2)}\n`);
           return;

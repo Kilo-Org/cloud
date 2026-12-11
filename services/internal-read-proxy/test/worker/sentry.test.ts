@@ -105,7 +105,9 @@ async function queryAudit(tokenId: string) {
   const events = [];
   for (const shard of [0, 1, 2, 3] as const) {
     const rows = await runInDurableObject(auditShardStub(env, CONFIG, shard), (_instance, state) =>
-      state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq').toArray()
+      state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+        .toArray()
     );
     for (const row of rows) {
       const event = AuditEventSchema.parse(JSON.parse(row.event));
@@ -116,20 +118,26 @@ async function queryAudit(tokenId: string) {
 }
 
 describe('Sentry internal read proxy', () => {
-function urlOf(input: RequestInfo | URL | undefined): string {
-  if (typeof input === 'string') return input;
-  if (input instanceof URL) return input.href;
-  if (input instanceof Request) return input.url;
-  return '';
-}
+  function urlOf(input: RequestInfo | URL | undefined): string {
+    if (typeof input === 'string') return input;
+    if (input instanceof URL) return input.href;
+    if (input instanceof Request) return input.url;
+    return '';
+  }
 
   it('lists projected projects using the fixed origin and valid next cursor, not the Link URL', async () => {
-    const fetchUpstream = stubFetch(Response.json([
-      { id: '5', slug: 'web', name: 'Web', platform: 'javascript', team: { name: 'private' } },
-    ], { headers: {
-      Link: '<https://ignored.test/prev>; rel="previous"; results="true"; cursor="0:2:1", ' +
-        '<https://ignored.test/next?x=a,b>; cursor="0:20:0"; results="true"; rel="next"',
-    } }));
+    const fetchUpstream = stubFetch(
+      Response.json(
+        [{ id: '5', slug: 'web', name: 'Web', platform: 'javascript', team: { name: 'private' } }],
+        {
+          headers: {
+            Link:
+              '<https://ignored.test/prev>; rel="previous"; results="true"; cursor="0:2:1", ' +
+              '<https://ignored.test/next?x=a,b>; cursor="0:20:0"; results="true"; rel="next"',
+          },
+        }
+      )
+    );
     const proxy = await setup(fetchUpstream);
     const result = await proxy.post(PATHS.sentryProjectsList, { cursor: '0:10:0' });
     expect(result.status).toBe(200);
@@ -142,8 +150,14 @@ function urlOf(input: RequestInfo | URL | undefined): string {
     });
     expect(fetchUpstream).toHaveBeenCalledTimes(1);
     const [url, init] = fetchUpstream.mock.calls[0]!;
-    expect(urlOf(url)).toBe('https://sentry.io/api/0/organizations/anaconda-nq/projects/?cursor=0%3A10%3A0');
-    expect(init).toMatchObject({ method: 'GET', redirect: 'manual', signal: expect.any(AbortSignal) });
+    expect(urlOf(url)).toBe(
+      'https://sentry.io/api/0/organizations/anaconda-nq/projects/?cursor=0%3A10%3A0'
+    );
+    expect(init).toMatchObject({
+      method: 'GET',
+      redirect: 'manual',
+      signal: expect.any(AbortSignal),
+    });
     const headers = new Headers(init?.headers);
     expect(headers.get('Authorization')).toBe(`Bearer ${UPSTREAM_TOKEN}`);
     expect(headers.get('User-Agent')).toBe('kilo-internal-read-proxy/1.0');
@@ -157,13 +171,25 @@ function urlOf(input: RequestInfo | URL | undefined): string {
   ])('does not expose a cursor from an unusable Link entry', async link => {
     const proxy = await setup(stubFetch(Response.json([], { headers: { Link: link } })));
     const result = await proxy.post(PATHS.sentryProjectsList, {});
-    expect(result.body).toMatchObject({ status: 'ok', projects: [], rowCount: 0, nextCursor: null });
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      projects: [],
+      rowCount: 0,
+      nextCursor: null,
+    });
   });
 
   it('lists issues with encoded filters and records only projected-response metadata in valid audit events', async () => {
-    const fetchUpstream = stubFetch(Response.json([
-      { ...ISSUE, project: { ...ISSUE.project, team: 'private' }, metadata: { ...ISSUE.metadata, arbitrary: 'private' }, assignedTo: { email: 'private' } },
-    ]));
+    const fetchUpstream = stubFetch(
+      Response.json([
+        {
+          ...ISSUE,
+          project: { ...ISSUE.project, team: 'private' },
+          metadata: { ...ISSUE.metadata, arbitrary: 'private' },
+          assignedTo: { email: 'private' },
+        },
+      ])
+    );
     const proxy = await setup(fetchUpstream);
     const query = `message:"${UPSTREAM_TOKEN}"&limit=1#private`;
     const body = { project: 'web', query, statsPeriod: '24h', cursor: '0:8:0', limit: 25 };
@@ -171,7 +197,9 @@ function urlOf(input: RequestInfo | URL | undefined): string {
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
     const url = new URL(urlOf(fetchUpstream.mock.calls[0]?.[0]));
-    expect(`${url.origin}${url.pathname}`).toBe('https://sentry.io/api/0/organizations/anaconda-nq/issues/');
+    expect(`${url.origin}${url.pathname}`).toBe(
+      'https://sentry.io/api/0/organizations/anaconda-nq/issues/'
+    );
     expect(Object.fromEntries(url.searchParams)).toEqual({ ...body, limit: '25' });
     expect(url.hash).toBe('');
 
@@ -220,7 +248,10 @@ function urlOf(input: RequestInfo | URL | undefined): string {
   });
 
   it('gets numeric and short IDs through different fixed organization-scoped endpoints', async () => {
-    const fetchUpstream = stubFetch(Response.json(ISSUE), Response.json({ group: ISSUE, organizationSlug: 'private' }));
+    const fetchUpstream = stubFetch(
+      Response.json(ISSUE),
+      Response.json({ group: ISSUE, organizationSlug: 'private' })
+    );
     const proxy = await setup(fetchUpstream);
     for (const id of [{ issueId: ISSUE.id }, { shortId: ISSUE.shortId }]) {
       const result = await proxy.post(PATHS.sentryIssuesGet, id);
@@ -233,9 +264,15 @@ function urlOf(input: RequestInfo | URL | undefined): string {
   });
 
   it('lists events for an issue using per_page and a cursor and strips event internals', async () => {
-    const fetchUpstream = stubFetch(Response.json([{ eventID: EVENT_ID, user: { email: 'private' } }]));
+    const fetchUpstream = stubFetch(
+      Response.json([{ eventID: EVENT_ID, user: { email: 'private' } }])
+    );
     const proxy = await setup(fetchUpstream);
-    const result = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32', cursor: '0:8:0', limit: 3 });
+    const result = await proxy.post(PATHS.sentryIssuesEvents, {
+      issueId: '32',
+      cursor: '0:8:0',
+      limit: 3,
+    });
     expect(result.body).toEqual({
       status: 'ok',
       durationMs: expect.any(Number),
@@ -243,37 +280,66 @@ function urlOf(input: RequestInfo | URL | undefined): string {
       nextCursor: null,
       events: [{ eventID: EVENT_ID }],
     });
-    expect(urlOf(fetchUpstream.mock.calls[0]?.[0])).toBe('https://sentry.io/api/0/organizations/anaconda-nq/issues/32/events/?cursor=0%3A8%3A0&per_page=3');
+    expect(urlOf(fetchUpstream.mock.calls[0]?.[0])).toBe(
+      'https://sentry.io/api/0/organizations/anaconda-nq/issues/32/events/?cursor=0%3A8%3A0&per_page=3'
+    );
   });
 
   it('gets an event without releasing request, user, or arbitrary data and redacts retained strings', async () => {
     const privateText = 'private fixture';
     const message = 'failed at 10.1.2.3';
-    const fetchUpstream = stubFetch(Response.json({
-      eventID: EVENT_ID,
-      release: { version: 'app@1.2.3', ref: privateText },
-      request: { headers: { cookie: privateText }, data: privateText },
-      user: { email: privateText },
-      contexts: { user: { email: privateText } },
-      extra: { payload: privateText },
-      fingerprint: [privateText],
-      sdk: { name: privateText },
-      tags: [
-        { key: 'environment', value: 'development', internal: privateText },
-        { key: 'transaction', value: message },
-        { key: 'user.email', value: privateText },
-      ],
-      entries: [
-        { type: 'request', data: { cookies: privateText } },
-        { type: 'message', data: { formatted: `${message} with Bearer ${UPSTREAM_TOKEN}`, params: [privateText] } },
-        { type: 'exception', data: { values: [{
-          type: 'NetworkError',
-          value: `${message} with ${UPSTREAM_TOKEN}`,
-          stacktrace: { frames: [{ filename: 'worker.ts', lineNo: 20, context: [[19, privateText], [20, `token = ${UPSTREAM_TOKEN}`]], vars: { payload: privateText } }] },
-        }] } },
-        { type: 'breadcrumbs', data: { values: [{ category: 'console', message, data: { payload: privateText } }] } },
-      ],
-    }));
+    const fetchUpstream = stubFetch(
+      Response.json({
+        eventID: EVENT_ID,
+        release: { version: 'app@1.2.3', ref: privateText },
+        request: { headers: { cookie: privateText }, data: privateText },
+        user: { email: privateText },
+        contexts: { user: { email: privateText } },
+        extra: { payload: privateText },
+        fingerprint: [privateText],
+        sdk: { name: privateText },
+        tags: [
+          { key: 'environment', value: 'development', internal: privateText },
+          { key: 'transaction', value: message },
+          { key: 'user.email', value: privateText },
+        ],
+        entries: [
+          { type: 'request', data: { cookies: privateText } },
+          {
+            type: 'message',
+            data: { formatted: `${message} with Bearer ${UPSTREAM_TOKEN}`, params: [privateText] },
+          },
+          {
+            type: 'exception',
+            data: {
+              values: [
+                {
+                  type: 'NetworkError',
+                  value: `${message} with ${UPSTREAM_TOKEN}`,
+                  stacktrace: {
+                    frames: [
+                      {
+                        filename: 'worker.ts',
+                        lineNo: 20,
+                        context: [
+                          [19, privateText],
+                          [20, `token = ${UPSTREAM_TOKEN}`],
+                        ],
+                        vars: { payload: privateText },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+          {
+            type: 'breadcrumbs',
+            data: { values: [{ category: 'console', message, data: { payload: privateText } }] },
+          },
+        ],
+      })
+    );
     const proxy = await setup(fetchUpstream);
     const result = await proxy.post(PATHS.sentryEventsGet, { project: 'web', eventId: EVENT_ID });
     expect(result.status).toBe(200);
@@ -285,17 +351,28 @@ function urlOf(input: RequestInfo | URL | undefined): string {
         release: 'app@1.2.3',
         environment: 'development',
         message: 'failed at [ip] with Bearer [secret]',
-        tags: [{ key: 'environment', value: 'development' }, { key: 'transaction', value: 'failed at [ip]' }],
-        exception: { values: [{
-          type: 'NetworkError',
-          value: 'failed at [ip] with [secret]',
-          stacktrace: { frames: [{ filename: 'worker.ts', lineNo: 20, contextLine: 'token = [secret]' }] },
-        }] },
+        tags: [
+          { key: 'environment', value: 'development' },
+          { key: 'transaction', value: 'failed at [ip]' },
+        ],
+        exception: {
+          values: [
+            {
+              type: 'NetworkError',
+              value: 'failed at [ip] with [secret]',
+              stacktrace: {
+                frames: [{ filename: 'worker.ts', lineNo: 20, contextLine: 'token = [secret]' }],
+              },
+            },
+          ],
+        },
         breadcrumbs: [{ category: 'console', message: 'failed at [ip]' }],
       },
     });
     expect(result.text).not.toContain(privateText);
-    expect(urlOf(fetchUpstream.mock.calls[0]?.[0])).toBe(`https://sentry.io/api/0/projects/anaconda-nq/web/events/${EVENT_ID}/`);
+    expect(urlOf(fetchUpstream.mock.calls[0]?.[0])).toBe(
+      `https://sentry.io/api/0/projects/anaconda-nq/web/events/${EVENT_ID}/`
+    );
   });
 
   it('rejects invalid cursors, IDs and unknown keys before reading the secret', async () => {
@@ -329,10 +406,16 @@ function urlOf(input: RequestInfo | URL | undefined): string {
   it('cancels a streaming response over 2 MiB and returns no payload', async () => {
     const cancel = vi.fn();
     const chunk = new Uint8Array(1024 * 1024);
-    const fetchUpstream = stubFetch(new Response(new ReadableStream<Uint8Array>({
-      pull(controller) { controller.enqueue(chunk); },
-      cancel,
-    })));
+    const fetchUpstream = stubFetch(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.enqueue(chunk);
+          },
+          cancel,
+        })
+      )
+    );
     const proxy = await setup(fetchUpstream);
     const result = await proxy.post(PATHS.sentryProjectsList, {});
     expect(result.status).toBe(413);

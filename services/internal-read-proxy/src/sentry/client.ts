@@ -91,7 +91,9 @@ export async function connectSentry<Payload>(
     }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
-      return executionOutput(mapUpstreamStatus(response.status, response.headers.get('Retry-After')));
+      return executionOutput(
+        mapUpstreamStatus(response.status, response.headers.get('Retry-After'))
+      );
     }
 
     const read = await readBoundedResponse(response, SENTRY_MAX_BYTES, startedAt + timeoutMs);

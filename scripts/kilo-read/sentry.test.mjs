@@ -46,22 +46,44 @@ test('all Sentry operations send only the Sentry token and their own parsed payl
   const cases = [
     [['projects', '--cursor', '0:10:0'], 'projects/list', { cursor: '0:10:0' }],
     [
-      ['issues', '--project', 'web', '--query', '--json', '--period', '7d', '--cursor', '0:7:0', '--limit', '15'],
+      [
+        'issues',
+        '--project',
+        'web',
+        '--query',
+        '--json',
+        '--period',
+        '7d',
+        '--cursor',
+        '0:7:0',
+        '--limit',
+        '15',
+      ],
       'issues/list',
       { project: 'web', query: '--json', statsPeriod: '7d', cursor: '0:7:0', limit: 15 },
     ],
     [['issue', '00032'], 'issues/get', { issueId: '00032' }],
     [['issue', 'WEB-1'], 'issues/get', { shortId: 'WEB-1' }],
-    [['events', '32', '--cursor', '0:7:0', '--limit', '2'], 'issues/events', { issueId: '32', cursor: '0:7:0', limit: 2 }],
+    [
+      ['events', '32', '--cursor', '0:7:0', '--limit', '2'],
+      'issues/events',
+      { issueId: '32', cursor: '0:7:0', limit: 2 },
+    ],
     [['event', EVENT_ID, '--project', 'web'], 'events/get', { project: 'web', eventId: EVENT_ID }],
   ];
   for (const [args] of cases) await cli.run(...args, '--json');
-  assert.deepEqual(cli.requests, cases.map(([, path, payload]) => ({
-    url: `${ORIGIN}/v1/sentry/${path}`,
-    token: `Bearer ${TOKEN}`,
-    payload,
-  })));
-  assert.deepEqual(cli.output.map(text => JSON.parse(text)), cases.map(() => response));
+  assert.deepEqual(
+    cli.requests,
+    cases.map(([, path, payload]) => ({
+      url: `${ORIGIN}/v1/sentry/${path}`,
+      token: `Bearer ${TOKEN}`,
+      payload,
+    }))
+  );
+  assert.deepEqual(
+    cli.output.map(text => JSON.parse(text)),
+    cases.map(() => response)
+  );
 });
 
 test('Sentry table output sanitizes project names and shows a next-page cursor with the saved token', async t => {
@@ -69,11 +91,16 @@ test('Sentry table output sanitizes project names and shows a next-page cursor w
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   setEnv(t, 'XDG_CONFIG_HOME', directory);
   setEnv(t, 'KILO_READ_SENTRY_TOKEN', undefined);
-  assert.equal(saveToken(TOKEN, { service: 'sentry' }), join(directory, 'kilo-read', 'token-sentry'));
+  assert.equal(
+    saveToken(TOKEN, { service: 'sentry' }),
+    join(directory, 'kilo-read', 'token-sentry')
+  );
   const cli = proxy({
     status: 'ok',
     nextCursor: '0:15:0',
-    projects: [{ id: '1', slug: 'web', name: '\u001b[31mWeb\u001b[0m\nApp', platform: 'javascript' }],
+    projects: [
+      { id: '1', slug: 'web', name: '\u001b[31mWeb\u001b[0m\nApp', platform: 'javascript' },
+    ],
   });
   await cli.run('projects', '--table');
   assert.equal(cli.requests[0].token, `Bearer ${TOKEN}`);

@@ -91,7 +91,6 @@ describe('trpc tests', () => {
         canViewSessions: false,
         canManageCredits: false,
         canExportApiRequestLogs: false,
-        canExportOrgUsage: false,
         canUseInternalReadProxy: false,
       });
       await expect(creditManagerCaller.admin.getPermissions()).resolves.toEqual({
@@ -99,7 +98,6 @@ describe('trpc tests', () => {
         canViewSessions: false,
         canManageCredits: true,
         canExportApiRequestLogs: false,
-        canExportOrgUsage: false,
         canUseInternalReadProxy: false,
       });
     });

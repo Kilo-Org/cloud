@@ -49,7 +49,6 @@ describe('AdminAssurance', () => {
           canViewSessions: false,
           canManageCredits: true,
           canExportApiRequestLogs: false,
-          canExportOrgUsage: false,
           canUseInternalReadProxy: false,
         },
       }),
@@ -66,7 +65,6 @@ describe('AdminAssurance', () => {
       canViewSessions: false,
       canManageCredits: true,
       canExportApiRequestLogs: false,
-      canExportOrgUsage: false,
       canUseInternalReadProxy: false,
     });
     expect(actor.action.actionClass).toBe('sensitive_write');

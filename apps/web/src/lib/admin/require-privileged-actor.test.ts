@@ -640,9 +640,6 @@ describe('requirePrivilegedActor', () => {
     expect(() => assertPrivilegedPermission('api_request_log_exporter', user)).toThrow(
       'API request log export access required'
     );
-    expect(() => assertPrivilegedPermission('org_usage_exporter', user)).toThrow(
-      'Organization usage export permission required'
-    );
     expect(() => assertPrivilegedPermission('internal_read_proxy_user', user)).toThrow(
       'Internal read proxy permission required'
     );

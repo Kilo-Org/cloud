@@ -1,11 +1,9 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   canCurrentUserExportApiRequestLogs,
-  canCurrentUserExportOrgUsage,
   canCurrentUserUseInternalReadProxy,
   canCurrentUserViewSessions,
   userCanExportApiRequestLogs,
-  userCanExportOrgUsage,
   userCanUseInternalReadProxy,
   userCanViewSessions,
   userIsSuperadmin,
@@ -43,15 +41,6 @@ describe('admin permissions', () => {
   });
 
   it.each([
-    [{ is_admin: false, can_export_org_usage: false }, false],
-    [{ is_admin: false, can_export_org_usage: true }, false],
-    [{ is_admin: true, can_export_org_usage: false }, false],
-    [{ is_admin: true, can_export_org_usage: true }, true],
-  ] as const)('evaluates organization usage exporter state %#', (permissions, expected) => {
-    expect(userCanExportOrgUsage(defineTestUser(permissions))).toBe(expected);
-  });
-
-  it.each([
     [{ is_admin: false, can_use_internal_read_proxy: false }, false],
     [{ is_admin: false, can_use_internal_read_proxy: true }, false],
     [{ is_admin: true, can_use_internal_read_proxy: false }, false],
@@ -73,7 +62,6 @@ describe('admin permissions', () => {
       can_view_sessions: true,
       can_manage_credits: true,
       can_export_api_request_logs: true,
-      can_export_org_usage: true,
       can_use_internal_read_proxy: true,
     });
 
@@ -90,7 +78,6 @@ describe('admin permissions', () => {
           can_view_sessions: false,
           can_manage_credits: false,
           can_export_api_request_logs: false,
-          can_export_org_usage: false,
           can_use_internal_read_proxy: false,
         })
         .where(eq(kilocode_users.id, admin.id))
@@ -212,54 +199,6 @@ describe('admin permissions', () => {
     });
   });
 
-  describe('canCurrentUserExportOrgUsage', () => {
-    const createdUserIds: string[] = [];
-
-    async function createUser(overrides: Parameters<typeof insertTestUser>[0]) {
-      const user = await insertTestUser(overrides);
-      createdUserIds.push(user.id);
-      return user;
-    }
-
-    afterEach(async () => {
-      await db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
-      createdUserIds.length = 0;
-    });
-
-    it('requires its own permission rather than another exporter permission', async () => {
-      const exporter = await createUser({ is_admin: true, can_export_org_usage: true });
-      const logExporter = await createUser({ is_admin: true, can_export_api_request_logs: true });
-
-      expect(await canCurrentUserExportOrgUsage(exporter.id)).toBe(true);
-      expect(await canCurrentUserExportOrgUsage(logExporter.id)).toBe(false);
-      expect(await canCurrentUserExportApiRequestLogs(exporter.id)).toBe(false);
-    });
-
-    it('follows a permission change without a new sign-in', async () => {
-      const admin = await createUser({ is_admin: true });
-
-      expect(await canCurrentUserExportOrgUsage(admin.id)).toBe(false);
-
-      await db
-        .update(kilocode_users)
-        .set({ can_export_org_usage: true })
-        .where(eq(kilocode_users.id, admin.id));
-
-      expect(await canCurrentUserExportOrgUsage(admin.id)).toBe(true);
-    });
-
-    it('rejects a blocked admin and an unknown user', async () => {
-      const blocked = await createUser({
-        is_admin: true,
-        can_export_org_usage: true,
-        blocked_reason: 'manual block',
-      });
-
-      expect(await canCurrentUserExportOrgUsage(blocked.id)).toBe(false);
-      expect(await canCurrentUserExportOrgUsage('missing-admin-user')).toBe(false);
-    });
-  });
-
   describe('canCurrentUserUseInternalReadProxy', () => {
     const createdUserIds: string[] = [];
 
@@ -276,11 +215,11 @@ describe('admin permissions', () => {
 
     it('requires its own permission rather than another admin permission', async () => {
       const proxyUser = await createUser({ is_admin: true, can_use_internal_read_proxy: true });
-      const orgExporter = await createUser({ is_admin: true, can_export_org_usage: true });
+      const logExporter = await createUser({ is_admin: true, can_export_api_request_logs: true });
 
       expect(await canCurrentUserUseInternalReadProxy(proxyUser.id)).toBe(true);
-      expect(await canCurrentUserUseInternalReadProxy(orgExporter.id)).toBe(false);
-      expect(await canCurrentUserExportOrgUsage(proxyUser.id)).toBe(false);
+      expect(await canCurrentUserUseInternalReadProxy(logExporter.id)).toBe(false);
+      expect(await canCurrentUserExportApiRequestLogs(proxyUser.id)).toBe(false);
     });
 
     it('follows a permission change without a new sign-in', async () => {

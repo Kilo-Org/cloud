@@ -540,7 +540,6 @@ describe('gateway organization bot payer', () => {
           can_view_sessions: true,
           can_manage_credits: true,
           can_export_api_request_logs: true,
-          can_export_org_usage: true,
           can_use_internal_read_proxy: true,
         },
       },
@@ -558,7 +557,6 @@ describe('gateway organization bot payer', () => {
       can_view_sessions: false,
       can_manage_credits: false,
       can_export_api_request_logs: false,
-      can_export_org_usage: false,
       can_use_internal_read_proxy: false,
     });
     expect(auth).toMatchObject({ organizationId: ORG, botId: 'organization-bot-key' });

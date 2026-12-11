@@ -17,10 +17,6 @@ export function userCanExportApiRequestLogs(user: User): boolean {
   return user.is_admin && user.can_export_api_request_logs;
 }
 
-export function userCanExportOrgUsage(user: User): boolean {
-  return user.is_admin && user.can_export_org_usage;
-}
-
 export function userCanUseInternalReadProxy(
   user: Pick<User, 'is_admin' | 'can_use_internal_read_proxy'>
 ): boolean {
@@ -79,10 +75,6 @@ export function canCurrentUserViewSessions(kiloUserId: string): Promise<boolean>
 
 export function canCurrentUserExportApiRequestLogs(kiloUserId: string): Promise<boolean> {
   return currentUserHasPermission(kiloUserId, userCanExportApiRequestLogs);
-}
-
-export function canCurrentUserExportOrgUsage(kiloUserId: string): Promise<boolean> {
-  return currentUserHasPermission(kiloUserId, userCanExportOrgUsage);
 }
 
 export function canCurrentUserUseInternalReadProxy(kiloUserId: string): Promise<boolean> {

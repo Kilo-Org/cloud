@@ -69,6 +69,14 @@ type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 const sandboxNamespace = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace })
   .SANDBOX_CONTROL;
 
+/** Wrapper sockets this test opened; the reset closes them before storage. */
+const openWrappers = new Set<FakeWrapper>();
+
+function trackWrapper(wrapper: FakeWrapper): FakeWrapper {
+  openWrappers.add(wrapper);
+  return wrapper;
+}
+
 function spec(overrides: Partial<WorkspaceSpecPayload> = {}): WorkspaceSpecPayload {
   return {
     mode: 'blank',
@@ -151,12 +159,18 @@ const fakeComputeAdmission = {
   v1ComputeAdmission: async () => ({ ok: true }),
 };
 
-async function adoptedStub(
-  overrides: Partial<WorkspaceSpecPayload> = {},
+/**
+ * Installs the in-memory test doubles on the Sandbox DO. Eviction discards
+ * every in-memory field, so a test that keeps using the workspace after
+ * `evictDurableObject` must call this again on the new instance: the real
+ * compute admission would otherwise refuse the workspace and start a stop
+ * whose signal and stop frames pollute the test's frame stream.
+ */
+async function installTestDoubles(
+  stub: DurableObjectStub<SandboxControlV2>,
+  provider: ReturnType<typeof fakeProvider>,
   testEnv: Record<string, unknown> = {}
 ) {
-  const provider = fakeProvider();
-  const stub = sandboxNamespace.getByName(SANDBOX_ID);
   await runInDurableObject(stub, async instance => {
     await instance.getAllocationState();
     installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
@@ -169,6 +183,15 @@ async function adoptedStub(
       ...fakeComputeAdmission,
     });
   });
+}
+
+async function adoptedStub(
+  overrides: Partial<WorkspaceSpecPayload> = {},
+  testEnv: Record<string, unknown> = {}
+) {
+  const provider = fakeProvider();
+  const stub = sandboxNamespace.getByName(SANDBOX_ID);
+  await installTestDoubles(stub, provider, testEnv);
   await stub.adoptWorkspace({
     workspaceId: WORKSPACE_ID,
     contract: 'sandbox_v1',
@@ -188,7 +211,7 @@ async function connect(provider: { launchEnvs: Record<string, string>[] }, extra
   const credential = launchEnv.SANDBOX_CONTROL_CREDENTIAL;
   const allocationId = launchEnv.CONTROL_PLANE_ALLOCATION_ID;
   if (!credential || !allocationId) throw new Error('launch environment is missing identity');
-  const wrapper = await FakeWrapper.connect({ sandboxId: SANDBOX_ID, credential });
+  const wrapper = trackWrapper(await FakeWrapper.connect({ sandboxId: SANDBOX_ID, credential }));
   return { wrapper, allocationId };
 }
 
@@ -217,7 +240,40 @@ async function prepareToReady(
 }
 
 afterEach(async () => {
-  await reset();
+  try {
+    // A hibernated wrapper socket keeps the Sandbox DO live, and `reset()`
+    // deletes the object with `deleteAllDurableObjects()`, which aborts an
+    // instance that is still handling work with that exception. Vitest then
+    // reports the abort as an unhandled rejection from this file. Close the
+    // test's sockets and let the Durable Object commit the disconnect and drain
+    // its serial queue before the storage reset.
+    for (const wrapper of openWrappers) wrapper.close();
+    openWrappers.clear();
+    const stub = sandboxNamespace.getByName(SANDBOX_ID);
+    // Bound the quiesce so a stuck socket cannot use the whole hook timeout
+    // and leave the next test with this test's storage.
+    await step(
+      'teardown-disconnect',
+      waitFor(async () => {
+        expect((await stub.getAllocationState()).kind).not.toBe('connected');
+      }),
+      5_000
+    );
+    await step(
+      'teardown-drain',
+      runInDurableObject(stub, async instance => {
+        const internals = instance as unknown as {
+          enqueue<T>(task: () => Promise<T>): Promise<T>;
+        };
+        await internals.enqueue(async () => undefined);
+      }),
+      5_000
+    );
+  } finally {
+    // A failed quiesce stays visible, but it must not skip the storage reset:
+    // every test reuses the same sandbox ID.
+    await reset();
+  }
 });
 
 describe('sandbox v1 admission and previews without chats', () => {
@@ -1242,6 +1298,10 @@ describe('sandbox v1 lifecycle and eviction', () => {
     await expect(step('start-process', started)).resolves.toMatchObject({ ok: true });
 
     await step('evict', evictDurableObject(stub));
+    // Eviction clears the in-memory doubles. Restore them before the next
+    // workspace call, or the real compute admission refuses the workspace and
+    // starts a stop whose KILL signal races the file frames below.
+    await installTestDoubles(stub, provider);
     // A hibernating DO keeps the accepted socket. The same peer sends and
     // receives after eviction: no second hello and no new connection, so the
     // frames prove the preserved attachment rather than a fresh handshake.
@@ -1281,7 +1341,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
       wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'])
     );
     if (readFrame?.type !== 'sandbox.file.op' || readFrame.op !== 'read')
-      throw new Error('expected read');
+      throw new Error(`expected read, got ${readFrame?.type ?? 'no frame'}`);
     wrapper.send({
       type: 'sandbox.file.data',
       requestId: readFrame.requestId,
@@ -1338,10 +1398,13 @@ describe('sandbox v1 lifecycle and eviction', () => {
     if (firstSignal?.type !== 'sandbox.process.signal') throw new Error('expected TERM');
 
     await evictDurableObject(stub);
-    const reconnect = await FakeWrapper.connect({
-      sandboxId: SANDBOX_ID,
-      credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
-    });
+    await installTestDoubles(stub, provider);
+    const reconnect = await trackWrapper(
+      await FakeWrapper.connect({
+        sandboxId: SANDBOX_ID,
+        credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
+      })
+    );
     await reconnect.hello({
       wrapperId: 'wr_signal',
       allocationId,
@@ -2686,10 +2749,12 @@ describe('sandbox v1 workspace credential grant', () => {
     expect(JSON.stringify(grant.secrets)).toContain('SERVICE_TOKEN');
     expect(JSON.stringify(grant.secrets)).not.toContain('invented-plaintext');
     const { allocationId } = await connect(provider);
-    const wrapper = await FakeWrapper.connect({
-      sandboxId: SANDBOX_ID,
-      credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
-    });
+    const wrapper = await trackWrapper(
+      await FakeWrapper.connect({
+        sandboxId: SANDBOX_ID,
+        credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
+      })
+    );
     await wrapper.hello({ wrapperId: 'wr_grant', allocationId, sandboxV1: true });
     const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
     if (prepare?.type !== 'sandbox.prepare') throw new Error('expected prepare');
@@ -2730,13 +2795,13 @@ describe('sandbox v1 process inventory budget', () => {
     });
 
     await evictDurableObject(stub);
-    await runInDurableObject(stub, instance => {
-      Object.assign(instance, fakeComputeAdmission);
-    });
-    const reconnect = await FakeWrapper.connect({
-      sandboxId: SANDBOX_ID,
-      credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
-    });
+    await installTestDoubles(stub, provider);
+    const reconnect = await trackWrapper(
+      await FakeWrapper.connect({
+        sandboxId: SANDBOX_ID,
+        credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
+      })
+    );
     await reconnect.hello({
       wrapperId: 'wr_capacity',
       allocationId,

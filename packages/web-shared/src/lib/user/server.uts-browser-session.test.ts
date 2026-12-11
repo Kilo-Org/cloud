@@ -81,10 +81,12 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   adminProcedure,
+  baseProcedure,
   contextAuthRefusal,
   createCallerFactory,
   createTRPCContext,
   createTRPCRouter,
+  requireStaffAuthority,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
 import {
@@ -93,6 +95,7 @@ import {
   getUserFromAuthOrRedirect,
   getUserFromSessionForCredentialIssuance,
   getUserFromSessionForStepUp,
+  requireStaffAuthorityForRequest,
 } from './server';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
@@ -637,23 +640,93 @@ describe('staff authority', () => {
     expect(result.authFailedResponse?.status).toBe(401);
   });
 
+  const staffRouter = createTRPCRouter({
+    ping: adminProcedure.query(() => 'ok'),
+    // An organization helper's staff branch: no `adminProcedure` admission upstream.
+    organization: baseProcedure.query(async ({ ctx }) => {
+      const admission = await requireStaffAuthority(ctx, {
+        actionClass: 'support_read',
+        target: { kind: 'organization', id: 'org-fixture' },
+      });
+      return admission.user.id;
+    }),
+  });
+  /** One HTTP request's tRPC caller: every procedure it calls shares the request's headers. */
+  const staffRequest = async (cookie: string) =>
+    createCallerFactory(staffRouter)(
+      await createTRPCContext({
+        req: new Request('http://localhost:3000/api/trpc/ping,organization', {
+          headers: { cookie, 'x-http-method': 'GET' },
+        }),
+      })
+    );
+  const issuerReads = () =>
+    fetchSpy.mock.calls.filter(([input]: [RequestInfo | URL]) =>
+      new URL(input instanceof Request ? input.url : String(input)).pathname.endsWith(READ_PATH)
+    ).length;
+
   test('adminProcedure asks the issuer, so a session UTS just ended is refused on tRPC', async () => {
     delete process.env.ADMIN_STEP_UP_ENABLED;
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
-    const ctx = await createTRPCContext({
-      req: new Request('http://localhost:3000/api/trpc/ping', { headers: { cookie } }),
-    });
-    expect(ctx.credential).toBe('uts_session');
-    const caller = createCallerFactory(
-      createTRPCRouter({ ping: adminProcedure.query(() => 'ok') })
-    )(ctx);
-    await expect(caller.ping()).resolves.toBe('ok');
+    const before = await staffRequest(cookie);
+    await expect(before.ping()).resolves.toBe('ok');
 
     for (const session of uts.sessions.values()) session.ended = true;
 
-    await expect(caller.ping()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    // The next request still authenticates from the shared read; its staff admission does not.
+    const after = await staffRequest(cookie);
+    await expect(after.ping()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  test('an organization staff admission asks the issuer, so a session UTS just ended is refused', async () => {
+    delete process.env.ADMIN_STEP_UP_ENABLED;
+    const admin = await insertTestUser({ is_admin: true });
+    const cookie = await signInThroughUts(admin);
+    requestWith(cookie);
+    await expect((await staffRequest(cookie)).organization()).resolves.toBe(admin.id);
+
+    for (const session of uts.sessions.values()) session.ended = true;
+
+    const after = await staffRequest(cookie);
+    await expect(after.organization()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  test('a REST staff admission asks the issuer, so a session UTS just ended is refused', async () => {
+    delete process.env.ADMIN_STEP_UP_ENABLED;
+    const admin = await insertTestUser({ is_admin: true });
+    const cookie = await signInThroughUts(admin);
+    requestWith(cookie);
+    expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(admin.id);
+
+    for (const session of uts.sessions.values()) session.ended = true;
+
+    // The route's own read reuses the shared answer inside its window.
+    const auth = await getUserFromAuth({ adminOnly: false });
+    if (auth.authFailedResponse) throw new Error('expected the shared read to admit the request');
+    expect(auth.user.id).toBe(admin.id);
+    const admitted = await requireStaffAuthorityForRequest(auth, {
+      actionClass: 'support_read',
+      target: { kind: 'organization', id: 'org-fixture' },
+      requestHeaders: new Headers({ cookie, 'x-http-method': 'GET' }),
+    });
+    expect(admitted.user).toBeNull();
+    expect(admitted.authFailedResponse?.status).toBe(401);
+  });
+
+  test('every staff admission of one tRPC request shares one fresh issuer read', async () => {
+    delete process.env.ADMIN_STEP_UP_ENABLED;
+    const admin = await insertTestUser({ is_admin: true });
+    const cookie = await signInThroughUts(admin);
+    requestWith(cookie);
+    const caller = await staffRequest(cookie);
+    fetchSpy.mockClear();
+
+    await expect(caller.ping()).resolves.toBe('ok');
+    await expect(caller.organization()).resolves.toBe(admin.id);
+
+    expect(issuerReads()).toBe(1);
   });
 
   test('step-up accepts only a proof bound to this UTS session', async () => {

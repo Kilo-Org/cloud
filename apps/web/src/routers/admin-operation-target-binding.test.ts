@@ -127,11 +127,17 @@ describe('admin.readProxy.mintToken operation proof', () => {
         sessionId,
         actionClass: 'worker_admin',
         route: 'admin.readProxy.mintToken',
-        target: { kind: 'service', id: 'r2:cloud-agent-runtime' },
+        target: { kind: 'service', id: 'r2:cloud-agent-runtime;ttl=7d' },
       });
 
       for (const input of [
         { service: 'db' as const, name: 'debug', ttlDays: 7 as const },
+        {
+          service: 'r2' as const,
+          name: 'debug',
+          ttlDays: 30 as const,
+          allowedBuckets: ['cloud-agent-runtime' as const],
+        },
         {
           service: 'r2' as const,
           name: 'debug',
@@ -146,6 +152,41 @@ describe('admin.readProxy.mintToken operation proof', () => {
       }
       expect(await consumedAt(proofId)).toBeNull();
       expect(mockMint).not.toHaveBeenCalled();
+    });
+  });
+
+  it('refuses a proof minted for a 1-day token when the request asks for 30 days', async () => {
+    await withAdminStepUpEnabled(async () => {
+      const sessionId = crypto.randomUUID();
+      const operator = await insertTestUser({
+        is_admin: true,
+        can_use_internal_read_proxy: true,
+      });
+      const caller = await createSessionCallerForUser(operator.id, { webSessionId: sessionId });
+      const proofId = await proofFor({
+        operatorId: operator.id,
+        sessionId,
+        actionClass: 'worker_admin',
+        route: 'admin.readProxy.mintToken',
+        target: { kind: 'service', id: 'db;ttl=1d' },
+      });
+
+      await expect(
+        caller.admin.readProxy.mintToken({ service: 'db', name: 'debug', ttlDays: 30 })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
+      });
+      expect(await consumedAt(proofId)).toBeNull();
+      expect(mockMint).not.toHaveBeenCalled();
+
+      // The lifetime the proof confirmed passes the guard and spends it.
+      mockMint.mockRejectedValueOnce(new Error('mint stub'));
+      const confirmed = await caller.admin.readProxy
+        .mintToken({ service: 'db', name: 'debug', ttlDays: 1 })
+        .catch((error: unknown) => error);
+      expect(confirmed instanceof TRPCError && confirmed.code === 'FORBIDDEN').toBe(false);
+      expect(await consumedAt(proofId)).not.toBeNull();
     });
   });
 });

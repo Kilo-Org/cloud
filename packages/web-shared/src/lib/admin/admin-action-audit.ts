@@ -202,30 +202,57 @@ function withoutNul(text: string): string {
   return text.replaceAll('\u0000', '');
 }
 
-function stripNulDeep(value: unknown): unknown {
+/** Metadata nested deeper than this is not a value a handler meant to store; it is cut off. */
+const MAX_METADATA_DEPTH = 32;
+
+/**
+ * Drops NUL from every string of plain metadata. A `Date`, a `Buffer` or any other class instance
+ * keeps its own value and JSON form; only plain objects and arrays are walked. A cycle or nesting
+ * past {@link MAX_METADATA_DEPTH} becomes a marker, so the walk always ends.
+ */
+function stripNulDeep(value: unknown, ancestors = new WeakSet<object>(), depth = 0): unknown {
   if (typeof value === 'string') return withoutNul(value);
-  if (Array.isArray(value)) return value.map(stripNulDeep);
-  if (value !== null && typeof value === 'object') {
+  if (value === null || typeof value !== 'object') return value;
+  if (!Array.isArray(value)) {
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return value;
+  }
+  if (ancestors.has(value)) return '[circular]';
+  if (depth >= MAX_METADATA_DEPTH) return '[truncated]';
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item: unknown) => stripNulDeep(item, ancestors, depth + 1));
+    }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[withoutNul(k)] = stripNulDeep(v);
+      out[withoutNul(k)] = stripNulDeep(v, ancestors, depth + 1);
     }
     return out;
+  } finally {
+    ancestors.delete(value);
   }
-  return value;
 }
 
+/**
+ * The metadata one entry stores and emits. It never throws: an entry whose metadata cannot be
+ * read (a throwing getter, say) still records the action, with a marker in place of its metadata.
+ */
 function storedMetadata(entry: AdminActionEntry): Record<string, unknown> | null {
-  const metadata =
-    entry.outcome === 'failure'
-      ? { ...entry.metadata, errorCode: entry.errorCode }
-      : (entry.metadata ?? null);
-  if (metadata === null) return null;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(metadata)) {
-    if (v !== undefined) out[withoutNul(k)] = stripNulDeep(v);
+  try {
+    const metadata =
+      entry.outcome === 'failure'
+        ? { ...entry.metadata, errorCode: entry.errorCode }
+        : (entry.metadata ?? null);
+    if (metadata === null) return null;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(metadata)) {
+      if (v !== undefined) out[withoutNul(k)] = stripNulDeep(v);
+    }
+    return out;
+  } catch {
+    return { metadataUnreadable: true };
   }
-  return out;
 }
 
 function eventAttribution(ctx: AdminActionContext): AdminActionEventAttribution {

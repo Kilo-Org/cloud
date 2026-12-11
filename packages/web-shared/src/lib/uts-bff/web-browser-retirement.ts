@@ -120,7 +120,15 @@ function openRetirement(
       // The other retained key may have sealed this receipt.
       continue;
     }
-    return handlesSchema.safeParse(JSON.parse(plain)).data ?? null;
+    // An authentic receipt whose plaintext is not JSON can never be reconciled; it is discarded
+    // rather than leased again forever.
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(plain);
+    } catch {
+      return null;
+    }
+    return handlesSchema.safeParse(parsed).data ?? null;
   }
   throw new Error('Retirement receipt could not be opened');
 }

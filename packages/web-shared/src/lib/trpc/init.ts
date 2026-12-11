@@ -2,10 +2,7 @@ import 'server-only';
 import { headers } from 'next/headers';
 import type { NextResponse } from 'next/server';
 import { accountBlockedRefusalReason, isSelfCleanupProcedureCall } from '@kilocode/app-shared/auth';
-import {
-  getUserFromAuth,
-  getUserFromSessionForCredentialIssuance,
-} from '@kilocode/web-shared/lib/user/server';
+import { freshStaffSessionRefusal, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type {
   KiloApiUtsPolicy,
   KiloApiUtsScope,
@@ -846,18 +843,25 @@ export async function requireStaffAuthority(
   }
 
   const admit = async () => {
+    const headersList = ctx.headersList ?? new Headers();
     const result = await admitStaff({
       user: ctx.user,
       primaryUser: upstream?.user ?? state?.primaryUser,
       credential: ctx.credential,
       webSessionId: ctx.webSessionId,
       webSessionPepper: ctx.webSessionPepper,
-      headers: ctx.headersList ?? new Headers(),
+      headers: headersList,
       surface,
       route,
       method,
       actionClass: params.actionClass,
       proof: { kind: 'request', target: params.target, authorize: params.authorize },
+      freshSession: () =>
+        freshStaffSessionRefusal({
+          userId: ctx.user.id,
+          credential: ctx.credential,
+          headers: headersList,
+        }),
     });
     if (!result.ok) throw staffRefusalTrpcError(result.refusal);
     if (state) state.primaryUser = result.admission.user;
@@ -985,30 +989,27 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         getRawInput,
         authorize: async current => markStaffSession(current),
       });
-      // The context reused the shared UTS session read, which can trail the issuer by its cache
-      // window. Staff authority asks the issuer again, so a session UTS ended a moment ago never
-      // acts for staff. A context without a cookie has no browser request behind it.
-      if (ctx.user.is_admin && ctx.credential === 'uts_session' && ctx.headersList?.has('cookie')) {
-        const fresh = await getUserFromSessionForCredentialIssuance({
-          requestHeaders: ctx.headersList,
-        });
-        if (fresh.user?.id !== ctx.user.id) {
-          throw (
-            contextAuthRefusal(fresh, ctx.headersList) ?? staffRefusalTrpcError({ kind: 'reauth' })
-          );
-        }
-      }
+      const headersList = ctx.headersList ?? new Headers();
       const result = await admitStaff({
         user: ctx.user,
         credential: ctx.credential,
         webSessionId: ctx.webSessionId,
         webSessionPepper: ctx.webSessionPepper,
-        headers: ctx.headersList ?? new Headers(),
+        headers: headersList,
         surface: 'trpc',
         route: path,
+        // The procedure type: a mutation needs origin proof whatever HTTP method was stamped.
         method: type,
         actionClass: attribution.actionClass,
         proof,
+        // The context reused the shared UTS session read, which can trail the issuer by its
+        // cache window; every admission of this HTTP request shares one fresh issuer read.
+        freshSession: () =>
+          freshStaffSessionRefusal({
+            userId: ctx.user.id,
+            credential: ctx.credential,
+            headers: headersList,
+          }),
       });
 
       if (!result.ok && result.refusal.kind === 'not_staff') {

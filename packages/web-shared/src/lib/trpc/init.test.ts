@@ -365,6 +365,23 @@ describe('adminProcedure origin check', () => {
 
     await expect(caller.write()).resolves.toBe('ok');
   });
+
+  test.each([
+    ['no method stamp', { cookie: 'session=fixture' }],
+    ['a safe method stamp', { 'x-http-method': 'GET', cookie: 'session=fixture' }],
+  ])('refuses a cross-site mutation whose request carries %s', async (_label, headers) => {
+    const caller = createOriginCaller(
+      ctxFor({
+        user: await insertTestUser({ is_admin: true }),
+        credential: 'session',
+        headersList: new Headers({ ...headers, 'sec-fetch-site': 'cross-site' }),
+      })
+    );
+
+    const error = await caller.write().catch((caught: unknown) => caught);
+
+    expect(staffRefusalKind(error)).toBe('cross_origin');
+  });
 });
 
 describe('baseProcedure audit context', () => {

@@ -239,6 +239,8 @@ import { bareIpLiteral } from '@kilocode/web-shared/lib/bouncer/inference';
 import { getDomain } from 'tldts';
 import { authPassesDeletionFence } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
+import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
 import { deleteUserBrowserAuthorities } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
@@ -672,6 +674,8 @@ export type WorkosSettlement = {
   user: User;
   linkedAt: string;
   replacedProviders: AuthProviderId[];
+  /** The device sessions the settlement revoked; each caller drops them from its cache after commit. */
+  revokedDeviceSessionIds: string[];
 };
 
 /** How a settlement treats the methods it replaces. */
@@ -691,9 +695,11 @@ export type WorkosSettlementOptions = {
  * The link replaces the account's sign-in methods with the verified one, rotates its browser
  * sessions, retires the methods it removed, and stores the import proof when one is supplied.
  *
- * When the replaced methods never proved the account's primary mailbox, whoever held them may not
- * be the mailbox owner the SSO claim just proved, so every credential they could have minted is
- * retired too: API tokens, device sessions, passkeys and UTS API credentials.
+ * Unless every replaced method proved the account's primary mailbox, whoever held the account may
+ * not be the mailbox owner the SSO claim just proved, so every credential they could have minted
+ * is retired too: API tokens, device sessions, passkeys, and everything UTS issued (a full
+ * `revoke`). An account with no method proved nothing either; its API tokens cannot be told apart
+ * from a hijacker's, so they go as well.
  */
 export async function settleWorkosMethod(
   tx: DrizzleTransaction,
@@ -715,8 +721,8 @@ export async function settleWorkosMethod(
   );
   const claimsUnprovenAccount =
     !alreadyLinked &&
-    removed.length !== 0 &&
-    !hasPagesVerifiedPrimaryAddress(user.google_user_email, removed);
+    (removed.length === 0 ||
+      removed.some(row => !hasPagesVerifiedPrimaryAddress(user.google_user_email, [row])));
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
   const backfilledName = backfillSearchableDisplayName(
     user.google_user_name,
@@ -752,33 +758,35 @@ export async function settleWorkosMethod(
     throw new Error('Failed to rotate web sessions for WorkOS user');
   }
   const actor = 'system:workos-relink';
+  let revokedDeviceSessionIds: string[] = [];
   if (claimsUnprovenAccount) {
-    await revokeUserSessions(tx, user.id, {
+    revokedDeviceSessionIds = await revokeUserSessions(tx, user.id, {
       stepUp: 'workos_claim',
       deviceSession: 'workos_claim',
     });
     // A caller that delivers the full mirror snapshot next lets that snapshot retire the keys.
     await deleteUserPasskeys(tx, user.id, retireRemovedMethods ? actor : undefined);
   }
-  if (webAuthorityEnabled()) {
-    await enqueueUserAuthority(
-      tx,
-      updatedUser.id,
-      { kind: 'end-browser-sessions', body: { actor, reason: 'workos_relink' } },
-      ...(claimsUnprovenAccount
-        ? [{ kind: 'revoke-api-credentials', body: { actor, reason: 'staff_api_reset' } } as const]
-        : []),
-      ...(retireRemovedMethods
-        ? removed
-            .filter(
-              row =>
-                row.provider !== args.provider ||
-                row.provider_account_id !== args.provider_account_id
-            )
-            .map(row => providerRemovalEvent(row, actor))
-        : [])
-    );
-  }
+  // The claim's full UTS revocation is queued ahead of the browser-session end: effects drain in
+  // source-version order, and the pending end keeps the next mirror snapshot back until both
+  // settled, so a delayed revocation never ends the sessions the replacement method issues.
+  // Without the authority switch, the revocation still retires the account's read-proxy tokens.
+  await enqueueUserAuthority(
+    tx,
+    updatedUser.id,
+    ...(claimsUnprovenAccount
+      ? [{ kind: 'revoke', body: { actor, reason: 'account_reset' } } as const]
+      : []),
+    { kind: 'end-browser-sessions', body: { actor, reason: 'workos_relink' } },
+    ...(retireRemovedMethods
+      ? removed
+          .filter(
+            row =>
+              row.provider !== args.provider || row.provider_account_id !== args.provider_account_id
+          )
+          .map(row => providerRemovalEvent(row, actor))
+      : [])
+  );
   return {
     outcome: 'settled',
     user: updatedUser,
@@ -788,7 +796,15 @@ export async function settleWorkosMethod(
     replacedProviders: [
       ...new Set(removed.map(row => row.provider).filter(provider => provider !== 'workos')),
     ].sort(),
+    revokedDeviceSessionIds,
   };
+}
+
+/** Drops the device sessions a committed settlement revoked and closes their realtime channels. */
+export async function releaseWorkosSettlement(settled: WorkosSettlement): Promise<void> {
+  if (settled.revokedDeviceSessionIds.length === 0) return;
+  for (const sessionId of settled.revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
+  await scheduleDeviceSessionRealtimeClose({ kiloUserId: settled.user.id });
 }
 
 /** Tells the account owner that an SSO sign-in replaced their previous sign-in methods. */
@@ -947,6 +963,7 @@ export async function createOrUpdateUser(
         });
         if (settled.outcome === 'refused') return failureResult('BLOCKED');
         linkedUser = settled.user;
+        await releaseWorkosSettlement(settled);
         if (isNewWorkosLink) await announceWorkosSettlement(args, settled);
       } else {
         const linkResult = await linkAccountToExistingUser(userByEmail.id, args);

@@ -166,6 +166,33 @@ describe('recordAdminAction', () => {
     ]);
   });
 
+  test('keeps a Date and records cyclic metadata instead of failing the action', async () => {
+    const ctx = ctxFor();
+    const at = new Date('2026-01-02T03:04:05.000Z');
+    const cyclic: Record<string, unknown> = { note: 'x\u0000y' };
+    cyclic.self = cyclic;
+
+    await expect(
+      recordAdminAction(ctx, {
+        action: 'user.api_key.reset',
+        target: userActionTarget('target-user'),
+        message: 'Reset API key',
+        metadata: { at, cyclic },
+      })
+    ).resolves.toBe(true);
+
+    const rows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, ctx.user.id));
+    expect(rows).toEqual([
+      expect.objectContaining({
+        metadata: { at: at.toISOString(), cyclic: { note: 'xy', self: '[circular]' } },
+      }),
+    ]);
+    expect(events[0]?.metadata).toEqual({ at, cyclic: { note: 'xy', self: '[circular]' } });
+  });
+
   test('still emits the log event, flagged unpersisted, when the insert fails', async () => {
     const insert = jest.spyOn(db, 'insert').mockImplementationOnce(() => {
       throw new Error('database unavailable');

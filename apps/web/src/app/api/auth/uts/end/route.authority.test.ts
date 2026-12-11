@@ -309,6 +309,52 @@ test('a browser holding only the bare UTS session cookie can sign out through it
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
 });
 
+test('a bare UTS session cookie signing out everywhere rotates the pepper after UTS ends the rest', async () => {
+  const bare = '__Host-kilo-web-session=bare-handle';
+  const order: string[] = [];
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+  jest.mocked(getUserFromAuth).mockResolvedValue({
+    user: oldUser,
+    browserSessionFamily: 'uts',
+    webSessionPepper: null,
+    authFailedResponse: null,
+  } as never);
+  jest.mocked(endBrowserSession).mockImplementation(async () => {
+    order.push('uts');
+    return {
+      kind: 'ended',
+      setCookies: ['__Host-kilo-web-session=; Path=/; Max-Age=0'],
+      othersEnded: true,
+    };
+  });
+  // revokeWebSessions rotates web_session_pepper and revokes every step-up proof in one unit.
+  jest.mocked(revokeWebSessions).mockImplementation(async userId => {
+    order.push('pepper');
+    return { userId } as never;
+  });
+
+  const response = await call({ action: 'prepare', revokeAllBrowsers: true }, bare);
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ status: 'ended' });
+  expect(endBrowserSession).toHaveBeenCalledWith(expect.anything(), bare, true, 'all');
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+  expect(revokeWebSessions).toHaveBeenCalledWith(oldUser.id, expect.anything());
+  expect(order).toEqual(['uts', 'pepper']);
+
+  // A pepper that moved since this request authenticated is not rotated again; the browser retries.
+  jest.mocked(getUserFromAuth).mockResolvedValueOnce({
+    user: oldUser,
+    browserSessionFamily: 'uts',
+    webSessionPepper: 'stale-pepper',
+    authFailedResponse: null,
+  } as never);
+  const stale = await call({ action: 'prepare', revokeAllBrowsers: true }, bare);
+  expect(stale.status).toBe(503);
+  expect(await stale.json()).toEqual({ status: 'retry' });
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+});
+
 test('a generation that already holds its live sign-out receipts refuses another prepare', async () => {
   jest.mocked(storeBrowserContinuation).mockResolvedValueOnce(false);
   const response = await call({ action: 'prepare', revokeAllBrowsers: false });

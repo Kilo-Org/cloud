@@ -416,6 +416,30 @@ it('commits Web proof and a pending copy before calling UTS, and leaves them on 
   });
 });
 
+it('refuses a sign-in whose deletion request lands while UTS imports the copy', async () => {
+  const fixture = await seed('google');
+  mockSend.mockImplementationOnce(async snapshot => {
+    // The request sets no column on the user row: only the post-delivery fence can see it.
+    await db.insert(user_deletion_requests).values({
+      id: randomUUID(),
+      user_id: fixture.id,
+      status: UserDeletionRequestStatus.Pending,
+      target_email: fixture.email,
+      target_email_hmac: await hmacDeletionEmail(normalizeDeletionEmail(fixture.email)),
+      cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+    });
+    return {
+      status: 200,
+      retryAfterMs: 0,
+      result: { outcome: 'imported', source_version: snapshot.source_version },
+    };
+  });
+  expect(await (await call({ provider: 'google', subject: fixture.subject })).json()).toEqual({
+    outcome: 'refused',
+  });
+  expect(mockSend).toHaveBeenCalledTimes(1);
+});
+
 async function seedWorkosSignup(domainSuffix = 'example.test') {
   const id = randomUUID();
   const domain = `${id}.${domainSuffix}`;

@@ -178,14 +178,34 @@ export async function POST(request: Request): Promise<Response> {
         if (!auth.user || auth.browserSessionFamily !== 'uts') return refused();
         if (body.data.expectedUserId !== undefined && auth.user.id !== body.data.expectedUserId)
           return sessionChanged();
+        const { revokeAllBrowsers } = body.data;
+        if (revokeAllBrowsers && auth.webSessionPepper === undefined) return refused();
         const outcome = await endBrowserSession(
           setup,
           cookieHeader,
           true,
-          body.data.revokeAllBrowsers ? 'all' : 'this'
+          revokeAllBrowsers ? 'all' : 'this'
         );
         if (outcome.kind === 'retry') return retry(outcome.retryAfterSeconds);
         if (!outcome.othersEnded) return retry();
+        // UTS confirmed the end; rotating the pepper also ends every bridge session and revokes
+        // every step-up proof bound to the account's web sessions, as the sibling paths do.
+        if (revokeAllBrowsers) {
+          const pepper = auth.webSessionPepper ?? null;
+          const settled =
+            rollback && selected.kind === 'initial'
+              ? await endInitialBrowserSession(
+                  cookieHeader,
+                  secure,
+                  selected.authority,
+                  auth.user.id,
+                  pepper,
+                  true,
+                  false
+                )
+              : await revokeCurrentWebSessions(auth.user.id, pepper);
+          if (!settled) return retry();
+        }
         await recordAuthEvent(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
           action: 'auth.sign_out',
           outcome: 'success',

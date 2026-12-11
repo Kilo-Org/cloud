@@ -1555,7 +1555,8 @@ export function targetIdFieldForAdminProcedure(path: string): string | null {
  * Admin procedures whose operation is named by the scope the input grants, not by one record
  * id. The binding id renders that scope canonically, so a proof confirmed for one scope never
  * covers a request for another. A minted read-proxy token is named by its service (`db` when the
- * input omits it, as the resolver's schema defaults) and, for R2, by the buckets it may read.
+ * input omits it, as the resolver's schema defaults), for R2 by the buckets it may read, and by
+ * its lifetime (7 days when omitted), so a proof for a 1-day token never mints a 30-day one.
  */
 type DerivedTarget = { kind: PrivilegedTargetKind; id: (input: unknown) => string | null };
 
@@ -1563,20 +1564,30 @@ const DERIVED_TARGET_BY_ADMIN_PROCEDURE: Record<string, DerivedTarget> = {
   'admin.readProxy.mintToken': { kind: 'service', id: readProxyMintScope },
 };
 
-/** `db`, or `r2:<sorted distinct buckets>`; null when the input names no valid scope. */
+/** The resolver schema's lifetime when the input omits `ttlDays`. */
+const READ_PROXY_DEFAULT_TTL_DAYS = 7;
+
+/**
+ * `db;ttl=<days>d`, or `r2:<sorted distinct buckets>;ttl=<days>d`; null when the input names no
+ * valid scope.
+ */
 function readProxyMintScope(input: unknown): string | null {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
   const service = 'service' in input && input.service !== undefined ? input.service : 'db';
   const buckets = 'allowedBuckets' in input ? input.allowedBuckets : undefined;
+  const ttlDays =
+    'ttlDays' in input && input.ttlDays !== undefined ? input.ttlDays : READ_PROXY_DEFAULT_TTL_DAYS;
   if (typeof service !== 'string' || service.length === 0) return null;
-  if (buckets === undefined) return service;
+  if (typeof ttlDays !== 'number' || !Number.isInteger(ttlDays) || ttlDays <= 0) return null;
+  const lifetime = `;ttl=${ttlDays}d`;
+  if (buckets === undefined) return `${service}${lifetime}`;
   if (!Array.isArray(buckets) || buckets.length === 0) return null;
   const names: string[] = [];
   for (const bucket of buckets) {
     if (typeof bucket !== 'string' || bucket.length === 0) return null;
     if (!names.includes(bucket)) names.push(bucket);
   }
-  return `${service}:${names.sort().join(',')}`;
+  return `${service}:${names.sort().join(',')}${lifetime}`;
 }
 
 /**

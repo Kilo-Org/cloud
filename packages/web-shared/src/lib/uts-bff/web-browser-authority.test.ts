@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
-import type { SQL } from 'drizzle-orm';
+import { inArray, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   kilocode_users,
@@ -13,6 +13,7 @@ import {
 } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  cleanupExpiredBrowserAuthorityRows,
   consumeBrowserContinuation,
   deleteUserBrowserAuthorities,
   deletedBrowserCookies,
@@ -609,6 +610,55 @@ test('recovery never claims an expired sign-out everywhere that already rotated 
   const condition = new PgDialect().sqlToQuery(where);
   expect(condition.sql).toMatch(/"reservation_rotated" = \$\d+/);
   expect(condition.params).toContain(false);
+});
+
+test('expired cleanup removes an expired binding whatever reservation it held, a rotated one included', async () => {
+  // The cleanup is one delete whose rows only the database decides, so this runs on the primary.
+  jest.restoreAllMocks();
+  const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+  const row = (
+    reservation: Partial<typeof web_browser_authorities.$inferInsert>
+  ): typeof web_browser_authorities.$inferInsert => ({
+    binding_hash: `cleanup-${randomUUID()}`,
+    generation: randomUUID(),
+    state: 'live',
+    family: 'nextauth',
+    credential_hash: 'synthetic-credential-hash',
+    user_id: `synthetic-user-${randomUUID()}`,
+    expires_at: at(-DAY),
+    binding_expires_at: at(-DAY),
+    ...reservation,
+  });
+  const rotated = row({
+    reservation_hash: 'synthetic-end-all',
+    reservation_action: 'end_all',
+    reservation_rotated: true,
+    reservation_expires_at: at(-DAY),
+  });
+  const reserved = row({
+    reservation_hash: 'synthetic-live-end',
+    reservation_action: 'end',
+    reservation_expires_at: at(DAY),
+  });
+  const current = row({ binding_expires_at: at(DAY) });
+  const rows = [rotated, reserved, current];
+  const hashes = rows.map(value => value.binding_hash);
+  await db.insert(web_browser_authorities).values(rows);
+  try {
+    await cleanupExpiredBrowserAuthorityRows(new Date());
+
+    const remaining = await db
+      .select({ binding: web_browser_authorities.binding_hash })
+      .from(web_browser_authorities)
+      .where(inArray(web_browser_authorities.binding_hash, hashes));
+    expect(remaining.map(value => value.binding).sort()).toEqual(
+      [reserved.binding_hash, current.binding_hash].sort()
+    );
+  } finally {
+    await db
+      .delete(web_browser_authorities)
+      .where(inArray(web_browser_authorities.binding_hash, hashes));
+  }
 });
 
 test.each(['publication first', 'deletion first', 'deletion in progress'] as const)(

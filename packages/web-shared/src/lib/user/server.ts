@@ -1266,6 +1266,39 @@ export async function getUserFromSessionForCredentialIssuance(
   return resolveSessionOnly({ adminOnly: false }, options);
 }
 
+/** One fresh issuer read per HTTP request, keyed on its headers: a tRPC batch shares it. */
+const freshStaffSessionReads = new WeakMap<Headers, Promise<GetAuthResponse>>();
+
+/**
+ * Whether the issuer still holds the UTS browser session a staff request authenticated with, as
+ * `admitStaff`'s `freshSession`. The request's own session read can trail the issuer by its cache
+ * window, so every staff admission asks the issuer, and every admission of one HTTP request shares
+ * that one read instead of spending the issuer's per-handle allowance once per procedure. Only a
+ * UTS session has an issuer to ask, and a request without a cookie has no browser session behind
+ * it.
+ */
+export async function freshStaffSessionRefusal(params: {
+  userId: string;
+  credential: PrivilegedCredentialKind | undefined;
+  headers: Headers;
+}): Promise<StaffRefusal | null> {
+  if (params.credential !== 'uts_session' || !params.headers.has('cookie')) return null;
+  let read = freshStaffSessionReads.get(params.headers);
+  if (read === undefined) {
+    read = getUserFromSessionForCredentialIssuance({ requestHeaders: params.headers });
+    freshStaffSessionReads.set(params.headers, read);
+  }
+  const fresh = await read;
+  if (fresh.sessionCheckUnavailable) {
+    return {
+      kind: 'session_unavailable',
+      retryAfterSeconds: fresh.sessionCheckUnavailable.retryAfterSeconds,
+    };
+  }
+  if (!fresh.user) return { kind: 'session_ended' };
+  return fresh.user.id === params.userId ? null : { kind: 'reauth' };
+}
+
 /**
  * Session-only read for MFA step-up. It refuses any bearer credential and
  * reads the primary so a proof minted a moment ago is usable immediately. The
@@ -1339,6 +1372,13 @@ export async function requireStaffAuthorityForRequest(
     method: methodFromHeaders(headersList, params.requestMethod),
     actionClass: params.actionClass,
     proof: { kind: 'request', target: params.target, authorize: params.authorize },
+    // `auth` came from the request's shared session read; staff authority asks the issuer.
+    freshSession: () =>
+      freshStaffSessionRefusal({
+        userId: auth.user.id,
+        credential: auth.credential,
+        headers: headersList,
+      }),
   });
   if (!admitted.ok) return staffRefusalAuthFailure(admitted.refusal, auth);
   return { ...auth, user: admitted.admission.user };
@@ -1362,7 +1402,10 @@ function staffRefusalAuthFailure(
     case 'network':
       return adminNetworkAuthFailure(admin, refusal.denial);
     case 'reauth':
+    case 'session_ended':
       return authError(401, 'Reauthentication required', admin.user.id);
+    case 'session_unavailable':
+      return browserSessionCheckUnavailable(refusal.retryAfterSeconds);
     case 'cross_origin':
       return authError(403, 'Cross-origin request refused', admin.user.id);
     case 'step_up':

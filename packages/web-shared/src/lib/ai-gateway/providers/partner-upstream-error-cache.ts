@@ -15,28 +15,24 @@ const CACHE = 'partner-upstream-error-cache';
  */
 export const PARTNER_UPSTREAM_ERROR_TTL_SECONDS = 5 * 60;
 
-/** One caller's session with one partner, identified by the request's prompt cache key. */
-export type PartnerSession = { userId: string; partnerId: string; promptCacheKey: string };
+/** One caller's session with one partner, identified by `gatewaySessionId`. */
+export type PartnerSession = { userId: string; partnerId: string; sessionId: string };
 
-/**
- * The session of a request that is sent with a prompt cache key, or null without one. Messages and
- * `generateContent` requests carry no prompt cache key, so they have no partner session.
- */
+/** The session of a request, or null when `gatewaySessionId` finds none. */
 export function getPartnerSession(
   request: GatewayRequest,
   taskId: string | null | undefined,
   userId: string,
   partnerId: string
 ): PartnerSession | null {
-  if (request.kind === 'messages' || request.kind === 'generate_content') return null;
-  const promptCacheKey = gatewaySessionId(request, taskId);
-  if (!promptCacheKey) return null;
-  return { userId, partnerId, promptCacheKey };
+  const sessionId = gatewaySessionId(request, taskId);
+  if (!sessionId) return null;
+  return { userId, partnerId, sessionId };
 }
 
 function cacheKey(session: PartnerSession) {
   return partnerUpstreamErrorRedisKey(
-    sessionCacheDigest([session.userId, session.partnerId, session.promptCacheKey])
+    sessionCacheDigest([session.userId, session.partnerId, session.sessionId])
   );
 }
 

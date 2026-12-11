@@ -446,7 +446,7 @@ describe('getProvider skips the partner', () => {
     expect(hasRecentPartnerUpstreamError).toHaveBeenCalledWith({
       userId: user.id,
       partnerId: MODEL,
-      promptCacheKey: 'session-1',
+      sessionId: 'session-1',
     });
   });
 
@@ -459,7 +459,24 @@ describe('getProvider skips the partner', () => {
     expect(hasRecentPartnerUpstreamError).toHaveBeenCalledWith({
       userId: user.id,
       partnerId: MODEL,
-      promptCacheKey: 'task-1',
+      sessionId: 'task-1',
+    });
+  });
+
+  test('identifies a messages session by the task id', async () => {
+    await insertPartner({ api_kinds: ['chat_completions', 'messages'] });
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    const request: GatewayRequest = {
+      kind: 'messages',
+      body: { model: MODEL, messages: [], max_tokens: 1 },
+    };
+
+    await expectKiloRouteOnly({ request, taskId: 'task-1' }, 'recent-upstream-error');
+
+    expect(hasRecentPartnerUpstreamError).toHaveBeenCalledWith({
+      userId: user.id,
+      partnerId: MODEL,
+      sessionId: 'task-1',
     });
   });
 
@@ -490,7 +507,7 @@ describe('getProvider skips the partner', () => {
     expect(rememberPartnerUpstreamError).toHaveBeenCalledWith({
       userId: user.id,
       partnerId: MODEL,
-      promptCacheKey: 'session-1',
+      sessionId: 'session-1',
     });
     expect((await result.routes[1]())?.onUpstreamFailure).toBeUndefined();
   });

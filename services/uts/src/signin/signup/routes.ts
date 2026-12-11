@@ -207,10 +207,7 @@ async function readCard(request: Request, methods: SignInMethods): Promise<Respo
   const id = ID_FORMAT.safeParse(new URL(request.url).searchParams.get('id'));
   if (!id.success) return expiredPage(appSignInHref(methods.config.environment));
   // Every format-valid id and cookie reads the primary: the card's own window bounds them.
-  const retryAfter = anonymousWriteRetryAfter(
-    requestNetwork(request).clientIp,
-    'signup_card_read'
-  );
+  const retryAfter = anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'signup_card_read');
   if (retryAfter !== null) return rateLimitedPage(retryAfter, null);
   let pending: PendingSignUp | null;
   try {

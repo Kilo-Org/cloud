@@ -1039,7 +1039,7 @@ describe('WorkOS SSO', () => {
       subject,
       email,
       workosConnectionId: connection,
-      workosOrganizationId: 'org_profile',
+      workosOrganizationId: workosOrg,
     });
     expect(result).toMatchObject({
       outcome: 'signed_in',
@@ -1049,7 +1049,7 @@ describe('WorkOS SSO', () => {
     expect(await sessionSso(sessionToken)).toMatchObject({
       amr: ['sso'],
       sso_connection_id: connection,
-      sso_organization_id: 'org_profile',
+      sso_organization_id: workosOrg,
     });
   });
 
@@ -2239,9 +2239,13 @@ describe('email sign-in', () => {
     const accountId = await accountWithEmailMethod(email);
     await sendEmail(email);
     const storeOn = async () =>
-      identityStoreProviderSignIn(new IdentityStore(await db.connect('uts_app_a')), authorityFixture.sso, {
-        orgs: authorityFixture.orgs,
-      });
+      identityStoreProviderSignIn(
+        new IdentityStore(await db.connect('uts_app_a')),
+        authorityFixture.sso,
+        {
+          orgs: authorityFixture.orgs,
+        }
+      );
     const [wrongStore, rightStore] = [await storeOn(), await storeOn()];
     const entry = (entryStore: ProviderSignInStore, code: string, sessionToken: string) =>
       entryStore.verifyEmailCode({

@@ -456,24 +456,27 @@ export async function exchangeCode(
       if (code.consentId === null) return { outcome: 'invalid_grant', feedEntries: [] };
       // Withdrawal updates this row before enumerating families; hold the lock through the insert.
       const consent = alias(thirdPartyConsents, 'consent');
+      // `FOR SHARE OF` takes unqualified names, so the client is an alias too; it keeps the table
+      // name because `allowsRefreshGrant` refers to the client's columns by that name.
+      const client = alias(thirdPartyClients, 'third_party_clients');
       const [activeConsent] = await tx
         .select({
           id: consent.id,
           refreshToken: allowsRefreshGrant,
         })
         .from(consent)
-        .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, consent.clientId))
+        .innerJoin(client, eq(client.clientId, consent.clientId))
         .where(
           and(
             eq(consent.id, code.consentId),
             eq(consent.status, 'active'),
-            eq(thirdPartyClients.status, 'active'),
+            eq(client.status, 'active'),
             sql`${consent.scopes} @> ${sql.param(code.scopes)}::text[]`
           )
         )
         // FOR SHARE on the client too: a concurrent block conflicts with it, and EvalPlanQual
         // re-reads the blocked status, so no family survives under a blocked client.
-        .for('share', { of: [consent, thirdPartyClients] });
+        .for('share', { of: [consent, client] });
       if (!activeConsent) return { outcome: 'invalid_grant', feedEntries: [] };
       if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
         return { outcome: 'grant_limit', feedEntries: [] };

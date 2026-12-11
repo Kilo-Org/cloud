@@ -205,7 +205,9 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
        * seconds between rotations, so a client cannot loop refreshes into unbounded rotated-token
        * and audit rows. Null when the token may rotate now (or has never rotated).
        */
-      rotationRetryAfter: sql<number | null>`case when ${thirdPartyRefreshTokens.issuedAt} > now() - interval '30 seconds'
+      rotationRetryAfter: sql<
+        number | null
+      >`case when ${thirdPartyRefreshTokens.issuedAt} > now() - interval '30 seconds'
         and exists (select 1 from ${thirdPartyRotatedTokens} where ${thirdPartyRotatedTokens.familyId} = ${thirdPartyGrantFamilies.id})
         then greatest(1, ceil(extract(epoch from ${thirdPartyRefreshTokens.issuedAt} + interval '30 seconds' - now())))::int end`,
       expiresAt: thirdPartyGrantFamilies.expiresAt,

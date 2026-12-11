@@ -630,8 +630,7 @@ export function identityStoreProviderSignIn(
     readEmailLink: linkHash => store.drizzle(db => readEmailLink(db, linkHash)),
     beginSignUp: input => store.transaction(tx => beginSignUp(tx, input)),
     readSignUp: (id, cookieHash) => store.drizzle(db => readSignUp(db, id, cookieHash)),
-    consumeSignUp: (id, cookieHash) =>
-      store.transaction(tx => consumeSignUp(tx, id, cookieHash)),
+    consumeSignUp: (id, cookieHash) => store.transaction(tx => consumeSignUp(tx, id, cookieHash)),
     completeSignUp: async input => {
       const decision = await store.drizzle(db =>
         ssoRequiredForSignIn(db, freshSso, { kind: 'signup', id: input.id })

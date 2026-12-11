@@ -81,10 +81,17 @@ export async function ssoRequiredForDomain(
   sso: SsoAuthority | null,
   email: string | null
 ): Promise<boolean> {
-  if (email === null) return false;
+  return email === null ? false : requiresSso(await liveDomainAuthority(sso, email));
+}
+
+async function liveDomainAuthority(sso: SsoAuthority | null, email: string) {
   if (sso === null) throw authorityUnavailable();
   const authority = await ssoAuthorityForDomain(sso, ssoDomain(email));
   if (authority.kind === 'unavailable') throw authorityUnavailable();
+  return authority;
+}
+
+function requiresSso(authority: OrgAuthority) {
   if (authority.kind === 'misconfigured') return true;
   return authority.kind === 'ok' && authority.enforcement === 'required';
 }
@@ -102,6 +109,11 @@ export type SsoDecision = {
   checkedDomain: string;
   /** Whether the organization whose policy holds that domain requires SSO. */
   required: boolean;
+  /**
+   * The live authority of that domain's organization when it requires SSO: a WorkOS sign-in is
+   * that organization's SSO only through its own WorkOS organization and connection.
+   */
+  domainAuthority?: OrgAuthority;
 };
 
 /**
@@ -191,10 +203,14 @@ export async function ssoRequiredForSignIn(
   const account = await signInAccount(db, subject);
   if (account === null) return { checkedAccountId: null, checkedDomain: '', required: false };
   const domain = ssoDomain(account.email);
+  if (domain === '' || account.email === null)
+    return { checkedAccountId: account.id, checkedDomain: domain, required: false };
+  const domainAuthority = await liveDomainAuthority(sso, account.email);
   return {
     checkedAccountId: account.id,
     checkedDomain: domain,
-    required: domain === '' ? false : await ssoRequiredForDomain(sso, account.email),
+    required: requiresSso(domainAuthority),
+    domainAuthority,
   };
 }
 
@@ -392,13 +408,18 @@ export async function signInWithMethod(
     }
   }
   if (identity.provider === 'workos' && sso.required) {
-    // The account's primary domain requires SSO: only an identity from that same domain is the
-    // organization's SSO. A WorkOS identity linked from another organization's domain is not, as
-    // the imported-account rule above already holds. A decision read for another account or
-    // domain than the locked row is a retry.
+    // The account's primary domain requires SSO: only an identity from that organization's own
+    // WorkOS organization and connection is its SSO. A WorkOS identity linked through another
+    // organization's connection is not. A decision read for another account or domain than the
+    // locked row is a retry.
     if (sso.checkedAccountId !== accountId || ssoDomain(known.email) !== sso.checkedDomain)
       throw authorityUnavailable();
-    if (identity.email === null || mailboxDomain(known.email) !== mailboxDomain(identity.email)) {
+    if (
+      !proofMatches(sso.domainAuthority ?? { kind: 'absent' }, {
+        connection: identity.connectionId,
+        organization: identity.workosOrganizationId,
+      })
+    ) {
       await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
       return { outcome: 'sso_required' };
     }

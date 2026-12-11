@@ -106,11 +106,7 @@ export async function readSignUp(
     : { ...row, provider: signUpProvider(row.provider), method: signUpMethod(row.method) };
 }
 
-export async function consumeSignUp(
-  tx: UtsDb,
-  id: string,
-  cookieHash: Uint8Array
-): Promise<void> {
+export async function consumeSignUp(tx: UtsDb, id: string, cookieHash: Uint8Array): Promise<void> {
   await tx
     .update(p)
     .set({ consumedAt: now })

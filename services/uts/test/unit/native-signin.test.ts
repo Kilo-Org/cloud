@@ -621,7 +621,11 @@ describe('native email start attestation', () => {
         mailer: async () => 'sent',
         turnstile: async () => 'passed',
         siteKey: 'site-key',
-        recipients: { kind: 'allow_list', addresses: new Set(), domains: new Set(['allowed.test']) },
+        recipients: {
+          kind: 'allow_list',
+          addresses: new Set(),
+          domains: new Set(['allowed.test']),
+        },
       },
     };
     const listed = { ...deps, methods: { ...deps.methods, email: allowList } };

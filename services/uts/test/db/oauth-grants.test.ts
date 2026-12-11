@@ -1013,9 +1013,10 @@ describe('code exchange', () => {
       rows: [{ pid }],
     } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
     await blocker.query('BEGIN');
-    await blocker.query(`UPDATE uts.third_party_clients SET status = 'blocked' WHERE client_id = $1`, [
-      fixture.clientId,
-    ]);
+    await blocker.query(
+      `UPDATE uts.third_party_clients SET status = 'blocked' WHERE client_id = $1`,
+      [fixture.clientId]
+    );
     let exchanged;
     try {
       exchanged = grants.exchangeCode(fixture.exchange);
@@ -1806,10 +1807,9 @@ describe('third-party refresh rotation', () => {
     // Nothing rotated and the family lives: the same token still holds, and no new tombstone.
     expect(
       (
-        await owner.query(
-          'SELECT 1 FROM uts.third_party_rotated_tokens WHERE family_id = $1',
-          [family.familyId]
-        )
+        await owner.query('SELECT 1 FROM uts.third_party_rotated_tokens WHERE family_id = $1', [
+          family.familyId,
+        ])
       ).rowCount
     ).toBe(rotatedBefore.rowCount);
     const stored = await owner.query(
@@ -1988,9 +1988,15 @@ describe('revocation', () => {
     const family = await thirdPartyFamily(accountId);
     const child = refreshThirdParty(family.clientId, family.refreshToken);
     expect((await child.result).outcome).toBe('issued');
+    await owner.query(
+      `UPDATE uts.third_party_refresh_tokens
+       SET issued_at = issued_at - interval '31 seconds',
+           idle_expires_at = idle_expires_at - interval '31 seconds'
+       WHERE family_id = $1`,
+      [family.familyId]
+    );
     const current = refreshThirdParty(family.clientId, child.next);
     expect((await current.result).outcome).toBe('issued');
-    // A row's `xmin` and `ctid` change with every UPDATE of it.
     const versions = async (table: string, column: string) =>
       (
         await owner.query<{ version: string }>(
@@ -2354,9 +2360,15 @@ describe('third-party reuse detection', () => {
     // A thief copies the client's current token, uses it first, and keeps its own chain going.
     const stolen = refreshThirdParty(family.clientId, family.refreshToken);
     expect((await stolen.result).outcome).toBe('issued');
+    await owner.query(
+      `UPDATE uts.third_party_refresh_tokens
+       SET issued_at = issued_at - interval '31 seconds',
+           idle_expires_at = idle_expires_at - interval '31 seconds'
+       WHERE family_id = $1`,
+      [family.familyId]
+    );
     const thiefNext = refreshThirdParty(family.clientId, stolen.next);
     expect((await thiefNext.result).outcome).toBe('issued');
-    // Weeks pass: the family is 60 days old, and the row maintenance runs.
     await owner.query(
       `UPDATE uts.third_party_grant_families
        SET created_at = now() - interval '60 days', expires_at = now() + interval '30 days'
@@ -2393,6 +2405,13 @@ describe('third-party reuse detection', () => {
     expect(
       await refreshThirdParty('https://client.example.com/other', family.refreshToken).result
     ).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    await owner.query(
+      `UPDATE uts.third_party_refresh_tokens
+       SET issued_at = issued_at - interval '31 seconds',
+           idle_expires_at = idle_expires_at - interval '31 seconds'
+       WHERE family_id = $1`,
+      [family.familyId]
+    );
     expect((await refreshThirdParty(family.clientId, next.next).result).outcome).toBe('issued');
   });
 });

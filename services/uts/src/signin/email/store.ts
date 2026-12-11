@@ -227,7 +227,7 @@ export async function verifyEmailCode(
     .limit(5)
     .for('update');
   const row = pending.find(entry => entry.correct && entry.codeHash !== null) ?? pending[0];
-  const correct = row !== undefined && row.correct && row.codeHash !== null;
+  const correct = Boolean(row?.correct) && row?.codeHash !== null;
   // Every entry is charged to its network before it is answered: a miss and a wrong guess keep
   // the charge, and a correct code only proves the network is under its cap. Concurrent entries
   // serialize on the network's counter row, so none compares a guess past the cap for free.
@@ -237,7 +237,10 @@ export async function verifyEmailCode(
     return { outcome: 'invalid_code', entriesLeft: 0, returnTo: null, bound: false };
   // Only the browser that started this email follows its stored return path: a start from
   // another browser may name an authorization request or a device code of its own choosing.
-  const bound = input.binderHashes.some(binderHash => bytes(binderHash).equals(row.binderHash));
+  const rowBinderHash = row.binderHash;
+  const bound =
+    rowBinderHash !== null &&
+    input.binderHashes.some(binderHash => bytes(binderHash).equals(rowBinderHash));
   const proof = EmailProofSchema.parse({
     ...row,
     returnTo: bound ? row.returnTo : input.unboundReturnTo,

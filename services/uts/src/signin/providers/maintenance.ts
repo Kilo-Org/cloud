@@ -45,12 +45,17 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
     lt(l.dayStartedAt, sql`now() - interval '1 day'`),
     or(eq(l.status, 'open'), lt(l.stoppedUntil, sql`now()`))
   );
-  const limits = await tx.delete(l).where(
-    and(
-      staleLimit,
-      inArray(l.emailHash, tx.select({ hash: l.emailHash }).from(l).where(staleLimit).limit(batch))
-    )
-  );
+  const limits = await tx
+    .delete(l)
+    .where(
+      and(
+        staleLimit,
+        inArray(
+          l.emailHash,
+          tx.select({ hash: l.emailHash }).from(l).where(staleLimit).limit(batch)
+        )
+      )
+    );
   const n = networkEmailCodeFailures;
   const network = await tx
     .delete(n)

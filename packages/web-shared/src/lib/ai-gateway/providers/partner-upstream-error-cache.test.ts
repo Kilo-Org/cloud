@@ -32,7 +32,7 @@ const mockedGetDeferredRedisClient = jest.mocked(getDeferredRedisClient);
 const mockedExists = jest.mocked(redisClient.exists);
 const mockedSet = jest.mocked(redisClient.set);
 
-const session = { userId: 'user-1', partnerId: 'acme/model', promptCacheKey: 'session-1' };
+const session = { userId: 'user-1', partnerId: 'acme/model', sessionId: 'session-1' };
 
 async function runAfterTasks() {
   for (const [task] of mockedAfter.mock.calls) {
@@ -67,7 +67,7 @@ describe('getPartnerSession', () => {
     };
     expect(getPartnerSession(request, 'task-1', 'user-1', 'acme/model')).toEqual({
       ...session,
-      promptCacheKey: 'task-1',
+      sessionId: 'task-1',
     });
     expect(
       getPartnerSession(
@@ -76,7 +76,17 @@ describe('getPartnerSession', () => {
         'user-1',
         'acme/model'
       )
-    ).toEqual({ ...session, promptCacheKey: 'task-1' });
+    ).toEqual({ ...session, sessionId: 'task-1' });
+  });
+
+  it.each<[string, GatewayRequest]>([
+    ['messages', { kind: 'messages', body: { model: 'm', messages: [], max_tokens: 1 } }],
+    ['generateContent', { kind: 'generate_content', body: { model: 'm', contents: [] } }],
+  ])('identifies a %s session by the task id', (_name, request) => {
+    expect(getPartnerSession(request, 'task-1', 'user-1', 'acme/model')).toEqual({
+      ...session,
+      sessionId: 'task-1',
+    });
   });
 
   it.each([
@@ -85,7 +95,10 @@ describe('getPartnerSession', () => {
       'an empty prompt cache key',
       { kind: 'chat_completions', body: { model: 'm', messages: [], prompt_cache_key: '' } },
     ],
-    ['a messages request', { kind: 'messages', body: { model: 'm', messages: [], max_tokens: 1 } }],
+    [
+      'a messages request without a task id',
+      { kind: 'messages', body: { model: 'm', messages: [], max_tokens: 1 } },
+    ],
   ] as const)('returns null for %s', (_name, request) => {
     expect(getPartnerSession(request as never, null, 'user-1', 'acme/model')).toBeNull();
   });
@@ -113,7 +126,7 @@ describe('partner upstream error cache', () => {
     rememberPartnerUpstreamError(session);
     rememberPartnerUpstreamError({ ...session, userId: 'user-2' });
     rememberPartnerUpstreamError({ ...session, partnerId: 'acme/other' });
-    rememberPartnerUpstreamError({ ...session, promptCacheKey: 'session-2' });
+    rememberPartnerUpstreamError({ ...session, sessionId: 'session-2' });
     await runAfterTasks();
 
     expect(new Set(mockedSet.mock.calls.map(([key]) => key)).size).toBe(4);

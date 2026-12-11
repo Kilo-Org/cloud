@@ -200,11 +200,15 @@ export class R2Client {
           if (contentRange === null) {
             const probe = await this.request(url, 'HEAD', deadlineMs, head =>
               head.status === 200 && head.headers.get('content-length') === '0'
-                ? (head.headers.get('content-type') ?? DEFAULT_CONTENT_TYPE)
-                : null
+                ? ({
+                    empty: true,
+                    contentType: head.headers.get('content-type') ?? DEFAULT_CONTENT_TYPE,
+                  } as const)
+                : ({ empty: false } as const)
             );
-            if (typeof probe !== 'string') return RANGE_NOT_SATISFIABLE;
-            contentType = probe;
+            if ('status' in probe) return probe;
+            if (!probe.empty) return RANGE_NOT_SATISFIABLE;
+            contentType = probe.contentType;
           } else if (!/^bytes\s+\*\/0$/i.test(contentRange)) {
             return RANGE_NOT_SATISFIABLE;
           }

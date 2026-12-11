@@ -55,21 +55,9 @@ export type TransformRequestContext = {
   session_id: string | null;
 };
 
-export type GatewayChatApiKind = GatewayRequest['kind'];
+export type GatewayChatApiKind = CustomLlmApiKind;
 
 export const GatewayChatApiKindSchema = CustomLlmApiKindSchema;
-
-/** The APIs custom LLMs and private providers name are exactly the gateway's request kinds. */
-export type GatewayChatApiKindMatchesCustomLlmApiKind = [GatewayChatApiKind] extends [
-  CustomLlmApiKind,
-]
-  ? [CustomLlmApiKind] extends [GatewayChatApiKind]
-    ? true
-    : never
-  : never;
-
-const _gatewayChatApiKindIsExact: GatewayChatApiKindMatchesCustomLlmApiKind = true;
-void _gatewayChatApiKindIsExact;
 
 /**
  * The `opencode.ai_sdk_provider` that tells clients to use each API. Clients that do not know a

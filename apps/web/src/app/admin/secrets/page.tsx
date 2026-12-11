@@ -413,11 +413,24 @@ function DevTab({
     () => [...new Set(secrets.map(secret => secret.folder))].sort(),
     [secrets]
   );
+  const foldersRef = useRef<readonly string[]>([]);
+  foldersRef.current = folders;
   const overExportFolderLimit = folders.length > MAX_DEV_EXPORT_FOLDERS;
 
   const exportSecrets = useMutation(
     trpc.admin.secrets.devExport.mutationOptions({
-      onSuccess: data => {
+      onSuccess: (data, variables) => {
+        const currentFolders = foldersRef.current;
+        if (
+          variables.folders.length !== currentFolders.length ||
+          variables.folders.some((folderName, idx) => currentFolders[idx] !== folderName)
+        ) {
+          setExportNotice({
+            kind: 'warning',
+            text: 'Dev folders changed while exporting — click Download .env.local again.',
+          });
+          return;
+        }
         const result = buildDotenvExport(data.folders, '/workloads/web');
         const warnings: string[] = [];
         if (result.conflicts.length > 0) {
@@ -614,8 +627,9 @@ function DevTab({
             )
           ) : null}
           <p className="text-xs">
-            Save as <code className="font-mono">.env.local</code> in the repo root (browsers may
-            drop the leading dot to <code className="font-mono">env.local</code>), then run{' '}
+            Merge into your repo-root <code className="font-mono">.env.local</code> (or save as{' '}
+            <code className="font-mono">.env.local</code> if new; browsers may drop the leading dot
+            to <code className="font-mono">env.local</code>), then run{' '}
             <code className="font-mono">pnpm dev:env</code>. Dev values only — never commit this
             file.
           </p>

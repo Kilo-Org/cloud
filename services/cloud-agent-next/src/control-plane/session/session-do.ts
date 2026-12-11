@@ -474,6 +474,18 @@ import {
 } from './history-hydration.js';
 import { persistSessionEvent, readNativeEventPayload } from './native-events.js';
 import { createPartTextBuffer, type PartTextBuffer } from './part-text-buffer.js';
+import {
+  CHAT_EVENT_MAX_WAITERS,
+  CHAT_EVENT_PAGE_BYTES,
+  chatFeedEpoch,
+  chatFeedStatus,
+  createChatEventWaiters,
+  pollChatEvents,
+  readChatEventPage,
+  type ChatEventPollResult,
+  type ChatFeedCursor,
+} from './chat-event-feed.js';
+import { readToolRef, readTurnDigest, type ToolRefRead } from './turn-reads.js';
 import { readOwnedHistoryLineage, readStoredHistoryLineage } from './history-lineage.js';
 import { parseWipeLocator, runTransactionalWipe, type WipeLocator } from './transactional-wipe.js';
 import {
@@ -1092,6 +1104,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private readonly eventQueries: SessionEventQueries;
   /** Streamed part text not yet in its row. Flush it before reading stored history. */
   private readonly partText: PartTextBuffer;
+  /** `/v1` event-feed polls waiting for the next change. Memory only. */
+  private readonly chatEventWaiters = createChatEventWaiters({
+    max: CHAT_EVENT_MAX_WAITERS,
+    onEvict: waiting =>
+      logger
+        .withFields({ event: 'cloud_agent_sandbox_v1_event_waiter_evicted', waiting })
+        .warn('Chat event waiter evicted at the per-chat cap'),
+  });
   private readonly initialized: Promise<void>;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
   /** One capped diagnostic line per session per interval (see `chain-timing.ts`). */
@@ -3703,22 +3723,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (reduction.rejected === 'queue-full') return 'queue-full';
     }
     if (reduction.changed.length > 0) {
-      const { queuedEvents, clearedTransportFailure } = await this.ctx.storage.transaction(
-        async () => {
-          await this.persistMessages(reduction.changed);
-          this.ensureReportAnchor(reduction.changed[0]);
-          const clearedTransportFailure = this.readRetainedTransportFailure() !== null;
-          if (clearedTransportFailure) {
-            this.db.delete(events).where(eq(events.entity_id, CLOUD_STATUS_ENTITY_ID)).run();
-          }
-          return {
-            queuedEvents: reduction.changed.map(message => this.persistQueuedEvent(message)),
-            clearedTransportFailure,
-          };
-        }
-      );
+      const { queuedEvents, clearedStatus } = await this.ctx.storage.transaction(async () => {
+        await this.persistMessages(reduction.changed);
+        this.ensureReportAnchor(reduction.changed[0]);
+        // A stored clear, not a deleted row, so a cursor reader also sees the failure end.
+        const clearedStatus =
+          this.readRetainedTransportFailure() === null
+            ? null
+            : this.persistSynthetic('cloud.status', { cloudStatus: null }, CLOUD_STATUS_ENTITY_ID);
+        return {
+          queuedEvents: reduction.changed.map(message => this.persistQueuedEvent(message)),
+          clearedStatus,
+        };
+      });
       this.messages = reduction.messages;
-      if (clearedTransportFailure) this.emitCloudStatus(null);
+      if (clearedStatus !== null) this.broadcast(clearedStatus);
       for (const event of queuedEvents) this.broadcast(event);
       if (this.messages.length === 1 && this.metadata !== null) {
         this.ctx.waitUntil(generateSessionTitle(this.env, this.metadata, parsed.turn, this.ctx));
@@ -4371,6 +4390,74 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /** The pending questions and permissions this session waits on (C1 adapter). */
+  /**
+   * The `/v1` chat event long-poll. It runs outside the serial mutation queue, writes no
+   * transcript state and never wakes compute.
+   */
+  async pollChatEvents(input: {
+    cursor: ChatFeedCursor | null;
+    waitMs: number;
+    limit: number;
+  }): Promise<ChatEventPollResult> {
+    await this.initialized;
+    return pollChatEvents(
+      {
+        exists: () => this.registration !== null,
+        epoch: () => chatFeedEpoch(this.ctx.storage.kv),
+        updateCursor: () => this.eventQueries.getUpdateCursor(),
+        prunedThrough: () => this.eventQueries.getPrunedThrough(),
+        hasCursor: cursor => this.eventQueries.hasCursor(cursor),
+        flush: () => this.partText.flush(),
+        read: (after, limit) =>
+          readChatEventPage(this.db, this.ctx.storage, {
+            after,
+            limit,
+            maxBytes: CHAT_EVENT_PAGE_BYTES,
+          }),
+        status: () => chatFeedStatus(this.messages, this.pendingInteractions),
+        waiters: this.chatEventWaiters,
+        now: () => Date.now(),
+      },
+      input
+    );
+  }
+
+  /** The text digest of one message's turn. Reads only; it never wakes compute. */
+  async readTurnDigest(input: {
+    messageId: string;
+    max: number;
+  }): Promise<{ type: 'found'; text: string; truncated: boolean } | { type: 'not-found' }> {
+    await this.initialized;
+    const index = this.messages.findIndex(message => message.messageId === input.messageId);
+    const message = this.messages[index];
+    if (this.registration === null || message === undefined) return { type: 'not-found' };
+    this.partText.flush();
+    const digest = readTurnDigest({
+      db: this.db,
+      storage: this.ctx.storage,
+      queries: this.eventQueries,
+      sessionId: this.sessionId,
+      kiloSessionId: this.registration.spec.kiloSessionId,
+      message,
+      laterMessageIds: this.messages.slice(index + 1).map(later => later.messageId),
+      max: input.max,
+    });
+    return { type: 'found', ...digest };
+  }
+
+  /** The stored output of one root tool call, by its digest ref. */
+  async readToolRef(ref: string): Promise<ToolRefRead> {
+    await this.initialized;
+    if (this.registration === null) return { kind: 'not_found' };
+    this.partText.flush();
+    return readToolRef({
+      queries: this.eventQueries,
+      sessionId: this.sessionId,
+      kiloSessionId: this.registration.spec.kiloSessionId,
+      ref,
+    });
+  }
+
   async getPendingInteractions(): Promise<{ questions: unknown[]; permissions: unknown[] }> {
     await this.initialized;
     return this.readPendingInteractions() ?? { questions: [], permissions: [] };
@@ -4392,6 +4479,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     };
     this.pendingInteractions = next;
     await this.ctx.storage.put(PENDING_INTERACTIONS_KEY, next);
+    this.chatEventWaiters.wake('changed');
   }
 
   private hasPendingInteraction(collection: PendingInteractionCollection, id: string): boolean {
@@ -4410,6 +4498,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (next !== undefined && next !== this.pendingInteractions) {
       this.pendingInteractions = next;
       await this.ctx.storage.put(PENDING_INTERACTIONS_KEY, next);
+      this.chatEventWaiters.wake('changed');
     }
   }
 
@@ -4569,6 +4658,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.recordRootStatus(event);
         const rootRename = this.nativeRootRename(event);
         // A retried batch can be partially applied; commit its receipt with the row mutation.
+        let buffered = false;
         const stored = this.partText.transaction(() =>
           this.ctx.storage.transactionSync(() => {
             const persisted = persistSessionEvent({
@@ -4576,6 +4666,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               event,
               queries: this.eventQueries,
               partText: this.partText,
+              onBuffered: () => {
+                buffered = true;
+              },
             });
             if (persisted !== null && persisted.id !== 0 && this.registration !== null)
               this.nativeLiveSummary.observe(event, this.registration.spec.kiloSessionId);
@@ -4586,7 +4679,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         if (stored !== null && stored.id !== 0 && TRANSCRIPT_EVENT_TYPES.has(event.type))
           this.transcriptActivityAt = Date.now();
         if (rootRename !== undefined) this.pendingRootRename = rootRename;
-        if (stored !== null) this.broadcast(stored);
+        if (stored !== null) this.broadcast(stored, buffered);
         if (event.type === 'session.created' && this.registration !== null) {
           const info = z
             .object({ id: z.string(), parentID: z.string() })
@@ -6175,6 +6268,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private clearSessionInMemoryState(): void {
+    this.chatEventWaiters.wake('deleted');
     this.registration = null;
     this.metadata = null;
     this.wipeLocator = null;
@@ -7705,18 +7799,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return true;
   }
 
-  private emitCloudStatus(status: CloudStatusData['cloudStatus']): void {
-    if (status === null) {
-      this.broadcast({
-        id: 0,
-        execution_id: '',
-        session_id: this.sessionId,
-        stream_event_type: 'cloud.status',
-        payload: JSON.stringify({ cloudStatus: null }),
-        timestamp: Date.now(),
-      });
-      return;
-    }
+  private emitCloudStatus(status: NonNullable<CloudStatusData['cloudStatus']>): void {
     this.emitSynthetic('cloud.status', { cloudStatus: status }, CLOUD_STATUS_ENTITY_ID);
   }
 
@@ -7755,7 +7838,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     };
   }
 
-  private broadcast(event: StoredEvent): void {
+  private broadcast(event: StoredEvent, buffered = false): void {
+    // A buffered text delta names the stored row but has not written it, so it is a live
+    // update: the waiters coalesce it instead of flushing the buffer on every token.
+    this.chatEventWaiters.wake(buffered ? 'delta' : event.id > 0 ? 'changed' : 'delta');
     const stored =
       event.id > 0 && event.mutation_cursor === undefined
         ? this.eventQueries.findById(event.id)

@@ -1,13 +1,15 @@
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
-import { and, asc, desc, eq, gt, inArray, like, lt, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, like, lt, lte, or, sql } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import {
   autoAttempts,
   buildLogs,
+  buildRequests,
   builds,
   environmentRecord,
   publishedSnapshot,
+  secretReads,
   type BuildOutcome,
   type BuildState,
 } from './sqlite-schema.js';
@@ -107,6 +109,30 @@ export class BuildStore {
 
   buildByRequest(requestId: string): BuildRow | null {
     return this.db.select().from(builds).where(eq(builds.request_id, requestId)).get() ?? null;
+  }
+
+  /** The build one accepted request id resolved to, coalesced requests included. */
+  requestReceipt(requestId: string): { build_id: string; created_at: number } | null {
+    return (
+      this.db
+        .select({ build_id: buildRequests.build_id, created_at: buildRequests.created_at })
+        .from(buildRequests)
+        .where(eq(buildRequests.request_id, requestId))
+        .get() ?? null
+    );
+  }
+
+  insertRequestReceipt(requestId: string, buildId: string, now: number): void {
+    this.db
+      .insert(buildRequests)
+      .values({ request_id: requestId, build_id: buildId, created_at: now })
+      .onConflictDoNothing()
+      .run();
+  }
+
+  /** Receipts older than the reconciliation window resolve no retry. */
+  pruneRequestReceipts(before: number): void {
+    this.db.delete(buildRequests).where(lt(buildRequests.created_at, before)).run();
   }
 
   latestTerminal(): BuildRow | null {
@@ -345,6 +371,60 @@ export class BuildStore {
       .set({ deleted_at: now })
       .where(eq(environmentRecord.id, 'current'))
       .run();
+  }
+
+  /**
+   * Record that this owner read the environment's secret references. A repeated read keeps the
+   * later expiry, so concurrent starts never shorten each other's marker and the table stays one
+   * row per owner.
+   */
+  recordSecretRead(
+    ownerType: 'user' | 'organization',
+    ownerId: string,
+    expiresAt: number,
+    now: number
+  ): void {
+    this.pruneExpiredSecretReads(now);
+    this.db
+      .insert(secretReads)
+      .values({ owner_type: ownerType, owner_id: ownerId, expires_at: expiresAt })
+      .onConflictDoUpdate({
+        target: [secretReads.owner_type, secretReads.owner_id],
+        set: { expires_at: sql`max(${secretReads.expires_at}, ${expiresAt})` },
+      })
+      .run();
+  }
+
+  /** Whether this owner has an unexpired marker for this environment after pruning expired ones. */
+  hasRecentSecretRead(ownerType: 'user' | 'organization', ownerId: string, now: number): boolean {
+    this.pruneExpiredSecretReads(now);
+    return (
+      this.db
+        .select({ owner_id: secretReads.owner_id })
+        .from(secretReads)
+        .where(
+          and(
+            eq(secretReads.owner_type, ownerType),
+            eq(secretReads.owner_id, ownerId),
+            gt(secretReads.expires_at, now)
+          )
+        )
+        .get() !== undefined
+    );
+  }
+
+  pruneExpiredSecretReads(now: number): void {
+    this.db.delete(secretReads).where(lte(secretReads.expires_at, now)).run();
+  }
+
+  /** The earliest marker expiry, so the alarm can delete it even when no build timer arms one. */
+  nextSecretReadExpiry(): number | null {
+    const row = this.db
+      .select({ expires_at: secretReads.expires_at })
+      .from(secretReads)
+      .orderBy(asc(secretReads.expires_at))
+      .get();
+    return row?.expires_at ?? null;
   }
 
   /**

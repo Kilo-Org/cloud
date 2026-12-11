@@ -64,8 +64,8 @@ async function fixture() {
   });
   return {
     queries,
-    publish: (event: SandboxControlSessionEventInput, seed = false) =>
-      persistSessionEvent({ sessionId, queries, partText, event, seed }),
+    publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
+      persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
   };
 }
 
@@ -85,6 +85,92 @@ function assistantUpdate(id: string, text: string, parentID?: string, sessionID 
     },
   };
 }
+
+it('reports a buffered text delta before its text is stored', async () => {
+  const { queries, publish } = await fixture();
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_delta',
+        messageID: 'msg_delta',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'Hello',
+      },
+    },
+  });
+  let buffered = 0;
+  const stored = publish(
+    {
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_delta',
+        sessionID: kiloSessionId,
+        partID: 'prt_delta',
+        field: 'text',
+        delta: ' world',
+      },
+    },
+    false,
+    () => {
+      buffered += 1;
+    }
+  );
+  expect(buffered).toBe(1);
+  expect(stored?.id).toBeGreaterThan(0);
+  const row = queries.findByEntityId('part/msg_delta/prt_delta');
+  expect(JSON.parse(row?.payload ?? 'null')).toMatchObject({
+    properties: { part: { text: 'Hello' } },
+  });
+});
+
+it('reports a buffered native text delta before its text is stored', async () => {
+  const { queries, publish } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_native_delta',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  let buffered = 0;
+  const stored = publish(
+    {
+      type: 'conversation.event',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_delta',
+          type: 'session.text.delta',
+          data: {
+            sessionID: kiloSessionId,
+            assistantMessageID: 'msg_native_delta',
+            ordinal: 0,
+            delta: ' world',
+          },
+        },
+      },
+    },
+    false,
+    () => {
+      buffered += 1;
+    }
+  );
+  expect(buffered).toBe(1);
+  expect(stored?.id).toBeGreaterThan(0);
+  const row = queries.findByEntityId('message/msg_native_delta');
+  expect(JSON.parse(row?.payload ?? 'null')).toMatchObject({
+    properties: { message: { content: [{ type: 'text', text: 'Hello' }] } },
+  });
+});
 
 it.each([
   { update: 'omitted', parentID: undefined },

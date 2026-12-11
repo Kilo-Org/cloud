@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
+import { recordEnvironmentSecretRead } from '../../environment-secret-reads.js';
 import {
   ENVIRONMENT_SETUP_LIMITS,
   getBuiltinAgentSettings,
@@ -46,7 +47,7 @@ import {
   assertEnvironmentRepositoriesAccess,
   assertRepositoryAccessBeforeSessionCreation,
 } from '../../session/validate-repository-access.js';
-import type { TRPCContext } from '../../types.js';
+import type { Env, TRPCContext } from '../../types.js';
 import { isBuiltinMode } from '../schemas.js';
 import { resolveHostedWorkspaceRepositories } from './hosted-workspace-repositories.js';
 import { assertOrganizationMembership } from './organization-membership.js';
@@ -130,6 +131,57 @@ function environmentOwnerForSession(
  * A setup or verification session names its binding instead; that resolves the
  * run's draft even on an origin that has no implicit defaults.
  */
+type EnvironmentLookup = Parameters<typeof loadEnvironmentForSession>[1];
+
+/** A stable form of the environment's pinned AWS secret references. */
+function awsSecretRefs(layer: EnvironmentForSession['layer']): string {
+  const refs = Object.entries(layer.networkSecrets ?? {})
+    .flatMap(([key, secret]) =>
+      'aws' in secret ? [[key, secret.aws.parameter, secret.aws.version] as const] : []
+    )
+    .sort((left, right) => left[0].localeCompare(right[0]));
+  return JSON.stringify(refs);
+}
+
+/**
+ * Prove the AWS secret references a start just read survive cleanup. The marker must commit
+ * before the reference is accepted; if it cannot be recorded the start fails rather than run
+ * with a reference the cleanup may already have deleted. After the marker commits, the
+ * environment is read again: a cleanup that ran in between shows as a missing environment or
+ * changed references, and the start is refused.
+ */
+async function protectAwsSecretReferences(
+  env: Pick<Env, 'ENVIRONMENT_BUILD'>,
+  db: WorkerDb,
+  environment: EnvironmentForSession,
+  lookup: EnvironmentLookup
+): Promise<void> {
+  const before = awsSecretRefs(environment.layer);
+  if (before === '[]') return;
+  try {
+    await recordEnvironmentSecretRead(
+      env,
+      environment.reference.owner,
+      environment.reference.environmentId
+    );
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'The environment secret protection could not be recorded; retry',
+    });
+  }
+  const refreshed = await loadEnvironmentForSession(db, {
+    ...lookup,
+    environmentId: environment.reference.environmentId,
+  });
+  if (refreshed.status !== 'match' || awsSecretRefs(refreshed.environment.layer) !== before) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'The environment changed while the session was being prepared; retry',
+    });
+  }
+}
+
 async function resolveEnvironment(
   ctx: Pick<TRPCContext, 'env' | 'userId'>,
   input: SessionCreateRequest,
@@ -146,7 +198,8 @@ async function resolveEnvironment(
   const repository = launchRepositoryIdentity(input.repository);
   if (!repository) return null;
 
-  const resolution = await loadEnvironmentForSession(db ?? getPgDb(ctx.env), {
+  const database = db ?? getPgDb(ctx.env);
+  const lookup: EnvironmentLookup = {
     owner: environmentOwnerForSession(ctx, input),
     repository,
     ...(binding
@@ -157,9 +210,11 @@ async function resolveEnvironment(
       : input.requestedEnvironment
         ? { environmentId: input.requestedEnvironment.id }
         : {}),
-  });
+  };
+  const resolution = await loadEnvironmentForSession(database, lookup);
   switch (resolution.status) {
     case 'match':
+      await protectAwsSecretReferences(ctx.env, database, resolution.environment, lookup);
       return resolution.environment;
     case 'none':
       return null;

@@ -140,3 +140,13 @@ export const environmentBuildCancelResultSchema = z
   .object({ status: z.enum(['canceling', 'canceled', 'not_active']) })
   .strict();
 export type EnvironmentBuildCancelResult = z.infer<typeof environmentBuildCancelResultSchema>;
+
+/**
+ * The AWS SSM parameters a live workspace still pins for one environment. `safe` is false when
+ * the Worker cannot prove it inspected every live workspace; the caller then keeps every
+ * candidate parameter instead of breaking a running sandbox.
+ */
+export const environmentNetworkSecretPinsSchema = z
+  .object({ safe: z.boolean(), parameters: z.array(z.string()) })
+  .strict();
+export type EnvironmentNetworkSecretPins = z.infer<typeof environmentNetworkSecretPinsSchema>;

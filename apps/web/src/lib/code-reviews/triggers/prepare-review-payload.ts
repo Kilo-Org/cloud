@@ -636,9 +636,12 @@ export async function prepareReviewPayload(
             throw new GitLabReviewCredentialRejectedError(integration.id, review.repo_full_name);
           }
           if (pratError instanceof GitLabProjectAccessTokenPermissionError) {
+            const remedy =
+              pratError.statusCode === 400
+                ? `Check that the group plan and settings allow project access tokens on project ${review.repo_full_name}.`
+                : `You need Maintainer role or higher on project ${review.repo_full_name}.`;
             throw new Error(
-              `Cannot create Project Access Token for GitLab code review. ` +
-                `You need Maintainer role or higher on project ${review.repo_full_name}. ` +
+              `Cannot create Project Access Token for GitLab code review. ${remedy} ` +
                 `Error: ${pratError.message}`
             );
           }

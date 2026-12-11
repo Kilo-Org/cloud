@@ -1631,7 +1631,10 @@ async function provisionGitLabProjectAccessToken(
     if (error instanceof GitLabProjectAccessTokenPermissionError) {
       throw new TRPCError({
         code: 'FORBIDDEN',
-        message: `Cannot create bot token for project ${projectId}. You need Maintainer role or higher.`,
+        message:
+          error.statusCode === 400
+            ? `Cannot create bot token for project ${projectId}. Check that the group plan and settings allow project access tokens.`
+            : `Cannot create bot token for project ${projectId}. You need Maintainer role or higher.`,
         cause: error,
       });
     }

@@ -2619,7 +2619,7 @@ export async function createProjectAccessToken(
       throw new GitLabProjectAccessTokenPermissionError(
         projectId,
         response.status,
-        `Insufficient permissions to create Project Access Token for project ${projectId}. Requires Maintainer role or higher.`
+        `Insufficient permissions to create Project Access Token for project ${projectId}. Check that the group plan and settings allow project access tokens.`
       );
     }
 

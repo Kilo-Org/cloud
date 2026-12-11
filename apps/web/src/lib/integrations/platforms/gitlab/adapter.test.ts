@@ -2492,7 +2492,7 @@ describe('createProjectAccessToken 400 refusals', () => {
     return JSON.stringify(mockLogExceptInTest.mock.calls);
   }
 
-  it('classifies the GitLab permission refusal as a Maintainer requirement', async () => {
+  it('classifies the GitLab permission refusal as a group plan or setting refusal', async () => {
     mockFetch.mockResolvedValueOnce(
       Response.json(
         {
@@ -2510,7 +2510,10 @@ describe('createProjectAccessToken 400 refusals', () => {
 
     expect(refusal).toBeInstanceOf(GitLabProjectAccessTokenPermissionError);
     expect(refusal).toMatchObject({ statusCode: 400, projectId: 123 });
-    expect((refusal as Error).message).toContain('Requires Maintainer role or higher');
+    expect((refusal as Error).message).toContain(
+      'Check that the group plan and settings allow project access tokens'
+    );
+    expect((refusal as Error).message).not.toContain('Maintainer');
     expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
     expect(mockLogExceptInTest).toHaveBeenCalledWith('[createProjectAccessToken] Failed:', {
       status: 400,

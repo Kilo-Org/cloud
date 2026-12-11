@@ -38,7 +38,15 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   getMRDiffRefs: (...args: unknown[]) => mockGetMRDiffRefs(...args),
   fetchGitLabRootTextFileAtRef: (...args: unknown[]) => mockFetchGitLabRootTextFileAtRef(...args),
   fetchGitLabRepositorySize: (...args: unknown[]) => mockFetchGitLabRepositorySize(...args),
-  GitLabProjectAccessTokenPermissionError: class GitLabProjectAccessTokenPermissionError extends Error {},
+  GitLabProjectAccessTokenPermissionError: class GitLabProjectAccessTokenPermissionError extends Error {
+    constructor(
+      public projectId: string | number,
+      public statusCode: number,
+      message: string
+    ) {
+      super(message);
+    }
+  },
   GitLabAuthenticationError: class GitLabAuthenticationError extends Error {},
 }));
 
@@ -962,6 +970,40 @@ describe('prepareReviewPayload', () => {
         platform: 'gitlab',
       })
     ).rejects.toThrow('You need Maintainer role or higher');
+    // A permission refusal is not the reconnect case, so it stays reported.
+    expect(captureException).toHaveBeenCalledTimes(1);
+  });
+
+  it('points a create refusal after the role check at the group plan and settings', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, gitlabIntegration.id, {
+          platform: 'gitlab',
+          platform_project_id: 456,
+          pr_url: `https://gitlab.example.com/${REPO}/-/merge_requests/123`,
+        })
+      )
+      .returning();
+    mockGetOrCreateProjectAccessToken.mockRejectedValueOnce(
+      new GitLabProjectAccessTokenPermissionError(
+        456,
+        400,
+        'Insufficient permissions to create Project Access Token for project 456. Check that the group plan and settings allow project access tokens.'
+      )
+    );
+
+    const request = prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'gitlab',
+    });
+
+    await expect(request).rejects.toThrow(
+      'Check that the group plan and settings allow project access tokens on project'
+    );
+    await expect(request).rejects.not.toThrow('You need Maintainer role or higher');
     // A permission refusal is not the reconnect case, so it stays reported.
     expect(captureException).toHaveBeenCalledTimes(1);
   });

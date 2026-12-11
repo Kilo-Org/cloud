@@ -298,8 +298,11 @@ describe('rotation', () => {
     expect(signed.kid).toBe(secondKid);
     await verify(signed.token);
 
-    expect(await alarmAt(t0 + 30 * DAY + RETIRED_WINDOW)).toBe(t0 + 60 * DAY);
+    expect(await alarmAt(t0 + 30 * DAY + RETIRED_WINDOW)).toBe(
+      t0 + 30 * DAY + RETIRED_WINDOW + DAY
+    );
     expect(await publishedKids()).toEqual([secondKid, thirdKid]);
+    expect(await alarmAt(t0 + 30 * DAY + RETIRED_WINDOW + DAY)).toBe(t0 + 60 * DAY);
   });
 
   it('applies a change whose alarm never ran at the next call, and stores the following alarm', async () => {

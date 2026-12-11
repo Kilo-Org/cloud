@@ -20,7 +20,12 @@ import { liveFeedEntries } from '../revocation/store';
 import { sandboxGrantBinding } from '../sso-authority/prefetch';
 import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
-import { orgAuthorityIsMember, orgAuthorityRole } from '../subjects/selected-sso';
+import {
+  authorityForBoundRow,
+  orgAuthorityIsMember,
+  orgAuthorityRole,
+  selectedOrgSsoRequirement,
+} from '../subjects/selected-sso';
 
 export type SandboxGrantInput = {
   accountId: string;
@@ -35,9 +40,13 @@ export type SandboxGrantInput = {
   requestedAt: Date;
 };
 
+/**
+ * `sso_required`: the organization requires SSO, and a sandbox grant carries no WorkOS proof, so
+ * no launch under it may act for the organization.
+ */
 export type SandboxGrantResult =
   | { outcome: 'issued' | 'existing'; grantId: string; expiresAt: number }
-  | { outcome: SandboxGrantDenial | 'scope_denied' };
+  | { outcome: SandboxGrantDenial | 'scope_denied' | 'sso_required' };
 
 export type SandboxTokenInput = { grantId: string; scope: string };
 
@@ -51,7 +60,7 @@ export type SandboxTokenResult =
       issuedAt: number;
       expiresAt: number;
     }
-  | { outcome: SandboxTokenDenial | 'reset_pending' };
+  | { outcome: SandboxTokenDenial | 'reset_pending' | 'sso_required' };
 
 type SandboxEndInput = Pick<SandboxGrantInput, 'sessionId' | 'authorizationId' | 'allocationId'> & {
   environment: string;
@@ -141,6 +150,7 @@ export function identityStoreSandboxGrants(
         if (account?.status !== 'active') return { outcome: 'account_inactive' };
         if (account.reset) return { outcome: 'subject_reset' };
         if (!orgAuthorityIsMember(authority)) return { outcome: 'membership_denied' };
+        if (selectedOrgSsoRequirement(authority) === 'required') return { outcome: 'sso_required' };
         if (input.scopes.some(scope => !scopeAllowed(scope, orgAuthorityRole(authority))))
           return { outcome: 'scope_denied' };
 
@@ -243,7 +253,9 @@ export function identityStoreSandboxGrants(
           .from(accounts)
           .where(eq(accounts.id, grant.accountId));
         if (account?.status !== 'active') return { outcome: 'account_inactive' };
+        authorityForBoundRow(grant.orgId, authority);
         if (!orgAuthorityIsMember(authority)) return { outcome: 'membership_denied' };
+        if (selectedOrgSsoRequirement(authority) === 'required') return { outcome: 'sso_required' };
         if (!scopeAllowed(input.scope, orgAuthorityRole(authority)))
           return { outcome: 'scope_not_granted' };
 

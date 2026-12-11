@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PLATFORM_ROLES, checkPlatformAccess } from '../../scripts/platform-access';
@@ -36,6 +38,7 @@ describe('the platform access check', () => {
       const report = await checkPlatformAccess(admin);
       expect(report.presentRoles).toEqual([...PLATFORM_ROLES].sort());
       expect(report.findings).toEqual([]);
+      expect(report.auditPartitionGrants).toEqual([]);
       expect(report.dataRoleMembers).toEqual([]);
     });
   });
@@ -100,5 +103,73 @@ describe('the platform access check', () => {
       const { findings } = await checkPlatformAccess(admin);
       expect(findings).toEqual([{ role: 'anon', privilege: 'EXECUTE on uts.lookup_pat(bytea)' }]);
     });
+  });
+
+  it('report what a role holding only ADMIN OPTION on another role can grant itself', async () => {
+    await inRolledBackTransaction(async () => {
+      await admin.query('CREATE ROLE uts_t_platform_admin NOLOGIN');
+      await admin.query(
+        'GRANT uts_t_platform_admin TO anon WITH ADMIN TRUE, INHERIT FALSE, SET FALSE'
+      );
+      await admin.query('SET LOCAL ROLE uts_owner');
+      await admin.query('GRANT SELECT ON uts.accounts TO uts_t_platform_admin');
+      await admin.query('RESET ROLE');
+
+      expect((await checkPlatformAccess(admin)).findings).toEqual([
+        { role: 'anon', privilege: 'SELECT on uts.accounts through SET ROLE uts_t_platform_admin' },
+      ]);
+    });
+  });
+
+  it('report a grant on an audit partition beyond its owner', async () => {
+    await inRolledBackTransaction(async () => {
+      await admin.query('SET LOCAL ROLE uts_owner');
+      await admin.query(
+        `CREATE TABLE uts.audit_events_t_acl PARTITION OF uts.audit_events
+           FOR VALUES FROM ('1999-01-01') TO ('1999-01-02')`
+      );
+      await admin.query('GRANT SELECT ON uts.audit_events_t_acl TO uts_app');
+      await admin.query('RESET ROLE');
+
+      expect((await checkPlatformAccess(admin)).auditPartitionGrants).toEqual([
+        { partition: 'audit_events_t_acl', grantee: 'uts_app', privilege: 'SELECT' },
+      ]);
+    });
+  });
+});
+
+describe('the kid revoker provisioning script', () => {
+  /** The role block alone: the grant block commits its own transaction. */
+  async function roleBlock() {
+    const script = await readFile(
+      fileURLToPath(new URL('../../scripts/provision-kid-revoker-roles.sql', import.meta.url).href),
+      'utf8'
+    );
+    return script.split('--> statement-breakpoint')[0];
+  }
+
+  it('reuses the roles it created', async () => {
+    await admin.query('BEGIN');
+    try {
+      await admin.query(await roleBlock());
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  });
+
+  it.each([
+    ['a capability role that can log in', 'ALTER ROLE uts_kid_revoker LOGIN'],
+    [
+      'a membership outside the expected set',
+      'CREATE ROLE uts_t_kid_intruder NOLOGIN; GRANT uts_kid_revoker TO uts_t_kid_intruder',
+    ],
+  ])('refuses %s before granting anything', async (_case, tamper) => {
+    await admin.query('BEGIN');
+    try {
+      await admin.query(tamper);
+      await expect(admin.query(await roleBlock())).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await admin.query('ROLLBACK');
+    }
   });
 });

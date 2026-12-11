@@ -6,6 +6,7 @@ import {
   type InternalBotAccountResponse,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
 } from '@kilocode/uts-contracts';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { writeAuditEvent } from '../audit/write';
@@ -15,6 +16,9 @@ import { lockAccount, lockSubject } from '../subjects/authority-locks';
 import { botAccountRevoked } from './revocation';
 
 type InternalBotEnsure = (bot: EnsurableInternalBot) => Promise<InternalBotAccountResponse | null>;
+
+/** A provision request names one bot: nothing needs more than this. */
+const MAX_BODY_BYTES = 4 * 1024;
 
 async function admitWebBotProvision(request: Request, verify: ServiceTokenVerifier) {
   if (request.method !== 'POST') {
@@ -45,7 +49,9 @@ export async function handleInternalBotAccount(
 ): Promise<Response> {
   const refusal = await admitWebBotProvision(request, verify);
   if (refusal !== null) return refusal;
-  const input = InternalBotAccountInputSchema.safeParse(await request.json().catch(() => null));
+  const input = InternalBotAccountInputSchema.safeParse(
+    await readBoundedJson(request, MAX_BODY_BYTES)
+  );
   if (!input.success) return jsonResponse({ error: 'invalid_request' }, 400);
   try {
     if (ensure !== null) {

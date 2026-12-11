@@ -649,3 +649,40 @@ describe('sandbox grant issue and mint', () => {
 
   // A Worker clock ahead of the store, within the 10-second bound, must not let the launch through.
 });
+
+describe('sandbox grants under organization SSO', () => {
+  it('refuses issue and mint for an organization that requires SSO', async () => {
+    const org = randomUUID();
+    authorityFixture.member(ACCOUNT, org, 'member');
+    const issued = await store.issue(input({ orgId: org }));
+    if (issued.outcome !== 'issued') throw new Error(`expected issued, got ${issued.outcome}`);
+    authorityFixture.policy(org, 'required');
+    expect(await store.issue(input({ orgId: org }))).toEqual({ outcome: 'sso_required' });
+    expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toEqual({
+      outcome: 'sso_required',
+    });
+  });
+
+  it('retries a mint whose pre-read missed the organization the grant names', async () => {
+    const org = randomUUID();
+    authorityFixture.member(ACCOUNT, org, 'member');
+    const issued = await store.issue(input({ orgId: org }));
+    if (issued.outcome !== 'issued') throw new Error(`expected issued, got ${issued.outcome}`);
+    // The binding pre-read runs before the grant commits elsewhere: it finds no row, so the
+    // store asks Web nothing and holds a null authority for an organization-bound grant.
+    const identity = new IdentityStore(await db.connect('uts_app_b'));
+    const racing = new Proxy(identity, {
+      get(target, property) {
+        if (property === 'drizzle') return async () => null;
+        const value: unknown = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    await expect(
+      identityStoreSandboxGrants(racing, authorityFixture.ports, 'development').mint({
+        grantId: issued.grantId,
+        scope: SCOPES[0],
+      })
+    ).rejects.toMatchObject({ sqlState: '40001' });
+  });
+});

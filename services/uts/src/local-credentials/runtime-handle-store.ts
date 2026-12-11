@@ -14,7 +14,7 @@ import {
   type AuthorityPorts,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
-import { orgAuthorityIsMember } from '../subjects/selected-sso';
+import { authorityForBoundRow, orgAuthorityIsMember } from '../subjects/selected-sso';
 
 /** The account and its revocation cut-off still admit the handle's grant. */
 function liveSubject(db: UtsDb) {
@@ -75,7 +75,9 @@ export async function issueRuntimeHandle(
     .from(sandboxGrants)
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
     .where(and(eq(sandboxGrants.id, grant.id), liveSubject(tx)));
-  if (!live || !orgAuthorityIsMember(authority)) return null;
+  if (!live) return null;
+  authorityForBoundRow(grant.orgId, authority);
+  if (!orgAuthorityIsMember(authority)) return null;
 
   const json = sql`${JSON.stringify(binding)}::jsonb`;
   const newExpiry = sql`least(${runtimeHandles.expiresAt}, ${grant.expiry}::timestamptz)`;

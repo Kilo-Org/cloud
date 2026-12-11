@@ -2,6 +2,7 @@ import { and, eq, gt, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   auditEvents,
+  authorizationCodes,
   browserSessions,
   deviceCodes,
   refreshGrants,
@@ -368,7 +369,25 @@ export async function endDeviceGrantsOf(
         codeScope === 'first_party' ? sql`${deviceCodes.clientId} NOT LIKE 'https://%'` : undefined
       )
     );
-  return { deviceGrants, deviceCodes: rowCount ?? 0 };
+  // An issued first-party code of a device client redeems into a new device grant just as an
+  // approved device code does. A revocation of everything (`'all'`) deletes every issued code
+  // itself, so only the device-only end removes them here.
+  let removedCodes = 0;
+  if (codeScope === 'first_party') {
+    const codes = authorizationCodes;
+    const removed = await tx
+      .delete(codes)
+      .where(
+        and(
+          eq(codes.accountId, subject),
+          eq(codes.status, 'issued'),
+          eq(codes.clientKind, 'first_party'),
+          ne(codes.clientId, 'kilo-web')
+        )
+      );
+    removedCodes = removed.rowCount ?? 0;
+  }
+  return { deviceGrants, deviceCodes: rowCount ?? 0, authorizationCodes: removedCodes };
 }
 
 async function endSubjectSessionGrants(

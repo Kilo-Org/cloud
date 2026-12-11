@@ -18,6 +18,7 @@ import {
   sessionSyncLiveResourceSchema,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import type { UtsConfig } from '../env';
+import { windowRetryAfter } from '../exchange/limits';
 import { requestFirstPartyClient } from '../oauth/clients';
 import {
   classifyFailure,
@@ -29,6 +30,7 @@ import { readForm } from '../oauth/params';
 import { firstPartyProof, replayedDpopProof } from '../oauth/proof';
 import { grantError, required } from '../oauth/token-endpoint';
 import { jsonResponse } from '../responses';
+import { anonymousWriter, requestNetwork } from '../signin/network';
 import {
   grantIdOfFirstPartyRefreshToken,
   isRandomCredential,
@@ -54,6 +56,21 @@ import type { TicketAccess } from './store';
  */
 
 export type TicketDeps = { config: UtsConfig; tickets: TicketAccess };
+
+/**
+ * Ticket requests one network (an IPv4 address or an IPv6 /48, as `anonymousWriter` counts it)
+ * may send this isolate a minute before UTS reads the store. A ticket opens one stream, terminal
+ * or preview, so a shared egress address sends more of them than of revocations; past the cap a
+ * caller gets a 429 that cost no SQL and no Web read.
+ */
+const TICKET_ISSUES_PER_NETWORK = 120;
+const ticketIssueWindows = new Map<string, { startedAt: number; count: number }>();
+
+/** Null when the request's network may ask for a ticket now (and counts it); else the wait. */
+export function ticketIssueRetryAfter(request: Request, now = Date.now()): number | null {
+  const writer = anonymousWriter(requestNetwork(request).clientIp) ?? 'unknown';
+  return windowRetryAfter(ticketIssueWindows, TICKET_ISSUES_PER_NETWORK, writer, now);
+}
 
 function ticketsUrl(config: UtsConfig): string {
   return `${config.endpoints.issuer}${UTS_TICKETS_PATH}`;
@@ -119,6 +136,12 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
   }
   const grantId = grantIdOfFirstPartyRefreshToken(token);
   if (grantId === null) return grantError('invalid_grant');
+  const retryAfter = ticketIssueRetryAfter(request);
+  if (retryAfter !== null) {
+    return oauthError('temporarily_unavailable', 429, undefined, {
+      'Retry-After': String(retryAfter),
+    });
+  }
   const proof = await firstPartyProof(request, ticketsUrl(deps.config));
   if (proof instanceof Response) return proof;
 

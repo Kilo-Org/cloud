@@ -1165,4 +1165,56 @@ describe('the audited git-forge migration revocation', () => {
     );
     expect(created).toHaveLength(1);
   });
+
+  it('audits a pre-mint cancellation once, and not again on a retry', async () => {
+    const accountId = await member();
+    const revoke = {
+      environment,
+      accountId,
+      revokedByWorkload: 'web',
+      idempotencyKey: `backfill-${randomUUID()}`,
+      scopes: [GITLAB_SCOPE],
+      org: ORG,
+    };
+    expect(await grants.revokeMigratedGitForgeGrant(revoke)).toEqual([]);
+    expect(await grants.revokeMigratedGitForgeGrant(revoke)).toEqual([]);
+    const cancelled = (await auditRows(accountId)).filter(
+      audit => audit.type === 'ai.kilo.uts.workflow_grant.migration_cancelled'
+    );
+    expect(cancelled).toMatchObject([
+      {
+        event: {
+          data: {
+            actor: { kind: 'workload', id: 'web' },
+            attributes: { reason: 'migration_abandoned' },
+          },
+        },
+      },
+    ]);
+  });
+
+  it('answers unproven for an active unflagged grant whose creation audit is gone', async () => {
+    const accountId = await member();
+    const grantId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.workflow_grants
+        (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id,
+         server_migration)
+       VALUES ($1, $2, 'git-forge', 'web', 'kilo-web', ARRAY[$3::text], $4, false)`,
+      [grantId, accountId, GITLAB_SCOPE, ORG]
+    );
+    expect(
+      await grants.revokeMigratedGitForgeGrant({
+        environment,
+        grantId,
+        accountId,
+        revokedByWorkload: 'web',
+      })
+    ).toEqual({ outcome: 'unproven' });
+    const row = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.workflow_grants WHERE id = $1',
+      [grantId]
+    );
+    expect(row.rows).toEqual([{ status: 'active' }]);
+  });
 });

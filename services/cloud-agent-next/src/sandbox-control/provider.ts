@@ -248,6 +248,8 @@ export type ProviderAdapter = {
   logs(ref: string): Promise<string>;
   /** A retained workspace supplies its own disk, so snapshot selection is skipped on a wake. */
   readonly retainedWorkspace?: {
+    /** The size of the retained disk, when the provider pins one. Release telemetry only. */
+    readonly diskSizeGiB?: number;
     available(verifiedRef?: string): Promise<boolean>;
     generation(): Promise<string | undefined>;
     /** Verify the current allocation has a recoverable retained disk. */

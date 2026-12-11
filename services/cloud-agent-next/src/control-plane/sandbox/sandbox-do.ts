@@ -131,6 +131,10 @@ import {
   type WorkspaceSnapshotSelectionReason,
 } from './workspace-snapshot.js';
 import { commandFailureNote, promptWithCommandFailureNote } from './command-failure-note.js';
+import {
+  retainedWorkspaceReleaseBlocker,
+  retainedWorkspaceReleaseMs,
+} from './retained-workspace-release.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import {
   CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
@@ -742,12 +746,39 @@ type WorkspaceReconnectRetry = {
   nextAt: number;
 };
 const RETAINED_WORKSPACE_DELETION_KEY = 'retained_workspace_deletion';
+const RETAINED_WORKSPACE_RELEASE_KEY = 'retained_workspace_release';
 const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
+/** Bounded retry of an unattended release: 15 s, doubling to 5 minutes. */
+const RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS = 15_000;
+const RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS = 5 * 60_000;
+/**
+ * An immediate deletion owned by Start fresh or a deleted workspace. It is the
+ * only record that blocks a create from reusing the retained disk.
+ */
 const retainedWorkspaceDeletionSchema = z.object({
   generation: z.string(),
   allocationId: z.string().nullable(),
   retryAt: z.number(),
 });
+type RetainedWorkspaceDeletion = z.infer<typeof retainedWorkspaceDeletionSchema>;
+/**
+ * The unattended release. It is separate from the deletion record so the grace
+ * period never blocks a create: a resume before expiry cancels this timer and
+ * reuses the retained disk.
+ */
+const retainedWorkspaceReleaseSchema = z.object({
+  generation: z.string(),
+  allocationId: z.string().nullable(),
+  scheduledAt: z.number(),
+  dueAt: z.number(),
+  /** The next attempt instant: `dueAt` until the first attempt starts. */
+  retryAt: z.number(),
+  /** Set once a destroy attempt starts; the release is no longer cancellable. */
+  startedAt: z.number().optional(),
+  /** Attempts made, which bound the retry backoff. */
+  attempts: z.number().optional(),
+});
+type RetainedWorkspaceRelease = z.infer<typeof retainedWorkspaceReleaseSchema>;
 const PENDING_WORKSPACE_STOP_PREFIX = 'control_plane_pending_workspace_stop/';
 
 const pendingWorkspaceStopRecordSchema = z.object({
@@ -2291,7 +2322,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const parsed = controlPlaneReleasePayloadSchema.parse(payload);
     await this.enqueue(async () => {
       await this.retireRoute(parsed.sessionId);
-      if (parsed.reason !== 'standalone_session_deleted') return;
+      if (parsed.reason !== 'standalone_session_deleted') {
+        // The deleted session may have been the last interactive route of a
+        // workspace whose disk is already retained.
+        await this.scheduleRetainedWorkspaceRelease(await this.readAllocation());
+        await this.armAlarm(await this.readAllocation());
+        return;
+      }
       deleteNetworkSecretSnapshot(this.db, parsed.sessionId);
       const sandboxClass = classifySandboxId(this.sandboxId);
       if (sandboxClass === 'shared' || sandboxClass === 'legacy-shared') return;
@@ -2402,16 +2439,86 @@ export class SandboxControlV2 extends DurableObject<Env> {
       .parse(this.ctx.storage.kv.get(RETAINED_WORKSPACE_DELETION_KEY));
   }
 
+  private retainedWorkspaceRelease() {
+    return retainedWorkspaceReleaseSchema
+      .optional()
+      .parse(this.ctx.storage.kv.get(RETAINED_WORKSPACE_RELEASE_KEY));
+  }
+
+  /**
+   * Schedules an immediate deletion of the retained disk. Start fresh and a
+   * deleted workspace own this path: they discard the disk without a grace
+   * period, and a create must not reuse it while the deletion runs.
+   */
   private async scheduleRetainedWorkspaceDeletion(state: AllocationState) {
     if (this.retainedWorkspaceDeletion()) return;
     const generation = await this.provider.retainedWorkspace?.generation();
-    if (generation) {
-      this.ctx.storage.kv.put(RETAINED_WORKSPACE_DELETION_KEY, {
-        generation,
-        allocationId: state.allocationId,
-        retryAt: Date.now(),
-      });
-    }
+    if (!generation) return;
+    // The immediate deletion wins over a scheduled release for the same disk.
+    this.ctx.storage.kv.delete(RETAINED_WORKSPACE_RELEASE_KEY);
+    this.ctx.storage.kv.put(RETAINED_WORKSPACE_DELETION_KEY, {
+      generation,
+      allocationId: state.allocationId,
+      retryAt: Date.now(),
+    } satisfies RetainedWorkspaceDeletion);
+  }
+
+  /** Why the retained disk must stay now, or undefined when it may be released. */
+  private async retainedWorkspaceReleaseBlocker(state: AllocationState) {
+    return retainedWorkspaceReleaseBlocker({
+      allocationKind: state.kind,
+      unconfirmedStop: state.unconfirmedProviderRef !== null,
+      workspace: this.workspaceSpec(),
+      routes: await listRoutes(this.db),
+      disk: readWorkspaceSnapshotAllocation(this.db),
+    });
+  }
+
+  /**
+   * Schedules the unattended release after the grace period. This is the only
+   * place that creates one: every caller reads the same policy, so a stale
+   * route cannot schedule it and a warm workspace cannot cancel another.
+   */
+  private async scheduleRetainedWorkspaceRelease(state: AllocationState) {
+    const provider = this.provider.retainedWorkspace;
+    if (provider === undefined) return;
+    if (this.retainedWorkspaceDeletion() !== undefined) return;
+    if (this.retainedWorkspaceRelease() !== undefined) return;
+    if ((await this.retainedWorkspaceReleaseBlocker(state)) !== undefined) return;
+    const generation = await provider.generation();
+    if (!generation) return;
+    const now = Date.now();
+    const graceMs = retainedWorkspaceReleaseMs(this.env);
+    this.ctx.storage.kv.put(RETAINED_WORKSPACE_RELEASE_KEY, {
+      generation,
+      allocationId: state.allocationId,
+      scheduledAt: now,
+      dueAt: now + graceMs,
+      retryAt: now + graceMs,
+    } satisfies RetainedWorkspaceRelease);
+    logControlDiagnostic('retained_workspace_release_scheduled', {
+      sandboxId: this.sandboxId,
+      graceMs,
+      diskSizeGiB: provider.diskSizeGiB,
+    });
+  }
+
+  /**
+   * Drops a release that has not started, because the workspace is in use
+   * again or the policy blocker returned. A started release is not cancellable.
+   */
+  private async cancelRetainedWorkspaceRelease(reason: string): Promise<boolean> {
+    const release = this.retainedWorkspaceRelease();
+    if (release === undefined || release.startedAt !== undefined) return false;
+    this.ctx.storage.kv.delete(RETAINED_WORKSPACE_RELEASE_KEY);
+    logControlDiagnostic('retained_workspace_release_cancelled', {
+      sandboxId: this.sandboxId,
+      reason,
+      idleMs: Math.max(0, Date.now() - release.scheduledAt),
+      diskSizeGiB: this.provider.retainedWorkspace?.diskSizeGiB,
+    });
+    await this.armAlarm(await this.readAllocation());
+    return true;
   }
 
   private async reconcileRetainedWorkspaceDeletion() {
@@ -2421,8 +2528,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (!provider) throw new Error('Retained workspace provider is unavailable');
     this.ctx.storage.kv.put(RETAINED_WORKSPACE_DELETION_KEY, {
       ...deletion,
-      retryAt: Date.now() + 15_000,
-    });
+      retryAt: Date.now() + RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS,
+    } satisfies RetainedWorkspaceDeletion);
     if ((await provider.destroy(deletion.generation)) !== 'terminal') return;
     await this.enqueue(async () => {
       if (this.retainedWorkspaceDeletion()?.generation !== deletion.generation) return;
@@ -2431,6 +2538,92 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (current.kind !== 'stopped' && current.allocationId === deletion.allocationId) {
         await this.applyEvent({ type: 'provider-gone', at: Date.now() });
       }
+    });
+  }
+
+  /**
+   * One attempt of the unattended release. The policy is re-read and the
+   * attempt persisted inside the serial queue, so a create that cancels the
+   * timer and a destroy that starts can never both win. Every attempt,
+   * including a continuation after a restart, advances the backoff.
+   */
+  private async reconcileRetainedWorkspaceRelease() {
+    const release = this.retainedWorkspaceRelease();
+    if (!release || release.retryAt > Date.now()) return;
+    const provider = this.provider.retainedWorkspace;
+    if (!provider) throw new Error('Retained workspace provider is unavailable');
+    const claim = await this.enqueue(async () => {
+      const current = this.retainedWorkspaceRelease();
+      if (current?.generation !== release.generation) return 'lost';
+      const blocker = await this.retainedWorkspaceReleaseBlocker(await this.readAllocation());
+      if (blocker !== undefined || (await provider.generation()) !== current.generation) {
+        this.ctx.storage.kv.delete(RETAINED_WORKSPACE_RELEASE_KEY);
+        logControlDiagnostic('retained_workspace_release_cancelled', {
+          sandboxId: this.sandboxId,
+          reason: blocker ?? 'generation_changed',
+          idleMs: Math.max(0, Date.now() - current.scheduledAt),
+          diskSizeGiB: provider.diskSizeGiB,
+        });
+        return 'cancelled';
+      }
+      const attempts = (current.attempts ?? 0) + 1;
+      this.ctx.storage.kv.put(RETAINED_WORKSPACE_RELEASE_KEY, {
+        ...current,
+        startedAt: current.startedAt ?? Date.now(),
+        attempts,
+        retryAt:
+          Date.now() +
+          Math.min(
+            RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS * 2 ** (attempts - 1),
+            RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS
+          ),
+      } satisfies RetainedWorkspaceRelease);
+      return 'claimed';
+    });
+    if (claim !== 'claimed') return;
+    try {
+      if ((await provider.destroy(release.generation)) === 'terminal') {
+        await this.enqueue(() => this.finishRetainedWorkspaceRelease(release));
+        return;
+      }
+    } catch (error) {
+      logControlDiagnostic(
+        'retained_workspace_release_failed',
+        {
+          sandboxId: this.sandboxId,
+          idleMs: Math.max(0, Date.now() - release.scheduledAt),
+          diskSizeGiB: provider.diskSizeGiB,
+          errorName: error instanceof Error ? error.name : 'unknown',
+        },
+        'error'
+      );
+      return;
+    }
+    if (release.attempts === undefined) {
+      // A retryable attempt is normal progress; report only the first one.
+      logControlDiagnostic(
+        'retained_workspace_release_failed',
+        {
+          sandboxId: this.sandboxId,
+          idleMs: Math.max(0, Date.now() - release.scheduledAt),
+          diskSizeGiB: provider.diskSizeGiB,
+          reason: 'retryable',
+        },
+        'warn'
+      );
+    }
+  }
+
+  /** Removes the release once its disk is gone, and reports the outcome. */
+  private async finishRetainedWorkspaceRelease(release: RetainedWorkspaceRelease) {
+    const record = this.retainedWorkspaceRelease();
+    if (record?.generation !== release.generation) return;
+    this.ctx.storage.kv.delete(RETAINED_WORKSPACE_RELEASE_KEY);
+    logControlDiagnostic('retained_workspace_release_succeeded', {
+      sandboxId: this.sandboxId,
+      idleMs: Math.max(0, Date.now() - record.scheduledAt),
+      attempts: record.attempts ?? 1,
+      diskSizeGiB: this.provider.retainedWorkspace?.diskSizeGiB,
     });
   }
 
@@ -4474,9 +4667,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const workspace = this.workspaceSpec();
       if (workspace?.desiredState === 'deleted' && (await this.workspaceDeletionPending(workspace)))
         this.ctx.waitUntil(this.finishWorkspaceDeletion(workspace));
-      if (this.retainedWorkspaceDeletion()) {
+      if (this.retainedWorkspaceDeletion() || this.retainedWorkspaceRelease()) {
         this.ctx.waitUntil(
-          this.reconcileRetainedWorkspaceDeletion()
+          Promise.all([
+            this.reconcileRetainedWorkspaceDeletion(),
+            this.reconcileRetainedWorkspaceRelease(),
+          ])
             .catch(error => {
               logControlDiagnostic('retained_workspace_deletion_failed', {
                 sandboxId: this.sandboxId,
@@ -4890,6 +5086,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.provider = this.createProviderAdapter(pin);
     }
     await this.writeAllocation(state, previous);
+    // A confirmed stop leaves the provider's disk retained. Schedule its release
+    // now: every stop path ends here, so this is the one place that observes it.
+    // The release is cleanup, so a failure here must not fail the transition.
+    if (state.kind === 'stopped') {
+      await this.scheduleRetainedWorkspaceRelease(state).catch(error => {
+        logControlDiagnostic(
+          'retained_workspace_release_schedule_failed',
+          {
+            sandboxId: this.sandboxId,
+            errorName: error instanceof Error ? error.name : 'unknown',
+          },
+          'warn'
+        );
+      });
+    }
     if (
       previous.kind !== state.kind ||
       previous.stopAttempt !== state.stopAttempt ||
@@ -8085,6 +8296,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
             [RUNTIME_HARNESS_KEY]: harness,
             [CREDENTIAL_HASH_KEY]: await hashSandboxCredential(credential),
           });
+          // The workspace is in use again: cancel the grace timer and reuse the
+          // retained disk. A release that already started owns the disk, so this
+          // create must not reuse it.
+          if (retainedWorkspace) {
+            const cancelled = await this.cancelRetainedWorkspaceRelease('workspace_resumed');
+            if (!cancelled && this.retainedWorkspaceRelease()?.startedAt !== undefined)
+              throw new ProviderCreationError('stopping');
+          }
           if (providerSupports(pin.provider, 'meteredBilling')) {
             billingAdmissionDeadlineAt = await nativeBillingAdmissionDeadlineAt(
               this.ctx.storage,
@@ -11311,7 +11530,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       },
       {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.retainedWorkspaceDeletion],
-        at: this.retainedWorkspaceDeletion()?.retryAt ?? null,
+        at: firstAlarmAt(
+          this.retainedWorkspaceDeletion()?.retryAt ?? null,
+          this.retainedWorkspaceRelease()?.retryAt ?? null
+        ),
       },
       {
         // `expireUnboundSockets` consumes the wrapper hello deadlines.
@@ -13505,6 +13727,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
         revokeWorkspacePrepareGrant(this.db);
         deleteWorkspaceNetworkSecretGrants(this.db, workspace.workspaceId);
       });
+      // The deletion owns the disk now, so a scheduled release stops tracking it.
+      await this.cancelRetainedWorkspaceRelease('workspace_deleted');
       this.fenceWorkspaceSnapshot('workspace_deleted');
       logControlDiagnostic('sandbox_v1_workspace_delete_started', {
         sandboxId: this.sandboxId,

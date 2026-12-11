@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   AWS_EC2_INSTANCE_TYPE,
+  AWS_EC2_ROOT_VOLUME_GIB,
   AWS_EC2_TAGS,
   awsEc2ImageIdSchema,
   type AwsEc2ByocConfiguration,
@@ -146,6 +147,7 @@ export function createByocAwsEc2ProviderAdapter(input: {
       return '';
     },
     retainedWorkspace: {
+      diskSizeGiB: AWS_EC2_ROOT_VOLUME_GIB,
       async available(verifiedRef) {
         if (verifiedRef === undefined) return controller.hasRetainedWorkspace();
         const parsed = parseRef(verifiedRef);

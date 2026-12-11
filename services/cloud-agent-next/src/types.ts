@@ -711,6 +711,12 @@ export type Env = {
   BYOC_VERCEL_IDS?: string;
   /** User or organization IDs enrolled in the AWS BYOC MVP. */
   BYOC_AWS_IDS?: string;
+  /**
+   * How long a stopped BYOC EC2 workspace with no interactive session keeps its
+   * retained root disk before the Worker releases it, in milliseconds. Unset or
+   * invalid keeps 24 hours.
+   */
+  BYOC_RETAINED_DISK_IDLE_MS?: string;
   /** Bootstrap principal credentials. Its only permission is assuming the fixed Kilo role. */
   AWS_BYOC_CREDENTIALS?: string;
   AWS_BYOC_KILO_ROLE_ARN?: string;

@@ -53,14 +53,6 @@ function openAICompatibleModelsSource(url: string): MetadataSource<OpenAICompati
   };
 }
 
-// A models.dev per-model `provider.npm` names the SDK for the model's own endpoint. Several SDK
-// names, such as `@ai-sdk/mistral`, still speak Chat Completions, so only SDKs for the native
-// Gemini API, which the gateway cannot proxy, are excluded.
-const GEMINI_API_MODELS_DEV_SDKS: ReadonlySet<string> = new Set([
-  '@ai-sdk/google',
-  '@ai-sdk/google-vertex',
-]);
-
 const MODELS_DEV_OPENROUTER_ID = 'openrouter';
 
 type SyncContext = {
@@ -111,12 +103,15 @@ export function parseModelsDevProviderModels(
   availableModelIds?: ReadonlySet<string>
 ): RawModel[] {
   const provider = ModelsDevProviderSchema.parse(entry);
+  // The gateway cannot use native Gemini endpoints. OpenCode Go also serves its Google models
+  // over Chat Completions, and its model list determines which of them are available.
   return Object.values(provider.models)
     .filter(
       model =>
         isUsableModelsDevModel(model) &&
         (!availableModelIds || availableModelIds.has(model.id)) &&
-        (!model.provider?.npm || !GEMINI_API_MODELS_DEV_SDKS.has(model.provider.npm))
+        model.provider?.npm !== '@ai-sdk/google-vertex' &&
+        (providerId === 'opencode-go' || model.provider?.npm !== '@ai-sdk/google')
     )
     .map(model => toRawModel(model));
 }

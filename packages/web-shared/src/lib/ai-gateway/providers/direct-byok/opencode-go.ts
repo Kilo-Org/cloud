@@ -26,6 +26,7 @@ export default {
   ...apiKeyUpstream({
     apiUrl: 'https://opencode.ai/zen/go/v1',
     supportedChatApis: ['chat_completions', 'messages', 'responses'],
+    // Go translates native Gemini reasoning to reasoning_content on Chat Completions too.
     responseTransforms: ReasoningDetailsTransform.ReasoningContent,
   }),
   transformRequest(context) {

@@ -274,7 +274,7 @@ describe('parseModelsDevProviderModels', () => {
     ]);
   });
 
-  test('excludes models served only over the native Gemini API', () => {
+  test('accepts Google models on OpenCode Go while excluding Vertex models', () => {
     const models = parseModelsDevProviderModels(
       {
         models: {
@@ -297,8 +297,8 @@ describe('parseModelsDevProviderModels', () => {
             id: 'compatible-model',
             provider: { npm: '@ai-sdk/openai-compatible' },
           },
-          'gemini-4-argon-contributor': {
-            id: 'gemini-4-argon-contributor',
+          'gemini-4-argon': {
+            id: 'gemini-4-argon',
             provider: {
               npm: '@ai-sdk/google',
               api: 'https://opencode.ai/inference/go/google/v1beta',
@@ -324,7 +324,7 @@ describe('parseModelsDevProviderModels', () => {
         'qwen3.7-plus',
         'gpt-6-luna',
         'compatible-model',
-        'gemini-4-argon-contributor',
+        'gemini-4-argon',
         'vertex-gemini',
         'mistral-alias',
         'openrouter-alias',
@@ -336,9 +336,24 @@ describe('parseModelsDevProviderModels', () => {
       'qwen3.7-plus',
       'gpt-6-luna',
       'compatible-model',
+      'gemini-4-argon',
       'mistral-alias',
       'openrouter-alias',
     ]);
+  });
+
+  test('excludes native Gemini SDKs for other providers', () => {
+    const models = parseModelsDevProviderModels(
+      {
+        models: {
+          google: { id: 'google-gemini', provider: { npm: '@ai-sdk/google' } },
+          vertex: { id: 'vertex-gemini', provider: { npm: '@ai-sdk/google-vertex' } },
+        },
+      },
+      'edenai'
+    );
+
+    expect(models).toEqual([]);
   });
 });
 
@@ -413,6 +428,7 @@ describe('syncDirectByokModels database snapshots', () => {
   ];
   let providerModels: Record<string, { id: string } & Record<string, unknown>>;
   let openCodeGoModels: Record<string, { id: string } & Record<string, unknown>>;
+  let availableOpenCodeGoModelIds: string[];
   let openRouterModels: Record<string, { id: string } & Record<string, unknown>>;
   let chutesModelsDevModels: Record<string, { id: string } & Record<string, unknown>>;
   let chutesModels: Array<{ id: string }>;
@@ -429,6 +445,7 @@ describe('syncDirectByokModels database snapshots', () => {
       );
     providerModels = downloadedModels;
     openCodeGoModels = { placeholder: { id: 'placeholder/model' } };
+    availableOpenCodeGoModelIds = ['placeholder/model'];
     openRouterModels = {};
     chutesModelsDevModels = {};
     chutesModels = [{ id: 'placeholder/model' }];
@@ -453,7 +470,7 @@ describe('syncDirectByokModels database snapshots', () => {
         return fetchAvailableModels();
       }
       if (input === 'https://opencode.ai/zen/go/v1/models') {
-        return Response.json({ data: Object.values(openCodeGoModels).map(({ id }) => ({ id })) });
+        return Response.json({ data: availableOpenCodeGoModelIds.map(id => ({ id })) });
       }
       if (input === 'https://llm.chutes.ai/v1/models') {
         return Response.json({ data: chutesModels });
@@ -580,7 +597,7 @@ describe('syncDirectByokModels database snapshots', () => {
     expect(await readSnapshot()).toStrictEqual(previousSnapshot);
   });
 
-  test('re-sync removes previously synced OpenCode Go models served only over the Gemini API', async () => {
+  test('re-sync persists Argon and excludes Gemini models missing from the OpenCode Go model list', async () => {
     const previouslySyncedModels = [
       {
         id: 'gemini-4-argon-contributor',
@@ -603,12 +620,40 @@ describe('syncDirectByokModels database snapshots', () => {
         target: direct_byok_model_lists.provider_id,
         set: { models: previouslySyncedModels, synced_at: oldSyncedAt },
       });
+    const googleProvider = {
+      npm: '@ai-sdk/google',
+      api: 'https://opencode.ai/inference/go/google/v1beta',
+    };
     openCodeGoModels = {
       'glm-5.3': { id: 'glm-5.3', name: 'GLM-5.3' },
+      'gemini-4-argon': {
+        id: 'gemini-4-argon',
+        name: 'Gemini 4 Argon',
+        canonical_model_id: 'google/gemini-4-argon',
+        provider: googleProvider,
+        reasoning: true,
+        reasoning_options: [{ type: 'effort', values: ['low', 'medium', 'high'] }],
+        limit: { context: 1_048_576, output: 65_536 },
+        modalities: { input: ['text', 'image', 'video', 'audio', 'pdf'], output: ['text'] },
+        tool_call: true,
+      },
       'gemini-4-argon-contributor': {
         id: 'gemini-4-argon-contributor',
         name: 'Gemini 4 Argon Contributor',
-        provider: { npm: '@ai-sdk/google', api: 'https://opencode.ai/inference/go/google/v1beta' },
+        provider: googleProvider,
+        status: 'deprecated',
+      },
+      // A models.dev entry alone must not make Neon available.
+      'gemini-4-neon': {
+        id: 'gemini-4-neon',
+        provider: googleProvider,
+      },
+    };
+    availableOpenCodeGoModelIds = ['glm-5.3', 'gemini-4-argon'];
+    openRouterModels = {
+      'google/gemini-4-argon': {
+        id: 'google/gemini-4-argon',
+        canonical_model_id: 'google/gemini-4-argon',
       },
     };
 
@@ -620,8 +665,17 @@ describe('syncDirectByokModels database snapshots', () => {
 
     expect(snapshot.models).toStrictEqual([
       { id: 'glm-5.3', name: 'GLM-5.3', context_length: 200_000, max_completion_tokens: 32_000 },
+      {
+        id: 'gemini-4-argon',
+        name: 'Gemini 4 Argon',
+        catalog_model_id: 'google/gemini-4-argon',
+        context_length: 1_048_576,
+        max_completion_tokens: 65_536,
+        flags: ['reasoning', 'vision'],
+        reasoning_options: [{ type: 'effort', values: ['low', 'medium', 'high'] }],
+      },
     ]);
-    expect(counts['opencode-go']).toBe(1);
+    expect(counts['opencode-go']).toBe(2);
   });
 
   test('rejects an upstream failure without replacing the last successful snapshot', async () => {

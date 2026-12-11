@@ -15,6 +15,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
+import { applyReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { createDirectByokGatewayProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
+import openCodeGo from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/opencode-go';
 import { ReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { UpstreamTimeoutError } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
@@ -468,6 +472,104 @@ describe.each(timeoutEffortRequests)('$name timeout effort guidance', ({ request
 });
 
 describe('rewriteModelResponse_ChatCompletions', () => {
+  test.each([false, true])('round-trips OpenCode Go Argon reasoning (stream: %s)', async stream => {
+    const model = {
+      id: 'gemini-4-argon',
+      name: 'Gemini 4 Argon',
+      context_length: 1_048_576,
+      max_completion_tokens: 65_536,
+    };
+    const upstream = await openCodeGo.resolveUpstream({ credential: 'test-key', model, stream });
+    const provider = createDirectByokGatewayProvider(openCodeGo, model, upstream);
+    const toolCall = {
+      id: 'call-1',
+      type: 'function' as const,
+      function: { name: 'lookup', arguments: '{}' },
+    };
+    const reasoningText = 'I should look up the value.';
+    const message = {
+      role: 'assistant' as const,
+      content: null,
+      reasoning_content: reasoningText,
+      tool_calls: [toolCall],
+    };
+    const deltas = [
+      { role: message.role, reasoning_content: reasoningText },
+      { tool_calls: [{ index: 0, ...toolCall }] },
+    ];
+    const response = stream
+      ? sseResponse(
+          deltas
+            .map(delta => `data: ${JSON.stringify({ choices: [{ index: 0, delta }] })}\n\n`)
+            .join('') + 'data: [DONE]\n\n'
+        )
+      : jsonResponse({ choices: [{ index: 0, message, finish_reason: 'tool_calls' }] });
+
+    const result = await rewriteModelResponse_ChatCompletions({
+      response,
+      responseIds: ignoredResponseIds,
+      usageContext: { ...freeUsageContext, requested_model: model.id, user_byok: true },
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: provider.responseTransforms,
+    });
+    const reasoningDetails = [
+      { type: 'reasoning.text', text: reasoningText, index: 0, format: 'unknown' },
+    ];
+    let assistant: Omit<typeof message, 'reasoning_content'> & {
+      reasoning_details: typeof reasoningDetails;
+    };
+    if (stream) {
+      const [reasoningChunk, toolChunk] = dataObjects(await readOutputStream(result)) as [
+        { choices: [{ delta: { role: 'assistant'; reasoning_details: typeof reasoningDetails } }] },
+        { choices: [{ delta: { tool_calls: [typeof toolCall & { index: number }] } }] },
+      ];
+      const reasoningDelta = reasoningChunk.choices[0].delta;
+      const { index, ...replayedToolCall } = toolChunk.choices[0].delta.tool_calls[0];
+      expect(reasoningDelta).toEqual({ role: 'assistant', reasoning_details: reasoningDetails });
+      expect(index).toBe(0);
+      assistant = { ...reasoningDelta, content: null, tool_calls: [replayedToolCall] };
+    } else {
+      assistant = (await result.json()).choices[0].message;
+    }
+    expect(assistant).toEqual({
+      role: 'assistant',
+      content: null,
+      tool_calls: [toolCall],
+      reasoning_details: reasoningDetails,
+    });
+
+    const requestedModel = 'opencode-go/gemini-4-argon';
+    const toolResult = { role: 'tool' as const, tool_call_id: toolCall.id, content: '42' };
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: requestedModel,
+        messages: [assistant, toolResult],
+        reasoning: { effort: 'high' },
+      },
+    };
+    await provider.transformRequest({
+      provider,
+      model: requestedModel,
+      request,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      extraHeaders: {},
+      userByok: null,
+      kilo_user_id: 'test-user',
+      organization_id: null,
+      session_id: 'test-session',
+    });
+    applyReasoningDetailsTransform(provider, request);
+
+    expect(request.body).toEqual({
+      model: model.id,
+      messages: [message, toolResult],
+      reasoning_effort: 'high',
+    });
+  });
+
   describe('JSON responses', () => {
     test('zeroes billed cost for free requests and preserves upstream cost details', async () => {
       const upstream = jsonResponse({

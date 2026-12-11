@@ -106,10 +106,17 @@ describe('allowlisted support read call sites', () => {
       .update(support_access_grants)
       .set({ status: 'revoked' })
       .where(eq(support_access_grants.actor_kilo_user_id, admin.id));
-    await expect(usageAnalytics.getSummary(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(usageAnalytics.resolveOrgUsers(labels)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
+    for (const read of [
+      () => usageAnalytics.getCoverage({ organizationId: organization.id }),
+      () => usageAnalytics.getSummary(input),
+      () => usageAnalytics.getTimeseries({ ...input, metric: 'requests' }),
+      () => usageAnalytics.getBreakdown({ ...input, metric: 'requests', dimension: 'user' }),
+      () => usageAnalytics.getTable({ ...input, groupBy: ['user'] }),
+      () => usageAnalytics.getBenchmarkCharges(input),
+      () => usageAnalytics.resolveOrgUsers(labels),
+    ]) {
+      await expect(read()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
   });
 
   test('usageStats admits an allowlisted support read when on', async () => {

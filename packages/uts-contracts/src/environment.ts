@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const UtsEnvironmentSchema = z.enum(['production', 'staging', 'development']);
+export const UtsEnvironmentSchema = z.enum(['production', 'development']);
 export type UtsEnvironment = z.infer<typeof UtsEnvironmentSchema>;
 
 /**
@@ -10,7 +10,6 @@ export type UtsEnvironment = z.infer<typeof UtsEnvironmentSchema>;
  */
 export const UTS_MINT_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
   production: 'uts',
-  staging: 'uts-staging',
   development: 'uts-local',
 };
 
@@ -72,6 +71,5 @@ function endpoints(issuer: string, feedOrigin: string): UtsEndpoints {
  */
 export const UTS_ENDPOINTS: Readonly<Record<UtsEnvironment, UtsEndpoints>> = {
   production: endpoints('https://uts.kiloapps.io', 'https://uts-feed.kiloapps.io'),
-  staging: endpoints('https://uts-staging.kiloapps.io', 'https://uts-feed-staging.kiloapps.io'),
   development: endpoints('http://localhost:8800', 'http://localhost:8801'),
 };

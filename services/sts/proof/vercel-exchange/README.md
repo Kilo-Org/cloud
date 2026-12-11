@@ -32,8 +32,9 @@ token through the Vercel Runtime Cache.
 - Vercel refuses to exchange an exchanged token: 401 `{"error":"Token has already been exchanged"}`.
 - Burst from one instance: 100 exchanges, p50 235 ms, p99 553 ms; then 429, refill about 65 s; no
   rate-limit headers on success or failure.
-- Person tokens: `vercel env pull` for `preview`, `production` and `staging` (that step ran against
-  the production web project, which run 3 no longer touches; nothing was opened or kept) each returned a token
+- Person tokens: `vercel env pull` for `preview`, `production` and a custom environment (that step
+  ran against the production web project, which run 3 no longer touches; nothing was opened or
+  kept) each returned a token
   claiming `environment: development` with `user_id`, so STS refuses all three. Whether `user_id`
   survives the exchange was not measured; run 3 step 3 does.
 
@@ -53,9 +54,9 @@ token through the Vercel Runtime Cache.
   needs a second project and was not measured). Overlapping deployments, and if it is team-wide
   every project of team `kilocode`, share it; with the shared cache each deployment spends about one
   exchange per region and audience, so a release spends a handful.
-- Person tokens (step 3): `preview`, `production` and `staging` pulls each claim `environment:
-  development` with `user_id`, and `user_id` survives the exchange: all three `holds`.
-- A function token of the custom environment `staging` carries `environment: staging` and
+- Person tokens (step 3): `preview`, `production` and custom-environment pulls each claim
+  `environment: development` with `user_id`, and `user_id` survives the exchange: all three `holds`.
+- A function token of a custom environment carries that environment's slug as `environment` and
   `custom_environment_id`.
 - `scope` equals `sub` (`owner:kilocode:project:<name>:environment:<env>`) for function,
   custom-environment and person tokens alike, so it does not tell a build token from a function
@@ -85,10 +86,10 @@ Vercel workload, and it passed.**
    environment) can read and present that token, and can stall a deployment's exchanges. Within one
    environment that gains nothing, since every deployment there has the same STS identity (STS takes
    no deployment claim). Vercel documents separate partitions for `preview` and `production` only,
-   so a custom environment such as `staging` may share the preview partition, and any preview
-   deployment could then read the staging token. The proof audience is not an STS issuer, so this
-   harness exposes nothing STS accepts; the slice-4 client keeps a custom environment's token in
-   instance memory only (below).
+   so a custom environment may share the preview partition, and any preview deployment could then
+   read its token. The proof audience is not an STS issuer, so this harness exposes nothing STS
+   accepts; STS refuses every custom-environment token, and the slice-4 client keeps a custom
+   environment's token in instance memory only (below).
 3. Instance memory, then the Runtime Cache: a hit is used. On a miss, a base token with under 60 s
    left fails the request at once: no exchange, no waiting.
 4. Miss: wait a random 0 to 500 ms, read again.
@@ -187,13 +188,13 @@ static files, so the proof key, the API inputs and every run output stay in `$KE
 never in `$WORK`.
 
 On that project only: OIDC federation on in team issuer mode, deployment protection off (team
-default protects `*.vercel.app`), Node 24, and a custom environment `staging` for step 3:
+default protects `*.vercel.app`), Node 24, and a custom environment `proof-custom` for step 3:
 
 ```sh
 printf '%s' '{"oidcTokenConfig":{"enabled":true,"issuerMode":"team"},"ssoProtection":null,"passwordProtection":null,"nodeVersion":"24.x"}' > "$KEYS/patch.json"
 vercel api "/v9/projects/$PROJECT_ID?teamId=$TEAM" -X PATCH --input "$KEYS/patch.json"
-printf '%s' '{"slug":"staging","description":"proof run 3"}' > "$KEYS/staging.json"
-vercel api "/v9/projects/$PROJECT_ID/custom-environments?teamId=$TEAM" -X POST --input "$KEYS/staging.json"
+printf '%s' '{"slug":"proof-custom","description":"proof run 3"}' > "$KEYS/custom-env.json"
+vercel api "/v9/projects/$PROJECT_ID/custom-environments?teamId=$TEAM" -X POST --input "$KEYS/custom-env.json"
 openssl rand -hex 32 | tr -d '\n' > "$KEYS/proof-key" && chmod 600 "$KEYS/proof-key"
 vercel env add PROOF_SHARED_SECRET production --scope kilocode --yes < "$KEYS/proof-key"
 vercel deploy --prod --yes --scope kilocode     # prints https://$PROJECT.vercel.app
@@ -234,7 +235,7 @@ node drive.ts --mode warm --url "$URL" --interval-s 60 --duration-s 9000 > warm.
 ### 3. Person tokens (on the Mac, from `$WORK`, which is linked to the proof project)
 
 ```sh
-node inspect-env-token.ts --cwd "$WORK" preview production staging > "$KEYS/env-tokens.jsonl"
+node inspect-env-token.ts --cwd "$WORK" preview production proof-custom > "$KEYS/env-tokens.jsonl"
 ```
 
 The pull writes the proof project's own (dummy) values to a 0700 temp directory, removed at once.
@@ -279,6 +280,6 @@ The fan-out (run a) is binding for the limit; the burst (run d) is for latency o
 ```sh
 vercel project rm "$PROJECT" --scope kilocode   # deletes the project, its deployments, env vars and custom environments
 vercel project ls --scope kilocode 2>&1 | grep "$PROJECT"   # no output
-cd / && rm -rf "$WORK" "$KEYS"                    # proof-key, patch.json, staging.json, env-tokens.jsonl and .vercel go with them
+cd / && rm -rf "$WORK" "$KEYS"                    # proof-key, patch.json, custom-env.json, env-tokens.jsonl and .vercel go with them
 # VM: rm -f proof-key drive.ts lib/pass-rule.ts *.json *.jsonl
 ```

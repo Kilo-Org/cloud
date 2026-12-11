@@ -900,7 +900,7 @@ export const STS_UTS_RECOVERY_CLEAR = {
 /**
  * The web app registers the browser's Vercel JA4 fingerprint for one `kilo-web` authorization
  * transaction (`POST /internal/signup-ja4`, `UTS_SIGNUP_JA4_SCOPE`) before redirecting to UTS.
- * Only the exact production and custom staging `web` deployments hold this grant.
+ * Only the exact production `web` deployment holds this grant.
  */
 export const STS_UTS_SIGNUP_JA4_WRITE = {
   audience: 'uts',

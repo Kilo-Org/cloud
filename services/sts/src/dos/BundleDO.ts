@@ -69,15 +69,10 @@ const BundleKeysSchema = z.strictObject({
   etagKey: z.string().min(1),
 });
 
-type TargetValidator = { kind: 'not_modified'; sourceEtag: string; etag: string };
-
-/**
- * A stored bundle, the copy projected to a different policy, or a cached conditional match.
- */
+/** A stored bundle, or the copy projected to a different policy. */
 type ServedBundle =
   | { kind: 'stored'; etag: string }
-  | { kind: 'narrowed'; etag: string; secrets: BundleSecrets; missing: string[] }
-  | TargetValidator;
+  | { kind: 'narrowed'; etag: string; secrets: BundleSecrets; missing: string[] };
 
 type BundleWrite =
   | { status: 'stored'; row: BundleRow; changed: boolean }
@@ -101,8 +96,6 @@ export class BundleDO extends DurableObject<Env> {
   #keys: Promise<BundleKeys> | null = null;
   #pendingFill: Promise<BundleFill> | null = null;
   #refresherCheckedAt = 0;
-  // One validation record per target's secret-policy hash; no plaintext is cached.
-  #targetValidators?: Map<string, TargetValidator>;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -144,8 +137,7 @@ export class BundleDO extends DurableObject<Env> {
     workload: string,
     environment: string,
     request: BundleRequest,
-    run: GithubRun | null = null,
-    vercelTarget?: string
+    run: GithubRun | null = null
   ): Promise<BundleResult> {
     const target = BundleTargetSchema.parse({ workload, environment });
     const ifNoneMatch = BundleRequestSchema.parse(request).ifNoneMatch;
@@ -174,19 +166,12 @@ export class BundleDO extends DurableObject<Env> {
         retryAfterSeconds: AUDIT_RETRY_AFTER_SECONDS,
       };
     }
-    const policy = this.#policies.get(this.#config.environment, target.workload, vercelTarget);
+    const policy = this.#policies.get(this.#config.environment, target.workload);
     if (policy === null) {
       return {
         status: 'denied',
         reason: this.#policies.has(target.workload) ? 'environment_mismatch' : 'unknown_workload',
       };
-    }
-    if (
-      policy.identity.kind === 'vercel-oidc' &&
-      target.environment === 'staging' &&
-      vercelTarget === undefined
-    ) {
-      return { status: 'denied', reason: 'identity_rejected' };
     }
     this.#checkRefresher();
 
@@ -207,7 +192,7 @@ export class BundleDO extends DurableObject<Env> {
       }
     }
 
-    const served = await this.#serve(row, policy, ifNoneMatch, vercelTarget);
+    const served = await this.#serve(row, policy);
     if (served === null) {
       return {
         status: 'unavailable',
@@ -218,7 +203,7 @@ export class BundleDO extends DurableObject<Env> {
     const { etag } = served;
     // A copy whose pushes keep failing is stale even though no failed read marked it.
     const stale = row.stale || Date.now() - Date.parse(row.fetchedAt) > STALE_AFTER_MS;
-    if (served.kind === 'not_modified' || ifNoneMatch === etag) {
+    if (ifNoneMatch === etag) {
       await this.#recordNotModified();
       const revalidation = await this.#auditRevalidation(
         row,
@@ -398,21 +383,9 @@ export class BundleDO extends DurableObject<Env> {
    * The current policy and resolver version serve as is. Older copies are projected onto current
    * grants and cannot deliver literal interpolation syntax accepted by an earlier resolver.
    */
-  async #serve(
-    row: BundleRow,
-    policy: Policy,
-    ifNoneMatch: string | undefined,
-    vercelTarget?: string
-  ): Promise<ServedBundle | null> {
-    const policyHash = await this.#policies.workloadHash(
-      this.#config.environment,
-      policy.workload,
-      vercelTarget
-    );
+  async #serve(row: BundleRow, policy: Policy): Promise<ServedBundle | null> {
+    const policyHash = await this.#policies.workloadHash(this.#config.environment, policy.workload);
     if (row.policyHash === policyHash) return { kind: 'stored', etag: row.etag };
-    const cached = vercelTarget === undefined ? undefined : this.#targetValidators?.get(policyHash);
-    const validator = cached?.sourceEtag === row.etag ? cached : undefined;
-    if (validator !== undefined && ifNoneMatch === validator.etag) return validator;
     const stored = await this.#open(row);
     if (stored === null) return null;
     const secrets: BundleSecrets = {};
@@ -434,13 +407,12 @@ export class BundleDO extends DurableObject<Env> {
         secrets[name] = secret;
       }
     }
-    const etag =
-      validator?.etag ??
-      (await computeBundleEtag((await this.#bundleKeys()).etagKey, policyHash, secrets, missing));
-    if (vercelTarget !== undefined && validator === undefined) {
-      this.#targetValidators ??= new Map();
-      this.#targetValidators.set(policyHash, { kind: 'not_modified', sourceEtag: row.etag, etag });
-    }
+    const etag = await computeBundleEtag(
+      (await this.#bundleKeys()).etagKey,
+      policyHash,
+      secrets,
+      missing
+    );
     return { kind: 'narrowed', etag, secrets, missing };
   }
 

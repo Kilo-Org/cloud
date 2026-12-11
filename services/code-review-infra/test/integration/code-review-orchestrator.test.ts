@@ -109,7 +109,7 @@ async function signedReviewHeaders(route: ReviewRouteName, init?: RequestInit): 
     signer,
     serviceClaims({
       issuer: LOCAL_STS_ISSUER,
-      environment: 'staging',
+      environment: 'development',
       workload: 'web',
       audience: CODE_REVIEW_STS_AUDIENCE,
       scope: REVIEW_ROUTES[route].scope,

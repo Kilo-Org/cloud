@@ -67,7 +67,6 @@ export const UTS_FEED_READ_SCOPE = 'uts-feed:revocation.read';
  */
 export const UTS_FEED_HTTPS_WORKLOADS: Readonly<Record<UtsEnvironment, readonly string[]>> = {
   production: ['web', 'ai-gateway'],
-  staging: ['web', 'ai-gateway'],
   development: ['web', 'ai-gateway'],
 };
 

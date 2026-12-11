@@ -238,8 +238,7 @@ it('refuses an ended UTS session without falling back', async () => {
 });
 
 it('refuses an organization the account cannot act in', async () => {
-  mint.mockResolvedValue({ kind: 'refused', reason: 'denied', error: 'access_denied' });
-
+  mint.mockResolvedValue({ kind: 'refused', reason: 'denied' });
   const response = await POST(
     request({ operation: 'sessions.read', organizationId: crypto.randomUUID() })
   );
@@ -258,17 +257,14 @@ it('answers a retryable UTS failure as 503 with its Retry-After', async () => {
   expect(createControlTokenForRequest).not.toHaveBeenCalled();
 });
 
-it.each(['unavailable', 'malformed', 'invalid_request'] as const)(
-  'answers a %s refusal as 503 without falling back',
-  async reason => {
-    mint.mockResolvedValue({ kind: 'refused', reason, error: null });
+it('answers an unavailable refusal as 503 without falling back', async () => {
+  mint.mockResolvedValue({ kind: 'refused', reason: 'unavailable' });
 
-    const response = await POST(request({ operation: 'sessions.read' }));
+  const response = await POST(request({ operation: 'sessions.read' }));
 
-    expect(response.status).toBe(503);
-    expect(createControlTokenForRequest).not.toHaveBeenCalled();
-  }
-);
+  expect(response.status).toBe(503);
+  expect(createControlTokenForRequest).not.toHaveBeenCalled();
+});
 
 it('keeps the legacy exchange when the issuer switch is off', async () => {
   process.env = { ...originalEnv };

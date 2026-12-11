@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE } from '@kilocode/uts-contracts';
 import { webStsDeployment } from '@/lib/internal-api-auth';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
@@ -33,7 +34,7 @@ beforeEach(() => {
   fetchSpy = jest.spyOn(globalThis, 'fetch');
   mockWebStsDeployment.mockResolvedValue({
     environment: 'production',
-    issuer: 'https://sts.example.test',
+    issuer: STS_ISSUERS.production,
     origin: 'https://app.example.test',
   });
   mockStsServiceTokenFrom.mockResolvedValue('synthetic-sts-token');
@@ -57,7 +58,7 @@ describe('migrateGitForgeGrant', () => {
       })
     ).resolves.toEqual({ kind: 'created', grantId });
 
-    expect(mockStsServiceTokenFrom).toHaveBeenCalledWith('https://sts.example.test', {
+    expect(mockStsServiceTokenFrom).toHaveBeenCalledWith(STS_ISSUERS.production, {
       audience: 'uts',
       scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
     });
@@ -188,7 +189,7 @@ describe('revokeMigratedGitForgeGrant', () => {
       kind: 'revoked',
     });
 
-    expect(mockStsServiceTokenFrom).toHaveBeenCalledWith('https://sts.example.test', {
+    expect(mockStsServiceTokenFrom).toHaveBeenCalledWith(STS_ISSUERS.production, {
       audience: 'uts',
       scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
     });

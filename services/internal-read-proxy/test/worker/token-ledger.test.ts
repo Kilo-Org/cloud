@@ -1,0 +1,334 @@
+import { INTERNAL_READ_PROXY_TOKEN_PATTERN } from '@kilocode/sts-contracts';
+import { env, runInDurableObject } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import { sha256Hex } from '../../src/token-ledger';
+
+function ledgerStub(name: string) {
+  return env.TOKEN_LEDGER_DO.get(env.TOKEN_LEDGER_DO.idFromName(name));
+}
+
+describe('TokenLedgerDO', () => {
+  it('mints, enforces 2-token cap, lists metadata only, authenticates, rate-limits, and revokes', async () => {
+    const stub = ledgerStub('test-ledger-1');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+
+    const m1 = await stub.mint({
+      subject: 'user-a',
+      service: 'db',
+      name: 'Laptop 1',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    expect(m1.status).toBe('minted');
+    if (m1.status !== 'minted') throw new Error('expected minted');
+    expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(m1.token)).toBe(true);
+
+    const m2 = await stub.mint({
+      subject: 'user-a',
+      service: 'db',
+      name: 'Laptop 2',
+      ttlDays: 1,
+      permissionGeneration: 1,
+      nowMs: now + 1000,
+    });
+    expect(m2.status).toBe('minted');
+
+    // Third active token is refused.
+    const m3 = await stub.mint({
+      subject: 'user-a',
+      service: 'db',
+      name: 'Laptop 3',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now + 2000,
+    });
+    expect(m3).toEqual({ status: 'limit_reached', maxActive: 2 });
+
+    // List returns metadata only, never token plaintext.
+    const listed = await stub.list({ subject: 'user-a', service: 'db' });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens).toHaveLength(2);
+    expect(JSON.stringify(listed)).not.toContain(m1.token);
+
+    // Authenticate works for 60 requests in one minute, then rate-limits the 61st.
+    const hash1 = await sha256Hex(m1.token);
+    for (let i = 0; i < 60; i += 1) {
+      const auth = await stub.authenticateAndConsumeRate({
+        tokenHash: hash1,
+        service: 'db',
+        nowMs: now + 3000 + i,
+      });
+      expect(auth.status).toBe('ok');
+    }
+    const limited = await stub.authenticateAndConsumeRate({
+      tokenHash: hash1,
+      service: 'db',
+      nowMs: now + 4000,
+    });
+    expect(limited.status).toBe('rate_limited');
+
+    // Another user cannot revoke user-a's token.
+    expect(
+      await stub.revoke({
+        subject: 'user-b',
+        tokenId: m1.summary.tokenId,
+        service: 'db',
+        nowMs: now + 5000,
+      })
+    ).toEqual({ status: 'not_found' });
+
+    // Owner revokes token 1 -> immediately unauthorized.
+    expect(
+      await stub.revoke({
+        subject: 'user-a',
+        tokenId: m1.summary.tokenId,
+        service: 'db',
+        nowMs: now + 5000,
+      })
+    ).toEqual({ status: 'revoked', revokedCount: 1 });
+    expect(
+      await stub.authenticateAndConsumeRate({
+        tokenHash: hash1,
+        service: 'db',
+        nowMs: now + 70_000,
+      })
+    ).toEqual({ status: 'unauthorized' });
+  });
+
+  it('enforces generation-scoped subject revocation, tombstone against stale mints, and idempotent replays', async () => {
+    const stub = ledgerStub('test-ledger-2');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+
+    // Revoke before any token exists -> writes tombstone floor minGeneration = 3.
+    const opId = '11111111-1111-4111-8111-111111111111';
+    expect(
+      await stub.revokeSubject('db', {
+        operationId: opId,
+        subject: 'user-demoted',
+        maxGeneration: 2,
+        reason: 'admin_demoted',
+        nowMs: now,
+      })
+    ).toEqual({ status: 'revoked', revokedCount: 0 });
+
+    // Stale generation 2 mint is refused even though no prior token existed.
+    expect(
+      await stub.mint({
+        subject: 'user-demoted',
+        service: 'db',
+        name: 'Stale',
+        ttlDays: 7,
+        permissionGeneration: 2,
+        nowMs: now + 1000,
+      })
+    ).toEqual({ status: 'forbidden', reason: 'stale_permission_generation' });
+
+    // Generation 3 (re-granted admin) mint succeeds.
+    const fresh = await stub.mint({
+      subject: 'user-demoted',
+      service: 'db',
+      name: 'Fresh',
+      ttlDays: 7,
+      permissionGeneration: 3,
+      nowMs: now + 2000,
+    });
+    expect(fresh.status).toBe('minted');
+    if (fresh.status !== 'minted') throw new Error('expected minted');
+
+    // Replaying the old revocation operationId does not revoke generation 3.
+    expect(
+      await stub.revokeSubject('db', {
+        operationId: opId,
+        subject: 'user-demoted',
+        maxGeneration: 2,
+        reason: 'admin_demoted',
+        nowMs: now + 3000,
+      })
+    ).toEqual({ status: 'revoked', revokedCount: 0 });
+
+    // Reusing the same operationId for a different subject or generation returns conflict.
+    expect(
+      await stub.revokeSubject('db', {
+        operationId: opId,
+        subject: 'user-demoted',
+        maxGeneration: 3,
+        reason: 'admin_demoted',
+        nowMs: now + 3500,
+      })
+    ).toEqual({ status: 'forbidden', reason: 'operation_id_conflict' });
+
+    const hashFresh = await sha256Hex(fresh.token);
+    expect(
+      (
+        await stub.authenticateAndConsumeRate({
+          tokenHash: hashFresh,
+          service: 'db',
+          nowMs: now + 4000,
+        })
+      ).status
+    ).toBe('ok');
+  });
+
+  it('deletes feed coverage watermarks on management revocation and alarm expiry pruning', async () => {
+    const stub = ledgerStub('test-ledger-watermarks');
+    const now = Date.now();
+
+    const m1 = await stub.mint({
+      subject: 'user-wm',
+      service: 'db',
+      name: 'Revoked WM',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (m1.status !== 'minted') throw new Error('expected minted');
+    expect(
+      await stub.recordTokenFeedCheck({
+        tokenId: m1.summary.tokenId,
+        service: 'db',
+        verifiedAtMs: now + 5_000,
+        nowMs: now + 5_000,
+      })
+    ).toEqual({ status: 'ok' });
+
+    // Watermark exists before management revocation and is removed on revoke.
+    const beforeRevoke = await runInDurableObject(stub, (_inst, state) =>
+      state.storage.kv.get<number>(`feed_verified:${m1.summary.tokenId}`)
+    );
+    expect(beforeRevoke).toBe(now + 5_000);
+    expect(
+      await stub.revoke({
+        subject: 'user-wm',
+        tokenId: m1.summary.tokenId,
+        service: 'db',
+        nowMs: now + 10_000,
+      })
+    ).toEqual({ status: 'revoked', revokedCount: 1 });
+    const afterRevoke = await runInDurableObject(stub, (_inst, state) =>
+      state.storage.kv.get<number>(`feed_verified:${m1.summary.tokenId}`)
+    );
+    expect(afterRevoke).toBeUndefined();
+
+    // Naturally expired token has its watermark removed when alarm runs after expiry.
+    const past = now - 2 * 24 * 60 * 60 * 1000;
+    const m2 = await stub.mint({
+      subject: 'user-wm',
+      service: 'db',
+      name: 'Expired WM',
+      ttlDays: 1,
+      permissionGeneration: 1,
+      nowMs: past,
+    });
+    if (m2.status !== 'minted') throw new Error('expected minted');
+    expect(
+      await stub.recordTokenFeedCheck({
+        tokenId: m2.summary.tokenId,
+        service: 'db',
+        verifiedAtMs: past + 10_000,
+        nowMs: past + 10_000,
+      })
+    ).toEqual({ status: 'ok' });
+    // Already-expired token is not re-revoked or audited by revokeTokenFromFeed, and its watermark is cleared immediately.
+    expect(
+      await stub.revokeTokenFromFeed({
+        tokenId: m2.summary.tokenId,
+        service: 'db',
+        reason: 'revoked_session',
+        nowMs: now,
+      })
+    ).toEqual({ revoked: false });
+    expect(
+      await runInDurableObject(stub, (_inst, state) =>
+        state.storage.kv.get<number>(`feed_verified:${m2.summary.tokenId}`)
+      )
+    ).toBeUndefined();
+
+    // Separately verify that alarm() itself deletes watermarks for naturally expired tokens that never ran revokeTokenFromFeed.
+    const m2Alarm = await stub.mint({
+      subject: 'user-wm-alarm',
+      service: 'db',
+      name: 'Expired Alarm WM',
+      ttlDays: 1,
+      permissionGeneration: 1,
+      nowMs: past,
+    });
+    if (m2Alarm.status !== 'minted') throw new Error('expected minted');
+    expect(
+      await stub.recordTokenFeedCheck({
+        tokenId: m2Alarm.summary.tokenId,
+        service: 'db',
+        verifiedAtMs: past + 10_000,
+        nowMs: past + 10_000,
+      })
+    ).toEqual({ status: 'ok' });
+    expect(
+      await runInDurableObject(stub, (_inst, state) =>
+        state.storage.kv.get<number>(`feed_verified:${m2Alarm.summary.tokenId}`)
+      )
+    ).toBe(past + 10_000);
+    await runInDurableObject(stub, async inst => {
+      await inst.alarm();
+    });
+    expect(
+      await runInDurableObject(stub, (_inst, state) =>
+        state.storage.kv.get<number>(`feed_verified:${m2Alarm.summary.tokenId}`)
+      )
+    ).toBeUndefined();
+    const m3 = await stub.mint({
+      subject: 'user-wm-all',
+      service: 'db',
+      name: 'RevokeAll WM',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (m3.status !== 'minted') throw new Error('expected minted');
+    await stub.recordTokenFeedCheck({
+      tokenId: m3.summary.tokenId,
+      service: 'db',
+      verifiedAtMs: now + 1000,
+      nowMs: now + 1000,
+    });
+    expect(
+      await stub.revokeAll({ subject: 'user-wm-all', service: 'db', nowMs: now + 2000 })
+    ).toEqual({ status: 'revoked', revokedCount: 1 });
+    expect(
+      await runInDurableObject(stub, (_inst, state) =>
+        state.storage.kv.get<number>(`feed_verified:${m3.summary.tokenId}`)
+      )
+    ).toBeUndefined();
+
+    // revokeSubject deletes feed coverage watermarks for revoked tokens.
+    const m4 = await stub.mint({
+      subject: 'user-wm-subj',
+      service: 'db',
+      name: 'RevokeSubj WM',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (m4.status !== 'minted') throw new Error('expected minted');
+    await stub.recordTokenFeedCheck({
+      tokenId: m4.summary.tokenId,
+      service: 'db',
+      verifiedAtMs: now + 1000,
+      nowMs: now + 1000,
+    });
+    expect(
+      await stub.revokeSubject('db', {
+        operationId: '22222222-2222-4222-8222-222222222222',
+        subject: 'user-wm-subj',
+        maxGeneration: 1,
+        reason: 'permission_revoked',
+        nowMs: now + 2000,
+      })
+    ).toEqual({ status: 'revoked', revokedCount: 1 });
+    expect(
+      await runInDurableObject(stub, (_inst, state) =>
+        state.storage.kv.get<number>(`feed_verified:${m4.summary.tokenId}`)
+      )
+    ).toBeUndefined();
+  });
+});

@@ -29,10 +29,11 @@ import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizati
 import {
   type BrowserSessionSetup,
   browserSessionResponse,
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   isAppOriginRequest,
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
   CREDENTIAL_SESSION_HEADER,
@@ -86,12 +87,7 @@ function unavailable(retryAfterSeconds?: number | null) {
 type CredentialIssuanceAuth = {
   user: { id: string } | null;
   browserSessionFamily?: 'uts';
-  utsBrowserSession?: {
-    handle: string;
-    expiresAt: number;
-    generation: string | null;
-    reservationLive: boolean;
-  };
+  utsBrowserSession?: RequestSessionMintSession;
 };
 
 /**
@@ -224,7 +220,7 @@ async function verifiedCardSession(
   request: Request,
   mode: 'read' | 'write'
 ): Promise<{ ok: true; session: VerifiedCardSession } | { ok: false; response: Response }> {
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (setup === null) return { ok: false, response: unavailable() };
   const sameOrigin =
     mode === 'read'
@@ -260,17 +256,20 @@ async function verifiedCardSession(
   ) {
     return { ok: false, response: staleSession() };
   }
-  return {
-    ok: true,
-    session: {
-      setup,
-      handle: session.handle,
-      userId: auth.user.id,
-      webSessionId: auth.webSessionId,
-      cookieHeader: request.headers.get('cookie'),
-      selectedGeneration: session.generation,
-    },
+  const verified: VerifiedCardSession = {
+    setup,
+    handle: session.handle,
+    userId: auth.user.id,
+    webSessionId: auth.webSessionId,
+    cookieHeader: request.headers.get('cookie'),
+    selectedGeneration: session.generation,
   };
+  // The auth read resolved its authority row before the issuer authentication finished, so a
+  // mutation for this generation (a sign-out, or a replacement sign-in) can commit while it runs.
+  // Re-read the row before any caller acts on the handle, so no credential or device grant is
+  // minted, revoked or listed for a session the browser has already retired.
+  const changed = await stillCurrent(verified);
+  return changed === null ? { ok: true, session: verified } : { ok: false, response: changed };
 }
 
 async function stillCurrent(session: VerifiedCardSession): Promise<Response | null> {

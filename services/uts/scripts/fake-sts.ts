@@ -66,7 +66,7 @@ export async function startFakeSts(port: number): Promise<FakeSts> {
       client_id: workload,
       req: workload,
       scope: options.scope ?? UTS_FEED_READ_SCOPE,
-      env: options.environment ?? 'staging',
+      env: options.environment ?? 'development',
     })
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
       .setIssuer(issuer)

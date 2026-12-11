@@ -213,7 +213,7 @@ export const RefreshGrantRowSchema = z.strictObject({
   /** The app grant a widget grant was exchanged from (migration 0024); null for any other grant. */
   parent_grant_id: uuid.nullable(),
   /** The environment a widget grant's audit rows name (migration 0024); null for any other grant. */
-  audit_environment: z.enum(['development', 'staging', 'production']).nullable(),
+  audit_environment: UtsEnvironmentSchema.nullable(),
   /** The widget grant's issuer revision, allocated at insert (migration 0041). */
   widget_revision: z.bigint().nullable(),
   selected_sso_connection: z.string().nullable(),
@@ -945,7 +945,7 @@ export const IDENTITY_STORE_TABLES = {
     operation_id: uuid,
   }),
   web_authority_readiness: z.strictObject({
-    environment: z.enum(['development', 'staging', 'production']),
+    environment: UtsEnvironmentSchema,
     fresh_until: timestamp,
     generation: z.bigint(),
   }),

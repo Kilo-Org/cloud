@@ -6,12 +6,23 @@ import {
   UTS_PREVIEW_TICKET_SCOPE,
   previewTicketResource,
 } from '@kilocode/uts-contracts';
+import { headers } from 'next/headers';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
-import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  decodeBrowserSessionCookie,
+  existingBrowserSessionSetup,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  browserReservationIsLive,
+  readBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
 const PREVIEW_OPEN_PATH = '/preview/open';
+const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
 /** The browser-facing Worker origin, with the WebSocket scheme mapped to HTTP. */
 function browserWorkerUrl(): URL {
@@ -72,7 +83,29 @@ export async function issuePreviewOpen(entry: PreviewEntry, path?: string) {
   }
 
   const requestedAt = Math.floor(Date.now() / 1000);
-  const issued = await setup.client.mintAccountTicket(session.handle, {
+  // The auth boundary resolved this session, but a sign-out reservation or a reissued binding that
+  // landed since then must still block the ticket: the primary authority has to name this very
+  // live session now, and the mint uses the handle that authority carries.
+  const current = await readBrowserAuthority((await headers()).get('cookie'), SECURE_BROWSER);
+  if (current.kind === 'unavailable') throw unavailable;
+  if (
+    current.kind !== 'current' ||
+    current.authority.family !== 'uts' ||
+    current.authority.user_id !== entry.userId ||
+    browserReservationIsLive(current.authority)
+  ) {
+    throw refused;
+  }
+  const currentSession = decodeBrowserSessionCookie(current.credential);
+  if (
+    !currentSession ||
+    currentSession.handle !== session.handle ||
+    !isBrowserSessionBindingCurrent(currentSession.binding, auth.webSessionPepper)
+  ) {
+    throw refused;
+  }
+
+  const issued = await setup.client.mintAccountTicket(currentSession.handle, {
     scope: UTS_PREVIEW_TICKET_SCOPE,
     purpose: 'preview',
     resource: UTS_PREVIEW_TICKET_AUDIENCE,

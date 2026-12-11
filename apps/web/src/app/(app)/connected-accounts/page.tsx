@@ -14,7 +14,9 @@ export default async function AccountsPage() {
   const auth = await getUserFromSessionForCredentialIssuance();
   const user =
     auth.user ?? (await getUserFromSessionForCredentialIssuanceOrRedirect('/users/sign_in'));
-  const sessionRef = await getCredentialCardReference(user.id, auth);
+  // A failed auth read must not answer for the session: only a resolved user's own auth does, so
+  // a fallback-recovered user gets a fresh reference instead of a null one.
+  const sessionRef = await getCredentialCardReference(user.id, auth.user ? auth : undefined);
   const connectedAppsUrl = utsConnectedAppsUrl(user.id);
 
   return (

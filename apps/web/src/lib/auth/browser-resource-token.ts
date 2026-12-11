@@ -99,6 +99,12 @@ export async function mintBrowserResourceToken(
   if (claims !== undefined && claims.sid !== webSessionId) {
     return refused('no_session', 'uts_session_stale');
   }
+  // A rolled-back issuer that omits `session_deadline` gives no bound on the token's lifetime, so
+  // this mint refuses rather than trusting the session's own expiry alone.
+  const sessionDeadline = minted.value.sessionDeadline;
+  if (sessionDeadline === null) {
+    return refused('unavailable', 'resource_token_unavailable', DEFAULT_RETRY_AFTER_SECONDS);
+  }
   if (
     claims?.iss !== setup.issuer ||
     claims.env !== setup.environment ||
@@ -111,7 +117,7 @@ export async function mintBrowserResourceToken(
     claims.act !== undefined ||
     claims.req !== undefined ||
     claims.bot_user !== undefined ||
-    claims.exp > minted.value.sessionDeadline
+    claims.exp > sessionDeadline
   ) {
     return refused('unavailable', 'resource_token_unavailable', DEFAULT_RETRY_AFTER_SECONDS);
   }

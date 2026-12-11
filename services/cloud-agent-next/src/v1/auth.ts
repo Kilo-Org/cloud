@@ -76,7 +76,7 @@ function logRefusal(routeId: V1RouteId, reason: string, extra: Record<string, un
 
 function utsEnvironment(env: Env): UtsEnvironment | null {
   const value = env.ENVIRONMENT;
-  return value === 'production' || value === 'staging' || value === 'development' ? value : null;
+  return value === 'production' || value === 'development' ? value : null;
 }
 
 const authContext = new AsyncLocalStorage<{ env: Env; ctx?: HonoExecutionContext }>();

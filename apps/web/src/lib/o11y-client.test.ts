@@ -157,10 +157,10 @@ describe('o11y alerting sender resolution', () => {
     ).toEqual({ kind: 'refused', reason: 'sts_production_only' });
   });
 
-  test('a process outside Vercel maps to staging STS and the local o11y origin', () => {
+  test('a process outside Vercel maps to development STS and the local o11y origin', () => {
     expect(resolveO11yAlertingSender({ serviceUrl: LOCAL_URL, runtime: LOCAL })).toEqual({
       kind: 'sts',
-      environment: 'staging',
+      environment: 'development',
     });
   });
 });
@@ -234,23 +234,11 @@ describe('o11y alerting client, sts', () => {
     expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_URL}/alerting/config`);
   });
 
-  test('a local process naming staging STS keeps minting from staging', async () => {
-    mockTokenGet.mockResolvedValue(TOKEN);
-    const { client } = await loadClient({
-      url: LOCAL_URL,
-      runtime: LOCAL,
-      stsUrl: STS_ISSUERS.staging,
-    });
-    await send(client, 'GET');
-    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
-    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_URL}/alerting/config`);
-  });
-
   test('a local process naming no issuer mints from its environment STS', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { client } = await loadClient({ url: LOCAL_URL, runtime: LOCAL });
     await send(client, 'GET');
-    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(LOCAL_STS_ISSUER);
     expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_URL}/alerting/config`);
   });
 

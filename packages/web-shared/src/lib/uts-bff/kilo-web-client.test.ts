@@ -3,6 +3,7 @@ import {
   BFF_PERSONAL_RESOURCE_SCOPES,
   KILO_CHAT_USE_SCOPE,
   UTS_PATS_MANAGE_SCOPE,
+  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import {
   createKiloWebClient,
@@ -24,7 +25,7 @@ async function signingKey() {
   return { status: 'ready' as const, key: { kid: 'test-kid', privateKey } };
 }
 
-function clientWith(environment: 'production' | 'development' | 'staging', fetchImpl: jest.Mock) {
+function clientWith(environment: UtsEnvironment, fetchImpl: jest.Mock) {
   return createKiloWebClient({
     environment,
     issuer: PRODUCTION_ISSUER,
@@ -191,9 +192,9 @@ it('names the local Kilo Chat origin in development', async () => {
   expect(sent?.get('resource')).toBe('http://localhost:8808');
 });
 
-it.each(['production', 'staging'] as const)('refuses Native Remote minting in %s', async env => {
+it('refuses Native Remote minting in production', async () => {
   const fetchImpl = jest.fn();
-  const outcome = await clientWith(env, fetchImpl).mintAccountToken(HANDLE, {
+  const outcome = await clientWith('production', fetchImpl).mintAccountToken(HANDLE, {
     scope: 'session-sync:grants.exchange',
   });
   expect(outcome).toMatchObject({ kind: 'failed', error: 'invalid_target' });
@@ -227,15 +228,6 @@ it('keeps account credentials on the issuer resource', async () => {
     scope: UTS_PATS_MANAGE_SCOPE,
   });
   expect(sent?.get('resource')).toBe(PRODUCTION_ISSUER);
-});
-
-it('refuses the chat target where the environment table names no Kilo Chat origin', async () => {
-  const fetchImpl = jest.fn();
-  const outcome = await clientWith('staging', fetchImpl).mintAccountToken(HANDLE, {
-    scope: KILO_CHAT_USE_SCOPE,
-  });
-  expect(outcome).toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
-  expect(fetchImpl).not.toHaveBeenCalled();
 });
 
 it('mints the Event subscription scope for the canonical Event Service resource', async () => {
@@ -289,14 +281,6 @@ describe.each([
       clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
     ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
   });
-
-  it('refuses before calling the issuer where no resource is registered', async () => {
-    const fetchImpl = jest.fn();
-    await expect(
-      clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
-    ).resolves.toMatchObject({ kind: 'failed', error: 'invalid_target' });
-    expect(fetchImpl).not.toHaveBeenCalled();
-  });
 });
 
 it.each([
@@ -319,21 +303,6 @@ it.each([
   });
   expect(fetchImpl).toHaveBeenCalledTimes(1);
 });
-
-it.each([USER_DATA_EXPORT_DOWNLOAD_SCOPE, USER_DATA_EXPORT_DISPATCH_SCOPE])(
-  'refuses %s where the origin is not registered',
-  async scope => {
-    const fetchImpl = jest.fn();
-    await expect(
-      clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
-    ).resolves.toMatchObject({
-      kind: 'failed',
-      reason: 'refused',
-      error: 'invalid_target',
-    });
-    expect(fetchImpl).not.toHaveBeenCalled();
-  }
-);
 
 it.each([
   ['production', 'https://cloud-agent-next.kilosessions.ai', 'cloud-agent-next:sessions.read'],
@@ -370,18 +339,6 @@ it.each([
     });
   }
 );
-
-it.each([
-  'cloud-agent-next:sessions.read',
-  'cloud-agent-next:worktrees.delete-sole-session',
-  'cloud-agent-next:environment-build.read',
-] as const)('does not mint %s without a canonical Cloud Agent resource', async scope => {
-  const fetchImpl = jest.fn();
-  await expect(
-    clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
-  ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
-  expect(fetchImpl).not.toHaveBeenCalled();
-});
 
 it.each(['pages-dev:tools.use', 'uts:security.read', 'session-ingest:sessions.write'])(
   'refuses %s, which is not an account-mint scope, before calling the issuer',
@@ -437,7 +394,7 @@ it('asks for the session deadline and parses it', async () => {
   expect(sent[1]?.get('include_session_deadline')).toBe('true');
 });
 
-it('reports a mint without the required session deadline as malformed', async () => {
+it('accepts a mint from an issuer rolled back before it sends the session deadline', async () => {
   const fetchImpl = jest.fn(async () =>
     Response.json(
       {
@@ -454,10 +411,8 @@ it('reports a mint without the required session deadline as malformed', async ()
       scope: KILO_CHAT_USE_SCOPE,
     })
   ).resolves.toEqual({
-    kind: 'failed',
-    reason: 'malformed_response',
-    error: null,
-    httpStatus: 200,
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: null },
   });
 });
 

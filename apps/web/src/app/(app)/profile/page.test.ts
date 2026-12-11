@@ -110,6 +110,31 @@ describe('ProfilePage', () => {
     expect(mockGetCustomerInfo).not.toHaveBeenCalled();
   });
 
+  it('resolves a fresh card reference when the guard, not the auth read, supplies the user', async () => {
+    const user = { id: 'fallback-user' };
+    mockCredentialIssuance.mockResolvedValue({ user: null });
+    mockCredentialIssuanceOrRedirect.mockResolvedValue(user);
+    mockGetCredentialCardReference.mockResolvedValue('fresh-reference');
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
+    const { default: ProfilePage } = await import('./page');
+
+    const page = await ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+    const credentialCards: unknown[] = [];
+    function collectCards(node: React.ReactNode) {
+      if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return;
+      if (node.type === mockAccountCredentialsCard) credentialCards.push(node.props);
+      React.Children.forEach(node.props.children, collectCards);
+    }
+    collectCards(page);
+
+    expect(mockGetCredentialCardReference).toHaveBeenCalledWith('fallback-user', undefined);
+    expect(credentialCards).toEqual([expect.objectContaining({ sessionRef: 'fresh-reference' })]);
+  });
+
   it.each([undefined, 'vscode'])(
     'renders support and the UTS credential card with source %s',
     async source => {

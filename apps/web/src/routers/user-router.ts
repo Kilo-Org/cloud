@@ -9,6 +9,8 @@ import { getPaidCreditPolicyPresentation } from '@kilocode/web-shared/lib/paidCr
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import {
   enqueueUserAuthority,
+  revokeInternalReadProxyForSubjects,
+  webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
@@ -1501,10 +1503,14 @@ export const userRouter = createTRPCRouter({
           stepUp: 'api_key_reset',
           deviceSession: 'api_key_reset',
         });
-        await enqueueUserAuthority(tx, ctx.user.id, {
-          kind: 'revoke',
-          body: { actor: `user:${ctx.user.id}`, reason: 'account_reset' },
-        });
+        if (webAuthorityEnabled()) {
+          await enqueueUserAuthority(tx, ctx.user.id, {
+            kind: 'revoke',
+            body: { actor: `user:${ctx.user.id}`, reason: 'account_reset' },
+          });
+        } else {
+          await revokeInternalReadProxyForSubjects(tx, [ctx.user.id], 'permission_revoked');
+        }
         return revoked;
       });
 

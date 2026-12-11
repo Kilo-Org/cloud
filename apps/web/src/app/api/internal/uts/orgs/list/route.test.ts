@@ -30,8 +30,8 @@ type MembershipLoader = {
 
 const userIds: string[] = [];
 const organizationIds: string[] = [];
-const staging = {
-  environment: 'staging',
+const development = {
+  environment: 'development',
   issuer: 'http://localhost:3000',
   origin: 'http://localhost:3000',
 } as const;
@@ -53,7 +53,7 @@ const callJson = async (body: object) => {
 const admission = jest.mocked(verifyInternalServiceCall);
 
 beforeEach(() => {
-  admission.mockReset().mockResolvedValue({ ok: true, deployment: staging });
+  admission.mockReset().mockResolvedValue({ ok: true, deployment: development });
   const actual = jest.requireActual<MembershipLoader>(
     '@kilocode/web-shared/lib/organizations/effective-membership'
   );

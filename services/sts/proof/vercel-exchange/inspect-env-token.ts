@@ -5,7 +5,7 @@
 // `environment`, `custom_environment_id`, whether `user_id` is present, the `act` shape and the
 // `scope` value; never a token. Node 24; it imports only `lib/pass-rule.ts`, so `node` runs it as is;
 // `--cwd` is a directory linked (`vercel link`) to the proof project:
-//   node inspect-env-token.ts --cwd <dir linked to the proof project> preview production staging
+//   node inspect-env-token.ts --cwd <dir linked to the proof project> preview production proof-custom
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -96,7 +96,7 @@ const { values, positionals } = parseArgs({
 });
 if (values.cwd === undefined || positionals.length === 0) {
   throw new Error(
-    'usage: node inspect-env-token.ts --cwd <dir linked to the proof project> preview production staging'
+    'usage: node inspect-env-token.ts --cwd <dir linked to the proof project> preview production proof-custom'
   );
 }
 

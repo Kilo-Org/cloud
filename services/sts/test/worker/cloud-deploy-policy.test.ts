@@ -110,7 +110,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
       });
       expect(policy?.dynamic.map(entry => entry.grant)).toEqual(['cloudflare-deploy']);
       // Default deny: no other STS environment serves it.
-      for (const other of ['staging', 'production'] as const) {
+      for (const other of ['development', 'production'] as const) {
         if (other !== environment) expect(policyIndex.get(other, workload)).toBeNull();
       }
     }
@@ -439,7 +439,7 @@ dynamic:
   });
 
   it('keep the environment binding a workflow_run policy needs', () => {
-    expect(() => load(deployPolicy({ environments: '[staging]', environment: '' }))).toThrow(
+    expect(() => load(deployPolicy({ environments: '[development]', environment: '' }))).toThrow(
       'a github-oidc policy that accepts workflow_run must bind identity.environment'
     );
   });
@@ -548,7 +548,7 @@ dynamic:
     const policy = policyIndex.get('production', 'ci-deploy-bouncer');
     if (policy === null) throw new Error('missing Bouncer deploy policy');
     expect(
-      policyFileProblems({ ...policy, environments: ['production', 'staging'] }).join('\n')
+      policyFileProblems({ ...policy, environments: ['production', 'development'] }).join('\n')
     ).toContain('Workers Routes Write requires zone patterns');
   });
 

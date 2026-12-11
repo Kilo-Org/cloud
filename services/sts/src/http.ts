@@ -454,7 +454,6 @@ async function tokenRequest(
           channel: 'http',
           workload: caller.workload,
           identity: caller.provider,
-          ...(caller.vercelTarget === undefined ? {} : { vercelTarget: caller.vercelTarget }),
           attestationExp: caller.attestationExp,
           claims: caller.claims,
         },
@@ -503,11 +502,7 @@ async function bundleRequest(
       if (hop !== null) waitUntil(hop);
     },
     serve: (caller: VerifiedHttpCaller, body: BundleRequest) =>
-      serveBundle(env, config, caller.workload, body, {
-        channel: 'http',
-        run: caller.run,
-        vercelTarget: caller.vercelTarget,
-      }),
+      serveBundle(env, config, caller.workload, body, { channel: 'http', run: caller.run }),
     respond: bundleRouteResponse,
   });
 }
@@ -555,7 +550,6 @@ type VerifiedHttpCaller = {
   workload: string;
   provider: IdentityProvider;
   run: GithubRun | null;
-  vercelTarget?: string;
   attestationExp: number;
   claims: Record<string, string>;
 };
@@ -656,7 +650,6 @@ async function oidcRoute<Body, Result>(
     workload: outcome.workload,
     provider: outcome.provider,
     run: outcome.run,
-    ...(outcome.vercelTarget === undefined ? {} : { vercelTarget: outcome.vercelTarget }),
     attestationExp: outcome.attestationExp,
     claims: { provider: outcome.provider },
   };

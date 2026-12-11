@@ -101,7 +101,7 @@ const initialSwitch = process.env.UTS_WEB_ACCOUNT_COPY;
 const initialBrowser = process.env.UTS_BROWSER_SESSIONS;
 const admission = jest.mocked(verifyInternalServiceCall);
 const deployment = {
-  environment: 'staging',
+  environment: 'development',
   issuer: 'http://localhost:3000',
   origin: 'http://localhost:3000',
 } as const;
@@ -1301,7 +1301,7 @@ it('keeps proof and authority unchanged for an expired receipt still within the 
   ).toEqual({ source_version: 3 });
 });
 
-it("refreshes another environment's positive proof with this deployment's observation", async () => {
+it('replaces a historical staging proof with a development observation', async () => {
   const fixture = await seed('github');
   // A production copy refuses that proof first; the live sign-in is the fresh observation.
   mockMirror.mockResolvedValueOnce({
@@ -1319,7 +1319,7 @@ it("refreshes another environment's positive proof with this deployment's observ
         clientId: 'fixture-app',
         verifiedEmail: fixture.email,
         observedAt: new Date(Date.now() - 60_000).toISOString(),
-        sourceEnvironment: 'development',
+        sourceEnvironment: 'staging',
       },
     })
     .where(eq(user_auth_provider.kilo_user_id, fixture.id));
@@ -1331,7 +1331,7 @@ it("refreshes another environment's positive proof with this deployment's observ
   expect(await proofOf(fixture.id)).toMatchObject({
     verifiedEmail: fixture.email,
     clientId: 'fixture-uts-client',
-    sourceEnvironment: 'staging',
+    sourceEnvironment: 'development',
   });
 });
 

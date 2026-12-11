@@ -74,7 +74,7 @@ beforeEach(() => {
   });
   mockReadAuthority.mockResolvedValue({
     kind: 'current',
-    authority: { family: 'uts', user_id: user.id },
+    authority: { family: 'uts', user_id: user.id, generation: browserSession.generation },
     credential: `${handle}.none`,
   });
 });
@@ -125,8 +125,48 @@ it('refuses an ended browser session without sending a request', async () => {
 });
 
 it.each([
-  ['a malformed mint', { kind: 'refused', reason: 'malformed', error: null }],
-  ['a denied mint', { kind: 'refused', reason: 'denied', error: 'access_denied' }],
+  [
+    'an ended authority',
+    {
+      kind: 'ended',
+      authority: { family: 'uts', user_id: user.id, generation: browserSession.generation },
+    },
+  ],
+  [
+    'another generation',
+    {
+      kind: 'current',
+      authority: { family: 'uts', user_id: user.id, generation: randomUUID() },
+      credential: `${handle}.none`,
+    },
+  ],
+  [
+    'another handle',
+    {
+      kind: 'current',
+      authority: { family: 'uts', user_id: user.id, generation: browserSession.generation },
+      credential: `${'B'.repeat(43)}.none`,
+    },
+  ],
+] as const)('refuses %s before the mint', async (_name, authority) => {
+  mockReadAuthority.mockResolvedValue(authority);
+
+  await expect(deleteScopedSoleWorktree(ctx, input)).rejects.toMatchObject({
+    code: 'UNAUTHORIZED',
+  });
+  expect(mockRequestMint).not.toHaveBeenCalled();
+});
+
+it('refuses a binding another pepper rotated before the mint', async () => {
+  await expect(
+    deleteScopedSoleWorktree({ ...ctx, webSessionPepper: 'changed' }, input)
+  ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  expect(mockRequestMint).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['an unavailable mint', { kind: 'refused', reason: 'unavailable' }],
+  ['a denied mint', { kind: 'refused', reason: 'denied' }],
   ['a retryable mint', { kind: 'retryable', retryAfterSeconds: 3 }],
 ] as const)('answers %s as unavailable', async (_, outcome) => {
   mockRequestMint.mockResolvedValue(outcome);

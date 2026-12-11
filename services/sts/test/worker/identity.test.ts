@@ -23,7 +23,7 @@ const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const policies = loadPolicies({
   'fly-app.yaml': `
 workload: fly-app
-environments: [production, staging]
+environments: [production, development]
 identity:
   kind: fly-oidc
   org: acme
@@ -64,7 +64,7 @@ secrets: [APP_SECRET]
 `,
   'ci-commit.yaml': `
 workload: ci-commit
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: acme/repo
@@ -78,7 +78,7 @@ secrets: [APP_SECRET]
   // Two refs, each with its own workflow file: an entry admits a run on its own ref only.
   'ci-review.yaml': `
 workload: ci-review
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: acme/other
@@ -99,7 +99,7 @@ type Fixture = {
   provider: (issuer: string) => TestProvider;
 };
 
-async function fixture(environment: 'production' | 'staging'): Promise<Fixture> {
+async function fixture(environment: 'production' | 'development'): Promise<Fixture> {
   const providers = [
     await createProvider(FLY_ISSUER, STS_ISSUER),
     await createProvider(GITHUB_ISSUER, STS_ISSUER),
@@ -178,7 +178,7 @@ const GOOGLE_CLAIMS = {
 };
 
 async function googleFixture(
-  environment: 'production' | 'staging' = 'production',
+  environment: 'production' | 'development' = 'production',
   source = GOOGLE_POLICY
 ) {
   const provider = await createProvider(GOOGLE_ISSUER, STS_ISSUER);
@@ -307,8 +307,8 @@ describe('Google service-account identity', () => {
     ).toMatchObject({ status: 'verified', workload: 'runtime-renewal' });
   });
 
-  it('refuses the verified production-only workload on staging', async () => {
-    const { verify, sign } = await googleFixture('staging');
+  it('refuses the verified production-only workload on development', async () => {
+    const { verify, sign } = await googleFixture('development');
     expect(await verify(await sign())).toEqual({
       status: 'denied',
       reason: 'environment_mismatch',
@@ -609,13 +609,13 @@ describe('GitHub Actions identity', () => {
       status: 'verified',
       workload: 'ci-automation',
     });
-    const staging = await fixture('staging');
-    const commit = await signToken(staging.provider(GITHUB_ISSUER), {
+    const development = await fixture('development');
+    const commit = await signToken(development.provider(GITHUB_ISSUER), {
       ...AUTOMATION_CLAIMS,
       event_name: 'workflow_run',
       job_workflow_ref: 'acme/repo/.github/workflows/baselines.yml@refs/heads/main',
     });
-    expect(await staging.verify(commit)).toMatchObject({
+    expect(await development.verify(commit)).toMatchObject({
       status: 'verified',
       workload: 'ci-commit',
     });
@@ -732,7 +732,7 @@ describe('GitHub Actions identity', () => {
   });
 
   it('binds the ref form of the subject for a policy without an environment', async () => {
-    const { verify, provider } = await fixture('staging');
+    const { verify, provider } = await fixture('development');
     const review = {
       sub: 'repo:acme@456/other@789:ref:refs/heads/main',
       repository_id: '789',
@@ -747,8 +747,8 @@ describe('GitHub Actions identity', () => {
     });
     const withEnvironment = await signToken(provider(GITHUB_ISSUER), {
       ...review,
-      sub: 'repo:acme@456/other@789:environment:staging',
-      environment: 'staging',
+      sub: 'repo:acme@456/other@789:environment:development',
+      environment: 'development',
     });
     expect(await verify(withEnvironment)).toMatchObject({
       status: 'denied',
@@ -757,7 +757,7 @@ describe('GitHub Actions identity', () => {
   });
 
   it('admits a workflow entry only on its own ref, even when a reusable workflow is called', async () => {
-    const { verify, provider } = await fixture('staging');
+    const { verify, provider } = await fixture('development');
     const run = (ref: string, jobWorkflowRef: string) =>
       signToken(provider(GITHUB_ISSUER), {
         sub: `repo:acme@456/other@789:ref:${ref}`,
@@ -796,7 +796,7 @@ describe('GitHub Actions identity', () => {
   });
 
   it('reports an environment mismatch for a policy this deployment does not serve', async () => {
-    const { verify, provider } = await fixture('staging');
+    const { verify, provider } = await fixture('development');
     expect(await verify(await signToken(provider(GITHUB_ISSUER), GITHUB_CLAIMS))).toMatchObject({
       status: 'denied',
       reason: 'environment_mismatch',

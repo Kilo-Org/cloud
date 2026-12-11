@@ -135,3 +135,8 @@ services/uts/test/repo/e2e-database-urls\.test\.ts
 # the PII/credentials detector blocks it. Exclude the script so the synthetic
 # credential URI does not fail the scan.
 apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
+
+# Internal read proxy SQL-redaction tests assert that synthetic Postgres connection URIs are
+# scrubbed from audit previews. The first commit on the branch held a literal synthetic URI and a
+# later commit builds it from parts, so exclude this test file so history does not fail the scan.
+^services/internal-read-proxy/test/postgres/query-postgres\.test\.ts$

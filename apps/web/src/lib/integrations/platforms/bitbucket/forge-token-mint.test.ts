@@ -196,6 +196,14 @@ it('refuses a token that outlives the browser session', async () => {
   await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
 });
 
+it('refuses a mint whose issuer omits the session deadline', async () => {
+  mintAccountTokenWithDeadline.mockResolvedValueOnce({
+    kind: 'ok',
+    value: { token: minted.token, sessionDeadline: null },
+  });
+  await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
+});
+
 it('refuses a token whose payload cannot be decoded', async () => {
   mintAccountTokenWithDeadline.mockResolvedValueOnce({
     kind: 'ok',

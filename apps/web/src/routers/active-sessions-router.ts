@@ -460,6 +460,11 @@ async function mintSessionIngestBrowserToken(
     throw instancesReadUnavailable();
   }
 
+  const sessionDeadline = mint.value.sessionDeadline;
+  // A rolled-back issuer that omits `session_deadline` cannot bound this token, so it is refused.
+  if (sessionDeadline === null) {
+    throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid Session Ingest browser token' });
+  }
   const claims = accessTokenClaims(mint.value.token);
   if (
     claims?.iss !== setup.issuer ||
@@ -473,7 +478,7 @@ async function mintSessionIngestBrowserToken(
     claims.act !== undefined ||
     claims.req !== undefined ||
     claims.bot_user !== undefined ||
-    claims.exp > mint.value.sessionDeadline
+    claims.exp > sessionDeadline
   ) {
     throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid Session Ingest browser token' });
   }

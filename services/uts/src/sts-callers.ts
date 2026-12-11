@@ -1,10 +1,8 @@
 import {
-  LOCAL_STS_ISSUER,
   STS_ISSUERS,
   STS_UTS_BOT_KEY_LOOKUP,
   STS_UTS_PAT_LOOKUP,
   STS_UTS_SANDBOX_PAT_LOOKUP,
-  type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import {
   DISCORD_RUN_STREAM_PATHS,
@@ -65,7 +63,6 @@ export const STS_CALLER_WORKLOADS: Readonly<
   Record<UtsEnvironment, { exchange: readonly string[]; internal: readonly string[] }>
 > = {
   production: { exchange: exchangeActors('production'), internal: [] },
-  staging: { exchange: exchangeActors('staging'), internal: [...UTS_INTERNAL_WORKLOADS] },
   development: { exchange: exchangeActors('development'), internal: [...UTS_INTERNAL_WORKLOADS] },
 };
 
@@ -108,7 +105,6 @@ function internalAdmission(
   }
   if (discordStreamScopes.some(scope => scope === routeScope)) {
     return (
-      environment !== 'staging' &&
       tokenScope === routeScope &&
       workload ===
         (routeScope === DISCORD_RUN_STREAM_PATHS['/internal/discord-stream/issue']
@@ -117,11 +113,7 @@ function internalAdmission(
     );
   }
   if (routeScope === UTS_BOT_RUNTIME_ISSUE_SCOPE) {
-    return (
-      tokenScope === routeScope &&
-      workload === UTS_RUNTIME_DELEGATION_ACTOR &&
-      environment !== 'staging'
-    );
+    return tokenScope === routeScope && workload === UTS_RUNTIME_DELEGATION_ACTOR;
   }
   if (routeScope === UTS_WORK_GRANT_DERIVE_SCOPE) {
     return (
@@ -171,11 +163,6 @@ function internalAdmission(
       tokenScope === routeScope
     );
   }
-  // The audited git-forge migration is a production Web route: the environment's internal
-  // workload list admits `web` on every staged route, so the scope is refused here by name.
-  if (routeScope === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE && environment === 'staging') {
-    return false;
-  }
   if (STS_CALLER_WORKLOADS[environment].internal.includes(workload)) return true;
   return (
     environment === 'production' &&
@@ -183,11 +170,6 @@ function internalAdmission(
     tokenScope === routeScope &&
     (PRODUCTION_WEB_SCOPES.has(routeScope) || WEB_AUTHORITY_SCOPES.has(routeScope))
   );
-}
-
-// Local STS uses the staging token format, but has a separate loopback issuer and key set.
-function stsEnvironmentOf(environment: UtsEnvironment): StsEnvironment {
-  return environment === 'development' ? 'staging' : environment;
 }
 
 /** The STS scopes of audience `uts`: the broker exchange and every `/internal/` route. */
@@ -235,8 +217,8 @@ const RetryAfterSchema = z.coerce.number().int().positive();
 let held: { key: string; verifier: Verifier<false> } | null = null;
 
 function verifierFor(config: UtsConfig, jwks: (issuer: string) => JwksSource): Verifier<false> {
-  const environment = stsEnvironmentOf(config.environment);
-  const issuer = config.environment === 'development' ? LOCAL_STS_ISSUER : STS_ISSUERS[environment];
+  const environment = config.environment;
+  const issuer = STS_ISSUERS[environment];
   const key = `${environment}|${issuer}`;
   if (held?.key !== key) {
     held = {

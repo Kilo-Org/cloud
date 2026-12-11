@@ -18,13 +18,13 @@
     },
   ],
   "vars": {
-    "STS_ENVIRONMENT": "staging",
+    "STS_ENVIRONMENT": "development",
     "AXIOM_AUDIT_DATASET": "kilo-audit-local",
     "AXIOM_RELAY_SCRIPT": "audit-relay-local",
     "STS_ISSUER": "https://sts.sts-test.invalid",
     "MANAGER_BASE_URL": "https://manager.sts-test.invalid",
     "MANAGER_PROJECT_ID": "test-project-id",
-    "MANAGER_ENVIRONMENT_SLUG": "staging",
+    "MANAGER_ENVIRONMENT_SLUG": "development",
     "MANAGER_IDENTITY_ID": "test-identity-id",
     // Distinct from MANAGER_IDENTITY_ID: the /ci/minting read must use its own identity.
     "MINTING_MANAGER_IDENTITY_ID": "test-minting-identity-id",

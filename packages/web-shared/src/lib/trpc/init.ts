@@ -8,7 +8,10 @@ import type {
   KiloApiUtsScope,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import type { OrgPendingInteractionsGrant, UtsEnvironment } from '@kilocode/uts-contracts';
-import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  SessionCheckUnavailableError,
+  type RequestSessionMintSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { initTRPC, TRPCError } from '@trpc/server';
 import type { ProcedureType } from '@trpc/server';
 import type { User } from '@kilocode/db/schema';
@@ -143,12 +146,7 @@ export type TRPCContext = {
    * The scoped UTS browser session this request authenticated with, resolved once at the
    * boundary: a procedure mints from it without re-reading the authority or the issuer.
    */
-  utsBrowserSession?: {
-    handle: string;
-    expiresAt: number;
-    generation: string | null;
-    reservationLive: boolean;
-  };
+  utsBrowserSession?: RequestSessionMintSession;
   /** Set by the Web HTTP adapter only, after authenticating a scoped UTS browser session. */
   interactiveUtsBrowser?: true;
   /**

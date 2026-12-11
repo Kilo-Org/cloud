@@ -339,6 +339,32 @@ describe('another origin', () => {
   });
 });
 
+describe('Fetch Metadata', () => {
+  test('admits a cross-site WorkOS document navigation', async () => {
+    const response = await GET(
+      initiate(undefined, {
+        headers: { 'sec-fetch-dest': 'document', 'sec-fetch-mode': 'navigate' },
+      })
+    );
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location') ?? '').origin).toBe(ISSUER);
+  });
+
+  test('refuses an explicit subresource request before it writes anything', async () => {
+    const response = await GET(
+      initiate(undefined, {
+        headers: { 'sec-fetch-dest': 'image', 'sec-fetch-mode': 'no-cors' },
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(state).not.toHaveBeenCalled();
+    expect(authorityRead).not.toHaveBeenCalled();
+    expect(binding).not.toHaveBeenCalled();
+    expect(store).not.toHaveBeenCalled();
+  });
+});
+
 describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
   const JA4 = '  T13D1516H2_8DAAF6CAFE  ';
   const CANONICAL_JA4 = 't13d1516h2_8daaf6cafe';

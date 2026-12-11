@@ -67,7 +67,7 @@ choose; pass `null` when the header is absent, and the library refuses any PAT w
 | Input | Meaning |
 |---|---|
 | `config.audience` | This service; the one `aud` it accepts |
-| `config.environment` | The one `env` claim it accepts, from either issuer: `staging` or `production`, and `development` in a UTS-only verifier of a local UTS deployment |
+| `config.environment` | The one `env` claim it accepts, from either issuer: `production`, or `development` in a local run |
 | `config.resourceMetadataUrl` | RFC 9728 metadata URL sent in every 401 challenge; optional, and a verifier without one names no document |
 | `config.sts` | `{ issuer, jwks, scopeRegistry? }`; the registry defaults to `STS_SCOPE_REGISTRY` |
 | `config.uts` | `{ issuer, jwks, scopeRegistry, revocation, bootstrap?, pat? }` (ports below) |

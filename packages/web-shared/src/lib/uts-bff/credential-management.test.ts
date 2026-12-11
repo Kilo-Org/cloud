@@ -33,11 +33,12 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
 }));
 jest.mock('./web-browser-authority', () => ({
   readBrowserAuthority: mockBrowserAuthority,
-  browserReservationIsLive: () => false,
+  browserReservationIsLive: (authority: { reservation_live?: boolean }) =>
+    authority.reservation_live === true,
 }));
 jest.mock('./browser-session', () => ({
   ...jest.requireActual('./browser-session'),
-  browserSessionSetup: () => ({
+  existingBrowserSessionSetup: () => ({
     environment: 'development',
     appOrigin: WEB,
     issuer: UTS,
@@ -187,6 +188,22 @@ it('rejects every action from a card rendered before a replacement account signe
   }
   expect(mockMint).not.toHaveBeenCalled();
   expect(mockBrowserAuthority).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('refuses a credential when a sign-out reservation lands while the issuer authenticates', async () => {
+  mockAuth.mockImplementation(async () => {
+    // A sign-out reserved this generation while the auth read's issuer call was in flight.
+    mockBrowserAuthority.mockResolvedValue({
+      ...fixtureGeneration,
+      authority: { ...fixtureGeneration.authority, reservation_live: true },
+    });
+    return fixtureAuth;
+  });
+  const refused = await manage(request('POST', { name: 'New' }), pat, create);
+  expect(refused.status).toBe(401);
+  expect(await refused.json()).toEqual({ error: 'uts_session_stale' });
+  expect(mockMint).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -444,6 +461,20 @@ describe('manageDeviceGrants', () => {
     const stale = await manageDevices(deviceRequest('GET'), { action: 'list' });
     expect(stale.status).toBe(401);
     expect(await stale.json()).toEqual({ error: 'uts_session_stale' });
+  });
+
+  it('refuses a device revoke when a sign-out reservation lands while the issuer authenticates', async () => {
+    mockAuth.mockImplementation(async () => {
+      mockBrowserAuthority.mockResolvedValue({
+        ...fixtureGeneration,
+        authority: { ...fixtureGeneration.authority, reservation_live: true },
+      });
+      return fixtureAuth;
+    });
+    const refused = await manageDevices(deviceRequest('DELETE'), { action: 'revoke', id: KEY });
+    expect(refused.status).toBe(401);
+    expect(await refused.json()).toEqual({ error: 'uts_session_stale' });
+    expect(mockRevokeDevice).not.toHaveBeenCalled();
   });
 
   it('answers 403 invalid_origin on cross-origin requests', async () => {

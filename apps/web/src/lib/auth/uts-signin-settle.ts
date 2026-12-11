@@ -185,6 +185,9 @@ export async function deliverSnapshot(
   if (await pendingAuthority(db, subject)) return { outcome: 'retry' };
   const operator = webMirrorAccountOperator();
   if (!operator) return { outcome: 'retry' };
+  // A sign-out or authority change between the snapshot and the copy must refuse the delivery
+  // before it lands; the same check after it confirms nothing moved under the delivery.
+  if (!(await ready())) return { outcome: 'retry' };
   const { result } = await operator.deliverAccountImport(snapshot);
   if (
     result.outcome === 'unavailable' ||

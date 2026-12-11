@@ -19,6 +19,8 @@ const session = {
   reservationLive: false,
 };
 
+type MintedToken = { token: string; sessionDeadline: number | null };
+
 async function token(overrides: Record<string, unknown> = {}) {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({
@@ -38,9 +40,7 @@ async function token(overrides: Record<string, unknown> = {}) {
     .sign(SIGNING_KEY);
 }
 
-function setupWith(
-  mint: () => Promise<KiloWebOutcome<{ token: string; sessionDeadline: number }>>
-): BrowserSessionSetup {
+function setupWith(mint: () => Promise<KiloWebOutcome<MintedToken>>): BrowserSessionSetup {
   return {
     environment: 'production',
     issuer: ISSUER,
@@ -71,16 +71,29 @@ describe('mintFromRequestSession', () => {
       setup: issuedSetup(),
     });
     if (result.kind !== 'issued') throw new Error(`expected issued, got ${result.kind}`);
-    expect(result.sessionDeadline).toBe(DEADLINE);
     expect(Date.parse(result.expiresAt)).toBeGreaterThan(Date.now());
     expect(result.token).toMatch(/\./);
   });
 
-  test('refuses a missing scoped session and a live reservation before minting', async () => {
+  test('issues from an issuer that predates the session deadline answer', async () => {
+    const setup = setupWith(async () => ({
+      kind: 'ok',
+      value: { token: await token(), sessionDeadline: null },
+    }));
+    const result = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target: TARGET,
+      setup,
+    });
+    if (result.kind !== 'issued') throw new Error(`expected issued, got ${result.kind}`);
+    expect(result.token).toMatch(/\./);
+  });
+
+  test('refuses a missing scoped session before minting', async () => {
     const mint = jest.fn();
-    const setup = setupWith(
-      mint as unknown as () => Promise<KiloWebOutcome<{ token: string; sessionDeadline: number }>>
-    );
+    const setup = setupWith(mint as unknown as () => Promise<KiloWebOutcome<MintedToken>>);
     await expect(
       mintFromRequestSession({
         session: undefined,
@@ -88,16 +101,6 @@ describe('mintFromRequestSession', () => {
         webSessionId: SID,
         target: TARGET,
         setup,
-      })
-    ).resolves.toEqual({ kind: 'invalid_session' });
-    await expect(
-      mintFromRequestSession({
-        session: { ...session, reservationLive: true },
-        userId: USER,
-        webSessionId: SID,
-        target: TARGET,
-        setup,
-        refuseLiveReservation: true,
       })
     ).resolves.toEqual({ kind: 'invalid_session' });
     expect(mint).not.toHaveBeenCalled();
@@ -110,7 +113,7 @@ describe('mintFromRequestSession', () => {
     ['a delegated token', { act: { sub: 'cloud-agent-next' } }],
     ['a bot token', { bot_user: true }],
   ];
-  test.each(malformedCases)('refuses %s as malformed', async (_name, overrides) => {
+  test.each(malformedCases)('refuses %s as unavailable', async (_name, overrides) => {
     await expect(
       mintFromRequestSession({
         session,
@@ -119,7 +122,7 @@ describe('mintFromRequestSession', () => {
         target: TARGET,
         setup: issuedSetup(overrides),
       })
-    ).resolves.toEqual({ kind: 'refused', reason: 'malformed', error: null });
+    ).resolves.toEqual({ kind: 'refused', reason: 'unavailable' });
   });
 
   test('refuses a token beyond the session deadline', async () => {
@@ -129,11 +132,25 @@ describe('mintFromRequestSession', () => {
     }));
     await expect(
       mintFromRequestSession({ session, userId: USER, webSessionId: SID, target: TARGET, setup })
-    ).resolves.toEqual({ kind: 'refused', reason: 'malformed', error: null });
+    ).resolves.toEqual({ kind: 'refused', reason: 'unavailable' });
+  });
+
+  test('refuses an already-expired token before returning it', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const setup = setupWith(async () => ({
+      kind: 'ok',
+      value: {
+        token: await token({ iat: now - 120, exp: now - 60 }),
+        sessionDeadline: DEADLINE,
+      },
+    }));
+    await expect(
+      mintFromRequestSession({ session, userId: USER, webSessionId: SID, target: TARGET, setup })
+    ).resolves.toEqual({ kind: 'refused', reason: 'unavailable' });
   });
 
   test('maps UTS outcomes to the caller-facing kinds', async () => {
-    const cases: Array<[KiloWebOutcome<{ token: string; sessionDeadline: number }>, unknown]> = [
+    const cases: Array<[KiloWebOutcome<MintedToken>, unknown]> = [
       [{ kind: 'invalid_session' }, { kind: 'invalid_session' }],
       [
         { kind: 'retryable', reason: 'rate_limited', retryAfterSeconds: 7 },
@@ -141,11 +158,11 @@ describe('mintFromRequestSession', () => {
       ],
       [
         { kind: 'failed', reason: 'refused', error: 'pats_disabled', httpStatus: 403 },
-        { kind: 'refused', reason: 'denied', error: 'pats_disabled' },
+        { kind: 'refused', reason: 'denied' },
       ],
       [
         { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: 400 },
-        { kind: 'refused', reason: 'invalid_request', error: 'invalid_target' },
+        { kind: 'refused', reason: 'unavailable' },
       ],
     ];
     for (const [outcome, expected] of cases) {
@@ -159,18 +176,5 @@ describe('mintFromRequestSession', () => {
         })
       ).resolves.toEqual(expected);
     }
-  });
-
-  test('refuses an environment the caller requires', async () => {
-    await expect(
-      mintFromRequestSession({
-        session,
-        userId: USER,
-        webSessionId: SID,
-        target: TARGET,
-        setup: issuedSetup(),
-        requireEnvironment: 'staging',
-      })
-    ).resolves.toEqual({ kind: 'refused', reason: 'unavailable', error: null });
   });
 });

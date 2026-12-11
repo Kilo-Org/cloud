@@ -9,7 +9,6 @@ import { clientReturnOrigin } from '../../src/signin/form-action';
 
 const CALLBACKS: Record<UtsEnvironment, string> = {
   production: 'https://app.kilo.ai/api/auth/uts/callback',
-  staging: 'https://staging-app.kilo.ai/api/auth/uts/callback',
   development: 'http://localhost:3000/api/auth/uts/callback',
 };
 
@@ -32,7 +31,6 @@ function webRequest(redirectUri: string, extra: readonly (readonly [string, stri
 describe('clientReturnOrigin', () => {
   it.each([
     ['production', 'https://app.kilo.ai'],
-    ['staging', 'https://staging-app.kilo.ai'],
     ['development', 'http://localhost:3000'],
   ] as const)(
     'gives the registered callback origin of a %s web client request',
@@ -46,14 +44,12 @@ describe('clientReturnOrigin', () => {
     ['another path on the registered origin', 'https://app.kilo.ai/api/auth/uts/other'],
     ['a trailing slash', 'https://app.kilo.ai/api/auth/uts/callback/'],
     ['a query', 'https://app.kilo.ai/api/auth/uts/callback?next=https://evil.example'],
-    ['another environment callback', CALLBACKS.staging],
     ['the development callback', CALLBACKS.development],
   ])('gives null for a redirect URI that is not registered: %s', (_name, redirectUri) => {
     expect(clientReturnOrigin(webRequest(redirectUri), 'production')).toBeNull();
   });
 
-  it('gives null for a staging or development request whose callback is not registered there', () => {
-    expect(clientReturnOrigin(webRequest(CALLBACKS.production), 'staging')).toBeNull();
+  it('gives null for a development request whose callback is not registered there', () => {
     expect(clientReturnOrigin(webRequest(CALLBACKS.production), 'development')).toBeNull();
   });
 

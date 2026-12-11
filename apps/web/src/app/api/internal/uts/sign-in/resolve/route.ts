@@ -815,7 +815,7 @@ async function resolve(
           getLowerDomainFromEmail(snapshot.primary_email) !== input.domain
         )
           return refuse('sso_authority_mismatch');
-      } else if (sso !== null) return refuse('sso_required', ssoRequired);
+      } else if (sso !== null) return ssoRequired;
       return null;
     },
   });
@@ -825,6 +825,8 @@ async function resolve(
   if (settled.outcome === 'mailbox_unverified') {
     return 'reason' in settled ? refuse(settled.reason, mailboxUnverified) : settled;
   }
+  // A pre-copy SSO answer is a refusal too, so it reports like every other one.
+  if (settled.outcome === 'sso_required') return refuse('sso_required', ssoRequired);
   return settled;
 }
 

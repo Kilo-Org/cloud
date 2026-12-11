@@ -200,7 +200,6 @@ test('a publication rollback restores the consumed claim so reloading finishes t
     location: 'https://app.example.test/profile',
     expiresAt: '2099-01-01T00:00:00Z',
     credential: 'issuer-credential',
-    maxAge: 600,
     setCookies: [],
   };
   jest
@@ -240,7 +239,6 @@ test('a failed claim restore keeps the reservation instead of destroying both', 
         location: 'https://app.example.test/profile',
         expiresAt: '2099-01-01T00:00:00Z',
         credential: 'issuer-credential',
-        maxAge: 600,
         setCookies: [],
       };
     });
@@ -268,7 +266,6 @@ test('a second publication failure keeps the reservation a reload already owns',
         location: 'https://app.example.test/profile',
         expiresAt: '2099-01-01T00:00:00Z',
         credential: 'issuer-credential',
-        maxAge: 600,
         setCookies: [],
       };
     });
@@ -323,7 +320,6 @@ test.each(['signed_in', 'failed'] as const)('issuer %s audit carries outcome onl
             location: 'https://app.example.test/profile',
             expiresAt: '2099-01-01T00:00:00Z',
             credential: 'issuer-credential',
-            maxAge: 600,
             setCookies: [cleanup],
           }
         : {
@@ -376,7 +372,6 @@ test('a successful issuer callback writes a durable sign-in row attributed to th
         location: 'https://app.example.test/profile',
         expiresAt: '2099-01-01T00:00:00Z',
         credential: 'issuer-credential',
-        maxAge: 600,
         setCookies: [],
       };
     });

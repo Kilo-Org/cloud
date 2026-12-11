@@ -94,6 +94,7 @@ import {
   throwIfSessionCheckUnavailable,
   utsBrowserSessionEnvironment,
   utsBrowserSessionServingEnvironment,
+  type RequestSessionMintSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { createBrowserSessionSigner } from '@kilocode/web-shared/lib/uts-bff/browser-session-signer';
 import type { BrowserSessionSsoDecision } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -1005,12 +1006,7 @@ export type GetAuthResponse =
        * `expiresAt` is Unix seconds. `generation` and `reservationLive` come from the same
        * authority row, so a caller binds to the exact generation without another read.
        */
-      utsBrowserSession?: {
-        handle: string;
-        expiresAt: number;
-        generation: string | null;
-        reservationLive: boolean;
-      };
+      utsBrowserSession?: RequestSessionMintSession;
       utsRefusal?: undefined;
       utsDiscoveryChallenge?: undefined;
       utsBrowserRefusal?: undefined;
@@ -1929,6 +1925,7 @@ async function resolveKiloApiBearer(
       can_manage_credits: false,
       can_export_api_request_logs: false,
       can_export_org_usage: false,
+      can_use_internal_read_proxy: false,
     },
     userBearerFamily: 'uts',
     ...(actor === null &&
@@ -1984,7 +1981,7 @@ async function withUtsDiscoveryChallenge(
 
 /** The UTS browser session cookie under each environment's name, read here or not. */
 const UTS_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set(
-  (['production', 'staging', 'development'] satisfies UtsEnvironment[]).map(
+  (['production', 'development'] satisfies UtsEnvironment[]).map(
     environment => browserSessionCookieNames(environment).session
   )
 );

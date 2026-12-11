@@ -12,7 +12,7 @@ describe('the cron starting the relays', () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       // Objects named for another environment than the Worker's refuse to run.
-      await startRelays(env, { ...config, environment: 'staging' });
+      await startRelays(env, { ...config, environment: 'production' });
       const notStarted = errors.mock.calls
         .map(([line]) => String(line))
         .filter(line => line.startsWith('{"event":"uts.audit_relay.not_started"'))
@@ -185,7 +185,7 @@ describe('audit relay objects', () => {
     await expect(stub.wake()).resolves.toBeUndefined();
     const alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
     expect(alarm).toBeNull();
-    const other = env.UTS_AUDIT_RELAY_DO.getByName('staging:audit-relay:1');
+    const other = env.UTS_AUDIT_RELAY_DO.getByName('production:audit-relay:1');
     expect(await other.ensureStarted()).toBe(false);
   });
 

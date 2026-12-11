@@ -46,8 +46,8 @@ const provider = {
 };
 
 const organizationIds: string[] = [];
-const staging = {
-  environment: 'staging',
+const development = {
+  environment: 'development',
   issuer: 'http://localhost:3000',
   origin: 'http://localhost:3000',
 } as const;
@@ -109,7 +109,7 @@ function resetProvider() {
 }
 
 beforeEach(() => {
-  deployment.mockReset().mockResolvedValue({ ok: true, deployment: staging });
+  deployment.mockReset().mockResolvedValue({ ok: true, deployment: development });
   mockWorkos.mockReset().mockResolvedValue(workosClient);
   mockGetConnection.mockReset();
   mockListConnections.mockReset();

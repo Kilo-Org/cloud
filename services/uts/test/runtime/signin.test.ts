@@ -2723,15 +2723,6 @@ describe('one-time tickets', () => {
     }
     expect(none.calls).toEqual([]);
 
-    // Staging runs no Cloud Agent Next: refused before the statement, and not as an ended grant.
-    const staging = {
-      ...none.deps,
-      config: { ...none.deps.config, environment: 'staging' as const },
-    };
-    const absent = await handleTicketIssue(await issueRequest(stream), staging);
-    expect([absent.status, await errorOf(absent)]).toEqual([400, 'invalid_request']);
-    expect(none.calls).toEqual([]);
-
     const elapsed = fakeTickets({
       issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 500) }),
     });
@@ -2828,14 +2819,13 @@ describe('one-time tickets', () => {
     expect(store.calls).toEqual([]);
   });
 
-  it('list cloud-agent-next in production and staging and Session Sync in production, for their own audiences', async () => {
+  it('list cloud-agent-next and Session Sync in production, for their own audiences', async () => {
     const audiences = ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'];
     expect(TICKET_REDEEMERS.production).toEqual({
       'cloud-agent-next': audiences,
       'session-sync': ['session-sync-live'],
     });
-    expect(TICKET_REDEEMERS.staging).toEqual({ 'cloud-agent-next': audiences });
-    for (const environment of ['production', 'staging'] as const) {
+    for (const environment of ['production'] as const) {
       const refused = fakeTickets();
       const deps = { ...refused.deps, config: { ...config, environment } };
       for (const [caller, audience] of [

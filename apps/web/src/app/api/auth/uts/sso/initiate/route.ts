@@ -45,6 +45,17 @@ function idpConnectionId(params: URLSearchParams): string | null {
     : null;
 }
 
+/**
+ * Whether the request's Fetch Metadata, when the browser sent it, describes a top-level document
+ * navigation. A WorkOS tile click redirects here as one. An explicit subresource request (an
+ * image, a script, a fetch) is never a sign-in arrival and must start nothing.
+ */
+function isDocumentNavigation(request: Request): boolean {
+  const dest = request.headers.get('sec-fetch-dest');
+  const mode = request.headers.get('sec-fetch-mode');
+  return (dest === null || dest === 'document') && (mode === null || mode === 'navigate');
+}
+
 /** The legacy Enterprise SSO page: where this deployment signs in until UTS serves it. */
 function signInPage(setup: { appOrigin: string } | null): Response {
   const origin = setup?.appOrigin ?? APP_URL;
@@ -79,7 +90,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   // No UTS browser sign-in in this deployment (off, or an emergency rollback): the app's
   // Enterprise SSO page signs the employee in, on the canonical app origin (never the Host).
   if (setup === null) return signInPage(null);
-  if (!isAppOriginRequest(setup, request, new URL(request.url))) {
+  if (!isAppOriginRequest(setup, request, new URL(request.url)) || !isDocumentNavigation(request)) {
     return browserSessionResponse({
       status: 403,
       html: {

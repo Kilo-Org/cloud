@@ -30,7 +30,6 @@ export const MANAGER_IDENTITIES: Readonly<Record<UtsEnvironment, ManagerIdentity
     identityId: '35559137-4dbb-466e-9673-1d9ecd3d3ec5',
     environmentSlug: 'production',
   },
-  staging: { identityId: '49efdbc2-f186-4ae0-ba06-941d4b311b21', environmentSlug: 'staging' },
   development: {
     identityId: '00000000-0000-4000-8000-000000000000',
     environmentSlug: 'development',
@@ -59,7 +58,7 @@ export function managerLoginClaims(config: UtsConfig): ManagerLoginClaims {
 }
 
 /**
- * The manager this environment logs in to. Staging and production always use Infisical Cloud;
+ * The manager this environment logs in to. Production always uses Infisical Cloud;
  * development uses `MANAGER_BASE_URL`, a local stand-in, and has no manager without it.
  */
 export function managerConfig(config: UtsConfig): ManagerConfig | null {

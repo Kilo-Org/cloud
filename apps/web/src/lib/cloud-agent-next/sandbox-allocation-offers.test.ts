@@ -192,8 +192,7 @@ it.each([
 });
 
 it.each([
-  ['a malformed mint', { kind: 'refused', reason: 'malformed', error: null }],
-  ['an invalid request', { kind: 'refused', reason: 'invalid_request', error: 'invalid_scope' }],
+  ['an unavailable mint', { kind: 'refused', reason: 'unavailable' }],
   ['a retryable mint', { kind: 'retryable', retryAfterSeconds: 3 }],
 ] as const)('never forwards a bearer after %s', async (_, outcome) => {
   mockRequestMint.mockResolvedValue(outcome);

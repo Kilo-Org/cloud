@@ -12,6 +12,7 @@ import {
   captureDeletedUserAuthority,
   enqueueUserAuthority,
   providerRemovalEvent,
+  revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -1687,6 +1688,11 @@ export async function anonymizeCloudUserData(
     .where(eq(custom_llm_data_consents.user_numeric_id, user.user_numeric_id));
   await scrubUtsAccountImport(tx, userId);
 
+  // Revoke any active internal-read-proxy tokens BEFORE clearing `can_use_internal_read_proxy`
+  // so first-time privileged users (generation === 1) are always caught in every mode;
+  // `revokeInternalReadProxyForSubjects` deduplicates within `tx` so central hooks never double-bump.
+  await revokeInternalReadProxyForSubjects(tx, [userId], 'account_deleted');
+
   // ── 1. Anonymize the user row ────────────────────────────────────────
   await tx
     .update(kilocode_users)
@@ -1718,6 +1724,7 @@ export async function anonymizeCloudUserData(
       can_manage_credits: false,
       can_export_api_request_logs: false,
       can_export_org_usage: false,
+      can_use_internal_read_proxy: false,
       customer_source: null,
       signup_ip: null,
       external_id: null,
@@ -1725,7 +1732,6 @@ export async function anonymizeCloudUserData(
     })
     .where(eq(kilocode_users.id, userId));
 
-  // Sign-out receipts only record that the account ended its sessions; erasure removes the
   // user-linked identifiers they carry.
   await tx
     .delete(web_session_signout_attempts)

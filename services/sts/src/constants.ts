@@ -1,4 +1,8 @@
-import { STS_GITHUB_APP_RELAY, TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
+import {
+  STS_GITHUB_APP_RELAY,
+  TOKEN_CLOCK_SKEW_SECONDS,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 
 /** Refresher cadence: one read of each manager folder every four minutes (design 4.4). */
 export const REFRESH_INTERVAL_MS = 4 * 60 * 1000;
@@ -274,16 +278,6 @@ export const GITHUB_APP_TOKEN_ROW_RETENTION_MS = 60 * 60 * 1000;
 /** GitHub's expiry may lead the requested one-hour cap by this much (clock skew). */
 export const GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_MS = 2 * 60 * 1000;
 
-/**
- * Staging and production STS mint in one Cloudflare account (the single `account_id` in
- * `wrangler.jsonc`), so a token a staging policy grants can overwrite production Workers for its
- * hour. While this holds, the loader admits a `cloudflare-deploy` grant only on a GitHub identity
- * that accepts `refs/heads/main` alone, in every environment: the production gate is then `main`
- * whichever environment's policy minted the token. A separate Cloudflare account for staging (an
- * open owner decision, design Q65) would let this be false and relax the rule for staging.
- */
-export const CLOUDFLARE_ACCOUNT_SHARED_ACROSS_ENVIRONMENTS = true;
-
 /** A Cloudflare permission group a deploy grant may list, and the resource it applies to. */
 export type CloudflareDeployGroupPin = { id: string; scope: 'account' | 'zone' };
 
@@ -301,7 +295,7 @@ export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID = '28f4b596e7d643029c52498
  *   on a zone; for Kilo-Org/cloud's deploys also Queues, D1, R2 Storage, Vectorize Write and
  *   Workers AI Read and Write on the account).
  * - `allowedZones`: per STS environment, the only zones a grant of that environment may list.
- *   `kiloapps.io` is shared; the remaining zones are in production only.
+ *   A local run lists none.
  * - `scriptsWriteGroupId`: the account-wide `Workers Scripts Write` group. A scoped mint omits
  *   this group and uses `perWorkerScriptsGroup` on the selected script tags instead.
  * - `perWorkerScriptsGroup`: Cloudflare's `Individual Workers Editor` group, whose resource is
@@ -313,7 +307,7 @@ export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID = '28f4b596e7d643029c52498
 export type CloudflareDeployPins = {
   forbiddenGroupIds: readonly string[];
   allowedGroups: readonly CloudflareDeployGroupPin[];
-  allowedZones: Readonly<Record<'staging' | 'production', readonly string[]>>;
+  allowedZones: Readonly<Record<StsEnvironment, readonly string[]>>;
   scriptsWriteGroupId: string;
   perWorkerScriptsGroup: { id: string; name: string };
 };
@@ -352,7 +346,7 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     { id: 'bacc64e0f6c34fc0883a1223f938a104', scope: 'account' }, // Workers AI Write
   ],
   allowedZones: {
-    staging: ['9f7103cbcadbe93a052c120f231e8507'], // kiloapps.io
+    development: [],
     production: [
       '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
       '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai (cloud-agent-next's zone route; Igor, 2026-11-27)

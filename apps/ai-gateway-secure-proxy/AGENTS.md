@@ -10,13 +10,13 @@ functions run in `sfo1` only (`vercel.json`), via the manually triggered
   `ai-gateway-secure-proxy:request.forward`) and admits only the `ai-gateway`
   service workload. The STS issuer and `env` claim come from the deployment's
   own Vercel labels (production: `VERCEL_ENV` and `VERCEL_TARGET_ENV` both
-  `production`; staging: `VERCEL_TARGET_ENV=staging` without
-  `VERCEL_ENV=production`), never from the request or the token. A preview has
-  no STS environment. `KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN` is the canonical
+  `production`), never from the request or the token. All other Vercel targets,
+  including retired staging, have no STS environment.
+  `KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN` is the canonical
   origin, exactly `https://host[:port]` with no path, query, fragment or
   credentials; challenges name its metadata URL. A missing STS environment or
   origin answers 500. Only off Vercel,
-  `KILO_AI_GATEWAY_SECURE_PROXY_LOCAL_STS_FIXTURE=1` selects the staging
+  `KILO_AI_GATEWAY_SECURE_PROXY_LOCAL_STS_FIXTURE=1` selects the development
   issuer, with `http://localhost:3020` when no origin is set. A refusal is
   final and carries `Cache-Control: no-store`; a key-set outage answers 503
   with `Retry-After`.

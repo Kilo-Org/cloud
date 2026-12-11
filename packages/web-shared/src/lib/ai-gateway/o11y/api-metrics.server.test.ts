@@ -32,6 +32,7 @@ jest.mock('./api-metrics-sender', () => {
   };
 });
 jest.mock('@kilocode/web-shared/lib/sts-deployment', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/sts-deployment'),
   stsIssuerOfDeployment: () => 'https://sts.kiloapps.io',
 }));
 // The sender reads only a held STS token; these tests exercise the metric body, not the mint.

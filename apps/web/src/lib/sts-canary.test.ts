@@ -693,7 +693,7 @@ describe('stsCanaryVerifyTarget', () => {
 
   it.each([
     [
-      'another environment origin',
+      'the retired staging origin',
       'https://usage-ingest-staging.engineering-e11.workers.dev/usage',
     ],
     ['another host', 'https://usage-ingest.example.test/usage'],
@@ -755,22 +755,13 @@ describe('stsCanaryConfiguration', () => {
     ).toBeNull();
   });
 
-  it('refuses a discovery whose environment disagrees with the publish target', () => {
-    // A production deployment with the staging STS_URL, and the reverse.
+  it('refuses production canary configuration with a foreign issuer', () => {
     expect(
       stsCanaryConfiguration(
         productionRuntime,
         productionAppUrl,
-        'https://sts-staging.kiloapps.io',
+        'https://sts.example.test',
         productionUsageUrl
-      )
-    ).toBeNull();
-    expect(
-      stsCanaryConfiguration(
-        stagingRuntime,
-        'https://staging-app.kilo.ai',
-        productionStsUrl,
-        'https://usage-ingest-staging.engineering-e11.workers.dev/usage'
       )
     ).toBeNull();
   });

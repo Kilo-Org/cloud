@@ -84,7 +84,7 @@ export const authority: MintAuthority = {
     {
       'probe.yaml': `
 workload: probe
-environments: [staging]
+environments: [development]
 identity:
   kind: worker-binding
 secrets: []
@@ -95,7 +95,7 @@ scopes: [${audiences
 `,
       'fly-minter.yaml': `
 workload: fly-minter
-environments: [staging]
+environments: [development]
 identity:
   kind: fly-oidc
   org: acme
@@ -119,20 +119,18 @@ scopes: ['aud-1:read']
 `,
       'vercel-web.yaml': `
 workload: vercel-web
-environments: [staging]
+environments: [production]
 identity:
   kind: vercel-oidc
   teamSlug: acme
   teamId: team_Acme1
   projectId: prj_Web1
   projectName: acme-web
-  environments: [preview, { customEnvironmentId: env_Staging1 }]
+  environments: [production]
 secrets: []
 environmentGrants:
-  preview:
+  production:
     scopes: ['aud-2:read']
-  custom:env_Staging1:
-    scopes: ['aud-1:read']
 `,
     },
     { scopeRegistry: scopes }

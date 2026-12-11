@@ -46,7 +46,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-outbox', () => ({
   advanceUserAuthorityVersion: jest.fn(),
   holdsWebAuthority: jest.fn(async () => false),
 }));
-let mockEnvironment = 'staging';
+let mockEnvironment = 'development';
 let mockSwitchOff = false;
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
@@ -133,7 +133,7 @@ function replaceBrowser() {
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(requiresUtsSignOutConfirmation).mockReturnValue(true);
-  mockEnvironment = 'staging';
+  mockEnvironment = 'development';
   mockSwitchOff = false;
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
   jest.mocked(endUtsBrowserSessionsOf).mockResolvedValue(true);
@@ -267,7 +267,11 @@ test('flag-on sign-out retires a verified unscoped NextAuth session with or with
   expect(revokeWebSessions).toHaveBeenCalledWith(oldUser.id, expect.anything());
   // That browser held no UTS handle, so UTS ended the account's sessions by subject first.
   expect(endUtsBrowserSessionsOf).toHaveBeenCalledTimes(1);
-  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', oldUser.id, expect.any(String));
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith(
+    'development',
+    oldUser.id,
+    expect.any(String)
+  );
   expect(endBrowserSession).not.toHaveBeenCalled();
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
   expect(retireBrowserAuthority).not.toHaveBeenCalled();
@@ -306,7 +310,7 @@ test('an unconfirmed initial-binding rollback keeps the pepper and every cookie 
   expect(await unconfirmed.json()).toEqual({ status: 'retry' });
   expect(unconfirmed.headers.getSetCookie()).toEqual([]);
   expect(endInitialBrowserSession).not.toHaveBeenCalled();
-  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', oldUser.id, 'pepper:none');
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('development', oldUser.id, 'pepper:none');
 
   jest.mocked(endInitialBrowserSession).mockResolvedValueOnce(true);
   const confirmed = await call({ action: 'prepare', revokeAllBrowsers: true }, cookie);
@@ -354,7 +358,7 @@ test('a rollback initial binding always confirms UTS, even with the account copy
     expect(unconfirmed.status).toBe(503);
     expect(await unconfirmed.json()).toEqual({ status: 'retry' });
     expect(unconfirmed.headers.getSetCookie()).toEqual([]);
-    expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', oldUser.id, 'pepper:none');
+    expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('development', oldUser.id, 'pepper:none');
     expect(endInitialBrowserSession).not.toHaveBeenCalled();
     expect(revokeWebSessions).not.toHaveBeenCalled();
 
@@ -365,8 +369,8 @@ test('a rollback initial binding always confirms UTS, even with the account copy
     expect(confirmed.headers.getSetCookie()).toEqual(expectedCookies);
     // The retry names the same batch the first attempt committed.
     expect(jest.mocked(endUtsBrowserSessionsOf).mock.calls).toEqual([
-      ['staging', oldUser.id, 'pepper:none'],
-      ['staging', oldUser.id, 'pepper:none'],
+      ['development', oldUser.id, 'pepper:none'],
+      ['development', oldUser.id, 'pepper:none'],
     ]);
   } finally {
     if (savedSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
@@ -409,7 +413,11 @@ test('a legacy sign-out bound to another rendered account is refused before any 
     cookie
   );
   expect(own.status).toBe(200);
-  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', oldUser.id, 'pepper:pepper-a');
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith(
+    'development',
+    oldUser.id,
+    'pepper:pepper-a'
+  );
 });
 
 test('a scoped prepare bound to another rendered account issues no receipt and ends nothing', async () => {
@@ -660,9 +668,9 @@ test('a bridge sign out everywhere that rotated the pepper still needs UTS after
 
   expect((await call(commit)).status).toBe(200);
   expect(jest.mocked(endUtsBrowserSessionsOf).mock.calls).toEqual([
-    ['staging', oldUser.id, 'old-generation'],
-    ['staging', oldUser.id, 'old-generation'],
-    ['staging', oldUser.id, 'old-generation'],
+    ['development', oldUser.id, 'old-generation'],
+    ['development', oldUser.id, 'old-generation'],
+    ['development', oldUser.id, 'old-generation'],
   ]);
   expect(revokeWebSessions).toHaveBeenCalledTimes(1);
 });
@@ -907,13 +915,13 @@ test('a NextAuth-bridge sign out everywhere ends the account UTS sessions by sub
   // Both attempts name the same sign-out, so UTS can replay the batch the first one committed.
   expect(endUtsBrowserSessionsOf).toHaveBeenNthCalledWith(
     1,
-    'staging',
+    'development',
     oldUser.id,
     'old-generation'
   );
   expect(endUtsBrowserSessionsOf).toHaveBeenNthCalledWith(
     2,
-    'staging',
+    'development',
     oldUser.id,
     'old-generation'
   );

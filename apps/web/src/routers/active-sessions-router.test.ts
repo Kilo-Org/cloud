@@ -1440,6 +1440,31 @@ describe('active-sessions-router', () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
+    it('refuses a minted token whose issuer omits the session deadline', async () => {
+      const now = Math.floor(Date.now() / 1000);
+      mockReadBrowserAuthority.mockResolvedValue({
+        kind: 'current',
+        credential: `${HANDLE}.none`,
+        authority: {
+          user_id: regularUser.id,
+          family: 'uts',
+          generation: randomUUID(),
+          expires_at: new Date((now + 60) * 1000).toISOString(),
+        },
+      });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: await instancesToken({ exp: now + 600 }), sessionDeadline: null },
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'BAD_GATEWAY',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
     it('reports a refused scope or target as BAD_GATEWAY', async () => {
       mockMintAccountToken.mockResolvedValue({
         kind: 'failed',

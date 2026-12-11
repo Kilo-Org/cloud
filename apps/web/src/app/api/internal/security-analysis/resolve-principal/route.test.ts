@@ -30,7 +30,7 @@ let verifyRepository: jest.MockedFunction<typeof VerifyRepository>;
 jest.mock('@/lib/internal-api-auth', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/internal-api-auth'),
   webStsDeployment: async () => ({
-    environment: 'staging',
+    environment: 'development',
     issuer: jest.requireActual<typeof StsContracts>('@kilocode/sts-contracts').LOCAL_STS_ISSUER,
     origin: 'http://localhost:3000',
   }),
@@ -70,7 +70,7 @@ async function bearer(workload = 'uts', grantedScope = scope) {
   return `Bearer ${await new SignJWT({
     client_id: workload,
     req: workload,
-    env: 'staging',
+    env: 'development',
     scope: grantedScope,
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: 'principal-route-test' })

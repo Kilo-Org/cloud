@@ -1269,8 +1269,8 @@ export class NotificationChannelSqlDO extends NotificationChannelDO {
     if (this.migrated) return;
     const legacy = this.env.LEGACY_NOTIFICATION_CHANNEL_DO;
     if (!legacy) {
-      // No legacy channel is bound (the unit tests, and the closed staging
-      // environment), so there is nothing to copy.
+      // No legacy channel is bound (the unit tests), so there is nothing to
+      // copy.
       this.migrated = true;
       return;
     }

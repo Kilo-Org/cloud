@@ -73,7 +73,7 @@ const { handleFetch } = jest.requireActual<{
   handleFetch: (
     request: Request,
     env: {
-      STS_ENVIRONMENT: 'staging';
+      STS_ENVIRONMENT: 'development';
       USAGE_INGEST_PUBLISH_SECRET: string;
       USAGE_INGEST_ENKRYPT_QUEUE: { send: (message: unknown) => Promise<void> };
     }
@@ -82,7 +82,7 @@ const { handleFetch } = jest.requireActual<{
 const { handleQueue } = jest.requireActual<{
   handleQueue: (
     batch: { queue: string; messages: QueueMessage[]; ackAll: jest.Mock; retryAll: jest.Mock },
-    env: { USAGE_WRITER_URL: string; STS_ENVIRONMENT: 'staging'; STS: StsBinding }
+    env: { USAGE_WRITER_URL: string; STS_ENVIRONMENT: 'development'; STS: StsBinding }
   ) => Promise<void>;
 }>('../../../../services/usage-ingest/src/consume-usage');
 
@@ -123,7 +123,7 @@ async function routeFetch(input: string | URL | Request, init?: RequestInit): Pr
   }
   if (url === INGEST_URL) {
     return handleFetch(new Request(url, init), {
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
       USAGE_INGEST_ENKRYPT_QUEUE: {
         send: async message => {
@@ -240,7 +240,7 @@ describe('Exa usage fallback through the usage queue', () => {
       },
       {
         USAGE_WRITER_URL: `${WRITER_ORIGIN}/api/internal/usage/record`,
-        STS_ENVIRONMENT: 'staging',
+        STS_ENVIRONMENT: 'development',
         STS: sts.binding,
       }
     );

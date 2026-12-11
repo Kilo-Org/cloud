@@ -58,7 +58,7 @@ describe('policy files', () => {
 
   it('allows the Cloud Agent runtime grant only in production', () => {
     const policies = loadPolicies(shippedPolicySources());
-    expect(policies.get('staging', 'cloud-agent-next')).toBeNull();
+    expect(policies.get('development', 'cloud-agent-next')).toBeNull();
     expect(policies.get('production', 'cloud-agent-next')).toMatchObject({
       audiences: expect.arrayContaining(['uts']),
       scopes: expect.arrayContaining(['uts:token-exchange', 'uts:delegation-renew']),
@@ -72,7 +72,7 @@ describe('policy files', () => {
 
   it('grants the KWF refresher only the production UTS mint scope under its two Google pins', () => {
     const policies = loadPolicies({ [KWF_FILE]: KWF_SOURCE });
-    expect(policies.get('staging', KWF_WORKLOAD)).toBeNull();
+    expect(policies.get('development', KWF_WORKLOAD)).toBeNull();
     expect(policies.all()).toEqual([
       {
         workload: KWF_WORKLOAD,
@@ -220,7 +220,7 @@ describe('policy files', () => {
       }))
     );
     for (const { workload } of expectedKwf) {
-      expect(policies.get('staging', workload)).toBeNull();
+      expect(policies.get('development', workload)).toBeNull();
     }
   });
 

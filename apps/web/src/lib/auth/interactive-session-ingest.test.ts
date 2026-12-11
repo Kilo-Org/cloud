@@ -232,7 +232,7 @@ describe('sessionIngestUserCredential', () => {
   test('names the claim that failed and keeps it out of the dropped class', async () => {
     mockMintAccountToken.mockResolvedValue({
       kind: 'ok',
-      value: accessToken({ env: 'staging' }),
+      value: accessToken({ env: 'production' }),
     });
 
     const error = await failure();

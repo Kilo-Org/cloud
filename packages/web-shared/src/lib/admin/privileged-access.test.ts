@@ -50,6 +50,7 @@ describe('AdminAssurance', () => {
           canManageCredits: true,
           canExportApiRequestLogs: false,
           canExportOrgUsage: false,
+          canUseInternalReadProxy: false,
         },
       }),
       credential: 'human_bearer',
@@ -66,6 +67,7 @@ describe('AdminAssurance', () => {
       canManageCredits: true,
       canExportApiRequestLogs: false,
       canExportOrgUsage: false,
+      canUseInternalReadProxy: false,
     });
     expect(actor.action.actionClass).toBe('sensitive_write');
     expect(actor.action.inventoryId).toBe('x');

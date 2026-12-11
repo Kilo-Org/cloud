@@ -221,7 +221,7 @@ describe('the module token source', () => {
 
   it('refuses to mint when STS_URL is not the production issuer', async () => {
     mockIsProduction.mockReturnValue(true);
-    mockConfig.STS_URL = 'https://sts-staging.kiloapps.io';
+    mockConfig.STS_URL = 'https://sts.example.test';
     const fetchSpy = mockFetch(() => stsAnswer({ status: 'ok' }));
     const { getGitHubAdminStatsToken } = await importHelper();
     await expect(getGitHubAdminStatsToken()).rejects.toThrow(

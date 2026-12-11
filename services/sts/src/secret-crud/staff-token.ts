@@ -213,7 +213,7 @@ export async function verifyUtsStaffToken(
     return { ok: false, kind: 'rejected' };
   }
   // A local STS deployment runs against the development UTS, the same pairing `uts-feed-local`
-  // uses: a staging verifier would refuse every locally minted staff token.
+  // uses, whatever environment a test config names.
   const local = config.issuer === LOCAL_STS_ISSUER;
   const environment: VerifierConfig['environment'] = local ? 'development' : config.environment;
   const issuer = UTS_ENDPOINTS[environment].issuer;

@@ -162,7 +162,7 @@ export type ExportEnv = UserDataExportSecretsEnv & {
   R2_ACCOUNT_ID: string;
   R2_BUCKET_NAME: string;
   USER_DATA_EXPORT_WEB_URL?: string;
-  /** The UTS environment of this deployment: `production`, `staging` or `development`. */
+  /** The UTS environment of this deployment: `production` or `development`. */
   WORKER_ENV?: string;
   /** The UTS feed Worker's `FeedReader` entrypoint; absent until that Worker is deployed. */
   UTS_FEED?: UtsFeedBinding;

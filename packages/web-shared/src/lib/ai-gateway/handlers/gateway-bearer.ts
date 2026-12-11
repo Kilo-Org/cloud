@@ -248,6 +248,7 @@ async function getGatewayUtsAccount(
         can_manage_credits: false,
         can_export_api_request_logs: false,
         can_export_org_usage: false,
+        can_use_internal_read_proxy: false,
       },
       authFailedResponse: null,
       organizationId,

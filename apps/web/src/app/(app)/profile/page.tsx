@@ -51,7 +51,9 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
   const auth = await getUserFromSessionForCredentialIssuance();
   const user =
     auth.user ?? (await getUserFromSessionForCredentialIssuanceOrRedirect('/users/sign_in'));
-  const sessionRef = await getCredentialCardReference(user.id, auth);
+  // A failed auth read must not answer for the session: only a resolved user's own auth does, so
+  // a fallback-recovered user gets a fresh reference instead of a null one.
+  const sessionRef = await getCredentialCardReference(user.id, auth.user ? auth : undefined);
   // D54: released clients still read the legacy profile key, and a user needs self-service reset
   // to invalidate one that leaked. It stays available beside the UTS credential card.
   const legacyKiloToken = await generateApiToken(user, undefined, {

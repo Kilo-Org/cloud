@@ -82,6 +82,20 @@ export function sessionCheckResponseHeaders(errors: readonly TRPCError[]): Recor
 export type BrowserSessionCookieNames = { session: string; transaction: string };
 
 /**
+ * The scoped UTS session facts a request's auth read already resolved: the opaque handle, its hard
+ * expiry in Unix seconds, the authority generation it was read from, and whether that generation
+ * still holds a live reservation (a mutation in flight). This module defines it so the auth
+ * boundary, the tRPC context and the BFF share one shape without loading the UTS client.
+ */
+export type RequestSessionMintSession = {
+  handle: string;
+  /** Unix seconds: the hard expiry of the session the handle names. */
+  expiresAt: number;
+  generation: string | null;
+  reservationLive: boolean;
+};
+
+/**
  * Over HTTPS both cookies carry the `__Host-` prefix, so the browser accepts them only Secure, on
  * `Path=/`, without `Domain`, from a secure origin: a sibling subdomain or a plain-HTTP response
  * cannot plant or overwrite them. Local development runs on plain-HTTP localhost.

@@ -22,8 +22,8 @@ import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-
  *
  * The key is the `UTS_KILO_WEB_CLIENT_KEY` field of the web workload's STS bundle: one private JWK,
  * `kid` = `kilo-web-` plus its RFC 7638 thumbprint. During a rotation `UTS_KILO_WEB_CLIENT_KEY_NEXT`
- * stages the next key until its public half reaches UTS; this module never reads it. Production and
- * staging read the bundle only. Local development reads the same name from its environment, unless
+ * stages the next key until its public half reaches UTS; this module never reads it. Production
+ * reads the bundle only. Local development reads the same name from its environment, unless
  * `STS_URL` names the local STS.
  */
 export const KILO_WEB_CLIENT_KEY_SECRET = 'UTS_KILO_WEB_CLIENT_KEY';
@@ -166,7 +166,9 @@ function failureAnswer(error: unknown): KiloWebSigningKeyAnswer {
  * The single-entry import cache, keyed by the exact raw secret string. The secret is read on
  * every provider call, so a rotation takes effect immediately; only the thumbprint, the two
  * `importKey` calls and the sign/verify probe are skipped for an unchanged value.
- * `unavailable`/`invalid` read failures are never cached: they carry no raw string to key on.
+ * `unavailable`/`invalid` read failures are never cached: they carry no raw string to key on. An
+ * import that settles `invalid` or rejects leaves the cache too, so one transient failure never
+ * pins the key as unusable for the life of the process.
  * A mismatched value replaces the entry synchronously (before any await), so a stale in-flight
  * import for the old value can never overwrite the entry for the new one.
  */
@@ -175,9 +177,17 @@ let cachedImport: { value: string; promise: Promise<KiloWebSigningKeyAnswer> } |
 function importCached(value: string): Promise<KiloWebSigningKeyAnswer> {
   if (cachedImport?.value === value) return cachedImport.promise;
   const entry = { value, promise: importKiloWebSigningKey(value) };
-  // A rejected import (a thumbprint failure outside the guarded block) stays handled even when
-  // no caller still awaits this entry after a rotation replaced it.
-  void entry.promise.catch(() => undefined);
+  // A rejection or a non-`ready` answer is never cached: a transient import failure must not pin
+  // the key as unusable until a rotation. Evicting only the entry this call still owns means an
+  // older failure settling after a rotation leaves the rotated key in place.
+  entry.promise.then(
+    answer => {
+      if (answer.status !== 'ready' && cachedImport === entry) cachedImport = null;
+    },
+    () => {
+      if (cachedImport === entry) cachedImport = null;
+    }
+  );
   cachedImport = entry;
   return entry.promise;
 }

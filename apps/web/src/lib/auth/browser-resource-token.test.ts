@@ -50,13 +50,13 @@ function claims(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function issuedWith(overrides: Record<string, unknown> = {}, sessionDeadline?: number) {
+function issuedWith(overrides: Record<string, unknown> = {}, sessionDeadline?: number | null) {
   const tokenClaims = claims(overrides);
   const mint = jest.fn(async () => ({
     kind: 'ok',
     value: {
       token: tokenWith(tokenClaims),
-      sessionDeadline: sessionDeadline ?? tokenClaims.exp,
+      sessionDeadline: sessionDeadline === undefined ? tokenClaims.exp : sessionDeadline,
     },
   }));
   return { mint, token: tokenWith(tokenClaims), tokenClaims };
@@ -167,6 +167,17 @@ it('refuses a token that outlives the session deadline', async () => {
   });
 });
 
+it('refuses a mint whose issuer omits the session deadline', async () => {
+  const { mint } = issuedWith({}, null);
+  mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
+
+  await expect(mintBrowserResourceToken(INPUT)).resolves.toMatchObject({
+    kind: 'refused',
+    reason: 'unavailable',
+    retryAfterSeconds: 5,
+  });
+});
+
 it('refuses without a browser-session setup and never mints', async () => {
   const mint = jest.fn();
   mockBrowserSessionSetup.mockReturnValue(null);
@@ -241,7 +252,7 @@ it('rejects a token that does not name the requested scope or subject', async ()
     { req: 'cloud-agent-next' },
     { bot_user: true },
     { iss: 'https://other.example' },
-    { env: 'staging' },
+    { env: 'development' },
   ]) {
     const { mint } = issuedWith(overrides);
     mockBrowserSessionSetup.mockReturnValue(setupWith(mint));

@@ -5,12 +5,17 @@ import { resourceOriginOf } from '@kilocode/uts-contracts';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
+  decodeBrowserSessionCookie,
   existingBrowserSessionSetup,
   mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { deleteWorktreeOutputSchema } from './cloud-agent-client';
 
 const scope = 'cloud-agent-next:worktrees.delete-sole-session';
+const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
 type BrowserContext = Pick<
   TRPCContext,
@@ -39,8 +44,32 @@ export async function deleteScopedSoleWorktree(
   const origin = setup && resourceOriginOf(setup.environment, CLOUD_AGENT_NEXT_AUDIENCE);
   if (setup === null || origin === null) throw new TRPCError(unavailable);
 
+  const session = ctx.utsBrowserSession;
+  if (session === undefined) throw new TRPCError(stale);
+  // The auth boundary resolved this session, but a sign-out or a reissued binding that landed
+  // since then must still block a destructive mint: the primary authority has to name this very
+  // generation, handle and binding now.
+  const authority = await readBrowserAuthority(headersList.get('cookie'), SECURE_BROWSER);
+  if (authority.kind === 'unavailable') throw new TRPCError(unavailable);
+  if (
+    authority.kind !== 'current' ||
+    authority.authority.family !== 'uts' ||
+    authority.authority.user_id !== ctx.user.id ||
+    authority.authority.generation !== session.generation
+  ) {
+    throw new TRPCError(stale);
+  }
+  const credential = decodeBrowserSessionCookie(authority.credential);
+  if (
+    !credential ||
+    credential.handle !== session.handle ||
+    !isBrowserSessionBindingCurrent(credential.binding, webSessionPepper)
+  ) {
+    throw new TRPCError(stale);
+  }
+
   const minted = await mintFromRequestSession({
-    session: ctx.utsBrowserSession,
+    session,
     userId: ctx.user.id,
     webSessionId,
     target: { scope },

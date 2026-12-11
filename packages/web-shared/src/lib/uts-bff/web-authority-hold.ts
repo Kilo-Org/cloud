@@ -29,6 +29,7 @@ import { invalidatesWebAccountCopy } from './web-authority-events';
 import { createUtsImportReadiness } from './account-import-readiness';
 import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';
 import {
+  revokeInternalReadProxyOnAuthorityEvents,
   webAuthorityEnabled,
   withWebAuthorityWriter,
   type UserAuthorityEvent,
@@ -431,6 +432,10 @@ export async function runHeldWebAuthorityMutation<Result>(
         },
       ]);
     }
+    await revokeInternalReadProxyOnAuthorityEvents(
+      tx,
+      actual.effects.map(effect => ({ subject: mutation.subject, ...effect }))
+    );
     await tx
       .update(uts_web_authority_intents)
       .set({ phase: 'committed', due_at: sql`clock_timestamp()`, recovery_required: false })
@@ -457,27 +462,28 @@ async function claimIntent() {
     // A foreground writer must prove this same lease and prepared phase in its transaction.
     // Acquiring the row after its lease expires gives a durable, mutually exclusive abort decision.
     const lease = randomUUID();
-    const { rows } = await tx.execute(sql`
-      WITH picked AS (
-        SELECT intent_id,
-          CASE WHEN phase = 'committed' THEN 'committed' ELSE 'aborted' END AS new_phase
-        FROM ${uts_web_authority_intents}
-        WHERE due_at <= clock_timestamp()
-          AND recovery_required = false
-          AND NOT (phase = 'reserved' AND request ? 'multipart')
-        ORDER BY due_at, subject
-        LIMIT 1
-        FOR UPDATE SKIP LOCKED
-      )
-      UPDATE ${uts_web_authority_intents} AS i
-      SET phase = picked.new_phase, lease_id = ${lease}, due_at = ${foregroundLease}
-      FROM picked
-      WHERE i.intent_id = picked.intent_id
-      RETURNING i.*
-    `);
-    const claimed = rows[0] as typeof uts_web_authority_intents.$inferSelect | undefined;
-    if (claimed === undefined) return null;
-    return claimed;
+    // One ordered pick under `FOR UPDATE SKIP LOCKED` decides the row; the typed update below
+    // states its lease and terminal phase, so the claim needs no raw row cast.
+    const picked = sql`(
+      SELECT intent_id
+      FROM ${uts_web_authority_intents}
+      WHERE due_at <= clock_timestamp()
+        AND recovery_required = false
+        AND NOT (phase = 'reserved' AND request ? 'multipart')
+      ORDER BY due_at, subject
+      LIMIT 1
+      FOR UPDATE SKIP LOCKED
+    )`;
+    const [claimed] = await tx
+      .update(uts_web_authority_intents)
+      .set({
+        phase: sql`CASE WHEN ${uts_web_authority_intents.phase} = 'committed' THEN 'committed' ELSE 'aborted' END`,
+        lease_id: lease,
+        due_at: foregroundLease,
+      })
+      .where(eq(uts_web_authority_intents.intent_id, picked))
+      .returning();
+    return claimed ?? null;
   });
 }
 

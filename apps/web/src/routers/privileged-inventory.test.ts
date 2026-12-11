@@ -953,6 +953,7 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
         'session_viewer',
         'api_request_log_exporter',
         'org_usage_exporter',
+        'internal_read_proxy_user',
       ])
     );
   });

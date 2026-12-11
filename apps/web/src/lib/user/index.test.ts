@@ -5335,6 +5335,7 @@ describe('User', () => {
         can_manage_credits: true,
         can_export_api_request_logs: true,
         can_export_org_usage: true,
+        can_use_internal_read_proxy: true,
       });
       await db.insert(web_session_signout_attempts).values({
         kilo_user_id: user.id,
@@ -5388,6 +5389,7 @@ describe('User', () => {
       expect(softDeleted!.can_manage_credits).toBe(false);
       expect(softDeleted!.can_export_api_request_logs).toBe(false);
       expect(softDeleted!.can_export_org_usage).toBe(false);
+      expect(softDeleted!.can_use_internal_read_proxy).toBe(false);
       // Stripe customer ID should be preserved
       expect(softDeleted!.stripe_customer_id).toBe(user.stripe_customer_id);
     });

@@ -1,13 +1,12 @@
 # The web app (Vercel project kilocode-app). Its STS canary route mints usage-ingest:sts.canary
-# with the function's own OIDC token, exchanged for the STS audience (decision D6c). Production
-# STS serves Vercel production; staging STS serves this project's custom staging environment.
-# The Vercel development environment is never accepted. Its /api/exa route
+# with the function's own OIDC token, exchanged for the STS audience (decision D6c). STS serves
+# Vercel production only; preview, custom and development environments are never accepted. Its
+# /api/exa route
 # publishes Exa usage to usage-ingest's /exa-usage (usage-ingest:usage.publish); its security agent
 # writes API metrics to o11y (o11y:api-metrics.write), and its admin alerts router reads and
 # changes o11y's alerting configuration (o11y:alerting.read, o11y:alerting.write).
 workload: web
 environments:
-  - staging
   - production
 identity:
   kind: vercel-oidc
@@ -17,8 +16,6 @@ identity:
   projectName: kilocode-app
   environments:
     - production
-    - preview
-    - customEnvironmentId: env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b
 secrets: []
 scopes:
   - usage-ingest:sts.canary
@@ -27,8 +24,8 @@ scopes:
   - o11y:alerting.read
   - o11y:alerting.write
 # The Web verifier's revocation feed reader uses the uts-feed audience with only revocation read.
-# Custom staging already grants it for the Web proof; production grants it without enabling bearer
-# acceptance. The production D151 one-account import and read use the separate uts audience.
+# Production grants it without enabling bearer acceptance. The production D151 one-account import
+# and read use the separate uts audience.
 # Bouncer (repo Kilo-Org/bouncer) runs in production only and accepts only production STS tokens,
 # so its scopes are a production grant: the shared Bouncer client sends one token per call
 # (bouncer:decide for decide, charge-decide and release; bouncer:usage.write for usage and credit
@@ -48,7 +45,7 @@ scopes:
 # (uts:accounts.import, POST /internal/accounts/import), its existence read (uts:accounts.read,
 # POST /internal/accounts/check), the end of a user's own browser sessions when they sign out
 # everywhere (uts:browser-sessions.end, POST /internal/subjects/end-browser-sessions, reason
-# sign_out). The custom staging target grants the gated copy and Web lifecycle scopes too.
+# sign_out).
 # Each request still mints one token for its exact audience and scope.
 # Production also grants uts:grants.live.read (POST /internal/grants/live): the exact (user,
 # sid) liveness read a mobile delivery registration makes before it replaces another account's row.
@@ -63,27 +60,24 @@ scopes:
 # gives every pre-existing forge connection the same `git-forge` grant a fresh connect gets from
 # the browser, with no user action. UTS admits the `web` workload alone in production, mints only
 # the six `git-forge` scopes, and writes the grant's creation audit event in the same transaction.
-# The Web route stays inert until UTS_FORGE_GRANT_BACKFILL is `on`, and staging never grants it.
+# The Web route stays inert until UTS_FORGE_GRANT_BACKFILL is `on`.
 # The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
 # attribution and deletes one at the AI Attribution Worker, which admits only the `web` workload on
 # those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Production pins its
 # `/admin/*` routes to STS there, so the grant covers every admin route and `X-Admin-Secret` is
 # never read there. It is a production grant only, like every phase 2 C1 grant.
 # UTS_BROWSER_COHORT_KEY and UTS_KILO_WEB_CLIENT_KEY are secrets only: the browser-session cohort
-# key is read through the Web runtime reader on the exact production target and in the staging
-# custom environment, which also keeps its existing kilo-web client key grant for the staging
-# proof. Preview and development select no cohort key and hold no grant for it.
-# INTERNAL_API_SECRET is granted in staging and production: the internal API secret is read from
+# key is read through the Web runtime reader on the exact production target. Preview and
+# development select no cohort key and hold no grant for it.
+# INTERNAL_API_SECRET is granted in production: the internal API secret is read from
 # the STS bundle on the project's exact production target only
-# (packages/web-shared/src/lib/sts-secret-reader.ts, apps/web/src/production-secret-names.ts), and
-# the custom staging target keeps its environment value.
-# The four database URLs are granted in staging and production (decision D67): POSTGRES_URL, the
+# (packages/web-shared/src/lib/sts-secret-reader.ts, apps/web/src/production-secret-names.ts).
+# The four database URLs are granted in production (decision D67): POSTGRES_URL, the
 # primary (packages/db/src/database-url.ts), and the three read replica URLs of
 # packages/web-shared/src/lib/read-replicas.ts, which packages/web-shared/src/lib/drizzle.ts
-# connects with; production reads them from the STS bundle, and the custom staging target keeps
-# its environment values. A granted name that comes back `missing` is a configuration error for the
-# reader to report: a missing EU replica keeps today's behaviour and never routes EU reads to the
-# primary.
+# connects with; production reads them from the STS bundle. A granted name that comes back
+# `missing` is a configuration error for the reader to report: a missing EU replica keeps today's
+# behaviour and never routes EU reads to the primary.
 # `GITHUB_APP_PRIVATE_KEY` and `GITHUB_LITE_APP_PRIVATE_KEY` stay granted. `apps/web` still signs
 # GitHub App JWTs locally for the whole KiloConnect integration and the bot, so removing either key
 # would break installation-token minting. The exact readers are
@@ -99,7 +93,7 @@ scopes:
 # each token; until then `git-token-service` is the only *added* holder, not the replacement.
 # BOT_TOKEN_MINT_SECRET is not granted: a Vercel production deployment answers
 # `410 use_uts_bot_token` on POST /api/internal/bot-token before it reads a credential, so no
-# production Web path reads the shared mint secret; staging, previews and local development keep
+# production Web path reads the shared mint secret; previews and local development keep
 # their environment value. A rollback to the shared-secret mint must first restore and deploy this
 # grant, then restore the Web route and re-enroll `BOT_TOKEN_MINT_SECRET` in
 # `apps/web/src/production-secret-names.ts` so production reads it over STS rather than an
@@ -109,38 +103,12 @@ scopes:
 # (`apps/web/src/lib/github/sts-admin-stats-token.ts`): the admin PR counts and contributor
 # champions sync read Kilo-Org pull requests, issue comments and org members, which the Kilo
 # Maintainer installation serves with `pull_requests: read` and `members: read`. It mints at most
-# once per Web instance per hour, and no preview or staging deployment may hold it: only this
+# once per Web instance per hour, and no preview deployment may hold it: only this
 # exact production target grants it.
 #
 # The two GitHub egress audiences and scopes are production grants: installation-token GitHub
 # calls for an organization in GITHUB_EGRESS_ORG_IDS use them; a user-token flow never does.
 environmentGrants:
-  custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b:
-    scopes:
-      - usage-ingest:sts.canary
-      - usage-ingest:usage.publish
-      - o11y:api-metrics.write
-      - o11y:alerting.read
-      - o11y:alerting.write
-      - uts-feed:revocation.read
-      - uts:accounts.import
-      - uts:accounts.read
-      - uts:browser-sessions.end
-      - uts:authority.sync
-      - uts:subjects.revoke
-      - uts:device-sessions.end
-      - uts:api-credentials.revoke
-      - uts:signup-ja4.write
-    secrets:
-      - INTERNAL_API_SECRET
-      - POSTGRES_URL
-      - POSTGRES_REPLICA_US_URL
-      - POSTGRES_REPLICA_EU_URL
-      - POSTGRES_REPLICA_EU_URL_2
-      - UTS_KILO_WEB_CLIENT_KEY
-      - UTS_BROWSER_COHORT_KEY
-      - GITLAB_PROJECT_WEBHOOK_SIGNING_KEY
-      - GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY
   production:
     scopes:
       - byok-kms:envelope.create

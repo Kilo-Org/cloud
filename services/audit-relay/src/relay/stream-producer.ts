@@ -17,9 +17,9 @@ import {
  * services/sts/test/repo enforces the grants). A batch must belong to its queue's producer and
  * environment before any stream sees it:
  *
- * * `kilo-audit-uts[-staging|-local]`: only `uts:<environment>:<0-7>`, one of the 8 UTS audit
+ * * `kilo-audit-uts[-local]`: only `uts:<environment>:<0-7>`, one of the 8 UTS audit
  *   shards, with every event `source` equal to `kilo:uts:<environment>`;
- * * `kilo-audit[-staging|-local]`: only `sts:<environment>:<rest>` with `kilo:sts:<environment>`;
+ * * `kilo-audit[-local]`: only `sts:<environment>:<rest>` with `kilo:sts:<environment>`;
  * * Credential issuance has a separate queue, DLQ and exact stream for each enrolled producer.
  *
  * A dead-letter queue (`<queue>-dlq`) names the same producer as its queue.
@@ -27,7 +27,7 @@ import {
 
 type Producer = {
   kind: 'uts' | 'sts' | 'internal-read-proxy';
-  environment: 'production' | 'staging' | 'development';
+  environment: 'production' | 'development';
   deployment: AuditEnvironment;
 };
 
@@ -38,11 +38,7 @@ export const CREDENTIAL_ISSUANCE_QUEUES = {
     web: 'kilo-audit-credential-issuance-web',
     uts: 'kilo-audit-credential-issuance-uts',
   },
-  staging: {
-    web: 'kilo-audit-credential-issuance-web-staging',
-    uts: 'kilo-audit-credential-issuance-uts-staging',
-  },
-  local: {
+  development: {
     web: 'kilo-audit-credential-issuance-web-local',
     uts: 'kilo-audit-credential-issuance-uts-local',
   },
@@ -50,7 +46,7 @@ export const CREDENTIAL_ISSUANCE_QUEUES = {
 
 type ReceiptQueue = { producer: 'web' | 'uts'; deployment: AuditEnvironment };
 const RECEIPT_QUEUES = new Map<string, ReceiptQueue>();
-for (const deployment of ['production', 'staging', 'local'] as const) {
+for (const deployment of ['production', 'development'] as const) {
   for (const producer of ['web', 'uts'] as const) {
     const queue = CREDENTIAL_ISSUANCE_QUEUES[deployment][producer];
     const identity = { producer, deployment };
@@ -123,20 +119,18 @@ export function isInternalReadProxyDelivery(queue: string, batch: unknown): bool
 
 const QUEUE_PRODUCERS: ReadonlyMap<string, Producer> = new Map([
   ['kilo-audit', { kind: 'sts', environment: 'production', deployment: 'production' }],
-  ['kilo-audit-staging', { kind: 'sts', environment: 'staging', deployment: 'staging' }],
-  ['kilo-audit-local', { kind: 'sts', environment: 'staging', deployment: 'local' }],
+  ['kilo-audit-local', { kind: 'sts', environment: 'development', deployment: 'development' }],
   ['kilo-audit-uts', { kind: 'uts', environment: 'production', deployment: 'production' }],
-  ['kilo-audit-uts-staging', { kind: 'uts', environment: 'staging', deployment: 'staging' }],
   // The local UTS runs as `development` (`services/uts/wrangler.dev.jsonc`) and names that
   // environment in its streams and sources.
-  ['kilo-audit-uts-local', { kind: 'uts', environment: 'development', deployment: 'local' }],
+  ['kilo-audit-uts-local', { kind: 'uts', environment: 'development', deployment: 'development' }],
   [
     'kilo-audit-internal-read-proxy',
     { kind: 'internal-read-proxy', environment: 'production', deployment: 'production' },
   ],
   [
     'kilo-audit-internal-read-proxy-local',
-    { kind: 'internal-read-proxy', environment: 'development', deployment: 'local' },
+    { kind: 'internal-read-proxy', environment: 'development', deployment: 'development' },
   ],
 ]);
 
@@ -163,7 +157,7 @@ export function streamRefusal(
   const receiptQueue = RECEIPT_QUEUES.get(queue);
   if (receiptQueue !== undefined) {
     if (deployment !== receiptQueue.deployment) return 'environment_mismatch';
-    const environment = deployment === 'local' ? 'development' : deployment;
+    const environment = deployment;
     if (batch.stream !== `${CREDENTIAL_ISSUANCE_STREAM}${environment}:${receiptQueue.producer}`) {
       return 'stream_not_allowed';
     }

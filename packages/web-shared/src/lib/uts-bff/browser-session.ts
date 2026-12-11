@@ -32,6 +32,7 @@ import {
   utsBrowserSessionEnvironment,
   utsBrowserSessionServingEnvironment,
   type BrowserSessionCookieNames,
+  type RequestSessionMintSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   createKiloWebClient,
@@ -173,28 +174,12 @@ export function existingBrowserSessionSetup(
   return browserSessionSetup(runtime, fetchImpl, 'existing');
 }
 
-/** The scoped UTS session facts the request's auth read already resolved. */
-export type RequestSessionMintSession = {
-  handle: string;
-  /** Unix seconds: the hard expiry of the session the handle names. */
-  expiresAt: number;
-  generation: string | null;
-  reservationLive: boolean;
-};
-
 export type MintFromRequestSessionInput = {
   /** Null or absent when the request's auth was not a scoped UTS browser session. */
   session: RequestSessionMintSession | undefined;
   userId: string;
   webSessionId: string;
   target: AccountTokenTarget;
-  /**
-   * Refuse while the authority still holds a live reservation (a mutation is in flight for this
-   * generation), instead of minting from a credential the mutation may retire.
-   */
-  refuseLiveReservation?: boolean;
-  /** Refuse unless the deployment serves this issuer environment (staff tokens: production). */
-  requireEnvironment?: UtsEnvironment;
   /** The setup the caller already built; the existing-session setup is the default. */
   setup?: BrowserSessionSetup | null;
 };
@@ -202,17 +187,14 @@ export type MintFromRequestSessionInput = {
 /**
  * `issued`: the one canonical UTS account token for this session. `invalid_session`: the handle
  * names no live session (or this auth carried no scoped UTS session). `retryable`: UTS or the key
- * asked for a retry. `refused`: a clean UTS refusal, or a local failure.
+ * asked for a retry. `refused`: UTS refused the target (`denied`), or no usable token came back
+ * (`unavailable`).
  */
 export type MintFromRequestSessionOutcome =
-  | { kind: 'issued'; token: string; expiresAt: string; sessionDeadline: number }
+  | { kind: 'issued'; token: string; expiresAt: string }
   | { kind: 'invalid_session' }
   | { kind: 'retryable'; retryAfterSeconds: number | null }
-  | {
-      kind: 'refused';
-      reason: 'denied' | 'invalid_request' | 'unavailable' | 'malformed';
-      error: string | null;
-    };
+  | { kind: 'refused'; reason: 'denied' | 'unavailable' };
 
 function claimsOf(token: string) {
   try {
@@ -233,32 +215,19 @@ export async function mintFromRequestSession(
   input: MintFromRequestSessionInput
 ): Promise<MintFromRequestSessionOutcome> {
   const setup = input.setup === undefined ? existingBrowserSessionSetup() : input.setup;
-  if (
-    setup === null ||
-    (input.requireEnvironment !== undefined && setup.environment !== input.requireEnvironment)
-  ) {
-    return { kind: 'refused', reason: 'unavailable', error: null };
-  }
+  if (setup === null) return { kind: 'refused', reason: 'unavailable' };
   const session = input.session;
   if (session === undefined) return { kind: 'invalid_session' };
-  if (input.refuseLiveReservation === true && session.reservationLive) {
-    return { kind: 'invalid_session' };
-  }
   const minted = await setup.client.mintAccountTokenWithDeadline(session.handle, input.target);
   if (minted.kind === 'invalid_session') return { kind: 'invalid_session' };
   if (minted.kind === 'retryable') {
     return { kind: 'retryable', retryAfterSeconds: minted.retryAfterSeconds };
   }
   if (minted.kind !== 'ok') {
-    if (minted.httpStatus === 403) {
-      return { kind: 'refused', reason: 'denied', error: minted.error };
-    }
-    if (minted.httpStatus === 400) {
-      return { kind: 'refused', reason: 'invalid_request', error: minted.error };
-    }
-    return { kind: 'refused', reason: 'unavailable', error: minted.error };
+    return { kind: 'refused', reason: minted.httpStatus === 403 ? 'denied' : 'unavailable' };
   }
   const claims = claimsOf(minted.value.token);
+  const now = Math.floor(Date.now() / 1000);
   if (
     claims === undefined ||
     claims.iss !== setup.issuer ||
@@ -272,16 +241,18 @@ export async function mintFromRequestSession(
     claims.act !== undefined ||
     claims.req !== undefined ||
     claims.bot_user !== undefined ||
-    claims.exp > minted.value.sessionDeadline ||
+    claims.exp <= now ||
+    // An issuer rolled back before it sent `session_deadline` omits it; the BFF then bounds the
+    // token by the session's own hard expiry alone.
+    (minted.value.sessionDeadline !== null && claims.exp > minted.value.sessionDeadline) ||
     claims.exp > session.expiresAt
   ) {
-    return { kind: 'refused', reason: 'malformed', error: null };
+    return { kind: 'refused', reason: 'unavailable' };
   }
   return {
     kind: 'issued',
     token: minted.value.token,
     expiresAt: new Date(claims.exp * 1000).toISOString(),
-    sessionDeadline: minted.value.sessionDeadline,
   };
 }
 
@@ -639,9 +610,8 @@ export type BrowserCallbackOutcome =
       expiresAt: string;
       /** The bare session cookie value (`handle.pepperBinding`); publish it under the cookie name the caller uses for a scoped authority. */
       credential: string;
-      maxAge: number;
       priorHandlesToEnd?: string[];
-      /** Cleanup cookies only (transaction + retired NextAuth); the session cookie itself is `credential`/`maxAge`. */
+      /** Cleanup cookies only (transaction + retired NextAuth); the session cookie itself is `credential`, published with a lifetime the caller derives from `expiresAt`. */
       setCookies: string[];
     }
   | {
@@ -890,7 +860,6 @@ export async function completeBrowserSignIn(
     userId: admission.userId,
     expiresAt: new Date(session.expires_at * 1000).toISOString(),
     credential: `${handle}.${browserSessionPepperBinding(admission.pepper)}`,
-    maxAge,
     ...(priorHandles.length > 0 ? { priorHandlesToEnd: priorHandles } : {}),
     // Cleanup only: the caller publishes `credential` under the cookie name that matches its
     // authority, so this never serializes a bare session cookie it must drop again.

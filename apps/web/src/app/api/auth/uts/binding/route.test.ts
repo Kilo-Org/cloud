@@ -19,11 +19,16 @@ import { GET as start } from '../start/route';
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: jest.fn(),
-  startBrowserSignIn: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session');
+  const setup = jest.fn();
+  return {
+    ...actual,
+    browserSessionSetup: setup,
+    existingBrowserSessionSetup: () => setup(undefined, undefined, 'existing'),
+    startBrowserSignIn: jest.fn(),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   createBrowserBinding: jest.fn(),
@@ -32,7 +37,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 }));
 
 const origin = 'https://app.example.test';
-const serving = { appOrigin: origin, environment: 'staging' } as BrowserSessionSetup;
+const serving = { appOrigin: origin, environment: 'development' } as BrowserSessionSetup;
 const binding = 'b'.repeat(43);
 const bindingHash = createHash('sha256').update(binding).digest('hex');
 const legacy = 'next-auth.session-token=older-unscoped';

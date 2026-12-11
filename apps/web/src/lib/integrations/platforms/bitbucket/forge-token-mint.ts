@@ -121,6 +121,9 @@ export async function mintForgeAccountToken(
   if (mint.kind === 'retryable') return { kind: 'retryable' };
   if (mint.kind !== 'ok') return { kind: 'refused' };
   const sessionDeadline = mint.value.sessionDeadline;
+  // An issuer rolled back before it sent `session_deadline` omits it; without it the token could
+  // outlive the session, so the mint is refused rather than trusted.
+  if (sessionDeadline === null) return { kind: 'refused' };
 
   let claims: UtsAccessTokenClaims | undefined;
   try {

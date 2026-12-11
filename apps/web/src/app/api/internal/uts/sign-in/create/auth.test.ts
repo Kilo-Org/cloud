@@ -5,10 +5,10 @@ jest.mock('@kilocode/verify', () => ({
   ...jest.requireActual('@kilocode/verify'),
   createVerifier: () => ({ verify: (...args: unknown[]) => mockVerify(...args) }),
 }));
-// Outside Vercel this test process's STS environment is staging, which names this issuer.
+// Outside Vercel this test process's STS environment is development, which names the loopback issuer.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  STS_URL: 'https://sts-staging.kiloapps.io',
+  STS_URL: 'http://localhost:8825',
 }));
 
 const call = () =>

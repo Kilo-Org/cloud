@@ -61,7 +61,7 @@ const CLASSIFIER_PATH = '/api/v1/systemone';
 const USAGE_URL = 'http://benchmark-usage.invalid/api/internal/usage/record';
 const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 const FIXTURE_JWKS_URL = `${LOCAL_STS_ISSUER}/.well-known/jwks.json`;
-const FIXTURE_STS_ENVIRONMENT = 'staging';
+const FIXTURE_STS_ENVIRONMENT = 'development';
 const MAX_BODY_BYTES = 64 * 1000 * 1000;
 
 const EGRESS_SCRIPT = `export default { fetch: (request, env) => env.BROKER.fetch(request) };`;

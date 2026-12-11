@@ -329,7 +329,7 @@ describe('reads', () => {
 
   it('never serves one environment the key set read for another', async () => {
     const mint = mintBinding(async () => okAnswer());
-    await get(mint, T0, 'staging');
+    await get(mint, T0, 'development');
     await get(mint, T0 + 1, 'production');
     expect(mint.calls).toBe(2);
   });

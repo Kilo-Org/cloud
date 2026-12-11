@@ -57,11 +57,17 @@ const params: ApiMetricsParams = {
 };
 
 const runtimeNames = [
+  'VERCEL',
   'VERCEL_ENV',
   'VERCEL_TARGET_ENV',
   'O11Y_KILO_GATEWAY_CLIENT_SECRET',
 ] as const;
-type Runtime = Partial<Record<(typeof runtimeNames)[number], string>>;
+type Runtime = {
+  VERCEL?: '1';
+  VERCEL_ENV?: string;
+  VERCEL_TARGET_ENV?: string;
+  O11Y_KILO_GATEWAY_CLIENT_SECRET?: string;
+};
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
 const originalFetch = globalThis.fetch;
 const mockFetch = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
@@ -70,6 +76,7 @@ function setRuntime(values: Runtime): void {
   for (const name of runtimeNames) {
     const value = values[name];
     if (value === undefined) delete process.env[name];
+    else if (name === 'VERCEL') process.env.VERCEL = value === '1' ? '1' : undefined;
     else process.env[name] = value;
   }
 }
@@ -176,6 +183,7 @@ describe('api metrics sender resolution', () => {
     ['a preview', PREVIEW],
     ['production with another target', { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'staging' }],
     ['Vercel development', { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' }],
+    ['a Vercel runtime with no deployment labels', { VERCEL: '1' }],
   ])('is production only: %s sends nothing', (_name, runtime) => {
     expect(resolveApiMetricsSender({ url, runtime })).toEqual({
       kind: 'off',
@@ -183,12 +191,12 @@ describe('api metrics sender resolution', () => {
     });
   });
 
-  test('a process outside Vercel maps to staging STS and the local o11y origin', () => {
+  test('a process outside Vercel maps to development STS and the local o11y origin', () => {
     const local = new URL(`${LOCAL_URL}/ingest/api-metrics`);
     expect(resolveApiMetricsSender({ url: local, runtime: LOCAL })).toEqual({
       kind: 'sts',
       url: local,
-      environment: 'staging',
+      environment: 'development',
     });
     expect(resolveApiMetricsSender({ url, runtime: LOCAL })).toEqual({
       kind: 'misconfigured',
@@ -249,29 +257,18 @@ describe('api metrics sender, sts', () => {
     expect(sentTarget()).toBe(`${LOCAL_URL}/ingest/api-metrics`);
   });
 
-  test('a local process naming staging STS keeps minting from staging', async () => {
-    mockTokenGet.mockResolvedValue(TOKEN);
-    const { sender } = await loadSender({
-      url: LOCAL_URL,
-      runtime: LOCAL,
-      stsUrl: STS_ISSUERS.staging,
-    });
-    sender.emitApiMetrics(params);
-    await runDeferred();
+  test.each(['', 'https://sts.example.test'])(
+    'a local process with STS_URL=%j mints only from loopback',
+    async stsUrl => {
+      mockTokenGet.mockResolvedValue(TOKEN);
+      const { sender } = await loadSender({ url: LOCAL_URL, runtime: LOCAL, stsUrl });
+      sender.emitApiMetrics(params);
+      await runDeferred();
 
-    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
-    expect(sentTarget()).toBe(`${LOCAL_URL}/ingest/api-metrics`);
-  });
-
-  test('a local process naming no issuer mints from its environment STS', async () => {
-    mockTokenGet.mockResolvedValue(TOKEN);
-    const { sender } = await loadSender({ url: LOCAL_URL, runtime: LOCAL });
-    sender.emitApiMetrics(params);
-    await runDeferred();
-
-    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
-    expect(sentTarget()).toBe(`${LOCAL_URL}/ingest/api-metrics`);
-  });
+      expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(LOCAL_STS_ISSUER);
+      expect(sentTarget()).toBe(`${LOCAL_URL}/ingest/api-metrics`);
+    }
+  );
 
   test('Vercel production never mints from the loopback issuer', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);

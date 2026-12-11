@@ -63,14 +63,14 @@ it.each([{ mode: 'production', env: undefined }])(
             env,
             vars: {
               USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
-              STS_ENVIRONMENT: 'staging',
+              STS_ENVIRONMENT: 'development',
             },
             secrets: {
               USAGE_INGEST_PUBLISH_SECRET: 'local-publisher',
               USAGE_WRITER_PROTECTION_BYPASS: 'local-bypass',
             },
           },
-          stsStandIn(env),
+          stsStandIn(),
         ],
       });
       harness = server;

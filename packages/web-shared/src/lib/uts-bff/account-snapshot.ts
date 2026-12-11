@@ -162,7 +162,7 @@ function continuityProofFor(stored: unknown): ContinuityProof | null {
     verifiedEmail: proof.verifiedEmail,
     workosConnectionId: proof.workosConnectionId ?? null,
     workosOrganizationId: proof.workosOrganizationId ?? null,
-    sourceEnvironment: proof.sourceEnvironment,
+    sourceEnvironment: proof.sourceEnvironment === 'staging' ? undefined : proof.sourceEnvironment,
     observedAt: proof.observedAt,
   };
 }

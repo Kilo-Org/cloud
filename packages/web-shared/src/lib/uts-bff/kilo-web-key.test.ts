@@ -73,15 +73,13 @@ describe('kiloWebSigningKeyProvider', () => {
     expect(await onVercel()).toEqual({ status: 'invalid' });
   });
 
-  test('deployed environments read only the bundle, never their environment', async () => {
+  test('production reads only the bundle, never its environment', async () => {
     const key = await generateKiloWebTestKey();
     const runtime = { [KILO_WEB_CLIENT_KEY_SECRET]: key.privateJwk };
-    for (const environment of ['production', 'staging'] as const) {
-      const provider = kiloWebSigningKeyProvider(environment, runtime, () =>
-        Promise.reject(new ClientError('missing'))
-      );
-      expect(await provider()).toEqual({ status: 'invalid' });
-    }
+    const missing = kiloWebSigningKeyProvider('production', runtime, () =>
+      Promise.reject(new ClientError('missing'))
+    );
+    expect(await missing()).toEqual({ status: 'invalid' });
     for (const [reason, status] of [
       ['not_granted', 'invalid'],
       ['denied', 'invalid'],
@@ -137,5 +135,75 @@ describe('kiloWebSigningKeyProvider', () => {
     expect(await provider()).toEqual({ status: 'unavailable' });
     fail = false;
     expect((await provider()).status).toBe('ready');
+  });
+
+  test('a non-ready import of a valid secret is retried instead of staying cached', async () => {
+    const key = await generateKiloWebTestKey();
+    const original = crypto.subtle.importKey;
+    const importKey = jest
+      .spyOn(crypto.subtle, 'importKey')
+      .mockImplementationOnce(async () => {
+        throw new Error('transient import failure');
+      })
+      .mockImplementation((...args: Parameters<typeof original>) =>
+        Reflect.apply(original, crypto.subtle, args)
+      );
+    try {
+      const provider = kiloWebSigningKeyProvider('production', {}, () =>
+        Promise.resolve(key.privateJwk)
+      );
+      expect(await provider()).toEqual({ status: 'invalid' });
+      const retried = await provider();
+      expect(retried.status).toBe('ready');
+      // The failed attempt, then the retry's own private and public imports.
+      expect(importKey).toHaveBeenCalledTimes(3);
+    } finally {
+      importKey.mockRestore();
+    }
+  });
+
+  test('an older import settling after a rotation leaves the rotated key cached', async () => {
+    const first = await generateKiloWebTestKey();
+    const rotated = await generateKiloWebTestKey();
+    const original = crypto.subtle.importKey;
+    const retired = Promise.withResolvers<void>();
+    const retiredImportStarted = Promise.withResolvers<void>();
+    let stallNextImport = true;
+    let current = first.privateJwk;
+    const importKey = jest
+      .spyOn(crypto.subtle, 'importKey')
+      .mockImplementation((...args: Parameters<typeof original>) => {
+        // The first import this test triggers belongs to the key it retires before settling.
+        if (stallNextImport) {
+          stallNextImport = false;
+          retiredImportStarted.resolve();
+          return retired.promise.then(() => {
+            throw new Error('the retired key failed to import');
+          });
+        }
+        return Reflect.apply(original, crypto.subtle, args);
+      });
+    try {
+      const provider = kiloWebSigningKeyProvider('production', {}, () => Promise.resolve(current));
+      const olderMint = provider();
+      await retiredImportStarted.promise;
+
+      current = rotated.privateJwk;
+      const minted = await provider();
+      if (minted.status !== 'ready') throw new Error('expected ready');
+      expect(minted.key.kid).toBe(rotated.kid);
+      const importsBefore = importKey.mock.calls.length;
+
+      // The retired key's import settles now; it must not evict the entry it no longer owns.
+      retired.resolve();
+      await expect(olderMint).resolves.toEqual({ status: 'invalid' });
+      const reused = await provider();
+      if (reused.status !== 'ready') throw new Error('expected ready');
+      expect(reused.key.kid).toBe(rotated.kid);
+      expect(importKey.mock.calls.length).toBe(importsBefore);
+    } finally {
+      retired.resolve();
+      importKey.mockRestore();
+    }
   });
 });

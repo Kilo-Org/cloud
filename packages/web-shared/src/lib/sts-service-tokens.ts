@@ -119,7 +119,7 @@ export async function stsServiceTokenWithin(
   options: StsServiceTokenWithinOptions = {}
 ): Promise<string> {
   const issuer =
-    issuerOrEnvironment === 'production' || issuerOrEnvironment === 'staging'
+    issuerOrEnvironment === 'production' || issuerOrEnvironment === 'development'
       ? STS_ISSUERS[issuerOrEnvironment]
       : issuerOrEnvironment;
   const { timeoutMs, signal } = options;

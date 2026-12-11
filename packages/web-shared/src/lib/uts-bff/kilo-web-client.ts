@@ -248,14 +248,14 @@ export type KiloWebClient = {
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
   /**
    * The same mint, with the browser session deadline (Unix seconds) the issuer capped the
-   * access token at. The issuer always sends it when `include_session_deadline` is set, which
-   * every mint here does, so a missing deadline is a malformed answer.
+   * access token at, or null when an issuer rolled back before it sent one. A missing deadline is
+   * not malformed: a deployment mid-rollback still answers this call.
    */
   mintAccountTokenWithDeadline(
     handle: string,
     target: AccountTokenTarget,
     signal?: AbortSignal
-  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number }>>;
+  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>>;
   /**
    * A 60-second single-use ticket for one service route. `resource` is the ticket's audience (the
    * route that redeems it); `resource_id` is the exact service object it opens.
@@ -284,7 +284,13 @@ export type KiloWebClient = {
   revokeDevice(handle: string, sid: string): Promise<KiloWebOutcome<null>>;
 };
 
-const BrowserMintResponseSchema = BrowserSessionTokenSchema;
+/**
+ * The `token` answer. `session_deadline` stays optional for deploy skew: an issuer rolled back
+ * before it sent the deadline ignores `include_session_deadline` and answers without it.
+ */
+const BrowserMintResponseSchema = BrowserSessionTokenSchema.extend({
+  session_deadline: z.number().int().positive().optional(),
+});
 
 /**
  * The order of a session's times, and its liveness by this server's clock. `auth_time` may be
@@ -535,7 +541,7 @@ export function createKiloWebClient(config: {
     handle: string,
     target: AccountTokenTarget,
     outerSignal?: AbortSignal
-  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number }>> {
+  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>> {
     // The one resource indicator a scope may name: its audience's service origin here. Only the
     // account-mint scopes below are minted; development fixture writes and Session Sync grant
     // exchange exist only in development.
@@ -579,7 +585,7 @@ export function createKiloWebClient(config: {
           kind: 'ok',
           value: {
             token: answer.value.access_token,
-            sessionDeadline: answer.value.session_deadline,
+            sessionDeadline: answer.value.session_deadline ?? null,
           },
         }
       : malformed();

@@ -1,8 +1,8 @@
 import 'server-only';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
-  browserSessionSetup,
   decodeBrowserSessionCookie,
+  existingBrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   isBrowserSessionBindingCurrent,
@@ -244,7 +244,7 @@ export async function enrollBotGrant(
   request: Request,
   input: Installation & { providerAccountId: string; providerInstallationId: string }
 ): Promise<'linked' | 'denied' | 'unavailable'> {
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (!setup) return 'unavailable';
   const authority = await readBrowserAuthority(
     request.headers.get('cookie'),

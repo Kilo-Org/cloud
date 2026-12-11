@@ -118,6 +118,20 @@ describe('AccountsPage', () => {
     expect(elements.some(element => element.type === mockLoginMethodsWrapper)).toBe(true);
   });
 
+  it('resolves a fresh card reference when the guard, not the auth read, supplies the user', async () => {
+    mockCredentialIssuance.mockResolvedValue({ user: null });
+    mockCredentialIssuanceOrRedirect.mockResolvedValue({
+      id: 'web-user-id',
+      google_user_email: 'user@example.com',
+    });
+    mockGetCredentialCardReference.mockResolvedValue('fresh-reference');
+    const AccountsPage = await loadPage();
+
+    await AccountsPage();
+
+    expect(mockGetCredentialCardReference).toHaveBeenCalledWith('web-user-id', undefined);
+  });
+
   it('sends a request with no session through the sign-in redirect', async () => {
     mockCredentialIssuance.mockResolvedValue({ user: null });
     mockCredentialIssuanceOrRedirect.mockRejectedValue(new Error('NEXT_REDIRECT'));

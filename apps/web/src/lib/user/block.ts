@@ -8,6 +8,7 @@ import {
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import {
   enqueueUserAuthorities,
+  revokeInternalReadProxyForSubjects,
   userAuthorityActor,
   webAuthorityEnabled,
   withWebAuthorityWriter,
@@ -16,7 +17,6 @@ import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
-
 export const ACCOUNT_BLOCK_BATCH_SIZE = 1000;
 export const unblockedUserCondition = sql`${isNull(kilocode_users.blocked_at)} AND ${isNull(kilocode_users.blocked_reason)}`;
 
@@ -110,8 +110,14 @@ async function applyBlock(tx: DrizzleTransaction, params: BlockUsersParams) {
     .where(and(params.where, unblockedUserCondition))
     .returning({ id: kilocode_users.id });
   const ids = rows.map(row => row.id);
-  if (ids.length > 0)
+  if (ids.length > 0) {
     await revokeUserSessions(tx, ids, { stepUp: 'blocked', deviceSession: 'user_blocked' });
+    // When webAuthorityEnabled() is true, enqueueUserAuthorities/runHeldWebAuthorityMutation invokes
+    // revokeInternalReadProxyOnAuthorityEvents once; when disabled, revoke directly here.
+    if (!webAuthorityEnabled()) {
+      await revokeInternalReadProxyForSubjects(tx, ids, 'account_blocked');
+    }
+  }
   return ids;
 }
 

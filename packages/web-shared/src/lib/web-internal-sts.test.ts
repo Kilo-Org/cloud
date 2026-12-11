@@ -62,7 +62,10 @@ async function withinMock(
   request: { audience: string; scope: string },
   options: { timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<string> {
-  const env = environment === 'staging' ? 'staging' : 'production';
+  const env =
+    environment === 'development' || environment === LOCAL_STS_ISSUER
+      ? 'development'
+      : 'production';
   const mint = mintedToken(env, request);
   if (options.timeoutMs === undefined && options.signal === undefined) return mint;
   // A mint that loses the race keeps running in production; never let it reject unhandled.
@@ -589,7 +592,6 @@ describe('the handoff origin pin', () => {
         tokenWait: 1_000,
       })
     ).resolves.toEqual({ kind: 'ready', header: 'authorization', value: 'Bearer sts-token' });
-    // The loopback issuer `STS_URL` names, not the deployment's staging environment.
     expect(mintedWithin).toHaveBeenCalledWith(
       LOCAL_STS_ISSUER,
       STS_WEB_USAGE_RECORD_REGION_HANDOFF,

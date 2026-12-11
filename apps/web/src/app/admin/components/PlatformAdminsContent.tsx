@@ -50,6 +50,7 @@ type PermissionValues = {
   canManageCredits: boolean;
   canExportApiRequestLogs: boolean;
   canExportOrgUsage: boolean;
+  canUseInternalReadProxy: boolean;
 };
 
 function AccountStatusBadge({ user }: { user: PlatformAdminUser }) {
@@ -196,6 +197,7 @@ export function PlatformAdminsContent() {
       canManageCredits: user.can_manage_credits,
       canExportApiRequestLogs: user.can_export_api_request_logs,
       canExportOrgUsage: user.can_export_org_usage,
+      canUseInternalReadProxy: user.can_use_internal_read_proxy,
     });
     setSuperadminAcknowledged(false);
   }
@@ -223,6 +225,10 @@ export function PlatformAdminsContent() {
       }),
       ...(permissionValues.canExportOrgUsage !== permissionTarget.can_export_org_usage && {
         canExportOrgUsage: permissionValues.canExportOrgUsage,
+      }),
+      ...(permissionValues.canUseInternalReadProxy !==
+        permissionTarget.can_use_internal_read_proxy && {
+        canUseInternalReadProxy: permissionValues.canUseInternalReadProxy,
       }),
     };
 
@@ -311,11 +317,15 @@ export function PlatformAdminsContent() {
                           {admin.can_export_org_usage && (
                             <Badge variant="secondary">Organization usage exporter</Badge>
                           )}
+                          {admin.can_use_internal_read_proxy && (
+                            <Badge variant="secondary">Read Proxy</Badge>
+                          )}
                           {!admin.is_super_admin &&
                             !admin.can_view_sessions &&
                             !admin.can_manage_credits &&
                             !admin.can_export_api_request_logs &&
-                            !admin.can_export_org_usage && (
+                            !admin.can_export_org_usage &&
+                            !admin.can_use_internal_read_proxy && (
                               <span className="text-muted-foreground text-sm">None</span>
                             )}
                         </div>
@@ -490,8 +500,8 @@ export function PlatformAdminsContent() {
                   Are you sure you want to grant platform admin access to{' '}
                   <span className="font-medium">{confirmAction.user.google_user_email}</span>? This
                   grants Base admin access to the admin console and no superadmin, session-viewer,
-                  credit-manager, API request log exporter, or organization usage exporter
-                  permissions. Their current credentials will be rotated.
+                  credit-manager, API request log exporter, organization usage exporter, or read
+                  proxy permissions. Their current credentials will be rotated.
                 </>
               ) : confirmAction ? (
                 <>
@@ -675,6 +685,34 @@ export function PlatformAdminsContent() {
                     disabled={setPermissionsMutation.isPending}
                     onCheckedChange={canExportOrgUsage =>
                       setPermissionValues(values => values && { ...values, canExportOrgUsage })
+                    }
+                  />
+                </Label>
+              </div>
+
+              <div className="flex min-h-11 items-center justify-between gap-4">
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="permission-internal-read-proxy-user">Read Proxy</Label>
+                  <p
+                    id="permission-internal-read-proxy-user-help"
+                    className="text-muted-foreground text-sm"
+                  >
+                    Mint temporary read-only internal proxy tokens (DB replica).
+                  </p>
+                </div>
+                <Label
+                  htmlFor="permission-internal-read-proxy-user"
+                  className="flex size-11 shrink-0 cursor-pointer items-center justify-center"
+                >
+                  <Switch
+                    id="permission-internal-read-proxy-user"
+                    aria-describedby="permission-internal-read-proxy-user-help"
+                    checked={permissionValues.canUseInternalReadProxy}
+                    disabled={setPermissionsMutation.isPending}
+                    onCheckedChange={canUseInternalReadProxy =>
+                      setPermissionValues(
+                        values => values && { ...values, canUseInternalReadProxy }
+                      )
                     }
                   />
                 </Label>

@@ -1952,8 +1952,13 @@ wrapper at reserve and commit; a replaced wrapper gets `409 stale`.
 `deleteWorkspaceArtifact` are `protectedProcedure` queries or mutations. They call
 `requireCurrentSessionAccess`, resolve the session's `sandboxId` and read the Sandbox DO. They
 never prepare, start or wake a sandbox. Access failures are `FORBIDDEN`, or
-`SERVICE_UNAVAILABLE` when the access lookup fails. Missing session metadata or a missing
-artifact is `NOT_FOUND`; a missing download configuration is `PRECONDITION_FAILED`.
+`SERVICE_UNAVAILABLE` when the access lookup fails. A path that fails the shared artifact path
+contract is `BAD_REQUEST` before any session or sandbox read, so a traversal, absolute or
+excluded name never reaches the Sandbox DO. The two artifact reads answer `SERVICE_UNAVAILABLE`
+with the artifacts copy for a session whose Durable Object has not registered it yet.
+`getWorkspaceArtifactDownloadUrl` answers `NOT_FOUND` for a missing artifact, and
+`deleteWorkspaceArtifact` answers `NOT_FOUND` for that not-yet-registered session. A missing
+download configuration is `PRECONDITION_FAILED`.
 
 - `listWorkspaceArtifacts` returns `{ revision, entries }`; entries carry `contentHash` and
   `updatedAt`.

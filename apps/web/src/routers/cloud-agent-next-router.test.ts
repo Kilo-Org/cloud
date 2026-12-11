@@ -114,6 +114,8 @@ const mockGetEgressAudit =
   jest.fn<(input: CloudAgentClientModule.GetEgressAuditInput) => Promise<unknown>>();
 const mockGetSessionMessagesPage = jest.fn<CloudAgentNextClient['getSessionMessagesPage']>();
 const mockListWorkspaceArtifacts = jest.fn<CloudAgentNextClient['listWorkspaceArtifacts']>();
+const mockGetWorkspaceArtifactDownloadUrl =
+  jest.fn<CloudAgentNextClient['getWorkspaceArtifactDownloadUrl']>();
 const mockCreateWorktreeChat = jest.fn<typeof CreateWorktreeChat>();
 
 const mockCancelQueuedMessage =
@@ -157,6 +159,7 @@ const mockCreateCloudAgentNextClient = jest.fn((_authToken: string) => ({
   getEgressAudit: mockGetEgressAudit,
   getSessionMessagesPage: mockGetSessionMessagesPage,
   listWorkspaceArtifacts: mockListWorkspaceArtifacts,
+  getWorkspaceArtifactDownloadUrl: mockGetWorkspaceArtifactDownloadUrl,
   cancelQueuedMessage: mockCancelQueuedMessage,
   answerQuestion: mockAnswerQuestion,
   rejectQuestion: mockRejectQuestion,
@@ -354,6 +357,10 @@ let createCaller: (ctx: {
   getSession: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
   getSessionMessagesPage: CloudAgentNextClient['getSessionMessagesPage'];
   listWorkspaceArtifacts: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
+  getWorkspaceArtifactDownloadUrl: (input: {
+    cloudAgentSessionId: string;
+    relativePath: string;
+  }) => Promise<unknown>;
   getSandboxSelectionOptions: (input: {
     devcontainer?: boolean;
   }) => Promise<SandboxSelectionCapabilities>;
@@ -686,6 +693,7 @@ describe('cloudAgentNextRouter session read failures', () => {
     mockGetSession.mockReset();
     mockGetSessionMessagesPage.mockReset();
     mockListWorkspaceArtifacts.mockReset();
+    mockGetWorkspaceArtifactDownloadUrl.mockReset();
   });
 
   it.each([
@@ -917,6 +925,147 @@ describe('cloudAgentNextRouter session read failures', () => {
     expect(body.error.message).toBe(message);
     expect(counted).toHaveLength(1);
     log.mockRestore();
+  });
+
+  describe('getWorkspaceArtifactDownloadUrl', () => {
+    function workerArtifactError(message: string, code: string, httpStatus: number) {
+      return new TRPCClientError(message, {
+        result: {
+          error: { message, code: -32603, data: { code, httpStatus } },
+        },
+      });
+    }
+
+    function countedReadLines(log: jest.SpiedFunction<typeof console.log>) {
+      return log.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.includes('session_read_unavailable'));
+    }
+
+    it('answers a missing artifact as a permanent not-found, not an internal error', async () => {
+      mockGetWorkspaceArtifactDownloadUrl.mockRejectedValueOnce(
+        workerArtifactError('Workspace artifact not found', 'NOT_FOUND', 404)
+      );
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      const thrown = await createCaller({ user })
+        .getWorkspaceArtifactDownloadUrl({
+          cloudAgentSessionId,
+          relativePath: 'missing.pdf',
+        })
+        .then(
+          () => undefined,
+          (error: unknown) => error
+        );
+
+      expect(thrown).toMatchObject({
+        code: 'NOT_FOUND',
+        message: 'Workspace artifact not found',
+      });
+      // A permanent answer is not a retryable session read.
+      expect(countedReadLines(log)).toHaveLength(0);
+      log.mockRestore();
+    });
+
+    it('keeps an older Worker session-absence answer retryable', async () => {
+      mockGetWorkspaceArtifactDownloadUrl.mockRejectedValueOnce(
+        workerArtifactError('Session not found', 'NOT_FOUND', 404)
+      );
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      const thrown = await createCaller({ user })
+        .getWorkspaceArtifactDownloadUrl({
+          cloudAgentSessionId,
+          relativePath: 'reports/weekly.pdf',
+        })
+        .then(
+          () => undefined,
+          (error: unknown) => error
+        );
+
+      expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+      expect(thrown).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Workspace artifacts are temporarily unavailable. Try again.',
+      });
+      expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+        type: 'session_read_unavailable',
+        path: 'getWorkspaceArtifactDownloadUrl',
+        causeClass: 'worker_unavailable',
+      });
+      log.mockRestore();
+    });
+
+    it('answers the Worker retryable artifacts read as the typed retryable error', async () => {
+      const message = 'Workspace artifacts are temporarily unavailable';
+      mockGetWorkspaceArtifactDownloadUrl.mockRejectedValueOnce(
+        new TRPCClientError(message, {
+          result: {
+            error: {
+              message,
+              code: -32003,
+              data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
+            },
+          },
+        })
+      );
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      const thrown = await createCaller({ user })
+        .getWorkspaceArtifactDownloadUrl({
+          cloudAgentSessionId,
+          relativePath: 'reports/weekly.pdf',
+        })
+        .then(
+          () => undefined,
+          (error: unknown) => error
+        );
+
+      expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+      expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+      expect(countedReadLines(log)).toHaveLength(1);
+      log.mockRestore();
+    });
+
+    it('answers a missing artifact as HTTP 404 instead of 500', async () => {
+      const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+      mockGetWorkspaceArtifactDownloadUrl.mockRejectedValueOnce(
+        workerArtifactError('Workspace artifact not found', 'NOT_FOUND', 404)
+      );
+      const url = new URL('http://localhost/api/trpc/getWorkspaceArtifactDownloadUrl');
+      url.searchParams.set(
+        'input',
+        JSON.stringify({ cloudAgentSessionId, relativePath: 'missing.pdf' })
+      );
+
+      const response = await fetchRequestHandler({
+        endpoint: '/api/trpc',
+        req: new Request(url),
+        router: cloudAgentNextRouter,
+        createContext: async () => ({ user }),
+      });
+
+      expect(response.status).toBe(404);
+    });
+
+    it('rejects a traversal path before the Worker call', async () => {
+      const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+      const url = new URL('http://localhost/api/trpc/getWorkspaceArtifactDownloadUrl');
+      url.searchParams.set(
+        'input',
+        JSON.stringify({ cloudAgentSessionId, relativePath: '../escape.txt' })
+      );
+
+      const response = await fetchRequestHandler({
+        endpoint: '/api/trpc',
+        req: new Request(url),
+        router: cloudAgentNextRouter,
+        createContext: async () => ({ user }),
+      });
+
+      expect(response.status).toBe(400);
+      expect(mockGetWorkspaceArtifactDownloadUrl).not.toHaveBeenCalled();
+    });
   });
 
   it('answers a spent mobile budget on the messages page retryably without reading', async () => {

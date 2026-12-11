@@ -269,13 +269,21 @@ export function sessionReadTrpcError(
  * caller that has already proven access maps the NOT_FOUND here instead of the
  * permanent not-found answer. Every answer is counted once like the other
  * mapped session read failures.
+ *
+ * A procedure whose NOT_FOUND also means "the requested item is gone" passes
+ * `workerMessage` so only the Worker's session-absence refusal is mapped here.
  */
 export function sessionReadNotRegisteredError(
   error: unknown,
   message: string,
-  record?: SessionReadFailureRecord
+  record?: SessionReadFailureRecord,
+  options?: { workerMessage?: string }
 ): SessionReadUnavailableError | undefined {
   if (!isSessionNotFoundError(error)) return undefined;
+  const workerMessage = options?.workerMessage;
+  if (workerMessage !== undefined && !(error instanceof Error && error.message === workerMessage)) {
+    return undefined;
+  }
   countSessionReadFailure(record, 'worker_unavailable');
   return new SessionReadUnavailableError(message, error);
 }

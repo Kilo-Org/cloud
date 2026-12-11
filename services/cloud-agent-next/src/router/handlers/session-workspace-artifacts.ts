@@ -124,14 +124,22 @@ async function resolveWorkspaceArtifactSandbox(
 
 function requireWorkspaceArtifactSandboxId(sandbox: WorkspaceArtifactSandbox): string {
   if (sandbox.kind === 'unregistered') {
-    // A download or delete is user-initiated after a successful list, so this
-    // keeps the existing not-found refusal rather than the list's retry copy.
+    // A delete is user-initiated after a successful list, so this keeps the
+    // existing not-found refusal. The download read answers retryably instead.
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
   if (sandbox.kind === 'retired-shared') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace artifacts are unavailable' });
   }
   return sandbox.sandboxId;
+}
+
+/** The retryable answer both artifact reads share for a not-yet-registered session. */
+function workspaceArtifactsUnavailableError(): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: SESSION_READ_UNAVAILABLE_MESSAGES.workspaceArtifacts,
+  });
 }
 
 function workspaceArtifactsFor<T>(
@@ -210,10 +218,7 @@ export function createSessionWorkspaceArtifactsHandlers() {
           if (sandbox.kind === 'unregistered') {
             // The database granted access, so preparation is still registering
             // the session in its Durable Object. The panel retries this read.
-            throw new TRPCError({
-              code: 'SERVICE_UNAVAILABLE',
-              message: SESSION_READ_UNAVAILABLE_MESSAGES.listWorkspaceArtifacts,
-            });
+            throw workspaceArtifactsUnavailableError();
           }
           if (sandbox.kind === 'retired-shared') {
             // A retired shared key can carry identifying data, and the caller's
@@ -243,14 +248,19 @@ export function createSessionWorkspaceArtifactsHandlers() {
       .output(getWorkspaceArtifactDownloadUrlOutputSchema)
       .query(({ input, ctx }) =>
         withLogTags({ source: 'getWorkspaceArtifactDownloadUrl' }, async () => {
-          const sandboxId = requireWorkspaceArtifactSandboxId(
-            await resolveWorkspaceArtifactSandbox(
-              ctx.env,
-              ctx.userId,
-              input.cloudAgentSessionId,
-              expectedSessionOrganizationId(ctx)
-            )
+          const sandbox = await resolveWorkspaceArtifactSandbox(
+            ctx.env,
+            ctx.userId,
+            input.cloudAgentSessionId,
+            expectedSessionOrganizationId(ctx)
           );
+          if (sandbox.kind === 'unregistered') {
+            // A download follows a successful list, but the session may still be
+            // registering in its Durable Object after a web-first deploy or a
+            // recently created chat. Answer the same retryable copy as the list.
+            throw workspaceArtifactsUnavailableError();
+          }
+          const sandboxId = requireWorkspaceArtifactSandboxId(sandbox);
           logger.setTags({
             userId: ctx.userId,
             sessionId: input.cloudAgentSessionId,

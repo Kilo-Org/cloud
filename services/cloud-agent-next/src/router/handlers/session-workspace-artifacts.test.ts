@@ -287,7 +287,7 @@ describe('Worker workspace artifact procedures', () => {
         harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
       ).rejects.toMatchObject({
         code: 'SERVICE_UNAVAILABLE',
-        message: SESSION_READ_UNAVAILABLE_MESSAGES.listWorkspaceArtifacts,
+        message: SESSION_READ_UNAVAILABLE_MESSAGES.workspaceArtifacts,
       });
       expect(harness.control.getByName).not.toHaveBeenCalled();
     });
@@ -496,7 +496,7 @@ describe('Worker workspace artifact procedures', () => {
       expect(getSignedURL).not.toHaveBeenCalled();
     });
 
-    it('keeps the not-found refusal for an unregistered session', async () => {
+    it('answers a session its DO has not registered yet as a retryable read', async () => {
       const harness = setup({ metadata: null });
 
       await expect(
@@ -504,9 +504,34 @@ describe('Worker workspace artifact procedures', () => {
           cloudAgentSessionId: sessionId,
           relativePath: entry.relativePath,
         })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: SESSION_READ_UNAVAILABLE_MESSAGES.workspaceArtifacts,
+      });
+      expect(harness.control.getByName).not.toHaveBeenCalled();
       expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
       expect(getSignedURL).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      '../escape.txt',
+      'reports/../../escape.txt',
+      '/etc/passwd',
+      'reports//summary.pdf',
+      'reports\\summary.pdf',
+      '.git/config',
+    ])('refuses the invalid path %s before the access lookup', async relativePath => {
+      const harness = setup();
+
+      await expect(
+        harness.caller.getWorkspaceArtifactDownloadUrl({
+          cloudAgentSessionId: sessionId,
+          relativePath,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(queryAccess).not.toHaveBeenCalled();
+      expect(harness.control.getByName).not.toHaveBeenCalled();
+      expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
     });
   });
 
@@ -539,6 +564,21 @@ describe('Worker workspace artifact procedures', () => {
         })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
       expect(queryAccess).not.toHaveBeenCalled();
+      expect(harness.controlStub.deleteWorkspaceArtifactForUser).not.toHaveBeenCalled();
+    });
+
+    it('rejects an invalid path before access lookup or the sandbox read', async () => {
+      const harness = setup();
+
+      await expect(
+        harness.caller.deleteWorkspaceArtifact({
+          cloudAgentSessionId: sessionId,
+          relativePath: '../escape.txt',
+          expectedHash: entry.contentHash,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(queryAccess).not.toHaveBeenCalled();
+      expect(harness.control.getByName).not.toHaveBeenCalled();
       expect(harness.controlStub.deleteWorkspaceArtifactForUser).not.toHaveBeenCalled();
     });
 

@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { CLOUD_AGENT_SELF_TARGET_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import {
   CLOUD_AGENT_STACK_TARGET_DENIED,
@@ -44,6 +45,20 @@ export function isCloudAgentManagementPath(path: string): path is CloudAgentMana
 
 function forbidden(message: string): TRPCError {
   return new TRPCError({ code: 'FORBIDDEN', message });
+}
+
+/**
+ * The workspace itself is not a management target, so this refusal is expected
+ * rather than a defect. Its own client error code lets the web classify it
+ * without matching the message, while a genuine cross-session refusal keeps its
+ * own answer.
+ */
+function selfTargetForbidden(): TRPCError {
+  return new TRPCError({
+    code: 'FORBIDDEN',
+    message: 'Cloud Agent target cannot be the parent session',
+    cause: { error: CLOUD_AGENT_SELF_TARGET_ERROR_CODE, retryable: false },
+  });
 }
 
 function targetFromRawInput(path: CloudAgentManagementPath, rawInput: unknown) {
@@ -104,7 +119,7 @@ async function readChildMetadata(
   childSessionId: string
 ): Promise<SessionMetadata> {
   if (childSessionId === authority.parentSessionId) {
-    throw forbidden('Cloud Agent target cannot be the parent session');
+    throw selfTargetForbidden();
   }
   await requireCurrentSessionAccess({
     env,

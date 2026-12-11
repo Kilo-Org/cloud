@@ -3,6 +3,7 @@ import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import jwt from 'jsonwebtoken';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
+import { CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE } from '@kilocode/web-shared/lib/trpc/cloud-agent-self-target';
 import {
   cli_sessions_v2,
   cloud_agent_pending_uploads,
@@ -702,6 +703,53 @@ describe('cloudAgentNextRouter session read failures', () => {
 
   it('keeps an unclassified Worker failure an internal error', async () => {
     mockGetSession.mockRejectedValueOnce(workerTrpcError('INTERNAL_SERVER_ERROR', 500, true));
+
+    await expect(createCaller({ user }).getSession({ cloudAgentSessionId })).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+  });
+
+  it('answers the deliberate self-target refusal as a client error and counts it once', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const message = 'Cloud Agent target cannot be the parent session';
+    mockGetSession.mockRejectedValueOnce(
+      new TRPCClientError(message, {
+        result: {
+          error: {
+            code: -32603,
+            message,
+            data: {
+              code: 'FORBIDDEN',
+              httpStatus: 403,
+              clientError: {
+                code: 'CLOUD_AGENT_SELF_TARGET',
+                message,
+                retryable: false,
+              },
+            },
+          },
+        },
+      })
+    );
+
+    await expect(createCaller({ user }).getSession({ cloudAgentSessionId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE,
+    });
+
+    const counted = log.mock.calls
+      .map(([line]) => String(line))
+      .filter(line => line.includes('cloud_agent_self_target_refused'));
+    expect(counted).toHaveLength(1);
+    expect(JSON.parse(counted[0])).toEqual({
+      type: 'cloud_agent_self_target_refused',
+      path: 'getSession',
+    });
+    log.mockRestore();
+  });
+
+  it('keeps a genuine cross-session refusal an internal error', async () => {
+    mockGetSession.mockRejectedValueOnce(workerTrpcError('FORBIDDEN', 403, false));
 
     await expect(createCaller({ user }).getSession({ cloudAgentSessionId })).rejects.toMatchObject({
       code: 'INTERNAL_SERVER_ERROR',

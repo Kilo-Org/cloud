@@ -53,6 +53,14 @@ export function isRetryableSessionAuthorizationUnavailable(
  */
 export const WRAPPER_SOCKET_LOSS_ERROR_CODE = 'WRAPPER_SOCKET_LOSS';
 
+/**
+ * The Worker's client error code for a management call whose target is the
+ * invoking workspace session. A workspace manages its direct children only, so
+ * the Worker refuses its own session by design. The code separates that
+ * expected refusal from a genuine cross-session target.
+ */
+export const CLOUD_AGENT_SELF_TARGET_ERROR_CODE = 'CLOUD_AGENT_SELF_TARGET';
+
 export const UNCONFIRMED_INITIAL_ADMISSION_MESSAGE =
   'Initial session admission could not be confirmed';
 

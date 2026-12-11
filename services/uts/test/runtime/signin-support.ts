@@ -120,6 +120,7 @@ export function ssoStartMethods(
     ssoDispatchOf: async () => 'none',
     ssoConnectionCard: unexpected,
     readFlow: unexpected,
+    reserveExchangeAttempt: unexpected,
     consumeFlow: unexpected,
     completeFlow: unexpected,
     localSignInOwner: unexpected,

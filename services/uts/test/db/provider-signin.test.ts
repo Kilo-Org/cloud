@@ -2592,11 +2592,86 @@ describe('email sign-in', () => {
     });
   });
 
-  it('caps the project-wide daily Play Integrity budget and keeps its count one-way', async () => {
+  it('B3-30: also caps a network at 20 device proofs per rolling 24 hours, counting both windows or neither', async () => {
+    const signIn = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso);
+    const row = async () =>
+      (
+        await owner.query<{ attempts: number; day_attempts: number; day_live: boolean }>(
+          `SELECT attempts, day_attempts, day_started_at > now() - interval '1 minute' AS day_live
+           FROM uts.network_email_start_attestations WHERE client_network = '203.0.113.0/24'`
+        )
+      ).rows;
+    expect(await signIn.countEmailStartAttestationAttempt('203.0.113.9')).toEqual({
+      allowed: true,
+    });
+    expect(await row()).toEqual([{ attempts: 1, day_attempts: 1, day_live: true }]);
+    // The hour has room, the day has none: nothing counts, and the day's end is the wait.
+    await owner.query(
+      `UPDATE uts.network_email_start_attestations
+         SET window_started_at = now() - interval '61 minutes',
+           day_started_at = now() - interval '23 hours', day_attempts = 20
+       WHERE client_network = '203.0.113.0/24'`
+    );
+    const daily = await signIn.countEmailStartAttestationAttempt('203.0.113.9');
+    expect(daily.allowed).toBe(false);
+    if (!daily.allowed) {
+      expect(daily.retryAfterSeconds).toBeGreaterThan(3500);
+      expect(daily.retryAfterSeconds).toBeLessThanOrEqual(3600);
+    }
+    expect(await row()).toEqual([{ attempts: 1, day_attempts: 20, day_live: false }]);
+    // Both windows are full: the longer one decides the wait.
+    await owner.query(
+      `UPDATE uts.network_email_start_attestations
+         SET window_started_at = now() - interval '10 minutes', attempts = 6,
+           day_started_at = now() - interval '1 hour'
+       WHERE client_network = '203.0.113.0/24'`
+    );
+    const both = await signIn.countEmailStartAttestationAttempt('203.0.113.9');
+    expect(both.allowed).toBe(false);
+    if (!both.allowed) expect(both.retryAfterSeconds).toBeGreaterThan(22 * 3600);
+    await expect(
+      app.query(
+        `UPDATE uts.network_email_start_attestations SET day_attempts = 0
+         WHERE client_network = '203.0.113.0/24'`
+      )
+    ).rejects.toMatchObject({ code: '23514', constraint: 'sign_in_start_window' });
+    // Once 24 hours passed, the day starts again at one with the hour.
+    await owner.query(
+      `UPDATE uts.network_email_start_attestations
+         SET window_started_at = now() - interval '61 minutes',
+           day_started_at = now() - interval '24 hours 1 minute'
+       WHERE client_network = '203.0.113.0/24'`
+    );
+    expect(await signIn.countEmailStartAttestationAttempt('203.0.113.9')).toEqual({
+      allowed: true,
+    });
+    expect(await row()).toEqual([{ attempts: 1, day_attempts: 1, day_live: true }]);
+  });
+
+  it('B3-30: starts the day of a row written before the daily window', async () => {
+    const signIn = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso);
+    await owner.query(
+      `INSERT INTO uts.network_email_start_attestations (client_network, attempts, window_started_at)
+       VALUES ('198.51.100.0/24', 2, now() - interval '10 minutes')`
+    );
+    expect(await signIn.countEmailStartAttestationAttempt('198.51.100.7')).toEqual({
+      allowed: true,
+    });
+    expect(
+      (
+        await owner.query(
+          `SELECT attempts, day_attempts, day_started_at > now() - interval '1 minute' AS day_live
+           FROM uts.network_email_start_attestations WHERE client_network = '198.51.100.0/24'`
+        )
+      ).rows
+    ).toEqual([{ attempts: 3, day_attempts: 1, day_live: true }]);
+  });
+
+  it('B3-30: caps the project-wide daily Play Integrity budget on the Pacific day and keeps its count one-way', async () => {
     const countDecode = () => new IdentityStore(app).drizzle(tx => countEmailStartPlayDecode(tx));
     await owner.query(
       `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
-       VALUES ((now() at time zone 'utc')::date, 4999)`
+       VALUES ((now() at time zone 'America/Los_Angeles')::date, 4999)`
     );
     expect(await countDecode()).toBe(true);
     expect(await countDecode()).toBe(false);
@@ -2606,17 +2681,17 @@ describe('email sign-in', () => {
     await expect(
       app.query('UPDATE uts.email_start_play_decode_budget SET decodes = 1')
     ).rejects.toMatchObject({ code: '23514', constraint: 'email_start_play_budget' });
-    // A new UTC day begins its own row at one.
+    // A new Pacific day begins its own row at one.
     await owner.query(
       `UPDATE uts.email_start_play_decode_budget
-         SET budget_day = (now() at time zone 'utc')::date - 8`
+         SET budget_day = (now() at time zone 'America/Los_Angeles')::date - 8`
     );
     expect(await countDecode()).toBe(true);
     expect(
       (
         await owner.query(
           `SELECT decodes FROM uts.email_start_play_decode_budget
-           WHERE budget_day = (now() at time zone 'utc')::date`
+           WHERE budget_day = (now() at time zone 'America/Los_Angeles')::date`
         )
       ).rows
     ).toEqual([{ decodes: 1 }]);
@@ -2976,6 +3051,7 @@ describe('privileges and maintenance', () => {
       'network_email_sign_in_starts',
       'network_email_start_attestations',
       'email_start_play_decode_budget',
+      'play_decode_budget',
       'sign_in_pending_signups',
       'sign_in_signup_ja4',
     ]);
@@ -2999,6 +3075,88 @@ describe('privileges and maintenance', () => {
     );
     const today = await owner.query(`SELECT ((now() at time zone 'utc')::date)::text AS day`);
     expect(budget.rows).toEqual(today.rows);
+  });
+
+  it('B3-29 and B3-30: keeps a device-proof row while its day is live and a Play decode day for a week', async () => {
+    await owner.query(
+      `INSERT INTO uts.network_email_start_attestations
+         (client_network, attempts, window_started_at, day_started_at, day_attempts)
+       VALUES ('192.0.2.0/24', 3, now() - interval '2 hours', now() - interval '2 hours', 3),
+              ('198.51.100.0/24', 3, now() - interval '2 hours', now() - interval '25 hours', 9)`
+    );
+    const accountId = await insertAccount(owner);
+    await owner.query(
+      `INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
+       VALUES ('account', $1, (now() AT TIME ZONE 'America/Los_Angeles')::date - 8, 4),
+              ('account', $1, (now() AT TIME ZONE 'America/Los_Angeles')::date - 7, 4),
+              ('account', $1, (now() AT TIME ZONE 'America/Los_Angeles')::date, 4)`,
+      [accountId]
+    );
+    const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));
+    expect(rows.find(row => row.kind === 'play_decode_budget')?.deleted).toBe(1);
+    const attestations = await owner.query(
+      `SELECT client_network::text AS network FROM uts.network_email_start_attestations
+       WHERE client_network IN ('192.0.2.0/24', '198.51.100.0/24')`
+    );
+    expect(attestations.rows).toEqual([{ network: '192.0.2.0/24' }]);
+    const days = await owner.query<{ age: number }>(
+      `SELECT (now() AT TIME ZONE 'America/Los_Angeles')::date - day AS age
+       FROM uts.play_decode_budget WHERE scope = 'account' AND key = $1 ORDER BY day`,
+      [accountId]
+    );
+    expect(days.rows).toEqual([{ age: 7 }, { age: 0 }]);
+  });
+});
+
+describe('provider code exchange attempts (B3-31)', () => {
+  const attempt = (flow: Flow, binder = flow.binder, provider = flow.provider) =>
+    store.reserveExchangeAttempt(sha256(flow.state), sha256(binder), provider);
+  const counted = async (flow: Flow) =>
+    (
+      await owner.query<{ exchange_attempts: number }>(
+        'SELECT exchange_attempts FROM uts.sign_in_flows WHERE state_hash = $1',
+        [sha256(flow.state)]
+      )
+    ).rows;
+
+  it('B3-31: counts two exchanges of a live flow, refuses the third, and never counts a read', async () => {
+    const { flow } = await startFlow('google');
+    expect(await store.readFlow(sha256(flow.state), sha256(flow.binder), 'google')).not.toBeNull();
+    expect(await counted(flow)).toEqual([{ exchange_attempts: 0 }]);
+    expect(await attempt(flow)).toBe(true);
+    expect(await attempt(flow)).toBe(true);
+    expect(await attempt(flow)).toBe(false);
+    expect(await counted(flow)).toEqual([{ exchange_attempts: 2 }]);
+    // The flow stays issued and readable for the completion of a counted exchange.
+    expect(await store.readFlow(sha256(flow.state), sha256(flow.binder), 'google')).not.toBeNull();
+  });
+
+  it('B3-31: counts nothing for another binder or provider, or for a spent or expired flow', async () => {
+    const { flow } = await startFlow('google');
+    expect(await attempt(flow, token())).toBe(false);
+    expect(await attempt(flow, flow.binder, 'linkedin')).toBe(false);
+    expect(await counted(flow)).toEqual([{ exchange_attempts: 0 }]);
+    await store.consumeFlow(sha256(flow.state), sha256(flow.binder), 'google');
+    expect(await attempt(flow)).toBe(false);
+    const { flow: expired } = await startFlow('google');
+    await owner.query(
+      `UPDATE uts.sign_in_flows SET created_at = now() - interval '2 hours',
+         expires_at = now() - interval '110 minutes' WHERE state_hash = $1`,
+      [sha256(expired.state)]
+    );
+    expect(await attempt(expired)).toBe(false);
+    expect(await counted(expired)).toEqual([{ exchange_attempts: 0 }]);
+  });
+
+  it('B3-31: lets the app login raise the count only by one, up to two', async () => {
+    const { flow } = await startFlow('google');
+    expect(
+      await sqlStateOf(() =>
+        app.query('UPDATE uts.sign_in_flows SET exchange_attempts = 2 WHERE state_hash = $1', [
+          sha256(flow.state),
+        ])
+      )
+    ).toBe('23514');
   });
 });
 

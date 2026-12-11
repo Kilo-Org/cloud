@@ -1031,13 +1031,10 @@ export async function finishFlow(
   }
   const cliOrgSso = readCliOrgSsoBinder(binder);
   const binderHash = await sha256(binder);
-  let flow;
-  try {
-    flow = await methods.store(store => store.readFlow(stateHash, binderHash, provider));
-  } catch (error) {
-    // A retryable read failure happens before the provider code is exchanged: keep the binder
-    // cookie so the callback can be retried. Only a terminal failure ends it.
-    if (classifyFailure(error, 'signin_flow_read') === 'retryable')
+  // A retryable store failure happens before the provider code is exchanged: keep the binder
+  // cookie so the callback can be retried. Only a terminal failure ends it.
+  const storeFailurePage = (error: unknown, endpoint: string): Response => {
+    if (classifyFailure(error, endpoint) === 'retryable')
       // A `form_post` callback (Apple) cannot be retried by a GET link to the same URL: it would
       // only answer 405. Restart from a fresh sign-in instead; a GET callback retries itself.
       return request.method === 'POST'
@@ -1046,6 +1043,12 @@ export async function finishFlow(
     return withCleared(
       unavailablePage(false, null, null, appSignInHref(methods.config.environment))
     );
+  };
+  let flow;
+  try {
+    flow = await methods.store(store => store.readFlow(stateHash, binderHash, provider));
+  } catch (error) {
+    return storeFailurePage(error, 'signin_flow_read');
   }
   // A cancelled callback (no identity) has no stored back target without its flow, so it returns
   // to a fresh sign-in on the app; an expired one gets the cancellation page exactly as before.
@@ -1119,6 +1122,18 @@ export async function finishFlow(
       return unavailablePage(true, pageBack(storedReturnTo), deviceRecovery);
     }
   }
+  // Each flow may ask the provider for an identity at most twice. The count commits on its own,
+  // so no transaction stays open across the provider call.
+  let counted: boolean;
+  try {
+    counted = await methods.store(store =>
+      store.reserveExchangeAttempt(stateHash, binderHash, provider)
+    );
+  } catch (error) {
+    return storeFailurePage(error, 'signin_flow_exchange');
+  }
+  if (!counted)
+    return withCleared(refusalPage('invalid_state', pageBack(storedReturnTo), deviceRecovery));
   const identity = await identityOf(secrets);
   if (identity.status === 'failed') {
     const { kind, reason } = identity.failure;

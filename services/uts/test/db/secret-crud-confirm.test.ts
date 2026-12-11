@@ -1,4 +1,5 @@
-import { STS_SECRET_CRUD_APPROVE_SCOPE } from '@kilocode/uts-contracts';
+import { STS_SECRET_CRUD_APPROVE_SCOPE, UTS_KEYS_REVOKE_KID_SCOPE } from '@kilocode/uts-contracts';
+import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
@@ -7,7 +8,7 @@ import {
   createSecretCrudConfirmation,
 } from '../../src/signin/secret-crud-confirm-store';
 import { mintBrowserToken } from '../../src/token/browser-store';
-import { insertAccount, randomHash, TestDatabase } from './harness';
+import { insertAccount, insertGatePass, randomHash, TestDatabase } from './harness';
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -20,26 +21,91 @@ beforeAll(async () => {
 });
 afterAll(async () => db?.drop());
 
-/** One live browser session with known hashes; `handle` adds the four BFF handle columns. */
+/**
+ * One live browser session with known hashes; `handle` adds the four BFF handle columns, whose
+ * SSO proof is 30 minutes old, outside every step-up window.
+ */
 async function insertSession(
   accountId: string,
   handle: boolean
-): Promise<{ tokenHash: Buffer; handleHash: Buffer }> {
+): Promise<{ id: string; tokenHash: Buffer; handleHash: Buffer }> {
   const tokenHash = randomHash();
   const handleHash = randomHash();
-  await owner.query(
+  const { rows } = await owner.query<{ id: string }>(
     handle
       ? `INSERT INTO uts.browser_sessions
            (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at,
             handle_hash, handle_issued_at, handle_auth_time, handle_amr)
-         VALUES ($1, $2, now(), '{passkey}', now() + interval '14 days', now() + interval '30 days',
-            $3, now(), now(), '{passkey}')`
+         VALUES ($1, $2, now() - interval '30 minutes', '{sso}', now() + interval '14 days',
+            now() + interval '30 days', $3, now(), now() - interval '30 minutes', '{sso}')
+         RETURNING id`
       : `INSERT INTO uts.browser_sessions
            (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
-         VALUES ($1, $2, now(), '{passkey}', now() + interval '14 days', now() + interval '30 days')`,
+         VALUES ($1, $2, now(), '{passkey}', now() + interval '14 days', now() + interval '30 days')
+         RETURNING id`,
     handle ? [accountId, tokenHash, handleHash] : [accountId, tokenHash]
   );
-  return { tokenHash, handleHash };
+  return { id: rows[0].id, tokenHash, handleHash };
+}
+
+/** A passkey of the account with counter 1, and a step-up challenge issued to the session. */
+async function verifiedAssertion(accountId: string, sessionId: string) {
+  const challengeHash = randomHash();
+  const passkey = await owner.query<{ id: string }>(
+    `INSERT INTO uts.passkey_credentials
+       (account_id, credential_id, public_key, sign_count, backup_eligible, backed_up, rp_id, name,
+        user_handle, gate_pass_id)
+     VALUES ($1, $2, '\\x0102', 1, true, true, 'localhost', 'laptop', $3, $4)
+     RETURNING id`,
+    [
+      accountId,
+      randomBytes(32),
+      randomBytes(32),
+      await insertGatePass(owner, accountId, 'passkey_add', sessionId),
+    ]
+  );
+  await owner.query(
+    `INSERT INTO uts.webauthn_challenges
+       (challenge_hash, ceremony, rp_id, account_id, browser_session_id, expires_at)
+     VALUES ($1, 'step_up', 'localhost', $2, $3, now() + interval '5 minutes')`,
+    [challengeHash, accountId, sessionId]
+  );
+  return {
+    challengeHash,
+    passkeyId: passkey.rows[0].id,
+    previousCount: 1n,
+    newCount: 2n,
+    backedUp: true,
+  };
+}
+
+function mint(
+  store: IdentityStore,
+  accountId: string,
+  handleHash: Buffer,
+  scope: string,
+  codeHash?: Buffer
+) {
+  return store.transaction(tx =>
+    mintBrowserToken(
+      tx,
+      {
+        environment: 'development',
+        handleHash,
+        assertion: {
+          jkt: randomHash(),
+          jti: crypto.randomUUID(),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+        scope,
+        stepUp: true,
+        orgId: null,
+        ...(codeHash === undefined ? {} : { confirmationCodeHash: codeHash }),
+        staff: { accountIds: new Set([accountId]) },
+      },
+      null
+    )
+  );
 }
 
 describe('secret-CRUD confirmations and the session handle shape', () => {
@@ -48,8 +114,7 @@ describe('secret-CRUD confirmations and the session handle shape', () => {
     const { tokenHash } = await insertSession(accountId, false);
     const store = new IdentityStore(app);
 
-    // handleHash is null: the row is refused cleanly instead of the completion update
-    // violating browser_sessions_handle_shape after the challenge is spent.
+    // handleHash is null: the row is refused cleanly before the challenge is spent.
     await expect(
       store.transaction(tx =>
         createSecretCrudConfirmation(tx, {
@@ -67,6 +132,10 @@ describe('secret-CRUD confirmations and the session handle shape', () => {
         completeSecretCrudConfirmation(tx, {
           sessionTokenHash: tokenHash,
           challengeHash: randomHash(),
+          passkeyId: crypto.randomUUID(),
+          previousCount: 1n,
+          newCount: 2n,
+          backedUp: true,
           codeHash: randomHash(),
         })
       )
@@ -75,8 +144,8 @@ describe('secret-CRUD confirmations and the session handle shape', () => {
 
   it('creates, completes, and redeems a confirmation as the app role', async () => {
     const accountId = await insertAccount(owner);
-    const { tokenHash, handleHash } = await insertSession(accountId, true);
-    const challengeHash = randomHash();
+    const { id: sessionId, tokenHash, handleHash } = await insertSession(accountId, true);
+    const assertion = await verifiedAssertion(accountId, sessionId);
     const codeHash = randomHash();
     const requestId = crypto.randomUUID();
     const nonce = 'n'.repeat(43);
@@ -92,39 +161,22 @@ describe('secret-CRUD confirmations and the session handle shape', () => {
           requestId,
           nonce,
           target: '/workloads/web/APP_SECRET',
-          challengeHash,
+          challengeHash: assertion.challengeHash,
         })
       )
     ).resolves.toEqual({ outcome: 'created' });
     await expect(
       store.transaction(tx =>
-        completeSecretCrudConfirmation(tx, {
-          sessionTokenHash: tokenHash,
-          challengeHash,
-          codeHash,
-        })
+        completeSecretCrudConfirmation(tx, { ...assertion, sessionTokenHash: tokenHash, codeHash })
       )
     ).resolves.toEqual({ outcome: 'confirmed' });
 
-    const minted = await store.transaction(tx =>
-      mintBrowserToken(
-        tx,
-        {
-          environment: 'development',
-          handleHash,
-          assertion: {
-            jkt: randomHash(),
-            jti: crypto.randomUUID(),
-            expiresAt: new Date(Date.now() + 60_000),
-          },
-          scope: STS_SECRET_CRUD_APPROVE_SCOPE,
-          stepUp: true,
-          orgId: null,
-          confirmationCodeHash: codeHash,
-          staff: { accountIds: new Set([accountId]) },
-        },
-        null
-      )
+    const minted = await mint(
+      store,
+      accountId,
+      handleHash,
+      STS_SECRET_CRUD_APPROVE_SCOPE,
+      codeHash
     );
     expect(minted.outcome).toBe('issued');
     if (minted.outcome === 'issued') {
@@ -135,26 +187,99 @@ describe('secret-CRUD confirmations and the session handle shape', () => {
       });
     }
     // The code is single-use: a second mint with it finds no confirmed row.
-    const replayed = await store.transaction(tx =>
-      mintBrowserToken(
-        tx,
-        {
-          environment: 'development',
-          handleHash,
-          assertion: {
-            jkt: randomHash(),
-            jti: crypto.randomUUID(),
-            expiresAt: new Date(Date.now() + 60_000),
-          },
-          scope: STS_SECRET_CRUD_APPROVE_SCOPE,
-          stepUp: true,
-          orgId: null,
-          confirmationCodeHash: codeHash,
-          staff: { accountIds: new Set([accountId]) },
-        },
-        null
-      )
+    await expect(
+      mint(store, accountId, handleHash, STS_SECRET_CRUD_APPROVE_SCOPE, codeHash)
+    ).resolves.toMatchObject({ outcome: 'step_up_required' });
+  });
+
+  it('B3-33: keeps the confirmation proof its own: no gate step-up, no handle freshness, approve auth_time from the spent challenge', async () => {
+    const accountId = await insertAccount(owner);
+    const { id: sessionId, tokenHash, handleHash } = await insertSession(accountId, true);
+    const assertion = await verifiedAssertion(accountId, sessionId);
+    const codeHash = randomHash();
+    const store = new IdentityStore(app);
+    const handle = () =>
+      owner.query<{ auth_time: string; amr: string; purpose: string | null }>(
+        `SELECT handle_auth_time::text AS auth_time, handle_amr::text AS amr,
+                handle_step_up_purpose AS purpose
+         FROM uts.browser_sessions WHERE id = $1`,
+        [sessionId]
+      );
+    const before = await handle();
+    await store.transaction(tx =>
+      createSecretCrudConfirmation(tx, {
+        sessionTokenHash: tokenHash,
+        action: 'secret_crud_approve',
+        requestId: crypto.randomUUID(),
+        nonce: 'n'.repeat(43),
+        target: '/workloads/web/APP_SECRET',
+        challengeHash: assertion.challengeHash,
+      })
     );
-    expect(replayed.outcome).toBe('step_up_required');
+    await expect(
+      store.transaction(tx =>
+        completeSecretCrudConfirmation(tx, { ...assertion, sessionTokenHash: tokenHash, codeHash })
+      )
+    ).resolves.toEqual({ outcome: 'confirmed' });
+
+    // The ceremony spent its challenge and moved the passkey counter, and nothing else.
+    const spent = await owner.query<{ status: string; consumed_at: Date }>(
+      'SELECT status, consumed_at FROM uts.webauthn_challenges WHERE challenge_hash = $1',
+      [assertion.challengeHash]
+    );
+    expect(spent.rows[0]?.status).toBe('consumed');
+    const counter = await owner.query<{ sign_count: string }>(
+      'SELECT sign_count::text FROM uts.passkey_credentials WHERE id = $1',
+      [assertion.passkeyId]
+    );
+    expect(counter.rows).toEqual([{ sign_count: '2' }]);
+    const steps = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.step_ups WHERE browser_session_id = $1',
+      [sessionId]
+    );
+    expect(steps.rows).toEqual([{ count: 0 }]);
+    expect((await handle()).rows).toEqual(before.rows);
+
+    // A step-up-gated staff scope still needs its own staff ceremony.
+    await expect(
+      mint(store, accountId, handleHash, UTS_KEYS_REVOKE_KID_SCOPE)
+    ).resolves.toMatchObject({ outcome: 'step_up_required' });
+
+    // The approval token carries the confirmation's own verification time and the passkey.
+    const minted = await mint(
+      store,
+      accountId,
+      handleHash,
+      STS_SECRET_CRUD_APPROVE_SCOPE,
+      codeHash
+    );
+    if (minted.outcome !== 'issued') throw new Error(`expected a token, got ${minted.outcome}`);
+    const verifiedAt = spent.rows[0]?.consumed_at;
+    if (verifiedAt === undefined) throw new Error('the challenge has no verification time');
+    expect(Math.abs(minted.authTime.getTime() - verifiedAt.getTime())).toBeLessThanOrEqual(1);
+    expect(minted.amr).toEqual(['sso', 'passkey']);
+    expect((await handle()).rows).toEqual(before.rows);
+  });
+
+  it('B3-33: spends no challenge for a confirmation that is no longer pending', async () => {
+    const accountId = await insertAccount(owner);
+    const { id: sessionId, tokenHash } = await insertSession(accountId, true);
+    const assertion = await verifiedAssertion(accountId, sessionId);
+    const store = new IdentityStore(app);
+    // No confirmation names this challenge: the completion refuses before it spends anything.
+    await expect(
+      store.transaction(tx =>
+        completeSecretCrudConfirmation(tx, {
+          ...assertion,
+          sessionTokenHash: tokenHash,
+          codeHash: randomHash(),
+        })
+      )
+    ).resolves.toEqual({ outcome: 'challenge_used' });
+    const issued = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.webauthn_challenges WHERE challenge_hash = $1',
+      [assertion.challengeHash]
+    );
+    expect(issued.rows).toEqual([{ status: 'issued' }]);
   });
 });

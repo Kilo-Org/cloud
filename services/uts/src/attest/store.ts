@@ -8,6 +8,7 @@ import {
   claimCodeAttestation,
   readAppAttestKey,
   registerAppAttestKey,
+  reservePlayDecode,
   settleCodeAttestation,
 } from './statements';
 
@@ -23,7 +24,12 @@ export type ClaimInput = {
 };
 
 export type ClaimResult =
-  | { outcome: 'claimed'; storedKey: { publicKey: Uint8Array; signCount: number } | null }
+  | {
+      outcome: 'claimed';
+      /** The account of the claimed code's own row; it keys the account's Play decode budget. */
+      accountId: string;
+      storedKey: { publicKey: Uint8Array; signCount: number } | null;
+    }
   | {
       outcome:
         | 'attested'
@@ -53,6 +59,12 @@ export type AppAttestKey = { publicKey: Uint8Array; signCount: number };
 export type AttestationStore = {
   claim(input: ClaimInput): Promise<ClaimResult>;
   settle(input: SettleInput): Promise<SettleOutcome>;
+  /**
+   * Reserves one Play Integrity decode of a claimed code exchange against its account's and the
+   * exchange's daily budgets (migration `wave2_audit_schema`), both or neither; false once either
+   * is spent. Its transaction commits before Google is asked.
+   */
+  reservePlayDecode(accountId: string): Promise<boolean>;
   /**
    * Development without attestation config only: marks the code exempt, so the exchange
    * statement's backstop lets it through. The statement refuses every other environment.
@@ -86,6 +98,7 @@ export function identityStoreAttestations(store: IdentityStore): AttestationStor
   return {
     claim: input => store.transaction(tx => claimCodeAttestation(tx, input)),
     settle: input => store.transaction(tx => settleCodeAttestation(tx, input)),
+    reservePlayDecode: accountId => store.transaction(tx => reservePlayDecode(tx, accountId)),
     appAttestKey: keyId => store.drizzle(db => readAppAttestKey(db, keyId)),
     registerAppAttestKey: input => store.transaction(tx => registerAppAttestKey(tx, input)),
     advanceAppAttestKey: input => store.transaction(tx => advanceAppAttestKey(tx, input)),

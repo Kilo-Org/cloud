@@ -79,6 +79,11 @@ function fakeProviderStore(implementation: Partial<ProviderSignInStore> = {}): {
     ssoDispatchOf: recorded('ssoDispatchOf', calls, implementation.ssoDispatchOf),
     ssoConnectionCard: recorded('ssoConnectionCard', calls, implementation.ssoConnectionCard),
     readFlow: recorded('readFlow', calls, implementation.readFlow),
+    reserveExchangeAttempt: recorded(
+      'reserveExchangeAttempt',
+      calls,
+      implementation.reserveExchangeAttempt
+    ),
     consumeFlow: recorded('consumeFlow', calls, implementation.consumeFlow),
     completeFlow: recorded('completeFlow', calls, implementation.completeFlow),
     localSignInOwner: recorded('localSignInOwner', calls, implementation.localSignInOwner),
@@ -215,6 +220,9 @@ function keyStore(
     },
     settle: async () => {
       throw new Error('unexpected settle');
+    },
+    reservePlayDecode: async () => {
+      throw new Error('unexpected reservePlayDecode');
     },
     exempt: async () => {
       throw new Error('unexpected exempt');
@@ -813,10 +821,12 @@ describe('native email start attestation', () => {
   });
 
   it.each([
-    ['late in the UTC day', '2026-12-11T23:30:00Z', 1800],
-    ['just past UTC midnight', '2026-12-11T00:30:00Z', 84_600],
+    ['late in the Pacific day', '2026-12-11T07:30:00Z', 1800],
+    ['late in the UTC day', '2026-12-11T23:30:00Z', 30_600],
+    ['just past Pacific midnight', '2026-12-11T08:30:00Z', 84_600],
+    ['on the day daylight time starts', '2026-03-08T09:00:00Z', 79_200],
   ])(
-    'answers 429 until the next UTC midnight %s, before any decode or send',
+    'B3-30: answers 429 until the next Pacific midnight %s, before any decode or send',
     async (_name, now, retryAfter) => {
       let decodes = 0;
       const store = keyStore(null, undefined, false);

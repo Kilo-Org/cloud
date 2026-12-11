@@ -1780,8 +1780,8 @@ describe('passkey step-up page', () => {
       }
     );
     await page.click('passkey-step-up-button');
-    // The step-up page ignores `sso` too: it binds the session but carries no device marker in
-    // either the header or the body.
+    // The step-up page ignores `sso` too: it binds the session and names itself the staff
+    // ceremony in a header, never in the body.
     expect(page.requests[0]).toEqual({
       path: '/signin/passkey/options',
       body: {
@@ -1789,12 +1789,53 @@ describe('passkey step-up page', () => {
         expectedSessionId: '5f0a1f5e-6f5e-4f5e-8f5e-000000000001',
       },
     });
-    expect(page.requestHeaders[0]).toEqual({ 'Content-Type': 'application/json' });
+    expect(page.requestHeaders[0]).toEqual({
+      'Content-Type': 'application/json',
+      'X-UTS-Step-Up-Context': 'staff',
+    });
     expect(page.element('status').textContent).toBe(
       'This account has no passkey. Add a passkey in your Kilo account settings, then try again.'
     );
     expect(page.element('passkey-step-up-button').disabled).toBe(true);
     expect(page.element('passkey-step-up-failed').hidden).toBe(true);
+  });
+
+  it('B3-33: names the staff purpose on both ceremony calls and returns to the admin page', async () => {
+    const sessionId = '5f0a1f5e-6f5e-4f5e-8f5e-000000000001';
+    const page = await load(
+      passkeyStepUpPage(
+        'https://app.kilo.ai/admin/staff',
+        RP_ID,
+        'https://app.kilo.ai/signin',
+        sessionId
+      ),
+      {
+        capabilities: { relatedOrigins: true },
+        replies: {
+          '/signin/passkey/options': [OPTIONS_REPLY],
+          '/signin/passkey/verify': [
+            { status: 200, data: { outcome: 'step_up_completed', handle_updated: true } },
+          ],
+        },
+      }
+    );
+    await page.click('passkey-step-up-button');
+    expect(page.requests).toEqual([
+      {
+        path: '/signin/passkey/options',
+        body: { ceremony: 'step_up', expectedSessionId: sessionId },
+      },
+      {
+        path: '/signin/passkey/verify',
+        body: expect.objectContaining({ ceremony: 'step_up', expectedSessionId: sessionId }),
+      },
+    ]);
+    // The purpose rides a header on both calls, so the bodies keep the strict shape.
+    expect(page.requestHeaders).toEqual([
+      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': 'staff' },
+      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': 'staff' },
+    ]);
+    expect(page.assigned).toEqual(['https://app.kilo.ai/admin/staff']);
   });
 });
 

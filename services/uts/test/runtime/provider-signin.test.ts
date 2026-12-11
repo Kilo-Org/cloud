@@ -357,6 +357,9 @@ function methodsWith(
       (async () => {
         throw new Error('unexpected readFlow call');
       }),
+    // Not recorded: every callback that reaches the provider counts its exchange; a test that
+    // checks the count passes one, and the rest find the flow's attempt available.
+    reserveExchangeAttempt: implementation.reserveExchangeAttempt ?? (async () => true),
     consumeFlow: async (stateHash, binderHash, provider) => {
       calls.push({ method: 'consumeFlow', input: { stateHash, binderHash, provider } });
       if (implementation.consumeFlow === undefined) throw new Error('unexpected consumeFlow call');
@@ -1034,6 +1037,169 @@ describe('provider routes', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('Set-Cookie')).toBeNull();
     expect(exchange).not.toHaveBeenCalled();
+  });
+
+  describe('the exchange attempts of a flow (B3-31)', () => {
+    const state = 'S'.repeat(43);
+    const binder = 'B'.repeat(43);
+    const flowRow = async () => ({
+      intent: 'sign_in' as const,
+      returnTo: '/signin/done',
+      connection: null,
+      organization: null,
+      appOrganizationId: null,
+    });
+    const callback = async (provider: 'google' | 'apple', method: 'GET' | 'POST' = 'GET') =>
+      new Request(`${ISSUER}/signin/oauth/${provider}/callback?code=c&state=${state}`, {
+        method,
+        headers: { Cookie: `${flowCookieName(await sha256(state))}=${binder}` },
+      });
+
+    it('B3-31: counts the exchange after the flow checks and before the provider is asked', async () => {
+      const order: string[] = [];
+      const counted: { state: Buffer; binder: Buffer; provider: string }[] = [];
+      const { methods } = methodsWith({
+        readFlow: async () => {
+          order.push('readFlow');
+          return await flowRow();
+        },
+        reserveExchangeAttempt: async (stateHash, binderHash, provider) => {
+          order.push('reserveExchangeAttempt');
+          counted.push({
+            state: Buffer.from(stateHash),
+            binder: Buffer.from(binderHash),
+            provider,
+          });
+          return true;
+        },
+        completeFlow: async () => ({
+          outcome: 'signed_in',
+          returnTo: '/signin/done',
+          signedIn: {
+            sessionId: crypto.randomUUID(),
+            accountId: 'a',
+            accountCreated: false,
+            methodLinked: false,
+            authTime: new Date(),
+            amr: ['oauth'] as const,
+          },
+        }),
+      });
+      const request = await callback('google');
+      const response = await finishFlow(request, methods, 'google', state, async () => {
+        order.push('identityOf');
+        return {
+          status: 'ok',
+          identity: {
+            subject: 'g-1',
+            email: null,
+            emailProven: false,
+            workosConnectionId: null,
+            workosOrganizationId: null,
+          },
+        };
+      });
+      expect(response.status).toBe(303);
+      expect(order).toEqual(['readFlow', 'reserveExchangeAttempt', 'identityOf']);
+      expect(counted).toEqual([
+        {
+          state: Buffer.from(await sha256(state)),
+          binder: Buffer.from(await sha256(binder)),
+          provider: 'google',
+        },
+      ]);
+    });
+
+    it('B3-31: answers invalid_state once the flow counted two exchanges, and never asks the provider', async () => {
+      const identityOf = vi.fn(async () => {
+        throw new Error('the provider code must not be exchanged');
+      });
+      const { methods } = methodsWith({
+        readFlow: flowRow,
+        reserveExchangeAttempt: async () => false,
+      });
+      const request = await callback('google');
+      const response = await finishFlow(request, methods, 'google', state, identityOf);
+      expect(response.status).toBe(400);
+      expect(setCookies(response).join()).toContain(
+        `${flowCookieName(await sha256(state))}=; Path=/; Max-Age=0`
+      );
+      expect(identityOf).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a GET callback retries itself', 'google', 'GET', true],
+      ['an Apple form_post callback restarts the sign-in', 'apple', 'POST', false],
+    ] as const)(
+      'B3-31: keeps the binder on a retryable count failure: %s',
+      async (_name, provider, method, retriesCallback) => {
+        const identityOf = vi.fn(async () => {
+          throw new Error('the provider code must not be exchanged');
+        });
+        const { methods } = methodsWith({
+          readFlow: flowRow,
+          reserveExchangeAttempt: async () => {
+            throw storeFailure('retryable');
+          },
+        });
+        const response = await finishFlow(
+          await callback(provider, method),
+          methods,
+          provider,
+          state,
+          identityOf
+        );
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Set-Cookie')).toBeNull();
+        expect((await response.text()).includes(`/signin/oauth/${provider}/callback`)).toBe(
+          retriesCallback
+        );
+        expect(identityOf).not.toHaveBeenCalled();
+      }
+    );
+
+    it('B3-31: ends the binder on a permanent count failure', async () => {
+      const { methods } = methodsWith({
+        readFlow: flowRow,
+        reserveExchangeAttempt: async () => {
+          throw storeFailure('permanent');
+        },
+      });
+      const request = await callback('google');
+      const response = await finishFlow(request, methods, 'google', state, async () => {
+        throw new Error('the provider code must not be exchanged');
+      });
+      expect(response.status).toBe(500);
+      expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0');
+    });
+
+    it('B3-31: spends no attempt when the WorkOS preflight cannot read the connection', async () => {
+      const reserveExchangeAttempt = vi.fn(async () => true);
+      const { methods } = methodsWith({
+        readFlow: async () => ({
+          intent: 'sign_in',
+          returnTo: webReturnTo(),
+          connection: 'conn_test',
+          organization: 'org_test',
+          appOrganizationId: crypto.randomUUID(),
+        }),
+        ssoAuthorityOf: async () => ({ kind: 'unavailable' }),
+        reserveExchangeAttempt,
+      });
+      const response = await finishFlow(
+        new Request(`${ISSUER}/signin/oauth/workos/callback?code=c&state=${state}`, {
+          headers: { Cookie: `${flowCookieName(await sha256(state))}=${binder}` },
+        }),
+        methods,
+        'workos',
+        state,
+        async () => {
+          throw new Error('the provider code must not be exchanged');
+        }
+      );
+      expect(response.status).toBe(503);
+      expect(reserveExchangeAttempt).not.toHaveBeenCalled();
+    });
   });
 
   it('ends the binder when the authority read fails after the provider code was spent', async () => {

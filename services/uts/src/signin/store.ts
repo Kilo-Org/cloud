@@ -189,11 +189,18 @@ export type SignInResult =
   // Only after the assertion verified: the page names the address its organization requires.
   | { outcome: 'sso_required'; email: string };
 
+/**
+ * What a step-up ceremony was started for: `staff` only on the staff step-up page, whose options
+ * and verification both carry the purpose in the stored challenge hash.
+ */
+export type StepUpPurpose = 'staff' | 'generic';
+
 export type StepUpInput = PasskeyUse & {
   environment: UtsEnvironment;
   sessionTokenHash: Uint8Array;
   /** The session the page was rendered for; a replaced cookie must not complete its step-up. */
   expectedSessionId?: string;
+  purpose: StepUpPurpose;
 };
 
 export type StepUpResult =
@@ -440,11 +447,9 @@ export type SignInStore = {
     sessionTokenHash: Uint8Array;
     challengeHash: Uint8Array;
   }): Promise<{ id: string; action: string; requestId: string; nonce: string } | null>;
-  completeSecretCrudConfirmation(input: {
-    sessionTokenHash: Uint8Array;
-    challengeHash: Uint8Array;
-    codeHash: Uint8Array;
-  }): Promise<CompleteConfirmationResult>;
+  completeSecretCrudConfirmation(
+    input: PasskeyUse & { sessionTokenHash: Uint8Array; codeHash: Uint8Array }
+  ): Promise<CompleteConfirmationResult>;
   recordPasskeyFailure(
     environment: UtsEnvironment,
     passkeyId: string,

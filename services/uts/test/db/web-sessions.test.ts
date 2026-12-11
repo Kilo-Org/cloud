@@ -837,8 +837,8 @@ describe('kilo-web code exchange', () => {
   it('keeps a handle proof newer than the folded step-up when a later code exchanges', async () => {
     const { accountId, sessionId } = await webSession();
     const passkeyId = await insertStepUpPasskey(accountId, sessionId);
-    // The secret-CRUD confirmation wrote the step-up in one statement and the session's handle
-    // proof in another, 50 ms later. A code issued after both folds the older step-up.
+    // The handle holds a passkey proof 50 ms newer than the step-up row a later code folds:
+    // that code must not replace the newer pair with the older candidate.
     const {
       rows: [{ id: stepUpId }],
     } = await owner.query<{ id: string }>(
@@ -913,6 +913,63 @@ describe('kilo-web code exchange', () => {
     );
     expect(stored.rows[0]?.auth_time).toBe(proofAuthTime);
     expect(stored.rows[0]?.amr).toContain('passkey');
+  });
+
+  it('B3-33: keeps the staff purpose when a later code rewrites the exact same handle proof', async () => {
+    const { accountId, sessionId } = await webSession();
+    const passkeyId = await insertStepUpPasskey(accountId, sessionId);
+    const {
+      rows: [{ id: stepUpId }],
+    } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+         completed_at, expires_at)
+       VALUES ($1, $2, 'gate', $3, now() - interval '1 minute', now() + interval '8 minutes')
+       RETURNING id`,
+      [accountId, sessionId, passkeyId]
+    );
+    // The staff ceremony wrote this proof: the step-up's own time and the session's methods
+    // with the passkey.
+    await owner.query(
+      `UPDATE uts.browser_sessions SET
+         handle_auth_time = (SELECT completed_at FROM uts.step_ups WHERE id = $2),
+         handle_amr = '{oauth,passkey}', handle_step_up_purpose = 'staff'
+       WHERE id = $1`,
+      [sessionId, stepUpId]
+    );
+    const before = await owner.query<{ auth_time: string }>(
+      'SELECT handle_auth_time::text AS auth_time FROM uts.browser_sessions WHERE id = $1',
+      [sessionId]
+    );
+    const issued = await exchange(await issueWebCode(accountId, sessionId), token());
+    expect(issued.outcome).toBe('issued');
+    const after = await owner.query<{ auth_time: string; amr: string; purpose: string | null }>(
+      `SELECT handle_auth_time::text AS auth_time, handle_amr::text AS amr,
+              handle_step_up_purpose AS purpose
+       FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId]
+    );
+    expect(after.rows).toEqual([
+      { auth_time: before.rows[0]?.auth_time, amr: '{oauth,passkey}', purpose: 'staff' },
+    ]);
+  });
+
+  it('B3-33: clears the staff purpose when a later code writes a newer handle proof', async () => {
+    const { accountId, sessionId } = await webSession();
+    await owner.query(
+      `UPDATE uts.browser_sessions SET handle_auth_time = now() - interval '5 minutes',
+         handle_amr = '{oauth,passkey}', handle_step_up_purpose = 'staff'
+       WHERE id = $1`,
+      [sessionId]
+    );
+    const authTime = new Date(Date.now() - 60_000);
+    const issued = await exchange(await issueWebCode(accountId, sessionId, { authTime }), token());
+    expect(issued).toMatchObject({ outcome: 'issued', session: { amr: ['oauth'] } });
+    const after = await owner.query<{ amr: string; purpose: string | null }>(
+      `SELECT handle_amr::text AS amr, handle_step_up_purpose AS purpose
+       FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId]
+    );
+    expect(after.rows).toEqual([{ amr: '{oauth}', purpose: null }]);
   });
 
   it('refuses a per-session-only runtime control scope before consuming the code or rotating the handle', async () => {

@@ -15,6 +15,7 @@ import {
   browserSessions,
   revocations,
   runtimeDelegationRevokedKeys,
+  workspaceSidebarGrantRevocations as sidebarRetired,
   workspaceSidebarGrants as sidebar,
   worktreeRuntimeGrants as worktrees,
   worktreeRuntimeGrantRevocations as retired,
@@ -248,8 +249,18 @@ export function sidebarGrant(
       sql`${sidebar.parentBinding} = ${JSON.stringify(parent)}::jsonb`
     );
     await lockSubject(tx, ownerId);
+    if (action === 'register' || action === 'revoke') {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended('workspace_sidebar_grant:' || ${grantId}::uuid::text, 0))`
+      );
+    }
     if (action === 'register') {
       if (source === undefined) return null;
+      const [retiredRow] = await tx
+        .select({ id: sidebarRetired.id })
+        .from(sidebarRetired)
+        .where(eq(sidebarRetired.id, grantId));
+      if (retiredRow !== undefined) return null;
       const deadline = await browserDeadline(
         tx,
         ownerId,
@@ -310,14 +321,21 @@ export function sidebarGrant(
       .from(sidebar)
       .where(matches)
       .for('update');
-    if (stored === undefined) return null;
     if (action === 'revoke') {
-      await tx
-        .update(sidebar)
-        .set({ endedAt: sql`now()` })
-        .where(and(matches, isNull(sidebar.endedAt)));
+      if (stored !== undefined && stored.endedAt === null) {
+        await tx
+          .update(sidebar)
+          .set({ endedAt: sql`now()` })
+          .where(and(matches, isNull(sidebar.endedAt)));
+      } else {
+        await tx
+          .insert(sidebarRetired)
+          .values({ id: grantId, parentBinding: parent })
+          .onConflictDoNothing();
+      }
       return null;
     }
+    if (stored === undefined) return null;
     if (action === 'verify') {
       if (proofKid === undefined) return null;
       const [revokedKid] = await tx

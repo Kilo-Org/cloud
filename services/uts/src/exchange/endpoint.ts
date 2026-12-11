@@ -447,6 +447,7 @@ export async function handleTokenExchange(
     ...(policy.renewable ? {} : { req: actor }),
     ...(target === null ? {} : { target }),
     sid: claims.sid,
+    ...(delegationId === undefined ? {} : { dlg: delegationId }),
     ...(claims.auth_time === undefined ? {} : { auth_time: claims.auth_time }),
     ...(claims.amr === undefined ? {} : { amr: claims.amr }),
     env: config.environment,

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as AutoFreeConfigModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
+import type * as AutoFreeStickinessModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   ...jest.requireActual<typeof GatewayModelsCache>(
@@ -14,6 +15,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config', () 
     '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config'
   ),
   getConfiguredAutoFreeModels: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness', () => ({
+  ...jest.requireActual<typeof AutoFreeStickinessModule>(
+    '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness'
+  ),
+  readAutoFreeStickyModel: jest.fn(async () => null),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
@@ -51,6 +59,7 @@ import type { CustomRouterResolution } from './custom-router';
 import type * as CustomRouters from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import type { User } from '@kilocode/db';
 import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 
 const { resolveAutoModel, applyResolvedAutoModel, applyResolvedModel } =
@@ -73,6 +82,10 @@ const { getOpenRouterChatModelIdsFromDatabase: mockedGetOpenRouterChatModelIds }
 const { getConfiguredAutoFreeModels: mockedGetConfiguredAutoFreeModels } = jest.requireMock<
   jest.Mocked<typeof AutoFreeConfigModule>
 >('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config');
+const { autoFreeStickyKey, readAutoFreeStickyModel: mockedReadAutoFreeStickyModel } =
+  jest.requireMock<jest.Mocked<typeof AutoFreeStickinessModule>>(
+    '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness'
+  );
 const { findCustomRouter: mockedFindCustomRouter } = jest.requireMock<
   jest.Mocked<typeof CustomRouters>
 >('@kilocode/web-shared/lib/ai-gateway/custom-routers');
@@ -733,6 +746,95 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       },
       { model: 'test/absent:free', weight: 1, reasoning: { enabled: true } },
     ]);
+  });
+
+  describe('session stickiness', () => {
+    const user = { id: 'user-1' } as User;
+    const userPromise = Promise.resolve(user);
+    const stickyKey = autoFreeStickyKey('task-1', 'user:user-1');
+    const freeParams = {
+      ...baseParams,
+      model: KILO_AUTO_FREE_MODEL.id,
+      apiKind: 'chat_completions' as const,
+      sessionId: 'task-1',
+    };
+
+    beforeEach(() => {
+      mockedReadAutoFreeStickyModel.mockReset().mockResolvedValue(null);
+    });
+
+    it('keeps a session on its remembered model while it is still a candidate', async () => {
+      const unstuck = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+      if (unstuck.kind !== 'ok') throw new Error('expected a routed result');
+      const other = ['nvidia/nemotron-3-ultra-550b-a55b:free', 'poolside/laguna-s-2.1:free'].find(
+        model => model !== unstuck.resolved.model
+      );
+      mockedReadAutoFreeStickyModel.mockResolvedValue(other ?? null);
+
+      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+
+      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(stickyKey);
+      expect(result).toEqual({
+        kind: 'ok',
+        resolved: { model: other, reasoning: { enabled: true, effort: 'high' } },
+        autoFreeStickiness: { key: stickyKey, model: other },
+      });
+    });
+
+    it('returns the weighted pick as the model to remember on a miss', async () => {
+      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+      if (result.kind !== 'ok') throw new Error('expected a routed result');
+      expect(result.autoFreeStickiness).toEqual({ key: stickyKey, model: result.resolved.model });
+    });
+
+    it.each([
+      ['no longer configured', 'retired/model:free'],
+      ['configured but not eligible', 'test/absent:free'],
+    ])('ignores a remembered model that is %s', async (_, remembered) => {
+      mockedReadAutoFreeStickyModel.mockResolvedValue(remembered);
+      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+      if (result.kind !== 'ok') throw new Error('expected a routed result');
+      expect(result.resolved.model).not.toBe(remembered);
+      expect(result.autoFreeStickiness).toEqual({ key: stickyKey, model: result.resolved.model });
+    });
+
+    it('ignores a remembered model the caller is not allowed to use', async () => {
+      mockedReadAutoFreeStickyModel.mockResolvedValue('nvidia/nemotron-3-ultra-550b-a55b:free');
+      const result = await resolveAutoModel(
+        {
+          ...freeParams,
+          isAutoFreeCandidateAllowed: async modelId => modelId === 'poolside/laguna-s-2.1:free',
+        },
+        userPromise,
+        zeroBalancePromise
+      );
+      expect(result).toMatchObject({
+        kind: 'ok',
+        resolved: { model: 'poolside/laguna-s-2.1:free' },
+        autoFreeStickiness: { key: stickyKey, model: 'poolside/laguna-s-2.1:free' },
+      });
+    });
+
+    it('keys anonymous sessions by client IP', async () => {
+      await resolveAutoModel(
+        { ...freeParams, clientIp: '203.0.113.1' },
+        nullUserPromise,
+        zeroBalancePromise
+      );
+      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(
+        autoFreeStickyKey('task-1', 'ip:203.0.113.1')
+      );
+    });
+
+    it('is not sticky without a session', async () => {
+      const result = await resolveAutoModel(
+        { ...freeParams, sessionId: null },
+        userPromise,
+        zeroBalancePromise
+      );
+      expect(mockedReadAutoFreeStickyModel).not.toHaveBeenCalled();
+      expect(result).not.toHaveProperty('autoFreeStickiness');
+    });
   });
 
   it('excludes candidates denied by the effective organization policy', async () => {

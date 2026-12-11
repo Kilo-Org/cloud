@@ -72,8 +72,8 @@ export function routeFamily(method: string, path: string): RouteFamily | null {
 
 /**
  * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
- * challenge's metadata URL. Fixed here, never read from the request. auto-routing has no staging
- * deployment, so staging names the local Worker, on loopback.
+ * challenge's metadata URL. Fixed here, never read from the request. `development` names the
+ * local Worker, on loopback.
  */
 function createReceiver() {
   return createInternalServiceReceiver({

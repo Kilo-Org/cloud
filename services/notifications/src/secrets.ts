@@ -103,7 +103,7 @@ export async function readNotificationsSecret(
 ): Promise<string> {
   const source = secretsSource(env);
   if (source === undefined) {
-    throw new Error('WORKER_ENV must be "production", "staging" or "development"');
+    throw new Error('WORKER_ENV must be "production" or "development"');
   }
   if (source === 'secrets-store') return readSecretsStoreSecret(env, name);
   if (name === LEGACY_INTERNAL_API_SECRET) {

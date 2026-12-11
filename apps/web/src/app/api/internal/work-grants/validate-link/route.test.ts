@@ -69,7 +69,7 @@ jest.mock('@/lib/code-reviews/dispatch/dispatch-pending-reviews', () => ({
 jest.mock('@/lib/internal-api-auth', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/internal-api-auth'),
   webStsDeployment: async () => ({
-    environment: 'staging',
+    environment: 'development',
     issuer: jest.requireActual<typeof StsContracts>('@kilocode/sts-contracts').LOCAL_STS_ISSUER,
     origin: 'http://localhost:3000',
   }),
@@ -90,9 +90,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
 });
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  browserSessionSetup: () => ({ environment: 'staging', issuer: 'http://127.0.0.1:9417' }),
+  browserSessionSetup: () => ({ environment: 'development', issuer: 'http://127.0.0.1:9417' }),
 }));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsCallerToken: () => Promise.resolve('fixture-service-token'),
   stsServiceToken: () => Promise.resolve('fixture-service-token'),
   stsServiceTokenFrom: () => Promise.resolve('fixture-service-token'),
 }));
@@ -246,7 +247,7 @@ async function bearer(workload = 'uts', grantedScope = UTS_WORK_GRANT_LINK_SCOPE
   return `Bearer ${await new SignJWT({
     client_id: workload,
     req: workload,
-    env: 'staging',
+    env: 'development',
     scope: grantedScope,
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: 'work-grant-link-test' })

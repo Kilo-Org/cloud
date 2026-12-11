@@ -235,7 +235,6 @@ export async function serveBundle(
     channel: BundleChannel;
     deadlineMs?: number;
     run?: GithubRun | null;
-    vercelTarget?: string;
   }
 ): Promise<BundleResult> {
   const started = performance.now();
@@ -245,8 +244,7 @@ export async function serveBundle(
         workload,
         config.environment,
         request,
-        options.run ?? null,
-        options.vercelTarget
+        options.run ?? null
       ),
     options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS
   );

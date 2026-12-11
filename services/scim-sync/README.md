@@ -233,13 +233,12 @@ tenant's offboarding would delete another tenant's memberships for an account
 that belongs to both; `DirectoryUser.directoryId` carries it on the hard
 deletion and on the inactive update alike.
 
-The endpoints are reached under `BACKEND_API_URL`, which the staging and
-production environments point at `staging-app.kilo.ai` and `app.kilo.ai`
-respectively. Production pins an STS `web:scim.sync` service token, minted over
-the `STS` binding, in `Authorization: Bearer`, whatever `WEB_INTERNAL_AUTH`
-says. The switch (decision D59) governs other environments: unset or `legacy`
-sends `INTERNAL_API_SECRET` in `x-internal-api-key` (staging, which binds no
-STS), and `sts` mints the token. Without a credential an event is `unavailable`
+The endpoints are reached under `BACKEND_API_URL`, which production points at
+`app.kilo.ai` and local development at local Next.js. Production pins an STS
+`web:scim.sync` service token, minted over the `STS` binding, in
+`Authorization: Bearer`, whatever `WEB_INTERNAL_AUTH` says. The switch (decision D59)
+governs local development: unset or `legacy` sends `INTERNAL_API_SECRET` in
+`x-internal-api-key`, and `sts` mints the token. Without a credential an event is `unavailable`
 and holds the cursor.
 
 **Both sides share one contract module**, `@kilocode/scim-contracts`
@@ -585,107 +584,44 @@ The SDK costs about 500 KiB of bundle (93 KiB gzipped) against a 3 MiB limit.
 
 ## Environments
 
-| | Production | Staging |
-|---|---|---|
-| Worker | `cloudflare-scim-sync` | `cloudflare-scim-sync-staging` |
-| `wrangler` env | base config | `--env staging` |
-| WorkOS stream | `WORKOS_API_KEY` / `WORKOS_CLIENT_ID` | `WORKOS_API_KEY_STAGING` / `WORKOS_CLIENT_ID_STAGING` |
-| App credential | `web:scim.sync` STS token | `INTERNAL_API_SECRET_STAGING` |
-| `BACKEND_API_URL` | `https://app.kilo.ai` | `https://staging-app.kilo.ai` |
+`wrangler.jsonc` is production only: the Worker is `cloudflare-scim-sync`, the
+WorkOS stream is `WORKOS_API_KEY` / `WORKOS_CLIENT_ID`, the app credential is a
+`web:scim.sync` STS token and `BACKEND_API_URL` is `https://app.kilo.ai`. It
+declares an empty `env`, so Wrangler refuses any `--env`.
 
-The environment is named `staging` because that is the only non-production
-`target_environment` `deploy-workers.yml` passes, and it skips any Worker whose
-config lacks an `env` of exactly that name. Any other name is a hand-deploy
-only.
-
-`vars`, `secrets_store_secrets` and `durable_objects` are not inherited by a
-named environment, so `env.staging` restates each one in full;
-`compatibility_date`, `triggers`, `migrations`, `observability`, `logpush` and
-`workers_dev` are inherited and must stay environment-neutral.
-
-Each environment is a separate Worker script, so each gets its own Durable
-Object namespace and its own `v1` SQLite class — there is no shared instance and
-no migration-tag conflict between them.
-
-**The WorkOS keys are what separate the environments, not `ENVIRONMENT`.** The
-Events API is scoped to whichever WorkOS environment issued the key. Two
-deployments holding the same key both consume one stream and both apply the
-same events: the cursor is per-deployment Durable Object state, not a lease.
-`ENVIRONMENT` is reported by `/status` and otherwise decides nothing.
+**The WorkOS keys are what separate a deployment from a local run, not
+`ENVIRONMENT`.** The Events API is scoped to whichever WorkOS environment issued
+the key. Two consumers holding the same key both consume one stream and both
+apply the same events: the cursor is per-deployment Durable Object state, not a
+lease.
 
 ## Secrets
 
 Production reads `WORKOS_API_KEY` from its STS bundle and pins the public
 `WORKOS_CLIENT_ID` in `vars`; it sends a scoped `web:scim.sync` token, so no
-policy grants the shared secret. The staging deployment reads all three names
-from the shared Cloudflare Secrets Store
-(`342a86d9e3a94da698e82d0c6e2a36f0`, the account's only store), under the
-names in the table above, each once per isolate through `getCachedSecret`
-because all three are needed on every poll.
+policy grants the shared secret.
 
-### `SCIM_PROTECTION_BYPASS` — staging only
+### `SCIM_PROTECTION_BYPASS`
 
-`staging-app.kilo.ai` sits behind Vercel Deployment Protection. Its edge
-answers every request with its own 401 — `{"error":{"message":"Protected
-deployment"}}`, plus a 302 to Vercel SSO and a `_vercel_sso_nonce` cookie —
-*before* Next.js runs, so no `x-internal-api-key` can authenticate and the
-loop holds its cursor on `unavailable` forever. `app.kilo.ai` is unprotected
-and answers the app's own `{"error":"Unauthorized"}`, so production needs
-nothing.
-
-So each call carries `x-vercel-protection-bypass` when `SCIM_PROTECTION_BYPASS`
+Each call carries `x-vercel-protection-bypass` when `SCIM_PROTECTION_BYPASS`
 is set, and omits the header entirely when it is not: an empty value is a
-*rejected* bypass rather than no bypass.
+*rejected* bypass rather than no bypass. `app.kilo.ai` is unprotected and
+answers the app's own `{"error":"Unauthorized"}`, so production needs nothing.
+It is a plain Worker secret, which is why it appears in no `wrangler.jsonc`.
 
-It is a plain Worker secret rather than a Secrets Store binding, which is why
-it appears in no `wrangler.jsonc`. A `secrets_store_secrets` entry for a secret
-that does not exist fails the deploy, so production could not simply omit one.
-`usage-ingest` holds its `USAGE_WRITER_PROTECTION_BYPASS` the same way, for the
-same origin and the same reason
-(`packages/worker-utils/src/usage-writer-client.ts`).
+### Local development
 
-The value is generated by Vercel, not chosen: `kilocode-app` → Settings →
-Deployment Protection → Protection Bypass for Automation. It bypasses
-protection for every deployment in that project and also works as a query
-parameter, so treat it as a credential of its own.
+`.dev.vars`, generated by `pnpm dev:env -y cloudflare-scim-sync` from
+`.dev.vars.example`, sets `ENVIRONMENT=development` and `WEB_INTERNAL_AUTH=legacy`,
+so `wrangler dev` reads `WORKOS_API_KEY`, `WORKOS_CLIENT_ID` and
+`INTERNAL_API_SECRET` from `.dev.vars` instead of production STS. One entry is
+load-bearing: `BACKEND_API_URL` pins local Next.js through `@url nextjs`, so a
+working key applies directory state to your local database, never production's.
 
-```sh
-cd services/scim-sync
-npx wrangler secret put SCIM_PROTECTION_BYPASS --env staging
-```
-
-No redeploy is needed: the binding is read on every poll, so the next alarm
-picks it up and drains the backlog the 401s held.
-
-For local work, create the names the target environment binds — omit `--remote`
-and wrangler writes to `.wrangler/` instead of the account:
-
-```sh
-for n in WORKOS_API_KEY_STAGING WORKOS_CLIENT_ID_STAGING INTERNAL_API_SECRET_STAGING; do
-  npx wrangler secrets-store secret create 342a86d9e3a94da698e82d0c6e2a36f0 \
-    --name "$n" --scopes workers
-done
-```
-
-A binding for a secret that does not exist fails the deploy, so create all
-three staging names before the first `--env staging` deploy.
-
-**`.dev.vars` does not substitute for that.** It overrides `wrangler.jsonc`'s
-`vars`, but it does *not* shadow a `secrets_store_secrets` binding: a
-`wrangler dev` run with the key only in `.dev.vars` fails every poll with
-`Secret "WORKOS_API_KEY_STAGING" not found`. Seed the local store as above.
-
-What `.dev.vars` is for is the rest of the local setup, generated by
-`pnpm dev:env -y cloudflare-scim-sync` from `.dev.vars.example`. One entry
-there is load-bearing: `pnpm dev` runs `--env staging`, whose `BACKEND_API_URL`
-is `staging-app.kilo.ai`, so without the local override a working key would
-apply directory state to **staging's** database rather than yours. The example
-pins it to local Next.js through `@url nextjs`.
-
-Use a staging or sandbox WorkOS environment for this, never production: the
-cursor is per-deployment state rather than a lease, so a production key makes
-your machine consume the same stream as the deployed Worker and both apply the
-same events.
+Use a sandbox WorkOS environment for this, never production: the cursor is
+per-deployment state rather than a lease, so a production key makes your
+machine consume the same stream as the deployed Worker and both apply the same
+events.
 
 ## Data model
 
@@ -750,8 +686,7 @@ been `new_sqlite_classes` since its first deploy.
 ## Commands
 
 ```sh
-pnpm dev                 # wrangler dev --env staging, port 8819
-pnpm deploy:staging      # wrangler deploy --env staging
+pnpm dev                 # wrangler dev, port 8819
 pnpm deploy:prod         # wrangler deploy --env=""
 pnpm typecheck
 pnpm lint

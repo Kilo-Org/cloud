@@ -777,7 +777,7 @@ describe('handleSystemOneRequest', () => {
       status: 'configured',
       transport: {
         ...fixture.transport({ list: emptyRevocationList(), available: true }),
-        environment: 'staging',
+        environment: 'development',
         scopeRegistry: (audience, scope) =>
           audience === KILO_GATEWAY_AUDIENCE && scope === 'kilo-gateway:inference'
             ? { requiresSession: false, patEligible: false }
@@ -802,7 +802,7 @@ describe('handleSystemOneRequest', () => {
       sub: user.id,
       aud: KILO_GATEWAY_AUDIENCE,
       scope: 'kilo-gateway:inference',
-      env: 'staging',
+      env: 'development',
     });
     const uts = await handleSystemOneRequest(
       makeRequest(requestBody, { Authorization: `Bearer ${token}` })
@@ -819,7 +819,7 @@ describe('handleSystemOneRequest', () => {
       org: payer,
       aud: KILO_GATEWAY_AUDIENCE,
       scope: 'kilo-gateway:inference',
-      env: 'staging',
+      env: 'development',
       client_id: drainGrant.workload,
       req: drainGrant.workload,
       bot_user: true,

@@ -62,9 +62,9 @@ export async function botInferenceAuthorization(input: {
   if (adapter !== platform || (process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web') {
     throw unavailable();
   }
-  const environment = utsDeploymentEnvironment();
-  if (environment === null || environment === 'staging') throw unavailable();
-  const stsEnvironment = environment;
+  const deploymentEnvironment = utsDeploymentEnvironment();
+  if (deploymentEnvironment === null) throw unavailable();
+  const environment = deploymentEnvironment;
   const resource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE) ?? '';
   if (!resource) throw unavailable();
   const { issuer } = UTS_ENDPOINTS[environment];
@@ -79,7 +79,7 @@ export async function botInferenceAuthorization(input: {
       const grantId = await untilAborted(lookupBotGrant(binding), signal, unavailable);
       if (!grantId) throw new BotInferenceReconnectRequired();
       const caller = await untilAborted(
-        stsCallerToken(stsEnvironment, exchangeRequest),
+        stsCallerToken(environment, exchangeRequest),
         signal,
         unavailable
       );

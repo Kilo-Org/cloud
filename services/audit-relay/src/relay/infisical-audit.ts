@@ -147,7 +147,7 @@ export function sanitizeInfisicalAuditLog(raw: unknown): SanitizeResult {
  */
 export function infisicalAuditEvent(
   log: SanitizedInfisicalAuditLog,
-  environment: 'development' | 'staging' | 'production'
+  environment: 'development' | 'production'
 ): AuditEvent {
   const outcome = log.eventType.includes('failed') ? 'failure' : 'success';
   const attributes: Record<string, string | number> = {};

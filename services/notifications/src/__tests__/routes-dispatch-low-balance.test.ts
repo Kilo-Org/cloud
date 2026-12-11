@@ -524,7 +524,7 @@ describe('POST /internal/v1/dispatch with the gateway contract always on', () =>
       body: LOW_BALANCE_BODY,
       credentials: {
         authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE, {
-          env: 'staging',
+          env: 'development',
         })}`,
       },
     });
@@ -552,9 +552,9 @@ describe('POST /internal/v1/dispatch with the gateway contract always on', () =>
     expect(dispatchCore).not.toHaveBeenCalled();
   });
 
-  it('keeps the legacy shared secret on the staging profile', async () => {
+  it('keeps the legacy shared secret on the development profile', async () => {
     vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
-    const web = { ...stsEnv(), STS_ENVIRONMENT: 'staging' };
+    const web = { ...stsEnv(), STS_ENVIRONMENT: 'development' };
 
     expect(
       await send(web, {

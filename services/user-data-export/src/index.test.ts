@@ -324,7 +324,7 @@ describe('export service and user credentials', () => {
     vi.restoreAllMocks();
   });
 
-  async function fixture(environment: 'staging' | 'production' = 'staging') {
+  async function fixture(environment: 'development' | 'production' = 'development') {
     const origin = `https://${crypto.randomUUID()}.export-verifier.test`;
     const issuer = STS_ISSUERS[environment];
     const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });

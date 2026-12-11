@@ -256,7 +256,7 @@ it('rejects a token that does not name the requested scope or subject', async ()
     { req: 'cloud-agent-next' },
     { bot_user: true },
     { iss: 'https://other.example' },
-    { env: 'staging' },
+    { env: 'development' },
   ]) {
     const { mint } = issuedWith(overrides);
     mockBrowserSessionSetup.mockReturnValue(setupWith(mint));

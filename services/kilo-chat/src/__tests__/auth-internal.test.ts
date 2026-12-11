@@ -113,7 +113,7 @@ describe('post-as-user resource metadata', () => {
   it('names the local issuer when the deployment names the local STS', async () => {
     const { env } = makeEnv({
       INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
     });
     const res = await app().request(`https://other.test${METADATA_PATH}`, {}, env);
@@ -305,7 +305,7 @@ describe('internal auth, STS modes', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const { env, reads } = makeEnv({
       INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
     });
     expect((await call(env, {})).status).toBe(403);
     expect(reads()).toBe(0);
@@ -447,8 +447,8 @@ describe('internal auth, STS with the registered scope', () => {
     const cases: [Record<string, unknown>, number, string][] = [
       [{ aud: 'web', scope: 'web:usage.record' }, 403, 'audience'],
       [{ scope: 'kilo-chat:chat.use' }, 403, 'scope_unknown'],
-      [{ iss: STS_ISSUERS.staging }, 401, 'issuer'],
-      [{ env: 'staging' }, 401, 'environment'],
+      [{ iss: 'https://sts.example.test' }, 401, 'issuer'],
+      [{ env: 'development' }, 401, 'environment'],
       [{ iat: now - 900, exp: now - 600 }, 401, 'expired'],
     ];
     for (const [overrides, status, reason] of cases) {

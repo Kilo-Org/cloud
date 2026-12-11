@@ -130,7 +130,7 @@ async function proveWorker<N extends string>(worker: {
     if (binding === undefined) throw new Error(`no binding serves ${worker.workload}: ${name}`);
 
     const entry = storeEntries.find(candidate => candidate.binding === binding);
-    // Manifest ↔ store name: a production block binds the live item, never a dev or staging copy.
+    // Manifest ↔ store name: a production block binds the live item, never a dev copy.
     // The item's name is the binding's own name or its `_PROD` alias; the table records it verbatim.
     if (entry !== undefined) {
       expect([binding, `${binding}_PROD`], `${worker.workload}: ${name}`).toContain(

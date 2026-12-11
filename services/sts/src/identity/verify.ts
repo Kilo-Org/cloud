@@ -21,8 +21,6 @@ import {
   VERCEL_ISSUER_PREFIX,
   githubLegacySubject,
   githubSubject,
-  vercelEnvironmentKey,
-  vercelStsEnvironments,
   type GithubIdentity,
   type Policy,
   type PolicyIdentity,
@@ -112,8 +110,6 @@ export type VerifyOutcome =
       status: 'verified';
       workload: WorkloadName;
       provider: IdentityProvider;
-      /** Verified deployment target for a Vercel caller on staging STS. */
-      vercelTarget?: string;
       /** The provider token's own `exp` and `iat`, in seconds; a minted token never outlives it. */
       attestationExp: number;
       attestationIat: number;
@@ -310,21 +306,16 @@ function isConsistentVercelToken(payload: JWTPayload, teamSlug: string): boolean
 }
 
 /**
- * The policy entry a Vercel token's environment matches. A custom environment matches only by its
- * stable `custom_environment_id`, never by its slug.
+ * True when a Vercel token's environment is one the policy lists. A custom environment's token
+ * (one carrying `custom_environment_id`) never matches.
  */
-function listedVercelEnvironment(
+function isListedVercelEnvironment(
   payload: JWTPayload,
   listed: readonly VercelEnvironment[]
-): VercelEnvironment | null {
-  if (payload.custom_environment_id !== undefined) {
-    const id = claim(payload, 'custom_environment_id');
-    return (
-      listed.find(entry => typeof entry !== 'string' && entry.customEnvironmentId === id) ?? null
-    );
-  }
+): boolean {
+  if (payload.custom_environment_id !== undefined) return false;
   const environment = claim(payload, 'environment');
-  return listed.find(entry => entry === environment) ?? null;
+  return listed.some(entry => entry === environment);
 }
 
 /**
@@ -616,14 +607,10 @@ export class IdentityVerifier {
     ) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    const verified = (
-      workload: WorkloadName,
-      vercelTarget?: string
-    ): Extract<VerifyOutcome, { status: 'verified' }> => ({
+    const verified = (workload: WorkloadName): Extract<VerifyOutcome, { status: 'verified' }> => ({
       status: 'verified',
       workload,
       provider,
-      ...(vercelTarget === undefined ? {} : { vercelTarget }),
       attestationExp: exp,
       attestationIat: iat,
       run: null,
@@ -741,20 +728,14 @@ export class IdentityVerifier {
           if (!isConsistentVercelToken(payload, identity.teamSlug)) {
             return rejected(policy.workload, 'identity_rejected');
           }
-          const source = listedVercelEnvironment(payload, identity.environments);
-          if (source === null) return rejected(policy.workload, 'identity_rejected');
-          if (
-            !policy.environments.includes(this.options.environment) ||
-            !vercelStsEnvironments(source).includes(this.options.environment)
-          ) {
+          if (!isListedVercelEnvironment(payload, identity.environments)) {
+            return rejected(policy.workload, 'identity_rejected');
+          }
+          if (!policy.environments.includes(this.options.environment)) {
             mismatchedWorkload = policy.workload;
             continue;
           }
-          if (this.options.environment === 'production') return verified(policy.workload);
-          const target = vercelEnvironmentKey(source);
-          return policy.environmentGrants[target] === undefined
-            ? rejected(policy.workload, 'identity_rejected')
-            : verified(policy.workload, target);
+          return verified(policy.workload);
         }
         case 'worker-binding':
           continue;

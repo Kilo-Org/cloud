@@ -13,6 +13,7 @@ import {
   UTS_JWKS_MAX_AGE_SECONDS,
   UTS_JWKS_OLDEST_AGE_HEADER,
   UTS_JWKS_STALE_IF_ERROR_SECONDS,
+  UtsEnvironmentSchema,
 } from './environment';
 import {
   feedKid,
@@ -177,11 +178,6 @@ describe('UTS endpoints', () => {
         feedOrigin: 'https://uts-feed.kiloapps.io',
         jwksUri: 'https://uts-feed.kiloapps.io/.well-known/jwks.json',
       },
-      staging: {
-        issuer: 'https://uts-staging.kiloapps.io',
-        feedOrigin: 'https://uts-feed-staging.kiloapps.io',
-        jwksUri: 'https://uts-feed-staging.kiloapps.io/.well-known/jwks.json',
-      },
       development: {
         issuer: 'http://localhost:8800',
         feedOrigin: 'http://localhost:8801',
@@ -194,6 +190,10 @@ describe('UTS endpoints', () => {
     expect(UTS_JWKS_MAX_AGE_SECONDS).toBe(300);
     expect(UTS_JWKS_STALE_IF_ERROR_SECONDS).toBe(86400);
     expect(UTS_JWKS_OLDEST_AGE_HEADER).toBe('Kilo-Key-Set-Oldest-Age');
+  });
+
+  it('rejects the removed staging environment', () => {
+    expect(UtsEnvironmentSchema.safeParse('staging').success).toBe(false);
   });
 });
 
@@ -236,14 +236,13 @@ describe('the AI gateway resource', () => {
   it('has one fixed origin per environment for kilo-gateway', () => {
     const origins = {
       production: 'https://ai-gateway.kilo.ai',
-      staging: 'https://staging-ai-gateway.kilo.ai',
       development: 'http://localhost:3010',
     } as const;
-    for (const environment of ['production', 'staging', 'development'] as const) {
+    for (const environment of ['production', 'development'] as const) {
       expect(resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE)).toBe(origins[environment]);
       expect(audienceOfResource(origins[environment], environment)).toBe('kilo-gateway');
       expect(audienceOfResource('urn:kilo:service:kilo-gateway', environment)).toBe('kilo-gateway');
-      for (const other of ['production', 'staging', 'development'] as const) {
+      for (const other of ['production', 'development'] as const) {
         if (other !== environment) {
           expect(audienceOfResource(origins[other], environment)).toBeNull();
         }
@@ -254,7 +253,6 @@ describe('the AI gateway resource', () => {
 
   it.each([
     ['production', 'https://ai-gateway.kilo.ai'],
-    ['staging', 'https://staging-ai-gateway.kilo.ai'],
     ['development', 'http://localhost:3010'],
   ] as const)(
     'names each public inference endpoint of %s as its own exact resource',
@@ -283,10 +281,10 @@ describe('the AI gateway resource', () => {
 
   it('accepts an endpoint resource only in the environment that serves its origin', () => {
     const path = KILO_GATEWAY_ENDPOINT_PATHS[0];
-    expect(audienceOfResource(`https://ai-gateway.kilo.ai${path}`, 'staging')).toBeNull();
-    expect(
-      audienceOfResource(`https://staging-ai-gateway.kilo.ai${path}`, 'production')
-    ).toBeNull();
+    expect(audienceOfResource(`https://ai-gateway.kilo.ai${path}`, 'development')).toBeNull();
+    expect(audienceOfResource(`https://ai-gateway.kilo.ai${path}`, 'production')).toBe(
+      'kilo-gateway'
+    );
     expect(audienceOfResource(`http://localhost:3010${path}`, 'development')).toBe('kilo-gateway');
     expect(audienceOfResource(`http://localhost:3010${path}`, 'production')).toBeNull();
   });
@@ -843,7 +841,6 @@ describe('revocation feed shapes', () => {
     expect(UTS_FEED_READ_SCOPE).toBe('uts-feed:revocation.read');
     expect(UTS_FEED_HTTPS_WORKLOADS).toEqual({
       production: ['web', 'ai-gateway'],
-      staging: ['web', 'ai-gateway'],
       development: ['web', 'ai-gateway'],
     });
     expect(UTS_FEED_HEAD_AGE_HEADER).toBe('Kilo-Feed-Head-Age');

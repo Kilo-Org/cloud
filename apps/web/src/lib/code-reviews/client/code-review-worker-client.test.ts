@@ -156,7 +156,7 @@ describe('code review worker client, credential', () => {
     expect(init?.redirect).toBe('error');
   });
 
-  test('sends nothing outside production: the Worker has no staging deployment', async () => {
+  test('sends nothing from a retired staging target', async () => {
     const url = 'https://code-review.example.test';
     const { client } = await loadClient({ runtime: STAGING, url });
     await expect(
@@ -308,7 +308,7 @@ describe('code review worker client, sts', () => {
       ...process.env,
       NODE_ENV: 'development',
       VERCEL: undefined,
-      STS_URL: STS_ISSUERS.staging,
+      STS_URL: 'https://sts.example.test',
     });
     const { client } = await loadClient({ url: LOCAL_URL, runtime: LOCAL });
     await expect(

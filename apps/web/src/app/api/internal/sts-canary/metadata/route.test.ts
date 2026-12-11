@@ -61,12 +61,9 @@ describe('GET /.well-known/oauth-protected-resource/api/internal/sts-canary', ()
     });
   });
 
-  it('answers 503 on a retired staging target even with its former staging configuration', async () => {
+  it('answers 503 on a retired staging target even with production configuration', async () => {
     process.env.VERCEL_ENV = 'preview';
     process.env.VERCEL_TARGET_ENV = 'staging';
-    mockConfig.appUrl = 'https://staging-app.kilo.ai';
-    mockConfig.stsUrl = STS_ISSUERS.staging;
-    mockConfig.usageIngestUrl = 'https://usage-ingest-staging.engineering-e11.workers.dev/usage';
 
     const response = GET();
 
@@ -74,9 +71,9 @@ describe('GET /.well-known/oauth-protected-resource/api/internal/sts-canary', ()
     expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
-  it('answers 503 in production configured with the staging STS_URL', async () => {
+  it('answers 503 in production configured with a foreign STS_URL', async () => {
     // The canary route 503s for the same mismatch; metadata must not advertise it as a resource.
-    mockConfig.stsUrl = STS_ISSUERS.staging;
+    mockConfig.stsUrl = 'https://sts.example.test';
 
     const response = GET();
 

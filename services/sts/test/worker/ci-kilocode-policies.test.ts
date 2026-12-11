@@ -212,7 +212,7 @@ function claims(
   };
 }
 
-async function fixture(environment: 'production' | 'staging'): Promise<{
+async function fixture(environment: 'production' | 'development'): Promise<{
   verify: (claims: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
   const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
@@ -282,7 +282,7 @@ describe('shipped Kilo-Org/kilocode policies', () => {
               ])
             )
       );
-      expect(policyIndex.get('staging', expected.workload)).toBeNull();
+      expect(policyIndex.get('development', expected.workload)).toBeNull();
       expect(bundleFolder(policy)).toEqual({ root: '/ci', path: `/ci/${expected.workload}` });
     }
   });
@@ -637,11 +637,11 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     });
 
     it('accepts the ref form on a kilocode policy without an environment, and only with its ids', async () => {
-      // A test policy with kilocode's ids and no GitHub environment (staging, which allows that).
+      // A test policy with kilocode's ids and no GitHub environment (development, which allows that).
       const policies = loadPolicies({
         'ci-kilocode-ref.yaml': `
 workload: ci-kilocode-ref
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/kilocode
@@ -656,7 +656,7 @@ secrets: [APP_SECRET]
       const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
       const verifier = new IdentityVerifier({
         policies: policies.all(),
-        environment: 'staging',
+        environment: 'development',
         audience: STS_ISSUER,
         fetch: providerFetch([github]).fetch,
       });
@@ -837,7 +837,7 @@ secrets: [APP_SECRET]
     });
   });
 
-  it.each(['staging'] as const)('serves none of them from %s STS', async environment => {
+  it.each(['development'] as const)('serves none of them from %s STS', async environment => {
     const { verify } = await fixture(environment);
     expect(await verify(claims('release-keys', 'publish.yml', 'workflow_dispatch'))).toMatchObject({
       status: 'denied',

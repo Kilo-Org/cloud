@@ -47,7 +47,10 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: () => ({ appOrigin: 'https://app.example.test', environment: 'staging' }),
+  browserSessionSetup: () => ({
+    appOrigin: 'https://app.example.test',
+    environment: 'development',
+  }),
 }));
 jest.mock('@kilocode/web-shared/lib/tokens', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/tokens'),

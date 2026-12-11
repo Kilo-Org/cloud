@@ -1989,7 +1989,7 @@ function hasNextAuthSessionCredential(cookieHeader: string | null): boolean {
 
 /** The UTS browser session cookie under each environment's name, read here or not. */
 const UTS_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set(
-  (['production', 'staging', 'development'] satisfies UtsEnvironment[]).map(
+  (['production', 'development'] satisfies UtsEnvironment[]).map(
     environment => browserSessionCookieNames(environment).session
   )
 );

@@ -32,8 +32,8 @@ type MembershipLoader = {
 const userIds: string[] = [];
 const organizationIds: string[] = [];
 const grant = { workload: 'uts', caller: 'uts', scope: 'web:uts-orgs.list' };
-const staging = {
-  environment: 'staging',
+const development = {
+  environment: 'development',
   issuer: 'http://localhost:3000',
   origin: 'http://localhost:3000',
 } as const;
@@ -56,7 +56,7 @@ const deployment = jest.mocked(webStsDeployment);
 
 beforeEach(() => {
   jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
-  deployment.mockReset().mockResolvedValue(staging);
+  deployment.mockReset().mockResolvedValue(development);
   const actual = jest.requireActual<MembershipLoader>(
     '@kilocode/web-shared/lib/organizations/effective-membership'
   );

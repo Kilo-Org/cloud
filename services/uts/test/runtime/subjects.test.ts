@@ -44,7 +44,7 @@ describe('deployed /internal/ routes', () => {
       client_id: 'web',
       req: 'web',
       scope: 'uts:subjects.revoke',
-      env: 'staging',
+      env: 'development',
     })
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: 'sts-test-0' })
       .setIssuer(LOCAL_STS_ISSUER)

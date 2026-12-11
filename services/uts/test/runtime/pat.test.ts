@@ -87,7 +87,6 @@ describe('the PAT lookup', () => {
 
   it.each([
     ['production', '32', 96],
-    ['staging', '12', 36],
     ['development', '34', 100],
   ] as const)(
     'derives the cap in %s from PAT_LOOKUP_CONNECTIONS %s: %i lookups at once, then rate_limited',
@@ -160,18 +159,16 @@ describe('the PAT lookup', () => {
     expect(limiter.leases.size).toBe(0);
   });
 
-  it('refuses to start staging or production without a valid PAT_LOOKUP_CONNECTIONS', () => {
-    for (const environment of ['production', 'staging'] as const) {
-      const missing: Env = {
-        ...env,
-        UTS_ENVIRONMENT: environment,
-        DO_JURISDICTION: 'eu',
-        PAT_LOOKUP_CONNECTIONS: undefined,
-      };
-      expect(() => readConfig(missing)).toThrow(/PAT_LOOKUP_CONNECTIONS/);
-      for (const invalid of ['0', '-3', '12.5', 'twelve', '']) {
-        expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: invalid })).toThrow();
-      }
+  it('refuses to start production without a valid PAT_LOOKUP_CONNECTIONS', () => {
+    const missing: Env = {
+      ...env,
+      UTS_ENVIRONMENT: 'production',
+      DO_JURISDICTION: 'eu',
+      PAT_LOOKUP_CONNECTIONS: undefined,
+    };
+    expect(() => readConfig(missing)).toThrow(/PAT_LOOKUP_CONNECTIONS/);
+    for (const invalid of ['0', '-3', '12.5', 'twelve', '']) {
+      expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: invalid })).toThrow();
     }
     const development: Env = { ...env, PAT_LOOKUP_CONNECTIONS: undefined };
     expect(readConfig(development).environment).toBe('development');

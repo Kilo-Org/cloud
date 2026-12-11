@@ -176,7 +176,7 @@ async function hasValidInternalSecret(
     secret: 'INTERNAL_API_SECRET',
     source: secretsSourceLabel(c.env),
   } as const;
-  // A deployment that binds no internal secret (the closed staging environment)
+  // A deployment that binds no internal secret (a local run without the binding)
   // has no caller to authorize: refuse it as unauthorized, not as a failed read.
   if (labels.source === 'secrets-store' && c.env.INTERNAL_API_SECRET === undefined) {
     logSecretUnavailable({ ...labels, reason: 'binding_missing' });
@@ -268,7 +268,7 @@ const internalReceiver = createInternalServiceReceiver({
 
 /**
  * True when the Web routes admit STS. The receiver's production predicate pins a deployed Worker
- * to `sts-only` whatever the switch says; staging keeps the shared-secret profile behind it.
+ * to `sts-only` whatever the switch says; local development keeps the shared-secret profile.
  */
 function webStsAdmitted(env: NotificationsReceiverEnv): boolean {
   return (

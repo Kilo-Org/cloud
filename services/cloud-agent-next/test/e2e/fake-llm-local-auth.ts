@@ -6,7 +6,7 @@ export const LOCAL_FAKE_CONTROL_SCOPE = 'fake-llm:fixture.control';
 
 const adminGate = createVerifier({
   audience: 'fake-llm',
-  environment: 'staging',
+  environment: 'development',
   resourceMetadataUrl: 'http://localhost:8812/.well-known/oauth-protected-resource',
   sts: {
     issuer: LOCAL_STS_ISSUER,

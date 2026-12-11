@@ -62,7 +62,7 @@ console.log('former development STS stand-in: 401');
 
 const signedAtAnotherIssuer = await generateKeyPair('EdDSA');
 const hosted = await new SignJWT(decodeJwt(serviceToken))
-  .setIssuer('https://sts-staging.kiloapps.io')
+  .setIssuer('https://sts.example.test')
   .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: 'synthetic-hosted-key' })
   .sign(signedAtAnotherIssuer.privateKey);
 assert.equal((await post(check, hosted, input)).status, 401);

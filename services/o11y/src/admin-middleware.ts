@@ -48,8 +48,8 @@ const ADMIN_ROUTE_LABELS: Readonly<Record<AdminRoute, string>> = {
 
 /**
  * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
- * challenge's metadata URL. Fixed here, never read from the request. o11y has no isolated staging
- * deployment, so staging names the local Worker, on loopback.
+ * challenge's metadata URL. Fixed here, never read from the request. o11y deploys only to
+ * production, so development names the local Worker, on loopback.
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://o11y.kiloapps.io',

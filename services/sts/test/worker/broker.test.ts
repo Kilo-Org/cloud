@@ -2,11 +2,11 @@ import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
-import { SecretsBroker } from '../../src/broker';
+import { SecretsBroker } from '../fixtures/worker';
 import { BUNDLE_OBJECT_DEADLINE_MS, BUNDLE_OBJECT_RETRY_AFTER_SECONDS } from '../../src/constants';
 import type { BundleDO } from '../../src/dos/BundleDO';
 import { getBundleStub, getDenialStub } from '../../src/dos/stubs';
-import { policyIndex } from '../../src/policy';
+import { servedPolicies } from '../fixtures/served-policies';
 import { stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetDenialObject } from './reset';
 import { config, env } from './test-env';
@@ -35,7 +35,7 @@ function standInBundleObject(answer: () => Promise<BundleResult>): void {
 const OK_BUNDLE: BundleResult = {
   status: 'ok',
   workload: 'o11y',
-  environment: 'staging',
+  environment: 'development',
   etag: '"etag-for-the-stand-in"',
   stale: false,
   fetchedAt: new Date(0).toISOString(),
@@ -60,7 +60,7 @@ describe('SecretsBroker', () => {
       secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 7, id: 'id-ae' } },
       missing: [],
       fetchedAt: new Date().toISOString(),
-      policyHash: await policyIndex.workloadHash('staging', 'o11y'),
+      policyHash: await servedPolicies.workloadHash('development', 'o11y'),
       stale: false,
       generation: 1,
     });

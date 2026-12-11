@@ -188,7 +188,7 @@ describe('github-app-token grant schema', () => {
   });
 
   it('refuses workflow_run on a github-app-token policy in every environment', () => {
-    for (const environments of ['[production]', '[staging]']) {
+    for (const environments of ['[production]', '[development]']) {
       const withRun = policy(validGrant)
         .replace('environments: [production]', `environments: ${environments}`)
         .replace('events: [push]', 'events: [workflow_run]');
@@ -352,16 +352,14 @@ dynamic:
 describe('github-app-token grants of a Vercel policy', () => {
   const vercelPolicy = (grants: string) => `
 workload: web
-environments: [staging, production]
+environments: [production]
 identity:
   kind: vercel-oidc
   teamSlug: acme
   teamId: team_Acme1
   projectId: prj_Web1
   projectName: acme-web
-  environments:
-    - production
-    - preview
+  environments: [production]
 secrets: []
 ${grants}`;
 
@@ -390,8 +388,8 @@ ${fields}`);
         maxPerHour: 60,
       },
     ]);
-    // Nothing a staging or preview deployment reads holds the grant.
-    expect(index.get('staging', 'web')?.dynamic).toEqual([]);
+    // A development STS serves no Vercel policy at all.
+    expect(index.get('development', 'web')).toBeNull();
   });
 
   it.each(['pull_requests', 'members', 'contents'])(
@@ -452,7 +450,7 @@ ${fields}`);
     expect(
       problems(
         vercelPolicy(`environmentGrants:
-  preview:
+  development:
     dynamic:
       - grant: github-app-token
         installation: kilo-maintainer
@@ -460,9 +458,7 @@ ${fields}`);
         permissions: { pull_requests: read }
         maxPerHour: 4`)
       )
-    ).toContain(
-      `environmentGrants.preview: a vercel-oidc policy grants dynamic ${GITHUB_APP_TOKEN_GRANT} only in production`
-    );
+    ).toContain('environmentGrants.development names an environment the policy does not list');
   });
 });
 

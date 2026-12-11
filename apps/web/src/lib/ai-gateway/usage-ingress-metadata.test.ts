@@ -41,7 +41,7 @@ const { handleFetch } = jest.requireActual<{
   handleFetch: (
     request: Request,
     env: {
-      STS_ENVIRONMENT: 'staging';
+      STS_ENVIRONMENT: 'development';
       USAGE_INGEST_PUBLISH_SECRET: string;
       USAGE_INGEST_QUEUE: { send: typeof send };
     }
@@ -96,7 +96,7 @@ beforeEach(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) =>
     handleFetch(new Request(String(url), init), {
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       USAGE_INGEST_PUBLISH_SECRET: publishSecret,
       USAGE_INGEST_QUEUE: { send },
     })

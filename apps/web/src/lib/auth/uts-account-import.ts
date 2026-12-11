@@ -2,6 +2,7 @@ import 'server-only';
 import type { Account } from 'next-auth';
 import { randomUUID } from 'node:crypto';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
@@ -107,7 +108,7 @@ function readProofEnabled(): boolean {
 type Receipt = {
   observedAt: string;
   receiptOrder?: string;
-  sourceEnvironment?: 'production' | 'staging' | 'development';
+  sourceEnvironment?: UtsEnvironment;
 };
 const oauthReceipts = new WeakMap<Account, { id: string; result: Promise<Receipt | undefined> }>();
 

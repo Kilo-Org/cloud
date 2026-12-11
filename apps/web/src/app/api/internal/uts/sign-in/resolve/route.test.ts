@@ -1300,7 +1300,7 @@ it('keeps proof and authority unchanged for an expired receipt still within the 
   ).toEqual({ source_version: 3 });
 });
 
-it("refreshes another environment's positive proof with this deployment's observation", async () => {
+it('replaces a historical staging proof with a development observation', async () => {
   const fixture = await seed('github');
   // A production copy refuses that proof first; the live sign-in is the fresh observation.
   mockMirror.mockResolvedValueOnce({

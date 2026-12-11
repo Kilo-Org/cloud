@@ -28,7 +28,7 @@ import { utsEnvironmentTransportFor } from '@kilocode/web-shared/lib/user/uts-en
  */
 describe('the production Gateway UTS verifier configuration', () => {
   test('admits a CI client on inference that the registry client list omits', async () => {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
     expect(config.status).toBe('configured');
     if (config.status !== 'configured') return;
 
@@ -211,7 +211,7 @@ test('isolates verified Gateway bot grants by workload, subject, route and payer
 
 describe('the Gateway interactive token decision', () => {
   test('marks an interactive user token for the organization SSO check', async () => {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
     expect(config.status).toBe('configured');
     if (config.status !== 'configured') return;
 
@@ -254,7 +254,7 @@ describe('the Gateway interactive token decision', () => {
   });
 
   test('carries the token WorkOS provenance into the SSO marker', async () => {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
     expect(config.status).toBe('configured');
     if (config.status !== 'configured') return;
 
@@ -300,7 +300,7 @@ describe('the Gateway interactive token decision', () => {
 
 describe('the Gateway runtime delegation decision', () => {
   async function decideGatewayToken(claims: Record<string, unknown>) {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
     expect(config.status).toBe('configured');
     if (config.status !== 'configured') return null;
 

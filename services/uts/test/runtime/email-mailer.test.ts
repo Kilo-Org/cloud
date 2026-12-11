@@ -722,9 +722,10 @@ describe('switching the email sign-in on', () => {
       mailgun: { baseUrl: 'http://127.0.0.1:9503' },
       turnstile: { verifyUrl: 'http://127.0.0.1:9503/siteverify' },
     });
-    const staging: UtsConfig = { ...config, environment: 'staging' };
+    const production: UtsConfig = { ...config, environment: 'production' };
     expect(
-      readSignInConfig(signInInput({ ...MAIL_ENV, SIGNIN_DEV_ENDPOINTS: endpoints }), staging).mail
+      readSignInConfig(signInInput({ ...MAIL_ENV, SIGNIN_DEV_ENDPOINTS: endpoints }), production)
+        .mail
     ).toEqual({ status: 'misconfigured', missing: ['SIGNIN_DEV_ENDPOINTS'] });
   });
 });

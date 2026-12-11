@@ -34,7 +34,7 @@ only recall. STS service tokens (issuer `sts.kiloapps.io`) and UTS access tokens
    ```
 
 2. Add the `kid` to the production `TOKEN_SIGNING_KIDS_REVOKED` comma list in
-   `services/sts/wrangler.jsonc` (top level is production; the `staging` env block is separate).
+   `services/sts/wrangler.jsonc` (top level is production).
    Keep every existing entry. Open a PR titled `fix(sts): revoke signing kid <kid>` and merge to
    `main`; `deploy-workers.yml` deploys STS and the key-set object rebuilds for the new list.
 3. Verify the key is gone and a new one is signing:
@@ -515,7 +515,7 @@ bad deployment is still building, cancel it in the dashboard before promoting.
 
 1. Preserve evidence: Worker version id, deployment URL, build logs, and the Axiom window.
 2. Rotate every secret the contained deployment could read (runbook 3).
-3. Do not re-deploy the bad commit. Fix forward on a branch, verify in staging, and ship through
+3. Do not re-deploy the bad commit. Fix forward on a branch, verify locally/in CI, and ship through
    the normal gate.
 4. Post the containment time, the version/deployment restored, and the evidence links in the
    incident record and `#kilo-admin-actions-feed`.

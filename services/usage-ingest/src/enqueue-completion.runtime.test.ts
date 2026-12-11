@@ -49,7 +49,7 @@ it('registers the observation on the real ExecutionContext and logs one accepted
         compatibility_flags: service.compatibility_flags,
         vars: {
           ...service.vars,
-          STS_ENVIRONMENT: 'staging',
+          STS_ENVIRONMENT: 'development',
           USAGE_INGEST_PUBLISH_SECRET: publishSecret,
           USAGE_WRITER_URL: '',
         },

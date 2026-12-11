@@ -677,13 +677,10 @@ export function deployTokenMintFailedEvent(input: {
  * deploy token can change any Worker of the account, so this may be a misused token, or a change
  * by someone else in that window. `unexpectedInCheck` is the number of such scripts in this check;
  * at most `DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK` rows are written per check.
- * `scriptEnvironment` labels a staging Worker (its name ends in `-staging`) of the shared account,
- * so a production deploy's review filters it out without any row being dropped.
  */
 export function deployTokenUnexpectedScriptEvent(input: {
   environment: StsEnvironment;
   script: string;
-  scriptEnvironment: 'staging' | 'production';
   modifiedAt: number;
   tokenIds: string[];
   workloads: string[];
@@ -701,7 +698,6 @@ export function deployTokenUnexpectedScriptEvent(input: {
       environment: input.environment,
       provider: 'cloudflare',
       script: input.script.slice(0, 256),
-      scriptEnvironment: input.scriptEnvironment,
       modifiedAt: new Date(input.modifiedAt).toISOString(),
       tokenIds: input.tokenIds.slice(0, 256),
       workloads: input.workloads.slice(0, 256),

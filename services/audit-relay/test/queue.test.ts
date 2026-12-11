@@ -605,12 +605,12 @@ describe('audit-relay direct hot path', () => {
     // Internal-read-proxy event types sent on the STS queue must be refused (no validation bypass).
     const smuggledOnSts: AuditBatch = {
       ...validBatch,
-      stream: 'sts:staging:bundle:web',
+      stream: 'sts:development:bundle:web',
       events: [
         {
           ...validBatch.events[0],
           id: '44444444-4444-4444-8444-444444444444',
-          source: 'kilo:sts:staging',
+          source: 'kilo:sts:development',
           data: {
             ...validBatch.events[0].data,
             attributes: { service: 'db', token: 'kilo_irp_db_smuggled_on_sts' },

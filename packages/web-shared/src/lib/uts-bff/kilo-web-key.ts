@@ -22,8 +22,8 @@ import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-
  *
  * The key is the `UTS_KILO_WEB_CLIENT_KEY` field of the web workload's STS bundle: one private JWK,
  * `kid` = `kilo-web-` plus its RFC 7638 thumbprint. During a rotation `UTS_KILO_WEB_CLIENT_KEY_NEXT`
- * stages the next key until its public half reaches UTS; this module never reads it. Production and
- * staging read the bundle only. Local development reads the same name from its environment, unless
+ * stages the next key until its public half reaches UTS; this module never reads it. Production
+ * reads the bundle only. Local development reads the same name from its environment, unless
  * `STS_URL` names the local STS.
  */
 export const KILO_WEB_CLIENT_KEY_SECRET = 'UTS_KILO_WEB_CLIENT_KEY';

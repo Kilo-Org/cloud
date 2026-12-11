@@ -284,7 +284,7 @@ describe.each(['legacy-and-sts', 'sts-only'])('execution callback under %s', mod
     ['another workload', { workload: 'web' }, 403],
     ['an unregistered scope', { scope: 'webhook-agent-ingest:other.callback' }, 403],
     ['another audience', { audience: 'web', scope: 'web:bot-session.callback' }, 403],
-    ['another environment', { environment: 'staging' }, 401],
+    ['another environment', { environment: 'development' }, 401],
     ['an expired token', { issuedAt: Math.floor(Date.now() / 1000) - 3600 }, 401],
   ] as const)('refuses %s with no fallback', async (_name, overrides, status) => {
     const h = await harness(vars);
@@ -326,11 +326,11 @@ describe.each(['legacy-and-sts', 'sts-only'])('execution callback under %s', mod
     expect(h.updateRequest).not.toHaveBeenCalled();
   });
 
-  it('answers 500 for an environment without an origin and no explicit local issuer', async () => {
-    // Staging has no deployment; only an explicit STS_ISSUER opens the loopback origin.
+  it('answers 500 for a development issuer other than the local STS', async () => {
     const h = await harness({
       ...vars,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
+      STS_ISSUER: 'https://sts.example.test',
     });
     const response = await post(h.env, { bearer: await stsToken(), capability: h.capability });
     expect(response.status).toBe(500);

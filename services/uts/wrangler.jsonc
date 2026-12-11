@@ -33,7 +33,7 @@
   ],
   "vars": {
     "UTS_ENVIRONMENT": "production",
-    // Signer objects hold private keys, so production and staging pin them to the EU.
+    // Signer objects hold private keys, so production pins them to the EU.
     "DO_JURISDICTION": "eu",
     // The PAT lookup Hyperdrive config's connection limit: 20 percent of max_connections 160. The
     // per-isolate PAT lookup cap is min(100, 3 x this) = 96 (src/env.ts, design 3).
@@ -51,10 +51,10 @@
     // can never remove a key; the operator's own stepped-up browser session must approve too.
     "UTS_STAFF_ACCOUNT_IDS": "bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-23735f0a0591,60451e07-3108-4946-9194-a77a601d0048",
     // Login rotation stays off. Neither its STS bundle policy nor its `STS_ROTATION` binding is
-    // deployed, and production and staging pin no origin yet (ORIGIN_PINS, src/rotation/config.ts),
-    // so the job would only report misconfigured; the README's other preconditions (a Worker TLS
-    // handshake to the direct host, a real staging Hyperdrive PATCH under load, the switch-token
-    // check) are not verified either.
+    // deployed, and production pins no origin yet (ORIGIN_PINS, src/rotation/config.ts), so the
+    // job would only report misconfigured; the README's other preconditions (a Worker TLS handshake
+    // to the direct host, a real Hyperdrive PATCH under load, the switch-token check) are not
+    // verified either.
     "LOGIN_ROTATION": "off",
     // The app's email sign-in. A start sends mail with no Turnstile, so it is admitted only with a
     // verified device attestation over a single-use `email` challenge and the identity store's
@@ -168,7 +168,7 @@
   // Every minute: keep the 8 audit shard relays running, maintain audit partitions, OAuth rows and
   // sign-in rows, end long transactions, sweep notices, and check relay lag (src/scheduled.ts).
   "triggers": { "crons": ["* * * * *"] },
-  // Import uses a separate primary login. Bindings are not inherited by staging.
+  // Import uses a separate primary login.
   "hyperdrive": [
     { "binding": "IDENTITY_STORE", "id": "314ea5eee7314e09b59728ff5453e9d9" },
     { "binding": "IDENTITY_STORE_PAT", "id": "f041609cd77043d7b81bdd9265f46cec" },
@@ -179,70 +179,6 @@
     // answers 503 `operator_store_unconfigured` before a signer removes anything.
     { "binding": "IDENTITY_STORE_OPERATOR", "id": "124aebc4100a4237a10ecdb44ff70264" },
   ],
-  "env": {
-    "staging": {
-      "name": "uts-staging",
-      "logpush": true,
-      "workers_dev": false,
-      "placement": { "region": "aws:eu-central-1" },
-      "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
-      "routes": [
-        {
-          "pattern": "uts-staging.kiloapps.io",
-          "zone_name": "kiloapps.io",
-          "custom_domain": true,
-        },
-      ],
-      "vars": {
-        "UTS_ENVIRONMENT": "staging",
-        "DO_JURISDICTION": "eu",
-        // The staging PAT lookup config's connection limit; per-isolate cap min(100, 36) = 36.
-        "PAT_LOOKUP_CONNECTIONS": "12",
-        // Staging keeps its own passkeys on the issuer host, so it needs no related-origins list
-        // on the staging app (design 5.14).
-        "WEBAUTHN_RP_ID": "uts-staging.kiloapps.io",
-        "WEBAUTHN_ORIGINS": "https://uts-staging.kiloapps.io",
-        "LOGIN_ROTATION": "off",
-        // GitHub, Google, GitLab, Discord and LinkedIn sign-in. Each client id is the switch: its
-        // SIGNIN_<PROVIDER>_CLIENT_SECRET is set first, in the staging /workloads/uts bundle
-        // (README, "Configuration"). LinkedIn reuses the Web app's development registration ("Kilo
-        // Code Dev"), as production reuses Web's production one.
-        "SIGNIN_GITHUB_CLIENT_ID": "Ov23liHukmJusfuEp36F",
-        "SIGNIN_GOOGLE_CLIENT_ID": "798264175281-uqim60mc4mnbbecouob37hacetigcaoe.apps.googleusercontent.com",
-        "SIGNIN_GITLAB_CLIENT_ID": "60f8aae12a39406cbd5501701e5cf61caef6e9888d9ad71394d1c6c40717694a",
-        "SIGNIN_DISCORD_CLIENT_ID": "1575877341895196733",
-        "SIGNIN_LINKEDIN_CLIENT_ID": "78sc7295on6beo",
-        // The staging `kilo-web` client key's public half; its own key pair, never production's.
-        "KILO_WEB_CLIENT_JWKS": "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"alg\":\"EdDSA\",\"use\":\"sig\",\"kid\":\"kilo-web-UQlBjpcQfLHdVVP-tQ89Q-2zQX-U9UORc-fYdjr78_U\",\"x\":\"f9LColt9QcxWljhkRByVv9ZD9hQhcbPAlkiBPHVoGiE\"}]}",
-        "UTS_THIRD_PARTY_DEVICE_GRANTS": "on",
-        "UTS_THIRD_PARTY_CONSENT_ORG_PICKER": "on",
-      },
-      "durable_objects": {
-        "bindings": [
-          { "name": "UTS_SIGNER_DO", "class_name": "UtsSignerDO" },
-          { "name": "UTS_KEY_SET_DO", "class_name": "UtsKeySetDO" },
-          { "name": "UTS_FEED_DO", "class_name": "UtsFeedDO" },
-          { "name": "UTS_AUDIT_RELAY_DO", "class_name": "UtsAuditRelayDO" },
-          { "name": "UTS_MANAGER_AUTH_DO", "class_name": "UtsManagerAuthDO" },
-          { "name": "UTS_LOGIN_ROTATION_DO", "class_name": "UtsLoginRotationDO" },
-        ],
-      },
-      "queues": { "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-uts-staging" }] },
-      "services": [
-        {
-          "binding": "STS",
-          "service": "sts-staging",
-          "entrypoint": "SecretsBroker",
-          "props": { "caller": "uts" },
-        },
-      ],
-      "triggers": { "crons": ["* * * * *"] },
-      "hyperdrive": [
-        { "binding": "IDENTITY_STORE", "id": "5dd523ea0fa447ebaf442a0300d8f848" },
-        { "binding": "IDENTITY_STORE_PAT", "id": "48227f1c669742618bb7bc6adf9a416c" },
-        { "binding": "IDENTITY_STORE_IMPORT", "id": "2b1c37643b6e46089d30464b5cd8c9b2" },
-        { "binding": "IDENTITY_STORE_REPLICA", "id": "5fa4d303a52e4274a9750b20e2f507f0" },
-      ],
-    },
-  },
+  // Production only. Declared empty so Wrangler refuses any `--env` (dev, staging, preview).
+  "env": {},
 }

@@ -81,7 +81,7 @@ dynamic:
       - session-ingest
       - session-sync
       - usage-ingest
-      # Manual-only (deploy-workers.yml EXCLUDED): no automatic deploy or staging grant.
+      # Manual-only (deploy-workers.yml EXCLUDED): no automatic deploy.
       - user-data-export
     # Each Worker's Cloudflare script tag, from `GET /accounts/<account>/workers/scripts` on
     # 2026-12-08 (non-secret resource ids, like the zone ids above). A deploy job that names its

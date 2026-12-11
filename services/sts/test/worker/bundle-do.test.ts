@@ -6,10 +6,10 @@ import { computeBundleEtag } from '../../src/bundle/etag';
 import { BUNDLE_OBJECT_DEADLINE_MS } from '../../src/constants';
 import { createEncryptionKey, sealJson } from '../../src/crypto/aes';
 import { sha256Base64Url } from '../../src/crypto/hash';
-import { BundleDO } from '../../src/dos/BundleDO';
+import { BundleDO } from '../fixtures/worker';
 import type { RefresherDO } from '../../src/dos/RefresherDO';
 import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
-import { policyIndex } from '../../src/policy';
+import { servedPolicies } from '../fixtures/served-policies';
 import { loadPolicies } from '../../src/policy/load';
 import {
   type BuildBundleRequest,
@@ -75,13 +75,13 @@ async function workloadBundle(
     secrets: sealed,
     missing: options?.missing ?? [],
     fetchedAt: new Date().toISOString(),
-    policyHash: options?.policyHash ?? (await policyIndex.workloadHash('staging', 'o11y')),
+    policyHash: options?.policyHash ?? (await servedPolicies.workloadHash('development', 'o11y')),
     stale: options?.stale ?? false,
   };
 }
 
 async function read(stub: DurableObjectStub<BundleDO>, ifNoneMatch?: string) {
-  return await stub.getBundle('o11y', 'staging', ifNoneMatch ? { ifNoneMatch } : {});
+  return await stub.getBundle('o11y', 'development', ifNoneMatch ? { ifNoneMatch } : {});
 }
 
 let seedGeneration = 0;
@@ -96,122 +96,16 @@ async function putBundle(
 }
 
 describe('bundle delivery', () => {
-  it('serves each Vercel target its own bundle and ETag', async () => {
-    const index = loadPolicies({
-      'fixture-web.yaml': `
-workload: fixture-web
-environments: [staging]
-identity:
-  kind: vercel-oidc
-  teamSlug: acme
-  teamId: team_Acme1
-  projectId: prj_Web1
-  projectName: acme-web
-  environments: [preview, { customEnvironmentId: env_Stage1 }]
-secrets: []
-environmentGrants:
-  preview:
-    secrets: [APP_PREVIEW_KEY, PREVIEW_MISSING_KEY]
-  custom:env_Stage1:
-    secrets: [APP_STAGE_KEY, STAGE_MISSING_KEY]
-`,
-    });
-    class TargetBundleDO extends BundleDO {
-      static override readonly policies = index;
-    }
-    const stub = getBundleStub(env, config, 'fixture-web');
-    await runInDurableObject(stub, async (_instance, state) => {
-      const object = new TargetBundleDO(state, env);
-      const bundle = {
-        ...(await workloadBundle({
-          APP_STAGE_KEY: { version: 1 },
-          APP_PREVIEW_KEY: { version: 2 },
-        })),
-        workload: 'fixture-web',
-        policyHash: await index.workloadHash('staging', 'fixture-web'),
-        missing: ['STAGE_MISSING_KEY', 'PREVIEW_MISSING_KEY'],
-      };
-      await putBundle(object, bundle);
-      const custom = await object.getBundle(
-        'fixture-web',
-        'staging',
-        {},
-        null,
-        'custom:env_Stage1'
-      );
-      if (custom.status !== 'ok') throw new Error(`expected custom bundle, got ${custom.status}`);
-      expect(Object.keys(custom.secrets)).toEqual(['APP_STAGE_KEY']);
-      expect(custom.missing).toEqual(['STAGE_MISSING_KEY']);
-      const preview = await object.getBundle(
-        'fixture-web',
-        'staging',
-        { ifNoneMatch: custom.etag },
-        null,
-        'preview'
-      );
-      if (preview.status !== 'ok')
-        throw new Error(`expected preview bundle, got ${preview.status}`);
-      expect(Object.keys(preview.secrets)).toEqual(['APP_PREVIEW_KEY']);
-      expect(preview.missing).toEqual(['PREVIEW_MISSING_KEY']);
-      expect(preview.etag).not.toEqual(custom.etag);
-
-      const refreshedAt = new Date(Date.parse(bundle.fetchedAt) + 1_000).toISOString();
-      expect(
-        await putBundle(object, { ...bundle, fetchedAt: refreshedAt, stale: true })
-      ).toMatchObject({ status: 'stored', changed: false });
-      const decrypt = vi.spyOn(crypto.subtle, 'decrypt');
-      const sign = vi.spyOn(crypto.subtle, 'sign');
-      for (const [target, etag] of [
-        ['preview', preview.etag],
-        ['custom:env_Stage1', custom.etag],
-      ] as const) {
-        expect(
-          await object.getBundle('fixture-web', 'staging', { ifNoneMatch: etag }, null, target)
-        ).toEqual({ status: 'not_modified', etag, stale: true, fetchedAt: refreshedAt });
-      }
-      expect({ decrypts: decrypt.mock.calls.length, hmacs: sign.mock.calls.length }).toEqual({
-        decrypts: 0,
-        hmacs: 0,
-      });
-
-      await putBundle(object, {
-        ...bundle,
-        fetchedAt: refreshedAt,
-        secrets: {
-          ...bundle.secrets,
-          APP_PREVIEW_KEY: { value: 'rotated-fixture-value', version: 2, id: 'id-APP_PREVIEW_KEY' },
-        },
-      });
-      const updated = await object.getBundle(
-        'fixture-web',
-        'staging',
-        { ifNoneMatch: preview.etag },
-        null,
-        'preview'
-      );
-      if (updated.status !== 'ok')
-        throw new Error(`expected updated bundle, got ${updated.status}`);
-      expect(updated.etag).not.toBe(preview.etag);
-      expect(updated).toMatchObject({
-        secrets: { APP_PREVIEW_KEY: { value: 'rotated-fixture-value', version: 2 } },
-      });
-      expect(await object.getBundle('fixture-web', 'staging', {}, null)).toEqual({
-        status: 'denied',
-        reason: 'identity_rejected',
-      });
-    });
-  });
-
   it('keeps only alias provenance the current policy approves', async () => {
     const index = loadPolicies({
       'o11y.yaml': `
 workload: o11y
-environments: [staging]
+environments: [development]
 identity: { kind: worker-binding }
 secrets: [PLAIN, SHARED, WRONG_TARGET, EXACT]
 localOnlySecrets: [PLAIN, SHARED, WRONG_TARGET, EXACT]
 environmentGrants:
-  staging:
+  development:
     aliases: { PLAIN: CANONICAL, SHARED: CANONICAL, WRONG_TARGET: CANONICAL, EXACT: CANONICAL }
 `,
     });
@@ -230,7 +124,7 @@ environmentGrants:
         EXACT: { ...fixture, source: 'own', sharedTarget: 'CANONICAL' },
       };
       expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
-      expect(await object.getBundle('o11y', 'staging', {})).toMatchObject({
+      expect(await object.getBundle('o11y', 'development', {})).toMatchObject({
         status: 'ok',
         secrets: { EXACT: { value: 'fixture', version: 1 } },
         missing: ['PLAIN', 'SHARED', 'WRONG_TARGET'],
@@ -242,11 +136,11 @@ environmentGrants:
     const index = loadPolicies({
       'o11y.yaml': `
 workload: o11y
-environments: [staging]
+environments: [development]
 identity: { kind: worker-binding }
 secrets: [PLAIN, SHARED, EXACT]
 environmentGrants:
-  staging:
+  development:
     aliases: { PLAIN: CANONICAL, SHARED: CANONICAL, EXACT: CANONICAL }
 `,
     });
@@ -278,7 +172,7 @@ environmentGrants:
         .one().etag;
       // The policy file never changed, yet the version bump forces projection: an old etag is
       // never a 304, and the cached /shared row for an aliased name never serves.
-      const served = await object.getBundle('o11y', 'staging', { ifNoneMatch: storedEtag });
+      const served = await object.getBundle('o11y', 'development', { ifNoneMatch: storedEtag });
       expect(served).toMatchObject({
         status: 'ok',
         secrets: {
@@ -297,11 +191,11 @@ environmentGrants:
     const index = loadPolicies({
       'o11y.yaml': `
 workload: o11y
-environments: [staging]
+environments: [development]
 identity: { kind: worker-binding }
 secrets: [O11Y_CF_AE_API_TOKEN, O11Y_KILO_GATEWAY_CLIENT_SECRET]
 environmentGrants:
-  staging:
+  development:
     aliases: { O11Y_CF_AE_API_TOKEN: CANONICAL }
 `,
     });
@@ -313,7 +207,7 @@ environmentGrants:
       const object = new AliasBundleDO(state, env);
       const bundle = await workloadBundle(
         { O11Y_KILO_GATEWAY_CLIENT_SECRET: { version: 1 } },
-        { policyHash: await index.workloadHash('staging', 'o11y') }
+        { policyHash: await index.workloadHash('development', 'o11y') }
       );
       bundle.secrets.O11Y_CF_AE_API_TOKEN = {
         value: 'canonical-fixture',
@@ -331,7 +225,7 @@ environmentGrants:
       state.storage.kv.put('bundle-keys', keys);
       state.storage.sql.exec(
         `INSERT INTO bundle (id, workload, environment, etag, policy_hash, fetched_at, stale, missing, iv, ciphertext)
-         VALUES (1, ?, 'staging', ?, ?, ?, 0, ?, ?, ?)`,
+         VALUES (1, ?, 'development', ?, ?, ?, 0, ?, ?, ?)`,
         bundle.workload,
         etag,
         bundle.policyHash,
@@ -344,7 +238,7 @@ environmentGrants:
       expect(await object.putBundleV2({ ...bundle, generation: 1 })).toMatchObject({
         status: 'stored',
       });
-      expect(await object.getBundle('o11y', 'staging', {})).toMatchObject({
+      expect(await object.getBundle('o11y', 'development', {})).toMatchObject({
         status: 'ok',
         secrets: { O11Y_CF_AE_API_TOKEN: { value: 'canonical-fixture', version: 2 } },
         missing: [],
@@ -360,7 +254,7 @@ environmentGrants:
       runId: '9001',
       runAttempt: '2',
     };
-    expect(await stub.getBundle('o11y', 'staging', {}, run)).toMatchObject({ status: 'ok' });
+    expect(await stub.getBundle('o11y', 'development', {}, run)).toMatchObject({ status: 'ok' });
     const attributes = JSON.parse((await auditRows(stub)).latest ?? '{}').data.attributes;
     expect(attributes).toMatchObject(run);
   });
@@ -374,7 +268,7 @@ environmentGrants:
       { jobWorkflowRef: 'x'.repeat(600), runId: '9001' },
       { jobWorkflowRef: workflow, runId: '9001', token: 'eyJ.secret' },
     ]) {
-      expect(await stub.getBundle('o11y', 'staging', {}, run)).toMatchObject({
+      expect(await stub.getBundle('o11y', 'development', {}, run)).toMatchObject({
         status: 'unavailable',
         reason: 'internal',
       });
@@ -492,7 +386,7 @@ environmentGrants:
       await state.storage.put('bundle-keys', keys);
       state.storage.sql.exec(
         `INSERT INTO bundle (id, workload, environment, etag, policy_hash, fetched_at, stale, missing, iv, ciphertext)
-         VALUES (1, ?, 'staging', ?, ?, ?, 0, ?, ?, ?)`,
+         VALUES (1, ?, 'development', ?, ?, ?, 0, ?, ?, ?)`,
         workload,
         oldEtag,
         policyHash,
@@ -616,7 +510,7 @@ environmentGrants:
         status: 'superseded',
       });
       expect(state.storage.kv.get('bundle-generation')).toBe(3);
-      expect(await object.getBundle('o11y', 'staging', {})).toMatchObject({
+      expect(await object.getBundle('o11y', 'development', {})).toMatchObject({
         status: 'ok',
         fetchedAt: newer.fetchedAt,
         stale: false,
@@ -747,7 +641,7 @@ environmentGrants:
 
   it('denies a workload without a policy and an environment another object serves', async () => {
     const unknown = getBundleStub(env, config, 'not-a-workload');
-    expect(await unknown.getBundle('not-a-workload', 'staging', {})).toEqual({
+    expect(await unknown.getBundle('not-a-workload', 'development', {})).toEqual({
       status: 'denied',
       reason: 'unknown_workload',
     });
@@ -884,7 +778,7 @@ describe('empty bundle objects', () => {
       const first = await runInDurableObject(stub, (_object, state) =>
         new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
           'o11y',
-          'staging',
+          'development',
           {}
         )
       );
@@ -908,7 +802,7 @@ describe('empty bundle objects', () => {
         await runInDurableObject(stub, (_object, state) =>
           new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
             'o11y',
-            'staging',
+            'development',
             {}
           )
         )
@@ -969,7 +863,7 @@ describe('empty bundle objects', () => {
       await runInDurableObject(bundle, (_instance, state) =>
         new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
           'o11y',
-          'staging',
+          'development',
           {}
         )
       )
@@ -993,7 +887,7 @@ describe('empty bundle objects', () => {
       await runInDurableObject(bundle, (_instance, state) =>
         new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
           'o11y',
-          'staging',
+          'development',
           {}
         )
       )
@@ -1052,7 +946,7 @@ describe('empty bundle objects', () => {
         },
       });
       const bundle = new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace });
-      expect(await bundle.getBundle('o11y', 'staging', {})).toMatchObject({
+      expect(await bundle.getBundle('o11y', 'development', {})).toMatchObject({
         status: 'ok',
         fetchedAt: snapshot.fetchedAt,
         secrets: { O11Y_CF_AE_API_TOKEN: { value: row.value, version: row.version } },
@@ -1078,7 +972,7 @@ describe('empty bundle objects', () => {
     const auditRelay = getBundleStub(env, config, 'audit-relay');
     const reads = [
       ...Array.from({ length: 4 }, () => read(o11y)),
-      ...Array.from({ length: 2 }, () => auditRelay.getBundle('audit-relay', 'staging', {})),
+      ...Array.from({ length: 2 }, () => auditRelay.getBundle('audit-relay', 'development', {})),
     ];
     const results = await Promise.all(reads);
 
@@ -1207,7 +1101,7 @@ describe('bundle audit relay', () => {
     const oldEvent = JSON.stringify({
       specversion: '1.0',
       id: crypto.randomUUID(),
-      source: 'kilo:sts:staging',
+      source: 'kilo:sts:development',
       type: 'ai.kilo.sts.bundle.delivered',
       time: new Date(eightDaysAgo).toISOString(),
       datacontenttype: 'application/json',

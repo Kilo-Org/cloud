@@ -86,12 +86,12 @@ const initialSwitch = process.env.UTS_WEB_ACCOUNT_COPY;
 const initialBrowser = process.env.UTS_BROWSER_SESSIONS;
 const initialEmailSignups = process.env.EMAIL_SIGNUPS_ENABLED;
 const grant = { workload: 'uts', caller: 'uts', scope: 'web:uts-sign-in.create' };
-const staging = {
-  environment: 'staging',
+const development = {
+  environment: 'development',
   issuer: 'http://localhost:3000',
   origin: 'http://localhost:3000',
 } as const;
-const production = { ...staging, environment: 'production' } as const;
+const production = { ...development, environment: 'production' } as const;
 const call = (body: object) =>
   POST(
     new Request('http://localhost:3000/api/internal/uts/sign-in/create', {
@@ -137,7 +137,7 @@ beforeEach(() => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
   process.env.EMAIL_SIGNUPS_ENABLED = 'true';
   jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
-  deployment.mockReset().mockResolvedValue(staging);
+  deployment.mockReset().mockResolvedValue(development);
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
   );
@@ -278,7 +278,7 @@ it('creates a Google account, stores its proof, and mirrors the verified identit
       clientId: input.clientId,
       verifiedEmail: input.email,
       googleHostedDomain: null,
-      sourceEnvironment: 'staging',
+      sourceEnvironment: 'development',
     },
   });
 });

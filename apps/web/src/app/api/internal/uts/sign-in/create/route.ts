@@ -1,5 +1,6 @@
 import type { UUID } from 'node:crypto';
 import * as z from 'zod';
+import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { SsoRequiredDomainError, createOrUpdateUser, findUserByNormalizedEmail } from '@/lib/user';
 import {
@@ -133,7 +134,7 @@ async function settleExisting(
 
 async function create(
   input: UtsSignInCreateRequest,
-  environment: 'development' | 'staging' | 'production'
+  environment: StsEnvironment
 ): Promise<UtsSignInCreateResponse> {
   const provider = input.provider;
   const email = getDeliveredEmailAddress(input.email);

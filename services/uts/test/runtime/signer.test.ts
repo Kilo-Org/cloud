@@ -107,7 +107,7 @@ describe('signer keys', () => {
 
   it('answers misconfigured, and creates no keys, under a name that is not its own signer name', async () => {
     const reason = 'signer object was not created by its signer name';
-    for (const name of ['staging:signer:01', 'development:feed:01']) {
+    for (const name of ['production:signer:01', 'development:feed:01']) {
       const stub = env.UTS_SIGNER_DO.getByName(name);
       expect(await stub.publicKeys()).toEqual({ status: 'misconfigured', reason });
       expect(await stub.sign(claims())).toEqual({ status: 'misconfigured', reason });
@@ -134,7 +134,7 @@ describe('signer keys', () => {
     const reason = `stored state names signer ${SIGNER}, but this is not that signer's development object`;
     // Another signer's object, and this signer's object of another environment.
     try {
-      for (const name of ['development:signer:06', 'staging:signer:05']) {
+      for (const name of ['development:signer:06', 'production:signer:05']) {
         const stub = () => env.UTS_SIGNER_DO.getByName(name);
         await runInDurableObject(stub(), async (_instance, object) => {
           await object.storage.deleteAlarm();

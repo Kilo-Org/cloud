@@ -32,6 +32,9 @@
   "ai-gateway": {
     "secrets": ["OPENROUTER_API_KEY"]
   },
+  "audit-relay": {
+    "secrets": ["AUDIT_RELAY_SLACK_WEBHOOK_PAGE"]
+  },
   "auto-routing": {
     "secrets": ["INTERNAL_API_SECRET"]
   },
@@ -43,6 +46,9 @@
   },
   "kilo-code-review-worker": {
     "secrets": ["INTERNAL_API_SECRET"]
+  },
+  "o11y": {
+    "secrets": ["O11Y_CF_AE_API_TOKEN"]
   },
   "session-ingest": {
     "secrets": ["INTERNAL_API_SECRET"]

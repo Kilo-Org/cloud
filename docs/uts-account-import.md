@@ -55,7 +55,7 @@ lease.
 ## Authority readiness responses
 
 `GET /api/cron/uts-web-authority` answers `200` with `{ "enabled": false }` when neither the mirror
-nor the legacy sender is configured, or no production or staging UTS environment resolves, before
+nor the legacy sender is configured, or no production UTS environment resolves, before
 it reads `CRON_SECRET`. A configured run answers `401` without the cron secret. A run that does not
 publish (`UTS_WEB_AUTHORITY_HEARTBEAT` not `on`) answers `200` with `ready: false` whatever the
 drain counts, and an accepted renewal answers `200` with `ready: true`. With publishing on and

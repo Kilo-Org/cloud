@@ -20,23 +20,15 @@ const DEFAULT_AUDIENCE = 'https://vercel.com/acme';
 const policies = loadPolicies({
   'web.yaml': `
 workload: web
-environments: [production, staging]
+environments: [production]
 identity:
   kind: vercel-oidc
   teamSlug: acme
   teamId: team_Acme1
   projectId: prj_Web1
   projectName: acme-web
-  environments:
-    - production
-    - preview
-    - customEnvironmentId: env_Staging1
+  environments: [production]
 secrets: [APP_SECRET]
-environmentGrants:
-  preview:
-    secrets: [APP_PREVIEW_KEY]
-  custom:env_Staging1:
-    secrets: [APP_STAGING_KEY]
 `,
 });
 
@@ -74,7 +66,7 @@ function vercelClaims(environment: string, overrides: JWTPayload = {}): JWTPaylo
   };
 }
 
-const STAGING_CLAIMS = vercelClaims('staging', { custom_environment_id: 'env_Staging1' });
+const CUSTOM_CLAIMS = vercelClaims('qa', { custom_environment_id: 'env_Custom1' });
 
 function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
@@ -146,7 +138,7 @@ describe('Vercel function identity', () => {
   });
 
   it('refuses a development token without user_id, an environment no policy may list', async () => {
-    const { verify, slug } = await fixture('staging');
+    const { verify, slug } = await fixture('production');
     const token = await signToken(slug, vercelClaims('development'));
     expect(await verify(token)).toMatchObject({
       status: 'denied',
@@ -155,54 +147,43 @@ describe('Vercel function identity', () => {
     });
   });
 
-  it('admits an explicitly granted preview on staging STS only', async () => {
-    const production = await fixture('production');
-    expect(
-      await production.verify(await signToken(production.slug, vercelClaims('preview')))
-    ).toMatchObject({
-      status: 'denied',
-      reason: 'environment_mismatch',
-      subject: { actor: 'web' },
-    });
-    const staging = await fixture('staging');
-    expect(
-      await staging.verify(await signToken(staging.slug, vercelClaims('preview')))
-    ).toMatchObject({ status: 'verified', workload: 'web', vercelTarget: 'preview' });
+  it('refuses a preview token on every STS', async () => {
+    for (const environment of ['production', 'development'] as const) {
+      const { verify, slug } = await fixture(environment);
+      expect(await verify(await signToken(slug, vercelClaims('preview')))).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: 'web' },
+      });
+    }
   });
 
-  it('refuses a production token on staging STS', async () => {
-    const { verify, slug } = await fixture('staging');
+  it('refuses a production token on development STS', async () => {
+    const { verify, slug } = await fixture('development');
     expect(await verify(await signToken(slug, vercelClaims('production')))).toMatchObject({
       status: 'denied',
       reason: 'environment_mismatch',
     });
   });
 
-  it('pins a custom environment by its id, never by its slug', async () => {
-    const staging = await fixture('staging');
-    expect(await staging.verify(await signToken(staging.slug, STAGING_CLAIMS))).toMatchObject({
-      status: 'verified',
-      workload: 'web',
-      vercelTarget: 'custom:env_Staging1',
-    });
-    const otherId = await signToken(staging.slug, {
-      ...STAGING_CLAIMS,
-      custom_environment_id: 'env_Other1',
-    });
-    expect(await staging.verify(otherId)).toMatchObject({
+  it('refuses every custom environment token, by id or by slug', async () => {
+    const { verify, slug } = await fixture('production');
+    expect(await verify(await signToken(slug, CUSTOM_CLAIMS))).toMatchObject({
       status: 'denied',
       reason: 'identity_rejected',
     });
-    const slugOnly = await signToken(staging.slug, vercelClaims('staging'));
-    expect(await staging.verify(slugOnly)).toMatchObject({
-      status: 'denied',
-      reason: 'identity_rejected',
-    });
-
-    const production = await fixture('production');
-    expect(await production.verify(await signToken(production.slug, STAGING_CLAIMS))).toMatchObject(
-      { status: 'denied', reason: 'environment_mismatch' }
+    const productionSlug = await signToken(
+      slug,
+      vercelClaims('production', { custom_environment_id: 'env_Custom1' })
     );
+    expect(await verify(productionSlug)).toMatchObject({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+    expect(await verify(await signToken(slug, vercelClaims('qa')))).toMatchObject({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
   });
 
   it('refuses a subject that disagrees with the token claims', async () => {
@@ -230,7 +211,7 @@ describe('Vercel function identity', () => {
 
 describe('Vercel tokens of a person', () => {
   it('refuses a vercel dev token carrying user_id and audits the person', async () => {
-    const { verify, slug } = await fixture('staging');
+    const { verify, slug } = await fixture('development');
     const token = await signToken(slug, vercelClaims('development', { user_id: 'usr_Dev1' }), {
       expiresAt: nowSeconds() + 12 * 3600,
     });
@@ -251,7 +232,7 @@ describe('Vercel tokens of a person', () => {
   });
 
   it.each([
-    ['preview', 'staging'],
+    ['preview', 'production'],
     ['production', 'production'],
   ] as const)(
     'refuses a %s token carrying user_id on %s STS',
@@ -462,89 +443,55 @@ describe('Vercel identity of the shipped ai-gateway policy', () => {
     return async (claims: JWTPayload) => await verifier.verify(await signToken(kilocode, claims));
   }
 
-  it('requires an explicit preview grant on staging STS', async () => {
-    const verify = await shipped('staging');
-    expect(await verify(gatewayClaims('preview'))).toMatchObject({
-      status: 'denied',
-      reason: 'identity_rejected',
-      subject: { actor: 'ai-gateway' },
-    });
-  });
-
-  it('verifies the project production on production STS and its custom environment staging on staging STS', async () => {
-    const staging = await shipped('staging');
-    expect(
-      await staging(
-        gatewayClaims('staging', { custom_environment_id: 'env_t9p3Xr8paMqpucgHbz0gg1Xrd4PV' })
-      )
-    ).toMatchObject({ status: 'verified', workload: 'ai-gateway', provider: 'vercel' });
+  it('verifies the project production on production STS only', async () => {
     const production = await shipped('production');
     expect(await production(gatewayClaims('production'))).toMatchObject({
       status: 'verified',
       workload: 'ai-gateway',
       provider: 'vercel',
     });
-  });
-
-  it('admits each granted target on its own STS instance only', async () => {
-    const staging = await shipped('staging');
-    expect(await staging(gatewayClaims('production'))).toMatchObject({
+    const development = await shipped('development');
+    expect(await development(gatewayClaims('production'))).toMatchObject({
       status: 'denied',
       reason: 'environment_mismatch',
       subject: { actor: 'ai-gateway' },
     });
-    // Another custom environment of the project is not the listed staging one.
+  });
+
+  it('refuses preview and every custom environment of the project', async () => {
+    const production = await shipped('production');
+    expect(await production(gatewayClaims('preview'))).toMatchObject({
+      status: 'denied',
+      reason: 'identity_rejected',
+      subject: { actor: 'ai-gateway' },
+    });
+    // The formerly listed custom environment id is refused like any other.
     expect(
-      await staging(
-        gatewayClaims('staging', { custom_environment_id: 'env_t9p3Xr8paMqpucgHbz0gg1Xrd4PW' })
+      await production(
+        gatewayClaims('qa', { custom_environment_id: 'env_t9p3Xr8paMqpucgHbz0gg1Xrd4PV' })
       )
     ).toMatchObject({
       status: 'denied',
       reason: 'identity_rejected',
       subject: { actor: 'ai-gateway' },
     });
-
-    const production = await shipped('production');
-    expect(await production(gatewayClaims('preview'))).toMatchObject({
-      status: 'denied',
-      reason: 'environment_mismatch',
-      subject: { actor: 'ai-gateway' },
-    });
-    expect(
-      await production(
-        gatewayClaims('staging', { custom_environment_id: 'env_t9p3Xr8paMqpucgHbz0gg1Xrd4PV' })
-      )
-    ).toMatchObject({
-      status: 'denied',
-      reason: 'environment_mismatch',
-      subject: { actor: 'ai-gateway' },
-    });
   });
 
   it('binds the project id and team id, never the names a token carries', async () => {
-    const verify = await shipped('staging');
-    expect(await verify(gatewayClaims('preview', { project_id: 'prj_Other1' }))).toMatchObject({
+    const verify = await shipped('production');
+    expect(await verify(gatewayClaims('production', { project_id: 'prj_Other1' }))).toMatchObject({
       status: 'denied',
       reason: 'unknown_workload',
       subject: { actor: `vercel:${TEAM_ID}/prj_Other1` },
     });
-    expect(await verify(gatewayClaims('preview', { owner_id: 'team_Other1' }))).toMatchObject({
+    expect(await verify(gatewayClaims('production', { owner_id: 'team_Other1' }))).toMatchObject({
       status: 'denied',
       reason: 'unknown_workload',
       subject: { actor: `vercel:team_Other1/${GATEWAY_PROJECT_ID}` },
     });
     // The gateway's names on the web app's project id name the web app, not the gateway.
     expect(
-      await verify(
-        gatewayClaims('staging', {
-          project_id: 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR',
-          custom_environment_id: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b',
-        })
-      )
-    ).toMatchObject({
-      status: 'verified',
-      workload: 'web',
-      vercelTarget: 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b',
-    });
+      await verify(gatewayClaims('production', { project_id: 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR' }))
+    ).toMatchObject({ status: 'verified', workload: 'web' });
   });
 });

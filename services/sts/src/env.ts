@@ -162,8 +162,8 @@ export const EnvVarsSchema = z.object({
   MANAGER_ENVIRONMENT_SLUG: z.string().min(1),
   MANAGER_IDENTITY_ID: z.string().min(1),
   /**
-   * The identity the mint objects read `/ci/minting` as, one per environment
-   * (`sts-minting-production`, `sts-minting-staging`); every mint read uses it (README
+   * The identity the mint objects read `/ci/minting` as (`sts-minting-production`); every mint
+   * read uses it (README
    * "Cloudflare deploy tokens").
    */
   MINTING_MANAGER_IDENTITY_ID: z.string().min(1),
@@ -215,7 +215,7 @@ export const EnvVarsSchema = z.object({
   /**
    * Explicit delete-gate Axiom dataset / relay script overrides. Empty: derived from
    * the deployment (`kilo-audit`/`audit-relay`, suffixed per environment). Local and
-   * test configs set them so a local `staging`-named run never queries hosted staging.
+   * test configs set them so a local run never queries the hosted dataset.
    */
   AXIOM_AUDIT_DATASET: z.string().optional().default(''),
   AXIOM_RELAY_SCRIPT: z.string().optional().default(''),

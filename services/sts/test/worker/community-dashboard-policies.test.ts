@@ -73,7 +73,7 @@ beforeAll(async () => {
   ]);
 });
 
-function verifier(environment: 'production' | 'staging' = 'production') {
+function verifier(environment: 'production' | 'development' = 'production') {
   return new IdentityVerifier({
     policies: policyIndex.all(),
     environment,
@@ -99,7 +99,7 @@ describe('shipped community dashboard policies', () => {
     expect(policy.dynamic).toEqual([]);
     expect(policy.environmentGrants).toEqual({});
     expect(policy.aliases).toEqual(workload === DASHBOARD_WORKLOAD ? DASHBOARD_ALIASES : undefined);
-    expect(policyIndex.get('staging', workload)).toBeNull();
+    expect(policyIndex.get('development', workload)).toBeNull();
   });
 
   it('pins the exact Vercel project and the immutable GitHub identity', () => {
@@ -310,13 +310,13 @@ describe('shipped community dashboard policies', () => {
     expect(sharedOnly.missing).toEqual(CI_LOCAL_ONLY);
   });
 
-  it('admits the exchanged production project token, not a staging STS read', async () => {
+  it('admits the exchanged production project token, not a development STS read', async () => {
     const token = await signToken(vercel, vercelClaims());
     expect(await verifier().verify(token)).toMatchObject({
       status: 'verified',
       workload: DASHBOARD_WORKLOAD,
     });
-    expect(await verifier('staging').verify(token)).toMatchObject({ status: 'denied' });
+    expect(await verifier('development').verify(token)).toMatchObject({ status: 'denied' });
   });
 
   it.each([
@@ -339,7 +339,7 @@ describe('shipped community dashboard policies', () => {
     expect(await verifier().verify(token)).toMatchObject({ status: 'denied' });
   });
 
-  it('admits the immutable main cron job on schedule and dispatch, not on staging STS', async () => {
+  it('admits the immutable main cron job on schedule and dispatch, not on development STS', async () => {
     const scheduled = await signToken(github, githubClaims);
     expect(await verifier().verify(scheduled)).toMatchObject({
       status: 'verified',
@@ -353,7 +353,7 @@ describe('shipped community dashboard policies', () => {
       status: 'verified',
       workload: CI_WORKLOAD,
     });
-    expect(await verifier('staging').verify(scheduled)).toMatchObject({ status: 'denied' });
+    expect(await verifier('development').verify(scheduled)).toMatchObject({ status: 'denied' });
   });
 
   it.each([

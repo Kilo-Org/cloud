@@ -404,12 +404,12 @@ describe('environment: the env claim equals the environment the verifier runs in
   table([
     {
       name: 'an STS token of another environment is refused',
-      token: h => sign(h.sts, stsClaims({ env: 'staging' })),
+      token: h => sign(h.sts, stsClaims({ env: 'development' })),
       expected: invalid('environment'),
     },
     {
       name: 'a UTS token of another environment is refused',
-      token: h => sign(h.uts, utsClaims({ env: 'staging' })),
+      token: h => sign(h.uts, utsClaims({ env: 'development' })),
       route: uts,
       expected: invalid('environment'),
     },

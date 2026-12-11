@@ -126,7 +126,11 @@ async function readReportingParent(
  */
 type ParentIdentity =
   | { kind: 'match' }
-  | { kind: 'stale_initial_message'; storedInitialMessageId: string }
+  | {
+      kind: 'stale_initial_message';
+      storedInitialMessageId: string;
+      anchorInitialMessageId: string;
+    }
   | { kind: 'different_session' };
 
 function compareParentIdentity(
@@ -139,7 +143,11 @@ function compareParentIdentity(
     return { kind: 'different_session' };
   }
   if (parent.initialMessageId != null && parent.initialMessageId !== initialMessageId) {
-    return { kind: 'stale_initial_message', storedInitialMessageId: parent.initialMessageId };
+    return {
+      kind: 'stale_initial_message',
+      storedInitialMessageId: parent.initialMessageId,
+      anchorInitialMessageId: initialMessageId,
+    };
   }
   return { kind: 'match' };
 }
@@ -286,21 +294,21 @@ export function createCloudAgentReportStore(db: WorkerDb) {
       });
       return { outcome: 'conflict' };
     }
+    if (Date.parse(parent.createdAt) <= Date.parse(retentionCutoff(now))) {
+      return { outcome: 'expired' };
+    }
     if (identity.kind === 'stale_initial_message') {
-      const anchorInitialMessageId = report.session.initialMessageId;
-      const repaired =
-        anchorInitialMessageId !== undefined &&
-        (await repairReportingParentInitialMessage(
-          tx,
-          cloudAgentSessionId,
-          identity.storedInitialMessageId,
-          anchorInitialMessageId
-        ));
+      const repaired = await repairReportingParentInitialMessage(
+        tx,
+        cloudAgentSessionId,
+        identity.storedInitialMessageId,
+        identity.anchorInitialMessageId
+      );
       if (!repaired) {
         console.error('Cloud Agent report anchor conflicts with existing session parent', {
           cloudAgentSessionId,
           messageId: report.run.messageId,
-          mismatch: identity.kind,
+          mismatch: 'anchor_message_owned_by_other_parent',
         });
         return { outcome: 'conflict' };
       }
@@ -308,9 +316,6 @@ export function createCloudAgentReportStore(db: WorkerDb) {
         cloudAgentSessionId,
         messageId: report.run.messageId,
       });
-    }
-    if (Date.parse(parent.createdAt) <= Date.parse(retentionCutoff(now))) {
-      return { outcome: 'expired' };
     }
 
     const rows = await tx

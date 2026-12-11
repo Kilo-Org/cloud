@@ -3993,4 +3993,52 @@ describe('SandboxControlV2 routes and forwarding', () => {
     }
     wrapper.close();
   });
+
+  it('logs a Bitbucket recovery warning with its provider event name', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    wrapper.send({ type: 'session.ready', sessionId: SESSION });
+    await waitFor(async () => expect((await readRouteRow(stub, SESSION))?.state).toBe('ready'));
+
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'error',
+            properties: {
+              error: 'Review publication recovery failed',
+              fatal: false,
+              gitLabReviewRecoveryWarning: 'recovery_failed',
+              reviewPublicationRecoveryProvider: 'bitbucket',
+            },
+          },
+        ],
+      });
+      await waitFor(() =>
+        expect(peer.events.flatMap(entry => entry.notification.events)).toHaveLength(1)
+      );
+      expect(
+        withFields.mock.calls
+          .map(call => call[0] as Record<string, unknown>)
+          .filter(fields => fields.event === 'code_review_bitbucket_publication_recovery_warning')
+      ).toEqual([
+        {
+          event: 'code_review_bitbucket_publication_recovery_warning',
+          reason: 'recovery_failed',
+        },
+      ]);
+      expect(warn).toHaveBeenCalledWith('Review publication recovery warning');
+    } finally {
+      withFields.mockRestore();
+      warn.mockRestore();
+    }
+    wrapper.close();
+  });
 });

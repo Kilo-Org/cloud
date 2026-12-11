@@ -137,6 +137,7 @@ import {
   codeReviewPublicationResultSchema,
   gitLabReviewRecoveryWarningSchema,
   nativeBillingStopRequestSchema,
+  reviewPublicationRecoveryProviderSchema,
   type NativeBillingStopRequest,
 } from '../../shared/control-plane-protocol.js';
 import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
@@ -6497,12 +6498,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
         event.properties.gitLabReviewRecoveryWarning
       );
       if (reason.success) {
+        const provider = reviewPublicationRecoveryProviderSchema.safeParse(
+          event.properties.reviewPublicationRecoveryProvider
+        );
         logger
           .withFields({
-            event: 'code_review_gitlab_publication_recovery_warning',
+            event: `code_review_${provider.success ? provider.data : 'gitlab'}_publication_recovery_warning`,
             reason: reason.data,
           })
-          .warn('GitLab review publication recovery warning');
+          .warn('Review publication recovery warning');
       }
     }
     const events = frame.events.filter(event => {

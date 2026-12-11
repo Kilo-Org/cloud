@@ -99,8 +99,19 @@ export const gitLabReviewRecoveryWarningSchema = z.enum([
   'unverified',
   'submission_rejected',
   'submission_timeout',
+  'recovery_failed',
 ]);
 export type GitLabReviewRecoveryWarning = z.infer<typeof gitLabReviewRecoveryWarningSchema>;
+
+/**
+ * The provider whose summary recovery warned. The wrapper sends it alongside a
+ * recovery warning so the Sandbox DO names the countable event per provider; an
+ * older wrapper omits it and keeps the GitLab event.
+ */
+export const reviewPublicationRecoveryProviderSchema = z.enum(['gitlab', 'bitbucket']);
+export type ReviewPublicationRecoveryProvider = z.infer<
+  typeof reviewPublicationRecoveryProviderSchema
+>;
 
 /**
  * Event name the wrapper uses inside `session.events` to report one GitHub

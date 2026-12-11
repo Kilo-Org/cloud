@@ -187,10 +187,14 @@ export class AuditLog {
    */
   backfillDeliveredKeys(
     kv: DurableObjectStorage['kv'],
-    maxRows = 500
-  ): { done: boolean; checkpoint: number } {
+    maxRows = 500,
+    maxKeys = Number.POSITIVE_INFINITY
+  ): { done: boolean; checkpoint: number; indexedKeys: number } {
     if (!Number.isInteger(maxRows) || maxRows < 1) {
       throw new RangeError('backfillDeliveredKeys maxRows must be a positive integer');
+    }
+    if (maxKeys !== Number.POSITIVE_INFINITY && (!Number.isInteger(maxKeys) || maxKeys < 1)) {
+      throw new RangeError('backfillDeliveredKeys maxKeys must be a positive integer');
     }
     return this.storage.transactionSync(() => {
       const checkpoint = kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT) ?? 0;
@@ -202,17 +206,26 @@ export class AuditLog {
         .limit(maxRows)
         .all();
       let scanned = checkpoint;
+      let indexedKeys = 0;
+      let processedRows = 0;
       for (const row of rows) {
-        this.insertDeliveredKeys(row.seq, projectBundleDeliveredKeys(row.event));
+        if (processedRows > 0 && indexedKeys >= maxKeys) {
+          kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, scanned);
+          return { done: false, checkpoint: scanned, indexedKeys };
+        }
+        const projected = projectBundleDeliveredKeys(row.event);
+        this.insertDeliveredKeys(row.seq, projected);
+        indexedKeys += projected.length;
         scanned = row.seq;
+        processedRows += 1;
       }
       if (rows.length < maxRows) {
         const high = this.producerHighSeq();
         kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, high);
-        return { done: true, checkpoint: high };
+        return { done: true, checkpoint: high, indexedKeys };
       }
       kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, scanned);
-      return { done: false, checkpoint: scanned };
+      return { done: false, checkpoint: scanned, indexedKeys };
     });
   }
 

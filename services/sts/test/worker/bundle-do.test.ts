@@ -1526,7 +1526,7 @@ describe('bundle delivered key index (B2-M01)', () => {
         .mockRejectedValueOnce(new Error('down'));
       const backfillSpy = vi
         .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
-        .mockReturnValue({ done: false, checkpoint: 0 });
+        .mockReturnValue({ done: false, checkpoint: 0, indexedKeys: 0 });
       try {
         await state.storage.deleteAlarm();
         // First alarm attempts relay, fails, records 60s relay backoff, and schedules 1s backfill.
@@ -1553,7 +1553,7 @@ describe('bundle delivered key index (B2-M01)', () => {
       const relaySpy = vi.spyOn(AuditLog.prototype, 'relay').mockResolvedValue(1);
       const backfillSpy = vi
         .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
-        .mockReturnValue({ done: false, checkpoint: 0 });
+        .mockReturnValue({ done: false, checkpoint: 0, indexedKeys: 0 });
       try {
         // Simulate an already-relayed log (unrelayedCount === 0) with more backfill slices pending.
         state.storage.sql.exec(
@@ -1593,6 +1593,90 @@ describe('bundle delivered key index (B2-M01)', () => {
           .exec<{ relayed_seq: number }>('SELECT relayed_seq FROM audit_watermark')
           .one().relayed_seq
       ).toBe(2);
+    });
+  });
+
+  it('bounds delivered-key backfill by projected key count across startup and multiple alarms', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    // 70 deliveries x 100 secrets = 7,000 index rows: exceeds both startup (1,000) and one alarm (5,000).
+    const heavySecrets = Array.from({ length: 100 }, (_, i) => `HEAVY_KEY_${i}:1`);
+    const heavySources = Array.from({ length: 100 }, () => 'own');
+    await seedDeliveries(
+      stub,
+      Array.from({ length: 70 }, () => ({
+        attributes: { secrets: heavySecrets, sources: heavySources },
+        createdAt: now,
+      }))
+    );
+    stub = await restart(stub);
+    // Startup slice stops at 1,000 keys (10 deliveries) instead of scanning all 70 rows synchronously.
+    expect(await checkpoint(stub)).toBe(10);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    // First alarm caps at 5,000 keys (50 deliveries -> seq 60) and re-arms for the tail.
+    expect(await checkpoint(stub)).toBe(60);
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBe(true);
+    });
+    // Second alarm finishes the remaining 10 deliveries (seq 70) and clears pending flag.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await checkpoint(stub)).toBe(70);
+    const tail = await stub.secretCrudDeliveryTail('HEAVY_KEY_0', 0);
+    expect(tail.scannedAll).toBe(true);
+    expect(tail.deliveriesNamingKey).toBe(70);
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBeUndefined();
+    });
+  });
+
+  it('makes forward progress on a single delivery exceeding the per-slice key budget', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    // Row 1 has 1,200 secrets (> 1,000 startup cap); row 2 has 1 secret.
+    await seedDeliveries(stub, [
+      {
+        attributes: {
+          secrets: Array.from({ length: 1_200 }, (_, i) => `GIANT_${i}:1`),
+          sources: Array.from({ length: 1_200 }, () => 'own'),
+        },
+        createdAt: now,
+      },
+      { attributes: { secrets: ['TAIL_KEY:1'], sources: ['own'] }, createdAt: now },
+    ]);
+    stub = await restart(stub);
+    // Startup indexes row 1 completely and yields before row 2.
+    expect(await checkpoint(stub)).toBe(1);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await checkpoint(stub)).toBe(2);
+    expect((await stub.secretCrudDeliveryTail('TAIL_KEY', 0)).deliveriesNamingKey).toBe(1);
+  });
+
+  it('stops alarm backfill after the wall-time budget expires and schedules a follow-up alarm', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    await read(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      let fakeNow = Date.now();
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+      const backfillSpy = vi
+        .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
+        .mockImplementation(() => {
+          fakeNow += 2_000;
+          return { done: false, checkpoint: 1, indexedKeys: 10 };
+        });
+      try {
+        await state.storage.deleteAlarm();
+        await instance.alarm();
+        // Exceeded the 1,500 ms wall budget on slice 1, so slices 2..5 do not run in this alarm.
+        expect(backfillSpy).toHaveBeenCalledTimes(1);
+        expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBe(true);
+        const nextAlarm = await state.storage.getAlarm();
+        expect(nextAlarm).not.toBeNull();
+        expect(nextAlarm! - fakeNow).toBeLessThanOrEqual(1_500);
+      } finally {
+        backfillSpy.mockRestore();
+        nowSpy.mockRestore();
+      }
     });
   });
 });

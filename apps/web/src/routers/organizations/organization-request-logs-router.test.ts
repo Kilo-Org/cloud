@@ -1748,6 +1748,7 @@ describe('organizations.requestLogs trpc router', () => {
           auto_routing: null,
         },
         metadata: { status: 'not-configured' },
+        upstream_id: null,
       });
     });
 

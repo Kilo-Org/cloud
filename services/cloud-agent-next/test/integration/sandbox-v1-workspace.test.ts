@@ -39,10 +39,11 @@ import {
 } from '../../src/control-plane/sandbox/workspace-snapshot.js';
 import { awsEgressFixture } from '../fixtures/aws-egress.js';
 import { awsEc2Ref } from '../../src/sandbox-control/aws-ec2-lifecycle.js';
-import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  ProviderLaunchOptions,
+import {
+  ProviderCreationError,
+  type ProviderAdapter,
+  type ProviderCreateIntent,
+  type ProviderLaunchOptions,
 } from '../../src/sandbox-control/provider.js';
 import {
   networkSecretSnapshots as networkSecretSnapshotsTable,
@@ -312,6 +313,59 @@ async function prepareToReady(
     expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready');
   });
   return { wrapper, allocationId };
+}
+
+const EC2_CREDENTIAL_ID = '55555555-5555-4555-8555-555555555555';
+
+/**
+ * A prepared blank EC2 workspace with a retained disk, stopped, whose
+ * retained-disk check answers `stopping` from the moment this helper returns.
+ */
+async function stoppedEc2Workspace(overrides: Partial<WorkspaceSpecPayload> = {}) {
+  const { stub, provider } = await adoptedStub({
+    mode: 'blank',
+    provider: 'aws-ec2',
+    allocation: 'aws-ec2-8g',
+    providerBinding: {
+      kind: 'aws-ec2',
+      source: { kind: 'byoc', userId: USER_ID, credentialId: EC2_CREDENTIAL_ID },
+    },
+    ...overrides,
+  });
+  let available = true;
+  Object.assign(provider.adapter, {
+    retainedWorkspace: {
+      available: async () => {
+        if (!available) throw new ProviderCreationError('stopping');
+        return true;
+      },
+      generation: async () => undefined,
+      verifyCurrentDisk: async () => true,
+      stopVerified: async () => 'terminal' as const,
+      destroy: async () => 'terminal' as const,
+    },
+  });
+  const { wrapper } = await prepareToReady(stub, provider, 'wr_ec2_retained', true, prepareSpec, {
+    sessionId: prepareSpec.sessionId,
+    git: { token: 'prepare-token', platform: 'github' },
+  });
+  wrapper.heartbeat(false, false, []);
+  await waitFor(async () =>
+    runInDurableObject(stub, async (_instance, state) => {
+      const disk = readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }));
+      expect(disk).toMatchObject({ prepared: true });
+      expect(disk?.idleConnectionId).toBeTruthy();
+    })
+  );
+  await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+  await waitFor(async () => {
+    const state = await stub.getAllocationState();
+    expect(state.kind).toBe('stopped');
+    expect(state.unconfirmedProviderRef).toBeNull();
+  });
+  wrapper.close();
+  available = false;
+  return { stub, provider };
 }
 
 afterEach(async () => {
@@ -2167,6 +2221,41 @@ describe('sandbox v1 lifecycle and eviction', () => {
       },
     });
     next.wrapper.close();
+  });
+
+  it('wakes a plain EC2 sandbox with sufficient credentials without probing the retained disk', async () => {
+    // The base path must not await the provider's retained-disk check: that
+    // check can answer `stopping`, and the background launch already retries it.
+    const { stub } = await stoppedEc2Workspace();
+
+    await expect(
+      stub.wakeWorkspaceSandbox({
+        credentials: {
+          sessionId: prepareSpec.sessionId,
+          git: { token: 'wake-token', platform: 'github' },
+        },
+      })
+    ).resolves.toMatchObject({ preparing: true });
+  });
+
+  it('answers a stopping retained-disk check as retryable for a layered fresh-disk wake', async () => {
+    const { stub, provider } = await stoppedEc2Workspace({
+      profileId: '22222222-2222-4222-8222-222222222222',
+    });
+    const launches = provider.launchEnvs.length;
+
+    // The probe decides that a fresh disk is needed, so its inconclusive
+    // `stopping` answer is a retryable disk state: no rebuild, no compute.
+    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
+      generation: '',
+      preparing: false,
+      error: {
+        code: 'disk_recovery_pending',
+        message: 'The current workspace disk needs a confirmed stop or wrapper reconnect',
+        retryable: true,
+      },
+    });
+    expect(provider.launchEnvs).toHaveLength(launches);
   });
 
   it('captures before Stop and restores the saved disk on Wake despite a failed chat route', async () => {

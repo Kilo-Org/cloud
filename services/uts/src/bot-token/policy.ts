@@ -135,7 +135,7 @@ export function botTokenPolicies(
     json = PRODUCTION_BOT_TOKEN_POLICIES;
   } else {
     try {
-      json = JSON.parse(raw);
+      json = JSON.parse(trimmed);
     } catch {
       return { status: 'misconfigured', problems: ['BOT_TOKEN_POLICIES is not JSON'] };
     }

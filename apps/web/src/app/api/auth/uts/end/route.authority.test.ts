@@ -47,7 +47,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-outbox', () => ({
   withWebAuthorityWriter: <T>(work: (tx: DrizzleTransaction) => Promise<T>) => db.transaction(work),
   advanceUserAuthorityVersion: jest.fn(),
-  enqueueUserAuthority: jest.fn(),
   holdsWebAuthority: jest.fn(async () => false),
 }));
 let mockEnvironment = 'development';
@@ -404,6 +403,44 @@ describe('a bare UTS session cookie signing out everywhere', () => {
     expect(retried.headers.getSetCookie()).toEqual(cleared);
     expect(endBrowserSession).toHaveBeenLastCalledWith(expect.anything(), bare, true, 'all');
     expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+  });
+
+  test('a stale retry whose handle already ended in UTS replays historical confirmation and refuses an unconfirmed dead handle', async () => {
+    jest.mocked(getUserFromAuth).mockResolvedValueOnce(staleBinding);
+    jest
+      .mocked(readBrowserSession)
+      .mockResolvedValueOnce({ status: 'ended', wellFormedHandle: true });
+    const replayed = await call({ action: 'prepare', revokeAllBrowsers: true }, bare);
+    expect(replayed.status).toBe(200);
+    expect(await replayed.json()).toEqual({ status: 'ended' });
+    expect(endBrowserSession).toHaveBeenCalledWith(expect.anything(), bare, true, 'all');
+
+    jest.mocked(getUserFromAuth).mockResolvedValueOnce(staleBinding);
+    jest
+      .mocked(readBrowserSession)
+      .mockResolvedValueOnce({ status: 'ended', wellFormedHandle: true });
+    jest
+      .mocked(endBrowserSession)
+      .mockResolvedValueOnce({ kind: 'ended', setCookies: cleared, othersEnded: false });
+    const dead = await call({ action: 'prepare', revokeAllBrowsers: true }, bare);
+    expect(dead.status).toBe(409);
+  });
+
+  test('a stale retry on a live handle belonging to another account answers session_changed without ending it', async () => {
+    jest.mocked(getUserFromAuth).mockResolvedValueOnce(staleBinding);
+    jest.mocked(readBrowserSession).mockResolvedValueOnce({
+      status: 'active',
+      handle: 'bare',
+      binding: null,
+      session: { subject: newUser.id },
+    } as never);
+    const response = await call(
+      { action: 'prepare', revokeAllBrowsers: true, expectedUserId: oldUser.id },
+      bare
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'session_changed' });
+    expect(endBrowserSession).not.toHaveBeenCalled();
   });
 
   test('a stale cookie never ends sessions for a plain sign-out', async () => {

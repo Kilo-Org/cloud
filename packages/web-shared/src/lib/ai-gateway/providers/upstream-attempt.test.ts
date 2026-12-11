@@ -34,6 +34,7 @@ import { openai_chatgpt_connections } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import type { BYOKResult } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -715,5 +716,44 @@ describe('Anthropic user profile header', () => {
         'anthropic-user-profile-id'
       ]
     ).toBeUndefined();
+  });
+
+  it('returns retryable 503 with notInvoked when routing config is unavailable on cold start', async () => {
+    jest
+      .mocked(applyProviderSpecificLogic)
+      .mockRejectedValueOnce(
+        new GatewayRoutingConfigUnavailableError('preferredProviderOrderConfig')
+      );
+    jest.mocked(upstreamRequest).mockClear();
+
+    const result = await sendUpstreamAttempt({
+      upstreamDurationBudgetMs,
+      providerContext: { provider: { type: 'openrouter' }, userByok: null } as never,
+      requestedModel: 'anthropic/claude-opus-5.5',
+      request: {
+        kind: 'chat_completions',
+        body: {
+          model: 'anthropic/claude-opus-5.5',
+          messages: [{ role: 'user', content: 'Hi' }],
+          stream: false,
+        },
+      } as never,
+      fraudHeaders: {} as never,
+      userId: 'test-user',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      search: '',
+      method: 'POST',
+      dataRegion: null,
+    });
+
+    expect(result.type).toBe('error');
+    if (result.type === 'error') {
+      expect(result.response.status).toBe(503);
+      expect(result.notInvoked).toBe(true);
+    }
+    expect(upstreamRequest).not.toHaveBeenCalled();
   });
 });

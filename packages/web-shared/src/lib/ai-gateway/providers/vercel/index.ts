@@ -20,6 +20,7 @@ import type {
   VercelProviderConfig,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
+  getVercelModelIdOverrides,
   mapModelIdToVercel,
   mapVercelModelIdToOpenRouter,
   resolveVercelModelId,
@@ -36,7 +37,11 @@ import {
 import { getOpenRouterAliasTarget } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { AnthropicProviderOptions } from '@ai-sdk/anthropic';
 import type { GatewayProviderOptions } from '@ai-sdk/gateway';
-import { getRuntimeGatewayRoutingConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
+import { readCachedWithSource } from '@kilocode/web-shared/lib/cached-fetch';
+import {
+  GatewayRoutingConfigUnavailableError,
+  getRuntimeGatewayRoutingConfig,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 
 /**
  * Whether Vercel serves any of `openRouterInferenceProviders`. Tri-state because Vercel's
@@ -147,6 +152,25 @@ export type VercelRoutingInput = {
   openRouterDisabled?: boolean;
 };
 
+async function assertKiloVercelRoutingMetadataLoaded(requestedModel: string): Promise<void> {
+  const [vercelModelIds, overrides, openRouterModels] = await Promise.all([
+    readCachedWithSource(getVercelLanguageModelIdsFromDatabase),
+    readCachedWithSource(getVercelModelIdOverrides),
+    requestedModel.startsWith('~')
+      ? readCachedWithSource(getOpenRouterModelsMetadataFromDatabase)
+      : null,
+  ]);
+  if (vercelModelIds.coldDefault) {
+    throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
+  }
+  if (overrides.coldDefault) {
+    throw new GatewayRoutingConfigUnavailableError('vercelModelIdOverrides');
+  }
+  if (openRouterModels?.coldDefault) {
+    throw new GatewayRoutingConfigUnavailableError('gatewayModels[openrouter]');
+  }
+}
+
 export async function shouldRouteToVercel(
   { requestedModel, boundedSpending, openRouterDisabled = false }: VercelRoutingInput,
   getRoutingProviderConfig: () => Promise<OpenRouterProviderConfig | undefined>
@@ -158,16 +182,43 @@ export async function shouldRouteToVercel(
     return false;
   }
 
-  if (!openRouterDisabled && !(await isVercelRoutingEnabledForModel(requestedModel))) {
-    // The model is opted out, so both halves of the decision need the config. Read it once, so
-    // neither half can observe a different snapshot than the other.
-    const provider = await getRoutingProviderConfig();
-    if (!(await allowsOnlyVercelProviders(requestedModel, provider))) {
-      return false;
+  if (!openRouterDisabled) {
+    const routingConfig = await readCachedWithSource(getRuntimeGatewayRoutingConfig);
+    if (routingConfig.coldDefault) {
+      throw new GatewayRoutingConfigUnavailableError('runtimeGatewayRoutingConfig');
     }
-    return await canRouteToVercel(requestedModel, provider);
+    const enabled =
+      !routingConfig.value.vercelOptOutModels.has(requestedModel) ||
+      !(await isValidOpenRouterModelId(requestedModel));
+    if (!enabled) {
+      // The model is opted out, so both halves of the decision need the config. Read it once, so
+      // neither half can observe a different snapshot than the other.
+      const provider = await getRoutingProviderConfig();
+      const hasProviderFilter = Boolean(provider && (provider.only || provider.ignore?.length));
+      if (hasProviderFilter) {
+        const [openRouterModels, vercelModelIds, overrides] = await Promise.all([
+          readCachedWithSource(getOpenRouterModelsMetadataFromDatabase),
+          readCachedWithSource(getVercelLanguageModelIdsFromDatabase),
+          readCachedWithSource(getVercelModelIdOverrides),
+        ]);
+        if (openRouterModels.coldDefault) {
+          throw new GatewayRoutingConfigUnavailableError('gatewayModels[openrouter]');
+        }
+        if (vercelModelIds.coldDefault) {
+          throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
+        }
+        if (overrides.coldDefault) {
+          throw new GatewayRoutingConfigUnavailableError('vercelModelIdOverrides');
+        }
+      }
+      if (!(await allowsOnlyVercelProviders(requestedModel, provider))) {
+        return false;
+      }
+      return await canRouteToVercel(requestedModel, provider);
+    }
   }
 
+  await assertKiloVercelRoutingMetadataLoaded(requestedModel);
   return await canRouteToVercel(requestedModel, await getRoutingProviderConfig());
 }
 

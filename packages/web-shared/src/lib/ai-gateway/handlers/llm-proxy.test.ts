@@ -44,6 +44,7 @@ import {
   type OrganizationGroupPolicyContext,
 } from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
 import { isAutoTopUpInFlight } from '@kilocode/web-shared/lib/autoTopUpInFlight';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import {
   getProvider,
   type GetProviderProviderResult,
@@ -12755,6 +12756,20 @@ describe('BYOK failover', () => {
 
         expect(response.status).toBe(503);
         expect(response.headers.get('Retry-After')).toBe('30');
+        expect(body.error_type).toBe('temporarily_unavailable');
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      });
+
+      it('answers 503 temporarily_unavailable when gateway routing config failed on cold start', async () => {
+        setOwner({ userSetting: false });
+        mockedGetProvider.mockRejectedValue(
+          new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]')
+        );
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+        const body = (await response.json()) as { error_type: string };
+
+        expect(response.status).toBe(503);
         expect(body.error_type).toBe('temporarily_unavailable');
         expect(mockedUpstreamRequest).not.toHaveBeenCalled();
       });

@@ -156,14 +156,15 @@ describe('Axiom APL query route', () => {
       },
       signal: expect.any(AbortSignal),
     });
-    const upstreamBody: unknown = JSON.parse(String(init?.body));
+    const rawBody = typeof init?.body === 'string' ? init.body : '';
+    const upstreamBody: unknown = JSON.parse(rawBody);
     expect(upstreamBody).toMatchObject({
       startTime: BODY.startTime,
       endTime: BODY.endTime,
       apl: expect.stringMatching(/\| take 3$/),
     });
-    expect(String(init?.body)).not.toContain('audit comment body');
-    expect(String(init?.body)).toContain('externaldata | union * // text');
+    expect(rawBody).not.toContain('audit comment body');
+    expect(rawBody).toContain('externaldata | union * // text');
 
     const events = await auditEvents(tokenId);
     expect(events.map(event => event.type)).toEqual([

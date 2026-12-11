@@ -766,4 +766,117 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(afterRes.status).toBe(401);
     expect(executeQuery).not.toHaveBeenCalled();
   });
+
+  it('fails closed after a >60m feed coverage gap so aged-out UTS cutoffs cannot resurrect dormant tokens, while keeping swept tokens alive and ignoring stale account_blocked in sweep', async () => {
+    const executeQuery = vi.fn(async () => ({
+      result: {
+        status: 'ok' as const,
+        columns: [{ name: 'n', dataTypeId: 23 }],
+        rows: [[1]],
+        rowCount: 1,
+        truncated: false,
+        durationMs: 2,
+      },
+      bytesOut: 64,
+    }));
+    const testEnv = {
+      ...env,
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+      } as Hyperdrive,
+    };
+    const healthyDeps = fakeAuthDeps();
+    const mintOne = async (name: string) => {
+      const ctx = createExecutionContext();
+      const res = await handleRequest(
+        new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer fake-sts',
+            [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ service: 'db', name, ttlDays: 7, permissionGeneration: 1 }),
+        }),
+        testEnv,
+        ctx,
+        { authDeps: () => healthyDeps, executeQuery }
+      );
+      await waitOnExecutionContext(ctx);
+      expect(res.status).toBe(201);
+      return ((await res.json()) as { token: string }).token;
+    };
+
+    const baseNow = Date.now();
+    const dormantToken = await mintOne('Dormant Gap Token');
+    const keptAliveToken = await mintOne('Kept Alive Token');
+
+    // Stale `account_blocked` snapshot during sweep must NOT permanently destroy fresh tokens.
+    const staleBlockDeps = fakeAuthDeps();
+    vi.mocked(staleBlockDeps.verifier.checkBrowserSession).mockResolvedValue({
+      ok: false,
+      status: 401,
+      reason: 'account_blocked',
+    });
+    const staleSweep = await sweepActiveTokensAgainstUtsFeed(testEnv, {
+      authDeps: () => staleBlockDeps,
+      nowMs: () => baseNow + 10 * 60 * 1000,
+    });
+    expect(staleSweep.revoked).toBe(0);
+
+    // Advance keptAliveToken's feed coverage at T+35m via a normal live query (within 60m gap).
+    const ctxMid = createExecutionContext();
+    const midRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${keptAliveToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      testEnv,
+      ctxMid,
+      { authDeps: () => healthyDeps, executeQuery, nowMs: () => baseNow + 35 * 60 * 1000 }
+    );
+    await waitOnExecutionContext(ctxMid);
+    expect(midRes.status).toBe(200);
+
+    // At T+71m (past UTS's 70m cutoff retention): dormantToken missed >60m of feed checks ->
+    // fails closed with 401 even though the feed now returns ok: true!
+    const ctxGap = createExecutionContext();
+    const gapRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${dormantToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      testEnv,
+      ctxGap,
+      { authDeps: () => healthyDeps, executeQuery, nowMs: () => baseNow + 71 * 60 * 1000 }
+    );
+    await waitOnExecutionContext(ctxGap);
+    expect(gapRes.status).toBe(401);
+
+    // Meanwhile keptAliveToken (verified at T+35m, gap=36m <= 60m) stays healthy at T+71m!
+    const ctxAlive = createExecutionContext();
+    const aliveRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${keptAliveToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      testEnv,
+      ctxAlive,
+      { authDeps: () => healthyDeps, executeQuery, nowMs: () => baseNow + 71 * 60 * 1000 }
+    );
+    await waitOnExecutionContext(ctxAlive);
+    expect(aliveRes.status).toBe(200);
+  });
 });

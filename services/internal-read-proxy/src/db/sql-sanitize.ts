@@ -305,6 +305,11 @@ function identLower(token: SqlToken | undefined): string | null {
   return null;
 }
 
+/** Unquoted SQL keyword only; quoted identifiers (e.g. alias `"where"`) are never keywords. */
+function keywordLower(token: SqlToken | undefined): string | null {
+  return token?.kind === 'word' ? token.lower : null;
+}
+
 /**
  * Strips one optional trailing semicolon + whitespace, rejects multiple statements, and rejects
  * side-effecting/pool-stalling Postgres admin, lock, sleep, and row-locking clauses before
@@ -373,10 +378,10 @@ export function normalizeSingleStatementSql(
     if (FORBIDDEN_IDENT_PATTERN.test(name)) {
       return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
     }
-    if (name === 'for') {
-      const next1 = identLower(effectiveTokens[idx + 1]);
-      const next2 = identLower(effectiveTokens[idx + 2]);
-      const next3 = identLower(effectiveTokens[idx + 3]);
+    if (keywordLower(effectiveTokens[idx]) === 'for') {
+      const next1 = keywordLower(effectiveTokens[idx + 1]);
+      const next2 = keywordLower(effectiveTokens[idx + 2]);
+      const next3 = keywordLower(effectiveTokens[idx + 3]);
       if (
         next1 === 'update' ||
         next1 === 'share' ||
@@ -438,7 +443,7 @@ function readRelationNameAt(
           break;
         }
       }
-      const afterParens = identLower(tokens[look]);
+      const afterParens = keywordLower(tokens[look]);
       if (afterParens !== null && SUBQUERY_STARTERS.has(afterParens)) {
         return null;
       }
@@ -446,7 +451,7 @@ function readRelationNameAt(
       idx = look;
       continue;
     }
-    const kw = identLower(tok);
+    const kw = keywordLower(tok);
     if (kw === 'only' || kw === 'lateral') {
       idx += 1;
       continue;
@@ -488,7 +493,7 @@ function extractReferencedRelations(tokens: SqlToken[]): { names: string[]; over
   };
 
   for (let idx = 0; idx < tokens.length; idx += 1) {
-    const kw = identLower(tokens[idx]);
+    const kw = keywordLower(tokens[idx]);
     if (kw !== 'from' && kw !== 'join' && kw !== 'table') continue;
     const first = readRelationNameAt(tokens, idx + 1);
     if (first) {
@@ -516,7 +521,7 @@ function extractReferencedRelations(tokens: SqlToken[]): { names: string[]; over
           continue;
         }
         if (depth === 0) {
-          const lower = identLower(tok);
+          const lower = keywordLower(tok);
           if (lower !== null && FROM_CLAUSE_ENDERS.has(lower)) break;
           if (tok.kind === 'punct' && tok.text === ',') {
             const item = readRelationNameAt(tokens, cursor + 1);

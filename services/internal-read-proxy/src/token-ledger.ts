@@ -36,6 +36,12 @@ const SERVICE_KEY = 'ledger-service';
 // 45s TTL strictly exceeds max DB connect (5s) + statement timeout (30s) + driver teardown (2s) = 37s.
 const MAX_IN_FLIGHT_PER_SUBJECT = 2;
 const IN_FLIGHT_LEASE_TTL_MS = 45_000;
+// Strictly below UTS's 70-minute `revoked_before` feed retention window so any unobserved coverage
+// gap fails closed instead of letting an aged-out UTS cutoff resurrect a dormant token.
+export const MAX_FEED_COVERAGE_GAP_MS = 60 * 60 * 1000;
+function feedVerifiedKey(tokenId: string): string {
+  return `feed_verified:${tokenId}`;
+}
 type LedgerDb = DrizzleSqliteDODatabase<typeof schema>;
 type TokenRow = typeof schema.readProxyToken.$inferSelect;
 export type MintLedgerInput = {
@@ -531,10 +537,41 @@ export class TokenLedgerDO extends DurableObject<Env> {
     }));
   }
 
+  #revokeTokenFromFeedSync(
+    row: { tokenId: string; subject: string; permissionGeneration: number },
+    service: InternalReadProxyService,
+    reason: 'revoked_session' | 'coverage_gap',
+    now: number
+  ): void {
+    this.#db
+      .update(schema.readProxyToken)
+      .set({ revokedAt: now, revokedReason: `uts_feed:${reason}` })
+      .where(eq(schema.readProxyToken.tokenId, row.tokenId))
+      .run();
+    this.ctx.storage.kv.delete(feedVerifiedKey(row.tokenId));
+    const event = this.#buildEvent(
+      'ai.kilo.internal_read_proxy.subject.revoked',
+      OCSF_CLASS.accountChange,
+      OCSF_API_ACTIVITY.delete,
+      'success',
+      { kind: 'service', id: 'uts-feed-sweep' },
+      {
+        service,
+        subject: row.subject,
+        operationId: row.tokenId,
+        maxGeneration: row.permissionGeneration,
+        revokedCount: 1,
+        reason: 'permission_revoked',
+      },
+      now
+    );
+    this.#outbox.appendSync(event);
+  }
+
   async revokeTokenFromFeed(input: {
     tokenId: string;
     service: InternalReadProxyService;
-    reason: 'revoked_session' | 'account_blocked';
+    reason: 'revoked_session';
     nowMs?: number;
   }): Promise<{ revoked: boolean }> {
     const now = input.nowMs ?? Date.now();
@@ -556,30 +593,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
         )
         .get();
       if (!row || row.revokedAt !== null) return false;
-      this.#db
-        .update(schema.readProxyToken)
-        .set({ revokedAt: now, revokedReason: `uts_feed:${input.reason}` })
-        .where(eq(schema.readProxyToken.tokenId, row.tokenId))
-        .run();
-      const auditReason =
-        input.reason === 'account_blocked' ? 'account_blocked' : 'permission_revoked';
-      const event = this.#buildEvent(
-        'ai.kilo.internal_read_proxy.subject.revoked',
-        OCSF_CLASS.accountChange,
-        OCSF_API_ACTIVITY.delete,
-        'success',
-        { kind: 'service', id: 'uts-feed-sweep' },
-        {
-          service: input.service,
-          subject: row.subject,
-          operationId: row.tokenId,
-          maxGeneration: row.permissionGeneration,
-          revokedCount: 1,
-          reason: auditReason,
-        },
-        now
-      );
-      this.#outbox.appendSync(event);
+      this.#revokeTokenFromFeedSync(row, input.service, input.reason, now);
       return true;
     });
     if (revoked) {
@@ -588,13 +602,62 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return { revoked };
   }
 
+  async recordTokenFeedCheck(input: {
+    tokenId: string;
+    service: InternalReadProxyService;
+    verifiedAtMs?: number;
+    nowMs?: number;
+  }): Promise<{ status: 'ok' | 'revoked' | 'revoked_coverage_gap' }> {
+    const now = input.nowMs ?? Date.now();
+    const verifiedAt = input.verifiedAtMs ?? now;
+    await this.#ensureStream(input.service);
+    const outcome = this.ctx.storage.transactionSync(
+      (): 'ok' | 'revoked' | 'revoked_coverage_gap' => {
+        const row = this.#db
+          .select({
+            tokenId: schema.readProxyToken.tokenId,
+            subject: schema.readProxyToken.subject,
+            permissionGeneration: schema.readProxyToken.permissionGeneration,
+            createdAt: schema.readProxyToken.createdAt,
+            expiresAt: schema.readProxyToken.expiresAt,
+            revokedAt: schema.readProxyToken.revokedAt,
+          })
+          .from(schema.readProxyToken)
+          .where(
+            and(
+              eq(schema.readProxyToken.tokenId, input.tokenId),
+              eq(schema.readProxyToken.service, input.service)
+            )
+          )
+          .get();
+        if (!row || row.revokedAt !== null || row.expiresAt <= now) return 'revoked';
+        const kvKey = feedVerifiedKey(row.tokenId);
+        const lastVerifiedAt = this.ctx.storage.kv.get<number>(kvKey) ?? row.createdAt;
+        if (
+          verifiedAt - lastVerifiedAt > MAX_FEED_COVERAGE_GAP_MS ||
+          now - lastVerifiedAt > MAX_FEED_COVERAGE_GAP_MS
+        ) {
+          this.#revokeTokenFromFeedSync(row, input.service, 'coverage_gap', now);
+          return 'revoked_coverage_gap';
+        }
+        this.ctx.storage.kv.put(kvKey, Math.max(lastVerifiedAt, verifiedAt));
+        return 'ok';
+      }
+    );
+    if (outcome === 'revoked_coverage_gap') {
+      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
+    }
+    return { status: outcome };
+  }
+
   async authenticateAndConsumeRate(input: {
     tokenHash: string;
     service: InternalReadProxyService;
     nowMs?: number;
   }): Promise<AuthenticateTokenOutcome> {
     const now = input.nowMs ?? Date.now();
-    return this.ctx.storage.transactionSync((): AuthenticateTokenOutcome => {
+    let revokedForGap = false;
+    const outcome = this.ctx.storage.transactionSync((): AuthenticateTokenOutcome => {
       const row = this.#db
         .select()
         .from(schema.readProxyToken)
@@ -616,9 +679,15 @@ export class TokenLedgerDO extends DurableObject<Env> {
       if (floor !== undefined && row.permissionGeneration < floor.minGeneration) {
         return { status: 'unauthorized' };
       }
+      const lastVerifiedAt =
+        this.ctx.storage.kv.get<number>(feedVerifiedKey(row.tokenId)) ?? row.createdAt;
+      if (now - lastVerifiedAt > MAX_FEED_COVERAGE_GAP_MS) {
+        this.#revokeTokenFromFeedSync(row, input.service, 'coverage_gap', now);
+        revokedForGap = true;
+        return { status: 'unauthorized' };
+      }
 
       // Per-subject in-flight concurrency is acquired separately immediately before DB execution.
-
       const rateRow = this.#db
         .select()
         .from(schema.tokenRateWindow)
@@ -663,6 +732,11 @@ export class TokenLedgerDO extends DurableObject<Env> {
         createdAt: row.createdAt,
       };
     });
+    if (revokedForGap) {
+      await this.#ensureStream(input.service);
+      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
+    }
+    return outcome;
   }
 
   acquireConcurrencyLease(input: {

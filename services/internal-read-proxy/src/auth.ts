@@ -72,7 +72,7 @@ export type WorkloadAuthResult =
   | { ok: false; kind: 'identity_rejected' | 'unavailable'; retryAfterSeconds?: number };
 
 export type QueryAuthorityResult =
-  | { ok: true; permissionGeneration: number }
+  | { ok: true; permissionGeneration: number; feedHeadAt?: number }
   | {
       ok: false;
       kind: 'unauthorized' | 'forbidden' | 'unavailable';
@@ -321,5 +321,9 @@ export async function verifyQueryAuthority(
   if (input.permissionGeneration !== eligibility.response.permissionGeneration) {
     return { ok: false, kind: 'forbidden', reason: 'stale_permission_generation' };
   }
-  return { ok: true, permissionGeneration: eligibility.response.permissionGeneration };
+  return {
+    ok: true,
+    permissionGeneration: eligibility.response.permissionGeneration,
+    ...(feed.feedHeadAt === undefined ? {} : { feedHeadAt: feed.feedHeadAt }),
+  };
 }

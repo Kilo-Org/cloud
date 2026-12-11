@@ -93,6 +93,9 @@ describe('sql-sanitize', () => {
     const started = performance.now();
     expect(redactSqlPreview(nestedParens)).toContain('nested_target');
     expect(performance.now() - started).toBeLessThan(500);
+    // Quoted alias named like a clause keyword ("where") must not terminate FROM-clause scanning.
+    const quotedKeywordAlias = `SELECT ${Array.from({ length: 120 }, () => `'x'`).join(', ')} FROM base_tbl AS "where", secret_after_quoted_where_alias WHERE ${Array.from({ length: 120 }, () => `c = 'y'`).join(' AND ')}`;
+    expect(redactSqlPreview(quotedKeywordAlias)).toContain('secret_after_quoted_where_alias');
   });
 
   it('rejects multiple statements, forbidden backend/lock/sleep/XML/ts_stat/pg_stat_get_activity/dblink functions, U& escapes, CR-comment smuggling, unbalanced parens, and row-locking clauses', () => {

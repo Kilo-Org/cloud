@@ -43,6 +43,7 @@ export type HandlerDeps = {
   authDeps?: (env: Env, config: ProxyConfig) => AuthDeps | null;
   executeQuery?: typeof executeReadOnlyQuery;
   executeExplain?: typeof executeReadOnlyExplain;
+  nowMs?: () => number;
 };
 
 function jsonResponse(body: unknown, status: number, retryAfterSeconds?: number): Response {
@@ -354,7 +355,12 @@ export async function handleRequest(
 
     const tokenHash = await sha256Hex(rawToken);
     const ledger = tokenLedgerStub(env, config, 'db');
-    const authToken = await ledger.authenticateAndConsumeRate({ tokenHash, service: 'db' });
+    const nowMs = deps.nowMs?.();
+    const authToken = await ledger.authenticateAndConsumeRate({
+      tokenHash,
+      service: 'db',
+      ...(nowMs === undefined ? {} : { nowMs }),
+    });
     if (authToken.status === 'unauthorized') {
       return jsonResponse({ status: 'unauthorized' }, 401);
     }
@@ -381,16 +387,16 @@ export async function handleRequest(
           authority.retryAfterSeconds ?? 10
         );
       }
-      if (
-        authority.kind === 'forbidden' &&
-        (authority.reason === 'revoked_session' || authority.reason === 'account_blocked')
-      ) {
+      if (authority.kind === 'forbidden' && authority.reason === 'revoked_session') {
         // Persist permanent token revocation in TokenLedgerDO before the 70-minute UTS feed entry ages out.
+        // Never permanently revoke on `account_blocked` here because a stale isolate snapshot could
+        // race a freshly minted post-unblock token; Web's block path owns durable generation revocation.
         await ledger
           .revokeTokenFromFeed({
             tokenId: authToken.tokenId,
             service: 'db',
-            reason: authority.reason,
+            reason: 'revoked_session',
+            ...(nowMs === undefined ? {} : { nowMs }),
           })
           .catch(() => undefined);
       }
@@ -416,6 +422,17 @@ export async function handleRequest(
           ? { status: 'forbidden', reason: authority.reason ?? 'forbidden' }
           : { status: 'unauthorized' };
       return jsonResponse(body, authority.kind === 'forbidden' ? 403 : 401);
+    }
+    // Enforce continuous UTS feed coverage (<60m gap < 70m UTS retention): fail closed if a feed
+    // outage or missed sweep window could have allowed a UTS-only cutoff to age out unobserved.
+    const coverage = await ledger.recordTokenFeedCheck({
+      tokenId: authToken.tokenId,
+      service: 'db',
+      ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
+      ...(nowMs === undefined ? {} : { nowMs }),
+    });
+    if (coverage.status !== 'ok') {
+      return jsonResponse({ status: 'unauthorized' }, 401);
     }
     const connectionString = env.DB_REPLICA?.connectionString;
     if (!connectionString) {
@@ -529,12 +546,15 @@ export async function sweepActiveTokensAgainstUtsFeed(
   const config = readConfig(env);
   const authDeps = deps.authDeps ? deps.authDeps(env, config) : defaultAuthDeps(env, config);
   if (!authDeps) return { checked: 0, revoked: 0 };
+  const nowMs = deps.nowMs?.();
 
   let checked = 0;
   let revoked = 0;
   for (const service of INTERNAL_READ_PROXY_SERVICES) {
     const ledger = tokenLedgerStub(env, config, service);
-    const active = await ledger.listActiveTokensForRevocationSweep();
+    const active = await ledger.listActiveTokensForRevocationSweep(
+      nowMs === undefined ? {} : { nowMs }
+    );
     for (const token of active) {
       checked += 1;
       const feed = await authDeps.verifier.checkBrowserSession(
@@ -545,14 +565,27 @@ export async function sweepActiveTokensAgainstUtsFeed(
         },
         { waitUntil, feed: 'refresh' }
       );
-      if (!feed.ok && (feed.reason === 'revoked_session' || feed.reason === 'account_blocked')) {
+      if (feed.ok) {
+        const coverage = await ledger.recordTokenFeedCheck({
+          tokenId: token.tokenId,
+          service,
+          ...(feed.feedHeadAt === undefined ? {} : { verifiedAtMs: feed.feedHeadAt }),
+          ...(nowMs === undefined ? {} : { nowMs }),
+        });
+        if (coverage.status === 'revoked_coverage_gap') revoked += 1;
+      } else if (feed.reason === 'revoked_session') {
         const res = await ledger.revokeTokenFromFeed({
           tokenId: token.tokenId,
           service,
-          reason: feed.reason,
+          reason: 'revoked_session',
+          ...(nowMs === undefined ? {} : { nowMs }),
         });
         if (res.revoked) revoked += 1;
       }
+      // On 503 `revocation_unavailable` or `account_blocked`, intentionally neither advance
+      // `feed_verified` nor permanently revoke: a brief outage retries on the next 5m tick,
+      // a >60m blindness window fails closed on the next check, and stale pre-unblock
+      // `account_blocked` snapshots cannot destroy freshly minted post-unblock tokens.
     }
   }
   return { checked, revoked };

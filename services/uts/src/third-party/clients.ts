@@ -13,12 +13,13 @@ import type { CachedClient, ThirdPartyAccess, ThirdPartyClientRecord } from './s
  * Metadata Document for its HTTP cache time. An expired copy must be revalidated before the
  * client is served. A blocked client is never served.
  *
- * Each isolate fetches one document at a time per client id, and after a failed fetch it does not
- * fetch that id again for 60 seconds, doubling per consecutive failure up to an hour, so a client
- * id that keeps failing costs its host at most one fetch an hour per isolate, whatever the request
- * rate. Every fetch draws on the isolate's outbound budget, with a quarter reserved for
- * revalidation. A fetch can store a row before sign-in, so it also counts against the
- * requesting network's anonymous-write allowance (`fetchRetryAfter`, src/signin/limits.ts).
+ * After a failed fetch an id is not fetched again for 60 seconds, doubling per consecutive failure
+ * up to an hour, so a client id that keeps failing costs its host at most one fetch an hour per
+ * isolate, whatever the request rate. Every fetch draws on the isolate's outbound budget, with a
+ * quarter reserved for revalidation. A fetch can store a row before sign-in, so it also counts
+ * against the requesting network's anonymous-write allowance (`fetchRetryAfter`,
+ * src/signin/limits.ts). The resolver keeps no fetch promise: a Worker isolates requests from
+ * each other, so a promise could only ever serve one of them.
  */
 
 export type ClientResolution =
@@ -52,8 +53,6 @@ export type ThirdPartyClientsDeps = {
   now: () => number;
   /** Per isolate: the time until which a client id is not fetched, by id, with its run of failures. */
   failures: Map<string, { until: number; consecutive: number; outcome: ClientResolution }>;
-  /** Per isolate: the fetch in flight, by id. */
-  inFlight: Map<string, Promise<ClientResolution>>;
   /** Null when `address` may start one more fetch now (and counts it), else the seconds to wait. */
   fetchRetryAfter: (address: string | null) => number | null;
   /** Per isolate: the fetch budget every client id draws from before it starts one. */
@@ -63,11 +62,27 @@ export type ThirdPartyClientsDeps = {
 function remember(
   deps: ThirdPartyClientsDeps,
   clientId: string,
-  outcome: ClientResolution
+  outcome: ClientResolution,
+  expectedConsecutive: number
 ): ClientResolution {
+  const current = deps.failures.get(clientId);
+  // A concurrent request from the same retry window already recorded this failure: answering
+  // from its entry keeps the pause at one minute instead of compounding to an hour.
+  if (
+    current !== undefined &&
+    current.consecutive > expectedConsecutive &&
+    current.until > deps.now()
+  ) {
+    return outcome.kind === 'unavailable'
+      ? {
+          kind: 'unavailable',
+          retryAfterSeconds: Math.max(1, Math.ceil((current.until - deps.now()) / 1000)),
+        }
+      : outcome;
+  }
   // Each consecutive failure doubles the pause, so a host that keeps failing (or a document that
   // keeps being refused) costs one fetch in the first minute, then one in two, up to one an hour.
-  const consecutive = (deps.failures.get(clientId)?.consecutive ?? 0) + 1;
+  const consecutive = (current?.consecutive ?? 0) + 1;
   deps.failures.delete(clientId);
   if (deps.failures.size >= MAX_REMEMBERED_FAILURES) {
     const oldest = deps.failures.keys().next();
@@ -91,7 +106,8 @@ function served(cached: CachedClient): ClientResolution {
 async function refresh(
   deps: ThirdPartyClientsDeps,
   clientId: string,
-  cached: CachedClient | null
+  cached: CachedClient | null,
+  expectedConsecutive: number
 ): Promise<ClientResolution> {
   const etag = cached?.status === 'active' ? cached.etag : null;
   // The version the fetch started from: the save replaces only that row, so an answer that
@@ -101,7 +117,12 @@ async function refresh(
   switch (fetched.kind) {
     case 'not_modified': {
       if (cached?.status !== 'active') {
-        return remember(deps, clientId, { kind: 'refused', reason: 'unexpected 304' });
+        return remember(
+          deps,
+          clientId,
+          { kind: 'refused', reason: 'unexpected 304' },
+          expectedConsecutive
+        );
       }
       const extended = await deps.store(store =>
         store.extendClient(clientId, fetched.cacheSeconds, cached.etag)
@@ -110,7 +131,12 @@ async function refresh(
       // The row the conditional extension read is authoritative: a client blocked or a document
       // replaced while this 304 was in flight answers its current status, never the stale copy.
       return extended === null
-        ? remember(deps, clientId, { kind: 'unavailable', retryAfterSeconds: 1 })
+        ? remember(
+            deps,
+            clientId,
+            { kind: 'unavailable', retryAfterSeconds: 1 },
+            expectedConsecutive
+          )
         : served(extended);
     }
     case 'document': {
@@ -130,12 +156,22 @@ async function refresh(
       console.warn(
         JSON.stringify({ event: 'uts.client_metadata.refused', reason: fetched.reason })
       );
-      return remember(deps, clientId, { kind: 'refused', reason: fetched.reason });
+      return remember(
+        deps,
+        clientId,
+        { kind: 'refused', reason: fetched.reason },
+        expectedConsecutive
+      );
     case 'unavailable':
       console.warn(
         JSON.stringify({ event: 'uts.client_metadata.unavailable', reason: fetched.reason })
       );
-      return remember(deps, clientId, { kind: 'unavailable', retryAfterSeconds: 1 });
+      return remember(
+        deps,
+        clientId,
+        { kind: 'unavailable', retryAfterSeconds: 1 },
+        expectedConsecutive
+      );
   }
 }
 
@@ -155,8 +191,6 @@ export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClient
         }
         return failed.outcome;
       }
-      const running = deps.inFlight.get(clientId);
-      if (running !== undefined) return await running;
       // The shared budget is only peeked at first: its refusal must not burn the requesting
       // network's own allowance (`fetchRetryAfter` counts the fetch it allows). The network's
       // allowance goes next — a network that spent it starts no fetch, so it never draws down
@@ -174,13 +208,8 @@ export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClient
       if (taken.status === 'spent') {
         return { kind: 'rate_limited', retryAfterSeconds: taken.retryAfterSeconds };
       }
-      const started = refresh(deps, clientId, cached);
-      deps.inFlight.set(clientId, started);
-      try {
-        return await started;
-      } finally {
-        deps.inFlight.delete(clientId);
-      }
+      const expectedConsecutive = deps.failures.get(clientId)?.consecutive ?? 0;
+      return await refresh(deps, clientId, cached, expectedConsecutive);
     } catch (error) {
       classifyFailure(error, 'client_metadata');
       return { kind: 'unavailable', retryAfterSeconds: Math.ceil(FAILED_FETCH_PAUSE_MS / 1000) };

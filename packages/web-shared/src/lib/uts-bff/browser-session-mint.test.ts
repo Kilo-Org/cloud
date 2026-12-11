@@ -17,6 +17,7 @@ const session = {
   expiresAt: DEADLINE + 600,
   generation: SID,
   reservationLive: false,
+  sso: null,
 };
 
 type MintedToken = { token: string; sessionDeadline: number | null };

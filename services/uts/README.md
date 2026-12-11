@@ -2448,11 +2448,9 @@ and never backs off. What comes next depends on the failure (`src/audit/relay-sc
 
 The object keeps its counts of failed runs and of idle runs in a row in its storage, so the
 backoff holds when the runtime evicts it between alarms; a good run deletes both, and the idle
-count stops at its longest delay so an idle shard writes nothing. It also answers `wake()`, which
-drops the idle backoff and arms a run at once; the write path has no relay binding today, so
-nothing calls it yet. A batch the queue took before a failure is sent again under the same
-sequence numbers, and the audit relay service dedupes it against its archive, so a shard has no gap
-and no lost row.
+count stops at its longest delay so an idle shard writes nothing. A batch the queue took before a
+failure is sent again under the same sequence numbers, and the audit relay service dedupes it
+against its archive, so a shard has no gap and no lost row.
 
 The watermark moves only through `uts.advance_audit_watermark()` (migration 0002, SECURITY
 DEFINER); the app login has no UPDATE on the watermarks. The function locks the shard's row and

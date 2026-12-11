@@ -110,6 +110,8 @@ it('takes the same browser account through target WorkOS before binding CLI orga
         sessionId: after.sessionId,
         accountCreated: false,
         methodLinked: false,
+        authTime: new Date(),
+        amr: ['oauth'] as const,
       },
     }),
   });
@@ -524,6 +526,8 @@ describe('provider routes', () => {
           accountId: 'a',
           accountCreated: false,
           methodLinked: false,
+          authTime: new Date(),
+          amr: ['oauth'] as const,
         },
       }),
     });
@@ -850,6 +854,8 @@ describe('provider routes', () => {
             accountId: id,
             accountCreated: false,
             methodLinked: false,
+            authTime: new Date(),
+            amr: ['oauth'] as const,
           },
         };
       },
@@ -1130,6 +1136,8 @@ describe('provider routes', () => {
       accountId: 'a',
       accountCreated: false,
       methodLinked: false,
+      authTime: new Date(),
+      amr: ['oauth'] as const,
     };
     for (const result of [
       { outcome: 'signed_in', returnTo: stored, signedIn },
@@ -1233,6 +1241,8 @@ describe('SSO routes', () => {
         accountId: binding.accountId,
         accountCreated: false,
         methodLinked: false,
+        authTime: new Date(),
+        amr: ['oauth'] as const,
       },
     };
     const { methods, calls } = methodsWith({
@@ -1524,6 +1534,8 @@ describe('SSO routes', () => {
           accountId: 'a',
           accountCreated: false,
           methodLinked: false,
+          authTime: new Date(),
+          amr: ['oauth'] as const,
         },
       }),
     });
@@ -2069,6 +2081,8 @@ describe('IdP-initiated SSO', () => {
             sessionId: 'session-2',
             accountCreated: false,
             methodLinked: false,
+            authTime: new Date(),
+            amr: ['oauth'] as const,
           },
         }),
       });
@@ -3203,6 +3217,8 @@ describe('email routes', () => {
               accountId: 'a',
               accountCreated: false,
               methodLinked: false,
+              authTime: new Date(),
+              amr: ['oauth'] as const,
             },
           };
         },
@@ -3312,6 +3328,8 @@ describe('email routes', () => {
                   accountId: 'a',
                   accountCreated: false,
                   methodLinked: false,
+                  authTime: new Date(),
+                  amr: ['oauth'] as const,
                 },
               }
             : { outcome: 'invalid_link' },
@@ -3388,6 +3406,8 @@ describe('email routes', () => {
     accountId: 'a',
     accountCreated: false,
     methodLinked: false,
+    authTime: new Date(),
+    amr: ['oauth'] as const,
   });
 
   it('carries the tab device code through a link confirmed in another browser, in no URL', async () => {
@@ -3804,6 +3824,8 @@ describe('email routes', () => {
           accountId: 'a',
           accountCreated: false,
           methodLinked: false,
+          authTime: new Date(),
+          amr: ['oauth'] as const,
         },
       }),
     });

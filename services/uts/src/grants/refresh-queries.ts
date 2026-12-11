@@ -108,7 +108,12 @@ export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Pro
   return rows.length !== 0;
 }
 
-export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lock = false) {
+export async function readFirstPartyRefresh(
+  tx: UtsDb,
+  tokenHash: Uint8Array,
+  lock: false | 'update' | 'no_wait' | 'share_no_wait' = false,
+  match?: { clientId: string; jkt: Uint8Array }
+) {
   const query = tx
     .select({
       id: refreshGrants.id,
@@ -161,8 +166,22 @@ export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
     .from(refreshGrants)
     .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
     .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
-    .where(sql`${refreshGrants.tokenHash} = ${tokenHash}`);
-  const [row] = await (lock ? query.for('no key update', { of: refreshGrants }) : query);
+    .where(
+      match === undefined
+        ? sql`${refreshGrants.tokenHash} = ${tokenHash}`
+        : and(
+            sql`${refreshGrants.tokenHash} = ${tokenHash}`,
+            eq(refreshGrants.clientId, match.clientId),
+            sql`${refreshGrants.dpopJkt} = ${match.jkt}`
+          )
+    );
+  const [row] = await (lock === false
+    ? query
+    : lock === 'update'
+      ? query.for('no key update', { of: refreshGrants })
+      : lock === 'share_no_wait'
+        ? query.for('share', { of: refreshGrants, noWait: true })
+        : query.for('no key update', { of: refreshGrants, noWait: true }));
   return row;
 }
 

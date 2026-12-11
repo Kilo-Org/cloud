@@ -50,6 +50,7 @@ function authenticated(overrides: Record<string, unknown> = {}) {
       expiresAt: SESSION_EXPIRES_AT,
       generation: crypto.randomUUID(),
       reservationLive: false,
+      sso: null,
     },
     ...overrides,
   } as never);
@@ -87,6 +88,7 @@ it('mints exactly the read scope for a personal browser session and never the le
       expiresAt: SESSION_EXPIRES_AT,
       generation: expect.any(String),
       reservationLive: false,
+      sso: null,
     },
     userId: user.id,
     webSessionId: WEB_SESSION_ID,

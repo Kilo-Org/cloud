@@ -291,6 +291,7 @@ jest.mock('@kilocode/worker-utils/organization-sso', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/worker-utils/organization-sso'),
   admitsInteractiveOrganizationCredential: jest.fn(async () => true),
   findEffectiveOrganizationSsoStatus: jest.fn(async () => 'not_required'),
+  readInteractiveOrganizationAccess: jest.fn(async () => 'admitted'),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets', () => {
   const actual = jest.requireActual<Record<string, unknown>>(

@@ -14,7 +14,7 @@ import {
   type UtsFixture,
 } from '../src/testing';
 
-const { createUtsUserGate, userBearerFamily } = runtime;
+const { createUtsUserGate, mergeProtectedResourceMetadata, userBearerFamily } = runtime;
 
 const AUDIENCE = 'example-service';
 const READ = `${AUDIENCE}:things.read`;
@@ -517,6 +517,91 @@ describe('protected-resource metadata', () => {
     expect(await gate.metadata(env).json()).toMatchObject({
       resource: 'https://chat.kiloapps.io',
       authorization_servers: ['https://uts.kiloapps.io'],
+    });
+  });
+});
+
+describe('the RFC 9728 metadata merge', () => {
+  const RESOURCE = 'https://example.kiloapps.io';
+
+  it('keeps the STS document when the UTS deployment serves no metadata', async () => {
+    const sts = Response.json({ resource: RESOURCE });
+    expect(await mergeProtectedResourceMetadata(sts, new Response(null, { status: 404 }))).toBe(
+      sts
+    );
+  });
+
+  it('serves the UTS document alone without an STS document', async () => {
+    const uts = Response.json({ resource: RESOURCE });
+    expect(await mergeProtectedResourceMetadata(null, uts)).toBe(uts);
+  });
+
+  it('keeps the STS document when the two documents name different resources', async () => {
+    const document = (resource: string) => ({
+      resource,
+      authorization_servers: ['https://sts.kiloapps.io'],
+      bearer_methods_supported: ['header'],
+      scopes_supported: ['example-service:things.read'],
+    });
+    const sts = Response.json(document(RESOURCE));
+    const uts = Response.json(document('https://elsewhere.example.com'));
+    expect(await mergeProtectedResourceMetadata(sts, uts)).toBe(sts);
+  });
+
+  it('keeps the STS document when either document leaves the published shape', async () => {
+    const sts = Response.json({ resource: RESOURCE });
+    expect(await mergeProtectedResourceMetadata(sts, Response.json({}))).toBe(sts);
+    const malformedSts = Response.json({ resource: RESOURCE });
+    const uts = Response.json({
+      resource: RESOURCE,
+      authorization_servers: ['https://uts.kiloapps.io'],
+      bearer_methods_supported: ['header'],
+      scopes_supported: ['example-service:things.read'],
+    });
+    expect(await mergeProtectedResourceMetadata(malformedSts, uts)).toBe(malformedSts);
+  });
+
+  it('keeps the STS document when either body is not JSON', async () => {
+    const document = {
+      resource: RESOURCE,
+      authorization_servers: ['https://uts.kiloapps.io'],
+      bearer_methods_supported: ['header'],
+      scopes_supported: ['example-service:things.read'],
+    };
+    const nonJsonSts = new Response('not json', { headers: { 'content-type': 'text/plain' } });
+    await expect(mergeProtectedResourceMetadata(nonJsonSts, Response.json(document))).resolves.toBe(
+      nonJsonSts
+    );
+    const sts = Response.json(document);
+    const nonJsonUts = new Response('not json', { headers: { 'content-type': 'text/plain' } });
+    await expect(mergeProtectedResourceMetadata(sts, nonJsonUts)).resolves.toBe(sts);
+  });
+
+  it('merges both issuers and both scope sets on the shared resource', async () => {
+    const sts = Response.json({
+      resource: RESOURCE,
+      authorization_servers: ['https://sts.kiloapps.io', 'https://both.kiloapps.io'],
+      bearer_methods_supported: ['header'],
+      scopes_supported: ['example-service:sts.read'],
+    });
+    const uts = Response.json({
+      resource: RESOURCE,
+      authorization_servers: ['https://both.kiloapps.io', 'https://uts.kiloapps.io'],
+      bearer_methods_supported: ['header'],
+      scopes_supported: ['example-service:sts.read', 'example-service:things.read'],
+    });
+    const response = await mergeProtectedResourceMetadata(sts, uts);
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get('cache-control')).toBe('public, max-age=300');
+    expect(await response?.json()).toEqual({
+      resource: RESOURCE,
+      authorization_servers: [
+        'https://sts.kiloapps.io',
+        'https://both.kiloapps.io',
+        'https://uts.kiloapps.io',
+      ],
+      bearer_methods_supported: ['header'],
+      scopes_supported: ['example-service:sts.read', 'example-service:things.read'],
     });
   });
 });

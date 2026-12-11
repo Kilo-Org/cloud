@@ -11,7 +11,7 @@ import {
   startEmail,
   verifyEmailCode,
 } from '../email/store';
-import type { NetworkContext } from '../store';
+import type { AuthMethod, NetworkContext } from '../store';
 import { beginSignUp, completeSignUp, readSignUp } from '../signup/store';
 import {
   type OrgAuthority,
@@ -158,6 +158,10 @@ export type SignedIn = {
   accountId: string;
   accountCreated: boolean;
   methodLinked: boolean;
+  /** The session's insertion time, for an authorization code's `auth_time`. */
+  authTime: Date;
+  /** The method that opened the session, for the code's `amr`. */
+  amr: readonly AuthMethod[];
 };
 
 /** Refusals of sign-in by an exact stored method. */

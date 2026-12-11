@@ -145,7 +145,6 @@ function resolverDeps(
     fetcher,
     now,
     failures: new Map(),
-    inFlight: new Map(),
     fetchRetryAfter,
     budget,
   };
@@ -300,6 +299,67 @@ describe('the third-party client resolver', () => {
     expect(fetches).toBe(3);
   });
 
+  it('records one consecutive failure for concurrent fetches from the same retry window', async () => {
+    let now = 1_000_000;
+    let failing = true;
+    let fetches = 0;
+    const store = fakeStore({
+      readClient: async () => null,
+      saveClient: async () => activeClient(true),
+    });
+    const deps = resolverDeps(
+      store.access,
+      async () => {
+        fetches += 1;
+        return failing
+          ? new Response('', { status: 503 })
+          : Response.json(metadataDocument, { headers: { 'Cache-Control': 'max-age=600' } });
+      },
+      () => now
+    );
+    const resolve = thirdPartyClients(deps);
+    const results = await Promise.all(Array.from({ length: 7 }, () => resolve(CLIENT_ID, ADDRESS)));
+    expect(results.every(result => result.kind === 'unavailable')).toBe(true);
+    // Seven overlapping failures are one failure window, not seven compounding pauses.
+    expect(deps.failures.get(CLIENT_ID)?.consecutive).toBe(1);
+    expect(deps.failures.get(CLIENT_ID)?.until).toBe(now + FAILED_FETCH_PAUSE_MS);
+    failing = false;
+    now += FAILED_FETCH_PAUSE_MS;
+    expect((await resolve(CLIENT_ID, ADDRESS)).kind).toBe('client');
+    expect(deps.failures.get(CLIENT_ID)).toBeUndefined();
+    expect(fetches).toBe(8);
+  });
+
+  it('keeps each concurrent caller’s own outcome while sharing the retry cooldown', async () => {
+    const now = 1_000_000;
+    const first = Promise.withResolvers<Response>();
+    const second = Promise.withResolvers<Response>();
+    let calls = 0;
+    const store = fakeStore({
+      readClient: async () => null,
+      saveClient: async () => activeClient(true),
+    });
+    const deps = resolverDeps(
+      store.access,
+      async () => {
+        calls += 1;
+        return calls === 1 ? first.promise : second.promise;
+      },
+      () => now
+    );
+    const resolve = thirdPartyClients(deps);
+    const p1 = resolve(CLIENT_ID, ADDRESS);
+    const p2 = resolve(CLIENT_ID, ADDRESS);
+    first.resolve(new Response('', { status: 404 }));
+    expect(await p1).toMatchObject({ kind: 'refused' });
+    second.resolve(new Response('', { status: 503 }));
+    expect(await p2).toEqual({
+      kind: 'unavailable',
+      retryAfterSeconds: Math.ceil(FAILED_FETCH_PAUSE_MS / 1000),
+    });
+    expect(deps.failures.get(CLIENT_ID)?.consecutive).toBe(1);
+  });
+
   it("stops every fetch once the isolate's outbound budget is spent, whatever the address", async () => {
     let fetches = 0;
     const store = fakeStore({
@@ -415,7 +475,7 @@ describe('the third-party client resolver', () => {
     });
   });
 
-  it('runs one fetch for concurrent requests of one client id', async () => {
+  it('starts one fetch per concurrent request, sharing no promise across requests', async () => {
     let fetches = 0;
     const { promise: gate, resolve: release } = Promise.withResolvers<void>();
     const store = fakeStore({
@@ -434,7 +494,8 @@ describe('the third-party client resolver', () => {
     release();
     const outcomes: ClientResolution[] = await results;
     expect(outcomes.map(outcome => outcome.kind)).toEqual(['client', 'client']);
-    expect(fetches).toBe(1);
+    // The resolver holds no request's promise: each request fetches for itself.
+    expect(fetches).toBe(2);
   });
 
   it('answers unavailable when the store fails', async () => {

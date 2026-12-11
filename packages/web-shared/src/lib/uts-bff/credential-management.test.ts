@@ -86,6 +86,7 @@ const fixtureAuth = {
     expiresAt: Math.floor(Date.now() / 1000) + 600,
     generation: fixtureGeneration.authority.generation,
     reservationLive: false,
+    sso: null,
   },
 };
 const summary = {

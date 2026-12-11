@@ -6,12 +6,12 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding it reads today. `NEXTAUTH_SECRET` resolves from
- * `/shared`; `SESSION_SHARE_JWT_SECRET` resolves from `/workloads/session-ingest`.
- * services/sts/policy/session-ingest.yaml grants those two: production admits only the
- * `CLOUD_AGENT_NEXT` Worker binding (#13983), so `INTERNAL_API_SECRET` serves the local
- * `SESSION_INGEST_CALLER_ACCEPT=legacy-only` profile only. A rollback that re-admits the shared
- * key must restore the grant first: every read goes over STS.
+ * environment suffix). `NEXTAUTH_SECRET` resolves from `/shared`; `SESSION_SHARE_JWT_SECRET`
+ * resolves from `/workloads/session-ingest`. services/sts/policy/session-ingest.yaml grants
+ * those two: production admits only the `CLOUD_AGENT_NEXT` Worker binding (#13983), so
+ * `INTERNAL_API_SECRET` serves the local `SESSION_INGEST_CALLER_ACCEPT=legacy-only` profile
+ * only. A rollback that re-admits the shared key must restore the grant first: every read goes
+ * over STS.
  */
 export const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET_PROD',
@@ -50,9 +50,7 @@ export async function readSessionIngestSecret(
   name: SessionIngestSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  const binding = env.STS;
-  if (binding === undefined) throw new Error('the STS service binding is missing');
-  const value = await workerSecretsFor(binding).get(name, ctx);
+  const value = await workerSecretsFor(env.STS).get(name, ctx);
   logStsReadOnce(value);
   return value;
 }

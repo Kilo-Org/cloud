@@ -1,5 +1,6 @@
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => mockQueryState,
+  useQueryClient: () => ({ setQueryData: jest.fn() }),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({

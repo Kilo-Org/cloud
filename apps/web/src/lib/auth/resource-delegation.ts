@@ -13,12 +13,8 @@ import { headers as nextHeaders } from 'next/headers';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import {
-  AI_ATTRIBUTION_AUDIENCE,
   CLOUD_AGENT_NEXT_AUDIENCE,
   KILO_API_AUDIENCE,
-  KILO_GATEWAY_AUDIENCE,
-  PAGES_AUDIENCE,
-  PAGES_DEV_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   BFF_ATTRIBUTION_RESOURCE_SCOPES,
@@ -43,7 +39,6 @@ import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
-import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 
 const ONE_HOUR_SECONDS = 60 * 60;
 /**
@@ -57,16 +52,6 @@ const LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS: readonly number[] = [
   157_680_000,
 ];
 
-export type DelegableResource = 'api' | 'gateway' | 'attribution' | 'pages' | 'pages-dev';
-type PagesResource = Extract<DelegableResource, 'pages' | 'pages-dev'>;
-const PAGES_TOKEN_MAX_SECONDS = 5 * 60;
-
-export function isPagesResource(resource: DelegableResource): resource is PagesResource {
-  return resource === 'pages' || resource === 'pages-dev';
-}
-
-/** The exact organization scopes the organization resource-token route mints (G4-07a). */
-export const ORG_RESOURCE_SCOPES = BFF_ORG_RESOURCE_SCOPES;
 export type OrgResourceScope =
   | (typeof BFF_ORG_RESOURCE_SCOPES)[number]
   | (typeof BFF_ATTRIBUTION_RESOURCE_SCOPES)[number];
@@ -102,7 +87,6 @@ export function isPersonalResourceScope(value: unknown): value is PersonalResour
 }
 
 export type ControlResource = 'cloud-agent-next';
-type Resource = DelegableResource | ControlResource;
 type CredentialKind = 'human-api' | 'device-access';
 
 export type ResourceDelegationAuthority = {
@@ -149,60 +133,6 @@ export type CreateControlTokenOptions = {
     createdOnPlatform?: string;
   };
 };
-
-export type CreateDelegatedResourceTokenOptions = {
-  headers?: Headers;
-  organizationId?: string;
-  organizationRole?: 'owner' | 'admin' | 'member';
-  tokenSource?: string;
-  expiresIn?: number;
-};
-
-function resourceAudience(resource: Resource): string {
-  return {
-    api: KILO_API_AUDIENCE,
-    gateway: KILO_GATEWAY_AUDIENCE,
-    attribution: AI_ATTRIBUTION_AUDIENCE,
-    pages: PAGES_AUDIENCE,
-    'pages-dev': PAGES_DEV_AUDIENCE,
-    'cloud-agent-next': CLOUD_AGENT_NEXT_AUDIENCE,
-  }[resource];
-}
-
-export function isDelegableResource(value: unknown): value is DelegableResource {
-  return (
-    value === 'api' ||
-    value === 'gateway' ||
-    value === 'attribution' ||
-    value === 'pages' ||
-    value === 'pages-dev'
-  );
-}
-
-export async function canIssueLegacyOrganizationToken(
-  requestHeaders: Headers,
-  user: Pick<User, 'id' | 'api_token_pepper'>
-): Promise<boolean> {
-  // Organization authorization has already authenticated the session or bearer.
-  if (!requestHeaders.get('authorization')) return true;
-  const bearer = tokenFromHeaders(requestHeaders);
-  if (!bearer) return false;
-  try {
-    const verified = await verifyApiBearer(bearer);
-    if (
-      !bearerBoundToUser(verified, user.id, user.api_token_pepper) ||
-      hasUnsafeLegacyClaims(verified.claimNames)
-    ) {
-      return false;
-    }
-    if (verified.claims.deviceSessionId !== undefined) {
-      await assertActiveDeviceSession(verified.claims.deviceSessionId, user.id);
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 function tokenFromHeaders(requestHeaders: Headers): string | null {
   return extractBearerToken(requestHeaders.get('authorization'));
@@ -424,7 +354,6 @@ export async function isModernResourceDelegationRequest(requestHeaders: Headers)
 
 async function createModernControlToken(
   authority: ResourceDelegationAuthority,
-  resource: ControlResource,
   options?: CreateControlTokenOptions
 ): Promise<{ token: string; expiresAt: string; user: User; tokenSource?: string }> {
   const now = Math.floor(Date.now() / 1000);
@@ -438,7 +367,7 @@ async function createModernControlToken(
     userId: authority.user.id,
     pepper: authority.user.api_token_pepper,
     env: process.env.NODE_ENV,
-    audience: resourceAudience(resource),
+    audience: CLOUD_AGENT_NEXT_AUDIENCE,
     issuedAt: now,
     expiresAt: now + expiresIn,
     tokenPurpose: authority.credentialKind,
@@ -605,7 +534,7 @@ export async function createControlTokenForRequest(
   if (!isResourceTokenIssuanceEnabled(resource)) {
     if (authority.isModern) {
       if (authority.credentialKind === 'device-access' && authority.deviceSessionId) {
-        return await createModernControlToken(authority, resource, options);
+        return await createModernControlToken(authority, options);
       }
       throw new TypedResourceDelegationError(
         503,
@@ -629,101 +558,5 @@ export async function createControlTokenForRequest(
       tokenSource: options?.tokenSource,
     };
   }
-  return await createModernControlToken(authority, resource, options);
-}
-
-export async function createDelegatedResourceToken(
-  user: User,
-  resource: DelegableResource,
-  options?: CreateDelegatedResourceTokenOptions
-): Promise<{ token: string; expiresAt: string; user: User; tokenSource?: string }> {
-  const forPages = isPagesResource(resource);
-  if (forPages && options?.organizationId) {
-    forbidden('Organization credentials cannot mint Pages tokens');
-  }
-  const authority = await getResourceDelegationAuthority(user, { headers: options?.headers });
-  if (forPages && authority.organizationId) {
-    forbidden('Organization credentials cannot mint Pages tokens');
-  }
-  let organizationRole = options?.organizationRole;
-  if (options?.organizationId) {
-    // Explicit delegation follows real organization membership, direct or inherited; a platform-admin
-    // or support grant never stands in for the role a credential carries.
-    // Control-token callers retain the direct-membership check in getResourceDelegationAuthority.
-    const context = await getAuthorizedOrgContext(options.organizationId, undefined, {
-      membershipOnly: true,
-    });
-    if (!context.success || context.data.user.id !== authority.user.id) {
-      forbidden('Unauthorized organization resource delegation request');
-    }
-    const role = context.data.user.role;
-    if (
-      role === 'billing_manager' ||
-      (resource === 'attribution' && role === 'admin') ||
-      (organizationRole !== undefined && organizationRole !== role)
-    ) {
-      forbidden('Organization role cannot issue this resource token');
-    }
-    organizationRole = role;
-  }
-  if (authority.organizationId && authority.organizationId !== options?.organizationId) {
-    forbidden('Scoped credentials cannot mint tokens for another organization');
-  }
-  if (authority.organizationId && authority.audience !== resourceAudience(resource)) {
-    forbidden('Scoped credentials cannot broaden their resource audience');
-  }
-  if (!isResourceTokenIssuanceEnabled('delegated-resource')) {
-    throw new TypedResourceDelegationError(
-      503,
-      'MIGRATION_UNAVAILABLE',
-      'Shared resource token migration is unavailable'
-    );
-  }
-  const now = Math.floor(Date.now() / 1000);
-  const maxLifetime = forPages ? PAGES_TOKEN_MAX_SECONDS : 15 * 60;
-  const expiresIn = clampLifetimeSeconds({
-    requested: options?.expiresIn,
-    cap: maxLifetime,
-    authorityExpiresAt: authority.expiresAt,
-    now,
-  });
-  if (forPages) {
-    // Pages holds the token only as an opaque bearer and trades it at the exchange for identity,
-    // so it carries no pepper, organization context or token source.
-    const payload = buildModernKiloTokenPayload({
-      userId: authority.user.id,
-      env: process.env.NODE_ENV,
-      audience: resourceAudience(resource),
-      issuedAt: now,
-      expiresAt: now + expiresIn,
-      tokenPurpose: 'delegated-workload',
-      credentialExchange: false,
-    });
-    return {
-      token: await signModernPayload(payload),
-      expiresAt: new Date((now + expiresIn) * 1000).toISOString(),
-      user: authority.user,
-    };
-  }
-  const payload = buildModernKiloTokenPayload({
-    userId: authority.user.id,
-    pepper: authority.user.api_token_pepper,
-    env: process.env.NODE_ENV,
-    audience: resourceAudience(resource),
-    issuedAt: now,
-    expiresAt: now + expiresIn,
-    tokenPurpose: 'delegated-workload',
-    credentialExchange: false,
-    extra: {
-      organizationId: options?.organizationId ?? authority.organizationId,
-      organizationRole,
-      tokenSource: options?.tokenSource ?? authority.tokenSource,
-    },
-  });
-  return {
-    token: await signModernPayload(payload),
-    expiresAt: new Date((now + expiresIn) * 1000).toISOString(),
-    user: authority.user,
-    tokenSource: options?.tokenSource ?? authority.tokenSource,
-  };
+  return await createModernControlToken(authority, options);
 }

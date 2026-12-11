@@ -66,7 +66,16 @@ describe('adminSecretsRouter', () => {
       if (next.status === 'invalid_request') throw new StsSecretCrudError(next);
       return next;
     });
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: {
+        handle: 'handle-1',
+        expiresAt: 2_000_000_000,
+        generation: 'generation-1',
+        reservationLive: false,
+        sso: null,
+      },
+    });
 
     await expect(
       caller.admin.secrets.executeWrite({
@@ -85,6 +94,9 @@ describe('adminSecretsRouter', () => {
       requestId,
       value: 'blind-value',
       acknowledgeDuplicateOfShared: false,
+    });
+    expect(mockCall.mock.calls[0]?.[2]).toMatchObject({
+      session: { handle: 'handle-1', generation: 'generation-1' },
     });
     expect(mockCall.mock.calls[2]?.[1]).toMatchObject({ slotToken });
   });

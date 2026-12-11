@@ -1,10 +1,7 @@
 const mockGetUserFromAuth = jest.fn();
 
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  createDelegatedResourceToken,
-  PERSONAL_RESOURCE_SCOPES,
-} from '@/lib/auth/resource-delegation';
+import { PERSONAL_RESOURCE_SCOPES } from '@/lib/auth/resource-delegation';
 import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
 import { POST } from './route';
 
@@ -27,12 +24,6 @@ jest.mock('@/lib/auth/resource-delegation', () => {
     PERSONAL_RESOURCE_SCOPES: scopes,
     isPersonalResourceScope: (value: unknown) =>
       typeof value === 'string' && scopes.includes(value),
-    isDelegableResource: (value: string) =>
-      ['api', 'gateway', 'attribution', 'pages', 'pages-dev'].includes(value),
-    createDelegatedResourceToken: jest.fn(async () => ({
-      token: 'delegated',
-      expiresAt: 'expiry',
-    })),
   };
 });
 jest.mock('@/lib/auth/browser-resource-token', () => ({
@@ -62,7 +53,6 @@ beforeEach(() => {
 it('rejects personal attribution issuance because the reader requires organization claims', async () => {
   const response = await POST(request(JSON.stringify({ scope: 'attribution' })));
   expect(response.status).toBe(403);
-  expect(createDelegatedResourceToken).not.toHaveBeenCalled();
 });
 
 describe('UTS issuer', () => {
@@ -80,7 +70,6 @@ describe('UTS issuer', () => {
         scope,
         cookieHeader: 'kilo-web-authority=abc',
       });
-      expect(createDelegatedResourceToken).not.toHaveBeenCalled();
     }
   );
 
@@ -105,7 +94,6 @@ describe('UTS issuer', () => {
       scopes: PERSONAL_RESOURCE_SCOPES,
     });
     expect(mintBrowserResourceToken).not.toHaveBeenCalled();
-    expect(createDelegatedResourceToken).not.toHaveBeenCalled();
   });
 
   it('refuses an unknown scope', async () => {
@@ -194,7 +182,6 @@ describe('UTS issuer', () => {
     jest.mocked(mintBrowserResourceToken).mockResolvedValue(minted);
     const response = await POST(request(JSON.stringify({ scope: 'kilo-gateway:inference' })));
     expect(response.status).toBe(status);
-    expect(createDelegatedResourceToken).not.toHaveBeenCalled();
   });
 
   it('normalizes an auth-time 401 to uts_session_stale', async () => {

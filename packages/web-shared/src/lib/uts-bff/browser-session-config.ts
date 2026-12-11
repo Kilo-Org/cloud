@@ -93,6 +93,12 @@ export type RequestSessionMintSession = {
   expiresAt: number;
   generation: string | null;
   reservationLive: boolean;
+  /**
+   * The WorkOS identity the live session signed through, when its `amr` records an SSO
+   * sign-in. Resolved with the session, so a mint for an organization-bound target never
+   * re-reads the issuer to learn it.
+   */
+  sso: { connection: string; organization: string | null } | null;
 };
 
 /**

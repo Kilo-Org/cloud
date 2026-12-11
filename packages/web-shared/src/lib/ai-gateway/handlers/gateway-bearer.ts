@@ -8,8 +8,8 @@ import { ORGANIZATION_BOT_ID } from '@kilocode/web-shared/lib/ai-gateway/organiz
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import {
-  admitsInteractiveOrganizationCredential,
   findEffectiveOrganizationSsoStatus,
+  readInteractiveOrganizationAccess,
 } from '@kilocode/worker-utils/organization-sso';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { ipAddress } from '@vercel/functions';
@@ -225,28 +225,28 @@ async function getGatewayUtsAccount(
       if (!ORGANIZATION_ID.safeParse(organizationId).success) {
         return refuse({ status: 400, error: 'invalid_request', reason: 'invalid_organization' });
       }
-      if (
-        !(await hasEffectiveOrganizationAccess(readDb, { kiloUserId: subject, organizationId }))
-      ) {
-        return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
-      }
-      // An interactive user token answers to the organization's live SSO policy: its `amr` must
-      // record an SSO sign-in. A token that binds an organization also proves it signed for that
-      // payer (or, under an inherited policy, for the parent the policy comes from). A personal
-      // token binds none, so only its own sign-in method stands as proof. A workload or bot token
-      // carries no `interactiveSso` and keeps its grant-based admission.
-      if (
-        interactiveSso !== undefined &&
-        !(await admitsInteractiveOrganizationCredential(readDb, {
+      if (interactiveSso !== undefined) {
+        // One read resolves membership and the organization's live SSO policy. A non-member
+        // answers before any domain-authority read; a required policy then decides the token.
+        const access = await readInteractiveOrganizationAccess(readDb, {
+          kiloUserId: subject,
           organizationId,
           amr: interactiveSso.amr,
           tokenOrganizationId: interactiveSso.tokenOrganizationId,
           ...(interactiveSso.ssoOrganizationId !== undefined && {
             ssoOrganizationId: interactiveSso.ssoOrganizationId,
           }),
-        }))
+        });
+        if (access === 'not_member') {
+          return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
+        }
+        if (access === 'sso_required') {
+          return refuse({ status: 403, error: 'access_denied', reason: 'sso_required' });
+        }
+      } else if (
+        !(await hasEffectiveOrganizationAccess(readDb, { kiloUserId: subject, organizationId }))
       ) {
-        return refuse({ status: 403, error: 'access_denied', reason: 'sso_required' });
+        return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
       }
     }
     return {

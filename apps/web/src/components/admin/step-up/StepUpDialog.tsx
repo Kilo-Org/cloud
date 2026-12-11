@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Loader2, ShieldCheck } from 'lucide-react';
 import {
   startAuthentication,
@@ -128,12 +128,14 @@ export function StepUpCeremonyContent({
   onRunningChange?: (running: boolean) => void;
 }) {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const [isRunning, setIsRunning] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const errorRef = useRef<HTMLParagraphElement | null>(null);
+  const statusQueryOptions = trpc.stepUp.getStatus.queryOptions();
   const statusQuery = useQuery({
-    ...trpc.stepUp.getStatus.queryOptions(),
+    ...statusQueryOptions,
     staleTime: 0,
   });
   const current = requirement ?? { code: 'MFA_REQUIRED' as const };
@@ -155,7 +157,16 @@ export function StepUpCeremonyContent({
     setIsRunning(true);
     setError(null);
     try {
-      await statusQuery.refetch();
+      // Registration just confirmed a passkey: publish that fact to the status cache so the
+      // verification below runs against the enrolled state without a status round-trip.
+      // Cancel any in-flight status fetch first, so a delayed pre-enrollment response cannot
+      // overwrite the enrolled fact this publish records.
+      await queryClient.cancelQueries({ queryKey: statusQueryOptions.queryKey });
+      queryClient.setQueryData(statusQueryOptions.queryKey, prev =>
+        prev !== undefined
+          ? { ...prev, enrolled: true, passkeyCount: Math.max(1, prev.passkeyCount ?? 1) }
+          : prev
+      );
       await verifyWithPasskey();
     } finally {
       setIsRunning(false);

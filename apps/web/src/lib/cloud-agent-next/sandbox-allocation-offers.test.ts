@@ -44,6 +44,7 @@ const browserSession = {
   expiresAt,
   generation: randomUUID(),
   reservationLive: false,
+  sso: null,
 };
 let ctx: Parameters<typeof loadSandboxCapabilities>[0];
 const capabilities = {

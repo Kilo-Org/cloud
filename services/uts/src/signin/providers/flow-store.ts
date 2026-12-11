@@ -72,21 +72,6 @@ export async function ssoConnectionOf(
   return flowConnectionOf(await ssoAuthorityForDomain(sso, domain));
 }
 
-/**
- * The connection an IdP-initiated SSO start names (`connection_id`): a live connection of an
- * organization whose SSO policy the authority serves. Undefined otherwise, which the start answers
- * exactly like a domain that names no connection: the ordinary sign-in page.
- */
-export async function ssoConnectionById(
-  sso: SsoAuthority,
-  connectionId: string
-): Promise<SsoFlowConnection | undefined> {
-  const authority = await ssoAuthorityForConnection(sso, connectionId);
-  return authority.kind === 'ok' && authority.workosConnectionIds.includes(connectionId)
-    ? { appOrganizationId: authority.appOrganizationId, workosConnectionId: connectionId }
-    : undefined;
-}
-
 /** The connection an IdP-initiated sign-in names, as its confirmation card shows it. */
 export type SsoConnectionCard = {
   connectionId: string;

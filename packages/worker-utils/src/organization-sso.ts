@@ -1,15 +1,25 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import { organization_sso_domains, organizations } from '@kilocode/db/schema';
+import {
+  organization_memberships,
+  organization_sso_domains,
+  organizations,
+} from '@kilocode/db/schema';
 import {
   decideOrganizationSsoPolicy,
   type EffectiveOrganizationSsoPolicy,
-  type OrganizationSsoInput,
   type OrganizationSsoRow,
   type SsoAuthorityRow,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import {
+  organizationMembershipJoinCondition,
+  parentOrganizationJoinCondition,
+  parentOrganizationMembershipJoinCondition,
+  parentOrganizationsTable,
+  parentOrganizationMembershipsTable,
+} from './organization-membership';
 
 type OrganizationSsoDb = Pick<WorkerDb, 'select'>;
 
@@ -48,14 +58,14 @@ function organizationDomains(organizationId: SQLWrapper) {
 
 /**
  * The rows the shared policy decision reads for one organization: the organization and its
- * parent, and the live authority of every domain they claim. The parent is read without a
- * `deleted_at` filter: the decision itself reports a soft-deleted parent as `deleted_parent`.
+ * parent. The parent is read without a `deleted_at` filter: the decision itself reports a
+ * soft-deleted parent as `deleted_parent`.
  */
-async function loadOrganizationSsoInput(
+async function loadOrganizationSsoRows(
   db: OrganizationSsoDb,
   organizationId: string
-): Promise<OrganizationSsoInput> {
-  const organizationRows: OrganizationSsoRow[] = await db
+): Promise<OrganizationSsoRow[]> {
+  return db
     .select({
       id: organizations.id,
       deletedAt: organizations.deleted_at,
@@ -71,7 +81,17 @@ async function loadOrganizationSsoInput(
     .from(organizations)
     .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
     .where(eq(organizations.id, organizationId));
+}
 
+/**
+ * The effective SSO policy decided from rows already read in this request, plus the live
+ * authority of every domain those rows claim.
+ */
+async function effectivePolicyForRows(
+  db: OrganizationSsoDb,
+  organizationRows: readonly OrganizationSsoRow[],
+  organizationId: string
+): Promise<EffectiveOrganizationSsoPolicy> {
   const normalizedDomains = new Set<string>();
   for (const organization of organizationRows) {
     for (const rawDomain of [...organization.domains, ...organization.parentDomains]) {
@@ -87,12 +107,15 @@ async function loadOrganizationSsoInput(
     authoritiesByDomain.set(authority.matchedDomain, matches);
   }
 
-  return {
-    organizationsById: new Map(
-      organizationRows.map(organization => [organization.id, organization])
-    ),
-    authoritiesByDomain,
-  };
+  return decideOrganizationSsoPolicy(
+    {
+      organizationsById: new Map(
+        organizationRows.map(organization => [organization.id, organization])
+      ),
+      authoritiesByDomain,
+    },
+    organizationId
+  );
 }
 
 /** The effective SSO policy status of one organization, from one read of its live rows. */
@@ -102,8 +125,8 @@ export async function findEffectiveOrganizationSsoStatus(
 ): Promise<'required' | 'not_required' | 'misconfigured'> {
   // The same organization may arrive in either UUID case; the rows and the lookup are canonical.
   const canonicalOrganizationId = organizationId.toLowerCase();
-  const input = await loadOrganizationSsoInput(db, canonicalOrganizationId);
-  return decideOrganizationSsoPolicy(input, canonicalOrganizationId).status;
+  const rows = await loadOrganizationSsoRows(db, canonicalOrganizationId);
+  return (await effectivePolicyForRows(db, rows, canonicalOrganizationId)).status;
 }
 
 /**
@@ -135,11 +158,72 @@ export async function admitsInteractiveOrganizationCredential(
   }
 ): Promise<boolean> {
   const canonicalOrganizationId = params.organizationId.toLowerCase();
-  const policy = decideOrganizationSsoPolicy(
-    await loadOrganizationSsoInput(db, canonicalOrganizationId),
+  const policy = await effectivePolicyForRows(
+    db,
+    await loadOrganizationSsoRows(db, canonicalOrganizationId),
     canonicalOrganizationId
   );
   return admitsInteractiveOrganizationPolicy(policy, params);
+}
+
+/** Whether an interactive credential may act for the organization at all. */
+export type InteractiveOrganizationAccess = 'not_member' | 'admitted' | 'sso_required';
+
+/**
+ * Whether an interactive credential that names `organizationId` may act for it: the account must
+ * hold a direct membership or an inherited parent membership, and the organization's live SSO
+ * policy must admit the credential. Membership and the target/parent SSO rows arrive in one
+ * Postgres query; the membership answer refuses before any domain-authority read.
+ */
+export async function readInteractiveOrganizationAccess(
+  db: OrganizationSsoDb,
+  params: {
+    kiloUserId: string;
+    organizationId: string;
+    amr: readonly string[] | undefined;
+    tokenOrganizationId?: string | null;
+    ssoOrganizationId?: string;
+  }
+): Promise<InteractiveOrganizationAccess> {
+  const canonicalOrganizationId = params.organizationId.toLowerCase();
+  const [row] = await db
+    .select({
+      id: organizations.id,
+      deletedAt: organizations.deleted_at,
+      domains: organizationDomains(organizations.id),
+      parentOrganizationId: organizations.parent_organization_id,
+      parentId: parentOrganizationsTable.id,
+      parentDeletedAt: parentOrganizationsTable.deleted_at,
+      parentDomains: organizationDomains(parentOrganizationsTable.id),
+      parentParentOrganizationId: parentOrganizationsTable.parent_organization_id,
+      workosOrganizationId: organizations.external_org_id,
+      parentWorkosOrganizationId: parentOrganizationsTable.external_org_id,
+      directMember: sql<boolean>`${organization_memberships.id} IS NOT NULL`,
+      inheritedMember: sql<boolean>`${parentOrganizationMembershipsTable.id} IS NOT NULL`,
+    })
+    .from(organizations)
+    .leftJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        kiloUserId: params.kiloUserId,
+        organizationIdColumn: organizations.id,
+      })
+    )
+    .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .leftJoin(
+      parentOrganizationMembershipsTable,
+      parentOrganizationMembershipJoinCondition(params.kiloUserId)
+    )
+    .where(eq(organizations.id, canonicalOrganizationId))
+    .limit(1);
+  if (row === undefined) return 'not_member';
+  const { directMember, inheritedMember, ...organizationRow } = row;
+  // A soft-deleted organization admits nobody, exactly as the membership read treats it.
+  if (organizationRow.deletedAt !== null || (!directMember && !inheritedMember)) {
+    return 'not_member';
+  }
+  const policy = await effectivePolicyForRows(db, [organizationRow], canonicalOrganizationId);
+  return admitsInteractiveOrganizationPolicy(policy, params) ? 'admitted' : 'sso_required';
 }
 
 /**

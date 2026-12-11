@@ -1,21 +1,13 @@
 import 'server-only';
 import { createTRPCUntypedClient, httpLink } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
-import { decodeJwt } from 'jose';
-import {
-  KILO_WEB_CLIENT_ID,
-  resourceOriginOf,
-  UtsAccessTokenClaimsSchema,
-} from '@kilocode/uts-contracts';
+import { resourceOriginOf } from '@kilocode/uts-contracts';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   existingBrowserSessionSetup,
-  decodeBrowserSessionCookie,
+  mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type { KiloWebClient } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
-import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 import { getResourceDelegationAuthority } from '@/lib/auth/resource-delegation';
@@ -23,21 +15,18 @@ import { lookupRequiredSso } from '@/lib/organizations/workos-authority';
 
 export type ScopedBrowserContext = Pick<
   TRPCContext,
-  'user' | 'headersList' | 'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
+  | 'user'
+  | 'headersList'
+  | 'scopedUtsBrowserSession'
+  | 'utsBrowserSession'
+  | 'webSessionId'
+  | 'webSessionPepper'
 >;
 
 export type ScopedCloudAgentTarget = Parameters<KiloWebClient['mintAccountToken']>[1];
 
 export function staleBrowserSession(): TRPCError {
   return new TRPCError({ code: 'UNAUTHORIZED', message: 'Browser session is no longer current' });
-}
-
-function readClaims(token: string) {
-  try {
-    return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
-  } catch {
-    return undefined;
-  }
 }
 
 export type ScopedCloudAgentClient = {
@@ -51,6 +40,9 @@ export type ScopedCloudAgentClient = {
  * `Authorization` header, a stale browser binding, or a mint that does not name exactly this
  * person, session, scope and organization is refused before any request is made. An
  * organization-bound target also requires the organization's SSO sign-in and membership.
+ *
+ * The auth boundary already resolved the authority generation and the issuer's session (its
+ * handle, expiry and WorkOS identity); this mints from those facts and re-reads neither.
  */
 export async function createScopedCloudAgentClient(
   ctx: ScopedBrowserContext,
@@ -59,12 +51,13 @@ export async function createScopedCloudAgentClient(
   outerSignal?: AbortSignal
 ): Promise<ScopedCloudAgentClient> {
   const timeout = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
-  const { scope, org } = target;
+  const { org } = target;
   const signal = outerSignal === undefined ? timeout : AbortSignal.any([outerSignal, timeout]);
   if (signal.aborted) throw unavailable();
-  const { headersList, webSessionId, webSessionPepper } = ctx;
+  const { headersList, webSessionId, webSessionPepper, utsBrowserSession } = ctx;
   if (
     ctx.scopedUtsBrowserSession !== true ||
+    utsBrowserSession === undefined ||
     !headersList ||
     headersList.has('authorization') ||
     !webSessionId ||
@@ -76,92 +69,62 @@ export async function createScopedCloudAgentClient(
   const origin = setup && resourceOriginOf(setup.environment, CLOUD_AGENT_NEXT_AUDIENCE);
   if (setup === null || origin === null) throw unavailable();
 
-  const authority = await untilAborted(
-    readBrowserAuthority(headersList.get('cookie'), NEXTAUTH_URL.startsWith('https://')),
-    signal,
-    unavailable
-  );
-  if (signal.aborted) throw unavailable();
-  if (authority.kind === 'unavailable') throw unavailable();
-  if (
-    authority.kind !== 'current' ||
-    authority.authority.family !== 'uts' ||
-    authority.authority.user_id !== ctx.user.id
-  ) {
-    throw staleBrowserSession();
-  }
-  const credential = decodeBrowserSessionCookie(authority.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, webSessionPepper)) {
-    throw staleBrowserSession();
-  }
   if (org !== undefined) {
-    const session = await untilAborted(
-      setup.client.readSession(credential.handle),
-      signal,
-      unavailable
-    );
-    if (session.kind === 'invalid_session') throw staleBrowserSession();
-    if (session.kind !== 'ok') throw unavailable();
-    if (session.value.subject !== ctx.user.id || session.value.session_id !== webSessionId) {
-      throw staleBrowserSession();
-    }
-    const sso = await untilAborted(
-      lookupRequiredSso(org).catch(() => {
-        throw unavailable();
-      }),
-      signal,
-      unavailable
-    );
-    // Only an organization whose effective policy requires SSO is held to it; an organization that
-    // merely holds an optional WorkOS connection keeps reading its own organization-bound data.
+    // The organization's SSO requirement and this account's authority for it are independent
+    // reads: both must hold before the mint, and neither depends on the other's answer.
+    const [sso] = await Promise.all([
+      untilAborted(
+        lookupRequiredSso(org).catch(() => {
+          throw unavailable();
+        }),
+        signal,
+        unavailable
+      ),
+      untilAborted(
+        getResourceDelegationAuthority(ctx.user, { headers: headersList, organizationId: org }),
+        signal,
+        unavailable
+      ),
+    ]);
+    // Only an organization whose effective policy requires SSO is held to it; an organization
+    // that merely holds an optional WorkOS connection keeps reading its own organization-bound
+    // data. A session that proves no SSO sign-in, or one for a different payer, is refused.
     if (
       sso !== null &&
-      (session.value.sso_organization !== sso.id ||
-        session.value.sso_connection === undefined ||
-        !sso.connectionIds.includes(session.value.sso_connection))
+      (utsBrowserSession.sso === null ||
+        utsBrowserSession.sso.organization !== sso.id ||
+        !sso.connectionIds.includes(utsBrowserSession.sso.connection))
     ) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Sign in with this organization’s SSO' });
     }
-    await untilAborted(
-      getResourceDelegationAuthority(ctx.user, { headers: headersList, organizationId: org }),
-      signal,
-      unavailable
-    );
   }
   if (signal.aborted) throw unavailable();
   const minted = await untilAborted(
-    setup.client.mintAccountToken(credential.handle, target),
+    mintFromRequestSession({
+      session: utsBrowserSession,
+      userId: ctx.user.id,
+      webSessionId,
+      target,
+      setup,
+      signal,
+    }),
     signal,
     unavailable
   );
   if (signal.aborted) throw unavailable();
   if (minted.kind === 'invalid_session') throw staleBrowserSession();
-  if (org !== undefined && minted.kind === 'failed' && minted.httpStatus === 403) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization access denied' });
-  }
-  if (minted.kind !== 'ok') throw unavailable();
-
-  const claims = readClaims(minted.value);
-  if (
-    claims?.iss !== setup.issuer ||
-    claims.env !== setup.environment ||
-    claims.client_id !== KILO_WEB_CLIENT_ID ||
-    claims.org !== org ||
-    claims.aud !== CLOUD_AGENT_NEXT_AUDIENCE ||
-    claims.scope !== scope ||
-    claims.sid !== webSessionId ||
-    claims.sub !== ctx.user.id ||
-    claims.act !== undefined ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined
-  ) {
+  if (minted.kind === 'retryable') throw unavailable();
+  if (minted.kind === 'refused') {
+    if (org !== undefined && minted.reason === 'denied') {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization access denied' });
+    }
     throw unavailable();
   }
   return createTRPCUntypedClient({
     links: [
       httpLink({
         url: `${origin}/trpc`,
-        headers: { authorization: `Bearer ${minted.value}` },
+        headers: { authorization: `Bearer ${minted.token}` },
         fetch: (url, init) => {
           signal.throwIfAborted();
           return fetch(url, { ...init, signal, redirect: 'error', cache: 'no-store' });

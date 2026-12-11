@@ -178,12 +178,11 @@ const handleWindows: HandleWindows = new Map();
 export type HandoffChoice = (signInPages: AuthorizationHandoff) => AuthorizationHandoff;
 
 /**
- * Per isolate: the client ids whose metadata fetch failed in the last minute and the fetches in
- * flight (src/third-party/clients.ts), the signer keys the broker exchange verifies subject tokens
- * with (src/exchange/keys.ts) and its rate windows (src/exchange/limits.ts).
+ * Per isolate: the client ids whose metadata fetch failed in the last minute
+ * (src/third-party/clients.ts), the signer keys the broker exchange verifies subject tokens with
+ * (src/exchange/keys.ts) and its rate windows (src/exchange/limits.ts).
  */
 const metadataFailures: ThirdPartyClientsDeps['failures'] = new Map();
-const metadataFetches: ThirdPartyClientsDeps['inFlight'] = new Map();
 const metadataBudget = clientMetadataFetchBudget();
 const exchangeKeys = newKeyCopyState();
 const exchangeWindows = newExchangeWindows();
@@ -349,7 +348,6 @@ export function oauthService(
         fetcher: options.metadataFetcher,
         now: Date.now,
         failures: metadataFailures,
-        inFlight: metadataFetches,
         budget: metadataBudget,
         fetchRetryAfter: address => anonymousWriteRetryAfter(address, 'client_metadata_fetch'),
       }),

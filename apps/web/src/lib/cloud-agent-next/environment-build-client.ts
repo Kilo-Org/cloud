@@ -34,7 +34,7 @@ type PersonalRead = 'getEnvironmentBuildStatus' | 'getEnvironmentBuildLogs';
 
 type EnvironmentBuildReadContext = Pick<
   TRPCContext,
-  'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
+  'scopedUtsBrowserSession' | 'utsBrowserSession' | 'webSessionId' | 'webSessionPepper'
 >;
 
 export type EnvironmentBuildClient = {
@@ -68,8 +68,15 @@ async function readPersonalEnvironmentBuild<T>(
   input: object,
   output: z.ZodType<T>
 ): Promise<T> {
-  const { scopedUtsBrowserSession, webSessionId, webSessionPepper } = read;
-  const ctx = { user, headersList, scopedUtsBrowserSession, webSessionId, webSessionPepper };
+  const { scopedUtsBrowserSession, utsBrowserSession, webSessionId, webSessionPepper } = read;
+  const ctx = {
+    user,
+    headersList,
+    scopedUtsBrowserSession,
+    utsBrowserSession,
+    webSessionId,
+    webSessionPepper,
+  };
   try {
     return output.parse(await queryScopedEnvironmentBuild(ctx, procedure, input, unavailable));
   } catch (error) {

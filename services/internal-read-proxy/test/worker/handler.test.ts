@@ -1340,4 +1340,110 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(qRes.status).toBe(401);
     expect(executeQuery).not.toHaveBeenCalled();
   });
+
+  it('records a schema-valid query.failed event when confirmDispatch throws', async () => {
+    const authDeps = fakeAuthDeps({}, 'admin-dispatch-throw');
+    const testEnv = {
+      ...env,
+      IRP_STAFF_ACCOUNT_IDS: 'admin-dispatch-throw',
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+      } as Hyperdrive,
+    };
+    const ctx1 = createExecutionContext();
+    const mintRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          service: 'db',
+          name: 'ThrowCheck',
+          ttlDays: 7,
+          permissionGeneration: 1,
+        }),
+      }),
+      testEnv,
+      ctx1,
+      { authDeps: () => authDeps }
+    );
+    await waitOnExecutionContext(ctx1);
+    expect(mintRes.status).toBe(201);
+    const minted = (await mintRes.json()) as { status: 'minted'; token: string };
+
+    const recordedTypes: string[] = [];
+    const executeQuery = vi.fn(async () => ({
+      result: {
+        status: 'ok' as const,
+        columns: [{ name: 'x', dataTypeId: 23 }],
+        rows: [[1]],
+        rowCount: 1,
+        truncated: false,
+        durationMs: 1,
+      },
+      bytesOut: 10,
+    }));
+    const ctx2 = createExecutionContext();
+    const qRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${minted.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1', maxRows: 10, timeoutMs: 5_000 }),
+      }),
+      {
+        ...testEnv,
+        AUDIT_DO: {
+          ...testEnv.AUDIT_DO,
+          idFromName: (name: string) => testEnv.AUDIT_DO.idFromName(name),
+          get: (id: DurableObjectId) => {
+            const real = testEnv.AUDIT_DO.get(id);
+            return new Proxy(real, {
+              get(target, prop, receiver) {
+                if (prop === 'record') {
+                  return async (shard: 0 | 1 | 2 | 3, event: Parameters<typeof real.record>[1]) => {
+                    const out = await target.record(shard, event);
+                    recordedTypes.push(event.type);
+                    return out;
+                  };
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            });
+          },
+        } as typeof testEnv.AUDIT_DO,
+        TOKEN_LEDGER_DO: {
+          ...testEnv.TOKEN_LEDGER_DO,
+          idFromName: (name: string) => testEnv.TOKEN_LEDGER_DO.idFromName(name),
+          get: (id: DurableObjectId) => {
+            const real = testEnv.TOKEN_LEDGER_DO.get(id);
+            return new Proxy(real, {
+              get(target, prop, receiver) {
+                if (prop === 'confirmDispatch') {
+                  return async () => {
+                    throw new Error('ledger overloaded');
+                  };
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            });
+          },
+        } as typeof testEnv.TOKEN_LEDGER_DO,
+      },
+      ctx2,
+      { authDeps: () => authDeps, executeQuery }
+    );
+    await waitOnExecutionContext(ctx2);
+    expect(qRes.status).toBe(503);
+    expect(executeQuery).not.toHaveBeenCalled();
+    expect(recordedTypes).toEqual([
+      'ai.kilo.internal_read_proxy.query.admitted',
+      'ai.kilo.internal_read_proxy.query.failed',
+    ]);
+  });
 });

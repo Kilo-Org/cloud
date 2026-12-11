@@ -254,6 +254,9 @@ describe('mapUpstreamStatus', () => {
       'err -redis://[secret]@redis:6379/0'
     );
     expect(redactSensitive('err amqp://user:pa/ss@mq:5672')).toBe('err amqp://[secret]@mq:5672');
+    expect(redactSensitive("err redis://svc:pa'ss@redis:6379/0")).toBe(
+      'err redis://[secret]@redis:6379/0'
+    );
     expect(redactSensitive('err http://user:p://ss@host/')).toBe('err http://[secret]@host/');
     const longPass = 'x'.repeat(600);
     expect(redactSensitive(`err http://user:${longPass}@host/path`)).toBe(

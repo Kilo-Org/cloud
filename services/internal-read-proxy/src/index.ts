@@ -253,21 +253,21 @@ export async function handleRequest(
   if (authDeps === null) {
     return jsonResponse({ status: 'not_configured' }, 503, 30);
   }
-  // Apply per-IP rate limiting to management and query routes; exempt `subjectsRevoke` so
-  // offboarding revocations from Web cannot be starved by shared egress IPs.
-  if (
-    env.REQUEST_RATE_LIMITER !== undefined &&
-    url.pathname !== INTERNAL_READ_PROXY_PATHS.subjectsRevoke
-  ) {
+  // Apply per-IP rate limiting to all routes. Give `subjectsRevoke` its own bucket so query or
+  // management traffic on a shared egress IP cannot starve offboarding revocations, and return
+  // retryable 503 `unavailable` on management and revoke routes so callers retry safely.
+  if (env.REQUEST_RATE_LIMITER !== undefined) {
     const ip = request.headers.get('cf-connecting-ip')?.trim() || 'unknown';
+    const isRevokeRoute = url.pathname === INTERNAL_READ_PROXY_PATHS.subjectsRevoke;
     const isManageRoute =
       url.pathname === INTERNAL_READ_PROXY_PATHS.tokensMint ||
       url.pathname === INTERNAL_READ_PROXY_PATHS.tokensList ||
       url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevoke ||
       url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevokeAll;
+    const limitKey = isRevokeRoute ? `irp:revoke:${ip}` : `irp:${ip}`;
     let allowed = false;
     try {
-      const limit = await env.REQUEST_RATE_LIMITER.limit({ key: `irp:${ip}` });
+      const limit = await env.REQUEST_RATE_LIMITER.limit({ key: limitKey });
       allowed = limit.success;
     } catch {
       return isManageRoute
@@ -277,6 +277,9 @@ export async function handleRequest(
     if (!allowed) {
       if (isManageRoute) {
         return manageResponse({ status: 'unavailable', retryAfterSeconds: 10 });
+      }
+      if (isRevokeRoute) {
+        return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
       }
       return jsonResponse({ status: 'rate_limited', retryAfterSeconds: 10 }, 429, 10);
     }
@@ -727,7 +730,9 @@ export async function handleRequest(
                 service,
                 tokenId: authToken.tokenId,
                 operation,
-                reason: 'dispatch_check_unavailable',
+                ...requestAttributes,
+                resultStatus: 'unavailable',
+                bytesOut: 0,
               }
             )
           )

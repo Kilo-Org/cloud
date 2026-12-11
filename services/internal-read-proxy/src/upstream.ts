@@ -239,7 +239,7 @@ function redactUrlUserinfo(text: string): string {
         for (let i = afterSep; i < text.length; i += 1) {
           end = i + 1;
           const ch = text[i];
-          if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '"' || ch === "'") {
+          if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
             break;
           }
           if (ch === ':' && !sawSlash) {
@@ -247,7 +247,10 @@ function redactUrlUserinfo(text: string): string {
           }
           if (ch === '@') {
             lastAt = i;
-          } else if ((ch === '/' || ch === '?' || ch === '#') && !sawColonBeforeSlash) {
+          } else if (
+            (ch === '/' || ch === '?' || ch === '#' || ch === '"' || ch === "'") &&
+            !sawColonBeforeSlash
+          ) {
             break;
           } else if (ch === '/') {
             sawSlash = true;

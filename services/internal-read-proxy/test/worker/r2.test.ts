@@ -397,6 +397,10 @@ describe('R2 read proxy', () => {
       });
       const requestSha256 = await sha256Hex(auditPayload);
       const queries = events.filter(event => event.data.attributes.operation === operation);
+      expect(queries.map(event => event.type)).toEqual([
+        'ai.kilo.internal_read_proxy.query.admitted',
+        'ai.kilo.internal_read_proxy.query.executed',
+      ]);
       for (const event of queries) {
         expect(event.data.attributes).toMatchObject({
           target: RUNTIME,

@@ -105,6 +105,9 @@ export const adminReadProxyRouter = createTRPCRouter({
           message: `Maximum active tokens reached (${minted.maxActive}). Revoke an existing token first.`,
         });
       }
+      if (minted.status === 'forbidden') {
+        throw new TRPCError({ code: 'FORBIDDEN', message: minted.reason });
+      }
       if (minted.status !== 'minted') {
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: minted.status });
       }

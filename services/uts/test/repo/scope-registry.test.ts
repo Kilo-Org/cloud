@@ -114,6 +114,7 @@ describe('the UTS scope registry', () => {
       patEligible: false,
       thirdPartySafe: false,
       delegable: false,
+      subjects: { kind: 'any_user' },
     });
   });
 

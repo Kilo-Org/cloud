@@ -109,6 +109,14 @@ describe('admin.readProxy router', () => {
       code: 'FORBIDDEN',
       message: 'uts_step_up_required',
     });
+
+    mockMint.mockResolvedValueOnce({ status: 'forbidden', reason: 'permission_missing' });
+    await expect(
+      caller.admin.readProxy.mintToken({ service: 'db', name: 'Denied', ttlDays: 7 })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'permission_missing',
+    });
   });
 
   it('lists every service by default, refuses unknown services, and revokes in any service', async () => {

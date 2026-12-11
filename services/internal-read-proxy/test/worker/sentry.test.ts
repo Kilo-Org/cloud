@@ -56,7 +56,6 @@ async function setup(fetchUpstream: typeof fetch, configured = true) {
   const getBundle = vi.fn(async () => bundle);
   const testEnv: Env = {
     ...env,
-    IRP_STAFF_ACCOUNT_IDS: subject,
     STS: {
       getBundle,
       async mintTokens() {

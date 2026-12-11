@@ -16,8 +16,8 @@
     "DO_JURISDICTION": "none",
     "STS_ISSUER": "http://localhost:8825",
     "WEB_ORIGIN": "http://localhost:3000",
-    "IRP_STAFF_ACCOUNT_IDS": "admin-1",
   },
+
   "queues": {
     "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-internal-read-proxy-local" }],
   },

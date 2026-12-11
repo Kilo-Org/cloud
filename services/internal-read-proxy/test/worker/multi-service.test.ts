@@ -52,9 +52,9 @@ async function post(
     }),
     {
       ...env,
-      IRP_STAFF_ACCOUNT_IDS: subject,
       DB_REPLICA: { connectionString: 'postgresql://fake' } as Hyperdrive,
     },
+
     ctx,
     { authDeps: () => authDeps, ...deps }
   );

@@ -18,7 +18,6 @@ export interface Env {
   DO_JURISDICTION?: string;
   STS_ISSUER: string;
   WEB_ORIGIN: string;
-  IRP_STAFF_ACCOUNT_IDS?: string;
   DB_REPLICA?: Hyperdrive;
   /** One `SecretsBroker` binding: STS token minting and the workload's secret bundle. */
   STS?: StsBrokerBinding & BundleBinding;
@@ -51,18 +50,7 @@ export type ProxyConfig = {
   doJurisdiction: 'eu' | 'none';
   stsIssuer: string;
   webOrigin: string;
-  staffAccountIds: ReadonlySet<string>;
 };
-
-function parseAccountIdList(raw: string | undefined): ReadonlySet<string> {
-  if (raw === undefined) return new Set();
-  return new Set(
-    raw
-      .split(',')
-      .map(id => id.trim())
-      .filter(id => id.length > 0)
-  );
-}
 
 export function readConfig(env: Env): ProxyConfig {
   const environment = EnvironmentSchema.parse(env.ENVIRONMENT);
@@ -78,8 +66,7 @@ export function readConfig(env: Env): ProxyConfig {
   ) {
     throw new Error('production origins must use https');
   }
-  const staffAccountIds = parseAccountIdList(env.IRP_STAFF_ACCOUNT_IDS);
-  return { environment, doJurisdiction, stsIssuer, webOrigin, staffAccountIds };
+  return { environment, doJurisdiction, stsIssuer, webOrigin };
 }
 
 export function tokenLedgerStub(

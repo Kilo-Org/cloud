@@ -576,6 +576,26 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return { status: 'revoked', revokedCount: txOutcome.revokedCount };
   }
 
+  /**
+   * Durably records a refused mint (`ai.kilo.internal_read_proxy.token.denied`) on this service's
+   * ledger audit stream and returns the matching `forbidden` management result.
+   */
+  async denyMint(input: {
+    subject: string;
+    service: InternalReadProxyKnownService;
+    reason: string;
+    nowMs?: number;
+  }): Promise<InternalReadProxyManageResult> {
+    const now = input.nowMs ?? Date.now();
+    return this.#denyMint(
+      this.#bindStream(input.service),
+      input.subject,
+      input.service,
+      input.reason,
+      now
+    );
+  }
+
   async listActiveTokensForRevocationSweep(input: { nowMs?: number } = {}): Promise<
     Array<{
       tokenId: string;

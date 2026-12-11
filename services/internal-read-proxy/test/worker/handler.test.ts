@@ -1,4 +1,5 @@
 import {
+  AuditEventSchema,
   INTERNAL_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_PATHS,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
@@ -18,7 +19,7 @@ import {
   type AuthDeps,
   type WebEligibilityResult,
 } from '../../src/auth';
-import { auditShardStub, readConfig, type Env } from '../../src/env';
+import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest, sweepActiveTokensAgainstUtsFeed } from '../../src/index';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -343,7 +344,6 @@ describe('internal-read-proxy HTTP handler', () => {
 
     const testEnv = {
       ...env,
-      IRP_STAFF_ACCOUNT_IDS: 'admin-real',
       DB_REPLICA: {
         connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
       } as Hyperdrive,
@@ -521,7 +521,6 @@ describe('internal-read-proxy HTTP handler', () => {
     });
     const testEnv = {
       ...env,
-      IRP_STAFF_ACCOUNT_IDS: 'admin-conc',
       DB_REPLICA: {
         connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
       } as Hyperdrive,
@@ -954,7 +953,6 @@ describe('internal-read-proxy HTTP handler', () => {
     }));
     const testEnv = {
       ...env,
-      IRP_STAFF_ACCOUNT_IDS: 'admin-attempt',
       DB_REPLICA: {
         connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
       } as Hyperdrive,
@@ -1138,10 +1136,9 @@ describe('internal-read-proxy HTTP handler', () => {
     });
   });
 
-  it('rejects non-allowlisted or empty IRP_STAFF_ACCOUNT_IDS on management routes and fast-fails missing bearer headers', async () => {
-    const unallowlistedEnv = { ...env, IRP_STAFF_ACCOUNT_IDS: '' };
+  it('allows self-serve admins without a hardcoded staff list, fast-fails missing bearer headers, and enforces rate limiting', async () => {
     const ctx1 = createExecutionContext();
-    const denied = await handleRequest(
+    const allowed = await handleRequest(
       new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
         method: 'POST',
         headers: {
@@ -1149,14 +1146,134 @@ describe('internal-read-proxy HTTP handler', () => {
           [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ service: 'db', name: 'Denied', permissionGeneration: 1 }),
+        body: JSON.stringify({ service: 'db', name: 'Self-serve admin', permissionGeneration: 1 }),
       }),
-      unallowlistedEnv,
+      env,
       ctx1,
-      { authDeps: () => fakeAuthDeps({}, 'admin-1') }
+      { authDeps: () => fakeAuthDeps({}, 'self-serve-admin-not-in-wrangler-list') }
     );
     await waitOnExecutionContext(ctx1);
-    expect(denied.status).toBe(401);
+    expect(allowed.status).toBe(201);
+
+    const ineligibleCtx = createExecutionContext();
+    const ineligible = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ service: 'db', name: 'Ineligible', permissionGeneration: 1 }),
+      }),
+      env,
+      ineligibleCtx,
+      {
+        authDeps: () =>
+          fakeAuthDeps(
+            {
+              checkWebEligibility: vi.fn(async () => ({
+                ok: true as const,
+                response: { status: 'denied' as const, reason: 'permission_missing' as const },
+              })),
+            },
+            'ineligible-user'
+          ),
+      }
+    );
+    await waitOnExecutionContext(ineligibleCtx);
+    expect(ineligible.status).toBe(403);
+    expect(await ineligible.json()).toEqual({
+      status: 'forbidden',
+      reason: 'permission_missing',
+    });
+
+    const staleGenCtx = createExecutionContext();
+    const staleGen = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ service: 'db', name: 'Stale gen', permissionGeneration: 1 }),
+      }),
+      env,
+      staleGenCtx,
+      {
+        authDeps: () =>
+          fakeAuthDeps(
+            {
+              checkWebEligibility: vi.fn(async () => ({
+                ok: true as const,
+                response: { status: 'eligible' as const, permissionGeneration: 2 },
+              })),
+            },
+            'stale-gen-user'
+          ),
+      }
+    );
+    await waitOnExecutionContext(staleGenCtx);
+    expect(staleGen.status).toBe(403);
+    expect(await staleGen.json()).toEqual({
+      status: 'forbidden',
+      reason: 'stale_permission_generation',
+    });
+
+    const ledgerRows = await runInDurableObject(
+      tokenLedgerStub(env, readConfig(env), 'db'),
+      (_inst, state) =>
+        state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event').toArray()
+    );
+    const ledgerEvents = ledgerRows.map(row => AuditEventSchema.parse(JSON.parse(row.event)));
+    expect(
+      ledgerEvents.some(
+        e =>
+          e.type === 'ai.kilo.internal_read_proxy.token.denied' &&
+          e.data.actor.id === 'ineligible-user' &&
+          e.data.attributes.reason === 'permission_missing'
+      )
+    ).toBe(true);
+    expect(
+      ledgerEvents.some(
+        e =>
+          e.type === 'ai.kilo.internal_read_proxy.token.denied' &&
+          e.data.actor.id === 'stale-gen-user' &&
+          e.data.attributes.reason === 'stale_permission_generation'
+      )
+    ).toBe(true);
+
+    const unavailableCtx = createExecutionContext();
+
+    const unavailable = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ service: 'db', name: 'Unavailable', permissionGeneration: 1 }),
+      }),
+      env,
+      unavailableCtx,
+      {
+        authDeps: () =>
+          fakeAuthDeps(
+            {
+              checkWebEligibility: vi.fn(async () => ({
+                ok: false as const,
+                retryAfterSeconds: 12,
+              })),
+            },
+            'unavailable-elig-user'
+          ),
+      }
+    );
+    await waitOnExecutionContext(unavailableCtx);
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toEqual({ status: 'unavailable', retryAfterSeconds: 12 });
 
     const neverEndingBody = new ReadableStream({
       start() {
@@ -1204,58 +1321,10 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(await limited.json()).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
   });
 
-  it('blocks data-plane queries immediately when subject is removed from IRP_STAFF_ACCOUNT_IDS', async () => {
-    const authDeps = fakeAuthDeps({}, 'admin-removed');
-    const allowlistedEnv = {
-      ...env,
-      IRP_STAFF_ACCOUNT_IDS: 'admin-removed',
-      DB_REPLICA: {
-        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
-      } as Hyperdrive,
-    };
-    const mintCtx = createExecutionContext();
-    const mintRes = await handleRequest(
-      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
-        method: 'POST',
-        headers: {
-          authorization: 'Bearer fake-sts',
-          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({ service: 'db', name: 'Removed staff', permissionGeneration: 1 }),
-      }),
-      allowlistedEnv,
-      mintCtx,
-      { authDeps: () => authDeps }
-    );
-    await waitOnExecutionContext(mintCtx);
-    const minted = (await mintRes.json()) as { status: string; token: string };
-    expect(minted.status).toBe('minted');
-
-    const executeQuery = vi.fn();
-    const qCtx = createExecutionContext();
-    const qRes = await handleRequest(
-      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${minted.token}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
-      }),
-      { ...allowlistedEnv, IRP_STAFF_ACCOUNT_IDS: 'other-admin' },
-      qCtx,
-      { authDeps: () => authDeps, executeQuery }
-    );
-    await waitOnExecutionContext(qCtx);
-    expect(qRes.status).toBe(401);
-    expect(executeQuery).not.toHaveBeenCalled();
-  });
   it('aborts query dispatch when token is revoked between admission and execution', async () => {
     const authDeps = fakeAuthDeps({}, 'admin-dispatch-revoke');
     const testEnv = {
       ...env,
-      IRP_STAFF_ACCOUNT_IDS: 'admin-dispatch-revoke',
       DB_REPLICA: {
         connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
       } as Hyperdrive,
@@ -1350,7 +1419,6 @@ describe('internal-read-proxy HTTP handler', () => {
     const authDeps = fakeAuthDeps({}, 'admin-dispatch-throw');
     const testEnv = {
       ...env,
-      IRP_STAFF_ACCOUNT_IDS: 'admin-dispatch-throw',
       DB_REPLICA: {
         connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
       } as Hyperdrive,
@@ -1471,7 +1539,6 @@ describe('internal-read-proxy HTTP handler', () => {
           stsIssuer: 'https://sts.kiloapps.io',
           webOrigin: 'https://app.kilo.ai',
           doJurisdiction: 'eu',
-          staffAccountIds: new Set(),
         }
       );
       expect(verifier).not.toBeNull();

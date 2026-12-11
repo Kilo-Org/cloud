@@ -77,10 +77,7 @@ async function post(
       },
       body: JSON.stringify(body),
     }),
-    {
-      ...workerEnv,
-      IRP_STAFF_ACCOUNT_IDS: [subject, ...issuedSubjects].join(','),
-    },
+    workerEnv,
     ctx,
     { authDeps: () => fakeAuthDeps({}, subject), fetch: fetchImpl }
   );
@@ -91,17 +88,14 @@ async function post(
 const mintInput = { service: 'r2', name: 'R2 CLI', permissionGeneration: 1 };
 
 let subjectSeq = 0;
-const issuedSubjects = new Set<string>();
 function nextSubject(): string {
   subjectSeq += 1;
-  const subject = `r2-admin-${subjectSeq}`;
-  issuedSubjects.add(subject);
-  return subject;
+  return `r2-admin-${subjectSeq}`;
 }
 
 async function mint(allowedBuckets: string[], subject = nextSubject()) {
-  issuedSubjects.add(subject);
   const result = await post(PATHS.tokensMint, { ...mintInput, allowedBuckets }, { subject });
+
   expect(result.status).toBe(201);
   const data = InternalReadProxyManageResultSchema.parse(result.body);
   if (data.status !== 'minted') throw new Error(`expected minted, got ${data.status}`);

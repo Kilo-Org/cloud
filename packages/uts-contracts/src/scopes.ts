@@ -606,20 +606,22 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     stepUp: true,
     privileged: true,
   },
-  // Self-serve internal read-proxy token management: minted by the web BFF from a live staff
+  // Self-serve internal read-proxy token management: minted by the web BFF from a live admin
   // browser session behind an issuer-enforced WebAuthn passkey step-up (within 10 minutes),
-  // account-only, 5 minutes, and never carried by a PAT, bot key, or third-party client. The staff
-  // list keeps a compromised Web BFF from minting it for any user with a fresh passkey session.
+  // account-only, 5 minutes, and never carried by a PAT, bot key, or third-party client. Admin
+  // eligibility (`is_admin && can_use_internal_read_proxy`) is gated by the Platform Admins toggle
+  // in `apps/web` and re-checked live on every data-plane query, keeping `UTS_STAFF_ACCOUNT_IDS`
+  // strictly for break-glass operators (`uts:keys.revoke-kid` and `uts:recovery.clear`).
   [INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE]: {
     ...firstPartyScope(INTERNAL_READ_PROXY_AUDIENCE, [BFF], {
       requiresSession: true,
       lifetimeSeconds: SHORT_LIFETIME_SECONDS,
       accountOnly: true,
-      staffList: UTS_KEYS_STAFF_LIST,
     }),
     stepUp: true,
     privileged: true,
   },
+
   [UTS_BROWSER_SESSION_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
   }),

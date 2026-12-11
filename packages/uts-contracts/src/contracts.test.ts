@@ -1360,11 +1360,14 @@ describe('the staff scope step-up policy', () => {
     });
   });
 
-  it('limits internal read-proxy token management to the staff list', () => {
+  it('allows any stepped-up web browser session to mint internal read-proxy management tokens', () => {
     expect(utsScopeEntry('internal-read-proxy:staff.manage')).toMatchObject({
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      accountOnly: true,
       stepUp: true,
       privileged: true,
-      subjects: { kind: 'staff', list: UTS_KEYS_STAFF_LIST },
+      subjects: { kind: 'any_user' },
     });
   });
 });

@@ -12,28 +12,34 @@ export type AwsSetupStep = 1 | 2 | 3 | 4;
 export type AwsSignInMode = 'portal' | 'console';
 
 /**
- * A saved draft opens where the user can act next. While AWS creates the stack, or after a failed
- * or expired check, that is the Connect step. Otherwise the user picks the sign-in method first.
+ * A saved draft opens where the user can act next. While AWS creates the stack, after checks
+ * started, or after a failed or expired check, that is the Connect step. Otherwise the user picks
+ * the sign-in method first.
  * Kilo cannot check a draft while AWS compute is disabled, so it opens the Connect step too.
  */
 export function pendingSetupStep(input: {
   enrolled: boolean;
   stackInProgress: boolean;
+  checksStarted: boolean;
   checkFailed: boolean;
   pollExpired: boolean;
 }): AwsSetupStep {
   if (!input.enrolled) return 4;
-  return input.stackInProgress || input.checkFailed || input.pollExpired ? 4 : 2;
+  return input.stackInProgress || input.checksStarted || input.checkFailed || input.pollExpired
+    ? 4
+    : 2;
 }
 
 /**
  * The step a pending draft shows when the user has not picked one. The remembered waiting reason
  * keeps Connect open while a poll is pending, because the live validate data has no reason then.
+ * The remembered check start keeps Connect open after a launch, before the first result.
  */
 export function draftStep(input: {
   selected: AwsSetupStep | null;
   enrolled: boolean;
   lastWaitingReason: string | null;
+  checksStarted: boolean;
   checkFailed: boolean;
   pollExpired: boolean;
 }): AwsSetupStep {
@@ -41,6 +47,7 @@ export function draftStep(input: {
   return pendingSetupStep({
     enrolled: input.enrolled,
     stackInProgress: input.lastWaitingReason === 'stack_in_progress',
+    checksStarted: input.checksStarted,
     checkFailed: input.checkFailed,
     pollExpired: input.pollExpired,
   });

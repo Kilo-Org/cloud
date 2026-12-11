@@ -190,12 +190,6 @@ async function advance(ms: number): Promise<void> {
   });
 }
 
-async function flush(): Promise<void> {
-  await act(async () => {
-    await new Promise(resolve => setTimeout(resolve, 0));
-  });
-}
-
 beforeEach(() => {
   storage.clear();
   mockData.mockReset();
@@ -306,24 +300,56 @@ describe('AWS compute settings remount', () => {
 });
 
 describe('AWS compute settings discard refresh', () => {
-  it('pauses automatic requests during the refresh and starts them for the replacement', async () => {
+  it('pauses an open check window during the refresh and starts the replacement', async () => {
+    jest.useFakeTimers();
     const oldValidate = mutation({ isIdle: true });
     const oldInstructions = mutation();
+    const settled = {
+      ...oldValidate,
+      submittedAt: 2,
+      isIdle: false,
+      isSuccess: true,
+      data: { state: 'waiting', reason: 'stack_in_progress' },
+    };
     let current = data({
       status: status(generation),
       validate: oldValidate,
       instructions: oldInstructions,
-      discard: mutation({ submittedAt: 1, isPending: true }),
     });
     mockData.mockImplementation(() => current);
 
     renderPanel();
-    expect(activeStep()).toContain('2. Sign-in');
-    expect(domDocument.body.textContent).toContain('How do you sign in to AWS?');
-    // A pending discard pauses every automatic request of the old draft.
-    await flush();
+    await advance(0);
     expect(oldValidate.mutate).not.toHaveBeenCalled();
-    expect(oldInstructions.mutate).not.toHaveBeenCalled();
+    expect(oldInstructions.mutate).toHaveBeenCalledTimes(1);
+
+    // Open Connect so the check window exists, and let the first check settle to schedule the next.
+    await openStep('4. Connect');
+    await advance(1);
+    expect(oldValidate.mutate).toHaveBeenCalledTimes(1);
+    current = data({
+      status: status(generation),
+      validate: settled,
+      instructions: oldInstructions,
+    });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+
+    // Back at Sign-in the window keeps its 15-second timer until the discard starts.
+    await openStep('2. Sign-in');
+    current = data({
+      status: status(generation),
+      validate: settled,
+      instructions: oldInstructions,
+      discard: mutation({ submittedAt: 1, isPending: true }),
+    });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+    await advance(60 * 1000);
+
+    // A pending discard pauses the open window; no check runs during the refresh.
+    expect(oldValidate.mutate).toHaveBeenCalledTimes(1);
+    expect(oldInstructions.mutate).toHaveBeenCalledTimes(1);
 
     // The discard completes; the status refresh shows no draft.
     current = data({
@@ -344,45 +370,66 @@ describe('AWS compute settings discard refresh', () => {
     });
     mockData.mockImplementation(() => current);
     rerenderPanel();
-    await flush();
+    await advance(0);
 
     // A fresh draft opens with a closed check window: only its launch link is prepared.
     expect(activeStep()).toContain('2. Sign-in');
     expect(replacementInstructions.mutate).toHaveBeenCalledTimes(1);
     expect(replacementValidate.mutate).not.toHaveBeenCalled();
-    expect(oldValidate.mutate).not.toHaveBeenCalled();
-    expect(oldInstructions.mutate).not.toHaveBeenCalled();
+    expect(oldValidate.mutate).toHaveBeenCalledTimes(1);
+    expect(oldInstructions.mutate).toHaveBeenCalledTimes(1);
 
     // Opening Connect checks the replacement draft, never the discarded one.
     await openStep('4. Connect');
-    await flush();
+    await advance(0);
     expect(replacementValidate.mutate).toHaveBeenCalledTimes(1);
-    expect(oldValidate.mutate).not.toHaveBeenCalled();
-    expect(oldInstructions.mutate).not.toHaveBeenCalled();
+    expect(oldValidate.mutate).toHaveBeenCalledTimes(1);
+    expect(oldInstructions.mutate).toHaveBeenCalledTimes(1);
     expect(domDocument.body.textContent).not.toContain('Connection check did not pass');
     expect(domDocument.body.textContent).not.toContain('AWS setup changed.');
   });
 
-  it('resumes both requests for the still-valid draft after a failed discard', async () => {
+  it('pauses an open check window and resumes it after a failed discard', async () => {
+    jest.useFakeTimers();
     const validate = mutation({ isIdle: true });
     const instructions = mutation();
-    let current = data({
+    const settled = {
+      ...validate,
+      submittedAt: 2,
+      isIdle: false,
+      isSuccess: true,
+      data: { state: 'waiting', reason: 'stack_in_progress' },
+    };
+    let current = data({ status: status(generation), validate, instructions });
+    mockData.mockImplementation(() => current);
+
+    renderPanel();
+    await openStep('4. Connect');
+    await advance(1);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
+    expect(instructions.mutate).toHaveBeenCalledTimes(1);
+
+    // The first check settles, so the window holds a 15-second timer.
+    current = data({ status: status(generation), validate: settled, instructions });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+
+    // A pending discard pauses the open window and clears its timer.
+    current = data({
       status: status(generation),
-      validate,
+      validate: settled,
       instructions,
       discard: mutation({ submittedAt: 1, isPending: true }),
     });
     mockData.mockImplementation(() => current);
+    rerenderPanel();
+    await advance(60 * 1000);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
 
-    renderPanel();
-    // A pending discard pauses every automatic request of the draft.
-    await flush();
-    expect(validate.mutate).not.toHaveBeenCalled();
-    expect(instructions.mutate).not.toHaveBeenCalled();
-
+    // The discard fails; the draft stays valid and its window resumes.
     current = data({
       status: status(generation),
-      validate,
+      validate: settled,
       instructions,
       discard: mutation({
         submittedAt: 2,
@@ -392,17 +439,11 @@ describe('AWS compute settings discard refresh', () => {
     });
     mockData.mockImplementation(() => current);
     rerenderPanel();
-    await flush();
+    await advance(15 * 1000);
 
-    // The draft stays at sign-in with its launch link, and checks only after Connect opens.
-    expect(instructions.mutate).toHaveBeenCalledTimes(1);
-    expect(validate.mutate).not.toHaveBeenCalled();
-    expect(activeStep()).toContain('2. Sign-in');
+    expect(validate.mutate).toHaveBeenCalledTimes(2);
+    expect(activeStep()).toContain('4. Connect');
     expect(domDocument.body.textContent).toContain('Could not discard the setup.');
-
-    await openStep('4. Connect');
-    await flush();
-    expect(validate.mutate).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -480,7 +521,12 @@ describe('AWS compute settings check window', () => {
     await openStep('2. Sign-in');
     expect(activeStep()).toContain('2. Sign-in');
 
+    // The first check is still pending, then settles as a retryable outage.
+    current = data({ validate: { ...validate, isIdle: false, isPending: true } });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
     current = data({ validate: { ...validate, isIdle: false, isError: true, error: outage } });
+    mockData.mockImplementation(() => current);
     rerenderPanel();
     expect(activeStep()).toContain('2. Sign-in');
 
@@ -500,13 +546,22 @@ describe('AWS compute settings check window', () => {
     await advance(1);
     expect(validate.mutate).toHaveBeenCalledTimes(1);
 
+    // The first check settles as a Kilo outage and the next check is dispatched.
+    current = data({ validate: { ...validate, isIdle: false, isPending: true } });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
     current = data({ validate: { ...validate, isIdle: false, isError: true, error: outage } });
+    mockData.mockImplementation(() => current);
     rerenderPanel();
     expect(domDocument.body.textContent).not.toContain('Connection check did not pass');
     await advance(15 * 1000);
     expect(validate.mutate).toHaveBeenCalledTimes(2);
     expect(domDocument.body.textContent).toContain('Waiting for the AWS stack');
 
+    // The second check is pending, then settles as an actionable failure.
+    current = data({ validate: { ...validate, isIdle: false, isPending: true } });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
     current = data({
       validate: {
         ...validate,
@@ -518,6 +573,7 @@ describe('AWS compute settings check window', () => {
         },
       },
     });
+    mockData.mockImplementation(() => current);
     rerenderPanel();
     expect(domDocument.body.textContent).toContain('Connection check did not pass');
     expect(domDocument.body.textContent).toContain('The AWS stack failed or was deleted.');
@@ -537,17 +593,15 @@ describe('AWS compute settings check window', () => {
     await advance(1);
     expect(validate.mutate).toHaveBeenCalledTimes(1);
 
-    // A result arrives exactly as the window ends: Kilo stops instead of starting another check.
+    // A check is still pending when the deadline passes, so the effect schedules no timer.
+    current = data({ validate: { ...validate, isIdle: false, isPending: true } });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
     jest.setSystemTime(Date.now() + 20 * 60 * 1000);
-    current = data({
-      validate: {
-        ...validate,
-        submittedAt: 2,
-        isIdle: false,
-        isSuccess: true,
-        data: { state: 'waiting', reason: 'stack_in_progress' },
-      },
-    });
+
+    // The pending check settles at the deadline; the settle re-runs the effect and schedules expiry.
+    current = data({ validate: waitingAt(2) });
+    mockData.mockImplementation(() => current);
     rerenderPanel();
     await advance(1);
 
@@ -557,6 +611,101 @@ describe('AWS compute settings check window', () => {
     );
     expect(validate.mutate).toHaveBeenCalledTimes(1);
     await advance(60 * 1000);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('resumes Connect after a remount that follows the launch before the first result', async () => {
+    jest.useFakeTimers();
+    const validate = mutation({ isIdle: true });
+    mockData.mockReturnValue(data({ validate }));
+
+    renderPanel();
+    const signInChoices = Array.from(
+      domDocument.querySelectorAll<HTMLInputElement>('input[type="radio"]')
+    );
+    await act(async () => signInChoices[1]?.click());
+    await openStep('Continue to launch');
+    expect(activeStep()).toContain('3. Launch');
+
+    // Launch opens Connect and the window; no check result has arrived yet.
+    await openStep('Launch stack in AWS');
+    expect(activeStep()).toContain('4. Connect');
+    expect(validate.mutate).not.toHaveBeenCalled();
+    expect(getAwsDraftStepHint(queryClient, undefined, generation)?.checksStarted).toBe(true);
+
+    unmountPanel();
+    const resumed = mutation({ isIdle: true });
+    mockData.mockReturnValue(data({ validate: resumed }));
+    renderPanel();
+    await advance(1);
+
+    expect(activeStep()).toContain('4. Connect');
+    expect(resumed.mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops on a terminal failure off Connect and shows it when Connect opens', async () => {
+    jest.useFakeTimers();
+    const validate = mutation({ isIdle: true });
+    let current = data({ validate });
+    mockData.mockImplementation(() => current);
+
+    renderPanel();
+    await openStep('4. Connect');
+    await advance(1);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
+
+    await openStep('2. Sign-in');
+    expect(activeStep()).toContain('2. Sign-in');
+
+    // The check fails with a terminal stack code while the user is on Sign-in.
+    current = data({ validate: { ...validate, isIdle: false, isPending: true } });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+    current = data({
+      validate: {
+        ...validate,
+        isIdle: false,
+        isError: true,
+        error: {
+          message:
+            'The AWS stack failed or was deleted. Delete any failed stack, then restart setup.',
+        },
+      },
+    });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+
+    // The failure is not shown off Connect and polling has stopped.
+    expect(domDocument.body.textContent).not.toContain('Connection check did not pass');
+    expect(domDocument.body.textContent).not.toContain('The AWS stack failed or was deleted.');
+    await advance(60 * 1000);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
+
+    // Opening Connect shows the saved failure and keeps polling stopped.
+    await openStep('4. Connect');
+    expect(domDocument.body.textContent).toContain('Connection check did not pass');
+    expect(domDocument.body.textContent).toContain('The AWS stack failed or was deleted.');
+    await advance(60 * 1000);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts the window from the explicit created-stack action', async () => {
+    jest.useFakeTimers();
+    const validate = mutation({ isIdle: true });
+    mockData.mockReturnValue(data({ validate }));
+
+    renderPanel();
+    const signInChoices = Array.from(
+      domDocument.querySelectorAll<HTMLInputElement>('input[type="radio"]')
+    );
+    await act(async () => signInChoices[1]?.click());
+    await openStep('Continue to launch');
+    expect(activeStep()).toContain('3. Launch');
+
+    await openStep('I created the stack');
+    await advance(1);
+
+    expect(activeStep()).toContain('4. Connect');
     expect(validate.mutate).toHaveBeenCalledTimes(1);
   });
 });

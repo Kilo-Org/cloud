@@ -14,6 +14,8 @@ type AwsLaunchStepProps = {
   instructionsPending: boolean;
   busy: boolean;
   onLaunch: () => void;
+  /** The user created the stack by another route, for example a middle-click on the launch link. */
+  onCreatedStack: () => void;
   onRetry: () => void;
 };
 
@@ -27,6 +29,7 @@ export function AwsLaunchStep({
   instructionsPending,
   busy,
   onLaunch,
+  onCreatedStack,
   onRetry,
 }: AwsLaunchStepProps) {
   return (
@@ -60,7 +63,9 @@ export function AwsLaunchStep({
         </ChecklistItem>
         <ChecklistItem number={3}>
           Click <strong className="text-foreground font-medium">Create stack</strong>, then return
-          here. Kilo detects the stack automatically.
+          here and select{' '}
+          <strong className="text-foreground font-medium">I created the stack</strong>. Kilo checks
+          the stack automatically.
         </ChecklistItem>
       </ol>
 
@@ -117,6 +122,11 @@ export function AwsLaunchStep({
             onClick={onRetry}
           >
             Prepare launch link
+          </Button>
+        )}
+        {enrolled && (
+          <Button className="min-h-11 sm:min-h-9" variant="outline" onClick={onCreatedStack}>
+            I created the stack
           </Button>
         )}
       </div>

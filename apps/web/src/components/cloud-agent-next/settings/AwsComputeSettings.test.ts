@@ -170,6 +170,7 @@ function renderLaunch(overrides: Partial<LaunchProps> = {}): string {
       instructionsPending: false,
       busy: false,
       onLaunch: jest.fn(),
+      onCreatedStack: jest.fn(),
       onRetry: jest.fn(),
       ...overrides,
     })
@@ -741,6 +742,7 @@ describe('AWS launch step', () => {
     expect(markup).toContain('Create stack');
     expect(markup).toContain('Sign in &amp; launch stack in AWS');
     expect(markup).toContain('Launch without portal');
+    expect(markup).toContain('I created the stack');
     expect(markup).toContain(accountId);
   });
 
@@ -748,6 +750,7 @@ describe('AWS launch step', () => {
     const markup = renderLaunch();
 
     expect(markup).toContain('Launch stack in AWS');
+    expect(markup).toContain('I created the stack');
     expect(markup).not.toContain('Launch without portal');
     expect(markup).not.toContain('Sign in &amp; launch stack in AWS');
   });
@@ -896,9 +899,16 @@ describe('AWS setup transitions', () => {
   });
 
   it('resumes a saved draft at Connect while AWS works on the stack', () => {
-    const base = { enrolled: true, stackInProgress: false, checkFailed: false, pollExpired: false };
+    const base = {
+      enrolled: true,
+      stackInProgress: false,
+      checksStarted: false,
+      checkFailed: false,
+      pollExpired: false,
+    };
     expect(pendingSetupStep(base)).toBe(2);
     expect(pendingSetupStep({ ...base, stackInProgress: true })).toBe(4);
+    expect(pendingSetupStep({ ...base, checksStarted: true })).toBe(4);
     expect(pendingSetupStep({ ...base, checkFailed: true })).toBe(4);
     expect(pendingSetupStep({ ...base, pollExpired: true })).toBe(4);
     expect(pendingSetupStep({ ...base, enrolled: false })).toBe(4);
@@ -909,6 +919,7 @@ describe('AWS setup transitions', () => {
       selected: null,
       enrolled: true,
       lastWaitingReason: null as string | null,
+      checksStarted: false,
       checkFailed: false,
       pollExpired: false,
     };
@@ -916,6 +927,7 @@ describe('AWS setup transitions', () => {
     expect(draftStep({ ...base, lastWaitingReason: 'stack_in_progress' })).toBe(4);
     expect(draftStep({ ...base, lastWaitingReason: 'stack_missing' })).toBe(2);
     expect(draftStep(base)).toBe(2);
+    expect(draftStep({ ...base, checksStarted: true })).toBe(4);
     expect(draftStep({ ...base, selected: 2, lastWaitingReason: 'stack_in_progress' })).toBe(2);
     expect(draftStep({ ...base, checkFailed: true })).toBe(4);
   });
@@ -932,10 +944,24 @@ describe('AWS setup transitions', () => {
         selected: null,
         enrolled: true,
         lastWaitingReason: hint?.reason ?? null,
+        checksStarted: false,
         checkFailed: false,
         pollExpired: false,
       })
     ).toBe(4);
+  });
+
+  it('records that checks started before the first waiting reason', () => {
+    recordAwsDraftStepHint(queryClient, undefined, 'g1', 0, undefined, true);
+    const started = getAwsDraftStepHint(queryClient, undefined, 'g1');
+    expect(started?.checksStarted).toBe(true);
+    expect(started?.reason).toBeUndefined();
+
+    recordAwsDraftStepHint(queryClient, undefined, 'g1', Date.now(), 'stack_in_progress', true);
+    expect(getAwsDraftStepHint(queryClient, undefined, 'g1')).toMatchObject({
+      checksStarted: true,
+      reason: 'stack_in_progress',
+    });
   });
 
   it('does not seed a replacement draft from the discarded draft result', () => {
@@ -955,6 +981,7 @@ describe('AWS setup transitions', () => {
         selected: null,
         enrolled: true,
         lastWaitingReason,
+        checksStarted: false,
         checkFailed: false,
         pollExpired: false,
       })

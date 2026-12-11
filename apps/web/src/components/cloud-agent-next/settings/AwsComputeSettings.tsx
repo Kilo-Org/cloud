@@ -139,6 +139,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const queryClient = useQueryClient();
   const draftHint = getAwsDraftStepHint(queryClient, organizationId, draftGeneration);
   const otherDraftHint = hasOtherDraftStepHint(queryClient, organizationId, draftGeneration);
+  const draftChecksStarted = draftHint?.checksStarted === true;
   const liveReasonIsForDraft = otherDraftHint
     ? false
     : draftHint === null || validateSubmittedAt >= draftHint.since;
@@ -152,20 +153,29 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
       organizationId,
       draftGeneration,
       validateSubmittedAt,
-      waitingReason ?? undefined
+      waitingReason ?? undefined,
+      checkWindow !== null
     );
-  }, [waitingReason, draftGeneration, validateSubmittedAt, organizationId, queryClient]);
+  }, [
+    waitingReason,
+    draftGeneration,
+    validateSubmittedAt,
+    organizationId,
+    queryClient,
+    checkWindow,
+  ]);
 
   const pollExpired = checkWindow === 'expired';
 
-  // The flow has one current step. A saved draft resumes at Connect while AWS works on the stack,
-  // and otherwise at the sign-in choice so the user can adjust it before launching.
+  // The flow has one current step. A saved draft resumes at Connect while AWS works on the stack
+  // or after checks started, and otherwise at the sign-in choice before launching.
   const currentStep: AwsSetupStep = !pending
     ? 1
     : draftStep({
         selected: step,
         enrolled,
         lastWaitingReason,
+        checksStarted: draftChecksStarted,
         checkFailed,
         pollExpired,
       });
@@ -185,7 +195,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   }, [pending]);
   useEffect(() => {
     if (discardPending || !pending || !enrolled || typeof checkWindow !== 'number') return;
-    if (validatePending || checkFailedOnConnect) return;
+    if (validatePending || checkFailed) return;
     const deadline = checkWindow;
     const remaining = Math.max(0, deadline - Date.now());
     const timer = setTimeout(
@@ -198,7 +208,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     pending,
     enrolled,
     checkWindow,
-    checkFailedOnConnect,
+    checkFailed,
     validateIdle,
     validatePending,
     validateSubmittedAt,
@@ -391,6 +401,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                     instructionsPending={data.instructions.isPending}
                     busy={busy}
                     onLaunch={launchStack}
+                    onCreatedStack={launchStack}
                     onRetry={() => data.instructions.mutate()}
                   />
                 )}

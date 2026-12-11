@@ -116,6 +116,13 @@ async function queryAudit(tokenId: string) {
 }
 
 describe('Sentry internal read proxy', () => {
+function urlOf(input: RequestInfo | URL | undefined): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.href;
+  if (input instanceof Request) return input.url;
+  return '';
+}
+
   it('lists projected projects using the fixed origin and valid next cursor, not the Link URL', async () => {
     const fetchUpstream = stubFetch(Response.json([
       { id: '5', slug: 'web', name: 'Web', platform: 'javascript', team: { name: 'private' } },
@@ -135,7 +142,7 @@ describe('Sentry internal read proxy', () => {
     });
     expect(fetchUpstream).toHaveBeenCalledTimes(1);
     const [url, init] = fetchUpstream.mock.calls[0]!;
-    expect(String(url)).toBe('https://sentry.io/api/0/organizations/anaconda-nq/projects/?cursor=0%3A10%3A0');
+    expect(urlOf(url)).toBe('https://sentry.io/api/0/organizations/anaconda-nq/projects/?cursor=0%3A10%3A0');
     expect(init).toMatchObject({ method: 'GET', redirect: 'manual', signal: expect.any(AbortSignal) });
     const headers = new Headers(init?.headers);
     expect(headers.get('Authorization')).toBe(`Bearer ${UPSTREAM_TOKEN}`);
@@ -163,7 +170,7 @@ describe('Sentry internal read proxy', () => {
     const result = await proxy.post(PATHS.sentryIssuesList, body);
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
-    const url = new URL(String(fetchUpstream.mock.calls[0]?.[0]));
+    const url = new URL(urlOf(fetchUpstream.mock.calls[0]?.[0]));
     expect(`${url.origin}${url.pathname}`).toBe('https://sentry.io/api/0/organizations/anaconda-nq/issues/');
     expect(Object.fromEntries(url.searchParams)).toEqual({ ...body, limit: '25' });
     expect(url.hash).toBe('');
@@ -219,7 +226,7 @@ describe('Sentry internal read proxy', () => {
       const result = await proxy.post(PATHS.sentryIssuesGet, id);
       expect(result.body).toEqual({ status: 'ok', durationMs: expect.any(Number), issue: ISSUE });
     }
-    expect(fetchUpstream.mock.calls.map(([url]) => String(url))).toEqual([
+    expect(fetchUpstream.mock.calls.map(([url]) => urlOf(url))).toEqual([
       'https://sentry.io/api/0/organizations/anaconda-nq/issues/32/',
       'https://sentry.io/api/0/organizations/anaconda-nq/shortids/WEB-1/',
     ]);
@@ -236,7 +243,7 @@ describe('Sentry internal read proxy', () => {
       nextCursor: null,
       events: [{ eventID: EVENT_ID }],
     });
-    expect(String(fetchUpstream.mock.calls[0]?.[0])).toBe('https://sentry.io/api/0/organizations/anaconda-nq/issues/32/events/?cursor=0%3A8%3A0&per_page=3');
+    expect(urlOf(fetchUpstream.mock.calls[0]?.[0])).toBe('https://sentry.io/api/0/organizations/anaconda-nq/issues/32/events/?cursor=0%3A8%3A0&per_page=3');
   });
 
   it('gets an event without releasing request, user, or arbitrary data and redacts retained strings', async () => {
@@ -288,7 +295,7 @@ describe('Sentry internal read proxy', () => {
       },
     });
     expect(result.text).not.toContain(privateText);
-    expect(String(fetchUpstream.mock.calls[0]?.[0])).toBe(`https://sentry.io/api/0/projects/anaconda-nq/web/events/${EVENT_ID}/`);
+    expect(urlOf(fetchUpstream.mock.calls[0]?.[0])).toBe(`https://sentry.io/api/0/projects/anaconda-nq/web/events/${EVENT_ID}/`);
   });
 
   it('rejects invalid cursors, IDs and unknown keys before reading the secret', async () => {

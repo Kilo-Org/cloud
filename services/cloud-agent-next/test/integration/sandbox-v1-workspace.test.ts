@@ -240,25 +240,40 @@ async function prepareToReady(
 }
 
 afterEach(async () => {
-  // A hibernated wrapper socket keeps the Sandbox DO live, and `reset()`
-  // deletes the object with `deleteAllDurableObjects()`, which aborts an
-  // instance that is still handling work with that exception. Vitest then
-  // reports the abort as an unhandled rejection from this file. Close the
-  // test's sockets and let the Durable Object commit the disconnect and drain
-  // its serial queue before the storage reset.
-  for (const wrapper of openWrappers) wrapper.close();
-  openWrappers.clear();
-  const stub = sandboxNamespace.getByName(SANDBOX_ID);
-  await waitFor(async () => {
-    expect((await stub.getAllocationState()).kind).not.toBe('connected');
-  });
-  await runInDurableObject(stub, async instance => {
-    const internals = instance as unknown as {
-      enqueue<T>(task: () => Promise<T>): Promise<T>;
-    };
-    await internals.enqueue(async () => undefined);
-  });
-  await reset();
+  try {
+    // A hibernated wrapper socket keeps the Sandbox DO live, and `reset()`
+    // deletes the object with `deleteAllDurableObjects()`, which aborts an
+    // instance that is still handling work with that exception. Vitest then
+    // reports the abort as an unhandled rejection from this file. Close the
+    // test's sockets and let the Durable Object commit the disconnect and drain
+    // its serial queue before the storage reset.
+    for (const wrapper of openWrappers) wrapper.close();
+    openWrappers.clear();
+    const stub = sandboxNamespace.getByName(SANDBOX_ID);
+    // Bound the quiesce so a stuck socket cannot use the whole hook timeout
+    // and leave the next test with this test's storage.
+    await step(
+      'teardown-disconnect',
+      waitFor(async () => {
+        expect((await stub.getAllocationState()).kind).not.toBe('connected');
+      }),
+      5_000
+    );
+    await step(
+      'teardown-drain',
+      runInDurableObject(stub, async instance => {
+        const internals = instance as unknown as {
+          enqueue<T>(task: () => Promise<T>): Promise<T>;
+        };
+        await internals.enqueue(async () => undefined);
+      }),
+      5_000
+    );
+  } finally {
+    // A failed quiesce stays visible, but it must not skip the storage reset:
+    // every test reuses the same sandbox ID.
+    await reset();
+  }
 });
 
 describe('sandbox v1 admission and previews without chats', () => {

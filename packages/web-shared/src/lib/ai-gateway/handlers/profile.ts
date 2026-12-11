@@ -10,6 +10,7 @@ import {
   findOrganizationMemberBalanceRow,
   organizationMemberBalance,
 } from '@kilocode/worker-utils/account-access';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { resolveGatewayProfileAccount } from './gateway-bearer';
 
 export type GatewayProfileResponse = {
@@ -47,36 +48,54 @@ export async function handleGatewayProfileRequest(
     let organization: { id: string; name: string } | null = null;
     let balanceMicrodollars: number;
     if (organizationId !== undefined) {
-      const [orgRow] = await readDb
-        .select({
-          id: organizations.id,
-          name: organizations.name,
-          total_microdollars_acquired: organizations.total_microdollars_acquired,
-          microdollars_used: organizations.microdollars_used,
-        })
-        .from(organizations)
-        .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
-        .limit(1);
-      if (!orgRow) {
+      // Run organization lookup, membership check, and balance read in one repeatable-read
+      // read-only transaction so a removed direct member cannot fall through to the full org
+      // balance, and no credit-expiration ledger writes happen on a read-only scope.
+      const orgBalance = await readDb.transaction(
+        async tx => {
+          const [orgRow] = await tx
+            .select({
+              id: organizations.id,
+              name: organizations.name,
+              total_microdollars_acquired: organizations.total_microdollars_acquired,
+              microdollars_used: organizations.microdollars_used,
+            })
+            .from(organizations)
+            .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+            .limit(1);
+          if (!orgRow) return null;
+          const memberRow = await findOrganizationMemberBalanceRow(
+            tx,
+            organizationId,
+            user.id,
+            'daily'
+          );
+          if (memberRow !== null) {
+            return {
+              organization: { id: orgRow.id, name: orgRow.name },
+              balanceMicrodollars: organizationMemberBalance(memberRow).balanceMicrodollars,
+            };
+          }
+          // Only positively confirmed inherited parent members or billing_managers read the full
+          // organization ledger balance; an absent membership returns null -> 403 org_mismatch.
+          if (!(await hasEffectiveOrganizationAccess(tx, { kiloUserId: user.id, organizationId }))) {
+            return null;
+          }
+          return {
+            organization: { id: orgRow.id, name: orgRow.name },
+            balanceMicrodollars: accountBalanceMicrodollars(orgRow),
+          };
+        },
+        { isolationLevel: 'repeatable read', accessMode: 'read only' }
+      );
+      if (orgBalance === null) {
         return NextResponse.json(
           { success: false, error: 'org_mismatch' },
           { status: 403, headers: PRIVATE_NO_STORE }
         );
       }
-      organization = { id: orgRow.id, name: orgRow.name };
-      // Strictly read-only balance lookup (no credit-expiration ledger writes on a read-only
-      // scope). Direct non-billing members apply their member allowance; inherited parent members
-      // and billing_managers (already admitted by live org access above) read the org balance.
-      const memberRow = await findOrganizationMemberBalanceRow(
-        readDb,
-        organizationId,
-        user.id,
-        'daily'
-      );
-      balanceMicrodollars =
-        memberRow !== null
-          ? organizationMemberBalance(memberRow).balanceMicrodollars
-          : accountBalanceMicrodollars(orgRow);
+      organization = orgBalance.organization;
+      balanceMicrodollars = orgBalance.balanceMicrodollars;
     } else {
       balanceMicrodollars = accountBalanceMicrodollars(user);
     }

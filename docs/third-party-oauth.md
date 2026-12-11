@@ -553,9 +553,11 @@ Response (`200`, `Cache-Control: private, no-store`):
 }
 ```
 
-For a personal consent, `organization` is `null` and `balance` is the personal balance. For an
-organization consent, `organization` names only the consented organization (other memberships are
-never listed) and `balance` is the effective organization balance.
+For a personal consent, `organization` is `null` and `balance` is the current read-only personal
+ledger balance. For an organization consent, `organization` names only the consented organization
+(other memberships are never listed) and `balance` is the current read-only organization balance
+(respecting any member spending allowance). Because this endpoint is strictly read-only, any credit
+lots due to expire since the last billing check settle on the next inference or billing operation.
 
 ### Organization binding
 
@@ -642,8 +644,10 @@ model, not from a bug.
 2. **Reuse revokes the whole family.** Presenting a retired refresh token, including a retry of a
    refresh whose response you lost, revokes every token in the grant family. The user must
    re-authorize. A `503` is no exception: it can arrive after the rotation committed, so a retry of
-   that same refresh token is reuse and revokes the family. Do not retry a refresh request, on a
-   `503` or otherwise, and do not race two refreshes with the same token.
+   that same refresh token is reuse and revokes the family. Do not retry a refresh request on a
+   `503` or lost response, and do not race two refreshes with the same token. The one safe retry is
+   an explicit `429 temporarily_unavailable` with `Retry-After` from the 30-second rotation
+   cooldown, which leaves the current refresh token valid and unrotated.
 3. **Serialize refreshes per user.** Hold a lock or mutex keyed by the connected account while a
    refresh runs, and have other requests wait for the result instead of starting their own refresh.
    Two concurrent refreshes with the same token guarantee a revoked family.

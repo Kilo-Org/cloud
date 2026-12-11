@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 
 const targets = [
@@ -58,7 +59,8 @@ test('refuses the retired staging target in vercel.mjs and next.config.mjs with 
 });
 
 test('emits wildcard CORS headers on public gateway routes and excludes internal routes', async () => {
-  const { pathToRegexp } = await import('next/dist/compiled/path-to-regexp/index.js');
+  const require = createRequire(import.meta.url);
+  const { pathToRegexp } = require('next/dist/compiled/path-to-regexp');
   const { default: nextConfig } = await import('./next.config.mjs');
   const rules = await nextConfig.headers();
   const headersForPath = pathname => {

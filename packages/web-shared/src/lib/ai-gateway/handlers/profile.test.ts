@@ -1,6 +1,7 @@
 const mockVerifyGatewayProfileUtsBearer = jest.fn();
 const mockFindUserById = jest.fn();
 const mockFindOrganizationMemberBalanceRow = jest.fn();
+const mockHasEffectiveOrganizationAccess = jest.fn();
 const mockReadInteractiveOrganizationAccess = jest.fn();
 const mockOrgRows = jest.fn();
 
@@ -12,8 +13,11 @@ const mockSelectChain: {
   where: jest.fn(() => ({ limit: jest.fn(async () => mockOrgRows()) })),
 };
 
+const mockReadTx = { select: jest.fn(() => mockSelectChain) };
+
 jest.mock('./gateway-uts-verifier', () => ({
-  verifyGatewayProfileUtsBearer: (...args: unknown[]) => mockVerifyGatewayProfileUtsBearer(...args),
+  verifyGatewayProfileUtsBearer: (...args: unknown[]) =>
+    mockVerifyGatewayProfileUtsBearer(...args),
 }));
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
@@ -22,7 +26,12 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/drizzle'),
-  readDb: { select: jest.fn(() => mockSelectChain) },
+  readDb: {
+    select: jest.fn(() => mockSelectChain),
+    transaction: jest.fn(async (fn: (tx: typeof mockReadTx) => Promise<unknown>) =>
+      fn(mockReadTx)
+    ),
+  },
 }));
 
 jest.mock('@kilocode/worker-utils/account-access', () => ({
@@ -40,7 +49,8 @@ jest.mock('@kilocode/web-shared/lib/user/account-status', () => ({
 }));
 
 jest.mock('@kilocode/worker-utils/organization-membership', () => ({
-  hasEffectiveOrganizationAccess: jest.fn(async () => true),
+  hasEffectiveOrganizationAccess: (...args: unknown[]) =>
+    mockHasEffectiveOrganizationAccess(...args),
 }));
 
 jest.mock('@kilocode/worker-utils/organization-sso', () => ({
@@ -252,6 +262,7 @@ describe('handleGatewayProfileRequest', () => {
       STS_URL: 'https://sts.kiloapps.io',
     };
     mockFindUserById.mockResolvedValue(baseUser);
+    mockHasEffectiveOrganizationAccess.mockResolvedValue(true);
     mockReadInteractiveOrganizationAccess.mockResolvedValue('allowed');
     mockFindOrganizationMemberBalanceRow.mockResolvedValue({
       total_microdollars_acquired: 50_000_000,
@@ -341,6 +352,7 @@ describe('handleGatewayProfileRequest', () => {
     // Inherited parent member or billing_manager has no direct non-billing balance row,
     // so the endpoint falls back to the organization's own read-only balance rather than 0.
     mockFindOrganizationMemberBalanceRow.mockResolvedValue(null);
+    mockHasEffectiveOrganizationAccess.mockResolvedValue(true);
     const inheritedResponse = await handleGatewayProfileRequest(
       profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
     );
@@ -348,6 +360,18 @@ describe('handleGatewayProfileRequest', () => {
     await expect(inheritedResponse.json()).resolves.toMatchObject({
       organization: { id: ORG_A, name: 'Acme Corp' },
       balance: { credits: 37.5, isDepleted: false },
+    });
+
+    // A direct member whose membership was revoked between auth and balance read is refused
+    // inside the same read-only transaction rather than disclosing the full org balance.
+    mockHasEffectiveOrganizationAccess.mockResolvedValue(false);
+    const revokedMemberResponse = await handleGatewayProfileRequest(
+      profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
+    );
+    expect(revokedMemberResponse.status).toBe(403);
+    await expect(revokedMemberResponse.json()).resolves.toEqual({
+      success: false,
+      error: 'org_mismatch',
     });
   });
 

@@ -430,7 +430,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       request,
       appOriginOf(deps.config.environment),
       'invalid_client',
-      publicUnknownClientDescription(clientId),
+      publicUnknownClientDescription(clientIdParam.value),
       401
     );
   }

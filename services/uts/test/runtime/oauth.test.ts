@@ -2730,6 +2730,27 @@ describe('CORS on stateless OAuth discovery and machine endpoints', () => {
     expect(unprovisionedPreflight.status).toBe(404);
   });
 
+  it('rejects mixed endpoint-specific and audience-wide resources when scope is omitted on /token', async () => {
+    const deps = oauthDeps(unexpectedStore);
+    const body = new URLSearchParams([
+      ['grant_type', 'refresh_token'],
+      ['client_id', THIRD_PARTY],
+      ['refresh_token', randomCredential()],
+      ['resource', 'http://localhost:3010/api/v1/profile'],
+      ['resource', 'http://localhost:8815/mcp'],
+    ]);
+    const mixed = await call(
+      new Request(`${config.endpoints.issuer}/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+      }),
+      deps
+    );
+    expect(mixed.status).toBe(400);
+    expect(await errorOf(mixed)).toBe('invalid_target');
+  });
+
   it('never sets CORS headers on cookie-bearing, sign-in, account, or internal endpoints', async () => {
     for (const path of ['/authorize', '/signin/apps', '/account/pats', '/internal/subjects']) {
       const preflight = await fetchMint(

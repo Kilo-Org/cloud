@@ -299,14 +299,18 @@ export function tokenSelection(
     ) {
       return grantError('invalid_target');
     }
-    // When `scope` is omitted and every resource is a path-specific gateway endpoint, constrain
-    // selection to those endpoints' advertised scopes so an inference-only grant never mints for
-    // `/api/v1/profile` (or vice versa).
+    // When `scope` is omitted and any resource is a path-specific gateway endpoint, every resource
+    // must be a path-specific endpoint so mixed audience-wide + endpoint resources cannot broaden
+    // selection to unrelated gateway scopes; otherwise constrain selection to the endpoints' scopes.
     if (scopes === null) {
       const endpointLists = resourceValues.map(resource =>
         endpointScopesOfResource(resource, deps.config.environment)
       );
-      if (endpointLists.every((list): list is readonly string[] => list !== null)) {
+      const hasEndpointResource = endpointLists.some(list => list !== null);
+      if (hasEndpointResource) {
+        if (!endpointLists.every((list): list is readonly string[] => list !== null)) {
+          return grantError('invalid_target');
+        }
         const derived = [...new Set(endpointLists.flat())];
         if (derived.length > UTS_MAX_TOKENS_PER_CALL) return grantError('invalid_scope');
         if (clientScopeRefusal(derived, client, deps.scopes) !== null) {

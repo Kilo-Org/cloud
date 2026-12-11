@@ -38,10 +38,7 @@ import {
 import { requestNetwork } from '../signin/network';
 import { isMailDomain } from '../signin/email/address';
 import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
-import {
-  type ThirdPartyClients,
-  publicClientRefusalDescription,
-} from '../third-party/clients';
+import { type ThirdPartyClients, publicClientRefusalDescription } from '../third-party/clients';
 import {
   type ThirdPartyRedirectKind,
   isAllowedThirdPartyRedirect,

@@ -295,7 +295,9 @@ describe('the AI gateway resource', () => {
       expect(gatewayProtectedResourceScopes('/api/v1/chat/completions')).toEqual([
         KILO_GATEWAY_INFERENCE_SCOPE,
       ]);
-      expect(gatewayProtectedResourceScopes('/api/v1/internal/benchmark/case-inference')).toBeNull();
+      expect(
+        gatewayProtectedResourceScopes('/api/v1/internal/benchmark/case-inference')
+      ).toBeNull();
       expect(gatewayEndpointResource(environment, '/api/v1/chat/completions/')).toBeNull();
     }
   );

@@ -13,8 +13,7 @@ const mockSelectChain: {
 };
 
 jest.mock('./gateway-uts-verifier', () => ({
-  verifyGatewayProfileUtsBearer: (...args: unknown[]) =>
-    mockVerifyGatewayProfileUtsBearer(...args),
+  verifyGatewayProfileUtsBearer: (...args: unknown[]) => mockVerifyGatewayProfileUtsBearer(...args),
 }));
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({

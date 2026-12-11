@@ -6,10 +6,7 @@ import {
   STS_UTS_PAT_LOOKUP,
 } from '@kilocode/sts-contracts';
 import { createVerifier, type Verifier } from '@kilocode/verify';
-import {
-  KILO_GATEWAY_AUDIENCE,
-  KILO_GATEWAY_PROFILE_READ_SCOPE,
-} from '@kilocode/uts-contracts';
+import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_PROFILE_READ_SCOPE } from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
 import { localStsIssuerOf } from '@kilocode/web-shared/lib/sts-deployment';

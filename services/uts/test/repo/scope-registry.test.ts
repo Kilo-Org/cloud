@@ -331,7 +331,9 @@ describe('the UTS scope registry', () => {
         utsScopeEntry
       )
     ).toBeNull();
-    expect(orgScopeRefusal([KILO_GATEWAY_PROFILE_READ_SCOPE], null, null, utsScopeEntry)).toBeNull();
+    expect(
+      orgScopeRefusal([KILO_GATEWAY_PROFILE_READ_SCOPE], null, null, utsScopeEntry)
+    ).toBeNull();
     expect(credentialScopeCheck(KILO_GATEWAY_PROFILE_READ_SCOPE, null)).toEqual({
       status: 'not_pat_eligible',
     });

@@ -16,10 +16,7 @@ import {
   clientScopeRefusal,
   orgScopeRefusal,
 } from '../../scopes/policy';
-import {
-  type ThirdPartyClients,
-  publicClientRefusalDescription,
-} from '../../third-party/clients';
+import { type ThirdPartyClients, publicClientRefusalDescription } from '../../third-party/clients';
 import type { ThirdPartyAccess } from '../../third-party/store';
 import { randomCredential, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';

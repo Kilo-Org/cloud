@@ -562,7 +562,6 @@ const QueryDeniedAttrsSchema = z.discriminatedUnion('service', [
     attemptId: z.uuid().optional(),
     target: InternalReadProxyAuditTargetSchema.optional(),
     reason: z.string().min(1).max(128),
-    target: InternalReadProxyAuditTargetSchema.optional(),
   }),
 ]);
 

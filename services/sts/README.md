@@ -2143,7 +2143,7 @@ the mint pinned one Worker, and the job's `jobWorkflowRef`,
 `grant_mismatch` or `audit_failed`; `result`: `deleted`, `gone` or `delete_failed`, with outcome
 `failure`); `ai.kilo.sts.deploy_token.reaped` (`source: ledger` with the workload and run, or
 `source: sweep` with the token's name; `result` as above); and
-`ai.kilo.sts.deploy_token.unexpected_script` (`script`, `scriptEnvironment`, `modifiedAt`, and the
+`ai.kilo.sts.deploy_token.unexpected_script` (`script`, `modifiedAt`, and the
 `tokenIds`, `workloads`, `runIds` and `intendedScripts` of the tokens live then,
 `unexpectedInCheck`; outcome `failure`); `ai.kilo.sts.deploy_token.unexpected_route` (`zone`,
 `routeId`, `pattern`, `script`, `previousScript`, `firstListOfZone`, and the tokens as above); and

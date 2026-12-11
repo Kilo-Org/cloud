@@ -13,7 +13,6 @@ import {
   readProxySecret,
   redactLiteralPreview,
   redactSensitive,
-  redactSensitiveDeep,
 } from '../upstream';
 import { guardAeSql, isAllowedAeDataset } from './sql-guard';
 
@@ -32,11 +31,8 @@ const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2
 const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
 const SENSITIVE_KEY =
   /(?:token|secret|password|passwd|api[_-]?key|authorization|cookie|credential|private[_-]?key)/i;
-const AE_REDACTION = {
-  redactText: (text: string) =>
-    redactSensitive(text.replace(EMAIL, '[email]')).replace(IPV4, '[ip]'),
-  isSensitiveKey: (key: string) => SENSITIVE_KEY.test(key),
-};
+const MAX_REDACTION_DEPTH = 32;
+const REDACTED_SECRET = '[secret]';
 
 const UpstreamResultSchema = z.object({
   meta: z.array(InternalReadProxyAeColumnSchema),
@@ -61,8 +57,25 @@ function failure(result: InternalReadProxyServiceError): RouteExecutionOutput {
   return { result, bytesOut: bytesOf(result) };
 }
 
-function redactAeCell(name: string, value: unknown): unknown {
-  return AE_REDACTION.isSensitiveKey(name) ? '[secret]' : redactSensitiveDeep(value, AE_REDACTION);
+function redactAeText(text: string): string {
+  return redactSensitive(text.replace(EMAIL, '[email]')).replace(IPV4, '[ip]');
+}
+
+function redactAeValue(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return redactAeText(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= MAX_REDACTION_DEPTH) return '[truncated]';
+  if (Array.isArray(value)) return value.map(item => redactAeValue(item, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    Object.defineProperty(out, redactAeText(key), {
+      value: SENSITIVE_KEY.test(key) ? REDACTED_SECRET : redactAeValue(item, depth + 1),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  }
+  return out;
 }
 
 async function executeQuery(
@@ -115,14 +128,16 @@ async function executeQuery(
       if (catalogColumn !== undefined && !isAllowedAeDataset(record[catalogColumn.name])) continue;
       if (++visibleRows > maxRows) break;
       if (!meta.every(column => Object.hasOwn(record, column.name))) return failure(UNAVAILABLE);
-      const row = meta.map(column => redactAeCell(column.name, record[column.name]));
+      const row = meta.map(({ name }) =>
+        SENSITIVE_KEY.test(name) ? REDACTED_SECRET : redactAeValue(record[name])
+      );
       rowBytes += bytesOf(row);
       if (rowBytes > MAX_RESPONSE_BYTES) return failure({ status: 'response_too_large' });
       rows.push(row);
     }
     const columns = meta.map(({ name, type }) => ({
-      name: AE_REDACTION.redactText(name),
-      type: AE_REDACTION.redactText(type),
+      name: redactAeText(name),
+      type: redactAeText(type),
     }));
     const endedAt = Date.now();
     if (endedAt >= deadlineMs) return failure({ status: 'timeout' });

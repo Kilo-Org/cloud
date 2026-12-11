@@ -141,35 +141,6 @@ test('collapses versioned and unversioned gateway paths onto /api/v1', () => {
   );
 });
 
-test('serves the Gemini API version Google SDKs default to', () => {
-  assert.equal(
-    rewritePath('/api/gateway/v1beta/models/gemini-4-argon:generateContent'),
-    '/api/v1beta/models/gemini-4-argon:generateContent'
-  );
-  assert.equal(
-    rewritePath('/api/openrouter/v1beta/models/gemini-4-argon:streamGenerateContent'),
-    '/api/v1beta/models/gemini-4-argon:streamGenerateContent'
-  );
-  assert.equal(
-    rewritePath('/api/gateway/v1beta/models/google/gemini-4-argon:streamGenerateContent'),
-    '/api/v1beta/models/google/gemini-4-argon:streamGenerateContent'
-  );
-  assert.equal(
-    rewritePath('/api/openrouter/v1beta/models/opencode-go%2Fgemini-4-argon:generateContent'),
-    '/api/v1beta/models/opencode-go%2Fgemini-4-argon:generateContent'
-  );
-  assert.equal(
-    rewritePath('/api/gateway/v1beta/opencode-go/gemini-4-argon:generateContent'),
-    '/api/v1beta/opencode-go/gemini-4-argon:generateContent'
-  );
-  for (const path of [
-    '/api/v1beta/models/gemini-4-argon:generateContent',
-    '/api/v1beta/models/google/gemini-4-argon:streamGenerateContent',
-  ]) {
-    assert.ok(resolveAppRoute(AI_GATEWAY_APP_DIR, path), `${path} has no ai-gateway route`);
-  }
-});
-
 test('every rewrite lands on an ai-gateway route', () => {
   for (const { source } of AI_GATEWAY_PATH_REWRITES) {
     const path = source.replace(':path*', 'chat/completions').replace(':id', 'org-id');

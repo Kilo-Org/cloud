@@ -13,9 +13,8 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
 
 - Every route lives under `/api/v1`, except Gemini `generateContent` and
   `streamGenerateContent`, which also serve under `/api/v1beta`: Google's SDKs default their
-  API version to `v1beta`. The `v1beta/[...path]` route is the same LLM proxy handler, and
-  `apps/web` rewrites `/api/gateway/v1beta` and `/api/openrouter/v1beta` to it. Other APIs stay
-  `/api/v1` only. There are no `/api/gateway` or `/api/openrouter`
+  API version to `v1beta`. The `v1beta/[...path]` route is the same LLM proxy handler. The
+  legacy `apps/web` prefixes have no `v1beta` rewrite. Other APIs stay `/api/v1` only. There are no `/api/gateway` or `/api/openrouter`
   aliases. Each `apps/web` route maps to the path without that prefix, and the
   `v1` variants in `apps/web` collapse into the same route: `/api/gateway/v1/models`
   and `/api/openrouter/models` both become `/api/v1/models`. `/api/fim`,

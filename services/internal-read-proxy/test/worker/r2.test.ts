@@ -482,6 +482,45 @@ describe('R2 read proxy', () => {
     }
   });
 
+  it('uses HEAD to verify an empty object when R2 omits Content-Range on 416', async () => {
+    const { token } = await mint([RUNTIME]);
+    const bucket = RUNTIME;
+    const head = (size: string) =>
+      new Response(null, { headers: { 'content-length': size, 'content-type': 'text/plain' } });
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 416 }))
+      .mockResolvedValueOnce(head('0'))
+      .mockResolvedValueOnce(new Response(null, { status: 416 }))
+      .mockResolvedValueOnce(head('1'));
+    const empty = await post(PATHS.r2Get, { bucket, key: 'empty' }, { token, fetchImpl });
+    expect(empty.status).toBe(200);
+    expect(InternalReadProxyR2GetResultSchema.parse(empty.body)).toMatchObject({
+      status: 'ok',
+      bucket,
+      key: 'empty',
+      size: 0,
+      offset: 0,
+      length: 0,
+      bodyBase64: '',
+      contentType: 'text/plain',
+    });
+    const host = `${ACCOUNT}.r2.cloudflarestorage.com`;
+    const path = `/${bucket}/empty`;
+    const [getCall, headCall] = fetchImpl.mock.calls;
+    if (!getCall || !headCall) throw new Error('expected GET followed by HEAD');
+    const { request } = signedRequest(getCall[0], 'GET', host, path);
+    expect(request.headers.get('range')).toBe('bytes=0-65535');
+    const fallback = signedRequest(headCall[0], 'HEAD', host, path);
+    expect(fallback.request.headers.has('range')).toBe(false);
+
+    expect(await post(PATHS.r2Get, { bucket, key: 'nonempty' }, { token, fetchImpl })).toMatchObject({
+      status: 400,
+      body: { status: 'invalid_request' },
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+  });
+
   it('returns not_configured when the binding or either signing credential is missing', async () => {
     const { token } = await mint([RUNTIME]);
     const fetchImpl = vi.fn();

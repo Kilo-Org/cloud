@@ -187,16 +187,25 @@ export class R2Client {
     const offset = body.offset ?? 0;
     const length = body.length ?? INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH;
     const inclusiveEnd = BigInt(offset) + BigInt(length) - 1n;
+    const url = this.bucketUrl + objectPath(body.key);
     return await this.request(
-      this.bucketUrl + objectPath(body.key),
+      url,
       'GET',
       deadlineMs,
       async response => {
         if (response.status === 416) {
-          if (
-            offset !== 0 ||
-            !/^bytes\s+\*\/0$/i.test(response.headers.get('content-range') ?? '')
-          ) {
+          if (offset !== 0) return RANGE_NOT_SATISFIABLE;
+          const contentRange = response.headers.get('content-range');
+          let contentType = DEFAULT_CONTENT_TYPE;
+          if (contentRange === null) {
+            const probe = await this.request(url, 'HEAD', deadlineMs, head =>
+              head.status === 200 && head.headers.get('content-length') === '0'
+                ? (head.headers.get('content-type') ?? DEFAULT_CONTENT_TYPE)
+                : null
+            );
+            if (typeof probe !== 'string') return RANGE_NOT_SATISFIABLE;
+            contentType = probe;
+          } else if (!/^bytes\s+\*\/0$/i.test(contentRange)) {
             return RANGE_NOT_SATISFIABLE;
           }
           return {
@@ -206,7 +215,7 @@ export class R2Client {
             size: 0,
             offset,
             length: 0,
-            contentType: DEFAULT_CONTENT_TYPE,
+            contentType,
             bodyBase64: '',
             durationMs: Date.now() - start,
           };

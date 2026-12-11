@@ -73,7 +73,7 @@ error codes:
 | Area | Location |
 |---|---|
 | Human setup & token provisioning | `services/internal-read-proxy/README.md` |
-| Schemas, paths, limits, error unions | `packages/sts-contracts/src/internal-read-proxy.ts` |
+| Schemas, paths, allowlists, limits, error unions | `packages/sts-contracts/src/internal-read-proxy.ts`, `packages/sts-contracts/src/internal-read-proxy-{axiom,sentry,r2,analytics-engine}.ts` |
 | R2 bucket catalog | `packages/sts-contracts/src/internal-read-proxy-r2-buckets.ts` |
 | CLI implementation | `scripts/kilo-read.mjs`, `scripts/kilo-read/` |
 | Worker routing, auth, and backends | `services/internal-read-proxy/src/routes.ts`, `services/internal-read-proxy/src/{db,axiom,sentry,r2,analytics-engine}/` |

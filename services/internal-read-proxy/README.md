@@ -18,7 +18,8 @@ tokens.
 2. Select one target service (`db`, `axiom`, `sentry`, `r2`, or `analytics-engine`), give the token
    a descriptive name, and pick a TTL (`1`, `7`, or `30` days).
    - For `r2`, select the specific bucket(s) the token may read; bucket scope is fixed at mint time.
-3. Confirm with your passkey and copy the token (`kilo_irp_<service>_...`). It is shown once.
+3. Click **Mint Token** (completing the passkey check if prompted) and copy the token
+   (`kilo_irp_<service>_...`). It is shown once.
    - Each admin can hold up to **2 active tokens per service**.
 
 ## 2. Save the token locally
@@ -72,7 +73,7 @@ codes:
 | Area | Location |
 |---|---|
 | Bot skill (post-setup usage) | `services/internal-read-proxy/SKILL.md` |
-| API contracts, paths, limits, and error schemas | `packages/sts-contracts/src/internal-read-proxy.ts` |
+| API contracts, paths, allowlists, and limits | `packages/sts-contracts/src/internal-read-proxy.ts`, `packages/sts-contracts/src/internal-read-proxy-{axiom,sentry,r2,analytics-engine}.ts` |
 | R2 bucket catalog | `packages/sts-contracts/src/internal-read-proxy-r2-buckets.ts` |
 | CLI entrypoint and per-service commands | `scripts/kilo-read.mjs`, `scripts/kilo-read/` |
 | Worker routing, auth, and service backends | `services/internal-read-proxy/src/routes.ts`, `services/internal-read-proxy/src/{db,axiom,sentry,r2,analytics-engine}/` |

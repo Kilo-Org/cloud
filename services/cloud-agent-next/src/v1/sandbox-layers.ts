@@ -26,13 +26,14 @@ import {
 import type { ControlPlaneWorkspaceRoot } from '../shared/control-plane-protocol.js';
 import {
   environmentWorkspace,
-  environmentWorkspaceDirectory,
   ISOLATED_CONTAINER_WORKSPACE_PATH,
 } from '../shared/environment-workspace.js';
 import type { V1Provider, V1ResolvedPlacement, V1Size } from './admission.js';
 import { PROVIDER_SIZES } from './admission.js';
 import { conflict, forbidden, invalid, unavailable } from './errors.js';
 import type { Env } from '../types.js';
+import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
+import { getWorktreeWorkspacePath } from '../workspace.js';
 
 /** One repository a caller names on a create, before it is resolved. */
 export type SandboxRepositoryInput = {
@@ -69,6 +70,8 @@ export type SandboxLayerDeps = {
 };
 
 export type SandboxLayerInput = {
+  /** The workspace identity whose directory a non-environment sandbox uses. */
+  worktreeId: CloudAgentWorktreeId;
   provider?: V1Provider;
   size?: V1Size;
   /** The already adopted placement of a workspace that must not be re-placed. */
@@ -443,8 +446,15 @@ export async function resolveSandboxLayers(
   }
   for (const source of sources) supportedPlatform(source);
 
+  // A caller that pins the placement, or names a provider or a size, has placed
+  // the sandbox. The environment's saved allocation is a default for callers
+  // that name neither, so an allocation this API cannot express never overrides
+  // an explicit placement or pair. A start or an adopted retry passes only the
+  // pinned placement, so it must never translate the saved allocation.
+  const explicitPlacement =
+    input.placement !== undefined || input.provider !== undefined || input.size !== undefined;
   const savedPlacement =
-    environment?.environment.sandboxAllocation == null
+    explicitPlacement || environment?.environment.sandboxAllocation == null
       ? undefined
       : placementOfSavedAllocation(environment.environment.sandboxAllocation);
   const provider = input.provider ?? savedPlacement?.provider;
@@ -463,25 +473,30 @@ export async function resolveSandboxLayers(
       'A multi-repository environment cannot run on the shared sandbox'
     );
   }
-  const networkSecrets = environment?.environment.layer.networkSecrets;
+  const profile = await resolveProfile(deps, input, environment?.environment);
+  // The provider stores the final merged secrets: a profile may add a secret or
+  // override the environment's representation. Validate before any registration.
   const secretError = networkSecretProviderError(
     placement.provider === 'kilo-managed'
       ? 'cloudflare-containers'
       : placement.provider === 'aws-ec2'
         ? 'aws-ec2'
         : 'vercel',
-    networkSecrets
+    profile?.networkSecrets
   );
   if (secretError !== null) throw invalid('invalid_network_secrets', secretError);
 
-  const profile = await resolveProfile(deps, input, environment?.environment);
   const resolved = await resolveRepositories(deps, sources);
 
   let environmentReference: SessionEnvironmentReference | null = null;
-  let directory = environmentWorkspaceDirectory({
-    sessionDirectory: ISOLATED_CONTAINER_WORKSPACE_PATH,
-    environment: undefined,
-  });
+  // Adoption requires the identity-derived worktree path for a sandbox that
+  // does not run an environment. An environment sandbox uses the build layout
+  // below, which is where its snapshot checks out.
+  let directory = getWorktreeWorkspacePath(
+    deps.principal.orgId ?? undefined,
+    deps.principal.userId,
+    input.worktreeId
+  );
   let roots: ControlPlaneWorkspaceRoot[] | null = null;
   let environmentSetupCommandCount = 0;
   if (environment !== undefined) {

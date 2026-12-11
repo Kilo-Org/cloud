@@ -19,6 +19,8 @@ import { V1Failure } from './errors.js';
 const OWNER = { type: 'user' as const, id: 'user-1' };
 const ENVIRONMENT_ID = '11111111-1111-4111-8111-111111111111';
 const PROFILE_ID = '22222222-2222-4222-8222-222222222222';
+const WORKTREE_ID = 'worktree_33333333-3333-4333-8333-333333333333';
+const WORKTREE_DIRECTORY = `/workspace/user-1/worktrees/${WORKTREE_ID}`;
 
 const managedPlacement: V1ResolvedPlacement = {
   provider: 'kilo-managed',
@@ -157,7 +159,12 @@ function deps(overrides: Partial<SandboxLayerDeps> = {}): SandboxLayerDeps {
             binding: { kind: 'cloudflare-containers' as const },
           }
         : managedPlacement,
-    mergeProfile: async () => mergedProfile,
+    mergeProfile: async (args: MergeProfileConfigurationArgs) => ({
+      ...mergedProfile,
+      ...(args.environment?.networkSecrets === undefined
+        ? {}
+        : { networkSecrets: args.environment.networkSecrets }),
+    }),
     resolveGitCredential: async () => 'git-token',
     resolveDefaultBranch: async () => 'trunk',
     decryptSecrets: async () => ({ SERVICE_TOKEN: 'decrypted' }),
@@ -169,6 +176,7 @@ describe('one environment-backed sandbox', () => {
   it('resolves the repository, the snapshot layout, the variables and the egress policy', async () => {
     const mergeProfile = vi.fn(async (_args: MergeProfileConfigurationArgs) => mergedProfile);
     const layers = await resolveSandboxLayers(deps({ mergeProfile }), {
+      worktreeId: WORKTREE_ID,
       environmentId: ENVIRONMENT_ID,
     });
 
@@ -216,7 +224,10 @@ describe('one environment-backed sandbox', () => {
           binding: { kind: 'cloudflare-containers' },
         }),
       }),
-      { environmentId: ENVIRONMENT_ID }
+      {
+        worktreeId: WORKTREE_ID,
+        environmentId: ENVIRONMENT_ID,
+      }
     );
 
     expect(layers).toMatchObject({
@@ -256,6 +267,7 @@ describe('one environment-backed sandbox', () => {
   it('applies a branch override only to a repository the environment contains', async () => {
     const resolveDefaultBranch = vi.fn(async () => 'trunk');
     const layers = await resolveSandboxLayers(deps({ resolveDefaultBranch }), {
+      worktreeId: WORKTREE_ID,
       environmentId: ENVIRONMENT_ID,
       repositories: [{ platform: 'github', fullName: 'acme/widgets', branch: 'release' }],
     });
@@ -269,6 +281,7 @@ describe('one environment-backed sandbox', () => {
 
   it('refuses a repository the environment does not contain', async () => {
     const failure = await resolveSandboxLayers(deps(), {
+      worktreeId: WORKTREE_ID,
       environmentId: ENVIRONMENT_ID,
       repositories: [{ platform: 'github', fullName: 'acme/other' }],
     }).catch((error: unknown) => error);
@@ -299,6 +312,7 @@ describe('one environment-backed sandbox', () => {
       ],
     };
     const failure = await resolveSandboxLayers(deps({ loadEnvironment: async () => bitbucket }), {
+      worktreeId: WORKTREE_ID,
       environmentId: ENVIRONMENT_ID,
     }).catch((error: unknown) => error);
     expect(failure).toMatchObject({ status: 400, code: 'unsupported_repository_platform' });
@@ -309,11 +323,43 @@ describe('one environment-backed sandbox', () => {
       sandboxAllocation: 'aws-ec2-8g-4vcpu',
     });
     const failure = await resolveSandboxLayers(deps({ loadEnvironment: async () => environment }), {
+      worktreeId: WORKTREE_ID,
       environmentId: ENVIRONMENT_ID,
     }).catch((error: unknown) => error);
     expect(failure).toMatchObject({
       status: 400,
       code: 'unsupported_environment_allocation',
+    });
+
+    // An explicit provider and size are the caller's placement: the unusable
+    // saved allocation cannot override them.
+    const resolvePlacement = vi.fn(async () => awsPlacement);
+    const layers = await resolveSandboxLayers(
+      deps({ loadEnvironment: async () => environment, resolvePlacement }),
+      {
+        worktreeId: WORKTREE_ID,
+        environmentId: ENVIRONMENT_ID,
+        provider: 'aws-ec2',
+        size: 'small',
+      }
+    );
+    expect(resolvePlacement).toHaveBeenCalledWith({ provider: 'aws-ec2', size: 'small' });
+    expect(layers.provider).toBe('aws-ec2');
+  });
+
+  it('uses a pinned placement even when the saved allocation is unmapped', async () => {
+    const environment = oneRepositoryEnvironment({
+      sandboxAllocation: 'aws-ec2-8g-4vcpu',
+    });
+    const layers = await resolveSandboxLayers(deps({ loadEnvironment: async () => environment }), {
+      worktreeId: WORKTREE_ID,
+      environmentId: ENVIRONMENT_ID,
+      placement: managedPlacement,
+    });
+    expect(layers).toMatchObject({
+      provider: 'kilo-managed',
+      allocation: 'cloudflare-containers-standard-3',
+      binding: { kind: 'cloudflare-containers' },
     });
   });
 
@@ -332,7 +378,10 @@ describe('one environment-backed sandbox', () => {
     };
     const failure = await resolveSandboxLayers(
       deps({ loadEnvironment: async () => multiRepositoryEnvironment(networkSecrets) }),
-      { environmentId: ENVIRONMENT_ID }
+      {
+        worktreeId: WORKTREE_ID,
+        environmentId: ENVIRONMENT_ID,
+      }
     ).catch((error: unknown) => error);
     expect(failure).toMatchObject({ status: 400, code: 'invalid_network_secrets' });
 
@@ -341,9 +390,79 @@ describe('one environment-backed sandbox', () => {
         loadEnvironment: async () => multiRepositoryEnvironment(networkSecrets),
         resolvePlacement: async () => awsPlacement,
       }),
-      { environmentId: ENVIRONMENT_ID }
+      {
+        worktreeId: WORKTREE_ID,
+        environmentId: ENVIRONMENT_ID,
+      }
     );
     expect(layers.provider).toBe('aws-ec2');
+  });
+
+  it('refuses a network secret the profile adds that the provider cannot store', async () => {
+    const awsRef: NetworkSecrets = {
+      PROFILE_TOKEN: {
+        allowedHosts: ['api.example.com'],
+        locations: ['header'],
+        aws: {
+          installation: '44444444-4444-4444-8444-444444444444',
+          parameter:
+            '/kilo/44444444-4444-4444-8444-444444444444/secrets/55555555-5555-4555-8555-555555555555',
+          version: 1,
+        },
+      },
+    };
+    const failure = await resolveSandboxLayers(
+      deps({
+        mergeProfile: async () => ({ ...mergedProfile, networkSecrets: awsRef }),
+      }),
+      {
+        worktreeId: WORKTREE_ID,
+        environmentId: ENVIRONMENT_ID,
+        profileId: PROFILE_ID,
+      }
+    ).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ status: 400, code: 'invalid_network_secrets' });
+  });
+
+  it("uses the profile's override of an environment network secret", async () => {
+    const storedEnvironment: NetworkSecrets = {
+      NPM_TOKEN: {
+        allowedHosts: ['registry.npmjs.org'],
+        locations: ['header'],
+        envelope: {
+          encryptedData: 'data',
+          encryptedDEK: 'dek',
+          algorithm: 'rsa-aes-256-gcm',
+          version: 1,
+        },
+      },
+    };
+    const overridden: NetworkSecrets = {
+      NPM_TOKEN: {
+        allowedHosts: ['registry.npmjs.org'],
+        locations: ['header'],
+        aws: {
+          installation: '55555555-5555-4555-8555-555555555555',
+          parameter:
+            '/kilo/55555555-5555-4555-8555-555555555555/secrets/66666666-6666-4666-8666-666666666666',
+          version: 1,
+        },
+      },
+    };
+    const environment = multiRepositoryEnvironment(storedEnvironment);
+    const layers = await resolveSandboxLayers(
+      deps({
+        loadEnvironment: async () => environment,
+        mergeProfile: async () => ({ ...mergedProfile, networkSecrets: overridden }),
+        resolvePlacement: async () => awsPlacement,
+      }),
+      {
+        worktreeId: WORKTREE_ID,
+        environmentId: ENVIRONMENT_ID,
+      }
+    );
+    expect(layers.provider).toBe('aws-ec2');
+    expect(layers.networkSecrets).toEqual(overridden);
   });
 
   it('refuses an allowlist and required hosts above the shared cap', async () => {
@@ -353,6 +472,7 @@ describe('one environment-backed sandbox', () => {
       egressRequiredHosts: ['required.example.com'],
     });
     const failure = await resolveSandboxLayers(deps({ loadEnvironment: async () => environment }), {
+      worktreeId: WORKTREE_ID,
       environmentId: ENVIRONMENT_ID,
     }).catch((error: unknown) => error);
     expect(failure).toMatchObject({ status: 400, code: 'egress_allowlist_too_large' });
@@ -360,6 +480,7 @@ describe('one environment-backed sandbox', () => {
 
   it('refuses an environment that does not belong to the caller', async () => {
     const failure = await resolveSandboxLayers(deps({ loadEnvironment: async () => null }), {
+      worktreeId: WORKTREE_ID,
       environmentId: ENVIRONMENT_ID,
     }).catch((error: unknown) => error);
     expect(failure).toMatchObject({ status: 403, code: 'environment_access_denied' });
@@ -368,6 +489,7 @@ describe('one environment-backed sandbox', () => {
   it('lets the caller’s provider and size win over the saved allocation', async () => {
     const resolvePlacement = vi.fn(async () => awsPlacement);
     await resolveSandboxLayers(deps({ resolvePlacement }), {
+      worktreeId: WORKTREE_ID,
       environmentId: ENVIRONMENT_ID,
       provider: 'aws-ec2',
       size: 'medium',
@@ -378,10 +500,13 @@ describe('one environment-backed sandbox', () => {
 
 describe('a profile-backed sandbox', () => {
   it('resolves a blank sandbox with the profile variables and no repository', async () => {
-    const layers = await resolveSandboxLayers(deps(), { profileId: PROFILE_ID });
+    const layers = await resolveSandboxLayers(deps(), {
+      worktreeId: WORKTREE_ID,
+      profileId: PROFILE_ID,
+    });
     expect(layers).toMatchObject({
       mode: 'blank',
-      directory: '/workspace/app',
+      directory: WORKTREE_DIRECTORY,
       profileId: PROFILE_ID,
       repositories: [],
       git: null,
@@ -399,11 +524,13 @@ describe('a profile-backed sandbox', () => {
 
   it('resolves one repository beside the profile', async () => {
     const layers = await resolveSandboxLayers(deps(), {
+      worktreeId: WORKTREE_ID,
       profileId: PROFILE_ID,
       repositories: [{ platform: 'gitlab', fullName: 'acme/widgets' }],
     });
     expect(layers).toMatchObject({
       mode: 'repository',
+      directory: WORKTREE_DIRECTORY,
       profileId: PROFILE_ID,
       repositories: [{ fullName: 'acme/widgets', branch: 'trunk' }],
       git: { url: 'https://gitlab.com/acme/widgets', platform: 'gitlab' },
@@ -413,6 +540,7 @@ describe('a profile-backed sandbox', () => {
 
   it('refuses more than one repository without an environment', async () => {
     const failure = await resolveSandboxLayers(deps(), {
+      worktreeId: WORKTREE_ID,
       repositories: [
         { platform: 'github', fullName: 'acme/one' },
         { platform: 'github', fullName: 'acme/two' },
@@ -483,6 +611,7 @@ describe('the profile merge of a sandbox resolution', () => {
   it('passes the pinned profile and the environment layer in the documented order', async () => {
     const mergeProfile = vi.fn(async (_args: MergeProfileConfigurationArgs) => mergedProfile);
     await resolveSandboxLayers(deps({ mergeProfile }), {
+      worktreeId: WORKTREE_ID,
       environmentId: ENVIRONMENT_ID,
       profileId: PROFILE_ID,
     });
@@ -505,7 +634,10 @@ describe('the profile merge of a sandbox resolution', () => {
           throw new ProfileNotFoundError(PROFILE_ID);
         },
       }),
-      { profileId: PROFILE_ID }
+      {
+        worktreeId: WORKTREE_ID,
+        profileId: PROFILE_ID,
+      }
     ).catch((error: unknown) => error);
     expect(failure).toMatchObject({ status: 403, code: 'profile_access_denied' });
   });

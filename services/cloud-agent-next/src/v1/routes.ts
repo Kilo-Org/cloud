@@ -978,6 +978,23 @@ const ROUTE_REFUSALS = new Set([
   'build_container_limit_reached',
   'build_network_secrets_require_cloudflare',
   'build_network_secret_configuration_invalid',
+  // Sandbox refusals: an environment, profile or placement that cannot serve this request.
+  'environment_access_denied',
+  'environment_not_ready',
+  'environment_unavailable',
+  'environment_changed',
+  'environment_secret_protection_unavailable',
+  'environment_secrets_unavailable',
+  'profile_access_denied',
+  'profile_unavailable',
+  'repositories_not_in_environment',
+  'unsupported_environment_allocation',
+  'unsupported_repository_platform',
+  'unsupported_repositories',
+  'unsupported_allocation',
+  'invalid_network_secrets',
+  'egress_allowlist_too_large',
+  'workspace_conflict',
 ]);
 
 function handleFailure(routeId: V1RouteId, error: unknown): Response {

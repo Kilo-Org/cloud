@@ -321,6 +321,46 @@ function assertLayersMatchAdopted(spec: WorkspaceSpecPayload, layers: SandboxLay
   }
 }
 
+/**
+ * The persisted workspace record of one resolved layer set. The one owner of the
+ * spec shape, so a repeat create, a start and the create route all describe the
+ * same workspace.
+ */
+export function workspaceSpecFor(input: {
+  owner: { userId: string; orgId: string | null };
+  layers: SandboxLayers;
+  label: string | null;
+  idleTimeoutSeconds: number | undefined;
+}): WorkspaceSpecPayload {
+  const { owner, layers } = input;
+  return {
+    mode: layers.mode,
+    directory: layers.directory,
+    owner,
+    provider: layers.provider,
+    providerBinding: layers.binding,
+    allocation: layers.allocation,
+    payer:
+      owner.orgId === null ? { type: 'user', id: owner.userId } : { type: 'org', id: owner.orgId },
+    placement: {
+      provider: layers.provider,
+      ...(layers.egressMode === undefined
+        ? {}
+        : {
+            egressMode: layers.egressMode,
+            egressAllowlist: layers.egressAllowlist ?? [],
+          }),
+    },
+    repositories: layers.repositories,
+    environment: layers.environment,
+    environmentSetupCommandCount: layers.environmentSetupCommandCount,
+    environmentId: layers.environment?.environmentId ?? null,
+    profileId: layers.profileId,
+    label: input.label,
+    idleTimeoutMs: input.idleTimeoutSeconds === undefined ? null : input.idleTimeoutSeconds * 1000,
+  };
+}
+
 export type CreateSandboxInput = {
   sandboxId?: string;
   repositories?: Array<{
@@ -393,6 +433,7 @@ export async function createSandbox(
     const requestedProvider = pinnedProvider ?? input.provider;
     layers = await withTimeout(
       resolveSandboxLayers(sandboxLayerDeps(env, auth), {
+        worktreeId,
         ...(requestedProvider === undefined ? {} : { provider: requestedProvider }),
         ...(input.size === undefined ? {} : { size: input.size }),
         ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
@@ -416,35 +457,12 @@ export async function createSandbox(
         details: { reason: registered.code },
       });
     }
-    spec = {
-      mode: layers.mode,
-      directory: layers.directory,
+    spec = workspaceSpecFor({
       owner,
-      provider: layers.provider,
-      providerBinding: layers.binding,
-      allocation: layers.allocation,
-      payer:
-        owner.orgId === null
-          ? { type: 'user', id: owner.userId }
-          : { type: 'org', id: owner.orgId },
-      placement: {
-        provider: layers.provider,
-        ...(layers.egressMode === undefined
-          ? {}
-          : {
-              egressMode: layers.egressMode,
-              egressAllowlist: layers.egressAllowlist ?? [],
-            }),
-      },
-      repositories: layers.repositories,
-      environment: layers.environment,
-      environmentSetupCommandCount: layers.environmentSetupCommandCount,
-      environmentId: layers.environment?.environmentId ?? null,
-      profileId: layers.profileId,
+      layers,
       label: input.label ?? null,
-      idleTimeoutMs:
-        input.idleTimeoutSeconds === undefined ? null : input.idleTimeoutSeconds * 1000,
-    };
+      idleTimeoutSeconds: input.idleTimeoutSeconds,
+    });
     const result = await withTimeout(
       control.adoptWorkspace({
         workspaceId: worktreeId,
@@ -478,6 +496,7 @@ export async function createSandbox(
     if (layers === null) {
       layers = await withTimeout(
         resolveSandboxLayers(sandboxLayerDeps(env, auth), {
+          worktreeId,
           placement: {
             provider: spec.provider,
             allocation: sandboxAllocationSchema.parse(spec.allocation),
@@ -811,6 +830,45 @@ export async function startSandbox(
   await assertWorkspaceEntitled(env, auth.principal, handle.runtime?.workspace ?? null);
   if (handle.status === 'running' || handle.status === 'starting') {
     return { generation: crypto.randomUUID(), status: handle.status };
+  }
+  const workspace = handle.runtime?.workspace ?? null;
+  const pinnedSpec = workspace?.spec ?? null;
+  // An environment- or profile-backed workspace owns configuration the persisted
+  // preparation strips (variables and decrypted secrets) and credentials for
+  // every root. Rebuild the preparation from its pinned layers instead of waking
+  // on the stripped record, so a fresh disk runs its setup and start commands
+  // with the values its create recorded. Other sandboxes keep the wake path.
+  if (
+    workspace !== null &&
+    pinnedSpec !== null &&
+    (pinnedSpec.environmentId !== null || pinnedSpec.profileId !== null)
+  ) {
+    const worktreeId = cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId);
+    const layers = await withTimeout(
+      resolveSandboxLayers(sandboxLayerDeps(env, auth), {
+        worktreeId,
+        placement: {
+          provider: pinnedSpec.provider,
+          allocation: sandboxAllocationSchema.parse(pinnedSpec.allocation),
+          binding: SandboxProviderBindingSchema.parse(pinnedSpec.providerBinding),
+        },
+        ...(pinnedSpec.environmentId === null ? {} : { environmentId: pinnedSpec.environmentId }),
+        ...(pinnedSpec.profileId === null ? {} : { profileId: pinnedSpec.profileId }),
+        repositories: pinnedSpec.repositories.map(repository => ({
+          platform: adoptedRepositoryPlatform(pinnedSpec, handle.row.gitUrl),
+          fullName: repository.fullName,
+          ...(repository.branch === undefined ? {} : { branch: repository.branch }),
+        })),
+      })
+    );
+    assertLayersMatchAdopted(pinnedSpec, layers);
+    const result = await withTimeout(
+      handle.control.wakeWorkspaceSandbox(
+        preparePlanFor({ worktreeId, layers, specRevision: workspace.specRevision })
+      )
+    );
+    if (result.error !== undefined) throw startFailure(result.error);
+    return { generation: result.generation, status: 'starting' };
   }
   let result = await handle.control.wakeWorkspaceSandbox({});
   if (result.error?.code === 'credential_expired') {

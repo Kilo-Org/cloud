@@ -3,15 +3,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import type * as WorktreeDeletionModule from '../router/handlers/worktree-deletion.js';
 import type * as AdmissionModule from './admission.js';
+import type * as SandboxLayersModule from './sandbox-layers.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import type { V1WorkspaceSummary } from './workspace-peer.js';
-import { deleteSandbox, startOutcome, type SandboxHandle } from './workspaces.js';
+import { deleteSandbox, startOutcome, startSandbox, type SandboxHandle } from './workspaces.js';
 import {
   deleteWorktreeResources,
   WORKTREE_DELETION_PENDING,
 } from '../router/handlers/worktree-deletion.js';
 import { loadWorkspaceForOwner } from './admission.js';
+import { resolveSandboxLayers, type SandboxLayers } from './sandbox-layers.js';
 
 vi.mock('../router/handlers/worktree-deletion.js', async importOriginal => ({
   ...(await importOriginal<typeof WorktreeDeletionModule>()),
@@ -21,6 +23,11 @@ vi.mock('../router/handlers/worktree-deletion.js', async importOriginal => ({
 vi.mock('./admission.js', async importOriginal => ({
   ...(await importOriginal<typeof AdmissionModule>()),
   loadWorkspaceForOwner: vi.fn(),
+}));
+
+vi.mock('./sandbox-layers.js', async importOriginal => ({
+  ...(await importOriginal<typeof SandboxLayersModule>()),
+  resolveSandboxLayers: vi.fn(),
 }));
 
 const workspaceId = 'worktree_00000000-0000-4000-8000-000000000001';
@@ -146,6 +153,163 @@ describe('the one readiness outcome of a start attempt', () => {
       status: 403,
       code: 'quota_exceeded',
     });
+  });
+});
+
+const environmentId = '44444444-4444-4444-8444-444444444444';
+
+const environment = {
+  environmentId,
+  owner: { type: 'user' as const, id: 'user-1' },
+  configurationRevision: 1,
+  repository: { platform: 'github' as const, repoFullName: 'o/r' },
+};
+
+type PinnedSpecOverrides = {
+  mode?: 'blank' | 'repository' | 'environment';
+  environmentId?: string | null;
+  profileId?: string | null;
+};
+
+function pinnedSpec(overrides: PinnedSpecOverrides = {}): WorkspaceSpecRecord['spec'] {
+  return {
+    mode: overrides.mode ?? 'environment',
+    directory: '/workspace/app',
+    owner: { userId: 'user-1', orgId: null },
+    provider: 'kilo-managed',
+    providerBinding: { kind: 'cloudflare-containers' },
+    allocation: 'cloudflare-containers-standard-3',
+    payer: { type: 'user', id: 'user-1' },
+    placement: {},
+    repositories: [{ fullName: 'o/r', branch: 'main' }],
+    environment,
+    environmentSetupCommandCount: 0,
+    environmentId: overrides.environmentId === undefined ? environmentId : overrides.environmentId,
+    profileId: overrides.profileId === undefined ? null : overrides.profileId,
+    label: null,
+    idleTimeoutMs: null,
+  };
+}
+
+function layers(): SandboxLayers {
+  return {
+    mode: 'environment',
+    directory: '/workspace/app',
+    provider: 'kilo-managed',
+    allocation: 'cloudflare-containers-standard-3',
+    binding: { kind: 'cloudflare-containers' },
+    environment,
+    environmentSetupCommandCount: 0,
+    profileId: null,
+    repositories: [{ fullName: 'o/r', branch: 'main' }],
+    git: { url: 'https://github.com/o/r', platform: 'github' },
+    roots: null,
+    env: { API_URL: 'https://api.example.com' },
+    networkSecrets: undefined,
+    setupCommands: ['pnpm install'],
+    startCommands: ['pnpm start'],
+    launchCredential: 'git-token',
+    hostCredentials: [],
+  };
+}
+
+function startHandle(
+  spec: WorkspaceSpecRecord['spec'],
+  wake: ReturnType<typeof vi.fn>
+): SandboxHandle {
+  return {
+    row: {
+      worktreeId: workspaceId,
+      userId: 'user-1',
+      orgId: null,
+      runtimeLocations: [],
+      gitUrl: 'https://github.com/o/r',
+      gitBranch: 'main',
+      deletionStartedAt: null,
+      deletionCompletedAt: null,
+      createdAt: '2026-12-10T00:00:00.000Z',
+      updatedAt: '2026-12-10T00:00:00.000Z',
+    },
+    control: { wakeWorkspaceSandbox: wake } as unknown as SandboxHandle['control'],
+    status: 'stopped',
+    sandboxId: 'ses' as SandboxHandle['sandboxId'],
+    runtime: {
+      status: 'sleeping',
+      workspace: {
+        workspaceId,
+        contract: 'sandbox_v1',
+        harness: 'kilo2',
+        origin: null,
+        idleTimeoutMs: null,
+        spec,
+        prepareSpecJson: null,
+        specRevision: 1,
+        desiredState: 'ready',
+        allocationGeneration: null,
+        prepareAttempt: 0,
+        prepareDeadlineAt: null,
+        readyGeneration: null,
+        setupExecutedGeneration: null,
+        lastError: null,
+        updatedAt: 0,
+      },
+    },
+    summaryUnavailable: false,
+  };
+}
+
+describe('starting a pinned environment or profile workspace', () => {
+  const managedEnv = { SANDBOX_V1_MANAGED_COMPUTE_IDS: 'user-1' } as Env;
+
+  beforeEach(() => {
+    vi.mocked(resolveSandboxLayers).mockReset();
+  });
+
+  it('rebuilds the preparation from the pinned layers instead of the stripped record', async () => {
+    vi.mocked(resolveSandboxLayers).mockResolvedValue(layers());
+    const wake = vi.fn(async () => ({ generation: 'generation-1', preparing: true }));
+
+    await expect(startSandbox(managedEnv, auth, startHandle(pinnedSpec(), wake))).resolves.toEqual({
+      generation: 'generation-1',
+      status: 'starting',
+    });
+
+    expect(resolveSandboxLayers).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        worktreeId: workspaceId,
+        environmentId,
+        placement: {
+          provider: 'kilo-managed',
+          allocation: 'cloudflare-containers-standard-3',
+          binding: { kind: 'cloudflare-containers' },
+        },
+        repositories: [{ platform: 'github', fullName: 'o/r', branch: 'main' }],
+      })
+    );
+    expect(wake).toHaveBeenCalledWith({
+      spec: expect.objectContaining({
+        mode: 'environment',
+        directory: '/workspace/app',
+        env: { API_URL: 'https://api.example.com' },
+        startCommands: ['pnpm start'],
+        setupCommands: ['pnpm install'],
+        branch: 'main',
+      }),
+      credentials: expect.objectContaining({
+        git: { token: 'git-token', platform: 'github' },
+      }),
+    });
+  });
+
+  it('keeps the existing wake path for a plain sandbox', async () => {
+    const wake = vi.fn(async () => ({ generation: 'generation-2', preparing: true }));
+    const plain = pinnedSpec({ mode: 'repository', environmentId: null });
+
+    await startSandbox(managedEnv, auth, startHandle(plain, wake));
+
+    expect(resolveSandboxLayers).not.toHaveBeenCalled();
+    expect(wake).toHaveBeenCalledWith({});
   });
 });
 

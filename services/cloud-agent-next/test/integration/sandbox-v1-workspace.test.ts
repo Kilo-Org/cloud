@@ -15,6 +15,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { buildControlPlaneSessionRegistration } from '../../src/control-plane/session/registration.js';
 import { chatMetadata } from '../../src/v1/chats.js';
+import { resolveSandboxLayers, type SandboxLayerDeps } from '../../src/v1/sandbox-layers.js';
+import { workspaceSpecFor } from '../../src/v1/workspaces.js';
 import { buildControlPlaneSandboxSelection } from '../../src/session/control-plane-session-input.js';
 import {
   liveSandboxProcesses,
@@ -1118,6 +1120,111 @@ describe('sandbox v1 workspace spec', () => {
     wrapper.close();
   });
 
+  it('attaches a chat on a self-hosted GitLab environment with its own clone URL', async () => {
+    const cloneUrl = 'https://gitlab.example.com/group/project.git';
+    const environment = {
+      environmentId: '88888888-8888-4888-8888-888888888888',
+      owner: { type: 'user' as const, id: USER_ID },
+      configurationRevision: 1,
+      repository: { platform: 'gitlab' as const, cloneUrl },
+    };
+    const workspaceSpec = spec({
+      mode: 'environment',
+      directory: '/workspace/app',
+      repositories: [{ fullName: 'group/project', branch: 'trunk' }],
+      environment,
+      environmentId: environment.environmentId,
+    });
+    const { stub, provider } = await adoptedStub(workspaceSpec, {
+      GIT_TOKEN_SERVICE: {
+        issueGitLabSessionCapability: async () => ({
+          success: true as const,
+          capability: 'kgl2.synthetic',
+          instanceOrigin: 'https://gitlab.example.com',
+          instanceHost: 'gitlab.example.com',
+          projectPath: 'group/project',
+          integrationId: '99999999-9999-4999-8999-999999999999',
+          authType: 'oauth' as const,
+          identity: { accountId: 'account-1', accountLogin: null },
+          source: { type: 'integration' as const },
+          glabIsOAuth2: true,
+        }),
+      },
+    });
+    const { wrapper } = await prepareToReady(
+      stub,
+      provider,
+      'wr_new',
+      false,
+      {
+        ...prepareSpec,
+        directory: '/workspace/app',
+        mode: 'environment',
+        git: { url: cloneUrl, platform: 'gitlab' },
+        branch: 'trunk',
+      },
+      {
+        sessionId: prepareSpec.sessionId,
+        git: { token: 'gitlab-token', platform: 'gitlab' },
+      }
+    );
+    const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    await runInDurableObject(stub, async instance => {
+      const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
+        userId: USER_ID,
+        kiloSessionId,
+      }));
+      Object.assign(instance, {
+        sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
+      });
+    });
+    const sandboxId = 'ses-0123456789abcdef';
+    const metadata = chatMetadata({
+      auth: { principal: { userId: USER_ID, orgId: null } } as never,
+      handle: {
+        row: {
+          worktreeId: WORKSPACE_ID,
+          userId: USER_ID,
+          orgId: null,
+          runtimeLocations: [],
+          gitUrl: cloneUrl,
+          gitBranch: 'trunk',
+          deletionStartedAt: null,
+          deletionCompletedAt: null,
+          createdAt: '2026-12-10T00:00:00.000Z',
+          updatedAt: '2026-12-10T00:00:00.000Z',
+        },
+        control: {} as never,
+        status: 'running',
+        sandboxId: sandboxId as never,
+        runtime: null,
+        summaryUnavailable: false,
+      },
+      spec: workspaceSpec,
+      cloudAgentSessionId: 'workspace_55555555-5555-4555-8555-555555555555',
+      kiloSessionId,
+      runtimeAuth: { kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } as never,
+      model: 'kilo/test',
+      environment,
+    });
+    expect(metadata.repository).toEqual({
+      type: 'gitlab',
+      url: cloneUrl,
+      upstreamBranch: 'trunk',
+    });
+    const registration = buildControlPlaneSessionRegistration(
+      metadata,
+      buildControlPlaneSandboxSelection(metadata, env as never, sandboxId as never)
+    );
+    await expect(stub.prepare(registration)).resolves.toMatchObject({ state: 'preparing' });
+    const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
+    expect(frame).toMatchObject({
+      type: 'session.prepare',
+      spec: { directory: '/workspace/app' },
+    });
+    wrapper.close();
+  });
+
   it('refuses a chat that does not carry the pinned environment', async () => {
     const workspaceSpec = spec({
       mode: 'environment',
@@ -1174,6 +1281,112 @@ describe('sandbox v1 workspace spec', () => {
     await expect(stub.prepare(registration)).resolves.toMatchObject({
       state: 'failed',
       reason: 'invalid_configuration',
+    });
+    wrapper.close();
+  });
+
+  it('adopts route-produced plain and profile-only specs at the worktree directory', async () => {
+    const owner = { userId: USER_ID, orgId: null };
+    const profileId = '22222222-2222-4222-8222-222222222222';
+    const fakeDeps = (): SandboxLayerDeps => ({
+      principal: owner,
+      loadEnvironment: async () => {
+        throw new Error('no environment in this fixture');
+      },
+      resolvePlacement: async () => ({
+        provider: 'kilo-managed' as const,
+        allocation: 'cloudflare-containers-standard-3' as const,
+        binding: { kind: 'cloudflare-containers' as const },
+      }),
+      mergeProfile: async () => ({ resolvedProfileId: profileId, envVars: { PROFILE_VAR: 'x' } }),
+      resolveGitCredential: async () => 'git-token',
+      resolveDefaultBranch: async () => 'trunk',
+      decryptSecrets: async () => ({}),
+    });
+    const blankWorktree = 'worktree_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const profileWorktree = 'worktree_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const cases = [
+      {
+        workspaceId: blankWorktree,
+        sandboxId: 'sbx__v1_adopt_blank',
+        layers: await resolveSandboxLayers(fakeDeps(), {
+          worktreeId: blankWorktree,
+        }),
+      },
+      {
+        workspaceId: profileWorktree,
+        sandboxId: 'sbx__v1_adopt_profile',
+        layers: await resolveSandboxLayers(fakeDeps(), {
+          worktreeId: profileWorktree,
+          profileId,
+        }),
+      },
+    ];
+    for (const item of cases) {
+      const spec = workspaceSpecFor({
+        owner,
+        layers: item.layers,
+        label: null,
+        idleTimeoutSeconds: undefined,
+      });
+      expect(spec.directory).toBe(`/workspace/${USER_ID}/worktrees/${item.workspaceId}`);
+      const stub = sandboxNamespace.getByName(item.sandboxId);
+      await expect(
+        stub.adoptWorkspace({
+          workspaceId: item.workspaceId,
+          contract: 'sandbox_v1',
+          origin: 'sandbox-v1',
+          spec,
+        })
+      ).resolves.toMatchObject({ specRevision: 1 });
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.spec.directory).toBe(
+        spec.directory
+      );
+    }
+  });
+
+  it('wakes an environment workspace from a rebuilt preparation with its variables', async () => {
+    const environment = {
+      environmentId: '77777777-7777-4777-8777-777777777777',
+      owner: { type: 'user' as const, id: USER_ID },
+      configurationRevision: 1,
+      repository: { platform: 'github' as const, repoFullName: 'acme/widgets' },
+    };
+    const { stub, provider } = await adoptedStub({
+      mode: 'environment',
+      directory: '/workspace/app',
+      repositories: [{ fullName: 'acme/widgets', branch: 'trunk' }],
+      environment,
+      environmentId: environment.environmentId,
+    });
+    const preparation = {
+      ...prepareSpec,
+      directory: '/workspace/app',
+      mode: 'environment' as const,
+      git: { url: 'https://github.com/acme/widgets', platform: 'github' as const },
+      branch: 'trunk',
+      env: { API_URL: 'https://api.example.com' },
+      startCommands: ['pnpm start'],
+    };
+    await expect(
+      stub.wakeWorkspaceSandbox({
+        spec: preparation,
+        credentials: {
+          sessionId: prepareSpec.sessionId,
+          git: { token: 'wake-token', platform: 'github' },
+        },
+      })
+    ).resolves.toMatchObject({ preparing: true });
+    const { wrapper, allocationId } = await connect(provider);
+    await wrapper.hello({ wrapperId: 'wr_wake', allocationId, sandboxV1: true });
+    const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
+    expect(frame).toMatchObject({
+      type: 'sandbox.prepare',
+      spec: {
+        directory: '/workspace/app',
+        env: { API_URL: 'https://api.example.com' },
+        startCommands: ['pnpm start'],
+      },
     });
     wrapper.close();
   });

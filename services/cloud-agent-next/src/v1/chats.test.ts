@@ -283,7 +283,12 @@ describe('the metadata of a chat on a pinned sandbox', () => {
     expect(metadata.profile?.envVars).toEqual({ API_URL: 'https://api.example.com' });
     expect(metadata.profile?.encryptedSecrets).toHaveProperty('SERVICE_TOKEN');
     expect(metadata.profile?.networkSecrets).toHaveProperty('NPM_TOKEN');
-    expect(metadata.repository).toBeUndefined();
+    // The pinned environment's first member is the launch repository.
+    expect(metadata.repository).toEqual({
+      type: 'github',
+      repo: 'acme/web',
+      upstreamBranch: 'trunk',
+    });
     expect(metadata.workspace).toMatchObject({
       workspacePath: '/workspace',
       egressMode: 'allowlist',

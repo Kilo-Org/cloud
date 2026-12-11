@@ -463,6 +463,9 @@ it('creates a blank sandbox from a profile alone', async () => {
     profileId: profile.id,
     repositories: [],
   });
+  // Adoption requires the identity-derived worktree path for a non-environment
+  // sandbox; the environment layout would be refused by the Durable Object.
+  expect(adoptedSpec().directory).toMatch(/^\/workspace\/.+\/worktrees\/worktree_[0-9a-f-]{36}$/);
   const prepared = preparedSpec();
   expect(prepared.spec).toMatchObject({ mode: 'blank', env: { PROFILE_ONLY: 'profile-value' } });
   expect(prepared.spec.git).toBeUndefined();

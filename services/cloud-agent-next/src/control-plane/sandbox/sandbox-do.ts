@@ -13299,10 +13299,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * workspace preparation. A fresh wrapper refuses exec and files until it
    * receives `sandbox.prepare`, so a wake without it leaves a running sandbox
    * that cannot serve the workspace.
+   *
+   * A caller that holds configuration the persisted preparation deliberately
+   * omits (environment and profile variables, decrypted secrets, every root's
+   * credential) passes the rebuilt `spec`; it is validated against the stored
+   * record exactly like a first preparation.
    */
   async wakeWorkspaceSandbox(input: {
     ensure?: EnsureAllocationInput;
     credentials?: SandboxPrepareCredentials;
+    spec?: SandboxPrepareSpec;
   }): Promise<{ generation: string; preparing: boolean; error?: ControlPlaneRequestError }> {
     await this.initialized;
     const workspace = this.requireLiveWorkspace();
@@ -13323,9 +13329,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
         },
       };
     const parsed =
-      workspace.prepareSpecJson === null
+      input.spec ??
+      (workspace.prepareSpecJson === null
         ? null
-        : parsePersistedPrepareSpec(workspace.prepareSpecJson);
+        : parsePersistedPrepareSpec(workspace.prepareSpecJson));
     if (parsed === null) {
       return {
         generation: '',

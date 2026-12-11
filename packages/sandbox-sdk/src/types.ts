@@ -47,6 +47,8 @@ const sandboxInput = z.strictObject({
   provider: provider.optional(),
   size: size.optional(),
   repositories: z.array(repository).max(1).optional(),
+  environmentId: z.uuid().optional(),
+  profileId: z.uuid().optional(),
   idleTimeoutSeconds: z.int().min(60).max(1800).optional(),
   label: z.string().min(1).max(200).optional(),
 });

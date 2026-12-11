@@ -73,6 +73,49 @@ function pendingCount(pending: { questions: unknown[]; permissions: unknown[] })
   return pending.questions.length + pending.permissions.length;
 }
 
+/** The repository identity one chat's route prepares, as the session metadata records it. */
+function metadataRepository(
+  spec: WorkspaceSpecPayload,
+  row: SandboxHandle['row']
+): NonNullable<SessionMetadata['repository']> | undefined {
+  const [launch] = spec.repositories;
+  if (launch !== undefined && spec.environment !== null) {
+    const environment = spec.environment;
+    const member =
+      environment.repositories === undefined
+        ? environment.repository === undefined
+          ? undefined
+          : { identity: environment.repository, repoFullName: launch.fullName }
+        : environment.repositories.find(
+            candidate => candidate.repoFullName.toLowerCase() === launch.fullName.toLowerCase()
+          );
+    // The pinned member names its own platform and clone URL, including a
+    // self-hosted GitLab instance that the worktree URL's host cannot reveal.
+    if (member !== undefined && member.identity.platform === 'gitlab') {
+      return {
+        type: 'gitlab',
+        url: member.identity.cloneUrl,
+        ...(launch.branch === undefined ? {} : { upstreamBranch: launch.branch }),
+      };
+    }
+    if (member !== undefined && member.identity.platform === 'github') {
+      return {
+        type: 'github',
+        repo: member.repoFullName,
+        ...(launch.branch === undefined ? {} : { upstreamBranch: launch.branch }),
+      };
+    }
+  }
+  const gitUrl = row.gitUrl === null ? null : new URL(row.gitUrl);
+  if (gitUrl === null) return undefined;
+  return {
+    ...(gitUrl.hostname === 'gitlab.com'
+      ? { type: 'gitlab' as const, url: gitUrl.toString() }
+      : { type: 'github' as const, repo: gitUrl.pathname.slice(1).replace(/\.git$/, '') }),
+    ...(row.gitBranch === null ? {} : { upstreamBranch: row.gitBranch }),
+  };
+}
+
 /** Builds the grouped metadata for one chat on an existing workspace-owned sandbox. */
 export function chatMetadata(input: {
   auth: V1Auth;
@@ -92,13 +135,7 @@ export function chatMetadata(input: {
   const provider = spec.provider === 'kilo-managed' ? 'cloudflare-containers' : spec.provider;
   const allocation = sandboxAllocationSchema.parse(spec.allocation);
   const binding = SandboxProviderBindingSchema.parse(spec.providerBinding);
-  const gitUrl = row.gitUrl === null ? null : new URL(row.gitUrl);
-  const repository =
-    gitUrl === null
-      ? undefined
-      : gitUrl.hostname === 'gitlab.com'
-        ? { type: 'gitlab' as const, url: gitUrl.toString() }
-        : { type: 'github' as const, repo: gitUrl.pathname.slice(1).replace(/\.git$/, '') };
+  const repository = metadataRepository(spec, row);
   return {
     metadataSchemaVersion: 2,
     identity: {
@@ -119,14 +156,7 @@ export function chatMetadata(input: {
     },
     ...(input.environment === undefined ? {} : { environment: input.environment }),
     ...(input.profile === undefined ? {} : { profile: input.profile }),
-    ...(repository === undefined
-      ? {}
-      : {
-          repository: {
-            ...repository,
-            ...(row.gitBranch === null ? {} : { upstreamBranch: row.gitBranch }),
-          },
-        }),
+    ...(repository === undefined ? {} : { repository }),
     workspace: {
       sandboxId: input.handle.sandboxId,
       sandboxProvider: provider,

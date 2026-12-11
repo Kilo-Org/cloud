@@ -19,6 +19,7 @@ export const KILO_GITHUB_BOT_SLUGS: Record<string, true> = {
   'kilo-code': true,
   'kilo-code-bot': true,
   'kilo-code-review-bot': true,
+  'kilo-code-local-dev': true,
   kilocode: true,
 };
 
@@ -26,6 +27,7 @@ export const KILO_GITHUB_BOT_USER_IDS: Record<string, true> = {
   '240665456': true, // kiloconnect[bot]
   '242397087': true, // kiloconnect-development[bot]
   '257753004': true, // kiloconnect-lite[bot]
+  '367816113': true, // kilo-code-local-dev[bot]
 };
 
 export function normalizeGitHubLogin(login: string): string {

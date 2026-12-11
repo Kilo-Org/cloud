@@ -115,7 +115,7 @@ export async function observeWatchPrWebhook(input: {
       const now = new Date().toISOString();
       const selfActorIds =
         input.appType === 'standard'
-          ? [process.env.NODE_ENV === 'development' ? '242397087' : '240665456']
+          ? [process.env.NODE_ENV === 'development' ? '367816113' : '240665456']
           : [];
       let next =
         new Date(current.expires_at).getTime() <= Date.now()

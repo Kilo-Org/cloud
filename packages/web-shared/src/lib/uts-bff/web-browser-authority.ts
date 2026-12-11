@@ -703,15 +703,18 @@ export function browserReservationIsLive(authority: BrowserAuthority): boolean {
   );
 }
 
-function claimableReservation(action: BrowserAuthorityAction) {
+function claimableReservation(action: BrowserAuthorityAction, protectRotatedEndAll = true) {
   return or(
     isNull(web_browser_authorities.reservation_hash),
     and(
       lte(web_browser_authorities.reservation_expires_at, sql`now()`),
       // A sign-out everywhere that already rotated the pepper has not been confirmed by UTS, so
-      // only another end-all may continue it; a plain end would erase it.
+      // only another end-all may continue it; a plain end would erase it. Outside production Web
+      // has no subject-end grant, so callers may opt out to let a this-browser sign-out finish.
       action === 'end'
-        ? eq(web_browser_authorities.reservation_rotated, false)
+        ? protectRotatedEndAll
+          ? eq(web_browser_authorities.reservation_rotated, false)
+          : undefined
         : or(
             eq(web_browser_authorities.reservation_action, 'issue'),
             action === 'end_all'
@@ -830,7 +833,8 @@ export async function reserveBrowserAuthority(
   action: BrowserAuthorityAction,
   connection: DrizzleConnection = db,
   expiresAt = deadline(ISSUE_LEASE_SECONDS),
-  replaceOperation?: string
+  replaceOperation?: string,
+  protectRotatedEndAll = true
 ): Promise<boolean> {
   const [reserved] = await connection
     .update(web_browser_authorities)
@@ -849,9 +853,9 @@ export async function reserveBrowserAuthority(
         eq(web_browser_authorities.binding_hash, binding),
         eq(web_browser_authorities.generation, generation),
         replaceOperation === undefined
-          ? claimableReservation(action)
+          ? claimableReservation(action, protectRotatedEndAll)
           : or(
-              claimableReservation(action),
+              claimableReservation(action, protectRotatedEndAll),
               and(
                 eq(web_browser_authorities.reservation_hash, hash(replaceOperation)),
                 eq(web_browser_authorities.reservation_action, 'issue'),
@@ -954,7 +958,8 @@ export async function consumeBrowserContinuation(
   operation:
     | string
     | { pending: string; onClaim: (row: BrowserContinuation) => string | null } = proof,
-  replaceOperation?: string
+  replaceOperation?: string,
+  protectRotatedEndAll = true
 ): Promise<BrowserContinuation | undefined> {
   // Match deletion's user → authority → continuation lock order for owned conversions.
   const pendingOperation = typeof operation === 'string' ? operation : operation.pending;
@@ -968,7 +973,8 @@ export async function consumeBrowserContinuation(
           action ?? 'issue',
           tx,
           undefined,
-          replaceOperation
+          replaceOperation,
+          protectRotatedEndAll
         ))
       )
         return undefined;

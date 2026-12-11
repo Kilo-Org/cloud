@@ -3,7 +3,10 @@ import { POST } from './route';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { User } from '@kilocode/db/schema';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
-import { endBrowserSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  endBrowserSession,
+  readBrowserSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import {
   endUtsBrowserSessionsOf,
@@ -44,6 +47,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-outbox', () => ({
   withWebAuthorityWriter: <T>(work: (tx: DrizzleTransaction) => Promise<T>) => db.transaction(work),
   advanceUserAuthorityVersion: jest.fn(),
+  enqueueUserAuthority: jest.fn(),
   holdsWebAuthority: jest.fn(async () => false),
 }));
 let mockEnvironment = 'development';
@@ -60,6 +64,12 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
           cookies: { session: '__Host-kilo-web-session' },
         },
   endBrowserSession: jest.fn(),
+  readBrowserSession: jest.fn(async () => ({
+    status: 'active',
+    handle: 'bare',
+    binding: null,
+    session: { subject: 'old-account-fixture' },
+  })),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
@@ -330,6 +340,12 @@ describe('a bare UTS session cookie signing out everywhere', () => {
     order = [];
     jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
     jest.mocked(getUserFromAuth).mockResolvedValue(signedIn);
+    jest.mocked(readBrowserSession).mockResolvedValue({
+      status: 'active',
+      handle: 'bare',
+      binding: null,
+      session: { subject: oldUser.id },
+    } as never);
     jest.mocked(endBrowserSession).mockImplementation(async () => {
       order.push('uts');
       return { kind: 'ended', setCookies: cleared, othersEnded: true };

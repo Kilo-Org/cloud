@@ -377,7 +377,17 @@ export async function POST(request: Request): Promise<Response> {
       if (!scope.success) return refused();
       action = scope.data;
       if (action === 'end' && pendingAll) return settledAfterLoss(refused);
-      if (!(await consumeBrowserContinuation(receipt, authority, 'sign_out', action)))
+      if (
+        !(await consumeBrowserContinuation(
+          receipt,
+          authority,
+          'sign_out',
+          action,
+          receipt,
+          undefined,
+          production
+        ))
+      )
         return settledAfterLoss(refused);
     }
 

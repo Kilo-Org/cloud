@@ -65,7 +65,11 @@ async function superadminCaller(sessionId: string, user: User) {
     authViaToken: false,
     webSessionId: sessionId,
     webSessionPepper: user.web_session_pepper,
-    headersList: new Headers({ ...ALLOWED_ADMIN_ADDRESS, cookie: 'kilo-web-binding=x' }),
+    headersList: new Headers({
+      ...ALLOWED_ADMIN_ADDRESS,
+      cookie: 'kilo-web-binding=x',
+      'sec-fetch-site': 'same-origin',
+    }),
     ip: ALLOWED_ADMIN_ADDRESS['x-vercel-forwarded-for'],
   });
 }

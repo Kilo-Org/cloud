@@ -439,12 +439,31 @@ describe('EC2 owner and persistence contracts', () => {
     expect((await row()).credentials_encrypted).toEqual(previous.credentials_encrypted);
     expect((await row()).setup_status).toBe('pending');
   });
-  it("classifies Kilo's own setup outage as retryable", async () => {
+  it("marks Kilo's own setup outage as retryable in the pending-draft check", async () => {
     const caller = personalCaller({ user });
     await caller.prepare({ accountId });
     remoteFailure = 'byoc_aws_setup_unavailable';
     await expect(caller.validate()).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
+      message: 'AWS setup is unavailable. Try again later.',
+      cause: expect.objectContaining({ upstreamCode: 'byoc_aws_setup_unavailable' }),
+    });
+  });
+  it('keeps the base status for the same outage outside the pending-draft check', async () => {
+    const caller = personalCaller({ user });
+    await caller.prepare({ accountId });
+
+    remoteFailure = 'byoc_aws_setup_unavailable';
+    await expect(caller.instructions()).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'AWS setup is unavailable. Try again later.',
+    });
+
+    remoteFailure = undefined;
+    await expect(caller.validate()).resolves.toMatchObject({ state: 'ready' });
+    remoteFailure = 'byoc_aws_setup_unavailable';
+    await expect(caller.validate()).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
       message: 'AWS setup is unavailable. Try again later.',
     });
   });

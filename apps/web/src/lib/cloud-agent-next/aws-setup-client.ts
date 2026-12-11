@@ -75,15 +75,10 @@ export async function awsSetupRequest<T>(
         const retryableOutage =
           options.markRetryableOutage === true && error.data.error === 'byoc_aws_setup_unavailable';
         throw new TRPCError({
-          // Kilo's own setup outage is worth another request; every other code names a stack,
-          // role or trust-policy problem the customer must fix first.
-          code:
-            error.data.error === 'byoc_aws_setup_unavailable'
-              ? 'SERVICE_UNAVAILABLE'
-              : 'PRECONDITION_FAILED',
+          // Only a pending-draft check asks for the retry marker. Every other action keeps the
+          // base status and error, so the browser shows the failure at once.
+          code: retryableOutage ? 'SERVICE_UNAVAILABLE' : 'PRECONDITION_FAILED',
           message: AWS_SETUP_ERRORS[error.data.error],
-          // Only a pending-draft check asks for this marker. Other actions keep the base error,
-          // so the browser shows their failure at once instead of polling it away.
           ...(retryableOutage ? { cause: new UpstreamApiError(error.data.error) } : {}),
         });
       }

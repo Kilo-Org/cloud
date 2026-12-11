@@ -127,11 +127,19 @@ describe('AWS setup retry marker', () => {
       'byoc_aws_setup_unavailable'
     );
 
-    // Another setup action keeps the base error and carries no retry marker.
+    // Another setup action keeps the base status and carries no retry marker.
     fetch.mockResolvedValue(workerOutage());
     const plain = await awsSetupRequest(input, responseSchema).catch(error => error);
-    expect(plain).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(plain).toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect((plain as { cause?: unknown }).cause).toBeUndefined();
+
+    // A different Worker code stays terminal even when the caller asked for a retryable check.
+    fetch.mockResolvedValue(Response.json({ error: 'byoc_aws_stack_failed' }, { status: 422 }));
+    const terminal = await awsSetupRequest(input, responseSchema, {
+      markRetryableOutage: true,
+    }).catch(error => error);
+    expect(terminal).toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect((terminal as { cause?: unknown }).cause).toBeUndefined();
   });
 
   it('does not mark a transport failure even for a retryable check', async () => {

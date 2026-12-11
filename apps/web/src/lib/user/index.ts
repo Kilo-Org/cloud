@@ -1544,7 +1544,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  *   intentionally retained, since they belong to the organization, not the user)
  * - Various user-owned resources (platform_integrations, byok_api_keys,
  *   the person's own openai_chatgpt_connections rows, their Claude billing
- *   grants, agent_configs, webhook_events, webhook_events_v2,
+ *   grants, agent_configs, webhook_events_v2,
  *   code_indexing_*, source_embeddings,
  *   cloud_agent_webhook_triggers, agent_environment_profiles, cloud_agent_environments,
  *   cloud_agent_environment_setup_runs (user-owned runs are deleted; runs the
@@ -2186,7 +2186,6 @@ export async function anonymizeCloudUserData(
   }
   await insertWorkGrantRetirements(tx, retirements);
   await tx.delete(agent_configs).where(ownedAgentConfigs);
-  await deleteAllOwnedByUserIdPages(tx, 'webhook_events', userId, OWNED_BY_USER_DELETE_PAGE_SIZE);
   // No foreign key cascades into the partitioned table, so its rows are deleted here.
   await deleteAllOwnedByUserIdPages(
     tx,

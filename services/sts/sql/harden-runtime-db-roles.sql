@@ -33,8 +33,8 @@
 --   2. apps/web/src/app/api/cron/cleanup-webhook-events/route.ts
 --        -> apps/web/src/lib/integrations/db/webhook-event-partitions.ts
 --           (CREATE TABLE ... PARTITION OF, ALTER TABLE ... DETACH PARTITION, DROP TABLE)
---   3. apps/web/src/lib/integrations/db/webhook-events.ts:98 and
---      apps/web/src/lib/integrations/platforms/bitbucket/webhook-events.ts:121
+--   3. apps/web/src/lib/integrations/db/webhook-events.ts and
+--      apps/web/src/lib/integrations/platforms/bitbucket/webhook-events.ts
 --        -> `withWebhookEventPartitions`, which provisions the day's partition on the write path
 --   4. apps/web/src/app/api/cron/analyze-partitioned-tables/route.ts (vercel.json schedule
 --      "analyze-partitioned-tables") -> apps/web/src/lib/analyze-partitioned-tables.ts, which

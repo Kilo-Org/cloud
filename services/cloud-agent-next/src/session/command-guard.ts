@@ -53,6 +53,24 @@ const CODE_REVIEW_ALLOWED_COMMANDS = [
   'touch',
 ];
 
+export type GitHubPullRequestReadTarget = {
+  repo: string;
+  number: number;
+};
+
+// The pull read carries no argument. A rule is anchored at both ends of the
+// whole command text and has no argument boundary, so a rule with a trailing
+// wildcard would also admit a write flag, including a short-option bundle that
+// `gh` parses apart. The rule is therefore one exact command for the session's
+// own pull request, and any added argument matches no rule.
+const GITHUB_REPOSITORY_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+function githubPullRequestReadCommand(target: GitHubPullRequestReadTarget): string | undefined {
+  if (!GITHUB_REPOSITORY_NAME.test(target.repo)) return undefined;
+  if (!Number.isSafeInteger(target.number) || target.number <= 0) return undefined;
+  return `gh api repos/${target.repo}/pulls/${target.number}`;
+}
+
 const BITBUCKET_CODE_REVIEW_SHELL_SYNTAX_DENIES = [
   '*$*',
   '*`*',
@@ -746,7 +764,8 @@ export type CommandGuardPolicy = {
 export function getCommandGuardPolicy(
   createdOnPlatform?: string,
   platform?: 'github' | 'gitlab' | 'bitbucket',
-  bitbucketReviewId?: string
+  bitbucketReviewId?: string,
+  githubPullRequest?: GitHubPullRequestReadTarget
 ): CommandGuardPolicy | null {
   if (createdOnPlatform === 'security-remediation') {
     return {
@@ -783,9 +802,14 @@ export function getCommandGuardPolicy(
         defaultDeny: true,
       };
     }
+    const pullRequestRead =
+      platform === 'github' && githubPullRequest !== undefined
+        ? githubPullRequestReadCommand(githubPullRequest)
+        : undefined;
     return {
       policyName: 'code-review-read-only',
       allowed: CODE_REVIEW_ALLOWED_COMMANDS,
+      exactAllowed: pullRequestRead === undefined ? [] : [pullRequestRead],
       denied: [...DEFAULT_DENIED_COMMAND_PATTERNS, ...CODE_REVIEW_DENIED_COMMAND_PATTERNS, 'git'],
       // The read set is installed after the git denial, and the last matching
       // rule wins. The denied read options are installed after them.

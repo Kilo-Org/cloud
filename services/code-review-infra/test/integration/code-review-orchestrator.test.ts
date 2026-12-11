@@ -638,6 +638,9 @@ describe('CodeReviewOrchestrator recovery', () => {
       'line: null is outdated even when legacy position remains numeric'
     );
     expect(rawMarkdown).toContain('Every list read uses --paginate');
+    expect(rawMarkdown).toContain('gh api repos/<OWNER>/<REPO>/pulls/<PR>\n');
+    expect(rawMarkdown).toContain('`headRefOid` is `head.sha`');
+    expect(rawMarkdown).toContain('When it fails with an HTTP 502');
     expect(rawMarkdown).toContain('current HEAD');
     expect(rawMarkdown).toContain('one atomic call only');
     expect(rawMarkdown).toContain('Publish the summary next');

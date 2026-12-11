@@ -278,6 +278,10 @@ export function parseCliArgs(argv) {
   };
   while (args.length > 0) {
     const arg = args.shift();
+    if (valueFlags && arg === '--') {
+      opts.positional.push(arg, ...args);
+      break;
+    }
     if (valueFlags?.has(arg)) {
       opts.positional.push(arg);
       if (args.length > 0) opts.positional.push(args.shift());

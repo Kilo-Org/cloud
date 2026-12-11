@@ -51,6 +51,8 @@ describe('Sentry request contracts', () => {
     [SentryIssuesListRequestSchema, { project: 'a'.repeat(101) }],
     [SentryIssuesListRequestSchema, { project: 'web.app' }],
     [SentryIssuesListRequestSchema, { project: 'web app' }],
+    [SentryIssuesListRequestSchema, { project: '12345' }],
+    [SentryIssuesListRequestSchema, { project: '-1' }],
     [SentryIssuesListRequestSchema, { query: 'x'.repeat(513) }],
     [SentryIssuesListRequestSchema, { statsPeriod: '91d' }],
     [SentryIssuesListRequestSchema, { limit: '100' }],

@@ -66,6 +66,7 @@ test('all Sentry operations send only the Sentry token and their own parsed payl
     ],
     [['issue', '00032'], 'issues/get', { issueId: '00032' }],
     [['issue', 'WEB-1'], 'issues/get', { shortId: 'WEB-1' }],
+    [['issue', '-WEB-1'], 'issues/get', { shortId: '-WEB-1' }],
     [
       ['events', '32', '--cursor', '0:7:0', '--limit', '2'],
       'issues/events',
@@ -86,6 +87,14 @@ test('all Sentry operations send only the Sentry token and their own parsed payl
     cli.output.map(text => JSON.parse(text)),
     cases.map(() => response)
   );
+});
+
+test('Sentry honors the end-of-options separator before a short ID', async t => {
+  setEnv(t, 'KILO_READ_SENTRY_TOKEN', TOKEN);
+  const cli = proxy({ status: 'ok' });
+  await cli.run('--json', 'issue', '--', '-WEB-1');
+  await assert.rejects(cli.run('issue', '--', '-WEB-1', '--json'), /requires exactly one/);
+  assert.deepEqual(cli.requests.map(request => request.payload), [{ shortId: '-WEB-1' }]);
 });
 
 test('Sentry table output sanitizes project names and shows a next-page cursor with the saved token', async t => {

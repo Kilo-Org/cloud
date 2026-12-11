@@ -66,7 +66,11 @@ function parseAction(input, action, args) {
   const ids = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (!arg.startsWith('-')) {
+    if (arg === '--') {
+      ids.push(...args.slice(i + 1));
+      break;
+    }
+    if (!arg.startsWith('-') || (input === 'issue' && /^-[A-Z0-9_-]{0,99}-[A-Z0-9]{1,24}$/.test(arg))) {
       ids.push(arg);
       continue;
     }

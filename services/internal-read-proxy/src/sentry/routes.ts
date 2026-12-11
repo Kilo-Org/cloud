@@ -13,11 +13,10 @@ import type { ProxyRoute, ProxyRouteDefinition } from '../routes';
 import { sha256Hex } from '../token-ledger';
 import { redactSensitive } from '../upstream';
 import { connectSentry, SENTRY_ORG, type SentryResponseMetadata } from './client';
-import { Event, Issue, Project } from './project';
+import { Event, Issue, Project, projectIssues } from './project';
 
 const ORGANIZATION = ['organizations', SENTRY_ORG];
 const Projects = z.array(Project);
-const Issues = z.array(Issue);
 const Events = z.array(Event);
 const ShortIdLookup = z.object({ group: Issue }).transform(body => body.group);
 const InternalReadProxyAuditTargetSchema = z.string().regex(/^[a-z0-9][a-z0-9._:/-]{0,127}$/);
@@ -124,14 +123,8 @@ export function sentryRoutes(
           deps,
           waitUntil,
           { segments: [...ORGANIZATION, 'issues'], query: body },
-          Issues,
-          (page, metadata) => {
-            const issues =
-              body.project === undefined
-                ? page
-                : page.filter(issue => issue.project?.slug === body.project);
-            return { ...pageMetadata(metadata, issues.length), issues };
-          }
+          projectIssues(body.project),
+          (issues, metadata) => ({ ...pageMetadata(metadata, issues.length), issues })
         )
       ),
     ],

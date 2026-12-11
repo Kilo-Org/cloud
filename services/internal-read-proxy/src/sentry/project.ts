@@ -2,14 +2,22 @@ import { SentryTagKeySchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { redactSensitive } from '../upstream';
 
+// For free text, the primary boundary is Sentry's `sendDefaultPii: false` and server-side data
+// scrubbers. This projection drops structured request/user/contexts and source context, and
+// scrubs known credentials, IPs, emails, and cookies as defense in depth.
 const Email = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const CookieHeader = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
 const CredentialHeader = /\b(?:x-api-key|x-auth-token)[ \t]*[:=][^\r\n;]*/gi;
+const JsonCredentialHeader =
+  /"(?:cookie|set-cookie|authorization|x-api-key|x-auth-token)"\s*:\s*"(?:[^"\\]|\\[\s\S])*"/gi;
 const Text = z
   .string()
   .transform(value =>
     redactSensitive(
-      value.replace(CookieHeader, '[secret]').replace(CredentialHeader, '[secret]')
+      value
+        .replace(JsonCredentialHeader, '"[redacted-header]":"[secret]"')
+        .replace(CookieHeader, '[secret]')
+        .replace(CredentialHeader, '[secret]')
     ).replace(Email, '[email]')
   );
 const OptionalText = Text.nullish().catch(undefined);
@@ -46,6 +54,28 @@ export const Issue = z.object({
     .optional()
     .catch(undefined),
 });
+
+const Issues = z.array(Issue);
+
+export function projectIssues(project: string | undefined) {
+  if (project === undefined) return Issues;
+  return z.preprocess(
+    value =>
+      Array.isArray(value)
+        ? value.filter(
+            (issue: unknown) =>
+              issue !== null &&
+              typeof issue === 'object' &&
+              'project' in issue &&
+              issue.project !== null &&
+              typeof issue.project === 'object' &&
+              'slug' in issue.project &&
+              issue.project.slug === project
+          )
+        : value,
+    Issues
+  );
+}
 
 const Frame = z.object({
   filename: OptionalText,

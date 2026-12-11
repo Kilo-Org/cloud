@@ -256,6 +256,25 @@ describe('Sentry internal read proxy', () => {
     expect(mixedPage.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
   });
 
+  it('matches issue scope before redacting identical-looking project slugs', async () => {
+    const slug = ['app', 'sk', 'q'.repeat(20)].join('-');
+    const otherSlug = ['app', 'sk', 'x'.repeat(20)].join('-');
+    const upstream = Response.json([
+      { ...ISSUE, project: { ...ISSUE.project, slug } },
+      { ...ISSUE, id: '98', project: { ...ISSUE.project, slug: otherSlug } },
+    ]);
+    const proxy = await setup(stubFetch(upstream));
+    const result = await proxy.post(PATHS.sentryIssuesList, { project: slug, query: EVENT_ID });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      issues: [{ id: ISSUE.id, project: { slug: 'app-[secret]' } }],
+      rowCount: 1,
+    });
+    expect(result.text).not.toContain(slug);
+    expect(result.text).not.toContain(otherSlug);
+  });
+
   it('does not disclose credential-shaped project slugs in audit previews or targets', async () => {
     const project = ['app', 'sntrys', 'local-fixture'].join('_');
     const proxy = await setup(stubFetch(Response.json([])));
@@ -336,6 +355,9 @@ describe('Sentry internal read proxy', () => {
     const privateText = 'private fixture';
     const email = 'reader@example.test';
     const cookie = `Cookie: session=${privateText}; secondary=${privateText}`;
+    const opaque = 'opaque-abc123';
+    const jsonCookie = JSON.stringify({ Cookie: `session=${opaque}` });
+    const jsonAuth = JSON.stringify({ Authorization: `Opaque "${opaque}"` });
     const message = 'failed at 10.1.2.3';
     const fetchUpstream = stubFetch(
       Response.json({
@@ -357,7 +379,7 @@ describe('Sentry internal read proxy', () => {
           {
             type: 'message',
             data: {
-              formatted: `${message} with Bearer ${UPSTREAM_TOKEN} and ${email}\n${cookie}`,
+              formatted: `${message} with Bearer ${UPSTREAM_TOKEN} and ${email}\n${cookie}\n${jsonCookie}`,
               params: [privateText],
             },
           },
@@ -367,7 +389,7 @@ describe('Sentry internal read proxy', () => {
               values: [
                 {
                   type: 'NetworkError',
-                  value: `${message} with ${UPSTREAM_TOKEN} and ${email}\nx-api-key=${privateText}\nset-cookie: sid=${privateText}; path=/`,
+                  value: `${message} with ${UPSTREAM_TOKEN} and ${email}\nx-api-key=${privateText}\nset-cookie: sid=${privateText}; path=/\n${jsonCookie}\n${jsonAuth}`,
                   stacktrace: {
                     frames: [
                       {
@@ -401,7 +423,8 @@ describe('Sentry internal read proxy', () => {
         eventID: EVENT_ID,
         release: 'app@1.2.3',
         environment: 'development',
-        message: 'failed at [ip] with Bearer [secret] and [email]\n[secret]',
+        message:
+          'failed at [ip] with Bearer [secret] and [email]\n[secret]\n{"[redacted-header]":"[secret]"}',
         tags: [
           { key: 'environment', value: 'development' },
           { key: 'transaction', value: 'failed at [ip] for [email]\n[secret]' },
@@ -410,7 +433,8 @@ describe('Sentry internal read proxy', () => {
           values: [
             {
               type: 'NetworkError',
-              value: 'failed at [ip] with [secret] and [email]\n[secret]\n[secret]',
+              value:
+                'failed at [ip] with [secret] and [email]\n[secret]\n[secret]\n{"[redacted-header]":"[secret]"}\n{"[redacted-header]":"[secret]"}',
               stacktrace: {
                 frames: [{ filename: 'worker.ts', lineNo: 20 }, { filename: 'legacy.ts' }],
               },
@@ -422,6 +446,7 @@ describe('Sentry internal read proxy', () => {
     });
     expect(result.text).not.toContain(privateText);
     expect(result.text).not.toContain(email);
+    expect(result.text).not.toContain(opaque);
     expect(urlOf(fetchUpstream.mock.calls[0]?.[0])).toBe(
       `https://sentry.io/api/0/projects/anaconda-nq/web/events/${EVENT_ID}/`
     );

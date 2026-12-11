@@ -1880,6 +1880,53 @@ describe('Wave 2 schema', () => {
         )
       )
     ).toBe('23514');
+    // Both sidebar grant and tombstone inserts fail closed under REPEATABLE READ so an older
+    // transaction snapshot can never bypass the paired advisory-locked visibility checks.
+    const rrApp = await db.connect('uts_app_a');
+    await rrApp.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    try {
+      const rrId = randomUUID();
+      const rrAuth = randomUUID();
+      const rrBinding = {
+        grantId: rrId,
+        authorizationId: rrAuth,
+        ownerId: liveAccount,
+        organizationId: null,
+      };
+      expect(
+        await sqlStateOf(() =>
+          rrApp.query(
+            `INSERT INTO uts.workspace_sidebar_grants
+               (id, authorization_id, account_id, browser_session_id, subject_issued_at, subject_kid, parent_binding, expires_at)
+             VALUES ($1, $2, $3, $4, now(), 'kid-1', $5::jsonb, now() + interval '1 hour')`,
+            [rrId, rrAuth, liveAccount, liveSession, JSON.stringify(rrBinding)]
+          )
+        )
+      ).toBe('23514');
+    } finally {
+      await rrApp.query('ROLLBACK');
+    }
+    await rrApp.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    try {
+      const rrId = randomUUID();
+      expect(
+        await sqlStateOf(() =>
+          rrApp.query(
+            `INSERT INTO uts.workspace_sidebar_grant_revocations (id, parent_binding) VALUES ($1, $2)`,
+            [
+              rrId,
+              JSON.stringify({
+                grantId: rrId,
+                authorizationId: randomUUID(),
+                ownerId: liveAccount,
+              }),
+            ]
+          )
+        )
+      ).toBe('23514');
+    } finally {
+      await rrApp.query('ROLLBACK');
+    }
     for (const statement of [
       'SELECT parent_binding FROM uts.workspace_sidebar_grant_revocations WHERE id = $1',
       `UPDATE uts.workspace_sidebar_grant_revocations SET parent_binding = '{}' WHERE id = $1`,

@@ -39,6 +39,10 @@ GRANT SELECT (id), INSERT (id, parent_binding) ON uts.workspace_sidebar_grant_re
 CREATE FUNCTION uts.check_sidebar_retirement_binding() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'sidebar grant retirement requires read committed isolation'
+      USING ERRCODE = '23514';
+  END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('workspace_sidebar_grant:' || NEW.id::text, 0));
   IF EXISTS (
     SELECT 1 FROM uts.workspace_sidebar_grants
@@ -59,6 +63,10 @@ CREATE TRIGGER sidebar_retirement_binding
 CREATE FUNCTION uts.check_sidebar_issue_not_retired() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'sidebar grant creation requires read committed isolation'
+      USING ERRCODE = '23514';
+  END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('workspace_sidebar_grant:' || NEW.id::text, 0));
   IF EXISTS (SELECT 1 FROM uts.workspace_sidebar_grant_revocations WHERE id = NEW.id) THEN
     RAISE EXCEPTION 'sidebar grant is already retired' USING ERRCODE = '23514';

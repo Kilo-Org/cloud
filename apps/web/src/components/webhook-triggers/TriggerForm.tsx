@@ -36,7 +36,7 @@ import { ProfileSelector } from '@/components/cloud-agent/ProfileSelector';
 import { environmentMembers, useCloudAgentEnvironments } from '@/hooks/useCloudAgentEnvironments';
 import { RepoProfileBindingsDialog } from '@/components/cloud-agent/RepoProfileBindingsDialog';
 import { RepositoryCombobox, type RepositoryOption } from '@/components/shared/RepositoryCombobox';
-import { LEGACY_MODE_OPTIONS, ModeCombobox } from '@/components/shared/ModeCombobox';
+import { ModeCombobox, NEXT_MODE_OPTIONS } from '@/components/shared/ModeCombobox';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { VariantCombobox } from '@/components/shared/VariantCombobox';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
@@ -69,11 +69,18 @@ import { Check, Clock, Copy, Loader2, Webhook } from 'lucide-react';
 import { toast } from 'sonner';
 
 const CUSTOM_AGENT_OPTION = '__custom_agent__';
-const BUILTIN_TRIGGER_MODE_OPTIONS = [
-  ...LEGACY_MODE_OPTIONS,
-  { value: 'plan', label: 'Plan', description: 'Plan and design solutions' },
-  { value: 'build', label: 'Build', description: 'Write and modify code' },
-];
+const BUILTIN_TRIGGER_MODE_OPTIONS = NEXT_MODE_OPTIONS;
+/**
+ * A saved trigger can still carry the Kilo v1 `architect` or `build` value. It
+ * dispatches as the repository agent of that name when the runtime registers
+ * one, otherwise as the runtime agent the mode stands for. Editing must keep it
+ * as a built-in instead of falling back to the free-form custom-agent field.
+ */
+const STORED_TRIGGER_MODE_VALUES = new Set<string>([
+  ...BUILTIN_TRIGGER_MODE_OPTIONS.map(option => option.value),
+  'architect',
+  'build',
+]);
 const TRIGGER_MODE_OPTIONS = [
   ...BUILTIN_TRIGGER_MODE_OPTIONS,
   {
@@ -249,8 +256,7 @@ export function TriggerForm({
     !selectedEnvironment;
   const [agentMode, setAgentMode] = useState(initialData?.mode ?? 'ask');
   const [useCustomAgent, setUseCustomAgent] = useState(
-    !!initialData?.mode &&
-      !BUILTIN_TRIGGER_MODE_OPTIONS.some(option => option.value === initialData.mode)
+    !!initialData?.mode && !STORED_TRIGGER_MODE_VALUES.has(initialData.mode)
   );
   const agentModeResult = webhookTriggerModeSchema.safeParse(agentMode);
   const agentModeError = agentModeResult.success ? null : agentModeResult.error.issues[0].message;
@@ -338,10 +344,7 @@ export function TriggerForm({
       setGithubRepo(initialData.githubRepo);
       setEnvironmentId(initialData.environmentId ?? null);
       setAgentMode(initialData.mode ?? 'ask');
-      setUseCustomAgent(
-        !!initialData.mode &&
-          !BUILTIN_TRIGGER_MODE_OPTIONS.some(option => option.value === initialData.mode)
-      );
+      setUseCustomAgent(!!initialData.mode && !STORED_TRIGGER_MODE_VALUES.has(initialData.mode));
       setModel(initialData.model);
       setVariant(initialData.variant);
       setSandboxAllocation(initialData.sandboxAllocation ?? 'automatic');

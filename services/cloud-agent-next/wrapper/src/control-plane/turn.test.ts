@@ -538,6 +538,38 @@ describe('turn manager submission', () => {
     expect(h.client(spec).prompts).toHaveLength(1);
   });
 
+  it('fails a turn as a user configuration error when the v2 execution reports a missing agent', async () => {
+    const h = createHarness();
+    const spec = routeSpec({ createdOnPlatform: 'scheduled' });
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, {
+      ...promptPayload('m1'),
+      agent: { mode: 'foreman', model: 'test/model' },
+    });
+    await settle();
+    // Kilo v2 admits the selection, starts the execution, then reports the
+    // refusal on the turn-close event without the v1 trailing period.
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: {
+          name: 'UnknownError',
+          data: { message: 'Agent not found: "foreman"' },
+        },
+      })
+    );
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      {
+        status: 'failed',
+        reason: 'Agent "foreman" was not found in the repository or profile',
+        assistantReason: 'invalid_request',
+        lastMessageId: 'm1',
+      },
+    ]);
+    expect(h.manager.hasPendingWork()).toBe(false);
+  });
+
   it('does not fail an unobserved prompt for an unrelated missing-agent event', async () => {
     const h = createHarness();
     h.setDispatchObservation(false);

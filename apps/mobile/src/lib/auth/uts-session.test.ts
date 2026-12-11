@@ -71,9 +71,10 @@ const STAGES = {
 function issued(
   scopes: string | readonly string[],
   environment: keyof typeof STAGES = 'development',
-  org?: string,
-  extraClaims?: Record<string, unknown>
+  orgOrExtra?: string | { org?: string; extraClaims?: Record<string, unknown> }
 ) {
+  const org = typeof orgOrExtra === 'string' ? orgOrExtra : orgOrExtra?.org;
+  const extraClaims = typeof orgOrExtra === 'string' ? undefined : orgOrExtra?.extraClaims;
   const now = Math.floor(Date.now() / 1000);
   const list = typeof scopes === 'string' ? [scopes] : scopes;
   return {
@@ -715,9 +716,11 @@ describe('mobile UTS grant ownership', () => {
   it('accepts sso_org and unknown future claims on issued UTS access tokens', async () => {
     await persistMobileGrant(newSession(), new AbortController().signal);
     deps.requestUtsTokens.mockResolvedValueOnce(
-      issued(MOBILE_STARTUP_SCOPES, 'development', undefined, {
-        sso_org: 'org_01K1V7KF5MXBPGS665QA5JRXSX',
-        future_claim: 'v2',
+      issued(MOBILE_STARTUP_SCOPES, 'development', {
+        extraClaims: {
+          sso_org: 'org_01K1V7KF5MXBPGS665QA5JRXSX',
+          future_claim: 'v2',
+        },
       })
     );
     const epoch = currentAuthEpoch();

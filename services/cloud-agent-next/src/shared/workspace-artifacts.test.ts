@@ -104,6 +104,8 @@ describe('standalone wrapper artifact rules', () => {
   const atDepthPath = Array.from({ length: WORKSPACE_ARTIFACT_MAX_DEPTH }, () => 'dir').join('/');
   // 1022 one-byte characters plus one two-byte character is exactly the limit.
   const atBytesPath = `${'a'.repeat(WORKSPACE_ARTIFACT_MAX_PATH_BYTES - 2)}é`;
+  // 1025 bytes: one over the limit, with all characters inside it.
+  const overBytesPath = `${'é'.repeat(WORKSPACE_ARTIFACT_MAX_PATH_BYTES / 2)}a`;
   // 1026 bytes but only 513 characters, so a character-length copy accepts it.
   const overBytesMultibytePath = 'é'.repeat(WORKSPACE_ARTIFACT_MAX_PATH_BYTES / 2 + 1);
   /**
@@ -138,6 +140,7 @@ describe('standalone wrapper artifact rules', () => {
     longPath,
     atDepthPath,
     atBytesPath,
+    overBytesPath,
     overBytesMultibytePath,
   ];
 
@@ -168,6 +171,17 @@ describe('standalone wrapper artifact rules', () => {
       reason: 'too_long',
     });
     expect(publicArtifacts.validateWorkspaceArtifactPath(overBytesMultibytePath)).toEqual({
+      ok: false,
+      reason: 'too_long',
+    });
+    expect(new TextEncoder().encode(overBytesPath).byteLength).toBe(
+      WORKSPACE_ARTIFACT_MAX_PATH_BYTES + 1
+    );
+    expect(validateWorkspaceArtifactPath(overBytesPath)).toEqual({
+      ok: false,
+      reason: 'too_long',
+    });
+    expect(publicArtifacts.validateWorkspaceArtifactPath(overBytesPath)).toEqual({
       ok: false,
       reason: 'too_long',
     });

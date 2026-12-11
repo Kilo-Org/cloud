@@ -2669,6 +2669,9 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
 });
 
 describe('CORS on stateless OAuth discovery and machine endpoints', () => {
+  const fetchMint = (request: Request, target: Env = env) =>
+    handleRequest(request, target, createExecutionContext());
+
   it('answers OPTIONS preflight and sets wildcard CORS on discovery and token/revoke/introspect/device_authorization', async () => {
     for (const [path, methods] of [
       ['/.well-known/oauth-authorization-server', 'GET, OPTIONS'],

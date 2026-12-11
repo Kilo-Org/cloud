@@ -223,7 +223,8 @@ describe('key set endpoint', () => {
     expect(other.status).toBe(404);
     const post = await handleRequest(jwksRequest({ method: 'POST' }), envWith(mint), ctx);
     expect(post.status).toBe(405);
-    expect(post.headers.get('Allow')).toBe('GET');
+    expect(post.headers.get('Allow')).toBe('GET, OPTIONS');
+    expect(post.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(mint.calls).toBe(0);
   });
 });
@@ -784,18 +785,18 @@ describe('incomplete signers and missing feed keys', () => {
     expect(ok.headers.get('Access-Control-Allow-Origin')).toBe('*');
 
     const preflight = await handleRequest(
-      new Request('https://uts-feed.example/.well-known/jwks.json', { method: 'OPTIONS' }),
-      env(mint),
-      ctx()
+      jwksRequest({ method: 'OPTIONS' }),
+      envWith(mint),
+      createExecutionContext()
     );
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(preflight.headers.get('Access-Control-Allow-Methods')).toBe('GET, OPTIONS');
 
     const feedPreflight = await handleRequest(
-      new Request('https://uts-feed.example/revocation/head', { method: 'OPTIONS' }),
-      env(mint),
-      ctx()
+      new Request('http://localhost:8801/revocation/head', { method: 'OPTIONS' }),
+      envWith(mint),
+      createExecutionContext()
     );
     expect(feedPreflight.status).toBe(405);
     expect(feedPreflight.headers.get('Access-Control-Allow-Origin')).toBeNull();

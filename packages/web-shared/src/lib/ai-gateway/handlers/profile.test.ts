@@ -4,7 +4,10 @@ const mockGetBalanceAndOrgSettings = jest.fn();
 const mockReadInteractiveOrganizationAccess = jest.fn();
 const mockOrgRows = jest.fn();
 
-const mockSelectChain = {
+const mockSelectChain: {
+  from: jest.Mock;
+  where: jest.Mock;
+} = {
   from: jest.fn(() => mockSelectChain),
   where: jest.fn(() => ({ limit: jest.fn(async () => mockOrgRows()) })),
 };
@@ -80,6 +83,7 @@ describe('decideGatewayProfileUtsAccess', () => {
   test('admits a third-party CIMD token with kilo-gateway:profile.read', () => {
     const result: VerifyResult = {
       ok: true,
+      issuerKind: 'uts',
       credential: 'access_token',
       caller: {
         kind: 'user',
@@ -116,9 +120,17 @@ describe('decideGatewayProfileUtsAccess', () => {
   test('refuses PATs, org bot keys, delegated actor tokens, and unlisted clients', () => {
     const patResult: VerifyResult = {
       ok: true,
+      issuerKind: 'uts',
       credential: 'pat',
       caller: { kind: 'pat', subject: USER_ID, org: null, patId: 'pat-1' },
-      claims: null,
+      pat: {
+        patId: 'pat-1',
+        subject: USER_ID,
+        audience: 'kilo-gateway',
+        scope: KILO_GATEWAY_PROFILE_READ_SCOPE,
+        org: null,
+        expiresAt: now + 600,
+      },
     };
     expect(decideGatewayProfileUtsAccess(patResult)).toMatchObject({
       kind: 'refused',
@@ -128,6 +140,7 @@ describe('decideGatewayProfileUtsAccess', () => {
 
     const delegated: VerifyResult = {
       ok: true,
+      issuerKind: 'uts',
       credential: 'access_token',
       caller: {
         kind: 'user',
@@ -159,6 +172,7 @@ describe('decideGatewayProfileUtsAccess', () => {
 
     const unlistedClient: VerifyResult = {
       ok: true,
+      issuerKind: 'uts',
       credential: 'access_token',
       caller: {
         kind: 'user',
@@ -212,11 +226,14 @@ describe('handleGatewayProfileRequest', () => {
   });
 
   test('returns 401 with RFC 9728 WWW-Authenticate challenge when Authorization is missing', async () => {
-    const response = await handleGatewayProfileRequest(profileRequest());
-    expect(response.status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toBe(
-      'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/profile"'
-    );
+    await jest.isolateModulesAsync(async () => {
+      const { handleGatewayProfileRequest: isolatedHandler } = await import('./profile');
+      const response = await isolatedHandler(profileRequest());
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe(
+        'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/profile"'
+      );
+    });
   });
 
   test('returns personal account and balance with organization: null for a personal CIMD token', async () => {

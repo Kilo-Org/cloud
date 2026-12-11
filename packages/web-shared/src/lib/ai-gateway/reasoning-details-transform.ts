@@ -63,7 +63,7 @@ function splitTaggedGeminiThought(content: string) {
 
 function mapGeminiThoughtToReasoningDetails(value: unknown) {
   if (!isRecord(value)) {
-    return;
+    return false;
   }
 
   // OpenRouter commonly emits every block with index 0. Its AI SDK provider
@@ -122,7 +122,9 @@ function mapGeminiThoughtToReasoningDetails(value: unknown) {
     value.reasoning_details = Array.isArray(value.reasoning_details)
       ? [...(value.reasoning_details as unknown[]), ...details]
       : details;
+    return true;
   }
+  return false;
 }
 
 function mapReasoningStringToDetails(value: unknown, field: 'reasoning_content' | 'reasoning') {
@@ -131,7 +133,7 @@ function mapReasoningStringToDetails(value: unknown, field: 'reasoning_content' 
     typeof value[field] !== 'string' ||
     value.reasoning_details !== undefined
   ) {
-    return;
+    return false;
   }
 
   const detail = {
@@ -142,25 +144,36 @@ function mapReasoningStringToDetails(value: unknown, field: 'reasoning_content' 
   } satisfies ReasoningDetailText;
   value.reasoning_details = [detail];
   delete value[field];
+  return true;
 }
 
 export function applyReasoningDetailsResponseTransform(
   transform: ProviderResponseTransforms | null,
-  value: unknown
+  value: unknown,
+  report?: (hack: string) => void
 ) {
   switch (transform) {
     case ReasoningDetailsTransform.GeminiThought:
-      mapGeminiThoughtToReasoningDetails(value);
+      if (mapGeminiThoughtToReasoningDetails(value)) {
+        report?.('gemini-thought-moved-to-reasoning-details');
+      }
       break;
     case ReasoningDetailsTransform.ReasoningContent:
-      mapReasoningStringToDetails(value, 'reasoning_content');
+      if (mapReasoningStringToDetails(value, 'reasoning_content')) {
+        report?.('reasoning-content-moved-to-reasoning-details');
+      }
       break;
     case ReasoningDetailsTransform.Reasoning:
-      mapReasoningStringToDetails(value, 'reasoning');
+      if (mapReasoningStringToDetails(value, 'reasoning')) {
+        report?.('reasoning-moved-to-reasoning-details');
+      }
       break;
-    case ReasoningDetailsTransform.MistralThinking:
+    case ReasoningDetailsTransform.MistralThinking: {
+      const hasContentParts = isRecord(value) && Array.isArray(value.content);
       mapMistralThinkingToReasoningDetails(value);
+      if (hasContentParts) report?.('mistral-thinking-moved-to-reasoning-details');
       break;
+    }
     case null:
       break;
     default:

@@ -22,6 +22,7 @@ import {
 import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 
 const generateContentUsageSchema = usageCostSchema.extend({
@@ -248,6 +249,14 @@ export function parseGenerateContentMicrodollarUsageFromString(
     cancelled: null,
     status_code: statusCode,
   } satisfies NotYetCostedUsageStats;
+
+  if (!usage && !coreProps.hasError) {
+    reportCompatHack('non-streamed-response-missing-usage', {
+      apiKind: 'generate_content',
+      provider,
+      model: coreProps.model,
+    });
+  }
 
   const costs = processGenerateContentUsage(usage, providerMetadata, coreProps, provider);
   return { ...coreProps, ...costs };

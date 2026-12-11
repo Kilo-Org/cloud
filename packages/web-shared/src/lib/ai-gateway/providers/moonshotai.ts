@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 export function isKimiModel(model: string) {
@@ -10,11 +11,24 @@ export function isKimiModel(model: string) {
  * other than 0.95, and any other value fails the request with a 400.
  */
 export function applyMoonshotModelSettings(requestToMutate: GatewayRequest) {
+  const removed: string[] = [];
   if (requestToMutate.kind === 'generate_content') {
-    delete requestToMutate.body.generationConfig?.temperature;
-    delete requestToMutate.body.generationConfig?.topP;
-    return;
+    const config = requestToMutate.body.generationConfig;
+    if (config?.temperature !== undefined) removed.push('generationConfig.temperature');
+    if (config?.topP !== undefined) removed.push('generationConfig.topP');
+    delete config?.temperature;
+    delete config?.topP;
+  } else {
+    if (requestToMutate.body.temperature !== undefined) removed.push('temperature');
+    if (requestToMutate.body.top_p !== undefined) removed.push('top_p');
+    delete requestToMutate.body.temperature;
+    delete requestToMutate.body.top_p;
   }
-  delete requestToMutate.body.temperature;
-  delete requestToMutate.body.top_p;
+  if (removed.length > 0) {
+    reportCompatHack('kimi-sampling-params-removed', {
+      model: requestToMutate.body.model,
+      kind: requestToMutate.kind,
+      removed,
+    });
+  }
 }

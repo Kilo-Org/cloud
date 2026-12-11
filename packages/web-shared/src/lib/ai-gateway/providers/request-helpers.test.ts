@@ -1,8 +1,15 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   applyThinkingToggleAndReasoningEffort,
   isReasoningExplicitlyDisabled,
+  removeChatCompletionsMessageNames,
+  replaceReasoningObjectWithReasoningEffort,
 } from './request-helpers';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
 
 function responsesRequest(
   body: Partial<Extract<GatewayRequest, { kind: 'responses' }>['body']>
@@ -15,6 +22,12 @@ function chatRequest(
 ): Extract<GatewayRequest, { kind: 'chat_completions' }> {
   return { kind: 'chat_completions', body: { model: 'zai/glm-5', messages: [], ...body } };
 }
+
+const reportMock = jest.mocked(reportCompatHack);
+
+beforeEach(() => {
+  reportMock.mockClear();
+});
 
 describe('applyThinkingToggleAndReasoningEffort', () => {
   test('enables thinking and keeps the reasoning effort for Chat Completions requests', () => {
@@ -113,5 +126,58 @@ describe('isReasoningExplicitlyDisabled', () => {
         body: { model: 'm', contents: [], generationConfig: { thinkingConfig } },
       })
     ).toBe(expected);
+  });
+});
+
+describe('request helper compat hack reports', () => {
+  test('reports removed message names and not a request without any', () => {
+    removeChatCompletionsMessageNames({
+      model: 'zai/glm-5',
+      messages: [
+        { role: 'user', content: 'hi', name: 'alice' },
+        { role: 'user', content: 'hello' },
+      ],
+    });
+    expect(reportMock).toHaveBeenCalledWith('chat-message-names-removed', {
+      model: 'zai/glm-5',
+      messageCount: 1,
+    });
+
+    reportMock.mockClear();
+    removeChatCompletionsMessageNames({
+      model: 'zai/glm-5',
+      messages: [{ role: 'user', content: 'hello' }],
+    });
+    expect(reportMock).not.toHaveBeenCalled();
+  });
+
+  test('reports a replaced reasoning object and not a request without one', () => {
+    replaceReasoningObjectWithReasoningEffort(chatRequest({ reasoning: { effort: 'low' } }));
+    expect(reportMock).toHaveBeenCalledWith('reasoning-object-replaced-with-reasoning-effort', {
+      model: 'zai/glm-5',
+      reasoningEffort: 'low',
+    });
+
+    reportMock.mockClear();
+    replaceReasoningObjectWithReasoningEffort(chatRequest({ reasoning_effort: 'low' }));
+    expect(reportMock).not.toHaveBeenCalled();
+  });
+
+  test('reports a thinking toggle that overwrites the client value', () => {
+    applyThinkingToggleAndReasoningEffort(
+      chatRequest({ thinking: { type: 'enabled' }, reasoning: { enabled: false } })
+    );
+
+    expect(reportMock).toHaveBeenCalledWith('thinking-toggle-overwritten', {
+      model: 'zai/glm-5',
+      from: 'enabled',
+      to: 'disabled',
+    });
+  });
+
+  test('does not report a thinking toggle that matches the client value', () => {
+    applyThinkingToggleAndReasoningEffort(chatRequest({ thinking: { type: 'enabled' } }));
+
+    expect(reportMock).not.toHaveBeenCalled();
   });
 });

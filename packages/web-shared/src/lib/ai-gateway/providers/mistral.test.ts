@@ -1,14 +1,20 @@
-import { describe, expect, it } from '@jest/globals';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
+import { beforeEach, describe, expect, it } from '@jest/globals';
 import { ReasoningDetailsTransform } from '@kilocode/db/schema-types';
 import { applyReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import {
   applyMistralDefaultReasoningEffort,
+  applyMistralModelSettings,
   applyMistralThinkingRequestTransform,
   mapMistralThinkingToReasoningDetails,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { applyReasoningDetailsResponseTransform } from '@kilocode/web-shared/lib/ai-gateway/reasoning-details-transform';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
 
 type ChatCompletionsRequest = Extract<GatewayRequest, { kind: 'chat_completions' }>;
 
@@ -29,6 +35,12 @@ function messagesOf(request: ChatCompletionsRequest) {
 function thinkingChunk(text: string) {
   return { type: 'thinking', thinking: [{ type: 'text', text }] };
 }
+
+const reportMock = jest.mocked(reportCompatHack);
+
+beforeEach(() => {
+  reportMock.mockClear();
+});
 
 describe('applyMistralDefaultReasoningEffort', () => {
   it.each([
@@ -378,5 +390,68 @@ describe('mapMistralThinkingToReasoningDetails', () => {
       content: 'Answer',
       reasoning_details: [reasoningDetail('thoughts')],
     });
+  });
+});
+
+describe('Mistral compat hack reports', () => {
+  it('reports an injected default reasoning effort and not an existing one', () => {
+    applyMistralDefaultReasoningEffort(chatRequest());
+    expect(reportMock).toHaveBeenCalledWith('mistral-default-reasoning-effort-injected', {
+      model: 'mistralai/mistral-medium-3.5',
+      effort: 'high',
+    });
+
+    reportMock.mockClear();
+    applyMistralDefaultReasoningEffort(chatRequest(undefined, { reasoning_effort: 'low' }));
+    expect(reportMock).not.toHaveBeenCalled();
+  });
+
+  it('reports the rewritten thinking request', () => {
+    const request = chatRequest(
+      [{ role: 'assistant', content: 'hi', reasoning: 'secret thoughts' }],
+      { reasoning: { effort: 'low' } }
+    );
+
+    applyMistralThinkingRequestTransform(request);
+
+    expect(reportMock).toHaveBeenCalledTimes(1);
+    expect(reportMock).toHaveBeenCalledWith('mistral-thinking-request-rewritten', {
+      model: 'mistralai/mistral-medium-3.5',
+      reasoningEffort: 'low',
+      reasoningObjectRemoved: true,
+      messagesWithReasoningFields: 1,
+      reasoningReplayedAsThinking: 1,
+    });
+  });
+
+  it('does not report a thinking request that is already in Mistral form', () => {
+    applyMistralThinkingRequestTransform(chatRequest(undefined, { reasoning_effort: 'high' }));
+
+    expect(reportMock).not.toHaveBeenCalled();
+  });
+
+  it('reports the injected temperature and the removed tool strict flags', () => {
+    const request = chatRequest(undefined, {
+      tools: [
+        { type: 'function', function: { name: 'a', parameters: {}, strict: true } },
+        { type: 'function', function: { name: 'b', parameters: {} } },
+      ],
+    });
+
+    applyMistralModelSettings(request);
+
+    expect(reportMock).toHaveBeenCalledWith('mistral-default-temperature-injected', {
+      model: 'mistralai/mistral-medium-3.5',
+    });
+    expect(reportMock).toHaveBeenCalledWith('mistral-tool-strict-removed', {
+      model: 'mistralai/mistral-medium-3.5',
+      toolCount: 1,
+    });
+  });
+
+  it('does not report model settings that are already compliant', () => {
+    applyMistralModelSettings(chatRequest(undefined, { temperature: 0.5 }));
+
+    expect(reportMock).not.toHaveBeenCalled();
   });
 });

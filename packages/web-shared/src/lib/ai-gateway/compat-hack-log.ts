@@ -1,4 +1,4 @@
-import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 /**
  * Logs that the gateway silently changed a request, response or route to work around a provider,
@@ -50,7 +50,7 @@ function boundDetails(details: CompatHackDetails): Record<string, unknown> {
 
 export function createCompatHackReporter(options: CompatHackReporterOptions = {}) {
   const now = options.now ?? Date.now;
-  const log = options.log ?? warnExceptInTest;
+  const log = options.log ?? logExceptInTest;
   const windowMs = options.windowMs ?? WINDOW_MS;
   const maxLogsPerWindow = options.maxLogsPerWindow ?? MAX_LOGS_PER_WINDOW;
   // Keyed by hack name, which is always a code constant, so the map stays bounded.

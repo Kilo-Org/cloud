@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 /** The `generateContent` method of a Gemini model: `:streamGenerateContent` when streaming. */
@@ -40,6 +41,8 @@ export function getChatApiPath(request: GatewayRequest): string {
   }
 }
 
+const SAFE_QUERY_PARAM_NAMES: ReadonlySet<string> = new Set(['alt', 'fields']);
+
 /**
  * The query an upstream request adds to its URL: the client's, except for `generateContent`, which
  * sends none of it. Google's query parameters change the response format (`alt`, `fields`), which the
@@ -48,6 +51,17 @@ export function getChatApiPath(request: GatewayRequest): string {
  */
 export function getChatApiSearch(request: GatewayRequest, search: string): string {
   if (request.kind !== 'generate_content') return search;
+  const streaming = request.body.stream === true;
+  const discarded = [...new URLSearchParams(search)]
+    .filter(([name, value]) => !(streaming && name === 'alt' && value === 'sse'))
+    .map(([name]) => name);
+  if (discarded.length > 0) {
+    reportCompatHack('generate-content-query-params-discarded', {
+      model: request.body.model,
+      paramCount: discarded.length,
+      knownParams: [...new Set(discarded.filter(name => SAFE_QUERY_PARAM_NAMES.has(name)))],
+    });
+  }
   return request.body.stream === true ? '?alt=sse' : '';
 }
 

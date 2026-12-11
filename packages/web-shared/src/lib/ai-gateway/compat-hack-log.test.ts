@@ -21,7 +21,8 @@ function setup(maxLogsPerWindow = 2) {
 describe('createCompatHackReporter', () => {
   it('logs at most the window budget per hack and reports suppressed lines afterwards', () => {
     const { report, lines, advance } = setup();
-    for (let i = 0; i < 5; i++) report('kimi-sampling-params-removed', { model: 'moonshotai/kimi' });
+    for (let i = 0; i < 5; i++)
+      report('kimi-sampling-params-removed', { model: 'moonshotai/kimi' });
     expect(lines).toHaveLength(2);
 
     advance(1000);

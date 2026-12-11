@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { ReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
   apiKeyUpstream,
@@ -21,6 +22,9 @@ export default {
       context.request.body.reasoning_effort === 'none'
     ) {
       delete context.request.body.reasoning_effort;
+      reportCompatHack('kimi-coding-reasoning-effort-none-removed', {
+        model: context.request.body.model,
+      });
     }
     context.extraHeaders['user-agent'] = COMPATIBLE_USER_AGENT;
   },

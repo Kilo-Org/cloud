@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -247,6 +248,10 @@ async function providerNotAllowedResponse(provider: ProviderType, response: Resp
   if (!noAllowedProvidersErrorSchema.safeParse(upstreamError).success) return undefined;
 
   const error = 'No eligible provider can serve the selected model.';
+  reportCompatHack('openrouter-no-allowed-providers-rewritten', {
+    upstreamStatus: response.status,
+    clientStatus: response.status,
+  });
   return NextResponse.json(
     {
       error,
@@ -328,6 +333,13 @@ async function rewriteUpstreamError({
         // Log only the fixed text so this line stays stable to search on;
         // captureProxyError already logs the upstream body.
         warnExceptInTest(`Responding with ${response.status} ${specificByokMessage}`);
+      } else {
+        reportCompatHack('byok-client-error-rewritten', {
+          provider,
+          byokProviders: userByokProviderIds,
+          upstreamStatus: response.status,
+          clientStatus: clientStatusForUpstreamStatus(response.status, 'caller'),
+        });
       }
       return NextResponse.json(
         {

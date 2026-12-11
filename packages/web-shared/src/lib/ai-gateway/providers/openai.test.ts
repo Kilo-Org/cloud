@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import type {
   GatewayRequest,
   GatewayResponsesRequest,
@@ -7,8 +8,18 @@ import {
   replaceMaxTokensWithMaxCompletionTokens,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
+
 const LONG_ID = 'call_'.repeat(13);
 const MAX_LENGTH_ID = 'x'.repeat(64);
+
+const reportMock = jest.mocked(reportCompatHack);
+
+beforeEach(() => {
+  reportMock.mockClear();
+});
 
 describe('applyOpenAiModelSettings tool call ids', () => {
   let warn: jest.SpyInstance;
@@ -136,5 +147,25 @@ describe('replaceMaxTokensWithMaxCompletionTokens', () => {
     replaceMaxTokensWithMaxCompletionTokens(body);
 
     expect(body).toEqual({ model: 'gpt-5.4-nano', messages: [] });
+  });
+});
+
+describe('replaceMaxTokensWithMaxCompletionTokens compat hack report', () => {
+  it('reports the rename', () => {
+    replaceMaxTokensWithMaxCompletionTokens({
+      model: 'gpt-5.4-nano',
+      messages: [],
+      max_tokens: 64,
+    });
+
+    expect(reportMock).toHaveBeenCalledWith('max-tokens-replaced-with-max-completion-tokens', {
+      model: 'gpt-5.4-nano',
+    });
+  });
+
+  it('does not report a request without max_tokens', () => {
+    replaceMaxTokensWithMaxCompletionTokens({ model: 'gpt-5.4-nano', messages: [] });
+
+    expect(reportMock).not.toHaveBeenCalled();
   });
 });

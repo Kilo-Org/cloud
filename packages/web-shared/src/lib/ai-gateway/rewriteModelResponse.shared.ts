@@ -24,6 +24,10 @@ import {
   getOutputHeaders,
   wrapInSafeNextResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import {
+  reportCompatHack,
+  type CompatHackDetails,
+} from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { createUpstreamIdArchive } from '@kilocode/web-shared/lib/r2/upstream-id';
 import type { createParser } from 'eventsource-parser';
 import { NextResponse } from 'next/server';
@@ -148,6 +152,25 @@ export type ResponseUsage = {
   cache_read_input_tokens?: number | null;
   cache_creation_input_tokens?: number | null;
 };
+
+export function compatHackResponseDetails(context: ResponseUsageContext, streaming?: boolean) {
+  return {
+    requestedModel: context.requested_model,
+    provider: context.provider,
+    apiKind: context.api_kind,
+    streaming,
+  } satisfies CompatHackDetails;
+}
+
+/** Reports each hack at most once per response or stream. */
+export function createResponseCompatHackReporter(details: CompatHackDetails) {
+  const reported = new Set<string>();
+  return (hack: string, extra?: CompatHackDetails) => {
+    if (reported.has(hack)) return;
+    reported.add(hack);
+    reportCompatHack(hack, { ...details, ...extra });
+  };
+}
 
 export type ResponseMetadata = {
   id?: string;
@@ -646,14 +669,23 @@ export function rewriteUsage(
     },
     preferVercelCost: !isChat,
   });
+  const defaultedFields: string[] = [];
   if (usage.prompt_tokens_details) {
     if (usage.prompt_tokens_details.cached_tokens === undefined) {
       usage.prompt_tokens_details.cached_tokens = 0; // OpenCode crashes if this is absent
+      defaultedFields.push('prompt_tokens_details.cached_tokens');
     }
   }
   if (usage.completion_tokens_details) {
     if (usage.completion_tokens_details.reasoning_tokens === undefined) {
       usage.completion_tokens_details.reasoning_tokens = 0; // strict OpenRouter clients reject a details object that omits this
+      defaultedFields.push('completion_tokens_details.reasoning_tokens');
     }
+  }
+  if (defaultedFields.length > 0) {
+    reportCompatHack('usage-token-details-defaulted-to-zero', {
+      ...compatHackResponseDetails(context),
+      fields: defaultedFields,
+    });
   }
 }

@@ -1,6 +1,11 @@
-import { describe, expect, it } from '@jest/globals';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
+import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { dropThinkingBlocksOnPrefixMismatch } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/thinking-block-binding';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
 
 type MessagesRequest = Extract<GatewayRequest, { kind: 'messages' }>;
 type Thinking = MessagesRequest['body']['thinking'];
@@ -93,6 +98,12 @@ const eligibleModels = [
   'private-a1b2c3d4e5/global.anthropic.claude-sonnet-latest',
   'private-a1b2c3d4e5/claude-sonnet-latest',
 ];
+
+const reportMock = jest.mocked(reportCompatHack);
+
+beforeEach(() => {
+  reportMock.mockClear();
+});
 
 describe('dropThinkingBlocksOnPrefixMismatch', () => {
   it.each(eligibleModels)('drops mismatched thinking blocks for %s', model => {
@@ -534,5 +545,64 @@ describe('dropThinkingBlocksOnPrefixMismatch', () => {
 
     expect(request.body).toEqual(before);
     expect(extraHeaders).toEqual({});
+  });
+});
+
+describe('dropThinkingBlocksOnPrefixMismatch compat hack reports', () => {
+  it('reports the injected default thinking and the drop_block behavior', () => {
+    apply('anthropic/claude-opus-5.5', undefined);
+
+    expect(reportMock).toHaveBeenCalledWith('anthropic-default-adaptive-thinking-injected', {
+      model: 'anthropic/claude-opus-5.5',
+    });
+    expect(reportMock).toHaveBeenCalledWith('anthropic-thinking-prefix-mismatch-drop-block-set', {
+      model: 'anthropic/claude-opus-5.5',
+    });
+  });
+
+  it('reports only the drop_block behavior when the client sent adaptive thinking', () => {
+    apply('anthropic/claude-opus-5.5', { type: 'adaptive' });
+
+    expect(reportMock).toHaveBeenCalledTimes(1);
+    expect(reportMock).toHaveBeenCalledWith('anthropic-thinking-prefix-mismatch-drop-block-set', {
+      model: 'anthropic/claude-opus-5.5',
+    });
+  });
+
+  it('does not report when the client already chose a mismatch behavior', () => {
+    apply('anthropic/claude-opus-5.5', {
+      type: 'adaptive',
+      block_binding: { prefix_mismatch_behavior: 'error' },
+    } as Thinking);
+
+    expect(reportMock).not.toHaveBeenCalled();
+  });
+
+  it('reports the stripped blocks and dropped messages', () => {
+    apply(
+      'anthropic/claude-opus-5.5',
+      { type: 'enabled', budget_tokens: 1_024 },
+      {},
+      historicalMessages()
+    );
+
+    expect(reportMock).toHaveBeenCalledWith('anthropic-historical-thinking-blocks-stripped', {
+      model: 'anthropic/claude-opus-5.5',
+      thinkingType: 'enabled',
+      blocksStripped: 5,
+      messagesDropped: 0,
+    });
+  });
+
+  it('does not report stripping when the history holds no thinking blocks', () => {
+    apply('anthropic/claude-opus-5.5', { type: 'enabled', budget_tokens: 1_024 });
+
+    expect(reportMock).not.toHaveBeenCalled();
+  });
+
+  it('does not report for a model that does not bind thinking to the prefix', () => {
+    apply('anthropic/claude-sonnet-4.5', undefined);
+
+    expect(reportMock).not.toHaveBeenCalled();
   });
 });

@@ -6,6 +6,7 @@ import {
   UsageRecordRequestSchema,
 } from '@kilocode/usage-contracts';
 import { captureException, captureMessage } from '@sentry/nextjs';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import type {
   AnswerRoutingUsage,
   MicrodollarUsageStats,
@@ -89,6 +90,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { createUserVercelAiGatewayProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log');
+
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
@@ -110,6 +113,7 @@ jest.mock('./providers/upstream-request', () => ({
   fetchGeneration: jest.fn(async () => undefined),
 }));
 
+const mockedReportCompatHack = jest.mocked(reportCompatHack);
 const mockedReportUsageEvent = jest.mocked(reportUsageEvent);
 const mockedDeliverUsageEventWireBody = jest.mocked(deliverUsageEventWireBody);
 
@@ -4286,5 +4290,56 @@ describe('toInsertableDbUsageRecord header-derived metadata bounds', () => {
     expect(metadata.finish_reason).toBe(OVERSIZED_METADATA_VALUE);
     expect(await insertUsageRecord(core, metadata)).not.toBeNull();
     expect((await findUserById(user.id))?.microdollars_used).toBe(500);
+  });
+});
+
+describe('parseMicrodollarUsageFromString missing usage report', () => {
+  beforeEach(() => {
+    mockedReportCompatHack.mockClear();
+  });
+
+  const choices = [{ message: { role: 'assistant', content: 'hi' }, finish_reason: 'stop' }];
+
+  test('reports a successful response without usage', () => {
+    parseMicrodollarUsageFromString(
+      JSON.stringify({ id: 'gen-1', model: 'some/model', choices }),
+      'fake-user-id',
+      200,
+      'openrouter'
+    );
+
+    expect(mockedReportCompatHack).toHaveBeenCalledTimes(1);
+    expect(mockedReportCompatHack).toHaveBeenCalledWith('non-streamed-response-missing-usage', {
+      apiKind: 'chat_completions',
+      provider: 'openrouter',
+      model: 'some/model',
+    });
+  });
+
+  test('does not report a response with usage', () => {
+    parseMicrodollarUsageFromString(
+      JSON.stringify({
+        id: 'gen-1',
+        model: 'some/model',
+        choices,
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }),
+      'fake-user-id',
+      200,
+      'openrouter'
+    );
+
+    expect(mockedReportCompatHack).not.toHaveBeenCalled();
+  });
+
+  test('does not report an error response without usage', () => {
+    parseMicrodollarUsageFromString(
+      JSON.stringify({ error: { code: 429, message: 'Rate limited' } }),
+      'fake-user-id',
+      429,
+      'openrouter'
+    );
+
+    expect(mockedReportCompatHack).not.toHaveBeenCalled();
   });
 });

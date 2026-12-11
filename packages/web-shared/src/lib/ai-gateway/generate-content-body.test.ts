@@ -1,4 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
+import { jest } from '@jest/globals';
 import { normalizeGenerateContentBody } from './generate-content-body';
 
 describe('normalizeGenerateContentBody', () => {
@@ -72,5 +73,22 @@ describe('normalizeGenerateContentBody', () => {
     expect(
       normalizeGenerateContentBody({ contents: [], provider: { data_collection: 'deny' } })
     ).toEqual({ contents: [], provider: { data_collection: 'deny' } });
+  });
+});
+
+describe('normalizeGenerateContentBody change callback', () => {
+  test('is called when a name or a repeated value is rewritten', () => {
+    const onChange = jest.fn();
+    normalizeGenerateContentBody({ contents: [], system_instruction: {} }, onChange);
+    expect(onChange).toHaveBeenCalled();
+    const wrapped = jest.fn();
+    normalizeGenerateContentBody({ contents: { parts: [] } }, wrapped);
+    expect(wrapped).toHaveBeenCalled();
+  });
+
+  test('is not called for a canonical body', () => {
+    const onChange = jest.fn();
+    normalizeGenerateContentBody({ contents: [{ parts: [{ text: 'x' }] }] }, onChange);
+    expect(onChange).not.toHaveBeenCalled();
   });
 });

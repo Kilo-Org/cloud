@@ -20,12 +20,23 @@ import {
   supportsCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
 import {
   createByokPrivateProviderDirectProvider,
   InvalidByokPrivateProviderCredentialsError,
   resolveByokPrivateProviderUpstreamAuth,
 } from './direct-provider';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
+
+const reportCompatHackMock = jest.mocked(reportCompatHack);
+
+beforeEach(() => {
+  reportCompatHackMock.mockClear();
+});
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account', () => ({
   getGoogleServiceAccountAccessToken: jest.fn(async () => 'vertex-access-token'),
@@ -1320,5 +1331,31 @@ describe('isByokPrivateModelId', () => {
     expect(isByokPrivateModelId(PROVIDER_ID)).toBe(false);
     expect(isByokPrivateModelId(`${PROVIDER_ID}x`)).toBe(false);
     expect(isByokPrivateModelId('private-provider-short/acme/coder')).toBe(false);
+  });
+});
+
+describe('private provider compat hack reports', () => {
+  it('reports the tracking ids it removes', async () => {
+    await transform(definition(), chatRequest());
+
+    expect(reportCompatHackMock).toHaveBeenCalledWith(
+      'byok-private-provider-tracking-ids-removed',
+      expect.objectContaining({ removed: expect.arrayContaining(['user', 'safety_identifier']) })
+    );
+  });
+
+  it('reports a prompt cache key it deletes, and not one it keeps', async () => {
+    await transform(definition(), chatRequest());
+    expect(reportCompatHackMock).toHaveBeenCalledWith(
+      'byok-private-provider-prompt-cache-key-removed',
+      expect.objectContaining({ kind: 'chat_completions' })
+    );
+
+    reportCompatHackMock.mockClear();
+    await transform(definition({ send_prompt_cache_key: true }), chatRequest());
+    expect(reportCompatHackMock).not.toHaveBeenCalledWith(
+      'byok-private-provider-prompt-cache-key-removed',
+      expect.anything()
+    );
   });
 });

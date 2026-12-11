@@ -11,6 +11,7 @@ import {
   appendByokPrivateProviderApiPath,
   parseByokPrivateProviderCredentials,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { applyMistralDefaultReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
 import { applyReasoningEffortMap } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-effort-map';
 import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
@@ -48,14 +49,24 @@ export class InvalidByokPrivateProviderCredentialsError extends Error {
 
 /** The user and session ids `applyTrackingIds` sets; `prompt_cache_key` is decided separately. */
 function removeTrackingIds(body: Record<string, unknown>) {
-  delete body.user;
-  delete body.safety_identifier;
-  delete body.session_id;
+  const removed: string[] = [];
+  for (const field of ['user', 'safety_identifier', 'session_id']) {
+    if (body[field] !== undefined) removed.push(field);
+    delete body[field];
+  }
   const metadata = body.metadata;
-  if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) return;
-  const { user_id: _userId, ...rest } = metadata as Record<string, unknown>;
-  if (Object.keys(rest).length === 0) delete body.metadata;
-  else body.metadata = rest;
+  if (typeof metadata === 'object' && metadata !== null && !Array.isArray(metadata)) {
+    const { user_id: userId, ...rest } = metadata as Record<string, unknown>;
+    if (userId !== undefined) removed.push('metadata.user_id');
+    if (Object.keys(rest).length === 0) delete body.metadata;
+    else body.metadata = rest;
+  }
+  if (removed.length > 0) {
+    reportCompatHack('byok-private-provider-tracking-ids-removed', {
+      model: typeof body.model === 'string' ? body.model : undefined,
+      removed,
+    });
+  }
 }
 
 /** The stored credentials, which must be of the type the definition says they are. */
@@ -265,7 +276,13 @@ function createProvider(
         request.kind === 'messages' ||
         request.kind === 'generate_content'
       ) {
-        delete body.prompt_cache_key;
+        if (body.prompt_cache_key !== undefined) {
+          delete body.prompt_cache_key;
+          reportCompatHack('byok-private-provider-prompt-cache-key-removed', {
+            model: typeof body.model === 'string' ? body.model : undefined,
+            kind: request.kind,
+          });
+        }
       }
       if (request.kind === 'generate_content' && route.generateContent) {
         request.body.model = route.generateContent.model;

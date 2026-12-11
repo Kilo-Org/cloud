@@ -54,6 +54,7 @@ import type { OrganizationUsageMutationResult } from '@kilocode/web-shared/lib/o
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { Provider, ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { getEffectiveKiloPassThreshold } from '@kilocode/web-shared/lib/kilo-pass/threshold';
 import { usageMayAutoTopUp } from './usage-auto-topup-policy';
@@ -1822,6 +1823,14 @@ export function parseMicrodollarUsageFromString(
     cancelled: null,
     status_code: statusCode,
   };
+
+  if (!responseJson.usage && !coreProps.hasError) {
+    reportCompatHack('non-streamed-response-missing-usage', {
+      apiKind: 'chat_completions',
+      provider,
+      model: coreProps.model,
+    });
+  }
 
   const costs = processOpenRouterUsage(
     responseJson.usage,

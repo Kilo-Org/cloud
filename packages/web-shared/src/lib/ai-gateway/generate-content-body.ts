@@ -31,14 +31,18 @@ function toCamelCase(key: string): string {
   return key.replace(/_([a-z0-9])/g, (_match, letter: string) => letter.toUpperCase());
 }
 
-function normalizeValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(normalizeValue);
+function normalizeValue(value: unknown, onChange?: () => void): unknown {
+  if (Array.isArray(value)) return value.map(item => normalizeValue(item, onChange));
   if (!isRecord(value)) return value;
   const normalized: Record<string, unknown> = {};
   for (const [rawKey, rawValue] of Object.entries(value)) {
     const key = toCamelCase(rawKey);
-    let fieldValue = OPAQUE_FIELDS.has(key) ? rawValue : normalizeValue(rawValue);
-    if (REPEATED_FIELDS.has(key) && isRecord(fieldValue)) fieldValue = [fieldValue];
+    if (key !== rawKey) onChange?.();
+    let fieldValue = OPAQUE_FIELDS.has(key) ? rawValue : normalizeValue(rawValue, onChange);
+    if (REPEATED_FIELDS.has(key) && isRecord(fieldValue)) {
+      fieldValue = [fieldValue];
+      onChange?.();
+    }
     // Google rejects a request naming a field in both spellings, so either one may win here.
     normalized[key] = fieldValue;
   }
@@ -50,10 +54,10 @@ function normalizeValue(value: unknown): unknown {
  * buffer JSON, which also accepts `snake_case` field names and a single value for a repeated field.
  * Every reader of the request (the guardrail scan, usage accounting, model-specific fixes) reads the
  * `lowerCamelCase` names, so the body is rewritten to them once, and the upstream receives exactly
- * what was scanned.
+ * what was scanned. `onChange` is called whenever a field name or a repeated value is rewritten.
  */
-export function normalizeGenerateContentBody(body: unknown): unknown {
-  return normalizeValue(body);
+export function normalizeGenerateContentBody(body: unknown, onChange?: () => void): unknown {
+  return normalizeValue(body, onChange);
 }
 
 function isRecordList(value: unknown): value is Record<string, unknown>[] {

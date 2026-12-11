@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { ReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { randomUUID } from 'node:crypto';
 import { generateProviderSpecificSessionHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
@@ -13,6 +14,7 @@ import { isMinimaxModel } from '@kilocode/web-shared/lib/ai-gateway/providers/mi
 import { isQwenModel } from '@kilocode/web-shared/lib/ai-gateway/providers/qwen';
 import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 
+const OPENCODE_GO_REMOVED_FIELDS = ['prompt_cache_key', 'safety_identifier', 'user'] as const;
 const SESSION_HEADER = 'x-opencode-session';
 
 function sessionHeaders(session: string): Record<string, string> {
@@ -47,10 +49,16 @@ export default {
       context.extraHeaders['x-api-key'] = context.provider.apiKey;
     }
     if (context.request.kind === 'chat_completions') {
-      delete context.request.body.prompt_cache_key;
-      delete context.request.body.safety_identifier;
-      delete context.request.body.user;
-      removeChatCompletionsMessageNames(context.request.body);
+      const { body } = context.request;
+      const removed: string[] = OPENCODE_GO_REMOVED_FIELDS.filter(
+        field => body[field] !== undefined
+      );
+      for (const field of OPENCODE_GO_REMOVED_FIELDS) delete body[field];
+      if (body.messages.some(message => 'name' in message)) removed.push('messages[].name');
+      removeChatCompletionsMessageNames(body);
+      if (removed.length > 0) {
+        reportCompatHack('opencode-go-unsupported-fields-removed', { model: body.model, removed });
+      }
     }
   },
   chatCompletionsHeaders(upstream) {

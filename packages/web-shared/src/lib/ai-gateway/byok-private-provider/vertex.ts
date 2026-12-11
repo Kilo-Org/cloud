@@ -4,6 +4,7 @@ import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-ga
 export { toGcpVertexOpenApiModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
 import { dropThinkingBlocksOnPrefixMismatch } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/thinking-block-binding';
 import type { TransformRequestContext } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 
 /**
@@ -53,30 +54,61 @@ const MISTRAL_MESSAGE_FIELDS = new Set([
 ]);
 
 function deleteFieldsExcept(value: object, allowed: ReadonlySet<string>) {
+  const deleted: string[] = [];
   for (const key of Object.keys(value)) {
-    if (!allowed.has(key)) Reflect.deleteProperty(value, key);
+    if (!allowed.has(key)) {
+      Reflect.deleteProperty(value, key);
+      deleted.push(key);
+    }
   }
+  return deleted;
 }
 
 /** Reduces an OpenAI-style Chat Completions body to the fields Mistral's API accepts. */
 export function toMistralChatCompletionsBody(body: object) {
+  const remapped: string[] = [];
   const maxCompletionTokens: unknown = Reflect.get(body, 'max_completion_tokens');
   if (Reflect.get(body, 'max_tokens') === undefined && maxCompletionTokens !== undefined) {
     Reflect.set(body, 'max_tokens', maxCompletionTokens);
+    remapped.push('max_completion_tokens->max_tokens');
   }
   const seed: unknown = Reflect.get(body, 'seed');
   if (Reflect.get(body, 'random_seed') === undefined && seed !== undefined) {
     Reflect.set(body, 'random_seed', seed);
+    remapped.push('seed->random_seed');
   }
-  deleteFieldsExcept(body, MISTRAL_REQUEST_FIELDS);
+  const removedFields = deleteFieldsExcept(body, MISTRAL_REQUEST_FIELDS);
 
   const messages: unknown = Reflect.get(body, 'messages');
+  let removedMessageFieldCount = 0;
   for (const message of Array.isArray(messages) ? messages : []) {
-    if (isRecord(message)) deleteFieldsExcept(message, MISTRAL_MESSAGE_FIELDS);
+    if (isRecord(message)) {
+      removedMessageFieldCount += deleteFieldsExcept(message, MISTRAL_MESSAGE_FIELDS).length;
+    }
   }
   const tools: unknown = Reflect.get(body, 'tools');
+  let strictDroppedCount = 0;
   for (const tool of Array.isArray(tools) ? tools : []) {
-    if (isRecord(tool) && isRecord(tool.function)) delete tool.function.strict;
+    if (isRecord(tool) && isRecord(tool.function)) {
+      if (tool.function.strict !== undefined) strictDroppedCount++;
+      delete tool.function.strict;
+    }
+  }
+
+  if (
+    removedFields.length > 0 ||
+    removedMessageFieldCount > 0 ||
+    remapped.length > 0 ||
+    strictDroppedCount > 0
+  ) {
+    const model: unknown = Reflect.get(body, 'model');
+    reportCompatHack('vertex-mistral-request-body-reduced', {
+      model: typeof model === 'string' ? model : undefined,
+      removedFields,
+      removedMessageFieldCount,
+      remapped,
+      strictDroppedCount,
+    });
   }
 }
 

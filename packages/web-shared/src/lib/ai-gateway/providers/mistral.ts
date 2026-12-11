@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { dropToolStrictProperties } from '@kilocode/web-shared/lib/ai-gateway/tool-calling';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
@@ -24,10 +25,22 @@ export function applyMistralModelSettings(requestToMutate: GatewayRequest) {
   // https://kilo-code.slack.com/archives/C09PV151JMN/p1764597849596819
   if (requestToMutate.body.temperature === undefined) {
     requestToMutate.body.temperature = 0.2;
+    reportCompatHack('mistral-default-temperature-injected', {
+      model: requestToMutate.body.model,
+    });
   }
 
   // mistral doesn't support strict for our schema
+  const strictToolCount = (requestToMutate.body.tools ?? []).filter(
+    tool => tool.type === 'function' && tool.function.strict !== undefined
+  ).length;
   dropToolStrictProperties(requestToMutate.body);
+  if (strictToolCount > 0) {
+    reportCompatHack('mistral-tool-strict-removed', {
+      model: requestToMutate.body.model,
+      toolCount: strictToolCount,
+    });
+  }
 }
 
 /** Message fields that carry the legacy reasoning string, in fallback order. */
@@ -76,6 +89,10 @@ export function applyMistralDefaultReasoningEffort(request: GatewayRequest) {
   const body = request.body;
   if ((body.reasoning?.effort ?? body.reasoning_effort) == null) {
     body.reasoning_effort = MISTRAL_DEFAULT_REASONING_EFFORT;
+    reportCompatHack('mistral-default-reasoning-effort-injected', {
+      model: body.model,
+      effort: MISTRAL_DEFAULT_REASONING_EFFORT,
+    });
   }
 }
 
@@ -89,20 +106,39 @@ export function applyMistralThinkingRequestTransform(request: GatewayRequest) {
   if (request.kind !== 'chat_completions') return;
   const body = request.body;
   // Mistral reasons only when asked to, while OpenRouter's reasoning models reason by default.
+  const previousEffort = body.reasoning_effort;
+  const hadReasoningObject = body.reasoning !== undefined;
   body.reasoning_effort = isReasoningExplicitlyDisabled(request)
     ? 'none'
     : (body.reasoning?.effort ?? body.reasoning_effort ?? MISTRAL_DEFAULT_REASONING_EFFORT);
   delete body.reasoning;
 
+  let messagesWithReasoningFields = 0;
+  let reasoningReplayedAsThinking = 0;
   for (const message of body.messages) {
     const record = message as unknown as Record<string, unknown>;
     const thinking = message.role === 'assistant' ? reasoningTextOf(record) : '';
+    if (MESSAGE_REASONING_FIELDS.some(field => field in record)) messagesWithReasoningFields += 1;
     for (const field of MESSAGE_REASONING_FIELDS) delete record[field];
     if (!thinking) continue;
+    reasoningReplayedAsThinking += 1;
     record.content = [
       { type: 'thinking', thinking: [{ type: 'text', text: thinking }] },
       ...contentChunksOf(record.content),
     ];
+  }
+  if (
+    previousEffort !== body.reasoning_effort ||
+    hadReasoningObject ||
+    messagesWithReasoningFields > 0
+  ) {
+    reportCompatHack('mistral-thinking-request-rewritten', {
+      model: body.model,
+      reasoningEffort: body.reasoning_effort,
+      reasoningObjectRemoved: hadReasoningObject,
+      messagesWithReasoningFields,
+      reasoningReplayedAsThinking,
+    });
   }
 }
 

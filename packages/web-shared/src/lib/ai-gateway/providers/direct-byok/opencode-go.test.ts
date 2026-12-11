@@ -9,6 +9,18 @@ import { UPSTREAM_DURATION_BUDGET_MS, upstreamRequest } from '../upstream-reques
 import type { Provider } from '../types';
 import openCodeGo from './opencode-go';
 
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
+
+const reportCompatHackMock = jest.mocked(reportCompatHack);
+
+beforeEach(() => {
+  reportCompatHackMock.mockClear();
+});
+
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
@@ -347,4 +359,44 @@ describe('OpenCode Go generateContent', () => {
       expect(JSON.parse(init?.body as string)).toEqual({ contents });
     }
   );
+});
+
+describe('OpenCode Go compat hack report', () => {
+  function transform(body: Record<string, unknown>) {
+    const request = {
+      kind: 'chat_completions',
+      body: { model: 'qwen3.7-plus', messages: [{ role: 'user', content: 'hi' }], ...body },
+    } as GatewayRequest;
+    openCodeGo.transformRequest({
+      provider: { apiKey: 'test-api-key' },
+      model: 'opencode-go/qwen3.7-plus',
+      request,
+      extraHeaders: {},
+      kilo_user_id: 'oauth/test-user',
+      session_id: 'conversation-1',
+    } as unknown as Parameters<typeof openCodeGo.transformRequest>[0]);
+    return request;
+  }
+
+  it('reports the fields it removes from Chat Completions requests', () => {
+    transform({
+      user: 'u',
+      prompt_cache_key: 'k',
+      messages: [{ role: 'user', content: 'hi', name: 'ada' }],
+    });
+
+    expect(reportCompatHackMock).toHaveBeenCalledWith('opencode-go-unsupported-fields-removed', {
+      model: 'qwen3.7-plus',
+      removed: ['prompt_cache_key', 'user', 'messages[].name'],
+    });
+  });
+
+  it('does not report a request without those fields', () => {
+    transform({});
+
+    expect(reportCompatHackMock).not.toHaveBeenCalledWith(
+      'opencode-go-unsupported-fields-removed',
+      expect.anything()
+    );
+  });
 });

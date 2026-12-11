@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import type {
   GatewayGenerateContentRequest,
   GatewayMessagesRequest,
@@ -253,12 +254,23 @@ export function sanitizeBinaryToolResults(request: GatewayRequest): void {
   }
 }
 
-function sanitizeTextPart(part: unknown): void {
-  if (typeof part !== 'object' || part === null) return;
-  if (!('type' in part) || (part.type !== 'text' && part.type !== 'input_text')) return;
-  if (!('text' in part) || typeof part.text !== 'string') return;
-  if (!containsNul(part.text)) return;
+function sanitizeTextPart(part: unknown): boolean {
+  if (typeof part !== 'object' || part === null) return false;
+  if (!('type' in part) || (part.type !== 'text' && part.type !== 'input_text')) return false;
+  if (!('text' in part) || typeof part.text !== 'string') return false;
+  if (!containsNul(part.text)) return false;
   part.text = BINARY_DATA_REPLACEMENT;
+  return true;
+}
+
+function reportBinaryToolResultPartsReplaced(
+  kind: string,
+  model: string | null | undefined,
+  parts: number
+) {
+  if (parts > 0) {
+    reportCompatHack('binary-read-tool-result-parts-replaced', { kind, model, parts });
+  }
 }
 
 function sanitizeChatCompletionsToolResults(body: OpenRouterChatCompletionRequest): void {
@@ -272,6 +284,7 @@ function sanitizeChatCompletionsToolResults(body: OpenRouterChatCompletionReques
     }
   }
 
+  let replacedParts = 0;
   for (const msg of body.messages) {
     if (msg.role !== 'tool') continue;
     if (toolNameById.get(msg.tool_call_id) !== SANITIZED_TOOL_NAME) continue;
@@ -281,9 +294,12 @@ function sanitizeChatCompletionsToolResults(body: OpenRouterChatCompletionReques
         msg.content = BINARY_DATA_REPLACEMENT;
       }
     } else {
-      for (const part of msg.content) sanitizeTextPart(part);
+      for (const part of msg.content) {
+        if (sanitizeTextPart(part)) replacedParts++;
+      }
     }
   }
+  reportBinaryToolResultPartsReplaced('chat_completions', body.model, replacedParts);
 }
 
 function sanitizeResponsesToolResults(body: GatewayResponsesRequest): void {
@@ -296,6 +312,7 @@ function sanitizeResponsesToolResults(body: GatewayResponsesRequest): void {
     }
   }
 
+  let replacedParts = 0;
   for (const item of body.input) {
     if (item.type !== 'function_call_output') continue;
     if (toolNameById.get(item.call_id) !== SANITIZED_TOOL_NAME) continue;
@@ -305,9 +322,12 @@ function sanitizeResponsesToolResults(body: GatewayResponsesRequest): void {
         item.output = BINARY_DATA_REPLACEMENT;
       }
     } else if (Array.isArray(item.output)) {
-      for (const part of item.output) sanitizeTextPart(part);
+      for (const part of item.output) {
+        if (sanitizeTextPart(part)) replacedParts++;
+      }
     }
   }
+  reportBinaryToolResultPartsReplaced('responses', body.model, replacedParts);
 }
 
 function groupMessagesByAssistant(messages: Anthropic.MessageParam[]) {
@@ -348,6 +368,9 @@ function deduplicateMessagesToolUses(message: Anthropic.AssistantMessageParam): 
 
 export function repairMessagesTools(body: GatewayMessagesRequest): void {
   const groups = groupMessagesByAssistant(body.messages);
+  let movedResults = 0;
+  let wrappedStringContents = 0;
+  let droppedEmptyMessages = 0;
 
   for (const group of groups) {
     if (group.assistantMessage) {
@@ -364,7 +387,8 @@ export function repairMessagesTools(body: GatewayMessagesRequest): void {
 
     for (const message of group.otherMessages) {
       if (!Array.isArray(message.content)) continue;
-      message.content = message.content.filter(block => {
+      const isFirstMessage = message === group.otherMessages[0];
+      message.content = message.content.filter((block, index) => {
         if (block.type !== 'tool_result') return true;
         if (
           !expectedToolUseIds.has(block.tool_use_id) ||
@@ -376,6 +400,7 @@ export function repairMessagesTools(body: GatewayMessagesRequest): void {
           return false;
         }
         matchedToolUseIds.add(block.tool_use_id);
+        if (!isFirstMessage || index !== existingResults.length) movedResults++;
         existingResults.push(block);
         return false;
       });
@@ -398,6 +423,7 @@ export function repairMessagesTools(body: GatewayMessagesRequest): void {
     if (results.length > 0) {
       const firstUserMessage = group.otherMessages[0];
       if (firstUserMessage) {
+        if (!Array.isArray(firstUserMessage.content)) wrappedStringContents++;
         firstUserMessage.content = Array.isArray(firstUserMessage.content)
           ? [...results, ...firstUserMessage.content]
           : [...results, { type: 'text', text: firstUserMessage.content }];
@@ -406,9 +432,27 @@ export function repairMessagesTools(body: GatewayMessagesRequest): void {
       }
     }
 
+    const messageCountBeforeDrop = group.otherMessages.length;
     group.otherMessages = group.otherMessages.filter(
       message => !Array.isArray(message.content) || message.content.length > 0
     );
+    droppedEmptyMessages += messageCountBeforeDrop - group.otherMessages.length;
+  }
+
+  if (movedResults > 0) {
+    reportCompatHack('messages-tool-results-moved-to-front', { model: body.model, movedResults });
+  }
+  if (wrappedStringContents > 0) {
+    reportCompatHack('messages-string-content-wrapped-for-tool-results', {
+      model: body.model,
+      wrappedStringContents,
+    });
+  }
+  if (droppedEmptyMessages > 0) {
+    reportCompatHack('messages-empty-messages-dropped', {
+      model: body.model,
+      droppedEmptyMessages,
+    });
   }
 
   body.messages = groups.flatMap(group =>
@@ -427,6 +471,7 @@ function sanitizeMessagesToolResults(body: GatewayMessagesRequest): void {
     }
   }
 
+  let replacedParts = 0;
   for (const msg of body.messages) {
     if (msg.role !== 'user' || !Array.isArray(msg.content)) continue;
     for (const block of msg.content) {
@@ -438,10 +483,13 @@ function sanitizeMessagesToolResults(body: GatewayMessagesRequest): void {
           block.content = BINARY_DATA_REPLACEMENT;
         }
       } else if (Array.isArray(block.content)) {
-        for (const part of block.content) sanitizeTextPart(part);
+        for (const part of block.content) {
+          if (sanitizeTextPart(part)) replacedParts++;
+        }
       }
     }
   }
+  reportBinaryToolResultPartsReplaced('messages', body.model, replacedParts);
 }
 
 function normalizeGenerateContentToolCallIds(

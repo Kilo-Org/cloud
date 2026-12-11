@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { NextResponse, type NextRequest, type NextResponse as NextResponseType } from 'next/server';
 import type { z } from 'zod';
 import type {
@@ -129,6 +130,11 @@ function parseBody(path: LlmProxyPath, bodyText: string): GatewayRequest {
     const body = JSON.parse(bodyText) as OpenRouterChatCompletionRequest;
     // Inject or merge stream_options.include_usage = true (only when streaming)
     if (body.stream) {
+      if (body.stream_options?.include_usage !== true) {
+        reportCompatHack('stream-options-include-usage-injected', {
+          model: typeof body.model === 'string' ? body.model : undefined,
+        });
+      }
       body.stream_options = { ...(body.stream_options || {}), include_usage: true };
     }
     return { kind: 'chat_completions', body };
@@ -137,9 +143,13 @@ function parseBody(path: LlmProxyPath, bodyText: string): GatewayRequest {
     return { kind: 'messages', body: JSON.parse(bodyText) as GatewayMessagesRequest };
   }
   if (path.kind === 'generate_content') {
-    const body = normalizeGenerateContentBody(
-      JSON.parse(bodyText)
-    ) as GatewayGenerateContentRequest;
+    let normalized = false;
+    const body = normalizeGenerateContentBody(JSON.parse(bodyText), () => {
+      normalized = true;
+    }) as GatewayGenerateContentRequest;
+    if (normalized) {
+      reportCompatHack('generate-content-body-normalized', { model: path.model });
+    }
     // The path names them; a body that also names them would be ignored upstream.
     return {
       kind: 'generate_content',
@@ -161,6 +171,12 @@ export function parseLlmProxyRequest(
     request = parseBody(path, bodyText);
     // Usage accounting parses the response as SSE only when `stream` is exactly true.
     if (request.body.stream) {
+      if (request.body.stream !== true) {
+        reportCompatHack('stream-coerced-to-true', {
+          apiKind: request.kind,
+          streamType: typeof request.body.stream,
+        });
+      }
       request.body.stream = true;
     }
   } catch (e) {

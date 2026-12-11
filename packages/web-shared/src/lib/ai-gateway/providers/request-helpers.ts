@@ -2,16 +2,22 @@
  * Helpers that rewrite a request body for a provider that speaks a stricter
  * format than the OpenRouter body shape, so any provider family can use them.
  */
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import type {
   GatewayRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 export function removeChatCompletionsMessageNames(request: OpenRouterChatCompletionRequest) {
+  let removed = 0;
   for (const message of request.messages) {
     if ('name' in message) {
       delete message.name;
+      removed += 1;
     }
+  }
+  if (removed > 0) {
+    reportCompatHack('chat-message-names-removed', { model: request.model, messageCount: removed });
   }
 }
 
@@ -53,6 +59,9 @@ export function replaceReasoningObjectWithReasoningEffort(
     return;
   }
   const reasoning = request.body.reasoning;
+  if (reasoning === undefined) {
+    return;
+  }
   const reasoningEffort =
     reasoning?.effort ??
     (disableWithNoneEffort && reasoning?.enabled === false ? 'none' : undefined);
@@ -60,6 +69,10 @@ export function replaceReasoningObjectWithReasoningEffort(
     request.body.reasoning_effort ??= reasoningEffort;
   }
   delete request.body.reasoning;
+  reportCompatHack('reasoning-object-replaced-with-reasoning-effort', {
+    model: request.body.model,
+    reasoningEffort: request.body.reasoning_effort,
+  });
 }
 
 /**
@@ -73,8 +86,15 @@ export function applyThinkingToggleAndReasoningEffort(request: GatewayRequest) {
   if (request.kind !== 'chat_completions') {
     return;
   }
-  request.body.thinking = {
-    type: isReasoningExplicitlyDisabled(request) ? 'disabled' : 'enabled',
-  };
+  const previousThinkingType = request.body.thinking?.type;
+  const thinkingType = isReasoningExplicitlyDisabled(request) ? 'disabled' : 'enabled';
+  request.body.thinking = { type: thinkingType };
+  if (previousThinkingType !== undefined && previousThinkingType !== thinkingType) {
+    reportCompatHack('thinking-toggle-overwritten', {
+      model: request.body.model,
+      from: previousThinkingType,
+      to: thinkingType,
+    });
+  }
   replaceReasoningObjectWithReasoningEffort(request);
 }

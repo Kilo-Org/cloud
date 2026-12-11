@@ -1,5 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { ReasoningDetailType } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type {
@@ -336,6 +337,8 @@ export function fixResponsesRequest(request: GatewayResponsesRequest) {
   if (!Array.isArray(request.input)) {
     return;
   }
+  let typesFilled = 0;
+  let statusesFilled = 0;
   for (const msg of request.input) {
     const outputMsg = msg as Partial<OpenAI.Responses.ResponseOutputMessage>;
     if (outputMsg.role !== 'assistant') {
@@ -343,10 +346,19 @@ export function fixResponsesRequest(request: GatewayResponsesRequest) {
     }
     if (!outputMsg.type) {
       outputMsg.type = 'message';
+      typesFilled++;
     }
     if (!outputMsg.status) {
       outputMsg.status = 'completed';
+      statusesFilled++;
     }
+  }
+  if (typesFilled > 0 || statusesFilled > 0) {
+    reportCompatHack('responses-assistant-input-type-status-filled', {
+      model: request.model,
+      typesFilled,
+      statusesFilled,
+    });
   }
 }
 
@@ -354,6 +366,8 @@ function mapReasoningDetailsToReasoningString(
   request: OpenRouterChatCompletionRequest,
   field: 'reasoning_content' | 'reasoning'
 ) {
+  let encryptedDropped = 0;
+  let summariesDropped = 0;
   for (const message of request.messages) {
     const messageWithReasoning = message as typeof message & MessageWithReasoning;
     const legacyReasoning = messageWithReasoning.reasoning;
@@ -375,9 +389,11 @@ function mapReasoningDetailsToReasoningString(
             return detail.text ?? '';
           case ReasoningDetailType.Summary:
             // Summaries are separate output metadata, not raw reasoning text.
+            summariesDropped++;
             return '';
           case ReasoningDetailType.Encrypted:
             // Opaque provider-specific blob; not representable as a reasoning string.
+            encryptedDropped++;
             return '';
         }
       })
@@ -388,6 +404,14 @@ function mapReasoningDetailsToReasoningString(
     } else if (legacyReasoning && !messageWithReasoning[field]) {
       messageWithReasoning[field] = legacyReasoning;
     }
+  }
+  if (encryptedDropped > 0 || summariesDropped > 0) {
+    reportCompatHack('reasoning-details-encrypted-or-summary-dropped', {
+      model: request.model,
+      field,
+      encryptedDropped,
+      summariesDropped,
+    });
   }
 }
 
@@ -411,11 +435,17 @@ export function mapReasoningDetailsToReasoning(request: OpenRouterChatCompletion
   mapReasoningDetailsToReasoningString(request, 'reasoning');
 }
 
+const OPENCODE_SPECIFIC_PROPERTIES = ['description', 'usage', 'reasoningEffort'] as const;
+
 export function scrubOpenCodeSpecificProperties(request: OpenRouterChatCompletionRequest) {
   const body = request as OpenCodeSpecificProperties;
+  const removed = OPENCODE_SPECIFIC_PROPERTIES.filter(key => Object.hasOwn(body, key));
   delete body.description;
   delete body.usage;
   delete body.reasoningEffort;
+  if (removed.length > 0) {
+    reportCompatHack('opencode-specific-properties-removed', { model: request.model, removed });
+  }
 }
 
 export function enableReasoningSummaries(request: GatewayRequest) {
@@ -426,10 +456,12 @@ export function enableReasoningSummaries(request: GatewayRequest) {
     !request.body.thinking.display
   ) {
     request.body.thinking.display = 'summarized';
+    reportCompatHack('messages-thinking-display-summarized', { model: request.body.model });
   }
   if (request.kind === 'responses' && !request.body.reasoning?.summary) {
     // Requested even without a reasoning object: Vercel omits summaries otherwise,
     // although models with mandatory reasoning (e.g. Muse Spark) still reason.
     request.body.reasoning = { ...request.body.reasoning, summary: 'auto' };
+    reportCompatHack('responses-reasoning-summary-auto', { model: request.body.model });
   }
 }

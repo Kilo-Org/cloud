@@ -1,4 +1,5 @@
-import { describe, expect, test } from '@jest/globals';
+import { beforeEach, describe, expect, test } from '@jest/globals';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import type { GatewayRequest } from './openrouter/types';
 import {
   generateContentMethod,
@@ -7,6 +8,14 @@ import {
   getChatApiSearch,
 } from './chat-api-paths';
 import { AI_SDK_PROVIDER_FOR_CHAT_API, getChatApiForAiSdkProvider } from './types';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
+
+beforeEach(() => {
+  jest.clearAllMocks();
+});
 
 function generateContent(model: string, stream?: boolean): GatewayRequest {
   return { kind: 'generate_content', body: { model, stream, contents: [] } };
@@ -110,6 +119,30 @@ describe('getChatApiBody', () => {
     };
 
     expect(getChatApiBody(request)).toBe(request.body);
+  });
+});
+
+describe('getChatApiSearch compat hack reports', () => {
+  test('reports discarded generateContent query parameters, naming only safe ones', () => {
+    getChatApiSearch(generateContent('m', false), '?key=secret&alt=json&fields=candidates');
+    expect(reportCompatHack).toHaveBeenCalledTimes(1);
+    expect(reportCompatHack).toHaveBeenCalledWith('generate-content-query-params-discarded', {
+      model: 'm',
+      paramCount: 3,
+      knownParams: ['alt', 'fields'],
+    });
+  });
+
+  test('does not report the alt=sse a streamed request needs, or an empty query', () => {
+    getChatApiSearch(generateContent('m', true), '?alt=sse');
+    getChatApiSearch(generateContent('m', true), '');
+    getChatApiSearch(generateContent('m', false), '');
+    expect(reportCompatHack).not.toHaveBeenCalled();
+  });
+
+  test('does not report a query that other APIs forward as is', () => {
+    getChatApiSearch({ kind: 'chat_completions', body: { model: 'm', messages: [] } }, '?a=1');
+    expect(reportCompatHack).not.toHaveBeenCalled();
   });
 });
 

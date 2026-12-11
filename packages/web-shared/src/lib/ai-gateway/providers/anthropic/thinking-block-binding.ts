@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { appendAnthropicBetaHeader } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/beta-header';
 import {
   getClaudeVersion,
@@ -63,6 +64,16 @@ function stripHistoricalThinkingBlocks(
   return cleanedMessages;
 }
 
+function countHistoricalThinkingBlocks(messages: GatewayMessagesRequest['messages']) {
+  let count = 0;
+  for (const message of messages) {
+    if (message.role === 'assistant' && Array.isArray(message.content)) {
+      count += message.content.filter(isThinkingContentBlock).length;
+    }
+  }
+  return count;
+}
+
 /**
  * Drops invalidated thinking blocks instead of failing the request. Adaptive thinking delegates
  * this to the upstream; explicit nonadaptive modes remove historical thinking before forwarding.
@@ -92,15 +103,30 @@ export function dropThinkingBlocksOnPrefixMismatch({
   if (request.kind !== 'messages' || !bindsThinkingToPrefix(model)) return;
   appendAnthropicBetaHeader(extraHeaders, THINKING_BINDING_BETA);
   // These models default to adaptive thinking when the client omits the setting.
+  const injectedDefaultThinking = request.body.thinking === undefined;
   const thinking = (request.body.thinking ??= { type: 'adaptive' });
+  if (injectedDefaultThinking) {
+    reportCompatHack('anthropic-default-adaptive-thinking-injected', { model });
+  }
   if (thinking.type !== 'adaptive') {
     // block_binding is adaptive-only. Remove whole blocks, including signatures and redacted data,
     // without changing the explicit mode or touching nested tool results and user content.
+    const messagesBefore = request.body.messages.length;
+    const blocksBefore = countHistoricalThinkingBlocks(request.body.messages);
     request.body.messages = stripHistoricalThinkingBlocks(request.body.messages);
+    if (blocksBefore > 0) {
+      reportCompatHack('anthropic-historical-thinking-blocks-stripped', {
+        model,
+        thinkingType: thinking.type,
+        blocksStripped: blocksBefore,
+        messagesDropped: messagesBefore - request.body.messages.length,
+      });
+    }
     return;
   }
   const binding = thinking.block_binding ?? {};
   if (binding.prefix_mismatch_behavior === undefined && binding.mismatch_behavior === undefined) {
     thinking.block_binding = { ...binding, prefix_mismatch_behavior: 'drop_block' };
+    reportCompatHack('anthropic-thinking-prefix-mismatch-drop-block-set', { model });
   }
 }

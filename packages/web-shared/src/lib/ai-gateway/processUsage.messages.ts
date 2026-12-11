@@ -24,6 +24,7 @@ import {
 import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 
 const messagesUsageSchema = usageCostSchema.extend({
   input_tokens: z.number().nullish(),
@@ -288,6 +289,14 @@ export function parseMessagesMicrodollarUsageFromString(
     cancelled: null,
     status_code: statusCode,
   } satisfies NotYetCostedUsageStats;
+
+  if (!usage && !coreProps.hasError) {
+    reportCompatHack('non-streamed-response-missing-usage', {
+      apiKind: 'messages',
+      provider,
+      model: coreProps.model,
+    });
+  }
 
   const costs = processMessagesApiUsage(usage, providerMetadata, coreProps, provider);
   return { ...coreProps, ...costs };

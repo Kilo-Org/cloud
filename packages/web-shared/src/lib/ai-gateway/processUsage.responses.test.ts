@@ -1,4 +1,5 @@
-import { test, describe, expect } from '@jest/globals';
+import { test, describe, expect, beforeEach } from '@jest/globals';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import {
   extractResponsesPromptInfo,
   parseResponsesMicrodollarUsageFromStream,
@@ -11,6 +12,14 @@ import { createReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import type { GatewayResponsesRequest } from './providers/openrouter/types';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log');
+
+const mockedReportCompatHack = jest.mocked(reportCompatHack);
+
+beforeEach(() => {
+  mockedReportCompatHack.mockClear();
+});
 
 const sampleDir = join(process.cwd(), 'src/tests/sample');
 
@@ -532,5 +541,42 @@ describe('parseResponsesMicrodollarUsageFromString validation', () => {
       'openrouter'
     );
     expect(result).toMatchObject({ finish_reason: 3, inputTokens: 10, outputTokens: 2 });
+  });
+});
+
+describe('parseResponsesMicrodollarUsageFromString missing usage report', () => {
+  test('reports a successful response without usage', () => {
+    parseResponsesMicrodollarUsageFromString(
+      '{"model":"model","status":"completed"}',
+      200,
+      'openrouter'
+    );
+
+    expect(mockedReportCompatHack).toHaveBeenCalledTimes(1);
+    expect(mockedReportCompatHack).toHaveBeenCalledWith('non-streamed-response-missing-usage', {
+      apiKind: 'responses',
+      provider: 'openrouter',
+      model: 'model',
+    });
+  });
+
+  test('does not report a response with usage', () => {
+    parseResponsesMicrodollarUsageFromString(
+      '{"model":"model","status":"completed","usage":{"input_tokens":10,"output_tokens":2}}',
+      200,
+      'openrouter'
+    );
+
+    expect(mockedReportCompatHack).not.toHaveBeenCalled();
+  });
+
+  test('does not report an error response without usage', () => {
+    parseResponsesMicrodollarUsageFromString(
+      '{"error":{"code":"rate_limit_exceeded","message":"Rate limited"}}',
+      429,
+      'openrouter'
+    );
+
+    expect(mockedReportCompatHack).not.toHaveBeenCalled();
   });
 });

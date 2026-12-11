@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import {
   isOrganizationBot,
   organizationBotUsageUserId,
@@ -91,6 +92,8 @@ function resolveFimUpstreamUrl(usingCodestralByok: boolean): string {
   return usingCodestralByok ? MISTRAL_CODESTRAL_FIM_URL : MISTRAL_LA_PLATEFORME_FIM_URL;
 }
 
+const FIM_KNOWN_UNSUPPORTED_FIELDS = ['temperature', 'top_p', 'random_seed'];
+
 const FIMRequestBody = z.object({
   //ref: https://docs.mistral.ai/api/endpoint/fim#operation-fim_completion_v1_fim_completions_post
   model: z.string(),
@@ -132,6 +135,17 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
       user: { id: user.id },
     });
     return invalidRequestResponse();
+  }
+
+  const strippedFields = Object.keys(requestJson as object).filter(
+    field => !Object.hasOwn(FIMRequestBody.shape, field)
+  );
+  if (strippedFields.length > 0) {
+    reportCompatHack('fim-unknown-fields-stripped', {
+      model: requestBody.model,
+      strippedCount: strippedFields.length,
+      knownFields: strippedFields.filter(field => FIM_KNOWN_UNSUPPORTED_FIELDS.includes(field)),
+    });
   }
 
   // Resolve provider from model name

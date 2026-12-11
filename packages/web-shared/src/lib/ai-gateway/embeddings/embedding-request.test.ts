@@ -1,5 +1,14 @@
-import { describe, it, expect } from '@jest/globals';
+import { beforeEach, describe, it, expect } from '@jest/globals';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { buildUpstreamBody, validateEmbeddingDimensions } from './embedding-request';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
+
+beforeEach(() => {
+  jest.clearAllMocks();
+});
 
 describe('buildUpstreamBody', () => {
   it('should forward supported fields and strip native Mistral fields', () => {
@@ -147,5 +156,36 @@ describe('buildUpstreamBody', () => {
     expect(result).toEqual({ model: 'mistralai/mistral-embed-2312', input: 'hello' });
     expect(result).not.toHaveProperty('output_dtype');
     expect(result).not.toHaveProperty('output_dimension');
+  });
+});
+
+describe('buildUpstreamBody compat hack reports', () => {
+  it('reports the stripped fields', () => {
+    buildUpstreamBody({
+      model: 'google/text-embedding-004',
+      input: 'x',
+      user: 'someone',
+      output_dtype: 'int8',
+      providerOptions: {},
+    });
+    expect(reportCompatHack).toHaveBeenCalledTimes(1);
+    expect(reportCompatHack).toHaveBeenCalledWith('embedding-fields-stripped', {
+      model: 'google/text-embedding-004',
+      fields: ['user', 'output_dtype', 'providerOptions'],
+    });
+  });
+
+  it('reports dimensions stripped for a fixed-width model', () => {
+    buildUpstreamBody({ model: 'openai/text-embedding-ada-002', input: 'x', dimensions: 1536 });
+    expect(reportCompatHack).toHaveBeenCalledWith('embedding-fields-stripped', {
+      model: 'openai/text-embedding-ada-002',
+      fields: ['dimensions'],
+    });
+  });
+
+  it('does not report when nothing is stripped', () => {
+    buildUpstreamBody({ model: 'google/text-embedding-004', input: 'x', dimensions: 768 });
+    buildUpstreamBody({ model: 'openai/text-embedding-ada-002', input: 'x' });
+    expect(reportCompatHack).not.toHaveBeenCalled();
   });
 });

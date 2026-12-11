@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { getKiloEmbeddingModel } from './kilo-embedding-models';
 
 export type EmbeddingProxyRequest = {
@@ -36,6 +37,17 @@ export function buildUpstreamBody(
   body: EmbeddingProxyRequest & { user?: string },
   requestedModel = body.model
 ): Record<string, unknown> {
+  const fixedDimensions = getKiloEmbeddingModel(requestedModel)?.dimensionMode === 'fixed';
+  const strippedFields: string[] = (
+    ['user', 'output_dtype', 'output_dimension', 'providerOptions'] as const
+  ).filter(field => body[field] !== undefined);
+  if (fixedDimensions && body.dimensions !== undefined) strippedFields.push('dimensions');
+  if (strippedFields.length > 0) {
+    reportCompatHack('embedding-fields-stripped', {
+      model: requestedModel,
+      fields: strippedFields,
+    });
+  }
   const {
     output_dtype: _,
     output_dimension: __,
@@ -43,7 +55,7 @@ export function buildUpstreamBody(
     providerOptions: _____,
     ...upstreamBody
   } = body;
-  if (getKiloEmbeddingModel(requestedModel)?.dimensionMode !== 'fixed') return upstreamBody;
+  if (!fixedDimensions) return upstreamBody;
   const { dimensions: ____, ...fixedBody } = upstreamBody;
   return fixedBody;
 }

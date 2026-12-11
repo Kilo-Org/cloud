@@ -1,5 +1,14 @@
-import { describe, expect, test } from '@jest/globals';
+import { beforeEach, describe, expect, test } from '@jest/globals';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { parseLlmProxyPath, parseLlmProxyRequest, type LlmProxyPath } from './llm-proxy-request';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
+
+beforeEach(() => {
+  jest.clearAllMocks();
+});
 
 function parse(pathAndQuery: string) {
   return parseLlmProxyPath(new URL(`http://localhost:3000${pathAndQuery}`));
@@ -204,5 +213,70 @@ describe('parseLlmProxyRequest for generate_content', () => {
       '127.0.0.1'
     );
     expect(result.ok).toBe(true);
+  });
+});
+
+describe('parseLlmProxyRequest compat hack reports', () => {
+  const chat = { kind: 'chat_completions' } as const;
+
+  function parseChat(body: object) {
+    return parseLlmProxyRequest(
+      chat,
+      JSON.stringify({ model: 'm', messages: [], ...body }),
+      '1.1.1.1'
+    );
+  }
+
+  test('reports an injected stream_options.include_usage', () => {
+    parseChat({ stream: true });
+    expect(reportCompatHack).toHaveBeenCalledTimes(1);
+    expect(reportCompatHack).toHaveBeenCalledWith('stream-options-include-usage-injected', {
+      model: 'm',
+    });
+  });
+
+  test('does not report when the client already asked for usage', () => {
+    parseChat({ stream: true, stream_options: { include_usage: true } });
+    expect(reportCompatHack).not.toHaveBeenCalled();
+  });
+
+  test('does not report a non-streaming request', () => {
+    parseChat({ stream: false });
+    expect(reportCompatHack).not.toHaveBeenCalled();
+  });
+
+  test('reports a truthy non-boolean stream coerced to true', () => {
+    parseChat({ stream: 'true', stream_options: { include_usage: true } });
+    expect(reportCompatHack).toHaveBeenCalledTimes(1);
+    expect(reportCompatHack).toHaveBeenCalledWith('stream-coerced-to-true', {
+      apiKind: 'chat_completions',
+      streamType: 'string',
+    });
+  });
+
+  test('reports a normalized generateContent body', () => {
+    const path: LlmProxyPath = { kind: 'generate_content', model: 'gemini-x', stream: false };
+    parseLlmProxyRequest(
+      path,
+      JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+        system_instruction: {},
+      }),
+      '1.1.1.1'
+    );
+    expect(reportCompatHack).toHaveBeenCalledTimes(1);
+    expect(reportCompatHack).toHaveBeenCalledWith('generate-content-body-normalized', {
+      model: 'gemini-x',
+    });
+  });
+
+  test('does not report an already canonical generateContent body', () => {
+    const path: LlmProxyPath = { kind: 'generate_content', model: 'gemini-x', stream: true };
+    parseLlmProxyRequest(
+      path,
+      JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }),
+      '1.1.1.1'
+    );
+    expect(reportCompatHack).not.toHaveBeenCalled();
   });
 });

@@ -22,6 +22,7 @@ import {
   releaseDecideLease,
   type DecideResponse,
 } from '@kilocode/web-shared/lib/bouncer/client';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { after, NextResponse } from 'next/server';
 import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
@@ -41,6 +42,9 @@ jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
     }>('@kilocode/web-shared/tests/helpers/fake-r2.helper')
     .createFakeR2ClientModule()
 );
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
 jest.mock('@sentry/nextjs', () => ({
   ...(jest.requireActual('@sentry/nextjs') as Record<string, unknown>),
   captureException: jest.fn(),
@@ -844,6 +848,44 @@ describe('POST /api/fim/completions', () => {
       expect((await fim()).status).toBe(503);
       expect(mockedFetch).not.toHaveBeenCalled();
     });
+  });
+
+  it('reports unknown body fields the schema strips', async () => {
+    setOrganizationAuth({ settings: { data_collection: 'deny' } satisfies OrganizationSettings });
+    mockedFetch.mockResolvedValue(makeUpstreamResponse());
+
+    const { handleFimCompletionsRequest } = await import('./fim-completions');
+    const response = await handleFimCompletionsRequest(
+      new Request('http://localhost:3000/api/fim/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '127.0.0.1' },
+        body: JSON.stringify({
+          model: 'mistralai/codestral-2508',
+          prompt: 'const value =',
+          max_tokens: 100,
+          temperature: 0.2,
+          custom_field: 1,
+        }),
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(reportCompatHack).toHaveBeenCalledTimes(1);
+    expect(reportCompatHack).toHaveBeenCalledWith('fim-unknown-fields-stripped', {
+      model: 'mistralai/codestral-2508',
+      strippedCount: 2,
+      knownFields: ['temperature'],
+    });
+  });
+
+  it('does not report a request with only supported fields', async () => {
+    setOrganizationAuth({ settings: { data_collection: 'deny' } satisfies OrganizationSettings });
+    mockedFetch.mockResolvedValue(makeUpstreamResponse());
+
+    const { handleFimCompletionsRequest } = await import('./fim-completions');
+    await handleFimCompletionsRequest(makeRequest() as never);
+
+    expect(reportCompatHack).not.toHaveBeenCalled();
   });
 
   it('forwards the Codestral model to Mistral', async () => {

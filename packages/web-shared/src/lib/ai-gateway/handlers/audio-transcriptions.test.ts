@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll } from '@jest/globals';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { after, NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
@@ -50,6 +51,9 @@ jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
     }>('@kilocode/web-shared/tests/helpers/fake-r2.helper')
     .createFakeR2ClientModule()
 );
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
 jest.mock('next/server', () => {
   return {
     ...(jest.requireActual('next/server') as Record<string, unknown>),
@@ -1432,6 +1436,41 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     const upstreamFile = upstreamForm.get('file') as File;
     expect(upstreamFile.name).toBe('speech.wav');
     expect(upstreamFile.size).toBe(8);
+  });
+
+  it('reports multipart fields that are not forwarded', async () => {
+    setUserAuth();
+    mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
+
+    const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
+    await handleAudioTranscriptionsRequest(
+      makeMultipartRequest(
+        { model: 'openai/gpt-4o-mini-transcribe', prompt: 'x', custom_field: 'y' },
+        { blob: new Blob(['UklGRiQA'], { type: 'audio/wav' }), filename: 'speech.wav' }
+      ) as never
+    );
+
+    expect(reportCompatHack).toHaveBeenCalledTimes(1);
+    expect(reportCompatHack).toHaveBeenCalledWith('transcription-multipart-fields-dropped', {
+      model: 'openai/gpt-4o-mini-transcribe',
+      droppedCount: 2,
+      knownFields: ['prompt'],
+    });
+  });
+
+  it('does not report a multipart request with only forwarded fields', async () => {
+    setUserAuth();
+    mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
+
+    const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
+    await handleAudioTranscriptionsRequest(
+      makeMultipartRequest(
+        { model: 'openai/gpt-4o-mini-transcribe', language: 'en' },
+        { blob: new Blob(['UklGRiQA'], { type: 'audio/wav' }), filename: 'speech.wav' }
+      ) as never
+    );
+
+    expect(reportCompatHack).not.toHaveBeenCalled();
   });
 
   it('forwards the organization data collection policy on multipart requests', async () => {

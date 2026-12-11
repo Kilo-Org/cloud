@@ -1,8 +1,14 @@
-import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, describe, expect, it } from '@jest/globals';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { CLAUDE_RETRY_MAX_ATTEMPTS, fetchClaudeWithRetry } from './http';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
 
 afterEach(() => {
   jest.restoreAllMocks();
+  jest.clearAllMocks();
 });
 
 describe('Claude refusal retries', () => {
@@ -84,5 +90,34 @@ describe('Claude refusal retries', () => {
       ).status
     ).toBe(503);
     expect(fetchMock).toHaveBeenCalledTimes(CLAUDE_RETRY_MAX_ATTEMPTS);
+  });
+
+  it('reports the retries it made once the call finishes', async () => {
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('busy', { status: 503, headers: { 'retry-after': '0' } }))
+      .mockResolvedValueOnce(new Response('busy', { status: 503, headers: { 'retry-after': '0' } }))
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    await fetchClaudeWithRetry(
+      'https://example.test',
+      async () => ({}),
+      status => status === 503
+    );
+    expect(reportCompatHack).toHaveBeenCalledTimes(1);
+    expect(reportCompatHack).toHaveBeenCalledWith('claude-upstream-status-retried', {
+      status: 503,
+      retries: 2,
+      attempts: 3,
+    });
+  });
+
+  it('does not report when no retry happened', async () => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ok', { status: 200 }));
+    await fetchClaudeWithRetry(
+      'https://example.test',
+      async () => ({}),
+      status => status === 503
+    );
+    expect(reportCompatHack).not.toHaveBeenCalled();
   });
 });

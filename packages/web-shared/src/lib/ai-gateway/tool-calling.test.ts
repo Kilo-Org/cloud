@@ -4,12 +4,23 @@ import type {
   GatewayResponsesRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import {
   repairChatCompletionsTools,
   normalizeToolCallIds,
   repairMessagesTools,
   sanitizeBinaryToolResults,
 } from './tool-calling';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
+
+const reportCompatHackMock = jest.mocked(reportCompatHack);
+
+beforeEach(() => {
+  reportCompatHackMock.mockClear();
+});
 
 function createRequest(
   overrides: Partial<OpenRouterChatCompletionRequest> = {}
@@ -1491,5 +1502,146 @@ describe('normalizeToolCallIds for generate_content', () => {
     expect(model.parts?.[2].functionCall).toEqual({ name: 'g' });
     expect(model.parts?.[3].functionCall?.id).toBe('ok_2');
     expect(user.parts?.[0].functionResponse?.id).toBe(normalized);
+  });
+});
+
+describe('tool-calling compat hack reports', () => {
+  function messagesBody(messages: GatewayMessagesRequest['messages']): GatewayMessagesRequest {
+    return { model: 'test-model', max_tokens: 1024, messages };
+  }
+
+  const toolUse = (): GatewayMessagesRequest['messages'][number] => ({
+    role: 'assistant',
+    content: [{ type: 'tool_use', id: 'tu_1', name: 'read', input: {} }],
+  });
+
+  it('reports tool results moved to the front of the user message', () => {
+    const body = messagesBody([
+      { role: 'user', content: 'go' },
+      toolUse(),
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'note' },
+          { type: 'tool_result', tool_use_id: 'tu_1', content: 'ok' },
+        ],
+      },
+    ]);
+
+    repairMessagesTools(body);
+
+    expect(reportCompatHackMock).toHaveBeenCalledTimes(1);
+    expect(reportCompatHackMock).toHaveBeenCalledWith('messages-tool-results-moved-to-front', {
+      model: 'test-model',
+      movedResults: 1,
+    });
+  });
+
+  it('does not report results that already lead the user message', () => {
+    const body = messagesBody([
+      { role: 'user', content: 'go' },
+      toolUse(),
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'tu_1', content: 'ok' },
+          { type: 'text', text: 'note' },
+        ],
+      },
+    ]);
+
+    repairMessagesTools(body);
+
+    expect(reportCompatHackMock).not.toHaveBeenCalled();
+  });
+
+  it('reports string content wrapped when results are inserted before it', () => {
+    const body = messagesBody([
+      { role: 'user', content: 'go' },
+      toolUse(),
+      { role: 'user', content: 'next question' },
+    ]);
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    repairMessagesTools(body);
+
+    expect(reportCompatHackMock).toHaveBeenCalledWith(
+      'messages-string-content-wrapped-for-tool-results',
+      { model: 'test-model', wrappedStringContents: 1 }
+    );
+  });
+
+  it('reports empty messages it drops', () => {
+    const body = messagesBody([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: [{ type: 'text', text: 'hi' }] },
+      { role: 'user', content: [] },
+    ]);
+
+    repairMessagesTools(body);
+
+    expect(body.messages).toHaveLength(2);
+    expect(reportCompatHackMock).toHaveBeenCalledTimes(1);
+    expect(reportCompatHackMock).toHaveBeenCalledWith('messages-empty-messages-dropped', {
+      model: 'test-model',
+      droppedEmptyMessages: 1,
+    });
+  });
+
+  it('reports binary read results replaced inside array content, once per request', () => {
+    const request: GatewayRequest = {
+      kind: 'messages',
+      body: messagesBody([
+        { role: 'user', content: 'go' },
+        toolUse(),
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'tu_1',
+              content: [
+                { type: 'text', text: 'a\0b' },
+                { type: 'text', text: 'c\0d' },
+                { type: 'text', text: 'fine' },
+              ],
+            },
+          ],
+        },
+      ]),
+    };
+
+    sanitizeBinaryToolResults(request);
+
+    expect(reportCompatHackMock).toHaveBeenCalledTimes(1);
+    expect(reportCompatHackMock).toHaveBeenCalledWith('binary-read-tool-result-parts-replaced', {
+      kind: 'messages',
+      model: 'test-model',
+      parts: 2,
+    });
+  });
+
+  it('does not report array content without NUL bytes', () => {
+    const request: GatewayRequest = {
+      kind: 'messages',
+      body: messagesBody([
+        { role: 'user', content: 'go' },
+        toolUse(),
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'tu_1',
+              content: [{ type: 'text', text: 'fine' }],
+            },
+          ],
+        },
+      ]),
+    };
+
+    sanitizeBinaryToolResults(request);
+
+    expect(reportCompatHackMock).not.toHaveBeenCalled();
   });
 });

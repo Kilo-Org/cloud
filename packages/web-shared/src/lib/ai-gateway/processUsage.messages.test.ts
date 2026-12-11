@@ -1,4 +1,5 @@
-import { test, describe, expect, afterEach } from '@jest/globals';
+import { test, describe, expect, afterEach, beforeEach } from '@jest/globals';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { captureException } from '@sentry/nextjs';
 import {
   parseMessagesMicrodollarUsageFromStream,
@@ -27,6 +28,14 @@ function streamFromText(text: string): ReadableStream<Uint8Array> {
     },
   });
 }
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log');
+
+const mockedReportCompatHack = jest.mocked(reportCompatHack);
+
+beforeEach(() => {
+  mockedReportCompatHack.mockClear();
+});
 
 describe('processMessagesApiUsage', () => {
   const coreProps = {
@@ -764,5 +773,42 @@ describe('parseMessagesMicrodollarUsageFromString validation', () => {
       inputTokens: 10,
       outputTokens: 2,
     });
+  });
+});
+
+describe('parseMessagesMicrodollarUsageFromString missing usage report', () => {
+  test('reports a successful response without usage', () => {
+    parseMessagesMicrodollarUsageFromString(
+      '{"model":"model","stop_reason":"end_turn"}',
+      200,
+      'openrouter'
+    );
+
+    expect(mockedReportCompatHack).toHaveBeenCalledTimes(1);
+    expect(mockedReportCompatHack).toHaveBeenCalledWith('non-streamed-response-missing-usage', {
+      apiKind: 'messages',
+      provider: 'openrouter',
+      model: 'model',
+    });
+  });
+
+  test('does not report a response with usage', () => {
+    parseMessagesMicrodollarUsageFromString(
+      '{"model":"model","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}',
+      200,
+      'openrouter'
+    );
+
+    expect(mockedReportCompatHack).not.toHaveBeenCalled();
+  });
+
+  test('does not report an error response without usage', () => {
+    parseMessagesMicrodollarUsageFromString(
+      '{"type":"error","error":{"type":"rate_limit_error","message":"Rate limited"}}',
+      429,
+      'openrouter'
+    );
+
+    expect(mockedReportCompatHack).not.toHaveBeenCalled();
   });
 });

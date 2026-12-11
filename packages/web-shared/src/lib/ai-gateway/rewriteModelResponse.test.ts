@@ -15,6 +15,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { applyReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { createDirectByokGatewayProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
@@ -56,6 +57,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins', () => (
   getDynamicRequestLoggingMode: jest.fn(async (): Promise<RequestLoggingMode | null> => null),
 }));
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log');
+
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/utils.server') as Record<string, unknown>),
   logExceptInTest: jest.fn(),
@@ -63,6 +66,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 
 const mockedOptIn = jest.mocked(getDynamicRequestLoggingMode);
 const mockedLog = jest.mocked(logExceptInTest);
+const mockedReportCompatHack = jest.mocked(reportCompatHack);
 const mockedAfter = jest.mocked(after);
 const freeUsageContext = {
   requested_model: 'upstream-model',
@@ -82,6 +86,7 @@ beforeEach(() => {
   mockedOptIn.mockClear();
   mockedLog.mockClear();
   mockedAfter.mockClear();
+  mockedReportCompatHack.mockClear();
 });
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -4591,6 +4596,230 @@ describe('response ids', () => {
           expect(upstreamIdCapture.captureUpstreamId).toHaveBeenCalledWith(UPSTREAM_ID);
         }
       );
+    });
+  });
+});
+
+describe('compat hack reports', () => {
+  const chatDetails = {
+    requestedModel: 'upstream-model',
+    provider: 'openrouter',
+    apiKind: 'chat_completions',
+    upstreamModel: 'vendor-model',
+  };
+
+  function rewriteChat(response: Response, responseTransforms: ReasoningDetailsTransform | null) {
+    return rewriteModelResponse_ChatCompletions({
+      response,
+      responseIds: ignoredResponseIds,
+      usageContext: freeUsageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms,
+    });
+  }
+
+  function reportedHacks() {
+    return mockedReportCompatHack.mock.calls.map(([hack]) => hack);
+  }
+
+  test('reports a changed JSON chat response once per hack', async () => {
+    const toolCalls = [
+      { id: 'call-1', function: { name: 'a', arguments: '{}' } },
+      { id: 'call-2', function: { name: 'b', arguments: '{}' } },
+    ];
+    const result = await rewriteChat(
+      jsonResponse({
+        model: 'vendor-model',
+        choices: [
+          { message: { role: 'assistant', content: null, tool_calls: toolCalls } },
+          { message: { role: 'assistant', content: 'x', tool_calls: null } },
+        ],
+      }),
+      null
+    );
+    await result.json();
+
+    expect(reportedHacks().sort()).toEqual([
+      'chat-completions-null-tool-calls-removed',
+      'chat-completions-tool-call-type-added',
+    ]);
+    expect(mockedReportCompatHack).toHaveBeenCalledWith('chat-completions-tool-call-type-added', {
+      ...chatDetails,
+      streaming: false,
+    });
+  });
+
+  test('does not report an unchanged chat response', async () => {
+    const jsonResult = await rewriteChat(
+      jsonResponse({
+        model: 'vendor-model',
+        choices: [{ message: { role: 'assistant', content: 'hi' } }],
+        usage: {
+          prompt_tokens: 1,
+          completion_tokens: 1,
+          prompt_tokens_details: { cached_tokens: 0 },
+        },
+      }),
+      ReasoningDetailsTransform.ReasoningContent
+    );
+    await jsonResult.json();
+    const streamResult = await rewriteChat(
+      sseResponse(
+        'data: {"model":"vendor-model","choices":[{"delta":{"role":"assistant","content":"hi","tool_calls":[{"index":0,"id":"c","type":"function"}]}}]}\n\n' +
+          'data: {"model":"vendor-model","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}\n\n' +
+          'data: [DONE]\n\n'
+      ),
+      ReasoningDetailsTransform.ReasoningContent
+    );
+    await readOutputStream(streamResult);
+
+    expect(mockedReportCompatHack).not.toHaveBeenCalled();
+  });
+
+  test('reports a changed chat stream once per hack, not once per chunk', async () => {
+    const delta = JSON.stringify({
+      model: 'vendor-model',
+      choices: [
+        {
+          delta: {
+            role: null,
+            reasoning_content: 'thinking',
+            tool_calls: [{ index: 0, id: 'call-1', type: null, function: { name: 'a' } }],
+          },
+        },
+      ],
+    });
+    const result = await rewriteChat(
+      sseResponse(
+        `data: ${delta}\n\n`.repeat(3) +
+          'data: {"model":"vendor-model","usage":{"total_tokens":3}}\n\n' +
+          'data: {"model":"vendor-model","usage":{"total_tokens":3}}\n\n' +
+          'data: [DONE]\n\n'
+      ),
+      ReasoningDetailsTransform.ReasoningContent
+    );
+    await readOutputStream(result);
+
+    expect(reportedHacks().sort()).toEqual([
+      'chat-completions-choices-injected',
+      'chat-completions-incomplete-usage-removed',
+      'chat-completions-null-role-removed',
+      'chat-completions-null-tool-call-type-removed',
+      'chat-completions-tool-call-type-added',
+      'reasoning-content-moved-to-reasoning-details',
+    ]);
+    expect(mockedReportCompatHack).toHaveBeenCalledWith('chat-completions-choices-injected', {
+      ...chatDetails,
+      streaming: true,
+    });
+  });
+
+  test.each([
+    [
+      ReasoningDetailsTransform.GeminiThought,
+      { content: 'x', extra_content: { google: { thought_signature: 'sig' } } },
+      'gemini-thought-moved-to-reasoning-details',
+    ],
+    [
+      ReasoningDetailsTransform.Reasoning,
+      { reasoning: 'thinking' },
+      'reasoning-moved-to-reasoning-details',
+    ],
+    [
+      ReasoningDetailsTransform.MistralThinking,
+      { content: [{ type: 'text', text: 'hi' }] },
+      'mistral-thinking-moved-to-reasoning-details',
+    ],
+  ])('reports the %s reasoning transform once', async (transform, delta, hack) => {
+    const chunk = `data: ${JSON.stringify({ model: 'vendor-model', choices: [{ delta }] })}\n\n`;
+    const result = await rewriteChat(sseResponse(chunk + chunk + 'data: [DONE]\n\n'), transform);
+    await readOutputStream(result);
+
+    expect(reportedHacks()).toEqual([hack]);
+  });
+
+  test('reports defaulted usage token details', async () => {
+    const result = await rewriteChat(
+      jsonResponse({
+        model: 'vendor-model',
+        choices: [{ message: { role: 'assistant', content: 'hi' } }],
+        usage: {
+          prompt_tokens: 1,
+          completion_tokens: 1,
+          prompt_tokens_details: {},
+          completion_tokens_details: {},
+        },
+      }),
+      null
+    );
+    await result.json();
+
+    expect(mockedReportCompatHack).toHaveBeenCalledTimes(1);
+    expect(mockedReportCompatHack).toHaveBeenCalledWith('usage-token-details-defaulted-to-zero', {
+      requestedModel: 'upstream-model',
+      provider: 'openrouter',
+      apiKind: 'chat_completions',
+      fields: ['prompt_tokens_details.cached_tokens', 'completion_tokens_details.reasoning_tokens'],
+    });
+  });
+
+  describe('Responses', () => {
+    const responsesContext = { ...freeUsageContext, api_kind: 'responses' } as const;
+
+    function rewriteResponses(response: Response) {
+      return rewriteModelResponse_Responses({
+        response,
+        responseIds: ignoredResponseIds,
+        usageContext: responsesContext,
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+    }
+
+    test('reports restored item ids once per JSON response', async () => {
+      const result = await rewriteResponses(
+        jsonResponse({
+          id: 'resp_1',
+          output: [
+            { type: 'function_call', item_id: 'fc_1' },
+            { type: 'function_call', item_id: 'fc_2' },
+          ],
+        })
+      );
+      await result.json();
+
+      expect(mockedReportCompatHack).toHaveBeenCalledTimes(1);
+      expect(mockedReportCompatHack).toHaveBeenCalledWith('responses-output-item-id-restored', {
+        requestedModel: 'upstream-model',
+        provider: 'openrouter',
+        apiKind: 'responses',
+        streaming: false,
+      });
+    });
+
+    test('reports restored item ids once per stream', async () => {
+      const result = await rewriteResponses(
+        sseResponse(
+          'data: {"type":"response.output_item.done","sequence_number":1,"item":{"type":"function_call","item_id":"fc_1"}}\n\n' +
+            'data: {"type":"response.output_item.done","sequence_number":2,"item":{"type":"function_call","item_id":"fc_2"}}\n\n' +
+            'data: {"type":"response.completed","sequence_number":3,"response":{"output":[{"type":"function_call","item_id":"fc_1"}]}}\n\n'
+        )
+      );
+      await readOutputStream(result);
+
+      expect(reportedHacks()).toEqual(['responses-output-item-id-restored']);
+    });
+
+    test('does not report output items that already carry an id', async () => {
+      const result = await rewriteResponses(
+        jsonResponse({ id: 'resp_1', output: [{ type: 'message', id: 'msg_1' }] })
+      );
+      await result.json();
+
+      expect(mockedReportCompatHack).not.toHaveBeenCalled();
     });
   });
 });

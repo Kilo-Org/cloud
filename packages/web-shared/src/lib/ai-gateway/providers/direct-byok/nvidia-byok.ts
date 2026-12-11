@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { ReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { replaceReasoningObjectWithReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { cachedDirectByokModelList } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/model-list';
@@ -7,6 +8,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 
 const id = 'nvidia-byok';
+const NVIDIA_REMOVED_FIELDS = ['transforms', 'safety_identifier', 'prompt_cache_key'] as const;
 
 export default {
   id,
@@ -24,9 +26,14 @@ export default {
     }
 
     replaceReasoningObjectWithReasoningEffort(request, { disableWithNoneEffort: true });
-    delete request.body.transforms;
-    delete request.body.safety_identifier;
-    delete request.body.prompt_cache_key;
+    const removed = NVIDIA_REMOVED_FIELDS.filter(field => request.body[field] !== undefined);
+    for (const field of NVIDIA_REMOVED_FIELDS) delete request.body[field];
+    if (removed.length > 0) {
+      reportCompatHack('nvidia-byok-unsupported-fields-removed', {
+        model: request.body.model,
+        removed,
+      });
+    }
   },
   models: cachedDirectByokModelList(id),
 } satisfies DirectByokProvider;

@@ -2,6 +2,8 @@ import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-r
 import type { OpenRouterUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
+  compatHackResponseDetails,
+  createResponseCompatHackReporter,
   createStreamProgressLogger,
   KEEP_ALIVE_COMMENT,
   logTerminalStreamEvent,
@@ -30,10 +32,12 @@ type ResponsesApiEvent = {
 
 // Bedrock mantle names completed output item IDs `item_id` instead of `id`.
 function restoreResponsesOutputItemId(item: unknown) {
-  if (typeof item !== 'object' || item === null || Array.isArray(item)) return;
+  if (typeof item !== 'object' || item === null || Array.isArray(item)) return false;
   if (!('id' in item) && 'item_id' in item && typeof item.item_id === 'string') {
     Object.assign(item, { id: item.item_id });
+    return true;
   }
+  return false;
 }
 
 export async function rewriteModelResponse_Responses({
@@ -57,6 +61,9 @@ export async function rewriteModelResponse_Responses({
       capture,
       reasoningEffort,
       mutate: json => {
+        const reportHack = createResponseCompatHackReporter(
+          compatHackResponseDetails(usageContext, false)
+        );
         if (typeof json.id === 'string' && json.id) capture?.setGenerationId(json.id);
         if (json.usage) {
           rewriteUsage(json.usage, usageContext, json.provider_metadata ?? json.providerMetadata);
@@ -64,7 +71,7 @@ export async function rewriteModelResponse_Responses({
         rewriteResponseMetadata(json, usageContext);
         rewriteResponseId(json, responseIds);
         for (const item of Array.isArray(json.output) ? json.output : []) {
-          restoreResponsesOutputItemId(item);
+          if (restoreResponsesOutputItemId(item)) reportHack('responses-output-item-id-restored');
         }
       },
     });
@@ -96,6 +103,9 @@ export async function rewriteModelResponse_Responses({
       let providerMetadata: ResponseMetadata['provider_metadata'];
       let nextSequenceNumber = 0;
       const progress = createStreamProgressLogger();
+      const reportHack = createResponseCompatHackReporter(
+        compatHackResponseDetails(usageContext, true)
+      );
       const parser = createParser({
         onEvent(event: EventSourceMessage) {
           if (doneReceived || terminalEventReceived) {
@@ -111,9 +121,11 @@ export async function rewriteModelResponse_Responses({
           if (json.sequence_number !== undefined) {
             nextSequenceNumber = Math.max(nextSequenceNumber, json.sequence_number + 1);
           }
-          restoreResponsesOutputItemId(json.item);
+          if (restoreResponsesOutputItemId(json.item)) {
+            reportHack('responses-output-item-id-restored');
+          }
           for (const item of json.response?.output ?? []) {
-            restoreResponsesOutputItemId(item);
+            if (restoreResponsesOutputItemId(item)) reportHack('responses-output-item-id-restored');
           }
           if (json.response) {
             providerMetadata =

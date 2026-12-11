@@ -8,6 +8,8 @@ import type {
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { applyReasoningDetailsResponseTransform } from '@kilocode/web-shared/lib/ai-gateway/reasoning-details-transform';
 import {
+  compatHackResponseDetails,
+  createResponseCompatHackReporter,
   createStreamProgressLogger,
   KEEP_ALIVE_COMMENT,
   logTerminalStreamEvent,
@@ -38,7 +40,9 @@ export type RewriteChatCompletionsResponseParams = RewriteResponseParams & {
 function addMissingToolCallType(toolCall: { id?: string | null; type?: string | null }) {
   if (typeof toolCall.id === 'string' && (toolCall.type === undefined || toolCall.type === null)) {
     toolCall.type = 'function';
+    return true;
   }
+  return false;
 }
 
 export async function rewriteModelResponse_ChatCompletions({
@@ -61,6 +65,10 @@ export async function rewriteModelResponse_ChatCompletions({
       capture,
       reasoningEffort,
       mutate: json => {
+        const reportHack = createResponseCompatHackReporter({
+          ...compatHackResponseDetails(usageContext, false),
+          upstreamModel: json.model,
+        });
         if (typeof json.id === 'string' && json.id) capture?.setGenerationId(json.id);
         const usage = json.usage as OpenRouterUsage;
         const firstMessage = json.choices?.[0]?.message as
@@ -84,11 +92,13 @@ export async function rewriteModelResponse_ChatCompletions({
           // Some APIs set null here, which @openrouter/ai-sdk-provider rejects in non-streaming responses
           if (choice.message?.tool_calls === null) {
             delete choice.message.tool_calls;
+            reportHack('chat-completions-null-tool-calls-removed');
           }
           for (const toolCall of choice.message?.tool_calls ?? []) {
-            addMissingToolCallType(toolCall);
+            if (addMissingToolCallType(toolCall))
+              reportHack('chat-completions-tool-call-type-added');
           }
-          applyReasoningDetailsResponseTransform(responseTransforms, choice.message);
+          applyReasoningDetailsResponseTransform(responseTransforms, choice.message, reportHack);
         }
       },
     });
@@ -119,6 +129,7 @@ export async function rewriteModelResponse_ChatCompletions({
       let generationId: string | undefined;
       let providerMetadata: VercelProviderMetaData | undefined;
       const progress = createStreamProgressLogger();
+      let reportHack: ReturnType<typeof createResponseCompatHackReporter> | undefined;
       const parser = createParser({
         onEvent(event: EventSourceMessage) {
           if (doneReceived || terminalEventReceived) {
@@ -131,6 +142,10 @@ export async function rewriteModelResponse_ChatCompletions({
             return;
           }
           const json = JSON.parse(event.data) as ChatCompletionChunk & ResponseMetadata;
+          const reportStreamHack = (reportHack ??= createResponseCompatHackReporter({
+            ...compatHackResponseDetails(usageContext, true),
+            upstreamModel: json.model,
+          }));
           if (generationId === undefined && json.id) {
             generationId = json.id;
             capture?.setGenerationId(generationId);
@@ -152,28 +167,35 @@ export async function rewriteModelResponse_ChatCompletions({
             // Some APIs set null here, which is not accepted by OpenCode
             if (delta.role === null) {
               delete delta.role;
+              reportStreamHack('chat-completions-null-role-removed');
             }
             if (delta.tool_calls === null) {
               delete delta.tool_calls;
+              reportStreamHack('chat-completions-null-tool-calls-removed');
             }
             for (const toolCall of delta.tool_calls ?? []) {
               // Some APIs set null on argument continuation chunks, which @openrouter/ai-sdk-provider rejects
               if (toolCall.type === null) {
                 delete toolCall.type;
+                reportStreamHack('chat-completions-null-tool-call-type-removed');
               }
-              addMissingToolCallType(toolCall);
+              if (addMissingToolCallType(toolCall)) {
+                reportStreamHack('chat-completions-tool-call-type-added');
+              }
             }
-            applyReasoningDetailsResponseTransform(responseTransforms, delta);
+            applyReasoningDetailsResponseTransform(responseTransforms, delta, reportStreamHack);
           }
 
           if (!json.choices) {
             // Some APIs leave this out when returning usage, which is not accepted by OpenCode
             json.choices = [];
+            reportStreamHack('chat-completions-choices-injected');
           }
 
           // Vertex managed models attach metadata-only usage to intermediate chunks.
           if (json.usage && typeof json.usage.prompt_tokens !== 'number') {
             delete json.usage;
+            reportStreamHack('chat-completions-incomplete-usage-removed');
           }
 
           if (json.usage) {

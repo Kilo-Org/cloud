@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { type NextResponse as NextResponseType } from 'next/server';
 import { type NextRequest } from 'next/server';
 import { getTranscriptionProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
@@ -25,6 +26,9 @@ import {
 function extractMultipartPromptInfo(): PromptInfo {
   return { system_prompt_length: 0, system_prompt_kind: null };
 }
+
+const MULTIPART_KNOWN_DROPPED_FIELDS = ['prompt', 'response_format', 'temperature', 'provider'];
+const MULTIPART_FORWARDED_FIELDS = ['file', 'model', 'language'];
 
 function extractMultipartLanguage(formData: FormData): string | null {
   const language = formData.get('language');
@@ -57,6 +61,18 @@ async function parseMultipartTranscriptionRequest(
   if (typeof modelField !== 'string' || modelField.trim().length === 0) return null;
   const filePart = formData.get('file');
   if (!filePart || typeof filePart === 'string') return null;
+  const droppedFields = [...formData.keys()].filter(
+    field => !MULTIPART_FORWARDED_FIELDS.includes(field)
+  );
+  if (droppedFields.length > 0) {
+    reportCompatHack('transcription-multipart-fields-dropped', {
+      model: modelField.trim(),
+      droppedCount: droppedFields.length,
+      knownFields: [
+        ...new Set(droppedFields.filter(field => MULTIPART_KNOWN_DROPPED_FIELDS.includes(field))),
+      ],
+    });
+  }
   return {
     kind: 'multipart',
     file: filePart,

@@ -1,10 +1,30 @@
-import type { GatewayRequest } from './types';
+import type {
+  GatewayRequest,
+  GatewayResponsesRequest,
+  OpenRouterChatCompletionRequest,
+} from './types';
 import {
   addCacheBreakpoints,
   enableReasoningSummaries,
+  fixResponsesRequest,
   getMaxTokens,
   getReasoningEffort,
+  mapReasoningDetailsToReasoning,
+  mapReasoningDetailsToReasoningContent,
+  scrubOpenCodeSpecificProperties,
 } from './request-helpers';
+
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
+
+const reportCompatHackMock = jest.mocked(reportCompatHack);
+
+beforeEach(() => {
+  reportCompatHackMock.mockClear();
+});
 
 function responsesRequest(
   body: Partial<Extract<GatewayRequest, { kind: 'responses' }>['body']>
@@ -176,5 +196,131 @@ describe('getMaxTokens and getReasoningEffort for generate_content', () => {
       getReasoningEffort(generateContentRequest({ thinkingConfig: { thinkingBudget: 1 } }))
     ).toBeNull();
     expect(getReasoningEffort(generateContentRequest())).toBeNull();
+  });
+});
+
+describe('compat hack reports', () => {
+  function chatRequest(messages: Record<string, unknown>[], extra: Record<string, unknown> = {}) {
+    return {
+      model: 'test-model',
+      messages,
+      ...extra,
+    } as unknown as OpenRouterChatCompletionRequest;
+  }
+
+  it('reports the OpenCode-specific properties it removes', () => {
+    const request = chatRequest([], { description: 'x', reasoningEffort: 'high' });
+
+    scrubOpenCodeSpecificProperties(request);
+
+    expect(request).toEqual({ model: 'test-model', messages: [] });
+    expect(reportCompatHackMock).toHaveBeenCalledTimes(1);
+    expect(reportCompatHackMock).toHaveBeenCalledWith('opencode-specific-properties-removed', {
+      model: 'test-model',
+      removed: ['description', 'reasoningEffort'],
+    });
+  });
+
+  it('does not report when there are no OpenCode-specific properties', () => {
+    scrubOpenCodeSpecificProperties(chatRequest([]));
+
+    expect(reportCompatHackMock).not.toHaveBeenCalled();
+  });
+
+  it('reports a thinking display or responses summary it adds, and nothing when present', () => {
+    const messages = messagesRequest('hi');
+    messages.body.thinking = { type: 'enabled', budget_tokens: 1024 };
+    enableReasoningSummaries(messages);
+    expect(reportCompatHackMock).toHaveBeenCalledTimes(1);
+    expect(reportCompatHackMock).toHaveBeenCalledWith('messages-thinking-display-summarized', {
+      model: 'anthropic/claude-sonnet-5.5',
+    });
+
+    reportCompatHackMock.mockClear();
+    enableReasoningSummaries(messages);
+    enableReasoningSummaries(responsesRequest({ reasoning: { summary: 'detailed' } }));
+    expect(reportCompatHackMock).not.toHaveBeenCalled();
+
+    enableReasoningSummaries(responsesRequest({}));
+    expect(reportCompatHackMock).toHaveBeenCalledTimes(1);
+    expect(reportCompatHackMock).toHaveBeenCalledWith('responses-reasoning-summary-auto', {
+      model: 'meta/muse-spark-1.3',
+    });
+  });
+
+  it('reports the assistant input items it fills in once per request', () => {
+    const body = {
+      model: 'test-model',
+      input: [
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: 'a' },
+        { role: 'assistant', type: 'message', content: 'b' },
+        { role: 'assistant', type: 'message', status: 'completed', content: 'c' },
+      ],
+    } as unknown as GatewayResponsesRequest;
+
+    fixResponsesRequest(body);
+
+    expect(reportCompatHackMock).toHaveBeenCalledTimes(1);
+    expect(reportCompatHackMock).toHaveBeenCalledWith(
+      'responses-assistant-input-type-status-filled',
+      {
+        model: 'test-model',
+        typesFilled: 1,
+        statusesFilled: 2,
+      }
+    );
+  });
+
+  it('does not report a compliant responses request', () => {
+    fixResponsesRequest({
+      model: 'test-model',
+      input: [{ role: 'assistant', type: 'message', status: 'completed', content: 'c' }],
+    } as unknown as GatewayResponsesRequest);
+
+    expect(reportCompatHackMock).not.toHaveBeenCalled();
+  });
+
+  it('reports lost encrypted and summary reasoning details but not plain text ones', () => {
+    const request = chatRequest([
+      {
+        role: 'assistant',
+        content: 'a',
+        reasoning_details: [
+          { type: 'reasoning.text', text: 'thinking' },
+          { type: 'reasoning.summary', summary: 's' },
+          { type: 'reasoning.encrypted', data: 'blob' },
+          { type: 'reasoning.encrypted', data: 'blob2' },
+        ],
+      },
+    ]);
+
+    mapReasoningDetailsToReasoningContent(request);
+
+    expect(request.messages[0]).toMatchObject({ reasoning_content: 'thinking' });
+    expect(reportCompatHackMock).toHaveBeenCalledTimes(1);
+    expect(reportCompatHackMock).toHaveBeenCalledWith(
+      'reasoning-details-encrypted-or-summary-dropped',
+      {
+        model: 'test-model',
+        field: 'reasoning_content',
+        encryptedDropped: 2,
+        summariesDropped: 1,
+      }
+    );
+  });
+
+  it('does not report reasoning details that are all text', () => {
+    mapReasoningDetailsToReasoning(
+      chatRequest([
+        {
+          role: 'assistant',
+          content: 'a',
+          reasoning_details: [{ type: 'reasoning.text', text: 'thinking' }],
+        },
+      ])
+    );
+
+    expect(reportCompatHackMock).not.toHaveBeenCalled();
   });
 });

@@ -7,6 +7,18 @@ import {
   toMistralChatCompletionsBody,
 } from './vertex';
 
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
+
+const reportCompatHackMock = jest.mocked(reportCompatHack);
+
+beforeEach(() => {
+  reportCompatHackMock.mockClear();
+});
+
 const BASE_URL = 'https://aiplatform.googleapis.com/v1/projects/my-project/locations/global';
 
 describe('getGcpVertexRawPredictUrl', () => {
@@ -169,5 +181,40 @@ describe('toMistralChatCompletionsBody', () => {
     toMistralChatCompletionsBody(body);
 
     expect(body).toStrictEqual({ max_tokens: 5, random_seed: 1 });
+  });
+});
+
+describe('toMistralChatCompletionsBody compat hack report', () => {
+  it('reports removed and remapped fields once', () => {
+    toMistralChatCompletionsBody({
+      model: 'mistral-medium-3',
+      messages: [
+        { role: 'user', content: 'hi', reasoning: 'hidden' },
+        { role: 'user', content: 'there', refusal: 'no' },
+      ],
+      max_completion_tokens: 100,
+      seed: 7,
+      user: 'user-hash',
+      tools: [{ type: 'function', function: { name: 'read', strict: true } }],
+    });
+
+    expect(reportCompatHackMock).toHaveBeenCalledTimes(1);
+    expect(reportCompatHackMock).toHaveBeenCalledWith('vertex-mistral-request-body-reduced', {
+      model: 'mistral-medium-3',
+      removedFields: ['max_completion_tokens', 'seed', 'user'],
+      removedMessageFieldCount: 2,
+      remapped: ['max_completion_tokens->max_tokens', 'seed->random_seed'],
+      strictDroppedCount: 1,
+    });
+  });
+
+  it('does not report a body Mistral already accepts', () => {
+    toMistralChatCompletionsBody({
+      model: 'mistral-medium-3',
+      messages: [{ role: 'user', content: 'hi' }],
+      max_tokens: 100,
+    });
+
+    expect(reportCompatHackMock).not.toHaveBeenCalled();
   });
 });

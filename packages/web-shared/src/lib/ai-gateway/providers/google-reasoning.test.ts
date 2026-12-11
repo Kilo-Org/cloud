@@ -1,6 +1,11 @@
-import { describe, expect, it } from '@jest/globals';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
+import { beforeEach, describe, expect, it } from '@jest/globals';
 import { applyGeminiReasoningRequestTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/google-reasoning';
 import type { OpenRouterChatCompletionRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
 
 /**
  * The transform writes `google`, `thoughtSignature` and `extra_content`, which the request types
@@ -13,6 +18,12 @@ function request(body: Record<string, unknown>): OpenRouterChatCompletionRequest
     ...body,
   } as OpenRouterChatCompletionRequest;
 }
+
+const reportMock = jest.mocked(reportCompatHack);
+
+beforeEach(() => {
+  reportMock.mockClear();
+});
 
 describe('applyGeminiReasoningRequestTransform thinking config', () => {
   it.each(['high', 'medium', 'low'])(
@@ -232,5 +243,39 @@ describe('applyGeminiReasoningRequestTransform thought signatures', () => {
 
     expect(message).not.toHaveProperty('extra_content');
     expect(message).not.toHaveProperty('reasoning_details');
+  });
+});
+
+describe('applyGeminiReasoningRequestTransform compat hack report', () => {
+  it('reports the replaced reasoning fields and moved signatures', () => {
+    const body = request({
+      reasoning_effort: 'high',
+      messages: [{ role: 'assistant', content: null, thoughtSignature: 'sig', reasoning: 'x' }],
+    });
+
+    applyGeminiReasoningRequestTransform(body);
+
+    expect(reportMock).toHaveBeenCalledTimes(1);
+    expect(reportMock).toHaveBeenCalledWith('gemini-reasoning-request-rewritten', {
+      model: 'google/gemini-3.8-flash',
+      removedFields: ['reasoning_effort'],
+      thinkingConfigAdded: true,
+      reasoningEffort: 'high',
+      messagesRewritten: 1,
+      signaturesMoved: 0,
+    });
+  });
+
+  it('reports a disable without a thinking config', () => {
+    applyGeminiReasoningRequestTransform(request({ reasoning: { enabled: false } }));
+
+    expect(reportMock).toHaveBeenCalledWith('gemini-reasoning-request-rewritten', {
+      model: 'google/gemini-3.8-flash',
+      removedFields: ['reasoning'],
+      thinkingConfigAdded: false,
+      reasoningEffort: 'none',
+      messagesRewritten: 0,
+      signaturesMoved: 0,
+    });
   });
 });

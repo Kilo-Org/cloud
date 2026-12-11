@@ -1,9 +1,13 @@
-import { describe, it, expect } from '@jest/globals';
+import { beforeEach, describe, it, expect } from '@jest/globals';
 import type { GatewayRequest } from './providers/openrouter/types';
 import { accountFreeModelLimitResponse } from './access-limit-responses';
 import { makeErrorReadable } from './upstream-error-rewrite';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
 const mockedLogExceptInTest = jest.fn();
 const mockedWarnExceptInTest = jest.fn();
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
@@ -934,5 +938,74 @@ describe('makeErrorReadable', () => {
     });
 
     expect(result).toBeUndefined();
+  });
+
+  describe('compat hack reports', () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+    });
+
+    it('reports the OpenRouter no-allowed-providers rewrite', async () => {
+      await makeErrorReadable({
+        provider: 'openrouter',
+        requestedModel: 'qwen/qwen3.7-plus',
+        request,
+        response: Response.json(
+          {
+            error: {
+              message: 'No allowed providers are available for the selected model.',
+              code: 404,
+              metadata: { available_providers: ['alibaba'], requested_providers: ['openai'] },
+            },
+          },
+          { status: 404 }
+        ),
+        userByokProviderIds: null,
+      });
+      expect(reportCompatHack).toHaveBeenCalledTimes(1);
+      expect(reportCompatHack).toHaveBeenCalledWith('openrouter-no-allowed-providers-rewritten', {
+        upstreamStatus: 404,
+        clientStatus: 404,
+      });
+    });
+
+    it('does not report an unrelated OpenRouter 404', async () => {
+      await makeErrorReadable({
+        provider: 'openrouter',
+        requestedModel: 'm',
+        request,
+        response: Response.json({ error: { message: 'nope' } }, { status: 404 }),
+        userByokProviderIds: null,
+      });
+      expect(reportCompatHack).not.toHaveBeenCalled();
+    });
+
+    it('reports a generic BYOK client error replacement', async () => {
+      await makeErrorReadable({
+        provider: 'vercel',
+        requestedModel: 'm',
+        request,
+        response: Response.json({ error: { message: 'bad things' } }, { status: 400 }),
+        userByokProviderIds: ['anthropic'],
+      });
+      expect(reportCompatHack).toHaveBeenCalledTimes(1);
+      expect(reportCompatHack).toHaveBeenCalledWith('byok-client-error-rewritten', {
+        provider: 'vercel',
+        byokProviders: ['anthropic'],
+        upstreamStatus: 400,
+        clientStatus: 400,
+      });
+    });
+
+    it('does not report a BYOK error with a specific message, which warns itself', async () => {
+      await makeErrorReadable({
+        provider: 'vercel',
+        requestedModel: 'm',
+        request,
+        response: Response.json({ error: { message: 'bad key' } }, { status: 429 }),
+        userByokProviderIds: ['anthropic'],
+      });
+      expect(reportCompatHack).not.toHaveBeenCalled();
+    });
   });
 });

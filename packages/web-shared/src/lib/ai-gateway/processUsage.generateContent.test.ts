@@ -1,4 +1,5 @@
-import { test, describe, expect, afterEach } from '@jest/globals';
+import { test, describe, expect, afterEach, beforeEach } from '@jest/globals';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import {
   extractGenerateContentPromptInfo,
@@ -13,6 +14,14 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
 }));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log');
+
+const mockedReportCompatHack = jest.mocked(reportCompatHack);
+
+beforeEach(() => {
+  mockedReportCompatHack.mockClear();
+});
 
 function streamFromText(text: string): ReadableStream<Uint8Array> {
   return new ReadableStream({
@@ -354,5 +363,42 @@ describe('prompt info extraction', () => {
         systemInstruction: { parts: [{ text: 'abc' }] },
       }).system_prompt_length
     ).toBe(3);
+  });
+});
+
+describe('parseGenerateContentMicrodollarUsageFromString missing usage report', () => {
+  test('reports a successful response without usage', () => {
+    parseGenerateContentMicrodollarUsageFromString(
+      '{"modelVersion":"gemini-4-argon","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"hi"}]}}]}',
+      200,
+      'direct-byok'
+    );
+
+    expect(mockedReportCompatHack).toHaveBeenCalledTimes(1);
+    expect(mockedReportCompatHack).toHaveBeenCalledWith('non-streamed-response-missing-usage', {
+      apiKind: 'generate_content',
+      provider: 'direct-byok',
+      model: 'gemini-4-argon',
+    });
+  });
+
+  test('does not report a response with usage', () => {
+    parseGenerateContentMicrodollarUsageFromString(
+      '{"modelVersion":"gemini-4-argon","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"hi"}]}}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1}}',
+      200,
+      'direct-byok'
+    );
+
+    expect(mockedReportCompatHack).not.toHaveBeenCalled();
+  });
+
+  test('does not report an error response without usage', () => {
+    parseGenerateContentMicrodollarUsageFromString(
+      '{"error":{"code":429,"message":"Quota exceeded","status":"RESOURCE_EXHAUSTED"}}',
+      429,
+      'direct-byok'
+    );
+
+    expect(mockedReportCompatHack).not.toHaveBeenCalled();
   });
 });

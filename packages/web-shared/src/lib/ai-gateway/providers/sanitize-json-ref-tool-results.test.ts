@@ -1,4 +1,5 @@
-import { describe, expect, jest, test } from '@jest/globals';
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
+import { beforeEach, describe, expect, test } from '@jest/globals';
 import type OpenAI from 'openai';
 import { PROMPT_WALK_MAX_DEPTH } from '@kilocode/auto-routing-contracts';
 import {
@@ -8,6 +9,10 @@ import {
 import { CACHE_CONTROL_NODE_BUDGET } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { sanitizeJsonRefToolResults } from '@kilocode/web-shared/lib/ai-gateway/providers/sanitize-json-ref-tool-results';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
+  reportCompatHack: jest.fn(),
+}));
 
 function makeChatRequest(messages: OpenAI.Chat.ChatCompletionMessageParam[]): GatewayRequest {
   return {
@@ -49,6 +54,12 @@ function deepestChild(value: unknown): Record<string, unknown> {
   }
   return current;
 }
+
+const reportMock = jest.mocked(reportCompatHack);
+
+beforeEach(() => {
+  reportMock.mockClear();
+});
 
 describe('sanitizeJsonRefToolResults', () => {
   test('renames $ref properties in tool message content and leaves other messages alone', () => {
@@ -145,5 +156,52 @@ describe('sanitizeJsonRefToolResults', () => {
   test('keeps the traversal budgets equal to the modules that own them', () => {
     expect(CLIENT_SCHEMA_MAX_DEPTH).toBe(PROMPT_WALK_MAX_DEPTH);
     expect(CLIENT_SCHEMA_NODE_BUDGET).toBe(CACHE_CONTROL_NODE_BUDGET);
+  });
+});
+
+describe('sanitizeJsonRefToolResults compat hack reports', () => {
+  test('reports the number of renamed tool results', () => {
+    sanitizeJsonRefToolResults(
+      makeChatRequest([
+        { role: 'tool', tool_call_id: 'call_1', content: '{"$ref":"#/$defs/a"}' },
+        { role: 'tool', tool_call_id: 'call_2', content: '{"$ref":"#/$defs/b"}' },
+        { role: 'tool', tool_call_id: 'call_3', content: '{"ok":true}' },
+      ])
+    );
+
+    expect(reportMock).toHaveBeenCalledTimes(1);
+    expect(reportMock).toHaveBeenCalledWith('tool-result-json-ref-renamed', {
+      model: 'google/gemini-3.1-pro-preview',
+      toolResultsRenamed: 2,
+    });
+  });
+
+  test('does not report when no tool result carries $ref', () => {
+    sanitizeJsonRefToolResults(
+      makeChatRequest([{ role: 'tool', tool_call_id: 'call_1', content: '{"ok":true}' }])
+    );
+
+    expect(reportMock).not.toHaveBeenCalled();
+  });
+
+  test('reports a tool result skipped for exceeding the budget', () => {
+    sanitizeJsonRefToolResults(
+      makeChatRequest([
+        {
+          role: 'tool',
+          tool_call_id: 'call_1',
+          content: JSON.stringify({
+            $ref: '#/$defs/root',
+            items: Array.from({ length: 100_000 }, () => 0),
+          }),
+        },
+      ])
+    );
+
+    expect(reportMock).toHaveBeenCalledTimes(1);
+    expect(reportMock).toHaveBeenCalledWith('tool-result-json-ref-skipped-over-budget', {
+      model: 'google/gemini-3.1-pro-preview',
+      toolResultsSkipped: 1,
+    });
   });
 });

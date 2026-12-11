@@ -1,3 +1,4 @@
+import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import type { OpenRouterChatCompletionRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { ReasoningFormat } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/format';
@@ -17,11 +18,15 @@ function setGeminiThoughtSignature(value: Record<string, unknown>, signature: st
 }
 
 function mapGeminiReasoningDetails(request: OpenRouterChatCompletionRequest) {
+  let messagesRewritten = 0;
+  let signaturesMoved = 0;
   for (const message of request.messages) {
     if (!isRecord(message)) {
       continue;
     }
 
+    let rewritten =
+      'thoughtSignature' in message || 'reasoning' in message || 'reasoning_details' in message;
     delete message.thoughtSignature;
     delete message.reasoning;
 
@@ -32,6 +37,8 @@ function mapGeminiReasoningDetails(request: OpenRouterChatCompletionRequest) {
       delete toolCall.thoughtSignature;
       if (typeof legacySignature === 'string') {
         setGeminiThoughtSignature(toolCall, legacySignature);
+        signaturesMoved += 1;
+        rewritten = true;
       }
       // First write wins, so a duplicate id keeps the earliest tool call.
       if (typeof toolCall.id === 'string' && !toolCallsById.has(toolCall.id)) {
@@ -41,6 +48,7 @@ function mapGeminiReasoningDetails(request: OpenRouterChatCompletionRequest) {
 
     const reasoningDetails = message.reasoning_details;
     delete message.reasoning_details;
+    if (rewritten) messagesRewritten += 1;
     if (!Array.isArray(reasoningDetails)) {
       continue;
     }
@@ -57,8 +65,10 @@ function mapGeminiReasoningDetails(request: OpenRouterChatCompletionRequest) {
 
       const toolCall = typeof detail.id === 'string' ? toolCallsById.get(detail.id) : undefined;
       setGeminiThoughtSignature(toolCall ?? message, detail.data);
+      signaturesMoved += 1;
     }
   }
+  return { messagesRewritten, signaturesMoved };
 }
 
 export function applyGeminiReasoningRequestTransform(request: OpenRouterChatCompletionRequest) {
@@ -69,10 +79,15 @@ export function applyGeminiReasoningRequestTransform(request: OpenRouterChatComp
     request.reasoning?.effort ??
     (request.reasoning?.enabled === false ? 'none' : undefined);
   const extra = request as typeof request & { google?: unknown };
+  const removedFields = [
+    ...(request.reasoning_effort !== undefined ? ['reasoning_effort'] : []),
+    ...(request.reasoning !== undefined ? ['reasoning'] : []),
+  ];
   delete extra.reasoning_effort;
   delete extra.reasoning;
 
-  if (reasoningEffort !== 'none') {
+  const thinkingConfigAdded = reasoningEffort !== 'none';
+  if (thinkingConfigAdded) {
     const existingGoogle = isRecord(extra.google) ? extra.google : {};
     extra.google = {
       ...existingGoogle,
@@ -87,5 +102,15 @@ export function applyGeminiReasoningRequestTransform(request: OpenRouterChatComp
     };
   }
 
-  mapGeminiReasoningDetails(request);
+  const { messagesRewritten, signaturesMoved } = mapGeminiReasoningDetails(request);
+  if (removedFields.length > 0 || thinkingConfigAdded || messagesRewritten > 0) {
+    reportCompatHack('gemini-reasoning-request-rewritten', {
+      model: request.model,
+      removedFields,
+      thinkingConfigAdded,
+      reasoningEffort,
+      messagesRewritten,
+      signaturesMoved,
+    });
+  }
 }

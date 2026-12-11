@@ -419,8 +419,9 @@ ORDER BY r.rolname;
     SELECT oid INTO v_oid FROM pg_catalog.pg_roles WHERE rolname = v_readonly;
     IF v_oid IS NULL THEN
       EXECUTE format(
-        'CREATE ROLE %I LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS',
+        'CREATE ROLE %I LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4',
         v_readonly);
+      SELECT oid INTO v_oid FROM pg_catalog.pg_roles WHERE rolname = v_readonly;
     END IF;
     EXECUTE format('ALTER ROLE %I SET default_transaction_read_only = on', v_readonly);
     EXECUTE format('ALTER ROLE %I SET statement_timeout = %L', v_readonly, '30s');
@@ -434,7 +435,8 @@ ORDER BY r.rolname;
       CASE WHEN r.rolreplication THEN 'NOREPLICATION' END,
       CASE WHEN r.rolbypassrls THEN 'NOBYPASSRLS' END,
       CASE WHEN r.rolinherit THEN 'NOINHERIT' END,
-      CASE WHEN NOT r.rolcanlogin THEN 'LOGIN' END
+      CASE WHEN NOT r.rolcanlogin THEN 'LOGIN' END,
+      CASE WHEN r.rolconnlimit < 0 OR r.rolconnlimit > 4 THEN 'CONNECTION LIMIT 4' END
     ], NULL) INTO v_fix
     FROM pg_catalog.pg_roles r WHERE r.oid = v_oid;
     IF COALESCE(array_length(v_fix, 1), 0) <> 0 THEN
@@ -610,7 +612,7 @@ ORDER BY r.rolname;
       FROM pg_catalog.pg_class c
       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname IN ('public', 'web_uts_import', 'web_uts_authority', 'web_desktop_auth')
-        AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
+        AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
     LOOP
       IF v_kind = 'S' THEN
         IF pg_catalog.has_sequence_privilege(v_oid, v_rel, 'USAGE')
@@ -625,7 +627,7 @@ ORDER BY r.rolname;
         RAISE EXCEPTION 'reporting role % holds table-level SELECT on %; revoke it first',
           v_readonly, v_rel::regclass;
       END IF;
-      IF v_kind IN ('r', 'p') THEN
+      IF v_kind IN ('r', 'p', 'v', 'f') THEN
         FOREACH v_priv IN ARRAY ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']
         LOOP
           IF pg_catalog.has_table_privilege(v_oid, v_rel, v_priv) THEN
@@ -638,11 +640,10 @@ ORDER BY r.rolname;
         SELECT a.attname FROM pg_catalog.pg_attribute a
         WHERE a.attrelid = v_rel AND a.attnum > 0 AND NOT a.attisdropped
       LOOP
-        v_allowed := EXISTS (
+        v_allowed := v_schema = 'public' AND EXISTS (
           SELECT 1 FROM kilo_watch_columns w
           WHERE w.table_name = v_relname AND w.column_name = v_col
         );
-        v_has := pg_catalog.has_column_privilege(v_oid, v_rel, v_col, 'SELECT');
         IF v_allowed AND NOT v_has THEN
           RAISE EXCEPTION 'reporting role % is missing SELECT on %.%', v_readonly, v_rel::regclass, v_col;
         END IF;
@@ -650,7 +651,7 @@ ORDER BY r.rolname;
           RAISE EXCEPTION 'reporting role % can SELECT non-allowlisted column %.%',
             v_readonly, v_rel::regclass, v_col;
         END IF;
-        IF v_kind IN ('r', 'p') THEN
+        IF v_kind IN ('r', 'p', 'v', 'f') THEN
           FOREACH v_priv IN ARRAY ARRAY['INSERT', 'UPDATE', 'REFERENCES']
           LOOP
             IF pg_catalog.has_column_privilege(v_oid, v_rel, v_col, v_priv) THEN
@@ -800,14 +801,20 @@ ORDER BY r.rolname;
             END IF;
           END LOOP;
 
-          IF pg_catalog.has_schema_privilege(v_runtime_oid, 'public', 'CREATE') THEN
-            BEGIN
-              EXECUTE format('REVOKE CREATE ON SCHEMA public FROM %I', v_runtime);
-            EXCEPTION WHEN insufficient_privilege THEN
-              RAISE EXCEPTION 'role % holds CREATE on schema public and % cannot revoke it',
-                v_runtime, current_user;
-            END;
-          END IF;
+          FOR v_schema IN
+            SELECT n.nspname
+            FROM pg_catalog.pg_namespace n
+            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+          LOOP
+            IF pg_catalog.has_schema_privilege(v_runtime_oid, v_schema, 'CREATE') THEN
+              BEGIN
+                EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', v_schema, v_runtime);
+              EXCEPTION WHEN insufficient_privilege THEN
+                RAISE EXCEPTION 'role % holds CREATE on schema % and % cannot revoke it',
+                  v_runtime, v_schema, current_user;
+              END;
+            END IF;
+          END LOOP;
           IF pg_catalog.has_database_privilege(v_runtime_oid, current_database(), 'CREATE') THEN
             BEGIN
               EXECUTE format('REVOKE CREATE ON DATABASE %I FROM %I', current_database(), v_runtime);
@@ -879,11 +886,22 @@ ORDER BY r.rolname;
           IF pg_catalog.pg_has_role(v_runtime_oid, v_owner_oid, 'MEMBER') THEN
             RAISE EXCEPTION 'role % still is a member of %', v_runtime, v_owner;
           END IF;
-          IF pg_catalog.has_schema_privilege(v_runtime_oid, 'public', 'CREATE') THEN
-            RAISE EXCEPTION 'role % still holds CREATE on schema public', v_runtime;
-          END IF;
+          FOR v_schema IN
+            SELECT n.nspname
+            FROM pg_catalog.pg_namespace n
+            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+          LOOP
+            IF pg_catalog.has_schema_privilege(v_runtime_oid, v_schema, 'CREATE') THEN
+              RAISE EXCEPTION 'role % still holds CREATE on schema %', v_runtime, v_schema;
+            END IF;
+          END LOOP;
           IF pg_catalog.has_database_privilege(v_runtime_oid, current_database(), 'CREATE') THEN
             RAISE EXCEPTION 'role % still holds CREATE on the database', v_runtime;
+          END IF;
+          IF EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relowner = v_runtime_oid)
+            OR EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspowner = v_runtime_oid)
+            OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc WHERE proowner = v_runtime_oid) THEN
+            RAISE EXCEPTION 'role % still owns database objects', v_runtime;
           END IF;
         END LOOP;
       END $$;

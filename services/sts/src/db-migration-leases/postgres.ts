@@ -319,6 +319,7 @@ async function createClient(
     if (!loopback) {
       const refuse = () => {
         notScram = true;
+        client.connection.stream.destroy(new NotScramError('server did not ask for SCRAM-SHA-256'));
       };
       client.connection.once('authenticationCleartextPassword', refuse);
       client.connection.once('authenticationMD5Password', refuse);
@@ -399,26 +400,40 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
       // Owned before the connect: a refused connect (NotScramError) still closes the socket here.
       await client.connect();
       // The connect may have spent the rest of the budget: this throws before the query if so.
-      if (operator) {
+      // Pin statement_timeout inside the transaction so Hyperdrive pooled sessions enforce it too.
+      await runQuery(client, 'BEGIN', [], deadlineMs);
+      try {
         await runQuery(
           client,
-          'SELECT kilo_mig_lease.create_operator_lease($1, $2, $3::timestamptz, $4, $5)',
-          [
-            params.roleName,
-            params.passwordVerifier,
-            params.validUntil.toISOString(),
-            params.target === 'app-readonly' ? 'readonly' : 'dml',
-            String(params.statementTimeoutMs),
-          ],
+          `SET LOCAL statement_timeout = '${DB_LEASE_QUERY_TIMEOUT_MS}ms'`,
+          [],
           deadlineMs
         );
-      } else {
-        await runQuery(
-          client,
-          'SELECT kilo_mig_lease.create_lease($1, $2, $3::timestamptz)',
-          [params.roleName, params.passwordVerifier, params.validUntil.toISOString()],
-          deadlineMs
-        );
+        if (operator) {
+          await runQuery(
+            client,
+            'SELECT kilo_mig_lease.create_operator_lease($1, $2, $3::timestamptz, $4, $5)',
+            [
+              params.roleName,
+              params.passwordVerifier,
+              params.validUntil.toISOString(),
+              params.target === 'app-readonly' ? 'readonly' : 'dml',
+              String(params.statementTimeoutMs),
+            ],
+            deadlineMs
+          );
+        } else {
+          await runQuery(
+            client,
+            'SELECT kilo_mig_lease.create_lease($1, $2, $3::timestamptz)',
+            [params.roleName, params.passwordVerifier, params.validUntil.toISOString()],
+            deadlineMs
+          );
+        }
+        await runQuery(client, 'COMMIT', [], deadlineMs);
+      } catch (error) {
+        await runQuery(client, 'ROLLBACK', [], deadlineMs).catch(() => undefined);
+        throw error;
       }
       return { status: 'ok' };
     } catch (error) {
@@ -446,6 +461,12 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
       await client.connect();
       await runQuery(client, 'BEGIN', [], deadlineMs);
       try {
+        await runQuery(
+          client,
+          `SET LOCAL statement_timeout = '${DB_LEASE_QUERY_TIMEOUT_MS}ms'`,
+          [],
+          deadlineMs
+        );
         await runQuery(client, 'SELECT kilo_mig_lease.block_lease($1)', [roleName], deadlineMs);
         await runQuery(client, 'COMMIT', [], deadlineMs);
       } catch (error) {
@@ -455,6 +476,12 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
 
       await runQuery(client, 'BEGIN', [], deadlineMs);
       try {
+        await runQuery(
+          client,
+          `SET LOCAL statement_timeout = '${DB_LEASE_QUERY_TIMEOUT_MS}ms'`,
+          [],
+          deadlineMs
+        );
         const result = await runQuery(
           client,
           'SELECT kilo_mig_lease.drop_lease($1) AS outcome',

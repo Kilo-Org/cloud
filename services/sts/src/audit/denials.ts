@@ -321,6 +321,12 @@ export const DenialCountsSchema: z.ZodType<DenialCount[]> = z
   .min(1)
   .max(MAX_RETRY_ENTRIES + MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS);
 
+const DENIAL_COUNT_MAX = 1_000_000;
+
+function saturate(count: number): number {
+  return Math.min(DENIAL_COUNT_MAX, Math.max(1, Math.floor(count) || 1));
+}
+
 export function utcMinute(time: number): string {
   return new Date(time).toISOString().slice(0, 16);
 }
@@ -414,7 +420,7 @@ export class DenialBuffer {
   private countOf(entry: Pending): DenialCount {
     const count: DenialCount = {
       denial: entry.denial,
-      count: entry.unsent,
+      count: saturate(entry.unsent),
       overflow: entry.overflow,
       minute: entry.minute,
     };
@@ -440,14 +446,15 @@ export class DenialBuffer {
   private keep(count: DenialCount): void {
     const key = `${count.minute}\n${entryKey(count)}`;
     const held = this.retry.get(key);
-    if (held !== undefined) held.count += count.count;
-    else if (this.retry.size < MAX_RETRY_ENTRIES) this.retry.set(key, count);
+    if (held !== undefined) held.count = saturate(held.count + count.count);
+    else if (this.retry.size < MAX_RETRY_ENTRIES)
+      this.retry.set(key, { ...count, count: saturate(count.count) });
   }
 
   private restore(count: DenialCount): void {
     const entry = this.pending.get(entryKey(count));
     if (entry !== undefined && entry.minute === count.minute) {
-      entry.unsent += count.count;
+      entry.unsent = saturate(entry.unsent + count.count);
       entry.sent = false;
       return;
     }

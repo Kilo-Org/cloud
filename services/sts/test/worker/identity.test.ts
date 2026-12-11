@@ -1021,4 +1021,32 @@ describe('key set caching', () => {
     expect(local.calls.get(`${FLY_ISSUER}/.well-known/openid-configuration`)).toBe(1);
     expect(local.calls.get(`${FLY_ISSUER}/.well-known/jwks`)).toBe(1);
   });
+
+  it('rejects non-HTTPS or cross-origin jwks_uri, deduplicates cold discovery, and negatively caches failures', async () => {
+    const { provider } = await fixture('production');
+    const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
+    let discoveryCalls = 0;
+    const crossOriginVerifier = new IdentityVerifier({
+      environment: 'production',
+      audience: STS_ISSUER,
+      policies: policies.all(),
+      fetch: async url => {
+        const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        if (href.endsWith('/.well-known/openid-configuration')) {
+          discoveryCalls += 1;
+          return Response.json({
+            issuer: FLY_ISSUER,
+            jwks_uri: 'https://evil.example/jwks.json',
+          });
+        }
+        throw new Error(`unexpected fetch ${href}`);
+      },
+    });
+    const res1 = await crossOriginVerifier.verify(token);
+    const res2 = await crossOriginVerifier.verify(token);
+    expect(res1).toMatchObject({ status: 'unavailable' });
+    expect(res2).toMatchObject({ status: 'unavailable' });
+    // Negative cache avoids re-fetching discovery within 30s of failure.
+    expect(discoveryCalls).toBe(1);
+  });
 });

@@ -130,10 +130,11 @@ export async function advanceKeyRing(
   let keys = ring.keys.map(key => ({ ...key }));
 
   const currentListed = keys.some(key => key.state === 'current' && revokedKids.includes(key.kid));
+  const nextListed = keys.some(key => key.state === 'next' && revokedKids.includes(key.kid));
   for (const key of keys) {
     if (revokedKids.includes(key.kid)) {
       revocations.push({ kid: key.kid, state: key.state, cause: 'listed', replacementKid: null });
-    } else if (currentListed && key.state === 'next') {
+    } else if ((currentListed && key.state === 'next') || (nextListed && key.state === 'current')) {
       revocations.push({
         kid: key.kid,
         state: key.state,

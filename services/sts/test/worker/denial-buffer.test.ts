@@ -273,4 +273,24 @@ describe('isolate denial buffer', () => {
     }
     expect(holds).toEqual([10_000, 20_000, 40_000, 60_000, 60_000, 60_000]);
   });
+
+  it('saturates accumulated denial counts at 1,000,000 instead of poisoning the buffer', async () => {
+    const subject = buffer();
+    subject.fail(true);
+    const flood = replayed('refs/heads/flood');
+    await subject.add(flood);
+    for (let i = 0; i < 1_000_005; i += 1) {
+      void subject.add(flood);
+    }
+    subject.fail(false);
+    subject.advance(10_000);
+    await subject.add(flood);
+    expect(subject.sent.length).toBeGreaterThanOrEqual(1);
+    for (const batch of subject.sent) {
+      expect(DenialCountsSchema.safeParse(batch).success).toBe(true);
+      for (const entry of batch) {
+        expect(entry.count).toBeLessThanOrEqual(1_000_000);
+      }
+    }
+  });
 });

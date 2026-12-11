@@ -29,7 +29,7 @@ import {
 
 const DiscoverySchema = z.object({
   issuer: z.string().min(1),
-  jwks_uri: z.url(),
+  jwks_uri: z.url({ protocol: /^https$/ }),
 });
 
 const RsaPublicParameterSchema = z.string().regex(/^[A-Za-z0-9_-]+$/);
@@ -377,15 +377,20 @@ function isDependencyFailure(error: unknown): boolean {
  * Verifies provider workload tokens and maps them to a policy. Each policy's own fields decide the
  * issuer and the claim bindings, so an unlisted identity can never match. The audience is the one
  * the verifier is built with: this STS's issuer. Discovery (where used) and key sets are cached for the
- * isolate; a failed lookup is not cached (design 7).
+ * isolate; a failed discovery is negatively cached for 30 s so a provider outage is not re-fetched
+ * by every unauthenticated request.
  *
- * Only a finished discovery is cached, never its promise: workerd ties a promise to the request
- * that created it, so a request awaiting another request's pending discovery stalls when that
- * request ends first. jose's key set holds plain data and, on Workers, makes each request that
- * needs a reload fetch for itself rather than share a pending fetch.
+ * Concurrent cold discoveries for one issuer share one in-flight promise (single-flight): the
+ * pending promise is stored before it is awaited and dropped as soon as it settles, success or
+ * failure. jose's key set holds plain data and, on Workers, makes each request that needs a reload
+ * fetch for itself rather than share a pending fetch.
  */
+const DISCOVERY_FAILURE_CACHE_MS = 30_000;
+
 export class IdentityVerifier {
   private readonly jwks = new Map<string, JWTVerifyGetKey>();
+  private readonly pendingJwks = new Map<string, Promise<JWTVerifyGetKey>>();
+  private readonly discoveryFailedUntil = new Map<string, number>();
 
   constructor(
     private readonly options: {
@@ -406,7 +411,7 @@ export class IdentityVerifier {
     const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
     let response: Response;
     try {
-      response = await this.options.fetch(url, { ...init, signal });
+      response = await this.options.fetch(url, { ...init, signal, redirect: 'error' });
     } catch {
       throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
     }
@@ -429,7 +434,7 @@ export class IdentityVerifier {
   private async vercelJwksResponse(url: string, init: RequestInit): Promise<Response> {
     let response: Response;
     try {
-      response = await this.options.fetch(url, init);
+      response = await this.options.fetch(url, { ...init, redirect: 'error' });
     } catch {
       throw new ProviderUnavailableError(init.signal?.aborted ? 'timeout' : 'unavailable', true);
     }
@@ -488,13 +493,45 @@ export class IdentityVerifier {
     const response = await this.providerFetch(`${issuer}/.well-known/openid-configuration`);
     const document = DiscoverySchema.safeParse(await response.json());
     if (!document.success || document.data.issuer !== issuer) throw new ProviderUnavailableError();
+    // The discovered key endpoint must stay on the issuer's own origin: a discovery document
+    // that points JWKS fetches at another origin (the SSRF / key-substitution surface) is a
+    // provider outage answer, never a caller rejection.
+    let jwksOrigin: string;
+    try {
+      jwksOrigin = new URL(document.data.jwks_uri).origin;
+    } catch {
+      throw new ProviderUnavailableError();
+    }
+    if (jwksOrigin !== new URL(issuer).origin) throw new ProviderUnavailableError();
     return document.data.jwks_uri;
   }
 
   private async jwksFor(issuer: string, provider: IdentityProvider): Promise<JWTVerifyGetKey> {
     const existing = this.jwks.get(issuer);
     if (existing) return existing;
+    const failedUntil = this.discoveryFailedUntil.get(issuer) ?? 0;
+    if (failedUntil > Date.now()) throw new ProviderUnavailableError();
+    this.discoveryFailedUntil.delete(issuer);
+    const pending = this.pendingJwks.get(issuer);
+    if (pending !== undefined) return await pending;
+    // Single-flight: store the discovery promise before awaiting it, so concurrent cold
+    // verifies for one issuer start exactly one discovery fetch.
+    const createdPromise = this.#createJwks(issuer, provider);
+    this.pendingJwks.set(issuer, createdPromise);
+    try {
+      return await createdPromise;
+    } catch (error) {
+      this.discoveryFailedUntil.set(issuer, Date.now() + DISCOVERY_FAILURE_CACHE_MS);
+      throw error;
+    } finally {
+      if (this.pendingJwks.get(issuer) === createdPromise) this.pendingJwks.delete(issuer);
+    }
+  }
 
+  async #createJwks(
+    issuer: string,
+    provider: IdentityProvider
+  ): Promise<JWTVerifyGetKey> {
     // Vercel and Google use pinned key endpoints. JOSE's fetch does not follow redirects.
     const vercel = provider === 'vercel';
     const url =

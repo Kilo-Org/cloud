@@ -145,13 +145,25 @@ export function valueReferencesSecret(params: {
     if (!token.startsWith(`${targetEnvironmentSlug}.`)) continue;
     const rawSegments = token.slice(targetEnvironmentSlug.length + 1).split('.');
     // The key is the token's LAST raw segment, read before empty segments are dropped: a
-    // trailing dot names an empty key, not the target. (`${production..shared.KEY}` still
-    // resolves, because only the folder segments are normalized.)
+    // trailing dot names an empty key, not the target.
     const referencedKey = rawSegments[rawSegments.length - 1];
     if (referencedKey === undefined || referencedKey.length === 0) continue;
-    const folderSegments = rawSegments.slice(0, -1).filter(segment => segment.length > 0);
-    if (folderSegments.length === 0) continue;
-    const referencedFolder = `/${folderSegments.join('/')}`;
+    const folderParts: string[] = [];
+    for (const rawSeg of rawSegments.slice(0, -1)) {
+      if (rawSeg.length === 0) continue;
+      if (rawSeg.includes('\\') || rawSeg.startsWith('/') || rawSeg.endsWith('/')) {
+        if (referencedKey === targetKey) return true;
+      }
+      for (const piece of rawSeg.split('/')) {
+        if (piece === '..') {
+          if (referencedKey === targetKey) return true;
+          continue;
+        }
+        if (piece.length > 0) folderParts.push(piece);
+      }
+    }
+    if (folderParts.length === 0) continue;
+    const referencedFolder = `/${folderParts.join('/')}`;
     if (referencedKey === targetKey && referencedFolder === targetFolder) return true;
   }
   return false;

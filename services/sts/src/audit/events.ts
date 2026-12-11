@@ -756,6 +756,42 @@ export function deployTokenUnexpectedRouteEvent(input: {
   });
 }
 
+export function deployTokenUnexpectedDomainEvent(input: {
+  environment: StsEnvironment;
+  hostname: string;
+  service: string;
+  previousService: string | null;
+  firstListOfDomains: boolean;
+  tokenIds: string[];
+  workloads: string[];
+  runIds: string[];
+  intendedScripts: string[];
+  unexpectedInCheck: number;
+}): AuditEvent {
+  return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.unexpected_domain', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.other,
+    outcome: 'failure',
+    outcomeDetail: 'unexpected_domain',
+    actor: { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      environment: input.environment,
+      provider: 'cloudflare',
+      hostname: input.hostname.slice(0, 256),
+      service: input.service.slice(0, 256),
+      ...(input.previousService === null
+        ? {}
+        : { previousService: input.previousService.slice(0, 256) }),
+      firstListOfDomains: input.firstListOfDomains,
+      tokenIds: input.tokenIds.slice(0, 256),
+      workloads: input.workloads.slice(0, 256),
+      runIds: input.runIds.slice(0, 256),
+      intendedScripts: input.intendedScripts.slice(0, 256),
+      unexpectedInCheck: input.unexpectedInCheck,
+    },
+  });
+}
+
 /**
  * The window check of one handed-over token failed `attempts` times (Cloudflare refused or failed
  * the lists, or the rows could not be written): it gives up, so the scripts and routes changed
@@ -1012,6 +1048,7 @@ export const SECRET_CRUD_AUDIT_ACTIONS = [
   'dev_delete_failed',
   'dev_list',
   'metadata_listed',
+  'requests_listed',
   'denied',
 ] as const;
 export type SecretCrudAuditAction = (typeof SECRET_CRUD_AUDIT_ACTIONS)[number];
@@ -1050,7 +1087,8 @@ function secretCrudActivity(record: SecretCrudAuditRecord): number {
     record.action === 'dev_read' ||
     record.action === 'dev_export' ||
     record.action === 'dev_list' ||
-    record.action === 'metadata_listed'
+    record.action === 'metadata_listed' ||
+    record.action === 'requests_listed'
   ) {
     return OCSF_API_ACTIVITY.read;
   }

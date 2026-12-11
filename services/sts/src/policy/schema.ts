@@ -556,6 +556,15 @@ export const CloudflareDeployGrantSchema = z.strictObject({
   scriptTags: z.record(CloudflareDeployScriptSchema, CloudflareIdSchema).optional(),
   allowAllScripts: z.literal(true).optional(),
   intendedRoutes: z.array(CloudflareRoutePatternSchema).max(16).default([]),
+  /**
+   * Optional per-script route tuples: `script -> patterns`. When present for a script, the
+   * window check expects a route only when the same token intends that exact
+   * `(zone, pattern, script)` tuple. Absent (all existing policies): legacy independent
+   * script/pattern membership, so every current policy loads unchanged.
+   */
+  intendedRoutesByScript: z
+    .record(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/), z.array(CloudflareRoutePatternSchema).max(16))
+    .optional(),
   ttlSeconds: z
     .number()
     .int()
@@ -1062,6 +1071,19 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
         );
       }
     }
+    // `workflows: write` can push a workflow that runs after the 1-hour token expires, so it is
+    // admitted only for a direct workflow, a pinned caller, or an exactly pinned policy.
+    if (
+      permissions.workflows === 'write' &&
+      identity.kind === 'github-oidc' &&
+      identity.directWorkflow !== true &&
+      identity.callerWorkflowRefs === undefined &&
+      !matchesPinnedPolicy(policy, identity)
+    ) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission workflows at write can outlive the token without directWorkflow, callerWorkflowRefs, or a pinned policy`
+      );
+    }
   }
   return problems;
 }
@@ -1082,7 +1104,8 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
     identity.environment !== 'production' ||
     !sameList(policy.environments, ['production']) ||
     !sameList(identity.refs, [GITHUB_PRODUCTION_REF]) ||
-    identity.directWorkflow !== undefined ||
+    (identity.directWorkflow !== undefined &&
+      !(policy.workload === 'ci-deploy-bouncer' && identity.directWorkflow === true)) ||
     identity.jobWorkflowEvents !== undefined ||
     identity.legacySubject !== undefined ||
     identity.repoContextRef !== undefined
@@ -1259,6 +1282,20 @@ function cloudflareDeployProblems(
   }
   if (hasDuplicates(entry.intendedRoutes)) {
     problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutes contains a duplicate`);
+  }
+  if (entry.intendedRoutesByScript !== undefined) {
+    for (const [script, patterns] of Object.entries(entry.intendedRoutesByScript)) {
+      if (entry.intendedScripts.length > 0 && !entry.intendedScripts.includes(script)) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutesByScript names ${script}, which intendedScripts does not`
+        );
+      }
+      if (hasDuplicates(patterns)) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutesByScript for ${script} contains a duplicate`
+        );
+      }
+    }
   }
   for (const group of entry.permissionGroups) {
     if (

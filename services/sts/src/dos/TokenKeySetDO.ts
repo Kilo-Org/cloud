@@ -128,6 +128,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
    */
   readonly #storageKeys = new Map<string, string>();
   readonly #rebuilds = new Map<string, Promise<KeySetDocument | null>>();
+  readonly #foregroundRetryAt = new Map<string, number>();
   #snapshotKey: { version: string; key: CryptoKey } | null = null;
   #snapshot: { version: string; revokedKids: string; jws: string; expiresAt: number } | null = null;
   /**
@@ -169,10 +170,23 @@ export class TokenKeySetDO extends DurableObject<Env> {
   async read(revokedKidsInput: readonly string[]): Promise<TokenKeySetRead> {
     const revokedKids = RevokedKidsSchema.parse(revokedKidsInput).join(',');
     let document = this.#documents.get(revokedKids);
-    if (!this.#serves(document, Date.now(), false)) {
-      // A failed rebuild falls back to a stale document still inside its period.
-      document = (await this.#rebuildOnce(revokedKids)) ?? this.#documents.get(revokedKids);
-      if (!this.#serves(document, Date.now(), true)) return { status: 'unavailable' };
+    const now = Date.now();
+    if (!this.#serves(document, now, false)) {
+      if ((this.#foregroundRetryAt.get(revokedKids) ?? 0) > now) {
+        if (!this.#serves(document, now, true)) return { status: 'unavailable' };
+      } else {
+        // A failed rebuild falls back to a stale document still inside its period.
+        const rebuilt = await this.#rebuildOnce(revokedKids);
+        if (rebuilt === null) {
+          this.#foregroundRetryAt.set(revokedKids, Date.now() + TOKEN_KEY_SET_RETRY_MS);
+        } else {
+          this.#foregroundRetryAt.delete(revokedKids);
+        }
+        document = rebuilt ?? document;
+        if (!this.#serves(document, Date.now(), true)) return { status: 'unavailable' };
+      }
+    } else {
+      this.#foregroundRetryAt.delete(revokedKids);
     }
     // Capture after any rebuild so cold shard notifications inside getJwks() do not taint a fresh
     // document, while any invalidation overlapping the read-mark store still forces stale: true.
@@ -219,14 +233,20 @@ export class TokenKeySetDO extends DurableObject<Env> {
     const key = await this.#loadSnapshotKey(version);
     if (key === null) return { jws: null };
     const keySet = await this.read(revokedKids);
-    if (keySet.status !== 'ok' || keySet.builtAt + TOKEN_JWKS_CACHE_MS <= Date.now()) {
+    if (
+      keySet.status !== 'ok' ||
+      keySet.stale ||
+      keySet.builtAt + TOKEN_JWKS_CACHE_MS <= Date.now()
+    ) {
       return { jws: null };
     }
+    const signedAt = Math.min(Date.now(), keySet.builtAt);
+    const excluded = new Set([...revokedKids, ...this.#config.revokedTokenKids]);
     const jws = await signJwksSnapshot({
       issuer: this.#config.issuer,
       keyVersion: version,
-      issuedAt,
-      keys: keySet.keys.filter(jwk => !revokedKids.includes(jwk.kid)),
+      issuedAt: signedAt,
+      keys: keySet.keys.filter(jwk => !excluded.has(jwk.kid)),
       signingKey: key,
     });
     const document = this.#documents.get(revoked);

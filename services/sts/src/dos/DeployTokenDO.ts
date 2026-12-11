@@ -18,6 +18,7 @@ import {
   deployTokenReapedEvent,
   deployTokenRevokedEvent,
   deployTokenScriptCheckFailedEvent,
+  deployTokenUnexpectedDomainEvent,
   deployTokenUnexpectedRouteEvent,
   deployTokenUnexpectedScriptEvent,
   type DeployTokenAuditCaller,
@@ -29,6 +30,7 @@ import {
   CloudflareTokens,
   cloudflareTime,
   type CloudflareTokenPolicy,
+  type ListedCustomDomain,
   type ListedRoute,
   type ListedScript,
   type ListedToken,
@@ -278,8 +280,13 @@ type LiveWindow = {
   intended: string[];
   /** The zone route patterns the token's grant intends (`intendedRoutes`). */
   routes: string[];
+  routesByScript: Record<string, string[]> | null;
   zones: string[];
 };
+
+const WINDOW_CHECK_SCRIPT_BASELINE_KEY = 'window_check_script_baseline';
+const WINDOW_CHECK_CUSTOM_DOMAINS_KEY = 'window_check_custom_domains';
+const SLOT_ROUTES_BY_SCRIPT_PREFIX = 'slot_routes_by_script:';
 
 const StringListSchema = z.array(z.string());
 
@@ -513,6 +520,15 @@ export class DeployTokenDO extends DurableObject<Env> {
         })
         .returning({ slot: schema.deployToken.slot })
         .get();
+      if (grant.intendedRoutesByScript !== undefined) {
+        const narrowed =
+          script === undefined
+            ? grant.intendedRoutesByScript
+            : grant.intendedRoutesByScript[script] === undefined
+              ? {}
+              : { [script]: grant.intendedRoutesByScript[script] };
+        this.ctx.storage.kv.put(`${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`, narrowed);
+      }
       this.#creating.add(slot);
       let outcome: { result: DeployTokenMintResult; retryDelayMs: number | null };
       try {
@@ -1484,6 +1500,10 @@ export class DeployTokenDO extends DurableObject<Env> {
           Math.min(row.endedAt ?? row.expiresAt, row.expiresAt) + DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS,
         intended: StringListSchema.parse(JSON.parse(row.intendedScripts)),
         routes: StringListSchema.parse(JSON.parse(row.intendedRoutes)),
+        routesByScript:
+          this.ctx.storage.kv.get<Record<string, string[]>>(
+            `${SLOT_ROUTES_BY_SCRIPT_PREFIX}${row.slot}`
+          ) ?? null,
         zones: StringListSchema.parse(JSON.parse(row.zones)),
       }));
   }
@@ -1544,9 +1564,23 @@ export class DeployTokenDO extends DurableObject<Env> {
         }
         routes.set(zone, listed.routes);
       }
-      await this.#auditUnexpectedScripts(scripts.scripts, batch, windows);
+      const domains = await client.listCustomDomains(credential.value);
+      if (domains.status !== 'ok') {
+        this.#noteFailure(domains);
+        throw new WindowCheckFailure(domains.detail);
+      }
+      await this.#auditUnexpectedScripts(scripts.scripts, batch, windows, now);
       await this.#auditUnexpectedRoutes(routes, windows);
+      await this.#auditUnexpectedDomains(domains.domains, windows);
       // No await from here on: the storage writes below commit together.
+      this.ctx.storage.kv.put(
+        WINDOW_CHECK_SCRIPT_BASELINE_KEY,
+        scripts.scripts.map(script => script.name).sort()
+      );
+      this.ctx.storage.kv.put(
+        WINDOW_CHECK_CUSTOM_DOMAINS_KEY,
+        Object.fromEntries(domains.domains.map(domain => [domain.hostname, domain.service]))
+      );
       for (const window of batch) {
         this.#db
           .update(schema.deployToken)
@@ -1582,7 +1616,8 @@ export class DeployTokenDO extends DurableObject<Env> {
   async #auditUnexpectedScripts(
     scripts: ListedScript[],
     batch: LiveWindow[],
-    windows: LiveWindow[]
+    windows: LiveWindow[],
+    now: number
   ): Promise<void> {
     const inside = (window: LiveWindow, at: number) => at >= window.from && at <= window.to;
     // A change inside a window checked before was compared then, against every token live then.
@@ -1599,6 +1634,20 @@ export class DeployTokenDO extends DurableObject<Env> {
       }))
       .filter(({ script, live }) => !live.some(window => window.intended.includes(script.name)))
       .sort((left, right) => left.script.modifiedAt - right.script.modifiedAt);
+
+    // Detect scripts deleted since the previous baseline that no live token in this check intended.
+    const previousNames =
+      this.ctx.storage.kv.get<string[]>(WINDOW_CHECK_SCRIPT_BASELINE_KEY) ?? [];
+    const currentNames = new Set(scripts.map(script => script.name));
+    for (const removed of previousNames) {
+      if (currentNames.has(removed)) continue;
+      if (windows.some(window => window.intended.includes(removed))) continue;
+      unexpected.push({
+        script: { name: removed, modifiedAt: now },
+        live: batch,
+      });
+    }
+
     if (unexpected.length === 0) return;
     console.error('sts: deploy token window check: unexpected Worker scripts', {
       count: unexpected.length,
@@ -1619,6 +1668,48 @@ export class DeployTokenDO extends DurableObject<Env> {
     }
   }
 
+  /** Audits Workers Custom Domains against the previous hostname->service snapshot. */
+  async #auditUnexpectedDomains(
+    domains: ListedCustomDomain[],
+    windows: LiveWindow[]
+  ): Promise<void> {
+    const previous = this.ctx.storage.kv.get<Record<string, string>>(
+      WINDOW_CHECK_CUSTOM_DOMAINS_KEY
+    );
+    const firstListOfDomains = previous === undefined;
+    const unexpected: {
+      hostname: string;
+      service: string;
+      previousService: string | null;
+    }[] = [];
+    for (const domain of domains) {
+      const prevService = previous?.[domain.hostname] ?? null;
+      if (prevService === domain.service) continue;
+      if (windows.some(window => window.intended.includes(domain.service))) continue;
+      unexpected.push({
+        hostname: domain.hostname,
+        service: domain.service,
+        previousService: prevService,
+      });
+    }
+    if (unexpected.length === 0) return;
+    console.error('sts: deploy token window check: unexpected Custom Domains', {
+      count: unexpected.length,
+    });
+    for (const entry of unexpected.slice(0, DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK)) {
+      await this.#appendCheckRow(
+        deployTokenUnexpectedDomainEvent({
+          environment: this.#config.environment,
+          hostname: entry.hostname,
+          service: entry.service,
+          previousService: entry.previousService,
+          firstListOfDomains,
+          ...liveTokens(windows),
+          unexpectedInCheck: unexpected.length,
+        })
+      );
+    }
+  }
   /**
    * The `deploy_token.unexpected_route` rows of one check; throws `WindowCheckFailure`. A route
    * list has no time, so a route counts when it differs from the zone's previous list (every route
@@ -1665,8 +1756,10 @@ export class DeployTokenDO extends DurableObject<Env> {
         const { script } = route;
         if (!changed || script === null) continue;
         if (
-          live.some(
-            window => window.intended.includes(script) && window.routes.includes(route.pattern)
+          live.some(window =>
+            window.routesByScript !== null
+              ? (window.routesByScript[script]?.includes(route.pattern) ?? false)
+              : window.intended.includes(script) && window.routes.includes(route.pattern)
           )
         ) {
           continue;

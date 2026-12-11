@@ -524,4 +524,25 @@ secrets: []
       ).success
     ).toBe(false);
   });
+
+  it('refuses unpinned workflows: write grants that can outlive the 1-hour token', () => {
+    const unpinnedWorkflowsWrite = `
+workload: ci-unpinned-wf
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  refs: [refs/heads/main]
+  events: [push]
+secrets: []
+dynamicGrants:
+  - kind: github-app-token
+    app: kilo-release-bot
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      contents: read
+      workflows: write
+`;
+    expect(problems(unpinnedWorkflowsWrite).join('\n')).toContain('workflows: write');
+  });
 });

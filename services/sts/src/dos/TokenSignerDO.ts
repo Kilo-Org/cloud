@@ -9,11 +9,14 @@ import {
   ACCESS_TOKEN_TYPE,
   MintRequestSchema,
   SERVICE_TOKEN_LIFETIME_SECONDS,
+  STS_SCOPE_REGISTRY,
   StsEnvironmentSchema,
   WorkloadNameSchema,
+  isRegisteredStsScope,
   serviceSubject,
   type IssuedToken,
   type MintRequest,
+  type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -33,6 +36,8 @@ import {
 } from '../constants';
 import * as schema from '../db/token-signer-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
+import { policyIndex } from '../policy';
+import type { PolicyIndex } from '../policy/load';
 import {
   advanceKeyRing,
   keyRingDueAt,
@@ -156,6 +161,12 @@ export class TokenSignerDO extends DurableObject<Env> {
       await migrate(drizzle(ctx.storage, { schema }), migrations);
     });
   }
+  /** Test-only policy index override (production uses compiled policyIndex). */
+  static policyIndexOverride: PolicyIndex | null = null;
+  /** Test-only scope registry override (production uses compiled STS_SCOPE_REGISTRY). */
+  static scopeRegistryOverride: StsScopeRegistry | null = null;
+  /** Backpressure cap on unrelayed audit rows per signer shard before refusing mints. */
+  static maxUnrelayedRows = 10_000;
 
   async mint(raw: TokenSignRequest): Promise<TokenSignResult> {
     const input = TokenSignRequestSchema.parse(raw);
@@ -163,8 +174,27 @@ export class TokenSignerDO extends DurableObject<Env> {
       // Meant for another environment: refuse rather than sign for it.
       return { status: 'unavailable' };
     }
+    // Re-evaluate each requested `{audience, scope}` against this DO's own compiled policy index
+    // so a draining HTTP isolate after a grant-removal deploy cannot keep minting withdrawn scopes.
+    const activePolicies = TokenSignerDO.policyIndexOverride ?? policyIndex;
+    const activeScopes = TokenSignerDO.scopeRegistryOverride ?? STS_SCOPE_REGISTRY;
+    const policy = activePolicies.get(this.#config.environment, input.workload);
+    if (policy === null) {
+      return { status: 'unavailable' };
+    }
+    for (const entry of input.request.tokens) {
+      if (
+        !isRegisteredStsScope(entry.audience, entry.scope, activeScopes) ||
+        !policy.audiences.includes(entry.audience) ||
+        !policy.scopes.includes(entry.scope)
+      ) {
+        return { status: 'unavailable' };
+      }
+    }
+    if (this.#audit.unrelayedCount() >= TokenSignerDO.maxUnrelayedRows) {
+      return { status: 'unavailable' };
+    }
     await this.#advanceIfDue();
-
     const issuedAt = Math.floor(Date.now() / 1000);
     const lifetimeCap = issuedAt + SERVICE_TOKEN_LIFETIME_SECONDS;
     const expiresAt =

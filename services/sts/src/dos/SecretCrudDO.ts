@@ -135,6 +135,7 @@ const WORKER_AUDIT_ACTIONS: Partial<Record<SecretCrudAuditAction, true>> = {
   dev_delete_failed: true,
   dev_list: true,
   metadata_listed: true,
+  requests_listed: true,
   denied: true,
 };
 
@@ -946,6 +947,30 @@ export class SecretCrudDO extends DurableObject<Env> {
       () => this.#save(result.row, params.protocolVersion === 2 ? result.row.claimAttemptId : null)
     );
     return { ok: true, request: toView(result.row) };
+  }
+
+  /**
+   * Re-checks requester staff membership and approver allowlist immediately before dispatching an
+   * irreversible Infisical write or delete (closes the TOCTOU window during Infisical/Axiom I/O).
+   */
+  async stillEntitled(params: {
+    requestId: string;
+    requesterSub: string;
+    now: number;
+  }): Promise<{ ok: true } | { ok: false; reason: SecretCrudRefusalReason }> {
+    const reason = this.#staffRefusal(params.requesterSub);
+    if (reason !== null) return { ok: false, reason };
+    const row = this.#get(params.requestId);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    if (row.requesterSub !== params.requesterSub) return { ok: false, reason: 'not_requester' };
+    if (row.status !== 'executing') return { ok: false, reason: 'request_not_awaiting_write' };
+    const superAdmins = this.#superAdmins();
+    for (const approverSub of [row.approver1Sub, row.approver2Sub]) {
+      if (approverSub !== null && !superAdmins.includes(approverSub)) {
+        return { ok: false, reason: 'approver_revoked' };
+      }
+    }
+    return { ok: true };
   }
 
   /**

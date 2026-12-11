@@ -297,7 +297,7 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
       const nestedAnalyze = await executeReadOnlyExplain(connStr, {
         sql: 'EXPLAIN ANALYZE SELECT 1',
       });
-      expect(nestedAnalyze.result.status).toBe('query_error');
+      expect(nestedAnalyze.result.status).toBe('invalid_request');
     } finally {
       if (createdDb) {
         const cleanup = new pg.Client({ connectionString: PG_SUPER_URL });

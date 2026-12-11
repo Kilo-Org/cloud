@@ -15,7 +15,7 @@ describe('sql-sanitize catalog backing-function denylist', () => {
       'SELECT * FROM pg_show_all_settings()',
       'SELECT * FROM pg_show_all_file_settings()',
       "SELECT pg_get_viewdef('t'::regclass)",
-      "SELECT pg_get_functiondef(1::oid)",
+      'SELECT pg_get_functiondef(1::oid)',
       "SELECT pg_identify_object('table'::regclass, 1::oid, 0)",
       'SELECT * FROM pg_hba_file_rules',
       'SELECT * FROM pg_file_settings',

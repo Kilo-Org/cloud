@@ -374,11 +374,7 @@ export function normalizeSingleStatementSql(
   // PREPARE/EXECUTE/DEALLOCATE manage server-side prepared statements outside the single
   // extended-protocol statement this proxy dispatches; reject them as statement leaders.
   const firstKeyword = keywordLower(effectiveTokens[0]);
-  if (
-    firstKeyword === 'prepare' ||
-    firstKeyword === 'execute' ||
-    firstKeyword === 'deallocate'
-  ) {
+  if (firstKeyword === 'prepare' || firstKeyword === 'execute' || firstKeyword === 'deallocate') {
     return {
       ok: false,
       message: `Forbidden statement type: ${firstKeyword.toUpperCase()}`,

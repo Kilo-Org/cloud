@@ -56,6 +56,7 @@ type Capture = {
 type StandIn = {
   url: string;
   captures: Capture[];
+  issuedTokens: string[];
   authorizeErrors: string[];
   close(): Promise<void>;
 };
@@ -64,6 +65,7 @@ async function startStandIn(
   options: { importFailures?: number; refreshFailures?: number } = {}
 ): Promise<StandIn> {
   const captures: Capture[] = [];
+  const issuedTokens: string[] = [];
   const authorizeErrors: string[] = [];
   let importFailures = options.importFailures ?? 0;
   let refreshFailures = options.refreshFailures ?? 0;
@@ -145,8 +147,10 @@ async function startStandIn(
         sub: ACCOUNT.userId,
         audience,
         scope,
+        jti: `stand-in-token-${issuedTokens.length + 1}`,
         exp: Math.floor(Date.now() / 1000) + 600,
       });
+      issuedTokens.push(token);
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(
         JSON.stringify({
@@ -180,6 +184,7 @@ async function startStandIn(
   return {
     url: `http://127.0.0.1:${address.port}`,
     captures,
+    issuedTokens,
     authorizeErrors,
     close: () =>
       new Promise<void>((resolve, reject) =>
@@ -192,6 +197,7 @@ function standInToken(input: {
   sub: string;
   audience: string;
   scope: string;
+  jti: string;
   exp: number;
 }): string {
   const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' })).toString('base64url');
@@ -200,6 +206,7 @@ function standInToken(input: {
       sub: input.sub,
       aud: input.audience,
       scope: input.scope,
+      jti: input.jti,
       iat: input.exp - 600,
       exp: input.exp,
     })
@@ -326,7 +333,14 @@ void test('refreshes a persisted grant instead of authorizing again', async () =
       optionsFor(standIn, paths, new Map())
     );
 
-    assert.equal(first.token, second.token);
+    assert.equal(standIn.issuedTokens.length, 2);
+    assert.equal(first.token, standIn.issuedTokens[0]);
+    assert.equal(second.token, standIn.issuedTokens[1]);
+    assert.notEqual(second.token, first.token);
+    assert.equal(second.scope, READ);
+    assert.equal(second.audience, 'session-ingest');
+    assert.equal(second.subject, ACCOUNT.userId);
+    assert.ok(second.expiresAt > Math.floor(Date.now() / 1000));
     assert.equal(standIn.captures.filter(capture => capture.path === '/authorize').length, 1);
     const tokenRequests = standIn.captures.filter(capture => capture.path === '/token');
     assert.equal(tokenRequests.length, 2);
@@ -334,6 +348,7 @@ void test('refreshes a persisted grant instead of authorizing again', async () =
       new URLSearchParams(tokenRequests[1]?.body ?? '').get('grant_type'),
       'refresh_token'
     );
+    verifyDpop(tokenRequests[1]?.headers.dpop as string | undefined, `${standIn.url}/token`);
 
     const grants = readdirSync(paths.grantDir);
     assert.equal(grants.length, 1);

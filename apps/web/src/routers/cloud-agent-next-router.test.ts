@@ -43,6 +43,7 @@ import {
 import type { GetSandboxSelectionOptionsInput } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
+import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import type { verifyUserOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import type * as StreamTicketModule from '@/lib/cloud-agent/stream-ticket';
@@ -653,7 +654,7 @@ describe('cloudAgentNextRouter session read failures', () => {
     return new TRPCClientError(message, {
       result: {
         error: {
-          code: -32603,
+          code: TRPC_ERROR_CODES_BY_KEY.FORBIDDEN,
           message,
           data: {
             code: 'FORBIDDEN',

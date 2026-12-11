@@ -7,6 +7,10 @@ import {
 /** A stalled signing body would hold its in-flight slot until the request deadline. */
 const GIT_SIGN_BODY_READ_DEADLINE_MS = 15_000;
 
+/** Bounds concurrent signing bodies so one sandbox cannot starve the stack's other endpoints. */
+const GIT_SIGN_MAX_BODY_READS = 8;
+const GIT_SIGN_MAX_BODY_READS_PER_SOURCE = 2;
+
 type BodyRead =
   | { kind: 'bytes'; bytes: Uint8Array<ArrayBuffer> }
   | { kind: 'too_large' }
@@ -105,6 +109,26 @@ export function createVmEndpointServer(input: {
     return new Response(null, { status: 405 });
   }
 
+  /** Concurrent signing handlers are bounded per source and process-wide. */
+  const bodyReads = new Map<string, number>();
+  let bodyReadsInFlight = 0;
+  function takeBodyRead(source: string): (() => void) | null {
+    const active = bodyReads.get(source) ?? 0;
+    if (
+      active >= GIT_SIGN_MAX_BODY_READS_PER_SOURCE ||
+      bodyReadsInFlight >= GIT_SIGN_MAX_BODY_READS
+    )
+      return null;
+    bodyReads.set(source, active + 1);
+    bodyReadsInFlight += 1;
+    return () => {
+      bodyReadsInFlight -= 1;
+      const remaining = (bodyReads.get(source) ?? 1) - 1;
+      if (remaining === 0) bodyReads.delete(source);
+      else bodyReads.set(source, remaining);
+    };
+  }
+
   /**
    * The sandbox posts one raw commit object here with the runtime handle it already holds for the
    * facade. The proxy only forwards it over the authenticated link; the Worker decides admission
@@ -124,11 +148,21 @@ export function createVmEndpointServer(input: {
       )
         return new Response(null, { status: 413 });
     }
-    const read = await readRequestBody(request, AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES, signal);
-    if (read.kind === 'too_large') return new Response(null, { status: 413 });
-    if (read.kind === 'failed' || read.bytes.byteLength === 0)
-      return new Response(null, { status: 400 });
-    return input.gitSign(grant, handle, read.bytes, signal);
+    const release = takeBodyRead(grant.address);
+    if (release === null) return new Response(null, { status: 429 });
+    try {
+      const read = await readRequestBody(
+        request,
+        AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
+        signal
+      );
+      if (read.kind === 'too_large') return new Response(null, { status: 413 });
+      if (read.kind === 'failed' || read.bytes.byteLength === 0)
+        return new Response(null, { status: 400 });
+      return await input.gitSign(grant, handle, read.bytes, signal);
+    } finally {
+      release();
+    }
   }
 
   const server = createServer({ maxHeaderSize: 8_192 }, (request, response) => {

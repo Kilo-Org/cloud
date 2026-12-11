@@ -3719,6 +3719,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
       // The strict gate: no rollout allowlist, no local-facade bypass and no
       // unmarked-allocation fallback. An unsupported provider fails closed.
+      let awsSigningIdentity: { expiresAt: number; initialBinding: string } | null = null;
       switch (PROVIDER_DESCRIPTORS[provider].commitSigningProof) {
         case null:
           return deny('provider_unsupported');
@@ -3728,7 +3729,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           // all still match it. There is no header or facade fallback.
           if (input.awsProof === undefined) return deny('origin_unverified');
           try {
-            await this.awsEgressAdmission.identity.authenticate(
+            awsSigningIdentity = await this.awsEgressAdmission.identity.authenticate(
               await this.awsEgressAdmission.identity.readContext(),
               input.awsProof
             );
@@ -3783,6 +3784,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
         capability.expiresAt <= Date.now()
       ) {
         return deny('signing_grant_unavailable');
+      }
+      // The AWS admission is bounded to 60 seconds and the capability refresh
+      // above can await a token-service call. Re-read the identity context and
+      // re-check the expiry and binding before the decision is used. This code
+      // already runs inside the serial queue, so the recheck stays inline.
+      if (awsSigningIdentity !== null) {
+        try {
+          await this.awsEgressAdmission.identity.current(awsSigningIdentity);
+        } catch {
+          return deny('origin_unverified');
+        }
       }
       // One durable record beside the allocation; the check and increment run
       // in this serial queue, so concurrent attempts cannot overrun the cap.

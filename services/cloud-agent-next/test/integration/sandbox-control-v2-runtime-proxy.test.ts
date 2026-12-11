@@ -3079,6 +3079,34 @@ describe('AWS personal commit signing through the stack proxy', () => {
     }
   });
 
+  it('refuses an admission that expires before the signing decision and charges no quota', async () => {
+    const h = await prepareAwsSigningProxy();
+    const signer = awsSigner();
+    const identity = h.fixture.api.identity;
+    const authenticate = identity.authenticate;
+    const startedAt = h.fixture.now;
+    // Hold the checked admission past its 60-second window before the decision is used.
+    identity.authenticate = async (...args: Parameters<typeof authenticate>) => {
+      const admission = await authenticate(...args);
+      h.fixture.setNow(startedAt + 61_000);
+      return admission;
+    };
+    try {
+      const reply = await requestGitSign(
+        env as Env,
+        h.grant,
+        h.handle,
+        awsCommit('expired admission'),
+        signer
+      );
+      expect(reply).toMatchObject({ result: { kind: 'deny', status: 403 } });
+      expect(signer.calls).toHaveLength(0);
+      expect(await readAwsQuota(h.sandbox)).toBeUndefined();
+    } finally {
+      h.wrapper.close();
+    }
+  });
+
   it('refuses a grant of another allocation without charging quota', async () => {
     const h = await prepareAwsSigningProxy();
     const signer = awsSigner();

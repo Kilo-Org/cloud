@@ -264,7 +264,17 @@ export async function answerStackProxyRequest(
   ctx?: SecretsExecutionContext
 ): Promise<AwsStackProxyWorkerMessage> {
   const fields = { sandboxId: message.sandboxId, allocationId: message.allocationId };
-  if (message.type === 'git_sign') return answerGitSign(env, grant, message, ctx);
+  if (message.type === 'git_sign') {
+    try {
+      return await answerGitSign(env, grant, message, ctx);
+    } catch (error) {
+      // The reply contract is a fixed refusal; log only the error class, never its message.
+      logger
+        .withFields({ ...fields, errorName: error instanceof Error ? error.name : 'unknown' })
+        .warn('AWS stack proxy signing request failed');
+      return { type: 'git_sign_result', id: message.id, result: { kind: 'deny', status: 503 } };
+    }
+  }
   if (message.type === 'audit') {
     let accepted = false;
     try {

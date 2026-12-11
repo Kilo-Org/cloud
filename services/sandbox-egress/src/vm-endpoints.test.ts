@@ -149,6 +149,38 @@ describe('stack proxy VM endpoints', () => {
     }
   });
 
+  it('bounds concurrent signing body reads per source and refuses the excess body', async () => {
+    const f = await serve(true);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    f.gitSign.mockImplementation(async () => {
+      await gate;
+      return new Response(null, { status: 200 });
+    });
+    const request = () =>
+      f.call('/git-sign', 'POST', {
+        headers: { authorization: `Bearer ${handle}` },
+        body: 'commit',
+      });
+    try {
+      const first = request();
+      const second = request();
+      await vi.waitFor(() => expect(f.gitSign).toHaveBeenCalledTimes(2));
+      const over = await f.call('/git-sign', 'POST', {
+        headers: { authorization: `Bearer ${handle}` },
+      });
+      expect(over.status).toBe(429);
+      expect(f.gitSign).toHaveBeenCalledTimes(2);
+      release();
+      expect((await first).status).toBe(200);
+      expect((await second).status).toBe(200);
+    } finally {
+      f.server.close();
+    }
+  });
+
   it('refuses an empty body and maps a link refusal to its status', async () => {
     const f = await serve(true);
     try {

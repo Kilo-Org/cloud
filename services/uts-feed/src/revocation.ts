@@ -180,7 +180,11 @@ const HTTPS_POLL_MS = 20;
 const UNAVAILABLE = { status: 'unavailable' } as const;
 const UPSTREAM_BUSY = { status: 'unavailable', retryAfterSeconds: 10 } as const;
 
-type ReadSlot<T> = { deadline: number; result?: { value: T | FeedUnavailable; until: number } };
+type ReadSlot<T> = {
+  deadline: number;
+  abandoned?: boolean;
+  result?: { value: T | FeedUnavailable; until: number };
+};
 type HttpsReadState = {
   environment: UtsEnvironment;
   cacheSegment: string;
@@ -219,8 +223,13 @@ async function allowHttpsFill(config: FeedConfig, options: HttpsReadOptions): Pr
   }
 }
 
-async function waitForHttpsRead<T>(slot: ReadSlot<T>): Promise<T | FeedUnavailable> {
+const RETRY_WAIT = Symbol('retry-https-read');
+
+async function waitForHttpsRead<T>(
+  slot: ReadSlot<T>
+): Promise<T | FeedUnavailable | typeof RETRY_WAIT> {
   while (Date.now() < slot.deadline) {
+    if (slot.abandoned) return RETRY_WAIT;
     const result = slot.result;
     if (result !== undefined) return result.value;
     await scheduler.wait(HTTPS_POLL_MS);
@@ -238,46 +247,56 @@ async function coalesceHttpsRead<T extends HeadRead | ListRead>(
   ctx: ExecutionContext,
   read: (deadline: number) => Promise<T>
 ): Promise<T | FeedUnavailable> {
-  const now = Date.now();
-  const held = slots.get(key);
-  const result = held?.result;
-  if (
-    result !== undefined &&
-    now < result.until &&
-    (!('issuedAt' in result.value) || servable(result.value.issuedAt, now))
-  ) {
-    return result.value;
-  }
-  if (held !== undefined && held.result === undefined && now < held.deadline) {
-    return await waitForHttpsRead(held);
-  }
-  if (held === undefined && slots.size >= maxSlots) {
-    // Never evict an active fill to admit a different hash.
-    for (const [otherKey, slot] of slots) {
-      if (slot.result !== undefined || now >= slot.deadline) {
-        slots.delete(otherKey);
-        break;
-      }
-    }
-    if (slots.size >= maxSlots) return UPSTREAM_BUSY;
-  }
-  if (!(await allowHttpsFill(config, options))) return UPSTREAM_BUSY;
-  const slot: ReadSlot<T> = { deadline: now + HTTPS_READ_DEADLINE_MS };
-  slots.set(key, slot);
-  const pending = (async () => {
-    const value = await read(slot.deadline);
-    slot.result = { value, until: Date.now() + HTTPS_RESULT_MS };
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const now = Date.now();
+    const held = slots.get(key);
+    const result = held?.result;
     if (
-      (value.status !== 'ok' ||
-        ('bytes' in value && value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)) &&
-      slots.get(key) === slot
+      result !== undefined &&
+      now < result.until &&
+      (!('issuedAt' in result.value) || servable(result.value.issuedAt, now))
     ) {
-      slots.delete(key);
+      return result.value;
     }
-    return value;
-  })();
-  ctx.waitUntil(pending);
-  return await pending;
+    if (held !== undefined && !held.abandoned && held.result === undefined && now < held.deadline) {
+      const waited = await waitForHttpsRead(held);
+      if (waited === RETRY_WAIT) continue;
+      return waited;
+    }
+    if (held === undefined && slots.size >= maxSlots) {
+      // Never evict an active fill to admit a different hash.
+      for (const [otherKey, slot] of slots) {
+        if (slot.abandoned || slot.result !== undefined || now >= slot.deadline) {
+          slots.delete(otherKey);
+          break;
+        }
+      }
+      if (slots.size >= maxSlots) return UPSTREAM_BUSY;
+    }
+    // Reserve the slot synchronously before awaiting the limiter so concurrent misses coalesce.
+    const slot: ReadSlot<T> = { deadline: now + HTTPS_READ_DEADLINE_MS };
+    slots.set(key, slot);
+    const pending = (async () => {
+      if (!(await allowHttpsFill(config, options))) {
+        slot.abandoned = true;
+        if (slots.get(key) === slot) slots.delete(key);
+        return UPSTREAM_BUSY;
+      }
+      const value = await read(slot.deadline);
+      slot.result = { value, until: Date.now() + HTTPS_RESULT_MS };
+      if (
+        (value.status !== 'ok' ||
+          ('bytes' in value && value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)) &&
+        slots.get(key) === slot
+      ) {
+        slots.delete(key);
+      }
+      return value;
+    })();
+    ctx.waitUntil(pending);
+    return await pending;
+  }
+  return UPSTREAM_BUSY;
 }
 
 async function headFromObjects(

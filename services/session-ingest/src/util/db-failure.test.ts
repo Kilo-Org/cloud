@@ -67,6 +67,16 @@ describe('describeDbFailure', () => {
     expect(isTransientConnectionFailure(readReset)).toBe(true);
   });
 
+  it('keeps a recognized socket errno out of the SQLSTATE field', () => {
+    const error = drizzleFailure({ code: 'EPIPE' });
+    expect(describeDbFailure(error)).toEqual({
+      errorClass: 'Error',
+      sqlState: null,
+      reason: 'connection_lost',
+    });
+    expect(isTransientConnectionFailure(error)).toBe(true);
+  });
+
   it('reports an unknown failure without retrying it', () => {
     expect(describeDbFailure(new Error('boom'))).toEqual({
       errorClass: 'Error',

@@ -2,7 +2,11 @@ import { cli_session_retirements } from '@kilocode/db/schema';
 import { and, eq, sql } from 'drizzle-orm';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import type { Env } from '../env';
-import { dbFailureFields, isTransientConnectionFailure } from '../util/db-failure';
+import {
+  dbFailureFields,
+  isTransientConnectionFailure,
+  reportDbFailureOnce,
+} from '../util/db-failure';
 import type { SessionDeleteTransaction } from './session-delete-serialization';
 import { lockSessionRetirement } from './session-row';
 
@@ -53,10 +57,16 @@ export async function readCommittedSessionRetirement(
       );
     } catch (error) {
       const retried = attempt < RETIREMENT_READ_ATTEMPTS && isTransientConnectionFailure(error);
-      const fields = { attempt, ...dbFailureFields('session_retirement_read', error) };
-      if (retried) console.warn({ event: 'db_operation_retry', ...fields });
-      else console.error({ event: 'db_operation_failed', ...fields });
-      if (!retried) throw error;
+      if (retried) {
+        console.warn({
+          event: 'db_operation_retry',
+          attempt,
+          ...dbFailureFields('session_retirement_read', error),
+        });
+      } else {
+        reportDbFailureOnce('session_retirement_read', error, { attempt });
+        throw error;
+      }
     }
   }
 }

@@ -30,6 +30,7 @@ export type DbFailure = {
  */
 export type DbOperation =
   | 'session_retirement_read'
+  | 'session_access_read'
   | 'personal_diff_provenance_read'
   | 'metadata_projection_write'
   | 'partial_metadata_flush_write';
@@ -78,6 +79,12 @@ const SOCKET_READ_FAILURE = /^read ([A-Z]+)$/;
 
 const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
 
+/**
+ * Five-character socket errnos that are not connection failures but would
+ * otherwise pass the SQLSTATE shape. Connection errnos are filtered separately.
+ */
+const SOCKET_ERRNOS_WITH_SQLSTATE_LENGTH = new Set(['ENXIO', 'EBUSY', 'EINTR']);
+
 function causeOf(error: unknown): unknown {
   if (typeof error !== 'object' || error === null) return undefined;
   if ('cause' in error) return error.cause;
@@ -111,7 +118,9 @@ export function driverField(error: unknown, field: 'code' | 'constraint'): strin
 /** The PostgreSQL SQLSTATE, when the failure is a database error rather than a socket error. */
 export function sqlStateOf(error: unknown): string | null {
   const code = driverField(error, 'code');
-  return code !== undefined && SQLSTATE_PATTERN.test(code) ? code : null;
+  if (code === undefined || !SQLSTATE_PATTERN.test(code)) return null;
+  if (CONNECTION_ERRNOS.has(code) || SOCKET_ERRNOS_WITH_SQLSTATE_LENGTH.has(code)) return null;
+  return code;
 }
 
 function connectionFailureReason(error: unknown): DbFailureReason | null {
@@ -195,4 +204,30 @@ export function dbFailureFields(
   error: unknown
 ): DbFailure & { operation: DbOperation } {
   return { operation, ...describeDbFailure(error) };
+}
+
+const reportedFailures = new WeakSet<object>();
+
+/** Whether a caller already logged this failure, so a boundary does not repeat it. */
+export function isDbFailureReported(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && reportedFailures.has(error);
+}
+
+/**
+ * Logs one failed operation, unless a lower layer already reported this same
+ * error. The error object is marked, so a request that rethrows a labeled
+ * failure does not add a second line for it.
+ */
+export function reportDbFailureOnce(
+  operation: DbOperation,
+  error: unknown,
+  extra: { attempt?: number } = {}
+): void {
+  if (isDbFailureReported(error)) return;
+  console.error({
+    event: 'db_operation_failed',
+    ...(extra.attempt === undefined ? {} : { attempt: extra.attempt }),
+    ...dbFailureFields(operation, error),
+  });
+  if (typeof error === 'object' && error !== null) reportedFailures.add(error);
 }

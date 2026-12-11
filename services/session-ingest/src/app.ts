@@ -34,7 +34,7 @@ import { accountErasureApi, api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { securityAnalysisResultApi } from './routes/security-analysis-result';
 import { readHostedShareTranscript } from './services/hosted-share';
-import { describeDbFailure } from './util/db-failure';
+import { describeDbFailure, isDbFailureReported } from './util/db-failure';
 import {
   resolveSessionShareToken,
   ShareLookupUnavailableError,
@@ -138,12 +138,14 @@ export const app = new Hono<AppEnv>();
  * default handler prints the error itself, and a Drizzle failure prints the SQL
  * and its bound parameters, which quote session and user identifiers. Log the
  * redacted failure class and SQLSTATE instead. `routePath` is the route pattern,
- * so no identifier from the request reaches the line.
+ * so no identifier from the request reaches the line. A failure that an
+ * operation already labeled is not repeated.
  */
 export function logUnhandledRequestFailure(
   error: unknown,
   request: { method: string; routePath: string }
 ): void {
+  if (isDbFailureReported(error)) return;
   console.error({
     event: 'unhandled_request_error',
     method: request.method,

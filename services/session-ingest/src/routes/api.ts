@@ -74,6 +74,7 @@ import {
 } from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { isPersonalDiffSession, resolveAccessibleKiloSession } from '../services/session-access';
+import { reportDbFailureOnce } from '../util/db-failure';
 import { findHostedShareIdentity } from '../services/worktree-session-manifest';
 import { readHostedSessionRevision, readHostedShareTitle } from '../services/hosted-share';
 import {
@@ -1391,11 +1392,20 @@ api.post('/session/:sessionId/ingest', async c => {
   const ingestRequestId = crypto.randomUUID();
   const kiloUserId = c.get('user_id');
   const expectedOrganizationId = c.get('utsUploadOrganizationId');
-  const accessibleSession = await resolveAccessibleKiloSession(c.env, {
-    kiloUserId,
-    kiloSessionId: sessionId,
-    ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
-  });
+  // The access lookup is the first database read of an ingest, and it also covers a
+  // tenant-scoped upload. Label it here: an uncaught failure reports the route, not
+  // which operation failed. A failure the read already reported is not repeated.
+  let accessibleSession: Awaited<ReturnType<typeof resolveAccessibleKiloSession>>;
+  try {
+    accessibleSession = await resolveAccessibleKiloSession(c.env, {
+      kiloUserId,
+      kiloSessionId: sessionId,
+      ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
+    });
+  } catch (error) {
+    reportDbFailureOnce('session_access_read', error);
+    throw error;
+  }
 
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);

@@ -16,6 +16,7 @@ vi.mock('./middleware/kilo-jwt-auth', async importOriginal => ({
 
 const { app, logUnhandledRequestFailure } = await import('./app');
 const { RESOURCE_METADATA_PATH } = await import('./session-access-invalidate-auth');
+const { reportDbFailureOnce } = await import('./util/db-failure');
 
 describe('uncaught request failure reporting', () => {
   let error: ReturnType<typeof vi.spyOn>;
@@ -73,5 +74,21 @@ describe('uncaught request failure reporting', () => {
     expect(serialized).not.toContain('params');
     expect(serialized).not.toContain('user-1');
     expect(serialized).not.toContain('ses_abc');
+  });
+
+  it('does not repeat a failure that an operation already labeled', () => {
+    const failure = Object.assign(new Error('Failed query: select 1\nparams: user-1'), {
+      name: 'DrizzleQueryError',
+      cause: { code: 'ECONNRESET' },
+    });
+    reportDbFailureOnce('session_access_read', failure);
+    error.mockClear();
+
+    logUnhandledRequestFailure(failure, {
+      method: 'POST',
+      routePath: '/api/session/:sessionId/ingest',
+    });
+
+    expect(error).not.toHaveBeenCalled();
   });
 });

@@ -1089,6 +1089,46 @@ describe('api routes', () => {
     expect(typeof queueMsg['ingestedAt']).toBe('number');
   });
 
+  it('labels an ingest access lookup failure and keeps the 500 response', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const failure = new DrizzleQueryError(
+      'select "session_id" from "cli_session_retirements" where "kilo_user_id" = $1',
+      ['usr_test', sessionId],
+      Object.assign(new Error('socket closed'), { code: 'ECONNRESET' })
+    );
+    vi.mocked(resolveAccessibleKiloSession).mockRejectedValueOnce(failure);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp().fetch(
+        new Request(`http://local/session/${sessionId}/ingest`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ data: [] }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(500);
+      expect(await res.text()).toBe('Internal Server Error');
+      expect(errorSpy.mock.calls[0]?.[0]).toEqual({
+        event: 'db_operation_failed',
+        operation: 'session_access_read',
+        errorClass: 'DrizzleQueryError',
+        sqlState: null,
+        reason: 'connection_lost',
+      });
+      const labeled = JSON.stringify(errorSpy.mock.calls[0]?.[0]);
+      expect(labeled).not.toContain('cli_session_retirements');
+      expect(labeled).not.toContain('usr_test');
+      expect(labeled).not.toContain(sessionId);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('timestamps a gate-miss legacy message after R2 staging', async () => {
     const { db } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);

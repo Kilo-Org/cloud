@@ -50,23 +50,27 @@ export const environmentBuildHandlers = {
       );
     }
     const reference = await requireEnvironmentAccess(c.env, auth, id, 'manage');
+    const environmentId = reference.environmentId;
     const claim = await claimIdempotency(c.env, {
       userId: auth.principal.userId,
       orgId: auth.principal.orgId,
       operation: 'environments.builds',
-      parentId: id,
+      parentId: environmentId,
       key,
       intent: { expectedRevision: body.expectedRevision },
       activeForMs: BUILD_CLAIM_MS,
     });
-    const builds = c.env.ENVIRONMENT_BUILD.getByName(id);
+    const builds = c.env.ENVIRONMENT_BUILD.getByName(environmentId);
     if (claim.kind === 'replay') {
       // The first accepted answer carries the immutable build id; a replay serves the same
       // Location. History pruning can remove that build, so a replay never advertises a dead id.
       if (claim.status === 202 && claim.resourceId !== null) {
-        const existing = await builds.build({ environmentId: id, buildId: claim.resourceId });
+        const existing = await builds.build({ environmentId, buildId: claim.resourceId });
         if (existing === null) throw notFound('No such build');
-        return replayResponse(claim, `/v1/environments/${id}/builds/${claim.resourceId}`);
+        return replayResponse(
+          claim,
+          `/v1/environments/${environmentId}/builds/${claim.resourceId}`
+        );
       }
       return replayResponse(claim);
     }
@@ -74,7 +78,7 @@ export const environmentBuildHandlers = {
       // A ledger claim whose acknowledgement was lost already accepted (or coalesced) a build.
       // Recover that build before fresh balance and target admission.
       const recovered = await builds.acceptedBuild({
-        environmentId: id,
+        environmentId,
         requestId: claim.resourceId,
       });
       // An accepted request whose build was pruned answers 404; fresh admission must not run.
@@ -83,15 +87,17 @@ export const environmentBuildHandlers = {
         const body = { status: 'accepted' as const, buildId: recovered.buildId, created: false };
         await claim.complete({ status: 202, body, resourceId: recovered.buildId });
         // History pruning during the claim write must not advertise a dead build id.
-        const existing = await builds.build({ environmentId: id, buildId: recovered.buildId });
+        const existing = await builds.build({ environmentId, buildId: recovered.buildId });
         if (existing === null) throw notFound('No such build');
         return json(body, 202, {
-          location: `/v1/environments/${id}/builds/${recovered.buildId}`,
+          location: `/v1/environments/${environmentId}/builds/${recovered.buildId}`,
         });
       }
       await assertBillableBalance(c.env, auth.token, auth.principal.orgId);
       const database = configDb(c.env);
-      const input = await loadEnvironmentBuildInput(database, id).catch(mapConfigServiceFailure);
+      const input = await loadEnvironmentBuildInput(database, environmentId).catch(
+        mapConfigServiceFailure
+      );
       if (input === null) throw notFound('No such environment');
       const target = await resolveEnvironmentBuildTarget({
         env: c.env,
@@ -113,7 +119,7 @@ export const environmentBuildHandlers = {
       await admitEnvironmentBuildTarget(c.env, auth.principal, target.target);
       const result = environmentBuildRequestResultSchema.parse(
         await builds.requestBuild({
-          environmentId: id,
+          environmentId,
           owner: reference.owner,
           expectedRevision: body.expectedRevision,
           requestId: claim.resourceId,
@@ -126,7 +132,7 @@ export const environmentBuildHandlers = {
       if (result.status !== 'accepted') throw buildRefusal(result);
       await claim.complete({ status: 202, body: result, resourceId: result.buildId });
       return json(result, 202, {
-        location: `/v1/environments/${id}/builds/${result.buildId}`,
+        location: `/v1/environments/${environmentId}/builds/${result.buildId}`,
       });
     } catch (error) {
       await claim.fail();
@@ -138,8 +144,9 @@ export const environmentBuildHandlers = {
     const auth = requireAuth(c);
     const id = c.req.param('id') ?? '';
     const reference = await requireEnvironmentAccess(c.env, auth, id, 'read');
-    const status = await c.env.ENVIRONMENT_BUILD.getByName(id).status({
-      environmentId: id,
+    const environmentId = reference.environmentId;
+    const status = await c.env.ENVIRONMENT_BUILD.getByName(environmentId).status({
+      environmentId,
       owner: reference.owner,
       configurationRevision: reference.configurationRevision,
     });
@@ -153,9 +160,10 @@ export const environmentBuildHandlers = {
     // The literal `current` route is registered first; this route only reads a real id.
     if (!isUuid(id)) throw notFound('No such environment');
     if (!isUuid(buildId)) throw notFound('No such build');
-    await requireEnvironmentAccess(c.env, auth, id, 'read');
-    const build = await c.env.ENVIRONMENT_BUILD.getByName(id).build({
-      environmentId: id,
+    const reference = await requireEnvironmentAccess(c.env, auth, id, 'read');
+    const environmentId = reference.environmentId;
+    const build = await c.env.ENVIRONMENT_BUILD.getByName(environmentId).build({
+      environmentId,
       buildId,
     });
     if (build === null) throw notFound('No such build');
@@ -168,10 +176,11 @@ export const environmentBuildHandlers = {
     const buildId = buildIdOf(c);
     if (!isUuid(id)) throw notFound('No such environment');
     if (!isUuid(buildId)) throw notFound('No such build');
-    await requireEnvironmentAccess(c.env, auth, id, 'manage');
+    const reference = await requireEnvironmentAccess(c.env, auth, id, 'manage');
+    const environmentId = reference.environmentId;
     const query = parseQuery(environmentBuildLogsQuerySchema, new URL(c.req.url));
-    const logs = await c.env.ENVIRONMENT_BUILD.getByName(id).logs({
-      environmentId: id,
+    const logs = await c.env.ENVIRONMENT_BUILD.getByName(environmentId).logs({
+      environmentId,
       buildId,
       cursor: query.cursor,
       limit: query.limit,
@@ -186,9 +195,10 @@ export const environmentBuildHandlers = {
     const buildId = buildIdOf(c);
     if (!isUuid(id)) throw notFound('No such environment');
     if (!isUuid(buildId)) throw notFound('No such build');
-    await requireEnvironmentAccess(c.env, auth, id, 'manage');
-    const result = await c.env.ENVIRONMENT_BUILD.getByName(id).cancel({
-      environmentId: id,
+    const reference = await requireEnvironmentAccess(c.env, auth, id, 'manage');
+    const environmentId = reference.environmentId;
+    const result = await c.env.ENVIRONMENT_BUILD.getByName(environmentId).cancel({
+      environmentId,
       buildId,
     });
     return json(environmentBuildCancelResultSchema.parse(result));

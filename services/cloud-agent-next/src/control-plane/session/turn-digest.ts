@@ -155,6 +155,8 @@ export type TurnDigestInput = {
  */
 export function buildTurnDigest(input: TurnDigestInput): { text: string; truncated: boolean } {
   const max = Math.min(Math.max(Math.trunc(input.max), DIGEST_MIN_CHARS), DIGEST_MAX_CHARS);
+  const userClipped = input.userText !== null && longerThan(input.userText, USER_CHARS);
+  const failureClipped = input.failure !== null && longerThan(input.failure, FAILURE_CHARS);
   const head = `user: ${input.userText === null ? '(not stored yet)' : clip(input.userText, USER_CHARS)}`;
   const footer: string[] = [];
   if (input.answeredWithLaterMessage) footer.push('note: answered together with a later message');
@@ -193,7 +195,7 @@ export function buildTurnDigest(input: TurnDigestInput): { text: string; truncat
       tail.unshift(line);
     }
   }
-  const truncated = leftOut > 0 || stoppedEarly || clippedLine;
+  const truncated = userClipped || failureClipped || leftOut > 0 || stoppedEarly || clippedLine;
   const marker = stoppedEarly
     ? '… earlier lines left out'
     : leftOut > 0

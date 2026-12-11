@@ -276,6 +276,15 @@ describe('pollChatEvents', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('returns a buffered delta that arrives at the deadline', async () => {
+    const feed = fakeFeed();
+    const result = poll(feed.deps, null, 25_000);
+    await vi.advanceTimersByTimeAsync(24_950);
+    feed.stream('late');
+    await vi.advanceTimersByTimeAsync(60);
+    await expect(result).resolves.toMatchObject({ items: [{ data: 'late' }] });
+  });
+
   it('wakes on a stored change while it waits', async () => {
     const feed = fakeFeed();
     const result = poll(feed.deps, null, 25_000);

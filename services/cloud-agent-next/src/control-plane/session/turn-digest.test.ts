@@ -140,6 +140,26 @@ describe('buildTurnDigest', () => {
     ]);
   });
 
+  it('reports a clipped user prompt or failure as truncated', () => {
+    const clippedPrompt = buildTurnDigest({
+      userText: 'u'.repeat(301),
+      answersNewestFirst: [],
+      failure: null,
+      answeredWithLaterMessage: false,
+      max: 6000,
+    });
+    expect(clippedPrompt.truncated).toBe(true);
+    expect(clippedPrompt.text.split('\n')[0]).toMatch(/…$/);
+    const clippedFailure = buildTurnDigest({
+      userText: 'fix the build',
+      answersNewestFirst: [],
+      failure: 'f'.repeat(301),
+      answeredWithLaterMessage: false,
+      max: 6000,
+    });
+    expect(clippedFailure.truncated).toBe(true);
+  });
+
   it('reads no answers once the budget is full', () => {
     let read = 0;
     function* answers() {

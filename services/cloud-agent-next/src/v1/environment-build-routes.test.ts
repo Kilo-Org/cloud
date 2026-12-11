@@ -23,6 +23,7 @@ const cancel = vi.fn();
 const getBuild = vi.fn();
 const acceptedBuild = vi.fn();
 const stub = () => ({ requestBuild, status, logs, cancel, build: getBuild, acceptedBuild });
+const getByName = vi.fn(() => stub());
 
 vi.mock('./environments.js', () => ({
   requireEnvironmentAccess: (...args: unknown[]) => requireEnvironmentAccess(...args),
@@ -68,7 +69,7 @@ function context(
   });
   rememberAuth(raw, auth);
   return {
-    env: { ENVIRONMENT_BUILD: { getByName: () => stub() } },
+    env: { ENVIRONMENT_BUILD: { getByName } },
     req: {
       url,
       raw,
@@ -217,6 +218,36 @@ describe('POST /v1/environments/:id/builds', () => {
     expect(complete).toHaveBeenCalledWith(
       expect.objectContaining({ status: 202, resourceId: buildId })
     );
+  });
+
+  it('uses the canonical environment id for a mixed-case path', async () => {
+    const upper = environmentId.toUpperCase();
+    const complete = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: 'request-1',
+      complete,
+      fail: vi.fn(),
+    });
+    requestBuild.mockResolvedValue({ status: 'accepted', buildId, created: true });
+    const response = await request(
+      context(
+        `https://x.test/v1/environments/${upper}/builds`,
+        { id: upper },
+        { expectedRevision: 2 },
+        { 'idempotency-key': 'k1' }
+      )
+    );
+    expect(response.status).toBe(202);
+    expect(response.headers.get('location')).toBe(
+      `/v1/environments/${environmentId}/builds/${buildId}`
+    );
+    expect(getByName).toHaveBeenCalledWith(environmentId);
+    expect(claimIdempotency).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ parentId: environmentId })
+    );
+    expect(requestBuild).toHaveBeenCalledWith(expect.objectContaining({ environmentId }));
   });
 
   it('replays a stored answer without resolving compute again', async () => {

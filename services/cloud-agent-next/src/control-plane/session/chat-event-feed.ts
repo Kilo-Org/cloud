@@ -295,7 +295,9 @@ export async function pollChatEvents(
   const deadline = deps.now() + waitMs;
   for (;;) {
     const remaining = deadline - deps.now();
-    if (remaining <= 0) return current;
+    // A delta wake's coalesce window can use up the budget; read once more so the buffered text
+    // is flushed instead of returning the page from before it.
+    if (remaining <= 0) return page();
     // Register first, then read again: a change in between settles this waiter.
     const waiter = deps.waiters.register(remaining, true);
     if (!deps.exists()) {

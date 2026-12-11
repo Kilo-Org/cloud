@@ -448,14 +448,11 @@ export function repairMessagesTools(body: GatewayMessagesRequest): void {
     group.assistantMessage ? [group.assistantMessage, ...group.otherMessages] : group.otherMessages
   );
 
-  if (
-    removedDuplicateToolUseCount ||
-    insertedToolResultCount ||
-    removedToolResultCount ||
-    relocatedToolResultCount ||
-    removedEmptyUserMessageCount
-  ) {
-    console.warn('[repairMessagesTools] repaired tool history', {
+  const correctedCallsOrResults =
+    removedDuplicateToolUseCount || insertedToolResultCount || removedToolResultCount;
+  if (correctedCallsOrResults || relocatedToolResultCount || removedEmptyUserMessageCount) {
+    const log = correctedCallsOrResults ? console.warn : console.debug;
+    log('[repairMessagesTools] repaired tool history', {
       removedDuplicateToolUseCount,
       insertedToolResultCount,
       removedToolResultCount,

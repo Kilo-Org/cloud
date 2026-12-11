@@ -13,13 +13,16 @@ import {
 } from './tool-calling';
 
 let warnSpy: jest.SpyInstance;
+let debugSpy: jest.SpyInstance;
 
 beforeEach(() => {
   warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  debugSpy = jest.spyOn(console, 'debug').mockImplementation(() => {});
 });
 
 afterEach(() => {
   warnSpy.mockRestore();
+  debugSpy.mockRestore();
 });
 
 function createRequest(
@@ -61,16 +64,6 @@ describe('dropToolStrictProperties', () => {
 
 describe('repairChatCompletionsTools', () => {
   describe('legacy function calling diagnostics', () => {
-    let debugSpy: jest.SpyInstance;
-
-    beforeEach(() => {
-      debugSpy = jest.spyOn(console, 'debug').mockImplementation(() => {});
-    });
-
-    afterEach(() => {
-      debugSpy.mockRestore();
-    });
-
     it.each([
       {
         name: 'assistant function call',
@@ -1506,7 +1499,7 @@ describe('sanitizeBinaryToolResults', () => {
       });
     });
 
-    it('logs relocations and empty message removals even when all calls and results match', () => {
+    it('logs only at debug for relocations and empty messages when all calls and results match', () => {
       const request: GatewayMessagesRequest = {
         model: 'test-model',
         max_tokens: 1024,
@@ -1537,7 +1530,7 @@ describe('sanitizeBinaryToolResults', () => {
 
       repairMessagesTools(request);
 
-      expect(warnSpy.mock.calls).toEqual([
+      expect(debugSpy.mock.calls).toEqual([
         [
           '[repairMessagesTools] repaired tool history',
           {
@@ -1559,10 +1552,9 @@ describe('sanitizeBinaryToolResults', () => {
           { type: 'text', text: 'Continue' },
         ],
       });
-      warnSpy.mockClear();
-
       repairMessagesTools(request);
 
+      expect(debugSpy).toHaveBeenCalledTimes(1);
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
@@ -1591,6 +1583,7 @@ describe('sanitizeBinaryToolResults', () => {
 
       repairMessagesTools(request.body);
 
+      expect(debugSpy).not.toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalled();
       expect(request.body).toEqual(original);
     });

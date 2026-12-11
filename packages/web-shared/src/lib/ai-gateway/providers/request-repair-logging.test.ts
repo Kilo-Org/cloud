@@ -11,6 +11,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({ warnExceptInTest: je
 describe('request repair logging', () => {
   let debug: jest.SpiedFunction<typeof console.debug>;
   beforeEach(() => {
+    jest.mocked(warnExceptInTest).mockClear();
     debug = jest.spyOn(console, 'debug').mockImplementation(() => {});
   });
   afterEach(() => {

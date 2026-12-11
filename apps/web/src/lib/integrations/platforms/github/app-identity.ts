@@ -55,6 +55,23 @@ const VERIFIED_GITHUB_APP_BOT_USER_IDS: Readonly<
 };
 
 /**
+ * In development only, returns a configured numeric `GITHUB_APP_BOT_USER_ID` (or
+ * `GITHUB_LITE_APP_BOT_USER_ID`) for a personal dev GitHub App. Always returns `undefined`
+ * outside `NODE_ENV === 'development'` or when the value is missing/non-numeric.
+ */
+export function getDevelopmentGitHubAppBotUserId(
+  appType: GitHubAppType = 'standard'
+): string | undefined {
+  if (process.env.NODE_ENV !== 'development') return undefined;
+  const configuredBotUserId = (
+    appType === 'lite'
+      ? process.env.GITHUB_LITE_APP_BOT_USER_ID
+      : process.env.GITHUB_APP_BOT_USER_ID
+  )?.trim();
+  return configuredBotUserId && /^\d+$/.test(configuredBotUserId) ? configuredBotUserId : undefined;
+}
+
+/**
  * The immutable bot user id this deployment's app writes review comments as.
  * Throws `GitHubAppIdentityError` when the configured app id is not a verified
  * pair for this app type.
@@ -71,16 +88,8 @@ export function getGitHubAppBotUserId(appType: GitHubAppType = 'standard'): stri
     throw new GitHubAppIdentityError('app_id_unknown');
   }
 
-  if (process.env.NODE_ENV === 'development') {
-    const configuredBotUserId = (
-      appType === 'lite'
-        ? process.env.GITHUB_LITE_APP_BOT_USER_ID
-        : process.env.GITHUB_APP_BOT_USER_ID
-    )?.trim();
-    if (configuredBotUserId && /^\d+$/.test(configuredBotUserId)) {
-      return configuredBotUserId;
-    }
-  }
+  const devBotUserId = getDevelopmentGitHubAppBotUserId(appType);
+  if (devBotUserId) return devBotUserId;
 
   throw new GitHubAppIdentityError('app_id_unknown');
 }

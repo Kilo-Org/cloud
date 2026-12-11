@@ -9,9 +9,11 @@ import {
   AUTO_ROUTING_DIMENSIONS,
   taskRowSource,
 } from '@/lib/auto-routing-analytics/task-row-source';
+import { usageSelectionSql } from '@/lib/auto-routing-analytics/usage-selection';
 import {
   dimensionColumn,
   groupedUsageSql,
+  measureSumsSql,
   metricSql,
   type UsageSource,
 } from '@/lib/usage-analytics/query';
@@ -24,16 +26,102 @@ import {
 } from '@/lib/usage-analytics/read';
 import {
   AutoRoutingBreakdownInputSchema,
+  AutoRoutingSummaryOutputSchema,
   AutoRoutingTableInputSchema,
   AutoRoutingTimeseriesInputSchema,
+  USAGE_SELECTIONS,
   type AutoRoutingDimension,
+  type AutoRoutingSummaryOutput,
+  type UsageSelection,
+  type UsageSelectionBucket,
 } from '@/routers/auto-routing-analytics-schemas';
 import {
   BreakdownOutputSchema,
   TableOutputSchema,
   TimeseriesOutputSchema,
+  UsageAnalyticsFiltersSchema,
   type UsageAnalyticsFilters,
 } from '@/routers/usage-analytics-schemas';
+
+function ratioSafe(numerator: number, denominator: number): number {
+  return denominator === 0 ? 0 : numerator / denominator;
+}
+
+function selectionBucket(row: Record<string, unknown> | undefined): UsageSelectionBucket {
+  const costMicrodollars = toSafeNumber(row?.cost);
+  const requestCount = toSafeNumber(row?.request_count);
+  const errorCount = toSafeNumber(row?.error_count);
+  return {
+    requestCount,
+    costMicrodollars,
+    errorCount,
+    costPerRequest: ratioSafe(costMicrodollars, requestCount),
+    requestsWithoutErrors: Math.max(requestCount - errorCount, 0),
+  };
+}
+
+function isUsageSelection(value: unknown): value is UsageSelection {
+  return (USAGE_SELECTIONS as readonly unknown[]).includes(value);
+}
+
+/**
+ * The summary of the rows of the summary statement: the totals row and one row
+ * per selection with usage. Zeros for a missing row.
+ */
+function summaryFromRows(
+  rows: Record<string, unknown>[],
+  filters: UsageAnalyticsFilters
+): AutoRoutingSummaryOutput {
+  const row = rows.find(r => r.is_total === true);
+  const bySelection = new Map<UsageSelection, Record<string, unknown>>();
+  for (const r of rows) {
+    if (r !== row && isUsageSelection(r.selection)) bySelection.set(r.selection, r);
+  }
+
+  const costMicrodollars = toSafeNumber(row?.cost);
+  const requestCount = toSafeNumber(row?.request_count);
+  const inputTokens = toSafeNumber(row?.input_tokens);
+  const outputTokens = toSafeNumber(row?.output_tokens);
+  const cacheWriteTokens = toSafeNumber(row?.cache_write_tokens);
+  const cacheHitTokens = toSafeNumber(row?.cache_hit_tokens);
+  const errorCount = toSafeNumber(row?.error_count);
+  const totalLatencyMs = toSafeNumber(row?.latency_ms_sum);
+  const latencyCount = toSafeNumber(row?.latency_count);
+  const totalGenerationTimeMs = toSafeNumber(row?.generation_time_ms_sum);
+  const generationTimeCount = toSafeNumber(row?.generation_time_count);
+  const totalTokens = inputTokens + outputTokens;
+
+  return {
+    costMicrodollars,
+    requestCount,
+    inputTokens,
+    outputTokens,
+    cacheWriteTokens,
+    cacheHitTokens,
+    errorCount,
+    cancelledCount: toSafeNumber(row?.cancelled_count),
+    totalLatencyMs,
+    totalGenerationTimeMs,
+    latencyCount,
+    generationTimeCount,
+    totalTokens,
+    distinctUsers: toSafeNumber(row?.distinct_users),
+    errorRate: ratioSafe(errorCount, requestCount),
+    avgLatencyMs: ratioSafe(totalLatencyMs, latencyCount),
+    avgGenerationTimeMs: ratioSafe(totalGenerationTimeMs, generationTimeCount),
+    costPerRequest: ratioSafe(costMicrodollars, requestCount),
+    tokensPerRequest: ratioSafe(totalTokens, requestCount),
+    cacheHitRatio: ratioSafe(cacheHitTokens, inputTokens + cacheHitTokens),
+    outputInputRatio: ratioSafe(outputTokens, inputTokens),
+    effectiveGranularity: filters.granularity,
+    usageSelection: {
+      auto: selectionBucket(bySelection.get('auto')),
+      manual: selectionBucket(bySelection.get('manual')),
+      unknown: selectionBucket(bySelection.get('unknown')),
+      classifier: selectionBucket(bySelection.get('classifier')),
+    },
+  };
+}
 
 /**
  * Reads usage with task labels. Labels are checked per hour, so the read never
@@ -58,6 +146,35 @@ function queryTaskUsage(
  * authorized the same way and return the same shapes as `usageAnalytics`.
  */
 export const autoRoutingAnalyticsRouter = createTRPCRouter({
+  /**
+   * The Usage summary's totals, split by the Auto alias recorded
+   * (`USAGE_SELECTION_DESCRIPTION`). One statement returns the totals and one
+   * row per selection, so the buckets add up to the totals.
+   */
+  getSummary: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(UsageAnalyticsFiltersSchema)
+    .output(AutoRoutingSummaryOutputSchema)
+    .query(async ({ input, ctx }): Promise<AutoRoutingSummaryOutput> => {
+      const route = 'autoRoutingAnalytics.getSummary';
+      const plan = await authorizeAndPlan(ctx, input, route);
+      if (!plan) return summaryFromRows([], input);
+
+      const rows = await queryTaskUsage(
+        { ctx, filters: input, plan, route, queryLabel: 'summary' },
+        source => sql`
+          SELECT
+            GROUPING(u.selection) = 1 AS is_total,
+            u.selection,
+            ${measureSumsSql(input.costSource)},
+            COUNT(DISTINCT u.user_numeric_id) AS distinct_users
+          FROM (SELECT u.*, ${usageSelectionSql()} AS selection FROM ${source.from}) u
+          GROUP BY GROUPING SETS ((u.selection), ())
+        `
+      );
+      return summaryFromRows(rows, input);
+    }),
+
   getTimeseries: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(AutoRoutingTimeseriesInputSchema)

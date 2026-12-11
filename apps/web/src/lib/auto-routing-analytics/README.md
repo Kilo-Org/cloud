@@ -8,9 +8,20 @@ This API requires AISAGE-1556 (T23c), in which the routing rollup keeps deleted 
 
 ## Procedures
 
-`getTimeseries`, `getBreakdown` and `getTable` take the same filters as `usageAnalytics` (`UsageAnalyticsFiltersSchema`) and return the same shapes. They are authorized by the same rule: organization-wide and multi-organization reads need an owner, admin or billing manager role, a member's organization read covers only their own usage, and personal reads cover only the caller. They use the `kilo-api:billing.read` UTS scope.
+`getSummary`, `getTimeseries`, `getBreakdown` and `getTable` take the same filters as `usageAnalytics` (`UsageAnalyticsFiltersSchema`). The last three return the same shapes as their `usageAnalytics` counterparts. They are authorized by the same rule: organization-wide and multi-organization reads need an owner, admin or billing manager role, a member's organization read covers only their own usage, and personal reads cover only the caller. They use the `kilo-api:billing.read` UTS scope.
 
 Besides the Usage dimensions, `taskType` and `subtaskType` can be used as `getTimeseries.splitBy`, `getBreakdown.dimension` and in `getTable.groupBy`, which takes up to three dimensions. The `organization` dimension is available in breakdowns only. A breakdown returns 100 rows by default, which covers every subtask label and `unknown`. There are no task filters yet.
+
+`getSummary` returns the totals of `usageAnalytics.getSummary` (for the usage of deleted users, with T23c; see [Requirements](#requirements)), without the free and BYOK request counts, which the routing rollup does not hold, and `usageSelection`, the cost, requests and errors of each selection:
+
+| Selection | Usage |
+|---|---|
+| `classifier` | Charges of the Auto routing classifier (`auto-routing/classifier`), whatever their alias |
+| `auto` | Saved alias `kilo-auto/efficient` or `kilo-auto/frontier` |
+| `manual` | No saved alias, or the empty alias |
+| `unknown` | Any other saved alias: a custom pool, the organization alias, or another `kilo-auto/` value |
+
+Rules apply in that order, so each row is in exactly one selection, and the four add up to the totals. Manual means no Auto alias was recorded (no alias or the empty alias); it is not proof that the caller chose the model. Proven manual selection is tracked in AISAGE-1560 and AISAGE-1561. The classification ([`usage-selection.ts`](usage-selection.ts)) reads only the alias id and the served model, which every branch of the row source carries, so it does not depend on which branch reads an hour. The summary statement groups by `GROUPING SETS ((selection), ())`, so the totals and the buckets come from the same rows.
 
 Labels are the stable taxonomy keys of `@kilocode/usage-contracts`. A missing or unrecognized code reads as `unknown`.
 

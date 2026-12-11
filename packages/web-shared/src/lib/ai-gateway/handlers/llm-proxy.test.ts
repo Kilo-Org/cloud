@@ -4918,8 +4918,8 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
   it('returns the reconnect error instead of serving another billing path when the ChatGPT connection is dead', async () => {
     mockedGetProvider.mockResolvedValue({
-      kind: 'chatgpt-reconnect',
-      message: 'Your ChatGPT connection has expired. Reconnect to continue.',
+      kind: 'byok-kilo-credits-fallback-refused',
+      reasons: [{ route: 'chatgpt', reason: 'reconnect' }],
     });
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
@@ -4928,7 +4928,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
     expect(response.status).toBe(400);
     expect(body.error_type).toBe('byok_error');
-    expect(body.error).toContain('Your ChatGPT connection has expired. Reconnect to continue.');
+    expect(body.error).toContain('The ChatGPT connection must be reconnected.');
     expect(body.error).toContain('/byok');
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
@@ -12775,11 +12775,6 @@ describe('BYOK failover', () => {
       });
 
       it.each([
-        [
-          { kind: 'chatgpt-reconnect', message: 'Reconnect ChatGPT.' } as const,
-          400,
-          'Reconnect ChatGPT.',
-        ],
         [{ kind: 'chatgpt-connection-unreadable' } as const, 503, 'Your ChatGPT connection'],
         [{ kind: 'byok-key-unreadable' } as const, 503, 'Your BYOK API key'],
         [

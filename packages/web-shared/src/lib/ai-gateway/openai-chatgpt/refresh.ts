@@ -75,7 +75,7 @@ export const OPENAI_CHATGPT_RECONNECT_MESSAGE =
 /**
  * OAuth error codes that mean the stored refresh token can never work again.
  * The credential is dead: `markOpenAiChatGptConnectionErrored` clears the stored OpenAI
- * token set, disables the connection, and the user is told to reconnect.
+ * token set and marks the connection errored, and the user is told to reconnect.
  * OpenAI's "Errors and recovery" reference names this set for token sharing.
  */
 const TERMINAL_REFRESH_ERROR_CODES: Record<string, true> = {
@@ -427,6 +427,9 @@ async function resolveInsideLock(
   }
   const { connection } = read;
   if (!connection || !row.encrypted_connection_envelope) return { kind: 'no_connection' };
+  // A sibling recorded a terminal failure after routing read the row. Like a row that vanished,
+  // it lets a later candidate be tried; the next request reports the reconnect from its first read.
+  if (connection.status === 'error') return { kind: 'no_connection' };
 
   if (isUsableWithoutRefresh(connection, nowSeconds())) {
     return {
@@ -483,6 +486,9 @@ async function resolveOpenAiChatGptAccessTokenUncached(
       return { kind: 'kms_unavailable' };
     }
     const current = read.connection;
+    // A terminal failure clears the tokens and leaves the row enabled: nothing can refresh it, and
+    // rewriting it would only spend another KMS round trip. See `resolveInsideLock`.
+    if (current?.status === 'error') return { kind: 'no_connection' };
     const currentKeyId = row?.encrypted_connection_envelope?.key_id;
     if (current && currentKeyId && isUsableWithoutRefresh(current, nowSeconds())) {
       return {

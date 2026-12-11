@@ -212,8 +212,11 @@ const SCRIPT = `'use strict';
     };
     await requireSupport();
     stopIfAborted();
-    // The device approval's step-up is marked by a header, never by the JSON body: a page served
-    // by this script must still pass the previous Worker's strict body schema during a rollout.
+    // A step-up's context is a header, never part of the JSON body: a page served by this script
+    // must still pass the previous Worker's strict body schema during a rollout. The device
+    // approval names itself on the options call only; the staff step-up names itself on both
+    // calls, because its purpose is bound into the stored challenge and verified against it.
+    const staffContext = request.staff === true ? { 'X-UTS-Step-Up-Context': 'staff' } : {};
     const options = await post(
       OPTIONS,
       {
@@ -221,7 +224,7 @@ const SCRIPT = `'use strict';
         ...(request.mediation === 'conditional' ? { autofill: true } : {}),
         ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
       },
-      request.device === true ? { 'X-UTS-Step-Up-Context': 'device' } : {}
+      request.device === true ? { 'X-UTS-Step-Up-Context': 'device' } : staffContext
     );
     if (!options.ok) throw failure(options.data);
     stopIfAborted();
@@ -242,7 +245,7 @@ const SCRIPT = `'use strict';
       ceremony,
       response: assertionJson(credential),
       ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
-    });
+    }, staffContext);
     // \`picked\`: the user chose a passkey and the server refused it, the one autofill failure
     // the page reports.
     if (!verified.ok) throw Object.assign(failure(verified.data), { picked: true });
@@ -923,7 +926,7 @@ const SCRIPT = `'use strict';
       status('Verify with your passkey.');
       let verified;
       try {
-        verified = await assertion('step_up', { expectedSessionId });
+        verified = await assertion('step_up', { staff: true, expectedSessionId });
       } catch (error) {
         // Another tab replaced or cleared the issuer cookie: this page's session is gone.
         if (

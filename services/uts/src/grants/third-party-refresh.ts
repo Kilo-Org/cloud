@@ -261,6 +261,7 @@ export async function refreshThirdParty(
     subjectId: grant.accountId,
     familyId: grant.id,
     orgId: grant.orgId,
+    ssoOrganizationId: grant.ssoOrganizationId,
     orgRole: role,
     authTime: new Date(grant.authTime),
     amr: grant.amr,

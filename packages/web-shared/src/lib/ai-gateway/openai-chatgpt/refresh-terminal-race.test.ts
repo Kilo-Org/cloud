@@ -82,7 +82,7 @@ describe('terminal refresh failure against a real database', () => {
     );
   });
 
-  it('disables and clears the connection whose refresh token OpenAI rejected', async () => {
+  it('clears the connection whose refresh token OpenAI rejected and leaves it enabled', async () => {
     await saveOpenAiChatGptConnection(owner, connection(), owner.kiloUserId as string);
     fetchMock.mockResolvedValue(TERMINAL_REFRESH_RESPONSE);
 
@@ -94,7 +94,7 @@ describe('terminal refresh failure against a real database', () => {
     expect(new URLSearchParams(body).get('refresh_token')).toBe('stale-refresh-token');
 
     const stored = await getOpenAiChatGptStoredConnection(owner);
-    expect(stored?.isEnabled).toBe(false);
+    expect(stored?.isEnabled).toBe(true);
     expect(stored?.connection.access_token).toBe('');
     expect(stored?.connection.refresh_token).toBeUndefined();
     expect(stored?.connection.status).toBe('error');
@@ -283,10 +283,10 @@ describe('refresh with KMS envelopes against a real database', () => {
     await expect(resolveOpenAiChatGptAccessToken(owner)).resolves.toEqual({ kind: 'terminal' });
 
     const row = await readRow();
-    expect(row.isEnabled).toBe(false);
+    expect(row.isEnabled).toBe(true);
     expect(JSON.stringify(row.envelope)).not.toContain('stale-refresh-token');
     await expect(getOpenAiChatGptStoredConnection(owner)).resolves.toMatchObject({
-      isEnabled: false,
+      isEnabled: true,
       connection: { status: 'error', access_token: '' },
     });
   });

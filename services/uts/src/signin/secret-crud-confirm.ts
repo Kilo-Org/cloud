@@ -298,25 +298,20 @@ export async function handleSecretCrudConfirmFinish(
       );
       return 'passkey_refused' as const;
     }
-    const stepUp = await store.completeStepUp({
+    // The confirmation spends its own assertion: no gate step-up and no handle freshness, so
+    // this ceremony counts for this one decision alone.
+    const code = randomCredential();
+    const completed = await store.completeSecretCrudConfirmation({
+      sessionTokenHash,
       challengeHash: challenge.hash,
       passkeyId: local.passkeyId,
       previousCount: local.signCount,
       newCount: result.newCount,
       backedUp: result.backedUp,
-      environment: deps.config.environment,
-      sessionTokenHash,
-    });
-    if (stepUp.outcome !== 'completed') return 'challenge_used' as const;
-    const code = randomCredential();
-    const completed = await store.completeSecretCrudConfirmation({
-      sessionTokenHash,
-      challengeHash: challenge.hash,
       codeHash: await sha256(code),
     });
-    return completed.outcome === 'confirmed'
-      ? ({ outcome: 'confirmed', code } as const)
-      : completed.outcome;
+    if (completed.outcome === 'confirmed') return { outcome: 'confirmed', code } as const;
+    return completed.outcome === 'no_session' ? completed.outcome : ('challenge_used' as const);
   });
   if (typeof outcome === 'string') {
     return jsonResponse({ error: outcome }, outcome === 'no_session' ? 401 : 400);

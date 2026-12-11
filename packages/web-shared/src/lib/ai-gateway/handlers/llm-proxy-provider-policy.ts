@@ -51,7 +51,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   byokKiloCreditsFallbackRefusedResponse,
-  chatGptReconnectResponse,
   claudeBillingReconnectResponse,
   claudeBillingUnavailableResponse,
   credentialUnreadableResponse,
@@ -269,11 +268,6 @@ export async function resolveProviderAndPolicy(
       return reject(temporarilyUnavailableResponse());
     }
     throw error;
-  }
-  if (getProviderResult.kind === 'chatgpt-reconnect') {
-    // The person's enabled ChatGPT connection is terminally dead. Fail readably
-    // instead of silently serving the request through another billing path.
-    return reject(chatGptReconnectResponse(getProviderResult.message, input.organizationId));
   }
   if (getProviderResult.kind === 'chatgpt-connection-unreadable') {
     return reject(

@@ -20,11 +20,15 @@ import {
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import type { z } from 'zod';
-import { attestEmailStart, type AttestationService } from '../../attest/gate';
+import {
+  attestEmailStart,
+  type AttestationService,
+  secondsUntilPacificMidnight,
+} from '../../attest/gate';
 import type { UtsConfig } from '../../env';
 import type { GrantsAccess } from '../../grants/store';
 import { classifyFailure } from '../../oauth/errors';
-import { audiencesOfResources, targetMismatch } from '../../oauth/params';
+import { audiencesOfResources, resourceTargetMismatch, targetMismatch } from '../../oauth/params';
 import { jktOfParameter } from '../../oauth/dpop';
 import {
   clientServedIn,
@@ -140,13 +144,6 @@ function retryLater(retryAfterSeconds = 2): Response {
     {},
     { 'Retry-After': String(Math.max(1, Math.ceil(retryAfterSeconds))) }
   );
-}
-
-/** The seconds until the email start's daily decode budget resets, at the next UTC midnight. */
-function secondsUntilUtcMidnight(now = Date.now()): number {
-  const today = new Date(now);
-  const next = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1);
-  return Math.max(1, Math.ceil((next - now) / 1000));
 }
 
 async function readJson<Schema extends z.ZodType>(
@@ -362,7 +359,11 @@ export function scopeRefusal(
     return refusal('invalid_target', 'the request names too many audiences');
   if (body.resource !== undefined && body.resource.length > 0) {
     const named = audiencesOfResources(body.resource, deps.config.environment);
-    if (named === null || targetMismatch(scopes, named)) {
+    if (
+      named === null ||
+      targetMismatch(scopes, named) ||
+      resourceTargetMismatch(scopes, body.resource, deps.config.environment)
+    ) {
       return refusal(
         'invalid_target',
         'each resource must name a Kilo service that a scope belongs to'
@@ -710,7 +711,7 @@ export async function handleNativeEmailStart(
             'rate_limited',
             'too many sign-in emails',
             {},
-            { 'Retry-After': String(secondsUntilUtcMidnight()) }
+            { 'Retry-After': String(secondsUntilPacificMidnight(Date.now())) }
           );
         }
         if (verdict === 'attestation_required') {

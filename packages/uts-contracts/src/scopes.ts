@@ -321,6 +321,7 @@ export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
  * legacy org-model expansion is carried.
  */
 export const KILO_GATEWAY_INFERENCE_SCOPE = 'kilo-gateway:inference';
+export const KILO_GATEWAY_PROFILE_READ_SCOPE = 'kilo-gateway:profile.read';
 
 /** User operations on the auto-routing Worker, separate from its STS and Web API scopes. */
 export const AUTO_ROUTING_UTS_AUDIENCE = 'auto-routing';
@@ -1081,6 +1082,23 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegatesTo: [],
     consentText:
       'Run AI requests as you, using models, routers, and provider keys available to you or your organization. This may spend Kilo credits or incur provider charges.',
+  },
+  [KILO_GATEWAY_PROFILE_READ_SCOPE]: {
+    audience: KILO_GATEWAY_AUDIENCE,
+    maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+    allowedClients: [CLI, MOBILE, EXTENSION, BFF, PI, THIRD_PARTY_CLIENTS],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: true,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
+    requiresSession: false,
+    requiresOrgClaim: false,
+    delegable: false,
+    issuance: 'grant',
+    delegatesTo: [],
+    consentText:
+      'Read your Kilo account name, email, selected organization name, and credit balance.',
   },
   // Kilo MCP (design 5.9). A third-party grant names its consent family in `sid`, not a session.
   [KILO_MCP_CATALOG_READ_SCOPE]: {

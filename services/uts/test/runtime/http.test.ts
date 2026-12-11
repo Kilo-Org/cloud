@@ -63,7 +63,7 @@ describe('authorization-server metadata', () => {
   it('answers 405 to other methods and 404 to other paths', async () => {
     const post = await fetchMint(request(METADATA_PATH, { method: 'POST' }));
     expect(post.status).toBe(405);
-    expect(post.headers.get('Allow')).toBe('GET');
+    expect(post.headers.get('Allow')).toBe('GET, OPTIONS');
     const unknown = await fetchMint(request('/unknown'));
     expect(unknown.status).toBe(404);
     expect(await unknown.json()).toEqual({ error: 'not_found' });

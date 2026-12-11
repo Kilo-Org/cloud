@@ -35,6 +35,7 @@ import {
   completeFlow,
   consumeFlow,
   readFlow,
+  reserveExchangeAttempt,
   ssoConnectionCard,
   ssoDispatchOf,
   startFlow,
@@ -392,6 +393,15 @@ export type ProviderSignInStore = {
     appOrganizationId: string | null;
   } | null>;
   /**
+   * Counts one provider code exchange of the live flow, before its callback spends the provider's
+   * code; false once the flow counted two or is no longer live. `readFlow` itself never writes.
+   */
+  reserveExchangeAttempt(
+    stateHash: Uint8Array,
+    binderHash: Uint8Array,
+    provider: FlowProvider
+  ): Promise<boolean>;
+  /**
    * Ends a live flow without a sign-in: a resolver refusal that no retry of the same challenge can
    * change spends it, so one challenge cannot drive more lookups.
    */
@@ -552,6 +562,8 @@ export function identityStoreProviderSignIn(
       freshSso === null ? null : await ssoAuthorityForConnection(freshSso, connectionId),
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
+    reserveExchangeAttempt: (state, binder, provider) =>
+      store.drizzle(db => reserveExchangeAttempt(db, state, binder, provider)),
     consumeFlow: (state, binder, provider) =>
       store.transaction(tx => consumeFlow(tx, state, binder, provider)),
     readRenewalSession: async tokenHash =>

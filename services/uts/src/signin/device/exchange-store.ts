@@ -428,6 +428,7 @@ async function exchangeThirdPartyDeviceCode(
       browserSessionId: familyTable.selectedSsoBrowserSessionId,
       connection: familyTable.selectedSsoConnection,
       organization: familyTable.selectedSsoOrganization,
+      ssoOrganizationId: familyTable.ssoOrganizationId,
       activation: thirdPartyConsents.selectedSsoActivation,
     })
     .from(familyTable)
@@ -554,8 +555,9 @@ async function exchangeThirdPartyDeviceCode(
     subjectId: accountId,
     orgId,
     orgRole: role,
-    // The organization the approving browser session proved, which the family carries.
-    ssoOrganizationId: family.organization,
+    // The organization the approving browser session proved, as the family stored it at approval;
+    // every rotation reads the same column back.
+    ssoOrganizationId: family.ssoOrganizationId,
     authTime: new Date(authTime),
     amr,
     tokenIds,

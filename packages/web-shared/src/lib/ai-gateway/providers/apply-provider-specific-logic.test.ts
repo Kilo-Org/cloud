@@ -528,6 +528,77 @@ describe('applyProviderSpecificLogic Gemini tool schemas', () => {
   });
 });
 
+describe('applyProviderSpecificLogic OpenRouter Gemini signature suffixes', () => {
+  const model = 'google/gemini-4-neon';
+  const googleSignature = 'AY89a1+FAKE/SIGNATURE==';
+  const openRouterSignature = `${googleSignature}.eyJlbmRwb2ludF9zbHVnIjoiZmFrZSJ9`;
+
+  async function apply(provider: Provider) {
+    const request = makeRequest(model);
+    request.body.messages.push(
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          { id: 'call_1', type: 'function', function: { name: 'read', arguments: '{}' } },
+        ],
+        reasoning_details: [
+          {
+            type: 'reasoning.encrypted',
+            format: 'google-gemini-v1',
+            id: 'call_1',
+            data: openRouterSignature,
+          },
+          { type: 'reasoning.encrypted', format: 'unknown', data: 'other.data' },
+        ],
+      } as never,
+      { role: 'tool', tool_call_id: 'call_1', content: 'done' }
+    );
+    await applyProviderSpecificLogic({
+      provider,
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    return request.body.messages[1];
+  }
+
+  it('keeps the suffix for OpenRouter, which reads it', async () => {
+    const message = await apply(OPENROUTER);
+
+    expect(message).toMatchObject({
+      reasoning_details: [{ data: openRouterSignature }, { data: 'other.data' }],
+    });
+  });
+
+  it('strips the suffix for Vercel', async () => {
+    const message = await apply(VERCEL_AI_GATEWAY);
+
+    expect(message).toMatchObject({
+      reasoning_details: [{ data: googleSignature }, { data: 'other.data' }],
+    });
+  });
+
+  it('sends direct Gemini routes the signature Google issued', async () => {
+    const message = await apply({
+      ...makeProvider(ReasoningDetailsTransform.GeminiThought),
+      type: 'custom',
+    });
+
+    expect(message).toMatchObject({
+      tool_calls: [{ extra_content: { google: { thought_signature: googleSignature } } }],
+    });
+  });
+});
+
 describe('applyReasoningDetailsTransform', () => {
   function makeReasoningRequest(): Extract<GatewayRequest, { kind: 'chat_completions' }> {
     return {

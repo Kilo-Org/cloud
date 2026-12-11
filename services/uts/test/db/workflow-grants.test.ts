@@ -230,6 +230,54 @@ describe('uts.create_workflow_grant', () => {
     expect(await consent()).toMatchObject({ outcome: 'created' });
   });
 
+  it('B4-36: persists the authorizer SSO proof on org-bound creation and refuses mint after the connection rotates', async () => {
+    const org = randomUUID();
+    const accountId = await insertAccount(owner);
+    const session = await sessionFor(accountId);
+    const connectionId = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    authorityFixture.member(accountId, org, 'member');
+    authorityFixture.policy(org, 'required');
+    const connection = authorityFixture.connection(org, {
+      workosConnectionId: connectionId,
+      workosOrganizationId: workosOrg,
+    });
+    await owner.query(
+      "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4 WHERE id = $1",
+      [session.sessionId, connectionId, workosOrg, connection.selectedSsoActivation]
+    );
+    const result = await grants.create({
+      environment,
+      handleHash: sha256(session.handle),
+      assertion: assertion(),
+      purpose: 'code-review',
+      requestingWorkload: 'web',
+      scopes: [SCOPE],
+      orgId: org,
+    });
+    expect(result.outcome).toBe('created');
+    if (result.outcome !== 'created') return;
+    const row = await owner.query(
+      'SELECT sso_connection_id, sso_organization_id FROM uts.workflow_grants WHERE id = $1',
+      [result.grantId]
+    );
+    expect(row.rows[0]).toEqual({
+      sso_connection_id: connectionId,
+      sso_organization_id: workosOrg,
+    });
+    const mintInput = {
+      environment,
+      workload: 'web',
+      grantId: result.grantId,
+      scope: SCOPE,
+      purposes: ['code-review'],
+      lifetimeSeconds: 300,
+    };
+    expect(await grants.mint(mintInput)).toMatchObject({ outcome: 'issued' });
+    authorityFixture.replaceConnection(org, `conn_${randomUUID()}`);
+    expect(await grants.mint(mintInput)).toEqual({ outcome: 'membership_denied' });
+  });
+
   it('refuses an unknown handle, a replayed assertion and a non-member organization', async () => {
     const accountId = await member();
     expect(
@@ -308,6 +356,27 @@ describe('uts.mint_workflow_token', () => {
     expect(result.grantId).toBe(grantId);
     const audits = await auditRows(accountId);
     expect(audits.map(audit => audit.type)).toContain('ai.kilo.uts.workflow_token.issued');
+  });
+
+  it('B4-36: refuses mint with no stored SSO proof once the organization requires SSO, and keeps open and personal grants minting', async () => {
+    const org = randomUUID();
+    const accountId = await insertAccount(owner);
+    authorityFixture.member(accountId, org, 'member');
+    const grantId = await liveGrant(accountId, { orgId: org });
+    const row = await owner.query(
+      'SELECT sso_connection_id, sso_organization_id FROM uts.workflow_grants WHERE id = $1',
+      [grantId]
+    );
+    expect(row.rows[0]).toEqual({ sso_connection_id: null, sso_organization_id: null });
+    expect((await mint(accountId, grantId)).outcome).toBe('issued');
+    authorityFixture.policy(org, 'required');
+    authorityFixture.connection(org, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    expect((await mint(accountId, grantId)).outcome).toBe('membership_denied');
+    const personalGrant = await liveGrant(accountId);
+    expect((await mint(accountId, personalGrant)).outcome).toBe('issued');
   });
 
   it('retries safely when subject-wide operations hold the subject lock', async () => {

@@ -3,20 +3,6 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import type { ByokUnservableReason } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 
-/**
- * Returned when an enabled "Sign in with ChatGPT" connection can no longer be
- * refreshed. The stored credential is terminal: the connection has been cleared
- * and disabled, so this is never a retryable condition and must not be served
- * by another billing path. The person is told what happened and what to do.
- */
-export function chatGptReconnectResponse(message: string, organizationId: string | undefined) {
-  const error = `${message} Reconnect your ChatGPT connection at ${byokSettingsUrl(organizationId)}, or choose a different model. ${kiloCreditsFallbackHint(organizationId)}`;
-  return NextResponse.json(
-    { error, error_type: ProxyErrorType.byok_error, message: error },
-    { status: 400 }
-  );
-}
-
 /** The BYOK settings page of the request's owner, where the Kilo-credits fallback setting lives. */
 export function byokSettingsUrl(organizationId: string | undefined): string {
   return organizationId ? `${APP_URL}/organizations/${organizationId}/byok` : `${APP_URL}/byok`;

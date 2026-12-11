@@ -11,6 +11,7 @@ import * as models from './models/route';
 import * as modelValidation from './models/validate/route';
 import * as organizationModels from './organizations/[id]/models/route';
 import * as organizationModelValidation from './organizations/[id]/models/validate/route';
+import * as profile from './profile/route';
 import * as providers from './providers/route';
 import * as systemOne from './systemone/route';
 import * as transcriptionModels from './transcription-models/route';
@@ -25,6 +26,7 @@ import { handleModelsByProviderRequest } from '@kilocode/web-shared/lib/ai-gatew
 import { handleModelsRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/models';
 import { handleOrganizationModelValidationRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/organization-model-validation';
 import { handleOrganizationModelsRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/organization-models';
+import { handleGatewayProfileRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/profile';
 import { handleProvidersRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/providers';
 import { handleTranscriptionModelsRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/transcription-models';
 import { handleAudioTranscriptionsRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/audio-transcriptions';
@@ -62,6 +64,7 @@ describe('ai-gateway route facades', () => {
     ['audio/transcriptions', audioTranscriptions.POST, handleAudioTranscriptionsRequest],
     ['models', models.GET, handleModelsRequest],
     ['models-by-provider', modelsByProvider.GET, handleModelsByProviderRequest],
+    ['profile', profile.GET, handleGatewayProfileRequest],
     ['providers', providers.GET, handleProvidersRequest],
     ['transcription-models', transcriptionModels.GET, handleTranscriptionModelsRequest],
   ])(

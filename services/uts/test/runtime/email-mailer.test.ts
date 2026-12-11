@@ -66,6 +66,7 @@ function storeRecording(withCode = true) {
     ssoDispatchOf: unexpected,
     ssoConnectionCard: unexpected,
     readFlow: unexpected,
+    reserveExchangeAttempt: unexpected,
     consumeFlow: unexpected,
     localSignInOwner: unexpected,
     finishResolvedEmail: unexpected,

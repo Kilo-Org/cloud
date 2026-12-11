@@ -107,21 +107,28 @@ export async function bindSignupJa4(
   return result.rowCount === 1;
 }
 
-export async function readSignupJa4(
+/**
+ * Consume the bound live signal once: a second proof on the same binding finds nothing.
+ * On the email-to-OAuth step-up path, email redemption already consumes this signal and the later
+ * OAuth create card falls back to Cloudflare's live `ja4Of(request)` digest at POST time.
+ */
+export async function consumeSignupJa4(
   db: UtsDb,
   txHash: Uint8Array,
   binderHash: Uint8Array
 ): Promise<string | undefined> {
   const [row] = await db
-    .select({ ja4: signal.ja4 })
-    .from(signal)
+    .update(signal)
+    .set({ consumedAt: now })
     .where(
       and(
         eq(signal.txHash, bytes(txHash)),
         eq(signal.binderHash, bytes(binderHash)),
-        gt(signal.expiresAt, now)
+        gt(signal.expiresAt, now),
+        isNull(signal.consumedAt)
       )
-    );
+    )
+    .returning({ ja4: signal.ja4 });
   return row?.ja4;
 }
 
@@ -145,6 +152,7 @@ export class SignupJa4SaturatedError extends Error {
 
 export type SignupJa4BrowserAccess = {
   bind(txHash: Uint8Array, binderHash: Uint8Array): Promise<boolean>;
+  /** The bound signal, consumed by this one read: a second proof finds nothing (B3-34). */
   read(txHash: Uint8Array, binderHash: Uint8Array): Promise<string | undefined>;
 };
 
@@ -188,7 +196,7 @@ export function signupJa4Access(connectionString: string, context: WaitUntil) {
       if (inFlightReads >= MAX_IN_FLIGHT_READS) return undefined;
       inFlightReads += 1;
       try {
-        return await run(db => readSignupJa4(db, txHash, binderHash));
+        return await run(db => consumeSignupJa4(db, txHash, binderHash));
       } finally {
         inFlightReads -= 1;
       }
@@ -230,7 +238,7 @@ export async function bindSignupJa4Cookie(
   });
 }
 
-/** Look up the signal only after identity proof, using its stored return target and this browser. */
+/** Consume the signal only after identity proof, using its stored return target and this browser. */
 export async function signupJa4ForProof(
   store: SignupJa4BrowserAccess | undefined,
   config: SignupJa4Config,

@@ -111,91 +111,109 @@ export function isValidRuntimeDelegationClaim(claims: RuntimeDelegationClaims): 
  * `@kilocode/sts-contracts`). Until that package carries it on this branch, UTS declares its own
  * profile here; every claim set this schema accepts also passes the signer's admission check.
  */
-export const UtsAccessTokenClaimsSchema = z
-  .strictObject({
-    iss: z.url(),
-    exp: NumericDateSchema,
-    aud: UtsAudienceSchema,
-    sub: z.string().min(1).max(255),
-    client_id: z.string().min(1).max(2048),
-    iat: NumericDateSchema,
-    jti: z.uuid(),
-    scope: UtsScopeSchema,
-    org: z.uuid().optional(),
-    /**
-     * The WorkOS organization an SSO sign-in proved, when UTS emits it (its
-     * `UTS_EMIT_SSO_ORG_CLAIM` switch). A verifier passes it to the interactive-organization
-     * admission checks, which match it against the credential's `org` authority.
-     */
-    sso_org: z.string().min(1).max(255).optional(),
-    act: ActorSchema.optional(),
-    req: z.string().min(1).optional(),
-    sid: z.uuid().optional(),
-    /** The widget grant's deadline and immutable revision (see `accessTokenClaims`). */
-    grant_exp: NumericDateSchema.optional(),
-    grant_rev: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
-    cloud_session: z.string().min(1).max(255).optional(),
-    /** The signed STS secret-CRUD approval binding; only on an approve-scope token. */
-    decision_binding: z
-      .strictObject({
-        action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
-        request_id: z.uuid(),
-        nonce: z.string().min(32).max(128),
-      })
-      .optional(),
-    auth_time: NumericDateSchema.optional(),
-    amr: z.array(z.string().min(1)).min(1).max(8).optional(),
-    env: UtsEnvironmentSchema,
-    bot_user: z.literal(true).optional(),
-    sandbox_grant: z.literal(true).optional(),
-    root_session_id: SessionIngestRootSessionIdSchema.optional(),
-    workflow_grant: z.literal(true).optional(),
-    workflow_root: z.uuid().optional(),
-    workflow_source: z.uuid().optional(),
-    automation_runtime: z.literal(true).optional(),
-    target: UtsWorkGrantTargetSchema.optional(),
-    /** The personal runtime delegation the token came from (`isValidRuntimeDelegationClaim`). */
-    dlg: z.uuid().optional(),
-    ...BotRuntimeClaimFields,
-  })
-  .refine(
-    claims => audienceOfScope(claims.scope) === claims.aud,
-    'scope must belong to the audience'
-  )
-  .refine(
-    claims =>
-      claims.workflow_root === undefined ||
-      (claims.workflow_grant === true &&
-        claims.sid !== undefined &&
-        claims.sid !== claims.workflow_root),
-    'a workflow root must accompany a distinct child SID'
-  )
-  .refine(
-    claims =>
-      claims.workflow_source === undefined ||
-      (claims.workflow_root !== undefined &&
-        claims.workflow_source !== claims.workflow_root &&
-        claims.workflow_source !== claims.sid &&
-        claims.aud === 'kilo-gateway' &&
-        claims.scope === 'kilo-gateway:inference' &&
-        claims.act?.sub === 'cloud-agent-next' &&
-        claims.req === 'cloud-agent-next'),
-    'a runtime lease names a distinct source and root'
-  )
-  .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
-  .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
-  .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
-  .refine(
-    claims =>
-      (claims.scope === 'sts:secret-crud.approve') === (claims.decision_binding !== undefined),
-    'a decision binding belongs exactly to the secret-crud approve scope'
-  )
-  .refine(
-    isValidRuntimeDelegationClaim,
-    'a delegation id belongs to a personal runtime lease token'
-  );
+const UtsAccessTokenClaimShape = {
+  iss: z.url(),
+  exp: NumericDateSchema,
+  aud: UtsAudienceSchema,
+  sub: z.string().min(1).max(255),
+  client_id: z.string().min(1).max(2048),
+  iat: NumericDateSchema,
+  jti: z.uuid(),
+  scope: UtsScopeSchema,
+  org: z.uuid().optional(),
+  /**
+   * The WorkOS organization an SSO sign-in proved, when UTS emits it (its
+   * `UTS_EMIT_SSO_ORG_CLAIM` switch). A verifier passes it to the interactive-organization
+   * admission checks, which match it against the credential's `org` authority.
+   */
+  sso_org: z.string().min(1).max(255).optional(),
+  act: ActorSchema.optional(),
+  req: z.string().min(1).optional(),
+  sid: z.uuid().optional(),
+  /** The widget grant's deadline and immutable revision (see `accessTokenClaims`). */
+  grant_exp: NumericDateSchema.optional(),
+  grant_rev: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  cloud_session: z.string().min(1).max(255).optional(),
+  /** The signed STS secret-CRUD approval binding; only on an approve-scope token. */
+  decision_binding: z
+    .strictObject({
+      action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
+      request_id: z.uuid(),
+      nonce: z.string().min(32).max(128),
+    })
+    .optional(),
+  auth_time: NumericDateSchema.optional(),
+  amr: z.array(z.string().min(1)).min(1).max(8).optional(),
+  env: UtsEnvironmentSchema,
+  bot_user: z.literal(true).optional(),
+  sandbox_grant: z.literal(true).optional(),
+  root_session_id: SessionIngestRootSessionIdSchema.optional(),
+  workflow_grant: z.literal(true).optional(),
+  workflow_root: z.uuid().optional(),
+  workflow_source: z.uuid().optional(),
+  automation_runtime: z.literal(true).optional(),
+  target: UtsWorkGrantTargetSchema.optional(),
+  /** The personal runtime delegation the token came from (`isValidRuntimeDelegationClaim`). */
+  dlg: z.uuid().optional(),
+  ...BotRuntimeClaimFields,
+};
+
+function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTokenClaimShape>>(
+  schema: T
+) {
+  return schema
+    .refine(
+      claims => audienceOfScope(claims.scope) === claims.aud,
+      'scope must belong to the audience'
+    )
+    .refine(
+      claims =>
+        claims.workflow_root === undefined ||
+        (claims.workflow_grant === true &&
+          claims.sid !== undefined &&
+          claims.sid !== claims.workflow_root),
+      'a workflow root must accompany a distinct child SID'
+    )
+    .refine(
+      claims =>
+        claims.workflow_source === undefined ||
+        (claims.workflow_root !== undefined &&
+          claims.workflow_source !== claims.workflow_root &&
+          claims.workflow_source !== claims.sid &&
+          claims.aud === 'kilo-gateway' &&
+          claims.scope === 'kilo-gateway:inference' &&
+          claims.act?.sub === 'cloud-agent-next' &&
+          claims.req === 'cloud-agent-next'),
+      'a runtime lease names a distinct source and root'
+    )
+    .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
+    .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
+    .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
+    .refine(
+      claims =>
+        (claims.scope === 'sts:secret-crud.approve') === (claims.decision_binding !== undefined),
+      'a decision binding belongs exactly to the secret-crud approve scope'
+    )
+    .refine(
+      isValidRuntimeDelegationClaim,
+      'a delegation id belongs to a personal runtime lease token'
+    );
+}
+
+export const UtsAccessTokenClaimsSchema = withUtsAccessTokenRefinements(
+  z.strictObject(UtsAccessTokenClaimShape)
+);
 export type UtsAccessTokenClaims = z.infer<typeof UtsAccessTokenClaimsSchema>;
 
+/**
+ * Forward-compatible client decoder for UTS access tokens (mobile, browser extension). Enforces
+ * every typed claim and cross-field invariant while allowing unknown future claims (such as
+ * `sso_org` or later issuer additions) so shipping a new claim on UTS does not break older client
+ * builds during rollout. Server-side minting and signing keep strict `UtsAccessTokenClaimsSchema`.
+ */
+export const UtsClientAccessTokenClaimsSchema = withUtsAccessTokenRefinements(
+  z.looseObject(UtsAccessTokenClaimShape)
+);
 /**
  * The claims that mark a non-interactive grant. A delegated, bot, CI, benchmark, workflow,
  * sandbox or automation token carries at least one of them; an interactive user token carries

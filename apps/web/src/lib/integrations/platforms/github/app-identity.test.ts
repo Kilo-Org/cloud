@@ -14,12 +14,17 @@ type EnvKey =
   | 'GITHUB_APP_ID'
   | 'GITHUB_LITE_APP_ID'
   | 'GITHUB_APP_BOT_USER_ID'
-  | 'GITHUB_LITE_APP_BOT_USER_ID'
-  | 'NODE_ENV';
+  | 'GITHUB_LITE_APP_BOT_USER_ID';
 
 function restore(name: EnvKey, value: string | undefined): void {
   if (value === undefined) delete process.env[name];
   else process.env[name] = value;
+}
+
+function setNodeEnv(value: string | undefined): void {
+  const env = process.env as Record<string, string | undefined>;
+  if (value === undefined) delete env.NODE_ENV;
+  else env.NODE_ENV = value;
 }
 
 function failureReason(run: () => unknown): GitHubAppIdentityFailure | null {
@@ -37,7 +42,7 @@ afterEach(() => {
   restore('GITHUB_LITE_APP_ID', originalLiteAppId);
   restore('GITHUB_APP_BOT_USER_ID', originalStandardBotUserId);
   restore('GITHUB_LITE_APP_BOT_USER_ID', originalLiteBotUserId);
-  restore('NODE_ENV', originalNodeEnv);
+  setNodeEnv(originalNodeEnv);
 });
 
 describe('getGitHubAppBotUserId', () => {
@@ -92,18 +97,18 @@ describe('getGitHubAppBotUserId', () => {
     process.env.GITHUB_APP_ID = '9999999';
     process.env.GITHUB_APP_BOT_USER_ID = '123456789';
 
-    process.env.NODE_ENV = 'production';
+    setNodeEnv('production');
     expect(failureReason(() => getGitHubAppBotUserId('standard'))).toBe('app_id_unknown');
 
-    process.env.NODE_ENV = 'test';
+    setNodeEnv('test');
     expect(failureReason(() => getGitHubAppBotUserId('standard'))).toBe('app_id_unknown');
 
-    process.env.NODE_ENV = 'development';
+    setNodeEnv('development');
     expect(getGitHubAppBotUserId('standard')).toBe('123456789');
   });
 
   it('allows numeric GITHUB_LITE_APP_BOT_USER_ID for a personal lite dev app in development', () => {
-    process.env.NODE_ENV = 'development';
+    setNodeEnv('development');
     process.env.GITHUB_LITE_APP_ID = '8888888';
     process.env.GITHUB_LITE_APP_BOT_USER_ID = '987654321';
 
@@ -111,7 +116,7 @@ describe('getGitHubAppBotUserId', () => {
   });
 
   it('rejects non-numeric bot user ids and cross-type app ids even in development', () => {
-    process.env.NODE_ENV = 'development';
+    setNodeEnv('development');
     process.env.GITHUB_APP_ID = '9999999';
     process.env.GITHUB_APP_BOT_USER_ID = 'my-dev-app[bot]';
     expect(failureReason(() => getGitHubAppBotUserId('standard'))).toBe('app_id_unknown');

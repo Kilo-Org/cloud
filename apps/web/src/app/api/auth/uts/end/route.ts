@@ -12,6 +12,7 @@ import {
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
   advanceUserAuthorityVersion,
+  enqueueUserAuthority,
   holdsWebAuthority,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -20,6 +21,7 @@ import {
   browserSessionSetup,
   endBrowserSession,
   isAppOriginSubmission,
+  readBrowserSession,
   retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -74,7 +76,8 @@ function receiptIsLive(receipt: string): boolean {
 async function revokeCurrentWebSessions(
   userId: string,
   pepper: string | null,
-  scoped?: { authority: BrowserAuthority; receipt: string }
+  scoped?: { authority: BrowserAuthority; receipt: string },
+  enqueueUtsEnd = false
 ): Promise<boolean> {
   const copy = webAccountCopyEnabled();
   const rotate = async (tx: DrizzleTransaction) => {
@@ -91,6 +94,12 @@ async function revokeCurrentWebSessions(
     // throw, while the pepper rotation above already ends the account's web sessions.
     if (copy && !(await holdsWebAuthority(tx, userId))) {
       await advanceUserAuthorityVersion(tx, userId, { invalidates: true });
+      if (enqueueUtsEnd) {
+        await enqueueUserAuthority(tx, userId, {
+          kind: 'end-browser-sessions',
+          body: { actor: `user:${userId}`, reason: 'sign_out' },
+        });
+      }
     }
     return true;
   };
@@ -190,11 +199,27 @@ export async function POST(request: Request): Promise<Response> {
         if (!auth.user) {
           // A sign-out everywhere whose pepper rotation committed but whose UTS end did not: the
           // rotation ended every Web session of the account, so Web refuses this cookie as
-          // stale. The handle itself still proves the browser at UTS and ends only its own
-          // subject's sessions, so the retry finishes through it.
+          // stale. Read the live UTS handle directly to enforce expectedUserId and avoid looping
+          // on an already-ended handle, then finish through it and record the audit event.
           if (!revokeAllBrowsers || auth.credentialsRejected !== true) return refused();
+          const handleSession = await readBrowserSession(setup, cookieHeader);
+          if (handleSession.status === 'unavailable')
+            return retry(handleSession.retryAfterSeconds);
+          if (handleSession.status !== 'active') return refused();
+          if (
+            body.data.expectedUserId !== undefined &&
+            handleSession.session.subject !== body.data.expectedUserId
+          )
+            return sessionChanged();
           const finished = await endThroughHandle();
-          return finished instanceof Response ? finished : ended(finished);
+          if (finished instanceof Response) return finished;
+          await recordAuthEvent(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
+            action: 'auth.sign_out',
+            outcome: 'success',
+            method: 'uts',
+            userId: handleSession.session.subject,
+          }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
+          return ended(finished);
         }
         if (auth.browserSessionFamily !== 'uts') return refused();
         if (body.data.expectedUserId !== undefined && auth.user.id !== body.data.expectedUserId)
@@ -216,7 +241,7 @@ export async function POST(request: Request): Promise<Response> {
                   true,
                   false
                 )
-              : await revokeCurrentWebSessions(auth.user.id, pepper);
+              : await revokeCurrentWebSessions(auth.user.id, pepper, undefined, true);
           if (!rotated) return retry();
         }
         const finished = await endThroughHandle();

@@ -1330,7 +1330,14 @@ export async function freshStaffSessionRefusal(params: {
   const cookie = headers.get('cookie');
   if (params.credential !== 'uts_session' || cookie === null) return null;
   const confirmation = createHash('sha256').update(`${params.userId}\0${cookie}`).digest('base64');
-  if (params.readOnly && (confirmedStaffSessions.get(confirmation) ?? 0) > Date.now()) return null;
+  const confirmedUntil = confirmedStaffSessions.get(confirmation);
+  if (confirmedUntil !== undefined) {
+    if (confirmedUntil > Date.now()) {
+      if (params.readOnly) return null;
+    } else {
+      confirmedStaffSessions.delete(confirmation);
+    }
+  }
   let read = freshStaffSessionReads.get(headers);
   if (read === undefined) {
     const started = getUserFromSessionForCredentialIssuance({ requestHeaders: headers });

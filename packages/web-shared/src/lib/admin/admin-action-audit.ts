@@ -212,18 +212,31 @@ const MAX_METADATA_DEPTH = 32;
  * while being read becomes a marker. A cycle or nesting past {@link MAX_METADATA_DEPTH} becomes a
  * marker too, so the walk always ends.
  */
+function defineMetadataProperty(target: Record<string, unknown>, key: string, value: unknown) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function stripNulDeep(value: unknown, ancestors = new WeakSet<object>(), depth = 0): unknown {
   if (typeof value === 'string') return withoutNul(value);
   if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'function' || typeof value === 'symbol') return undefined;
   if (value === null || typeof value !== 'object') return value;
   if (ancestors.has(value)) return '[circular]';
   if (depth >= MAX_METADATA_DEPTH) return '[truncated]';
   ancestors.add(value);
   try {
-    if (value instanceof Date) return value.toISOString();
+    if (value instanceof Date) return withoutNul(value.toISOString());
     if (value instanceof Uint8Array) return Buffer.from(value).toString('base64');
     if (Array.isArray(value)) {
-      return value.map((item: unknown) => stripNulDeep(item, ancestors, depth + 1));
+      return value.map((item: unknown) => {
+        const normalized = stripNulDeep(item, ancestors, depth + 1);
+        return normalized === undefined ? null : normalized;
+      });
     }
     const prototype: unknown = Object.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null && 'toJSON' in value) {
@@ -235,7 +248,8 @@ function stripNulDeep(value: unknown, ancestors = new WeakSet<object>(), depth =
     }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[withoutNul(k)] = stripNulDeep(v, ancestors, depth + 1);
+      const normalized = stripNulDeep(v, ancestors, depth + 1);
+      if (normalized !== undefined) defineMetadataProperty(out, withoutNul(k), normalized);
     }
     return out;
   } catch {
@@ -258,9 +272,10 @@ function storedMetadata(entry: AdminActionEntry): Record<string, unknown> | null
     if (metadata === null) return null;
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(metadata)) {
-      if (v !== undefined) out[withoutNul(k)] = stripNulDeep(v);
+      if (v === undefined) continue;
+      const normalized = stripNulDeep(v);
+      if (normalized !== undefined) defineMetadataProperty(out, withoutNul(k), normalized);
     }
-    // The stored row, the emitted event and every bulk comparison serialize it; prove that works.
     JSON.stringify(out);
     return out;
   } catch {

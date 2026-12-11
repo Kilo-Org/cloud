@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE,
   INTERNAL_READ_PROXY_R2_BUCKETS,
@@ -16,7 +16,11 @@ import { Copy, Check, KeyRound, Plus, RefreshCw, ShieldAlert, Trash2 } from 'luc
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
-import { StepUpSignInAgainButton } from '@/components/admin/step-up/StepUpSignInAgainButton';
+import {
+  REAUTH_REQUIRED_PARAM,
+  reauthRequiredFromSearch,
+} from '@/components/admin/step-up/StepUpSignInAgainButton';
+import { UtsStepUpButton } from '@/components/admin/step-up/UtsStepUpButton';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -85,6 +89,15 @@ export default function AdminReadProxyPage() {
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [clipboardError, setClipboardError] = useState<string | null>(null);
   const [mutationStepUpRequired, setMutationStepUpRequired] = useState(false);
+  const [reauthRequired, setReauthRequired] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!reauthRequiredFromSearch(window.location.search)) return;
+    setReauthRequired(true);
+    const url = new URL(window.location.href);
+    url.searchParams.delete(REAUTH_REQUIRED_PARAM);
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  }, []);
 
   const canUse = permissions.isPermissionResolved && permissions.canUseInternalReadProxy;
 
@@ -187,7 +200,8 @@ export default function AdminReadProxyPage() {
     );
   }
 
-  const isStepUpError = error?.message === 'uts_step_up_required' || mutationStepUpRequired;
+  const isStepUpError =
+    error?.message === 'uts_step_up_required' || mutationStepUpRequired || reauthRequired;
   const nowMs = Date.now();
   const allTokens = isSuccess ? (data?.tokens ?? []) : [];
   const activeTokens = allTokens.filter(
@@ -242,21 +256,27 @@ export default function AdminReadProxyPage() {
         </div>
       </div>
 
-      {(isError || mutationStepUpRequired) && (
+      {(isError || mutationStepUpRequired || reauthRequired) && (
         <Card className="border-destructive">
           <CardHeader>
             <CardTitle className="text-base text-destructive">
-              {isStepUpError ? 'Fresh passkey verification required' : 'Could not load tokens'}
+              {reauthRequired
+                ? 'Sign in again to continue'
+                : isStepUpError
+                  ? 'Fresh passkey verification required'
+                  : 'Could not load tokens'}
             </CardTitle>
             <CardDescription>
-              {isStepUpError
-                ? 'Managing read-proxy tokens requires a fresh UTS passkey step-up (within the last 10 minutes). Sign out and sign in again with your passkey to continue.'
-                : error?.message || 'Temporary error contacting internal-read-proxy.'}
+              {reauthRequired
+                ? 'Your current browser session cannot complete passkey verification. Sign out of this browser and sign in again to Kilo, then retry.'
+                : isStepUpError
+                  ? 'Managing read-proxy tokens requires a fresh passkey verification (within the last 10 minutes). Verify with your passkey to continue.'
+                  : error?.message || 'Temporary error contacting internal-read-proxy.'}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex items-center gap-2">
             {isStepUpError ? (
-              <StepUpSignInAgainButton />
+              <UtsStepUpButton forceSignInAgain={reauthRequired} />
             ) : (
               <Button variant="outline" size="sm" onClick={() => void refetch()}>
                 Retry

@@ -28,11 +28,10 @@ import {
   SecretKeyHints,
 } from './SecretCreationGuidance';
 import {
-  StepUpSignInAgainButton,
   reauthRequiredFromSearch,
   scrubbedReauthUrl,
 } from '@/components/admin/step-up/StepUpSignInAgainButton';
-
+import { UtsStepUpButton } from '@/components/admin/step-up/UtsStepUpButton';
 type EnvTab = 'dev' | 'production';
 
 const REASON_CODES = [
@@ -76,7 +75,7 @@ export default function AdminSecretsPage() {
   const [tab, setTab] = useState<EnvTab>('dev');
   const hydratedRef = useRef(false);
   const [reauthRequired, setReauthRequired] = useState(false);
-
+  const [reauthFromReturn, setReauthFromReturn] = useState(false);
   const invalidateRequests = () => {
     void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.listRequests.queryKey() });
   };
@@ -161,6 +160,7 @@ export default function AdminSecretsPage() {
     );
     setTab('production');
     setReauthRequired(true);
+    setReauthFromReturn(true);
   }, []);
 
   // Keep the active tab in `?tab=` so a re-authentication round trip (which
@@ -228,8 +228,9 @@ export default function AdminSecretsPage() {
               browser and sign in to Kilo again with a fresh session — your other browsers stay
               signed in — then return here and retry.
             </p>
-            <StepUpSignInAgainButton
-              revokeAllBrowsers={false}
+            <UtsStepUpButton
+              forceSignInAgain={reauthFromReturn}
+              verifyHint="Or verify with your passkey directly without signing out:"
               callbackPath={
                 tab === 'production' ? '/admin/secrets?tab=production' : '/admin/secrets'
               }

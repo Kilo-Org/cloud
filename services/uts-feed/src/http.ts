@@ -153,9 +153,10 @@ async function revocationFeed(
   request: Request,
   env: Env,
   config: FeedConfig,
-  ctx: ExecutionContext
+  ctx: ExecutionContext,
+  workload: string
 ): Promise<Response> {
-  const https = { limiter: env.HTTPS_FEED_UPSTREAM_LIMITER };
+  const https = { limiter: env.HTTPS_FEED_UPSTREAM_LIMITER, workload, route: route.kind };
   switch (route.kind) {
     case 'head': {
       const read = await serveHead(env.UTS_FEED_READS, config, ctx, https);
@@ -244,5 +245,5 @@ export async function handleRequest(
       return errorResponse('temporarily_unavailable', 503, HTTPS_FEED_RETRY_HEADERS);
     }
   }
-  return await revocationFeed(route, request, env, config, ctx);
+  return await revocationFeed(route, request, env, config, ctx, admission.workload);
 }

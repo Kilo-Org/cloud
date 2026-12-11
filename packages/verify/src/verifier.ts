@@ -41,15 +41,11 @@ import {
   parseBotKey,
   parsePat,
 } from './pat-format';
+import { BotKeyRecordSchema, type BotKeyConfig, type BotKeyRecord } from './bot-key';
 import {
-  BOT_KEY_LOOKUP_TIMEOUT_MS,
-  admitBotKeyLookup,
-  type BotKeyConfig,
-  type BotKeyLookupResult,
-  type BotKeyRecord,
-} from './bot-key';
-import {
+  createCredentialResolver,
   createPatResolver,
+  type CredentialResolver,
   type PatConfig,
   type PatRecord,
   type PatRequest,
@@ -430,7 +426,7 @@ type UtsIssuer = {
   feed: RevocationFeed;
   bootstrap: Bootstrap | null;
   pats: PatResolver | null;
-  botKeys: BotKeyConfig | null;
+  botKeys: CredentialResolver<BotKeyRecord> | null;
 };
 
 /** The UTS caches a verifier shares with every verifier built from the same sources. */
@@ -485,8 +481,6 @@ function utsTrustFor(uts: {
  * One verifier per isolate: create it at module scope so its caches are shared by every request.
  * It does no I/O until the first `warm` or `verify`.
  */
-const BOT_KEY_TIMED_OUT = Symbol('bot key lookup timed out');
-
 export function createVerifier<C extends VerifierConfig>(config: C): Verifier<AcceptsPats<C>> {
   ConfigSchema.parse(config);
   const audience = config.audience;
@@ -512,7 +506,15 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       feed: trust.feed,
       bootstrap: trust.bootstrap,
       pats: config.uts.pat === undefined ? null : createPatResolver(config.uts.pat),
-      botKeys: config.uts.botKeys ?? null,
+      botKeys:
+        config.uts.botKeys === undefined
+          ? null
+          : createCredentialResolver({
+              lookup: config.uts.botKeys.lookup,
+              parse: record => BotKeyRecordSchema.parse(record),
+              cacheFound: false,
+              shared: null,
+            }),
     };
   })();
 
@@ -849,12 +851,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     // Offline prefix and checksum first; a malformed key touches no feed and no lookup.
     const parsed = parseBotKey(token);
     if (!parsed.ok) return failures.invalidToken('bot_key_malformed');
-    // An unauthenticated credential shape: bound uncached lookups per source address first.
+    // An unauthenticated credential shape: the resolver bounds uncached lookups per source address.
     const clientAddress = ctx.clientAddress;
     if (typeof clientAddress !== 'string' || clientAddress === '') {
       return failures.invalidRequest('bot_key_client_address_missing');
     }
-    if (!admitBotKeyLookup(clientAddress)) return failures.rateLimited(1, 'bot_key_rate_limited');
+    const request: PatRequest = { clientAddress, waitUntil: ctx.waitUntil, scope };
 
     const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
     const cold = await utsLoaded(issuer, scope);
@@ -869,23 +871,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       return failures.unavailable('feed_unavailable', early.retryAfterSeconds);
     }
 
-    const hash = await hashSecret(parsed.botKey);
-    // The port's own signal ends the transport; the race ends an answer that never settles.
-    const timeout = new Promise<typeof BOT_KEY_TIMED_OUT>(resolve => {
-      setTimeout(() => resolve(BOT_KEY_TIMED_OUT), BOT_KEY_LOOKUP_TIMEOUT_MS);
-    });
-    let resolved: BotKeyLookupResult | typeof BOT_KEY_TIMED_OUT;
-    try {
-      resolved = await Promise.race([
-        botKeys.lookup(hash, AbortSignal.timeout(BOT_KEY_LOOKUP_TIMEOUT_MS)),
-        timeout,
-      ]);
-    } catch {
-      return failures.unavailable('bot_key_lookup_unavailable', 2);
-    }
-    if (resolved === BOT_KEY_TIMED_OUT) {
-      return failures.unavailable('bot_key_lookup_unavailable', 2);
-    }
+    const resolved = await botKeys.resolve(await hashSecret(parsed.botKey), request, null);
     switch (resolved.status) {
       case 'rate_limited':
         return failures.rateLimited(resolved.retryAfterSeconds, 'bot_key_rate_limited');

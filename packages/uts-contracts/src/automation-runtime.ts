@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { BotRuntimeSessionIdSchema, UtsWorkGrantTargetSchema } from './work-grants';
+import {
+  BotRuntimeSessionIdSchema,
+  UtsReviewAttemptTargetSchema,
+  UtsWorkGrantTargetSchema,
+} from './work-grants';
 
 export const UTS_AUTOMATION_RUNTIME_ADMISSION_PATH =
   '/api/internal/work-grants/authorize-cloud-agent-automation';
@@ -8,7 +12,6 @@ export const UTS_AUTOMATION_REQUEST_HEADER = 'x-kilo-automation-request-id';
 
 const targetSlug = /^[A-Za-z0-9_-]+$/;
 const findingAttempt = /^finding:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:[0-9a-f]{64}$/;
-const reviewAttempt = z.templateLiteral(['review-attempt:', z.uuid()]);
 const subject = z.string().min(1).max(255);
 const scope = z.enum([
   'cloud-agent-next:security-analysis.control',
@@ -34,7 +37,7 @@ export const AutomationRuntimeSourceSchema = z
         scope.enum['cloud-agent-next:review-session.resume'],
       ]),
       rootGrantId: z.uuid(),
-      target: reviewAttempt,
+      target: UtsReviewAttemptTargetSchema,
     }),
     webhookBinding.extend({
       scope: z.literal(scope.enum['cloud-agent-next:webhook.personal.execute']),

@@ -47,7 +47,15 @@ export const FEED_RETRY_AFTER_SECONDS = 5;
 
 export type FeedUnavailable = { status: 'unavailable'; retryAfterSeconds?: number };
 
-export type HttpsReadOptions = { limiter: RateLimit | undefined };
+/**
+ * One admitted HTTPS read: the upstream limiter, and the STS workload and feed route the read is
+ * charged to, so one workload's misses never spend another workload's or route's fills.
+ */
+export type HttpsReadOptions = {
+  limiter: RateLimit | undefined;
+  workload: string;
+  route: 'head' | 'list' | 'bootstrap';
+};
 
 export type HeadRead =
   | { status: 'ok'; head: string; listHash: string; issuedAt: number }
@@ -196,12 +204,15 @@ function httpsStateFor(config: FeedConfig): HttpsReadState {
   return httpsState;
 }
 
-/** One charge per cache fill, which calls each feed object at most once before RPC retries. */
+/**
+ * One charge per cache fill, which calls each feed object at most once before RPC retries. Each
+ * workload and route has its own bucket.
+ */
 async function allowHttpsFill(config: FeedConfig, options: HttpsReadOptions): Promise<boolean> {
   if (config.environment !== 'production') return true;
   try {
     if (options.limiter === undefined) throw new Error('missing HTTPS upstream limiter');
-    return (await options.limiter.limit({ key: 'feed-reads' })).success;
+    return (await options.limiter.limit({ key: `${options.workload}:${options.route}` })).success;
   } catch {
     console.error(JSON.stringify({ event: 'uts_feed.https.upstream_limiter_unavailable' }));
     return false;

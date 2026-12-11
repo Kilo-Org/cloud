@@ -20,11 +20,18 @@ export const UtsWorkGrantTargetSchema = z
   .min(1)
   .max(512)
   .regex(/^[^\s\p{Cc}]+$/u);
-export const UtsFindingTargetSchema = z.templateLiteral(['finding:', z.uuid()]);
+/**
+ * A resource target names its row in lowercase: UTS matches a target by exact text, while Web's
+ * Postgres uuid comparison ignores case, so a case variant would look like a fresh resource.
+ */
+const lowercase = (target: string) => target === target.toLowerCase();
+export const UtsFindingTargetSchema = z.templateLiteral(['finding:', z.uuid()]).refine(lowercase);
 const SecurityAttemptTargetSchema = z
   .templateLiteral(['finding:', z.uuid(), ':', z.string().regex(/^[0-9a-f]{64}$/)])
-  .refine(target => target === target.toLowerCase());
-export const UtsInstallationTargetSchema = z.templateLiteral(['installation:', z.uuid()]);
+  .refine(lowercase);
+export const UtsInstallationTargetSchema = z
+  .templateLiteral(['installation:', z.uuid()])
+  .refine(lowercase);
 export const BotRuntimeSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
 export const BotRuntimeIssueSchema = z.strictObject({
   launch_token: z.string().min(1).max(4096),
@@ -74,12 +81,15 @@ export const BotRuntimeLinkSchema = z.strictObject({
 });
 export type BotRuntimeLink = z.infer<typeof BotRuntimeLinkSchema>;
 export const BotRuntimeLinkResultSchema = z.strictObject({ valid: z.boolean() });
-export const UtsSecurityConfigTargetSchema = z.templateLiteral(['security-config:', z.uuid()]);
-export const UtsReviewInstallationTargetSchema = z.templateLiteral([
-  'review-installation:',
-  z.uuid(),
-]);
-export const UtsReviewAttemptTargetSchema = z.templateLiteral(['review-attempt:', z.uuid()]);
+export const UtsSecurityConfigTargetSchema = z
+  .templateLiteral(['security-config:', z.uuid()])
+  .refine(lowercase);
+export const UtsReviewInstallationTargetSchema = z
+  .templateLiteral(['review-installation:', z.uuid()])
+  .refine(lowercase);
+export const UtsReviewAttemptTargetSchema = z
+  .templateLiteral(['review-attempt:', z.uuid()])
+  .refine(lowercase);
 
 export const UtsWorkGrantRootTargetSchema = z.union([
   UtsSecurityConfigTargetSchema,
@@ -115,10 +125,9 @@ export const WorkGrantRevokeSchema = z.strictObject({
 export const WorkGrantRootRevokeSchema = WorkGrantRevokeSchema.extend({
   target: UtsWorkGrantRootTargetSchema,
 });
-export const UtsGitHubForgeRetirementTargetSchema = z.templateLiteral([
-  'github-user-authorization:',
-  z.uuid(),
-]);
+export const UtsGitHubForgeRetirementTargetSchema = z
+  .templateLiteral(['github-user-authorization:', z.uuid()])
+  .refine(lowercase);
 export const WebWorkGrantRevokeSchema = WorkGrantRevokeSchema.extend({
   target: UtsWorkGrantRootTargetSchema.or(UtsInstallationTargetSchema).or(
     UtsGitHubForgeRetirementTargetSchema

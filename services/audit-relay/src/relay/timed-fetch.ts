@@ -1,6 +1,7 @@
 /**
  * Bounds the request and its response reader, forwarding caller cancellation when present.
- * Clear the timer on completion so successful requests don't hold the isolate awake.
+ * Clear the timer on completion so successful requests don't hold the isolate awake. Every caller
+ * sends a credential, so a redirect is an error rather than a hop that could carry it elsewhere.
  */
 export async function timedFetch<T>(
   http: typeof fetch,
@@ -20,7 +21,9 @@ export async function timedFetch<T>(
     timeoutMs
   );
   try {
-    return await consume(await http(url, { ...init, signal: controller.signal }));
+    return await consume(
+      await http(url, { ...init, redirect: 'error', signal: controller.signal })
+    );
   } finally {
     clearTimeout(timer);
     outer?.removeEventListener('abort', forward);

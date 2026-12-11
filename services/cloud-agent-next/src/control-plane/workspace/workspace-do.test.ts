@@ -354,6 +354,30 @@ describe('workspace sidebar authority', () => {
     });
     expect(callWorkspaceUtsGrant).not.toHaveBeenCalled();
   });
+
+  it('refuses a forged authority and a malformed status response', async () => {
+    const linked = fixture();
+    const parent = WorkspaceParentBindingSchema.parse({
+      ...binding,
+      authorizationId,
+      grantId: '4a345678-1234-4234-9234-123456789abc',
+      deadline: Math.floor(now.getTime() / 1000) + 3600,
+    });
+    if (!linked.seed.current) throw new Error('Missing fixture anchor');
+    linked.seed.current.sidebarParent = parent;
+    const authority = CloudAgentAuthoritySchema.parse(
+      scopeOf((await linked.workspace.issueMcpGrant(binding))?.token)
+    );
+
+    await expect(
+      linked.workspace.sidebarGrantStatus({ ...authority, authorizationId: crypto.randomUUID() })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    expect(callWorkspaceUtsGrant).not.toHaveBeenCalled();
+
+    callWorkspaceUtsGrant.mockResolvedValueOnce(Response.json({ allowed: 'yes' }));
+    await expect(linked.workspace.sidebarGrantStatus(authority)).rejects.toThrow();
+    expect(callWorkspaceUtsGrant).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('workspace MCP authority', () => {

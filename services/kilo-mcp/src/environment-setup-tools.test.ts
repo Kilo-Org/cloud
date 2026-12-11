@@ -59,9 +59,14 @@ async function rpc(method: string, params: Record<string, unknown>, connection =
 }
 
 beforeEach(() => {
-  fetchImpl
-    .mockReset()
-    .mockImplementation(async () => Response.json({ result: { data: { allowed: true } } }));
+  fetchImpl.mockReset().mockImplementation(async input => {
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    return Response.json({
+      result: {
+        data: url.pathname.endsWith('/workspaceFolders.grantStatus') ? { allowed: true } : {},
+      },
+    });
+  });
 });
 
 describe('environment setup tool discovery', () => {

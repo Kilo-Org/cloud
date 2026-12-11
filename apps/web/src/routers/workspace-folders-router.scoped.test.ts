@@ -23,7 +23,8 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 jest.mock('@/lib/cloud-agent/session-events', () => ({ queueWorkspaceUpdates: jest.fn() }));
 
 const mockAuthorizeWorkspaceSidebar = jest.fn<(input: unknown) => Promise<unknown>>();
-const mockWorkspaceSidebarStatus = jest.fn<() => Promise<unknown>>();
+const mockWorkspaceSidebarStatus =
+  jest.fn<(options?: { signal?: AbortSignal }) => Promise<unknown>>();
 const mockClient = {
   authorizeWorkspaceSidebar: mockAuthorizeWorkspaceSidebar,
   workspaceSidebarStatus: mockWorkspaceSidebarStatus,
@@ -194,6 +195,8 @@ describe('scoped workspace folder grant status', () => {
       expect.objectContaining({ tokenSource: 'cloud-agent' })
     );
     expect(mockWorkspaceSidebarStatus).toHaveBeenCalledTimes(1);
+    const [statusOptions] = mockWorkspaceSidebarStatus.mock.calls[0]!;
+    expect(statusOptions?.signal).toBeInstanceOf(AbortSignal);
 
     mockWorkspaceSidebarStatus.mockResolvedValueOnce({ allowed: false });
     await expect(

@@ -262,6 +262,12 @@ const createFolderInputSchema = z
     }
   });
 
+/**
+ * The scoped MCP tool list abandons the grant-status read after 2.5 s. The same
+ * budget here stops the web-to-worker call when the caller is gone.
+ */
+const WORKSPACE_SIDEBAR_STATUS_TIMEOUT_MS = 2_500;
+
 export const workspaceFoldersRouter = createTRPCRouter({
   /**
    * Whether the calling connection still holds a live workspace sidebar grant.
@@ -280,9 +286,13 @@ export const workspaceFoldersRouter = createTRPCRouter({
         tokenSource: 'cloud-agent',
       });
       const client = createCloudAgentNextClient(token);
-      return z
-        .strictObject({ allowed: z.boolean() })
-        .parse(await client.workspaceSidebarStatus().catch(rethrowCloudAgentError));
+      return z.strictObject({ allowed: z.boolean() }).parse(
+        await client
+          .workspaceSidebarStatus({
+            signal: AbortSignal.timeout(WORKSPACE_SIDEBAR_STATUS_TIMEOUT_MS),
+          })
+          .catch(rethrowCloudAgentError)
+      );
     }),
 
   list: cloudAgentSidebarScopeProcedure

@@ -228,9 +228,8 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       action: 'status',
       parent,
     });
-    const status = SidebarGrantStatusSchema.parse(await response.json());
     assertWorkspaceAuthority(await this.requireUnchanged(record), authority);
-    return status;
+    return SidebarGrantStatusSchema.parse(await response.json());
   }
 
   async authorizeSidebar(input: {

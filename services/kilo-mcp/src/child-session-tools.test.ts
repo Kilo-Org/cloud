@@ -657,11 +657,20 @@ describe('scoped workspace folder tool visibility', () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      fetchImpl.mockImplementation(() => new Promise<Response>(() => {}));
+      let statusUrl: URL | undefined;
+      let statusInit: RequestInit | undefined;
+      fetchImpl.mockImplementation((input, init) => {
+        statusUrl = new URL(input instanceof Request ? input.url : input.toString());
+        statusInit = init;
+        return new Promise<Response>(() => {});
+      });
       const pending = rpc('tools/list', {});
       await vi.runAllTimersAsync();
       const body = await pending;
       expect(names(body)).toEqual(otherNames);
+      expect(statusUrl?.pathname).toBe('/api/trpc/workspaceFolders.grantStatus');
+      expect(statusInit?.signal).toBeInstanceOf(AbortSignal);
+      expect(statusInit?.signal?.aborted).toBe(true);
       const others = (tools: Array<{ name: string }>) =>
         tools.filter(tool => !folderNames.includes(tool.name));
       expect(others(body.result.tools)).toEqual(others(childSessionTools(authority)));

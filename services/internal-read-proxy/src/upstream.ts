@@ -147,7 +147,11 @@ const SENSITIVE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   // Secret-bearing query or fragment parameters (`access_token`, `api_key`, `X-Amz-Signature`),
   // quoted values included.
   [
-    /(^|[?&#;])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'";]*)/gi,
+    /([?&#])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'"]*)/gi,
+    `$1$2${SECRET}`,
+  ],
+  [
+    /(^|;)([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'";]*)/gi,
     `$1$2${SECRET}`,
   ],
   [/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, IP],
@@ -193,19 +197,13 @@ function redactJwts(text: string): string {
         pos = firstDot + 1;
         continue;
       }
-      const nextDot = run.indexOf('.', pos);
-      if (nextDot === -1) {
+      const nextEyj = run.indexOf('eyJ', pos + 1);
+      if (nextEyj === -1) {
         out += run.slice(pos);
         break;
       }
-      const nextEyj = run.indexOf('eyJ', pos + 1);
-      if (nextEyj !== -1 && nextEyj < nextDot) {
-        out += run.slice(pos, nextEyj);
-        pos = nextEyj;
-        continue;
-      }
-      out += run.slice(pos, nextDot + 1);
-      pos = nextDot + 1;
+      out += run.slice(pos, nextEyj);
+      pos = nextEyj;
     }
     return out;
   });
@@ -264,13 +262,12 @@ export function redactLiteralPreview(
   const windowLen = maxChars * 4;
   const bounded =
     text.length > windowLen ? text.slice(0, windowLen).replace(/[^\s'"]+$/, '') : text;
-  const preview = redactSensitive(bounded)
+  const collapsed = redactSensitive(bounded)
     .replace(STRING_LITERAL_RE, '?')
     .replace(NUMBER_LITERAL_RE, '?')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, maxChars);
-  return redactSensitive(preview);
+    .trim();
+  return redactSensitive(collapsed).slice(0, maxChars);
 }
 
 const DEFAULT_RETRY_AFTER_SECONDS = 10;

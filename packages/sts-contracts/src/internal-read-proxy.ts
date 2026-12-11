@@ -401,7 +401,7 @@ const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =
 // non-operator 6+ char credential token and excludes SQL keywords so valid SQL array slices such
 // as `arr[t$authorization:basic + 1]` pass while pasted `Authorization: Bearer/Basic` headers fail.
 const SAFE_ATTR_HEADER_FORBIDDEN =
-  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)\b)[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
+  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
 const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
 const TokenIssuedAttrsSchema = z.strictObject({

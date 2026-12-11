@@ -540,13 +540,24 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return { status: 'revoked', revokedCount: txOutcome.revokedCount };
   }
 
-  listActiveTokensForRevocationSweep(input: { nowMs?: number } = {}): Array<{
-    tokenId: string;
-    subject: string;
-    service: InternalReadProxyKnownService;
-    createdAt: number;
-  }> {
+  async listActiveTokensForRevocationSweep(input: { nowMs?: number } = {}): Promise<
+    Array<{
+      tokenId: string;
+      subject: string;
+      service: InternalReadProxyKnownService;
+      createdAt: number;
+    }>
+  > {
     const now = input.nowMs ?? Date.now();
+    // Recover any pending outbox rows whose initial post-commit alarm scheduling failed (including
+    // on otherwise idle ledgers) on the 5-minute cron sweep.
+    if (this.#outbox.hasPending()) {
+      try {
+        await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
+      } catch {
+        // Best-effort: next 5-minute sweep retries until the alarm is armed.
+      }
+    }
     const rows = this.#db
       .select({
         tokenId: schema.readProxyToken.tokenId,

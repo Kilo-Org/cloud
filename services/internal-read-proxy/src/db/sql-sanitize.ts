@@ -568,7 +568,7 @@ function formatRelationSuffix(rels: { names: string[]; overflow: number }): stri
  *   ever truncating the `+N` overflow marker.
  */
 const SQL_AUTH_HEADER_RE =
-  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)\b)[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
+  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
 
 export function redactSqlPreview(sql: string): string {
   if (RAW_CREDENTIAL_PREFIX.test(sql) || SQL_AUTH_HEADER_RE.test(sql)) {

@@ -121,6 +121,7 @@ describe('redactSensitive', () => {
   it('stays linear on adversarial JWT-like input and redacts long JWT payloads', () => {
     const started = performance.now();
     redactSensitive('eyJ'.repeat(100_000));
+    redactSensitive(`eyJ${'.a'.repeat(100_000)}`);
     expect(performance.now() - started).toBeLessThan(200);
     const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
     expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
@@ -128,6 +129,7 @@ describe('redactSensitive', () => {
     expect(redactSensitive(`${longJwt}.${longJwt}.json`)).toBe('[secret].[secret].json');
     expect(redactSensitive(`jwt_${longJwt}`)).toBe('jwt_[secret]');
     expect(redactSensitive(`${longJwt}.jwt_${longJwt}.json`)).toBe('[secret].jwt_[secret].json');
+    expect(redactSensitive('?password=part1;part2&next=1')).toBe('?password=[secret]&next=1');
     expect(redactSensitive('access_token=abc&next=1;api_key="a\\"b";code="unterminated')).toBe(
       'access_token=[secret]&next=1;api_key=[secret];code=[secret]'
     );

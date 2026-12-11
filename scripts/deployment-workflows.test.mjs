@@ -2504,6 +2504,12 @@ test('uts and uts-feed deploy from their own workflows, uts first when both chan
   assert.equal(decideFeed(['services/uts']), 'false');
   assert.equal(decideFeed(['services/uts-feedback']), 'false');
 
+  // Worker deploy detection must read deploy_dirs (not dirs) from
+  // scripts/affected-workspaces.mjs so test-only cross-workspace readers do not
+  // trigger production deploys.
+  assert.match(script, /AFFECTED_DIRS=\$\(jq -r '\.deploy_dirs\[\]' <<< "\$affected"\)/);
+  assert.doesNotMatch(script, /AFFECTED_DIRS=\$\(jq -r '\.dirs\[\]' <<< "\$affected"\)/);
+
   const mint = workers.jobs['deploy-uts-sts'];
   assert.deepEqual([mint.needs].flat(), ['deploy-sts-first-sts']);
   assert.match(mint.if, /needs\.deploy-sts-first-sts\.result == 'success'/);

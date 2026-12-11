@@ -50,6 +50,7 @@ test('a leaf change selects only the leaf', () => {
     reasons: [],
     full_checks: [],
     dirs: ['services/leaf'],
+    deploy_dirs: ['services/leaf'],
     packages: ['leaf'],
     ...noTests,
   });
@@ -63,6 +64,7 @@ test('a web .env change selects ai-gateway, which builds with those files', () =
     references: [],
   });
   assert.ok(result.packages.includes('ai-gateway'));
+  assert.ok(result.deploy_dirs.includes('apps/ai-gateway'));
 });
 
 test('a Worker config change in any workspace selects the STS and UTS repository suites', () => {
@@ -74,16 +76,21 @@ test('a Worker config change in any workspace selects the STS and UTS repository
   ];
   const run = changedFiles =>
     selectAffected({ items: workers, changedFiles, dependencyDirs: [], references: [] });
-  for (const file of [
-    'services/o11y/wrangler.jsonc',
-    'services/o11y/worker/wrangler.jsonc',
-    'services/o11y/wrangler.test.jsonc',
-    'services/leaf/wrangler.json',
-    'services/agent/wrapper/wrangler.toml',
+  for (const [file, expectedDeploy] of [
+    ['services/o11y/wrangler.jsonc', ['services/o11y']],
+    ['services/o11y/worker/wrangler.jsonc', ['services/o11y']],
+    ['services/o11y/wrangler.test.jsonc', []],
+    ['services/leaf/wrangler.json', ['services/leaf']],
+    ['services/agent/wrapper/wrangler.toml', ['services/agent', 'services/agent/wrapper']],
   ]) {
-    assert.ok(run([file]).dirs.includes('services/sts'), file);
-    assert.ok(run([file]).dirs.includes('services/uts'), file);
+    const result = run([file]);
+    assert.ok(result.dirs.includes('services/sts'), file);
+    assert.ok(result.dirs.includes('services/uts'), file);
+    assert.deepEqual(result.deploy_dirs, expectedDeploy, file);
   }
+  // Editing STS's own wrangler config or policy still deploys STS (and not UTS).
+  assert.deepEqual(run(['services/sts/wrangler.jsonc']).deploy_dirs, ['services/sts']);
+  assert.deepEqual(run(['services/sts/policy/o11y.yaml']).deploy_dirs, ['services/sts']);
   assert.deepEqual(run(['services/o11y/src/index.ts']).dirs, ['services/o11y']);
 });
 
@@ -196,6 +203,7 @@ test('a single-package build action selects its package and that package readers
       reasons: [],
       full_checks: [],
       dirs: ['apps/mobile', 'packages/trpc'],
+      deploy_dirs: ['apps/mobile', 'packages/trpc'],
       packages: ['@kilocode/trpc', 'kilo-app'],
       ...noTests,
     });
@@ -239,6 +247,7 @@ test('a check script change runs only that check everywhere', () => {
     reasons: [],
     full_checks: ['lint'],
     dirs: [],
+    deploy_dirs: [],
     packages: [],
     ...noTests,
   });
@@ -264,6 +273,7 @@ test('a lint-only input lints every workspace and typechecks none', () => {
         reasons: [],
         full_checks: ['lint'],
         dirs: [],
+        deploy_dirs: [],
         packages: [],
         ...noTests,
       },
@@ -295,6 +305,7 @@ test('a formatter config change selects no check', () => {
     reasons: [],
     full_checks: [],
     dirs: [],
+    deploy_dirs: [],
     packages: [],
     ...noTests,
   });
@@ -406,6 +417,7 @@ test('dependency manifest changes select the workspaces whose dependencies chang
       reasons: [],
       full_checks: [],
       dirs: ['services/leaf'],
+      deploy_dirs: ['services/leaf'],
       packages: ['leaf'],
       ...noTests,
     });
@@ -434,6 +446,7 @@ test('a dependency patch selects the workspaces that carry it', () => {
     reasons: [],
     full_checks: [],
     dirs: ['apps/mobile'],
+    deploy_dirs: ['apps/mobile'],
     packages: ['kilo-app'],
     ...noTests,
   });
@@ -635,6 +648,7 @@ test('a test that reads another workspace as data runs only its tests', () => {
     reasons: [],
     full_checks: [],
     dirs: ['apps/mobile'],
+    deploy_dirs: ['apps/mobile'],
     packages: ['kilo-app'],
     test_only_dirs: ['services/leaf'],
     test_only_packages: ['leaf'],
@@ -744,4 +758,51 @@ test('commented imports keep the reader and its dependents fully affected', () =
     assert.deepEqual(result.packages, ['kilo-app', 'leaf', 'leaf-reader'], text);
     assert.deepEqual(result.test_only_dirs, [], text);
   }
+});
+
+test('deploy_dirs excludes test-file imports and test-only changes while keeping runtime imports', () => {
+  const repoItems = [
+    workspace('@kilocode/web-shared', 'packages/web-shared'),
+    workspace('@kilocode/worker-utils', 'packages/worker-utils'),
+    workspace('cloudflare-uts', 'services/uts'),
+    workspace('kilo-mcp', 'services/kilo-mcp'),
+  ];
+  const repoRefs = [
+    [
+      'services/uts/test/runtime/bot-token.test.ts',
+      'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access',
+      false,
+    ],
+    ['services/kilo-mcp/src/auth.ts', 'packages/worker-utils/src/cloud-agent-authority', false],
+    ['services/uts/test/runtime/root-import.test.ts', 'tools/fixtures', false],
+  ];
+  const run = changedFiles =>
+    selectAffected({ items: repoItems, changedFiles, dependencyDirs: [], references: repoRefs });
+
+  // A test-only cross-workspace module import keeps CI checks on services/uts,
+  // but does not select services/uts for deployment.
+  const webShared = run(['packages/web-shared/src/lib/ai-gateway/openai-chatgpt/routing.ts']);
+  assert.deepEqual(webShared.dirs, ['packages/web-shared', 'services/uts']);
+  assert.deepEqual(webShared.deploy_dirs, ['packages/web-shared']);
+
+  // A non-test relative module import keeps the reader in both dirs and deploy_dirs.
+  const workerUtils = run(['packages/worker-utils/src/cloud-agent-authority.ts']);
+  assert.deepEqual(workerUtils.dirs, ['packages/worker-utils', 'services/kilo-mcp']);
+  assert.deepEqual(workerUtils.deploy_dirs, ['packages/worker-utils', 'services/kilo-mcp']);
+
+  // A test-only edit inside a workspace stays out of deploy_dirs.
+  const testOnly = run(['services/uts/test/runtime/bot-token.test.ts']);
+  assert.deepEqual(testOnly.dirs, ['services/uts']);
+  assert.deepEqual(testOnly.own_test_only_dirs, ['services/uts']);
+  assert.deepEqual(testOnly.deploy_dirs, []);
+
+  // A test-file module import of a root path selects CI checks, not deploy_dirs.
+  const rootImport = run(['tools/fixtures/config.ts']);
+  assert.deepEqual(rootImport.dirs, ['services/uts']);
+  assert.deepEqual(rootImport.deploy_dirs, []);
+
+  // A global input widens deploy_dirs alongside dirs.
+  const globalChange = run(['package.json']);
+  assert.equal(globalChange.full, true);
+  assert.deepEqual(globalChange.deploy_dirs, globalChange.dirs);
 });

@@ -331,4 +331,153 @@ describe('TokenLedgerDO', () => {
       )
     ).toBeUndefined();
   });
+
+  it('admitExecution atomically revalidates, records watermark, and leases; revoked/stale/gap deny without a slot', async () => {
+    const stub = ledgerStub('test-ledger-admit');
+    const now = Date.UTC(2026, 11, 10, 13, 0, 0);
+    const inflight = (subject: string) =>
+      runInDurableObject(stub, (_inst, state) =>
+        state.storage.kv.get<Record<string, number>>(`inflight:${subject}`)
+      );
+
+    // Happy path: two admissions take both slots, third is rate-limited, release frees one.
+    const m1 = await stub.mint({
+      subject: 'user-admit',
+      service: 'db',
+      name: 'Admit',
+      ttlDays: 7,
+      permissionGeneration: 2,
+      nowMs: now,
+    });
+    if (m1.status !== 'minted') throw new Error('expected minted');
+    const a1 = await stub.admitExecution({
+      tokenId: m1.summary.tokenId,
+      subject: 'user-admit',
+      service: 'db',
+      verifiedPermissionGeneration: 2,
+      verifiedAtMs: now + 1_000,
+      nowMs: now + 1_000,
+    });
+    expect(a1.status).toBe('acquired');
+    const a2 = await stub.admitExecution({
+      tokenId: m1.summary.tokenId,
+      subject: 'user-admit',
+      service: 'db',
+      verifiedPermissionGeneration: 2,
+      verifiedAtMs: now + 2_000,
+      nowMs: now + 2_000,
+    });
+    expect(a2.status).toBe('acquired');
+    expect(
+      await stub.admitExecution({
+        tokenId: m1.summary.tokenId,
+        subject: 'user-admit',
+        service: 'db',
+        verifiedPermissionGeneration: 2,
+        verifiedAtMs: now + 3_000,
+        nowMs: now + 3_000,
+      })
+    ).toEqual({ status: 'rate_limited', retryAfterSeconds: 2 });
+    // Watermark was recorded by the successful admissions.
+    expect(
+      await runInDurableObject(stub, (_inst, state) =>
+        state.storage.kv.get<number>(`feed_verified:${m1.summary.tokenId}`)
+      )
+    ).toBe(now + 2_000);
+    if (a1.status === 'acquired') {
+      await stub.releaseConcurrencyLease({ subject: 'user-admit', leaseId: a1.leaseId });
+    }
+    expect(
+      (
+        await stub.admitExecution({
+          tokenId: m1.summary.tokenId,
+          subject: 'user-admit',
+          service: 'db',
+          verifiedPermissionGeneration: 2,
+          verifiedAtMs: now + 4_000,
+          nowMs: now + 4_000,
+        })
+      ).status
+    ).toBe('acquired');
+
+    // Revoked after initial auth: admission denies and leaks no concurrency slot.
+    const m2 = await stub.mint({
+      subject: 'user-admit-revoked',
+      service: 'db',
+      name: 'Admit Revoked',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (m2.status !== 'minted') throw new Error('expected minted');
+    await stub.revoke({
+      subject: 'user-admit-revoked',
+      tokenId: m2.summary.tokenId,
+      service: 'db',
+      nowMs: now + 1_000,
+    });
+    expect(
+      await stub.admitExecution({
+        tokenId: m2.summary.tokenId,
+        subject: 'user-admit-revoked',
+        service: 'db',
+        verifiedPermissionGeneration: 1,
+        verifiedAtMs: now + 2_000,
+        nowMs: now + 2_000,
+      })
+    ).toEqual({ status: 'unauthorized' });
+    expect(await inflight('user-admit-revoked')).toBeUndefined();
+
+    // Generation mismatch (stale verified generation) denies without a slot.
+    const m3 = await stub.mint({
+      subject: 'user-admit-stale',
+      service: 'db',
+      name: 'Admit Stale',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (m3.status !== 'minted') throw new Error('expected minted');
+    expect(
+      await stub.admitExecution({
+        tokenId: m3.summary.tokenId,
+        subject: 'user-admit-stale',
+        service: 'db',
+        verifiedPermissionGeneration: 99,
+        verifiedAtMs: now + 1_000,
+        nowMs: now + 1_000,
+      })
+    ).toEqual({ status: 'unauthorized' });
+    expect(await inflight('user-admit-stale')).toBeUndefined();
+
+    // Coverage gap revokes durably, denies, and takes no slot.
+    const m4 = await stub.mint({
+      subject: 'user-admit-gap',
+      service: 'db',
+      name: 'Admit Gap',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (m4.status !== 'minted') throw new Error('expected minted');
+    const gapMs = now + 61 * 60 * 1000;
+    expect(
+      await stub.admitExecution({
+        tokenId: m4.summary.tokenId,
+        subject: 'user-admit-gap',
+        service: 'db',
+        verifiedPermissionGeneration: 1,
+        verifiedAtMs: gapMs,
+        nowMs: gapMs,
+      })
+    ).toEqual({ status: 'revoked_coverage_gap' });
+    expect(await inflight('user-admit-gap')).toBeUndefined();
+    expect(
+      await stub.authenticateAndConsumeRate({
+        tokenHash: await sha256Hex(m4.token),
+        service: 'db',
+        nowMs: gapMs,
+      })
+    ).toEqual({ status: 'unauthorized' });
+  });
 });

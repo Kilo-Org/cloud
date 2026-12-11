@@ -247,7 +247,18 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('api_request_log_2'),
   ('transactional_email_log'),
   ('kiloclaw_email_log'),
-  ('deleted_user_email_tombstones');
+  ('deleted_user_email_tombstones'),
+  -- Customer content: raw prompts/CLI output and bot messages/tool steps
+  ('kiloclaw_cli_runs'),
+  ('slack_bot_requests'),
+  ('bot_requests'),
+  ('bot_request_cloud_agent_sessions'),
+  -- Privacy deletion intake/operations and read-proxy revocation operations
+  ('user_deletion_requests'),
+  ('user_deletion_steps'),
+  ('user_deletion_audit_events'),
+  ('user_deletion_activity'),
+  ('internal_read_proxy_revocations');
 
 CREATE TEMP TABLE kilo_irp_excluded_columns (
   relname text NOT NULL,

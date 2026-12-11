@@ -24,7 +24,12 @@ export type RouteOkResult = {
   truncated?: boolean;
 };
 export type RouteResult = RouteOkResult | InternalReadProxyServiceError;
-export type RouteExecutionOutput = { result: RouteResult; bytesOut: number };
+export type RouteExecutionOutput = {
+  result: RouteResult;
+  bytesOut: number;
+  /** Pre-encoded JSON body; when set, the handler returns it verbatim without re-stringifying. */
+  encodedBody?: Uint8Array | string;
+};
 
 /** Runs the admitted request; `hardDeadlineMs` is the absolute epoch deadline it must finish by. */
 export type RouteExecutor = (options: { hardDeadlineMs: number }) => Promise<RouteExecutionOutput>;

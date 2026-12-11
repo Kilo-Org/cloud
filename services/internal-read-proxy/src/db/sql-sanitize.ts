@@ -4,11 +4,11 @@ import { INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS } from '@kilocode/sts-contrac
 // - execute dynamic/inner SQL strings (`query_to_xml*`, `table_to_xml*`, `cursor_to_xml*`,
 //   `schema_to_xml*`, `database_to_xml*`, `ts_stat`, `dblink*`),
 // - expose other proxy principals' active SQL text or server internals (`pg_stat_*`,
-//   `pg_locks`, `pg_prepared_statements`, `pg_cursors`, `pg_settings`, `pg_file_settings`,
-//   `pg_hba_file_rules`),
+//   `pg_locks`, `pg_lock_status`, `pg_prepared_statements`, `pg_cursors`, `pg_settings`,
+//   `pg_file_settings`, `pg_hba_file_rules`),
 // - signal backends, hold advisory locks, sleep, touch server files/large objects, or mutate config.
 const FORBIDDEN_IDENT_PATTERN =
-  /^(?:pg_stat_|pg_advisory_|pg_try_advisory_|pg_terminate_|pg_cancel_|pg_sleep|pg_read_|pg_ls_|pg_stat_file$|pg_reload_|pg_rotate_|pg_export_|pg_switch_|pg_create_restore_|pg_log_backend_|pg_locks$|pg_prepared_statements$|pg_cursors$|pg_settings$|pg_file_settings$|pg_hba_file_rules$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|set_config$)/;
+  /^(?:pg_stat_|pg_advisory_|pg_try_advisory_|pg_terminate_|pg_cancel_|pg_sleep|pg_read_|pg_ls_|pg_stat_file$|pg_reload_|pg_rotate_|pg_export_|pg_switch_|pg_create_restore_|pg_log_backend_|pg_locks$|pg_lock_status$|pg_stat_get_activity$|pg_stat_get_backend_idset$|pg_stat_get_wal_senders$|pg_stat_get_wal_receiver$|pg_stat_get_subscription$|pg_prepared_statements$|pg_cursors$|pg_settings$|pg_file_settings$|pg_hba_file_rules$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|set_config$)/;
 const SAFE_QUOTED_IDENT = /^[A-Za-z_][A-Za-z0-9_$]*$/;
 const FULL_TOKEN_OR_DSN =
   /kilo_irp_[A-Za-z0-9_]+(?:\s*-\s*[A-Za-z0-9_]+)*|postgres(?:ql)?\s*:\s*\/\s*\/\s*[^\s,;)]+(?:\s*[:/@._-]\s*[^\s,;)]+)*/gi;

@@ -117,6 +117,13 @@ describe('sql-sanitize', () => {
     expect(normalizeSingleStatementSql('SELECT 1) AS x UNION SELECT (1').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT id FROM t FOR UPDATE').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT id FROM t FOR SHARE').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT * FROM pg_lock_status()').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT * FROM pg_locks').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT pg_stat_get_activity(NULL)').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT * FROM pg_stat_get_backend_idset()').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT * FROM pg_stat_get_wal_senders()').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT * FROM pg_stat_get_wal_receiver()').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT * FROM pg_stat_get_subscription()').ok).toBe(false);
   });
 
   it('attachWireByteLimit records tripped even when CloudflareSocket-style destroy drops the error reason', () => {
@@ -187,6 +194,9 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         expect(ok.result.rowCount).toBe(120);
         expect(ok.result.truncated).toBe(false);
       }
+      // Final payload is encoded exactly once: encodedBody length is the reported bytesOut.
+      expect(ok.encodedBody).toBeInstanceOf(Uint8Array);
+      expect(ok.encodedBody?.byteLength).toBe(ok.bytesOut);
 
       // 1,000-row cap sets truncated: true on 1,050-row result.
       const capped = await executeReadOnlyQuery(connStr, {
@@ -264,6 +274,14 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         timeoutMs: 1000,
       });
       expect(timedOut.result.status).toBe('timeout');
+      // A hard deadline already too close to run the coalesced preamble still fails as timeout
+      // (covers the stalled-preamble path: nothing executes past the deadline check).
+      const stalledPreamble = await executeReadOnlyQuery(
+        connStr,
+        { sql: 'SELECT 1 AS n' },
+        { hardDeadlineMs: Date.now() + 500 }
+      );
+      expect(stalledPreamble.result.status).toBe('timeout');
 
       // EXPLAIN (FORMAT JSON) succeeds without executing ANALYZE, and rejects nested EXPLAIN ANALYZE.
       const explained = await executeReadOnlyExplain(connStr, {
@@ -271,6 +289,7 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         params: [1],
       });
       expect(explained.result.status).toBe('ok');
+      expect(explained.encodedBody?.byteLength).toBe(explained.bytesOut);
 
       const nestedAnalyze = await executeReadOnlyExplain(connStr, {
         sql: 'EXPLAIN ANALYZE SELECT 1',

@@ -143,6 +143,21 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
     ]) {
       expect(excludedColumns.has(pinned)).toBe(true);
     }
+    // Pin customer-content, deletion-intake, and revocation-operation tables so removing any
+    // from `kilo_irp_excluded_tables` fails CI (grant-by-default would expose them).
+    for (const pinnedTable of [
+      'kiloclaw_cli_runs',
+      'slack_bot_requests',
+      'bot_requests',
+      'bot_request_cloud_agent_sessions',
+      'user_deletion_requests',
+      'user_deletion_steps',
+      'user_deletion_audit_events',
+      'user_deletion_activity',
+      'internal_read_proxy_revocations',
+    ]) {
+      expect(excludedTables.has(pinnedTable)).toBe(true);
+    }
   });
 });
 

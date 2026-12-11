@@ -1,8 +1,13 @@
 import { INTERNAL_READ_PROXY_PATHS, UTS_STAFF_AUTHORIZATION_HEADER } from '@kilocode/sts-contracts';
 import { createVerifier } from '@kilocode/verify';
-import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
+import {
+  createExecutionContext,
+  env,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import type { AuthDeps } from '../../src/auth';
+import { verifyQueryAuthority, type AuthDeps, type WebEligibilityResult } from '../../src/auth';
 import { handleRequest, sweepActiveTokensAgainstUtsFeed } from '../../src/index';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -815,5 +820,243 @@ describe('internal-read-proxy HTTP handler', () => {
     );
     await waitOnExecutionContext(ctxAlive);
     expect(aliveRes.status).toBe(200);
+  });
+
+  it('denies a token revoked between initial auth and admission without leaking a concurrency slot', async () => {
+    let mintedTokenId = '';
+    const ledgerStubDb = env.TOKEN_LEDGER_DO.get(
+      env.TOKEN_LEDGER_DO.idFromName('development:ledger:db')
+    );
+    const revokingAuth = fakeAuthDeps({
+      checkWebEligibility: vi.fn(async (): Promise<WebEligibilityResult> => {
+        // Revoke after authenticateAndConsumeRate but before admitExecution runs.
+        if (mintedTokenId !== '') {
+          await ledgerStubDb.revoke({
+            subject: 'admin-1',
+            tokenId: mintedTokenId,
+            service: 'db',
+          });
+        }
+        return { ok: true, response: { status: 'eligible', permissionGeneration: 1 } };
+      }),
+    });
+    const executeQuery = vi.fn(async () => ({
+      result: {
+        status: 'ok' as const,
+        columns: [{ name: 'n', dataTypeId: 23 }],
+        rows: [[1]],
+        rowCount: 1,
+        truncated: false,
+        durationMs: 4,
+      },
+      bytesOut: 90,
+    }));
+    const testEnv = {
+      ...env,
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+      } as Hyperdrive,
+    };
+    const mintToken = async () => {
+      const ctx = createExecutionContext();
+      const res = await handleRequest(
+        new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer fake-sts',
+            [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ service: 'db', name: 'Race test', ttlDays: 7, permissionGeneration: 1 }),
+        }),
+        testEnv,
+        ctx,
+        { authDeps: () => revokingAuth, executeQuery }
+      );
+      await waitOnExecutionContext(ctx);
+      expect(res.status).toBe(201);
+      return (await res.json()) as { token: string; summary: { tokenId: string } };
+    };
+    const minted = await mintToken();
+    mintedTokenId = minted.summary.tokenId;
+
+    const ctx = createExecutionContext();
+    const res = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${minted.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      testEnv,
+      ctx,
+      { authDeps: () => revokingAuth, executeQuery }
+    );
+    await waitOnExecutionContext(ctx);
+    expect(res.status).toBe(401);
+    expect(executeQuery).not.toHaveBeenCalled();
+    expect(
+      await runInDurableObject(ledgerStubDb, (_inst, state) =>
+        state.storage.kv.get<Record<string, number>>('inflight:admin-1')
+      )
+    ).toBeUndefined();
+
+    // No slot leaked: a fresh token for the same subject queries successfully.
+    mintedTokenId = '';
+    const minted2 = await mintToken();
+    const ctx2 = createExecutionContext();
+    const res2 = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${minted2.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      testEnv,
+      ctx2,
+      { authDeps: () => revokingAuth, executeQuery }
+    );
+    await waitOnExecutionContext(ctx2);
+    expect(res2.status).toBe(200);
+    expect(executeQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one attemptId across admitted/executed audit events and returns encodedBody verbatim', async () => {
+    const authDeps = fakeAuthDeps();
+    const rawBody = '{"status":"ok",  "raw":true}';
+    const executeQuery = vi.fn(async () => ({
+      result: {
+        status: 'ok' as const,
+        columns: [{ name: 'n', dataTypeId: 23 }],
+        rows: [[1]],
+        rowCount: 1,
+        truncated: false,
+        durationMs: 4,
+      },
+      bytesOut: new TextEncoder().encode(rawBody).byteLength,
+      encodedBody: rawBody,
+    }));
+    const testEnv = {
+      ...env,
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+      } as Hyperdrive,
+    };
+    const mintCtx = createExecutionContext();
+    const mintRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ service: 'db', name: 'Attempt test', ttlDays: 7, permissionGeneration: 1 }),
+      }),
+      testEnv,
+      mintCtx,
+      { authDeps: () => authDeps, executeQuery }
+    );
+    await waitOnExecutionContext(mintCtx);
+    const minted = (await mintRes.json()) as { token: string; summary: { tokenId: string } };
+
+    const ctx = createExecutionContext();
+    const res = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${minted.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      testEnv,
+      ctx,
+      { authDeps: () => authDeps, executeQuery }
+    );
+    await waitOnExecutionContext(ctx);
+    expect(res.status).toBe(200);
+    // Verbatim encodedBody wins over re-stringifying the result object.
+    expect(await res.text()).toBe(rawBody);
+
+    type StoredEvent = {
+      id: string;
+      type: string;
+      data: { attributes: Record<string, unknown> };
+    };
+    const events: StoredEvent[] = [];
+    for (const shard of [0, 1, 2, 3]) {
+      const stub = env.AUDIT_DO.get(env.AUDIT_DO.idFromName(`development:query:${shard}`));
+      const stored = await runInDurableObject(stub, (_inst, state) =>
+        state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event').toArray()
+      );
+      for (const row of stored) {
+        events.push(JSON.parse(row.event) as StoredEvent);
+      }
+    }
+    const mine = events.filter(
+      event =>
+        event.data.attributes.tokenId === minted.summary.tokenId &&
+        (event.type.endsWith('query.admitted') || event.type.endsWith('query.executed'))
+    );
+    expect(mine).toHaveLength(2);
+    const attemptIds = mine.map(event => event.data.attributes.attemptId);
+    expect(typeof attemptIds[0]).toBe('string');
+    expect(attemptIds[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(attemptIds[1]).toBe(attemptIds[0]);
+    expect(new Set(mine.map(event => event.id)).size).toBe(2);
+  });
+
+  it('verifyQueryAuthority overlaps feed and eligibility, aborts eligibility on feed denial, and keeps feed precedence', async () => {
+    const waitUntil = () => undefined;
+    const input = {
+      subject: 'admin-1',
+      tokenId: '22222222-2222-4222-8222-222222222222',
+      permissionGeneration: 1,
+      createdAtMs: Date.now(),
+    };
+
+    // Overlap, driven by deferred gates (no wall-clock waits): eligibility starts while the
+    // feed check is still pending on its gate.
+    let feedResolved = false;
+    let eligibilityStartedBeforeFeedResolved = false;
+    const overlapFeedGate = Promise.withResolvers<void>();
+    const overlapDeps = fakeAuthDeps({
+      checkWebEligibility: vi.fn(async () => {
+        eligibilityStartedBeforeFeedResolved = !feedResolved;
+        return { ok: true as const, response: { status: 'eligible' as const, permissionGeneration: 1 } };
+      }),
+    });
+    vi.mocked(overlapDeps.verifier.checkBrowserSession).mockImplementation(async () => {
+      await overlapFeedGate.promise;
+      feedResolved = true;
+      return { ok: true as const };
+    });
+    const overlapPending = verifyQueryAuthority(input, overlapDeps, waitUntil);
+    expect(eligibilityStartedBeforeFeedResolved).toBe(true);
+    expect(feedResolved).toBe(false);
+    overlapFeedGate.resolve();
+    const overlapResult = await overlapPending;
+    expect(overlapResult.ok).toBe(true);
+
+    // Feed denial takes precedence and aborts the in-flight eligibility fetch immediately.
+    let aborted = false;
+    const denyFeedGate = Promise.withResolvers<void>();
+    const denyDeps = fakeAuthDeps({
+      checkWebEligibility: vi.fn(
+        async (_subject: string, _waitUntil: typeof waitUntil, signal?: AbortSignal) => {
+          const deferred = Promise.withResolvers<WebEligibilityResult>();
+          signal?.addEventListener('abort', () => {
+            aborted = true;
+            deferred.resolve({ ok: false, retryAfterSeconds: 10 });
+          });
+          return await deferred.promise;
+        }
+      ),
+    });
+    vi.mocked(denyDeps.verifier.checkBrowserSession).mockImplementation(async () => {
+      await denyFeedGate.promise;
+      return { ok: false, status: 403, reason: 'revoked_session' };
+    });
+    const denyPending = verifyQueryAuthority(input, denyDeps, waitUntil);
+    denyFeedGate.resolve();
+    const denyResult = await denyPending;
+    expect(denyResult).toEqual({ ok: false, kind: 'forbidden', reason: 'revoked_session' });
+    expect(aborted).toBe(true);
   });
 });

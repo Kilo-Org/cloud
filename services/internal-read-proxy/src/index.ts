@@ -99,7 +99,16 @@ function retryAfterOf(result: RouteResult): number | undefined {
     : undefined;
 }
 
-function serviceResponse(result: RouteResult): Response {
+function serviceResponse(result: RouteResult, encodedBody?: Uint8Array | string): Response {
+  if (encodedBody !== undefined) {
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
+    };
+    const retryAfterSeconds = retryAfterOf(result);
+    if (retryAfterSeconds !== undefined) headers['retry-after'] = String(retryAfterSeconds);
+    return new Response(encodedBody, { status: serviceResultHttpStatus(result), headers });
+  }
   return jsonResponse(result, serviceResultHttpStatus(result), retryAfterOf(result));
 }
 
@@ -200,7 +209,8 @@ function defaultAuthDeps(env: Env, config: ProxyConfig): AuthDeps | null {
   if (verifier === null) return null;
   return {
     verifier,
-    checkWebEligibility: async subject => await fetchWebEligibility(env, config, subject),
+    checkWebEligibility: async (subject, _waitUntil, signal) =>
+      await fetchWebEligibility(env, config, subject, fetch, signal),
   };
 }
 
@@ -401,6 +411,9 @@ export async function handleRequest(
     }
     const shard = queryAuditShard(authToken.tokenId);
     const auditDo = auditShardStub(env, config, shard);
+    // One correlation id per data-plane attempt, shared by its admitted/executed/failed/denied
+    // audit events (each event keeps its own unique `id`).
+    const attemptId = crypto.randomUUID();
     const authority = await verifyQueryAuthority(
       {
         subject: authToken.subject,
@@ -443,6 +456,7 @@ export async function handleRequest(
             {
               service,
               tokenId: authToken.tokenId,
+              attemptId,
               operation,
               reason: authority.reason ?? authority.kind,
             }
@@ -455,29 +469,36 @@ export async function handleRequest(
           : { status: 'unauthorized' };
       return jsonResponse(body, authority.kind === 'forbidden' ? 403 : 401);
     }
-    // Enforce continuous UTS feed coverage (<60m gap < 70m UTS retention): fail closed if a feed
-    // outage or missed sweep window could have allowed a UTS-only cutoff to age out unobserved.
-    const coverage = await ledger.recordTokenFeedCheck({
-      tokenId: authToken.tokenId,
-      service,
-      ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
-      ...(nowMs === undefined ? {} : { nowMs }),
-    });
-    if (coverage.status !== 'ok') {
-      return jsonResponse({ status: 'unauthorized' }, 401);
-    }
     const executor = await routeRequest.connect(env, deps, waitUntil);
     if (typeof executor !== 'function') return serviceResponse(executor);
 
     const requestAttributes = await routeRequest.buildAuditMetadata();
 
-    // Acquire the per-subject concurrency slot on this service's ledger BEFORE persisting
-    // `query.admitted` so a 429 refusal never records an admission for a request that did not run.
-    const lease = await ledger.acquireConcurrencyLease({ subject: authToken.subject });
-    if (lease.status === 'rate_limited') {
-      return jsonResponse(lease, 429, lease.retryAfterSeconds);
+    // Atomic admission: revalidate the token, record the signed feed watermark, and acquire
+    // the per-subject concurrency lease in ONE ledger transaction. Backend resolution and
+    // audit-metadata preparation ran first, so a token revoked or staled since initial auth is
+    // denied here without ever holding a slot (no TOCTOU window between separate RPCs).
+    const admission = await ledger.admitExecution({
+      tokenId: authToken.tokenId,
+      subject: authToken.subject,
+      service,
+      verifiedPermissionGeneration: authority.permissionGeneration,
+      ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
+      ...(nowMs === undefined ? {} : { nowMs }),
+    });
+    if (admission.status === 'rate_limited') {
+      return jsonResponse(admission, 429, admission.retryAfterSeconds);
     }
-    let exec: RouteExecutionOutput;
+    if (admission.status !== 'acquired') {
+      return jsonResponse({ status: 'unauthorized' }, 401);
+    }
+    const lease = admission;
+
+    let exec: RouteExecutionOutput | undefined;
+    let admissionAuditFailed = false;
+    let executionError: unknown;
+    let hasExecutionError = false;
+    let releasePromise: Promise<unknown> = Promise.resolve();
     try {
       // Fail-closed pre-execution admission audit: never dispatch a request unaudited.
       try {
@@ -488,25 +509,42 @@ export async function handleRequest(
             'ai.kilo.internal_read_proxy.query.admitted',
             'success',
             authToken.subject,
-            { service, tokenId: authToken.tokenId, operation, ...requestAttributes }
+            { service, tokenId: authToken.tokenId, operation, ...requestAttributes, attemptId }
           )
         );
       } catch {
-        return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+        admissionAuditFailed = true;
       }
 
-      // Bound execution strictly inside the remaining concurrency lease (2s safety margin).
-      const hardDeadlineMs = lease.expiresAtMs - 2_000;
-      if (hardDeadlineMs - Date.now() <= 1_000) {
-        const res: InternalReadProxyServiceError = { status: 'timeout' };
-        exec = { result: res, bytesOut: new TextEncoder().encode(JSON.stringify(res)).byteLength };
-      } else {
-        exec = await executor({ hardDeadlineMs });
+      if (!admissionAuditFailed) {
+        // Bound execution strictly inside the remaining concurrency lease (2s safety margin).
+        const hardDeadlineMs = lease.expiresAtMs - 2_000;
+        if (hardDeadlineMs - Date.now() <= 1_000) {
+          const res: InternalReadProxyServiceError = { status: 'timeout' };
+          exec = {
+            result: res,
+            bytesOut: new TextEncoder().encode(JSON.stringify(res)).byteLength,
+          };
+        } else {
+          exec = await executor({ hardDeadlineMs });
+        }
       }
+    } catch (error) {
+      hasExecutionError = true;
+      executionError = error;
     } finally {
-      await ledger
+      // Start the lease release at teardown; it overlaps the post-execution audit below.
+      releasePromise = ledger
         .releaseConcurrencyLease({ subject: authToken.subject, leaseId: lease.leaseId })
         .catch(() => undefined);
+    }
+    if (hasExecutionError) {
+      await releasePromise;
+      throw executionError;
+    }
+    if (admissionAuditFailed || exec === undefined) {
+      await releasePromise;
+      return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
     }
     const { result } = exec;
     const auditType =
@@ -515,31 +553,32 @@ export async function handleRequest(
         : 'ai.kilo.internal_read_proxy.query.failed';
     const outcome = result.status === 'ok' ? 'success' : 'failure';
 
-    // Fail-closed post-execution audit before disclosing results.
-    try {
-      await auditDo.record(
-        shard,
-        buildQueryAuditEvent(config, auditType, outcome, authToken.subject, {
-          service,
-          tokenId: authToken.tokenId,
-          operation,
-          ...requestAttributes,
-          resultStatus: result.status,
-          bytesOut: exec.bytesOut,
-          ...(result.status === 'ok'
-            ? {
-                durationMs: result.durationMs,
-                ...(result.rowCount === undefined ? {} : { rowCount: result.rowCount }),
-                ...(result.truncated === undefined ? {} : { truncated: result.truncated }),
-              }
-            : {}),
-        })
-      );
-    } catch {
+    // Fail-closed post-execution audit before disclosing results, overlapped with lease release.
+    const auditPromise = auditDo.record(
+      shard,
+      buildQueryAuditEvent(config, auditType, outcome, authToken.subject, {
+        service,
+        tokenId: authToken.tokenId,
+        operation,
+        ...requestAttributes,
+        attemptId,
+        resultStatus: result.status,
+        bytesOut: exec.bytesOut,
+        ...(result.status === 'ok'
+          ? {
+              durationMs: result.durationMs,
+              ...(result.rowCount === undefined ? {} : { rowCount: result.rowCount }),
+              ...(result.truncated === undefined ? {} : { truncated: result.truncated }),
+            }
+          : {}),
+      })
+    );
+    const [, auditOutcome] = await Promise.allSettled([releasePromise, auditPromise]);
+    if (auditOutcome.status === 'rejected') {
       return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
     }
 
-    return serviceResponse(result);
+    return serviceResponse(result, exec.encodedBody);
   }
 
   return jsonResponse({ status: 'invalid_request', message: 'not found' }, 404);

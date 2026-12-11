@@ -61,7 +61,7 @@ export const modelsRouter = createTRPCRouter({
       name: model.name,
       supportsVision: model.architecture.input_modalities.includes('image'),
       isPreferred: preferredSet.has(model.id),
-      variants: getModelVariantKeys(model.opencode),
+      variants: getModelVariantKeys(model.opencode, model.id),
       // The providers that can serve this model. This catalog is the whole
       // gateway's, unlike an organization's filtered list, so a client without
       // the providers snapshot (the mobile app) can still name every provider.

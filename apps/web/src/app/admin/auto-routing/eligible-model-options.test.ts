@@ -28,6 +28,7 @@ describe('toEligibleModelOptions', () => {
     ]);
     expect(options[0]?.variants).toEqual(['high', 'low']);
     expect(options[1]?.variants).toBeUndefined();
-    expect(options[2]?.variants).toEqual(['low', 'high']);
+    // The benchmark's pinned CLI resolves the served variants, not a derivation.
+    expect(options[2]?.variants).toBeUndefined();
   });
 });

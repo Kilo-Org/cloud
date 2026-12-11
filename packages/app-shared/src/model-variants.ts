@@ -1,10 +1,12 @@
 /**
- * Reasoning variants of a Kilo catalog model, computed from its `opencode.reasoning_options`.
+ * Reasoning variant keys of a Kilo catalog model, computed from its `opencode.reasoning_options`
+ * the way Kilo v2's `Variant.resolve` offers them.
  *
- * The catalog's OpenRouter-shaped `opencode.variants` is legacy: the gateway derives it from
- * `reasoning_options` for Kilo CLI v1 releases before v7.8.30, which send it verbatim, and keeps
- * admin-authored variants as they are. Readers use these helpers so they keep working once the
- * gateway stops deriving it. The derivation mirrors Kilo CLI v1's `legacyVariants`.
+ * `opencode.variants` is the legacy OpenRouter-shaped list that Kilo CLI v1 releases before
+ * v7.8.30 send verbatim. Kilo v2 derives its own variants from `reasoning_options` and only
+ * falls back to `variants` when a model has no options (admin-authored custom variants). Readers
+ * that build a picker or send a variant to a v2 runtime use this module; the gateway keeps the
+ * legacy list for the old clients (`providers/legacy-variants.ts`).
  */
 
 export const REASONING_EFFORTS = [
@@ -19,12 +21,7 @@ export const REASONING_EFFORTS = [
 
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 
-const VERBOSITIES = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-
-export type Verbosity = (typeof VERBOSITIES)[number];
-
 export type ModelVariant = {
-  verbosity?: Verbosity;
   reasoning?: { enabled?: boolean; effort?: ReasoningEffort };
 };
 
@@ -35,40 +32,71 @@ export type ModelVariantSource<V = unknown> = {
   variants?: Readonly<Record<string, V>> | null;
 };
 
-export type VariantEffort = {
-  /** The variant key clients show and send, e.g. `high` or `thinking`. */
-  key: string;
-  effort: ReasoningEffort;
-  /** False for the on/off variants (`instant`, `thinking`), which carry no effort level. */
-  isEffort: boolean;
-};
-
-const thinkingVariant = (): VariantEffort => ({ key: 'thinking', effort: 'high', isEffort: false });
-const instantVariant = (): VariantEffort => ({ key: 'instant', effort: 'none', isEffort: false });
-
 function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return typeof value === 'string' && (REASONING_EFFORTS as readonly string[]).includes(value);
-}
-
-function isVerbosity(value: string): value is Verbosity {
-  return (VERBOSITIES as readonly string[]).includes(value);
 }
 
 function isOptionObject(value: unknown): value is { type?: unknown; values?: unknown } {
   return typeof value === 'object' && value !== null;
 }
 
+type ClaudeThinking = {
+  /** Thinking takes a token budget instead of the adaptive control (Claude 3.7 and 4.x < 4.6). */
+  manual: boolean;
+  /** Reasoning cannot be turned off (Fable, Mythos). */
+  always: boolean;
+  /** Opus 4.5 keeps its effort list next to a manual thinking budget. */
+  opus45: boolean;
+};
+
 /**
- * The variants the options offer, in order. `[]` (reasoning that is always on) keeps a single
- * `thinking` variant, a lone toggle becomes `instant`/`thinking`, and a toggle next to effort
- * values adds a `none` effort. Unknown entries and effort values (e.g. `budget_tokens`,
- * `default`) are dropped one by one.
+ * The Claude family details Kilo v2's protocol rules read from the model id. Undefined for ids
+ * that name no Claude family, which then keep the protocol's plain rules.
  */
-export function getReasoningOptionVariantEfforts(options: readonly unknown[]): VariantEffort[] {
-  if (options.length === 0) {
-    return [thinkingVariant()];
-  }
+function claudeThinking(modelID: string | null | undefined): ClaudeThinking | undefined {
+  if (!modelID) return undefined;
+  const familyFirst = /(?:claude-)?(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[.-](\d+))?/i.exec(
+    modelID
+  );
+  const versionFirst = /claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku|fable|mythos)/i.exec(modelID);
+  const family = (familyFirst?.[1] ?? versionFirst?.[3])?.toLowerCase();
+  if (!family) return undefined;
+  const major = Number(familyFirst?.[2] ?? versionFirst?.[1]);
+  const minor = Number(familyFirst?.[3] ?? versionFirst?.[2] ?? 0);
+  return {
+    manual: (major === 3 && minor === 7) || (major === 4 && minor < 6),
+    always:
+      family === 'fable' || family === 'mythos' || modelID.toLowerCase().includes('mythos-preview'),
+    opus45: family === 'opus' && major === 4 && minor === 5,
+  };
+}
+
+type VariantKey = { key: string; effort: ReasoningEffort };
+
+const OFF: VariantKey = { key: 'none', effort: 'none' };
+const ON: VariantKey = { key: 'thinking', effort: 'high' };
+
+/**
+ * The keys Kilo v2 resolves for `reasoning_options`, in v2's order:
+ *
+ * - `[]` (reasoning that is always on) has no configurable variants.
+ * - A toggle is `none` and `thinking`, except where the protocol only takes effort values
+ *   (`openai`) and for always-on Claude, which has no off control.
+ * - Effort values keep their names. Manual-thinking Claude resolves only `high` and `max`;
+ *   always-on Claude drops `none`; Opus 4.5 keeps its values.
+ * - A toggle beside effort values contributes only `none`.
+ *
+ * Unknown entries and effort values (for example `budget_tokens` and `default`) are dropped.
+ */
+export function reasoningOptionsToVariantKeys(
+  options: readonly unknown[],
+  aiSdkProvider?: string | null,
+  modelID?: string | null
+): VariantKey[] {
+  if (options.length === 0) return [];
+  const claude = aiSdkProvider === 'anthropic' ? claudeThinking(modelID) : undefined;
   const toggle = options.some(option => isOptionObject(option) && option.type === 'toggle');
+  const hasEffort = options.some(option => isOptionObject(option) && option.type === 'effort');
   const efforts = [
     ...new Set(
       options.flatMap(option =>
@@ -78,69 +106,81 @@ export function getReasoningOptionVariantEfforts(options: readonly unknown[]): V
       )
     ),
   ];
-  if (efforts.length === 0) {
-    return toggle ? [instantVariant(), thinkingVariant()] : [];
-  }
-  if (toggle && !efforts.includes('none')) {
-    efforts.unshift('none');
-  }
-  return efforts.map(effort => ({ key: effort, effort, isEffort: true }));
-}
-
-function toVariant(effort: ReasoningEffort, includeVerbosity: boolean): ModelVariant {
-  const verbosity = includeVerbosity && isVerbosity(effort) ? effort : undefined;
-  return { reasoning: { enabled: effort !== 'none', effort }, ...(verbosity && { verbosity }) };
-}
-
-/**
- * Builds the OpenRouter-shaped variants from `reasoning_options`. Effort variants of Anthropic
- * models also get the matching verbosity, which the gateway maps to Anthropic's `effort`
- * parameter; on/off variants never carry it. Undefined when the options offer no variant.
- */
-export function reasoningOptionsToVariants(
-  options: readonly unknown[] | null | undefined,
-  aiSdkProvider: string | null | undefined
-): Record<string, ModelVariant> | undefined {
-  const efforts = options ? getReasoningOptionVariantEfforts(options) : [];
-  if (efforts.length === 0) {
-    return undefined;
-  }
-  return Object.fromEntries(
-    efforts.map(({ key, effort, isEffort }) => [
-      key,
-      toVariant(effort, aiSdkProvider === 'anthropic' && isEffort),
-    ])
+  // v2's protocols that take only efforts ignore a toggle control, and so does always-on Claude.
+  const toggleOffered = toggle && aiSdkProvider !== 'openai' && !claude?.always;
+  if (!hasEffort) return toggleOffered ? [OFF, ON] : [];
+  const effortKeys: VariantKey[] = (() => {
+    if (claude?.manual && !claude.opus45) {
+      return [
+        { key: 'high', effort: 'high' },
+        { key: 'max', effort: 'max' },
+      ];
+    }
+    return (claude?.always ? efforts.filter(effort => effort !== 'none') : efforts).map(effort => ({
+      key: effort,
+      effort,
+    }));
+  })();
+  const keys = toggleOffered ? [OFF, ...effortKeys] : effortKeys;
+  return keys.filter(
+    (variant, index) => keys.findIndex(other => other.key === variant.key) === index
   );
 }
 
+function toVariant(key: string): ModelVariant {
+  const effort = key === 'thinking' ? 'high' : (key as ReasoningEffort);
+  return { reasoning: { enabled: key !== 'none', effort } };
+}
+
 /**
- * A catalog model's variants: its explicit `variants` when it has them, otherwise derived from
- * `reasoning_options`. This is exactly what the gateway serves in `variants` today, and what the
- * Kilo CLI versions this repository runs (Cloud Agent, the auto-routing benchmark) use. Kilo CLI
- * v1 since v7.8.30 prefers `reasoning_options` instead, which only differs for models declaring
- * both, i.e. custom LLMs with admin-authored variants.
+ * Builds the variant record from `reasoning_options`. Undefined when the options offer no
+ * variant, which is the case for `[]` (reasoning that is always on).
+ */
+export function reasoningOptionsToVariants(
+  options: readonly unknown[] | null | undefined,
+  aiSdkProvider?: string | null,
+  modelID?: string | null
+): Record<string, ModelVariant> | undefined {
+  const keys = options ? reasoningOptionsToVariantKeys(options, aiSdkProvider, modelID) : [];
+  if (keys.length === 0) return undefined;
+  return Object.fromEntries(keys.map(({ key }) => [key, toVariant(key)]));
+}
+
+/**
+ * A catalog model's variants: derived from its `reasoning_options` when it has them, otherwise
+ * its explicit `variants`. Kilo v2 serves explicit variants only for models without reasoning
+ * options, so the same precedence applies here.
  */
 export function getModelVariants<V>(
-  opencode: ModelVariantSource<V> | null | undefined
+  opencode: ModelVariantSource<V> | null | undefined,
+  modelID?: string | null
 ): Readonly<Record<string, V | ModelVariant>> | undefined {
   if (!opencode) {
     return undefined;
   }
-  return (
-    opencode.variants ??
-    reasoningOptionsToVariants(opencode.reasoning_options, opencode.ai_sdk_provider)
-  );
+  if (Array.isArray(opencode.reasoning_options)) {
+    return reasoningOptionsToVariants(
+      opencode.reasoning_options,
+      opencode.ai_sdk_provider,
+      modelID
+    );
+  }
+  return opencode.variants ?? undefined;
 }
 
 /** The keys of {@link getModelVariants}, in catalog order; undefined when it has none. */
 export function findModelVariantKeys(
-  opencode: ModelVariantSource | null | undefined
+  opencode: ModelVariantSource | null | undefined,
+  modelID?: string | null
 ): string[] | undefined {
-  const variants = getModelVariants(opencode);
+  const variants = getModelVariants(opencode, modelID);
   return variants ? Object.keys(variants) : undefined;
 }
 
 /** The keys of {@link getModelVariants}, in catalog order. */
-export function getModelVariantKeys(opencode: ModelVariantSource | null | undefined): string[] {
-  return findModelVariantKeys(opencode) ?? [];
+export function getModelVariantKeys(
+  opencode: ModelVariantSource | null | undefined,
+  modelID?: string | null
+): string[] {
+  return findModelVariantKeys(opencode, modelID) ?? [];
 }

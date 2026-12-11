@@ -652,6 +652,112 @@ describe('scoped workspace folder tool visibility', () => {
       )
     ).rejects.toThrow('does not permit');
   });
+
+  it('answers tools/list without the folder tools when the status read stalls', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      fetchImpl.mockImplementation(() => new Promise<Response>(() => {}));
+      const pending = rpc('tools/list', {});
+      await vi.runAllTimersAsync();
+      const body = await pending;
+      expect(names(body)).toEqual(otherNames);
+      const others = (tools: Array<{ name: string }>) =>
+        tools.filter(tool => !folderNames.includes(tool.name));
+      expect(others(body.result.tools)).toEqual(others(childSessionTools(authority)));
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+        event: 'kilo_mcp_workspace_folder_status_unavailable',
+        reason: 'timeout',
+      });
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('hides both folder tools once the grant expires while the credential stays valid', async () => {
+    const worktreeId = 'worktree_66666666-6666-4666-8666-666666666666';
+    const folderId = '77777777-7777-4777-8777-777777777777';
+    expect(names(await rpc('tools/list', {}))).toEqual(published);
+
+    status(false);
+    expect(names(await rpc('tools/list', {}))).toEqual(otherNames);
+
+    const denied = () =>
+      Response.json(
+        {
+          error: {
+            message: 'Workspace authority denied',
+            data: { code: 'FORBIDDEN', httpStatus: 403 },
+          },
+        },
+        { status: 403 }
+      );
+    fetchImpl.mockResolvedValueOnce(denied()).mockResolvedValueOnce(denied());
+    await expect(run('list_folders', {})).rejects.toThrow('Workspace authority denied');
+    await expect(
+      run('assign_workspace_to_folder', { cloudAgentSessionId: childId, worktreeId, folderId })
+    ).rejects.toThrow('Workspace authority denied');
+    const paths = fetchImpl.mock.calls.map(call => new URL(new Request(...call).url).pathname);
+    expect(paths.slice(-2)).toEqual([
+      '/api/trpc/workspaceFolders.list',
+      '/api/trpc/workspaceFolders.moveWorktree',
+    ]);
+  });
+
+  it.each([
+    ['network', () => fetchImpl.mockRejectedValueOnce(new Error('network unavailable'))],
+    [
+      'http_status',
+      () =>
+        fetchImpl.mockResolvedValueOnce(
+          Response.json({ error: { message: 'upstream failed' } }, { status: 503 })
+        ),
+    ],
+    [
+      'invalid_response',
+      () =>
+        fetchImpl.mockResolvedValueOnce(Response.json({ result: { data: { allowed: 'yes' } } })),
+    ],
+  ])('logs one stable reason when the status read fails: %s', async (reason, fail) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      fail();
+      await expect(
+        workspaceFolderToolsVisible({
+          auth,
+          catalog,
+          webBaseUrl: 'https://fixture.invalid',
+          fetchImpl,
+        })
+      ).resolves.toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+        event: 'kilo_mcp_workspace_folder_status_unavailable',
+        reason,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not log a live grant that is simply not allowed', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      status(false);
+      await expect(
+        workspaceFolderToolsVisible({
+          auth,
+          catalog,
+          webBaseUrl: 'https://fixture.invalid',
+          fetchImpl,
+        })
+      ).resolves.toBe(false);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe('scoped environment discovery tool', () => {

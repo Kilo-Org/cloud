@@ -308,11 +308,41 @@ export function childSessionToolsForList(
 }
 
 /**
+ * How long the scoped tool list waits for the live sidebar grant status. A
+ * stalled read must not hold the whole MCP request: when the budget passes, the
+ * list answers with every other tool and omits only the two folder tools.
+ */
+export const WORKSPACE_FOLDER_STATUS_TIMEOUT_MS = 2_500;
+
+/** The one stable event a failed grant-status read emits. */
+const WORKSPACE_FOLDER_STATUS_EVENT = 'kilo_mcp_workspace_folder_status_unavailable';
+
+class WorkspaceFolderStatusTimeout extends Error {
+  override name = 'WorkspaceFolderStatusTimeout';
+}
+
+/**
+ * The class of a failed status read. Only this class is logged; no upstream
+ * message, response body, token or credential is.
+ */
+function workspaceFolderStatusReason(
+  error: unknown
+): 'timeout' | 'network' | 'http_status' | 'invalid_response' {
+  if (error instanceof WorkspaceFolderStatusTimeout) return 'timeout';
+  if (error instanceof JsonRpcFailure) {
+    if (typeof error.data?.['httpStatus'] === 'number') return 'http_status';
+    if (error.data?.['retryable'] === true) return 'network';
+  }
+  return 'invalid_response';
+}
+
+/**
  * Whether this scoped connection may advertise the folder tools, from the live
  * sidebar grant status. The read goes through the same apps/web hop as the
- * folder tools and mints no proof. Any failure hides the tools: the call path
- * keeps the server-side denial, so a hidden tool is only a lost hint, never a
- * lost permission.
+ * folder tools, mints no proof and is bounded: a stalled read hides only the
+ * folder tools. Any failure hides them too — the call path keeps the
+ * server-side denial, so a hidden tool is only a lost hint, never a lost
+ * permission.
  */
 export async function workspaceFolderToolsVisible(options: {
   auth: ForwardedAuth;
@@ -322,15 +352,36 @@ export async function workspaceFolderToolsVisible(options: {
 }): Promise<boolean> {
   const authority = options.auth.cloudAgentAuthority;
   if (!authority) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), WORKSPACE_FOLDER_STATUS_TIMEOUT_MS);
+  const deadline = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener(
+      'abort',
+      () => reject(new WorkspaceFolderStatusTimeout('Sidebar grant status read timed out')),
+      { once: true }
+    );
+  });
   try {
-    const result = await callCatalogEndpoint({
-      ...options,
-      path: 'workspaceFolders.grantStatus',
-      input: { organizationId: authority.organizationId },
-    });
+    const result = await Promise.race([
+      callCatalogEndpoint({
+        ...options,
+        path: 'workspaceFolders.grantStatus',
+        input: { organizationId: authority.organizationId },
+        signal: controller.signal,
+      }),
+      deadline,
+    ]);
     return z.strictObject({ allowed: z.boolean() }).parse(JSON.parse(result.text)).allowed;
-  } catch {
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: WORKSPACE_FOLDER_STATUS_EVENT,
+        reason: workspaceFolderStatusReason(error),
+      })
+    );
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

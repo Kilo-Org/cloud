@@ -280,3 +280,60 @@ it('B4-39: a revoke before register tombstones the sidebar grant, and a mismatch
     await db.drop();
   }
 }, 30_000);
+
+it('reports an expired but unrevoked sidebar grant as not allowed', async () => {
+  const db = await TestDatabase.create();
+  try {
+    const owner = await db.connectAsOwner();
+    const store = new IdentityStore(await db.connect('uts_app_a'));
+    const account = await insertAccount(owner);
+    const id = await insertBrowserSession(owner, account);
+    const issuedAt = new Date();
+    const kid = 'workspace-fixture';
+    await owner.query(
+      "UPDATE uts.browser_sessions SET handle_hash=$3, handle_issued_at=$2, handle_auth_time=$2, handle_amr='{oauth}' WHERE id=$1",
+      [id, issuedAt, randomHash()]
+    );
+    const source = { id, issuedAt, kid };
+    const parent = WorkspaceParentBindingSchema.parse({
+      grantId: crypto.randomUUID(),
+      authorizationId: crypto.randomUUID(),
+      workspaceSessionId: `workspace_${crypto.randomUUID()}`,
+      worktreeId: `worktree_${crypto.randomUUID()}`,
+      ownerId: account,
+      organizationId: null,
+      deadline: Math.floor(issuedAt.getTime() / 1000) + 600,
+    });
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', admission: 'fixture', parent },
+        source,
+        null
+      )
+    ).not.toBeNull();
+    expect(
+      await sidebarGrant(store, environment, { action: 'status', parent }, undefined, null)
+    ).toEqual({ allowed: true });
+
+    // The grant's deadline passes; nothing revokes it.
+    await owner.query(
+      "UPDATE uts.workspace_sidebar_grants SET expires_at = now() - interval '1 second' WHERE id = $1",
+      [parent.grantId]
+    );
+    expect(
+      await sidebarGrant(store, environment, { action: 'status', parent }, undefined, null)
+    ).toEqual({ allowed: false });
+    const [row] = (
+      await owner.query<{ ended: boolean; expired: boolean }>(
+        `SELECT ended_at IS NULL AS ended, expires_at <= now() AS expired
+         FROM uts.workspace_sidebar_grants WHERE id = $1`,
+        [parent.grantId]
+      )
+    ).rows;
+    expect(row).toEqual({ ended: true, expired: true });
+  } finally {
+    await db.drop();
+  }
+}, 30_000);

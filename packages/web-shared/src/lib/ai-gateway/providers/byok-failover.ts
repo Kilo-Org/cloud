@@ -152,17 +152,9 @@ export async function sendUpstreamAttemptWithByokFailover(
       next = await firstUsable(remainingRoutes);
     } catch (error) {
       if (error instanceof GatewayRoutingConfigUnavailableError) {
-        pending.push({
-          ...attemptRoute(providerContext),
-          status: failed.status,
-          errorCode: readErrorCode(failed),
-          duration_ms: attemptDurationMs,
-          outcome: 'failed-over',
-        });
         attempt = {
           type: 'error',
           response: temporarilyUnavailableResponse(),
-          notInvoked: true,
         };
         stopReason = 'no-keys-left';
         break;

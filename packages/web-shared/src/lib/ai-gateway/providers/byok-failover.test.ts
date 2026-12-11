@@ -968,7 +968,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     ]);
   });
 
-  it('returns retryable 503 with notInvoked when lazy Kilo failover fails closed on cold routing config', async () => {
+  it('returns retryable 503 without duplicating failover telemetry when lazy Kilo failover fails closed on cold routing config', async () => {
     answerAfter(100, upstreamJsonFailure(500, { error: { code: 'server_error' } }));
     const failover = jest.fn(async () => {
       throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
@@ -981,8 +981,9 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     expect(result.attempt.type).toBe('error');
     if (result.attempt.type === 'error') {
       expect(result.attempt.response.status).toBe(503);
-      expect(result.attempt.notInvoked).toBe(true);
+      expect(result.attempt.notInvoked).toBeUndefined();
     }
+    expect(result.failoverAttempts).toBeNull();
     expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
   });
 });

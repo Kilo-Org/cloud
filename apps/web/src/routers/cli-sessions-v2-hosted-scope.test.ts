@@ -17,6 +17,23 @@ jest.mock('@/lib/cloud-agent/session-sync-summaries', () => ({
     mockLookupSummary(...args),
 }));
 
+jest.mock('next/server', () => ({
+  ...jest.requireActual('next/server'),
+  after: jest.fn(),
+}));
+
+const mockRenameHosted = jest.fn();
+jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
+  createCloudAgentNextClient: jest.fn(() => ({
+    getSessionIfPresent: jest.fn(async () => null),
+    getPreparationAttempts: jest.fn(async () => []),
+    renameHostedWorkspaceSession: mockRenameHosted,
+  })),
+}));
+jest.mock('@/lib/auth/resource-delegation', () => ({
+  createControlTokenForRequest: jest.fn(async () => ({ token: 'test-cloud-agent-control-token' })),
+}));
+
 jest.mock('@/lib/cloud-agent/hosted-session-rows', () => {
   const actual = jest.requireActual('@/lib/cloud-agent/hosted-session-rows') as Record<
     string,
@@ -226,6 +243,34 @@ describe('hosted list and search tenant scope', () => {
     const caller = await createCallerForUser(user.id);
     await expect(caller.cliSessionsV2.get({ session_id: ORG_SESSION })).resolves.toMatchObject({
       title: 'Session Sync org title',
+    });
+  });
+
+  it('renames a hosted chat with no legacy row through the Cloud Agent control plane', async () => {
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, user.id));
+    mockLookupSummary.mockImplementation(
+      async (_scope: unknown, identity: { sessionId?: string }) =>
+        identity.sessionId === PERSONAL_SESSION
+          ? {
+              ok: true,
+              value: summary(
+                PERSONAL_SESSION,
+                PERSONAL_CLOUD,
+                { type: 'user', id: user.id },
+                'New session - 2026-12-10T00:00:00.000Z'
+              ),
+            }
+          : { ok: true, value: null }
+    );
+    mockRenameHosted.mockResolvedValue({ title: 'Renamed hosted chat' });
+    const caller = await createCallerForUser(user.id);
+
+    await expect(
+      caller.cliSessionsV2.rename({ session_id: PERSONAL_SESSION, title: 'Renamed hosted chat' })
+    ).resolves.toEqual({ title: 'Renamed hosted chat' });
+    expect(mockRenameHosted).toHaveBeenCalledWith({
+      kiloSessionId: PERSONAL_SESSION,
+      title: 'Renamed hosted chat',
     });
   });
 

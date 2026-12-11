@@ -1,8 +1,10 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { STS_SESSION_SYNC_SUMMARIES_READ } from '@kilocode/sts-contracts';
 import { createSessionSyncInternalClient } from '@kilocode/worker-utils/session-sync-internal-client';
+import { queryAccessibleKiloSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import {
   SESSION_SYNC_LIST_MAX_LIMIT,
+  type SessionSummary,
   type SessionSyncTenant,
 } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
@@ -33,6 +35,8 @@ import { z } from 'zod';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
 import { getPgDb } from './db/pg.js';
 import { logger } from './logger.js';
+import { lookupHostedSession } from './session-sync-hosted-lifecycle.js';
+import { resolveHostedRootSession } from './persistence/hosted-workspace-read.js';
 import type { Env } from './types.js';
 
 /**
@@ -46,7 +50,7 @@ import type { Env } from './types.js';
 
 const SESSION_SYNC_ORIGIN = 'https://session-sync';
 /** A bounded read: one list call follows the index pages up to this many rows. */
-const ROOT_SESSION_ROW_CAP = 2_000;
+export const HOSTED_ROOT_SESSION_ROW_CAP = 2_000;
 const MAX_TITLE_CHARACTERS = 512;
 const manifestSchema = z.array(worktreeSessionManifestEntrySchema);
 
@@ -129,11 +133,8 @@ function logUnavailable(reason: string): void {
     .warn('Cloud Agent root sessions are unavailable');
 }
 
-async function readSummaries(
-  env: RootSessionEnv,
-  ctx: SecretsExecutionContext | undefined,
-  params: RootSessionsParams
-) {
+/** The summary client for one call, or `null` when the bindings or the token are unavailable. */
+async function summaryClient(env: RootSessionEnv, ctx: SecretsExecutionContext | undefined) {
   const binding = env.SESSION_SYNC;
   if (binding === undefined || env.STS === undefined) {
     logUnavailable('binding_missing');
@@ -151,11 +152,20 @@ async function readSummaries(
     logUnavailable(read.reason);
     return null;
   }
-  const client = createSessionSyncInternalClient({
+  return createSessionSyncInternalClient({
     origin: SESSION_SYNC_ORIGIN,
     token: read.token,
     fetch: (input, init) => binding.fetch(input, init),
   });
+}
+
+async function readSummaries(
+  env: RootSessionEnv,
+  ctx: SecretsExecutionContext | undefined,
+  params: RootSessionsParams
+) {
+  const client = await summaryClient(env, ctx);
+  if (client === null) return null;
   let tenants: SessionSyncTenant[];
   try {
     tenants =
@@ -200,7 +210,7 @@ async function readSummaries(
       }
       summaries.push(...page.value.summaries);
       if (page.value.nextCursor === null) break;
-      if (summaries.length >= ROOT_SESSION_ROW_CAP) {
+      if (summaries.length >= HOSTED_ROOT_SESSION_ROW_CAP) {
         logger
           .withFields({ logTag: 'session_sync_root_sessions', reason: 'row_cap' })
           .warn('Cloud Agent root sessions are truncated');
@@ -319,7 +329,7 @@ async function readLegacyRootSessions(
       )
     )
     .orderBy(desc(cli_sessions_v2.updated_at))
-    .limit(ROOT_SESSION_ROW_CAP);
+    .limit(HOSTED_ROOT_SESSION_ROW_CAP);
   return new Map(
     rows.flatMap(row =>
       row.cloudAgentSessionId === null
@@ -344,6 +354,34 @@ async function readLegacyRootSessions(
           ]
     )
   );
+}
+
+/**
+ * One bounded page of the caller's session summaries in one tenant, including the stored status.
+ * A caller that already knows the workspace tenant reads exactly that tenant.
+ */
+export async function readHostedSummaryRows(
+  env: RootSessionEnv,
+  ctx: SecretsExecutionContext | undefined,
+  params: { userId: string; organizationId: string | null | undefined; limit?: number }
+): Promise<SessionSummary[] | null> {
+  const client = await summaryClient(env, ctx);
+  if (client === null) return null;
+  const tenant: SessionSyncTenant =
+    params.organizationId === undefined
+      ? tenantOf(null, params.userId)
+      : tenantOf(params.organizationId, params.userId);
+  const page = await client.listSessionSummaries(params.userId, {
+    version: 1,
+    tenant,
+    cloudAgentOnly: true,
+    limit: Math.min(params.limit ?? SESSION_SYNC_LIST_MAX_LIMIT, SESSION_SYNC_LIST_MAX_LIMIT),
+  });
+  if (!page.ok) {
+    logUnavailable(page.code);
+    return null;
+  }
+  return page.value.summaries;
 }
 
 /**
@@ -455,4 +493,61 @@ export async function listHostedRootSessions(
           })
         : null,
   };
+}
+
+/**
+ * Resolves the Cloud Agent session behind a Kilo session, honouring a hosted token's tenant. The
+ * Session Sync summary index is the authority; a historical chat keeps its retired ownership row.
+ * `unavailable` is a transient dependency failure and is never reported as a missing session.
+ */
+export type HostedRootSessionResolution =
+  | { kind: 'found'; cloudAgentSessionId: string }
+  | { kind: 'missing' }
+  | { kind: 'unavailable'; code: string };
+
+export async function resolveHostedRootSessionForKiloSession(
+  env: Pick<Env, 'HYPERDRIVE' | 'SESSION_SYNC' | 'STS'>,
+  ctx: SecretsExecutionContext | undefined,
+  params: { userId: string; kiloSessionId: string; organizationId?: string | null }
+): Promise<HostedRootSessionResolution> {
+  const lookup = await lookupHostedSession(env, ctx, {
+    userId: params.userId,
+    sessionId: params.kiloSessionId,
+  });
+  if (!lookup.ok) {
+    if (!lookup.transient) return { kind: 'unavailable', code: lookup.code };
+    return { kind: 'unavailable', code: lookup.code };
+  }
+  if (lookup.summary !== null) {
+    const tenantMatches =
+      params.organizationId === undefined ||
+      (params.organizationId === null
+        ? lookup.summary.tenant.type === 'user' && lookup.summary.tenant.id === params.userId
+        : lookup.summary.tenant.type === 'organization' &&
+          lookup.summary.tenant.id === params.organizationId);
+    if (!tenantMatches) return { kind: 'missing' };
+    if (lookup.summary.cloudAgentSessionId === null) return { kind: 'missing' };
+    return { kind: 'found', cloudAgentSessionId: lookup.summary.cloudAgentSessionId };
+  }
+  try {
+    const db = getPgDb(env);
+    // The summary index proves live membership for its tenant. Without a summary the stored
+    // ownership row or manifest must still prove the caller's current access before it resolves.
+    const accessible = await queryAccessibleKiloSession(db, {
+      kiloUserId: params.userId,
+      kiloSessionId: params.kiloSessionId,
+      ...(params.organizationId === undefined
+        ? {}
+        : { expectedOrganizationId: params.organizationId }),
+    });
+    if (accessible === null) return { kind: 'missing' };
+    const legacy = await resolveHostedRootSession(db, {
+      kiloUserId: params.userId,
+      kiloSessionId: params.kiloSessionId,
+      organizationId: params.organizationId,
+    });
+    return legacy === null ? { kind: 'missing' } : { kind: 'found', ...legacy };
+  } catch {
+    return { kind: 'unavailable', code: 'lookup_failed' };
+  }
 }

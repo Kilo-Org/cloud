@@ -1,6 +1,7 @@
 import { MAX_GIT_BRANCH_LENGTH, gitBranchValueSchema } from '@kilocode/session-ingest-contracts';
 import {
   cloudBackgroundActivityChangedEventSchema,
+  cloudRosterChangedEventSchema,
   cloudSandboxStatusEventSchema,
   cloudWakeupUpdatedEventSchema,
 } from '@kilocode/session-ingest-contracts';
@@ -348,6 +349,7 @@ export const SessionEventPayloadSchema = z.discriminatedUnion('type', [
     data: cloudBackgroundActivityChangedEventSchema,
   }),
   z.object({ type: z.literal('cloud.sandbox.status'), data: cloudSandboxStatusEventSchema }),
+  z.object({ type: z.literal('cloud.roster.changed'), data: cloudRosterChangedEventSchema }),
 ]);
 
 // -- DO → Web UI (WebInbound) -------------------------------------------------

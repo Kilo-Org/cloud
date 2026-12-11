@@ -74,7 +74,6 @@
     "WORKSPACE_ARTIFACTS_BUCKET_NAME": "cloud-agent-workspace-artifacts",
     // The web origins that open /stream and /terminal.
     "WS_ALLOWED_ORIGINS": "https://app.kilo.ai,https://api.kilo.ai",
-    "KILO_SESSION_INGEST_URL": "https://ingest.kilosessions.ai",
     "TOOL_CGROUP_RESERVE_MB": "2048",
     "TOOL_CGROUP_CPU_WEIGHT": "50",
     "TOOL_CGROUP_SERVER_CPU_WEIGHT": "75",
@@ -146,12 +145,6 @@
    */
   "services": [
     { "binding": "SESSION_SYNC", "service": "session-sync" },
-    {
-      "binding": "SESSION_INGEST",
-      "service": "session-ingest",
-      "entrypoint": "SessionIngestRPC",
-      "props": { "caller": "cloud-agent-next" },
-    },
     {
       "binding": "WEBHOOK_RUNTIME_ADMISSION",
       "service": "cloudflare-webhook-agent-ingest",
@@ -480,7 +473,6 @@
         "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments-dev",
         "WORKSPACE_ARTIFACTS_BUCKET_NAME": "cloud-agent-workspace-artifacts-dev",
         "WS_ALLOWED_ORIGINS": "http://localhost:3000,http://host.docker.internal:3000",
-        "KILO_SESSION_INGEST_URL": "http://localhost:8821",
         "CONTAINER_BILLING_HEARTBEAT_SECONDS": "60",
         "SANDBOX_SELECTION_IDS": "*",
         // Local QA of the `/v1` Sandbox API. Production keeps both unset.
@@ -500,13 +492,9 @@
           "entrypoint": "SecretsBroker",
           "props": { "caller": "cloud-agent-next" },
         },
-        { "binding": "SESSION_SYNC", "service": "session-sync-local" },
-        {
-          "binding": "SESSION_INGEST",
-          "service": "session-ingest",
-          "entrypoint": "SessionIngestRPC",
-          "props": { "caller": "cloud-agent-next" },
-        },
+        // The local launcher registers this Worker as `session-sync` (its `local.caller`), not
+        // under the `session-sync-local` name in that Worker's own `local` profile.
+        { "binding": "SESSION_SYNC", "service": "session-sync" },
         {
           "binding": "GIT_TOKEN_SERVICE",
           "service": "git-token-service-dev",

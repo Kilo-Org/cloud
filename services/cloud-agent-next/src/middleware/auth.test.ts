@@ -23,6 +23,11 @@ import { handleKiloFacadeRequest } from '../kilo-facade/user-kilo-facade.js';
 import { listHostedWorkspaces } from '../router/handlers/hosted-workspace-list.js';
 import { router } from '../router/auth.js';
 
+const workspaceReadFixture = vi.hoisted(() => ({ workspace: null as unknown }));
+vi.mock('../persistence/hosted-workspace-read.js', () => ({
+  getHostedWorkspace: async () => workspaceReadFixture.workspace,
+  listHostedWorkspaces: async () => ({ items: [], nextCursor: null }),
+}));
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
 vi.mock('../validate-kilo-token.js', async () => {
@@ -322,13 +327,6 @@ describe('UTS session-reader admission', () => {
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
-      SESSION_INGEST: {
-        listCloudAgentRootSessions: async () => ({ items: [], nextCursor: null }),
-        listCloudAgentWorkspaces: async () => ({ items: [], nextCursor: null }),
-      } satisfies Pick<
-        Env['SESSION_INGEST'],
-        'listCloudAgentRootSessions' | 'listCloudAgentWorkspaces'
-      >,
     } as unknown as Env;
     const app = new Hono<HonoContext>();
     let internalToken: string | undefined;
@@ -1802,11 +1800,7 @@ describe('scoped preview options over the real Worker HTTP route', () => {
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify({}),
       }),
-      await env({
-        SESSION_INGEST: {
-          createSessionForCloudAgent,
-        } as unknown as Env['SESSION_INGEST'],
-      })
+      await env({})
     );
     expect(res.status).toBe(401);
     expect(createSessionForCloudAgent).not.toHaveBeenCalled();
@@ -1857,6 +1851,7 @@ describe('header-selected listPreviewServices SSO deferral', () => {
   }
 
   async function requestList(token: string, organizationId: string, workspaceUserId: string) {
+    workspaceReadFixture.workspace = workspaceFor(organizationId, workspaceUserId);
     const server = new Hono<HonoContext>();
     server.use('/trpc/*', authMiddleware);
     server.use(
@@ -1882,9 +1877,6 @@ describe('header-selected listPreviewServices SSO deferral', () => {
         ENVIRONMENT: 'development',
         UTS_FEED: (await fixture).feed,
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
-        SESSION_INGEST: {
-          getCloudAgentWorkspace: async () => workspaceFor(organizationId, workspaceUserId),
-        } as unknown as Env['SESSION_INGEST'],
       } as unknown as Env
     );
   }

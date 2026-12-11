@@ -36,4 +36,56 @@ describe('toFetchedSessionData environment', () => {
 
     expect(result.environmentId).toBeNull();
   });
+
+  it('uses the router-resolved total from the Session DO transcript', () => {
+    const result = toFetchedSessionData(kiloSessionId, {
+      ...session,
+      total_cost_microdollars: 750_000,
+      runtimeState: {
+        sessionId: session.cloud_agent_session_id,
+        userId: 'owner',
+        environmentId: undefined,
+        execution: null,
+        timestamp: 1,
+        version: 1,
+        totalCostMicrodollars: 750_000,
+      },
+    });
+
+    expect(result.totalCostMicrodollars).toBe(750_000);
+  });
+
+  it('keeps the router-resolved stored total when runtime state is unavailable', () => {
+    const result = toFetchedSessionData(kiloSessionId, {
+      ...session,
+      total_cost_microdollars: 750_000,
+      runtimeState: null,
+    });
+
+    expect(result.totalCostMicrodollars).toBe(750_000);
+  });
+
+  it('does not replace the router-resolved total with a smaller runtime total', () => {
+    const result = toFetchedSessionData(kiloSessionId, {
+      ...session,
+      total_cost_microdollars: 900_000,
+      runtimeState: {
+        sessionId: session.cloud_agent_session_id,
+        userId: 'owner',
+        environmentId: undefined,
+        execution: null,
+        timestamp: 1,
+        version: 1,
+        totalCostMicrodollars: 250_000,
+      },
+    });
+
+    expect(result.totalCostMicrodollars).toBe(900_000);
+  });
+
+  it('leaves the total empty when neither the runtime nor the row answered', () => {
+    const result = toFetchedSessionData(kiloSessionId, { ...session, runtimeState: null });
+
+    expect(result.totalCostMicrodollars).toBeNull();
+  });
 });

@@ -7,7 +7,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import { decodeSessionHistoryCursor } from '../control-plane/session/history.js';
-import type { GetCloudAgentRootSessionMessagesParams } from '../session-ingest-binding.js';
+import type { GetCloudAgentRootSessionMessagesParams } from '@kilocode/session-ingest-contracts';
 import type { Env } from '../types.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { projectPublicStoredMessages } from './public-sdk-projection.js';

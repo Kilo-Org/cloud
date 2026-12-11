@@ -65,8 +65,6 @@ import {
   cloudAgentWorktreeIdSchema,
   type CloudAgentWorktreeId,
   type CreateSessionForCloudAgentParams,
-  type CreateSessionForCloudAgentResult,
-  type SessionCloneRejectionCode,
 } from '@kilocode/session-ingest-contracts';
 import { normalizeGitUrl } from '@kilocode/worker-utils';
 import { generateBranchSlugFromSeed } from '@kilocode/worker-utils/deployment-slug';
@@ -118,11 +116,16 @@ import { createWithInitialAdmissionReplay } from './initial-admission-rpc.js';
 import type { GroupedRegisterSessionInput } from './session-registration-metadata.js';
 import { getPgDb } from '../db/pg.js';
 import {
+  createHostedSessionOwnership,
+  rollbackHostedSessionOwnership,
+} from '../persistence/hosted-session-ownership.js';
+import {
   generateSessionId,
   isControlSession,
   isTrustedCodeReviewAllocationOrigin,
 } from '../session-identity.js';
-import { getWorktreeWorkspacePath } from '../workspace.js';
+import { getControlPlaneSessionDirectory, getWorktreeWorkspacePath } from '../workspace.js';
+import { resolveCloneSource } from '../session-access.js';
 import {
   cloudflareSandboxSmallNativeReplacement,
   recordedSandboxAllocationMatchesRequest,
@@ -134,6 +137,7 @@ import {
   sandboxKindSchema,
   selectControlPlaneSandbox,
   type PlacedSandboxKind,
+  type SandboxKind,
 } from '../sandbox-placement.js';
 import { generateKiloSessionId } from '../utils/kilo-session-id.js';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
@@ -513,6 +517,16 @@ function creationInProgressError(): TRPCError {
   return new TRPCError({ code: 'CONFLICT', message: 'creation_in_progress' });
 }
 
+/** The answer for a create the ownership write declined. */
+function ownershipRejectionError(
+  code: 'session_retired' | 'destination_conflict' | 'worktree_deleting'
+): TRPCError {
+  return new TRPCError({
+    code: code === 'session_retired' ? 'BAD_REQUEST' : 'CONFLICT',
+    message: code,
+  });
+}
+
 /**
  * A ledger row recorded before the plane migration can carry `agent_*`
  * canonical IDs. Those sessions have no control-plane registration path, so a
@@ -627,95 +641,6 @@ function sessionCreateSettledOutboxEvent(params: {
       in_organization: params.inOrganization,
     },
   };
-}
-
-/**
- * Clone rejections that report an interrupted copy rather than a create the
- * caller got wrong, so the same create may run again. `source_digest_changed`
- * is the source transcript changing while the copy read it, which a session
- * that is still being written to does. `clone_setup_failed` is the copy's own
- * staging failing, including the destination stage being reset underneath it;
- * a source row too large to stage is the one permanent reason it carries, and
- * a second attempt reports that just as clearly. Every other code is a
- * permanent answer about the caller's input, the source, or the destination.
- */
-const RETRYABLE_CLONE_REJECTION_CODES: Partial<Record<SessionCloneRejectionCode, true>> = {
-  source_digest_changed: true,
-  clone_setup_failed: true,
-};
-
-/** True when a clone rejection may succeed if the same create runs again. */
-export function isRetryableCloneRejection(code: SessionCloneRejectionCode): boolean {
-  return RETRYABLE_CLONE_REJECTION_CODES[code] === true;
-}
-
-/**
- * Create the Session Ingest ownership row, copying the source transcript when
- * the request is a clone.
- *
- * A copy that only failed because the source changed under it is retried once
- * here, against the source as it stands at the second attempt. The rejection
- * resets the destination stage and writes no PostgreSQL row, so the retry
- * copies from scratch instead of resuming work built on the old digest. One
- * attempt is the whole budget: a source that keeps changing still reports the
- * rejection, and every other outcome reaches the caller unchanged.
- */
-export async function createIngestOwnershipRow(
-  env: Env,
-  params: CreateSessionForCloudAgentParams
-): Promise<CreateSessionForCloudAgentResult | undefined> {
-  const attempts = params.cloneFromKiloSessionId === undefined ? 1 : 2;
-  for (let attempt = 1; ; attempt += 1) {
-    let result: CreateSessionForCloudAgentResult | undefined;
-    try {
-      result = await env.SESSION_INGEST.createSessionForCloudAgent(params);
-    } catch (error) {
-      logger
-        .withFields({
-          kiloSessionId: params.sessionId,
-          cloudAgentSessionId: params.cloudAgentSessionId,
-          kiloUserId: params.kiloUserId,
-          error: error instanceof Error ? error.message : String(error),
-        })
-        .error('session-ingest RPC createSessionForCloudAgent failed');
-      throw error;
-    }
-    if (
-      attempt >= attempts ||
-      result?.status !== 'rejected' ||
-      result.code !== 'source_digest_changed'
-    ) {
-      return result;
-    }
-    logger
-      .withFields({
-        kiloSessionId: params.sessionId,
-        cloudAgentSessionId: params.cloudAgentSessionId,
-        sourceSessionId: params.cloneFromKiloSessionId,
-        attempt,
-      })
-      .warn('Session clone source changed during the copy; copying the source again');
-  }
-}
-
-/**
- * Turn an ingest rejection into the error the caller's surface shows. A refused
- * organization is a permanent authorization answer, so it keeps the same
- * forbidden message as the preflight membership check. An interrupted copy is
- * a conflict the caller can retry, not a request to correct; every other
- * rejection carries its stable code on the request error.
- */
-export function ingestRejectionError(code: SessionCloneRejectionCode): TRPCError {
-  if (code === 'organization_access_denied') {
-    return new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'You do not have access to this organization',
-    });
-  }
-  if (isRetryableCloneRejection(code)) {
-    return new TRPCError({ code: 'CONFLICT', message: code });
-  }
-  return new TRPCError({ code: 'BAD_REQUEST', message: code });
 }
 
 async function recordPostSetupFailure(record: () => Promise<void>): Promise<void> {
@@ -1547,12 +1472,12 @@ async function allocateNewSession(
   });
 
   const cloneFromKiloSessionId = input.clone?.cloneFromKiloSessionId;
-  let ingestResult: CreateSessionForCloudAgentResult | undefined;
+  let ownershipResult: Awaited<ReturnType<typeof createHostedSessionOwnership>> | undefined;
   try {
     if (!grant) {
       logger.info('Creating new session ownership row');
-      ingestResult = await createIngestOwnershipRow(
-        ctx.env,
+      ownershipResult = await createHostedSessionOwnership(
+        getPgDb(ctx.env),
         ownershipRequestForCreate(input, ctx, {
           cloudAgentSessionId,
           kiloSessionId,
@@ -1589,53 +1514,42 @@ async function allocateNewSession(
     rethrowAllocationFailure(ledger, 'ownership_row', error);
   }
 
-  if (cloneFromKiloSessionId) {
-    if (ingestResult === undefined) {
-      // Old worker with no clone acknowledgement: the clone outcome is unknown.
-      // Delete the empty destination row best-effort so a same-key retry does
-      // not treat it as a finished clone with zero copied items.
-      try {
-        await ctx.env.SESSION_INGEST.deleteSessionForCloudAgent({
-          sessionId: kiloSessionId,
-          kiloUserId: ctx.userId,
-          onlyIfEmpty: true,
-        });
-      } catch (deleteError) {
-        logger
-          .withFields({
-            error: deleteError instanceof Error ? deleteError.message : String(deleteError),
-          })
-          .error('Failed to remove empty destination row after missing clone acknowledgement');
-      }
-      if (ledger) {
-        await ledger.onTransportFailure();
-      }
-      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'session_clone_unavailable' });
-    }
-    if (ingestResult.status === 'rejected') {
-      if (ledger) {
-        await recordCloneTombstone(ledger, { cloudAgentSessionId, kiloSessionId });
-        await ledger.onFailure('ownership_row', 'session_clone_failed');
-      }
-      throw ingestRejectionError(ingestResult.code);
-    }
-    if (ingestResult.status === 'in_progress') {
-      if (ledger) {
-        await ledger.onTransportFailure();
-      }
-      throw creationInProgressError();
-    }
-    // `ready` continues normally.
-  } else if (ingestResult !== undefined && ingestResult.status === 'rejected') {
-    // The ingest plane declined this create (the destination is not accepting
-    // data, the source is unreadable, or the identity conflicts). Record the
-    // destination IDs as retired so a same-key retry allocates fresh ones
-    // instead of resuming IDs the ingest plane will not admit.
+  if (ownershipResult !== undefined && ownershipResult.status === 'rejected') {
+    // The ownership write declined this create. Record the destination IDs as
+    // retired so a same-key retry allocates fresh ones instead of resuming IDs
+    // the ownership fence will not admit.
     if (ledger) {
       await recordCloneTombstone(ledger, { cloudAgentSessionId, kiloSessionId });
-      await ledger.onFailure('ownership_row', ingestResult.code);
+      await ledger.onFailure('ownership_row', ownershipResult.code);
     }
-    throw ingestRejectionError(ingestResult.code);
+    throw ownershipRejectionError(ownershipResult.code);
+  }
+  if (cloneFromKiloSessionId !== undefined) {
+    // Copy the source transcript into the destination before the create reports success. A
+    // partial or failed copy fails the create and rolls the ownership row back.
+    try {
+      await seedCloneTranscript(input, ctx, {
+        cloudAgentSessionId,
+        kiloSessionId,
+        sandboxId,
+        ...(sandboxKind ? { sandboxKind } : {}),
+        ...(worktreeId ? { worktreeId } : {}),
+      });
+    } catch (error) {
+      await rollbackHostedSessionOwnership(getPgDb(ctx.env), {
+        kiloUserId: ctx.userId,
+        sessionId: kiloSessionId,
+        worktreeId: worktreeId ?? null,
+      }).catch(() => undefined);
+      // A resolver outage is retryable: keep the ledger row reconcile-pending so the same key
+      // can recover, and surface the 503 unchanged.
+      if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') {
+        if (ledger) await ledger.onTransportFailure();
+        throw error;
+      }
+      if (ledger) await ledger.onFailure('registration', cloneSeedCode(error));
+      throw cloneSeedRejection(error);
+    }
   }
 
   return {
@@ -1653,19 +1567,17 @@ async function allocateNewSession(
     builtinAgents,
     rollbackCliSession: async () => {
       try {
-        await ctx.env.SESSION_INGEST.deleteSessionForCloudAgent({
-          sessionId: kiloSessionId,
+        await rollbackHostedSessionOwnership(getPgDb(ctx.env), {
           kiloUserId: ctx.userId,
-          ...(cloneFromKiloSessionId
-            ? { cloneSourceSessionId: cloneFromKiloSessionId }
-            : { onlyIfEmpty: true }),
+          sessionId: kiloSessionId,
+          worktreeId: worktreeId ?? null,
         });
       } catch (rollbackError: unknown) {
         logger
           .withFields({
             error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
           })
-          .error('Failed to rollback cli_sessions_v2 record');
+          .error('Failed to roll back hosted session ownership');
       }
     },
     ...(runtimeAuthorization ? { runtimeAuthorization } : {}),
@@ -1776,7 +1688,6 @@ async function rebuildRecordedSessionAllocation(
   }
 
   assertEgressPolicyAllocation(input, { sandboxProvider: recordedProvider.data });
-  const cloneFromKiloSessionId = input.clone?.cloneFromKiloSessionId;
 
   const parsedBinding = SandboxProviderBindingSchema.safeParse(
     sandboxProviderBinding === undefined
@@ -1807,19 +1718,17 @@ async function rebuildRecordedSessionAllocation(
     credentialContainment: computeCredentialContainment(cloudAgentSessionId, input),
     rollbackCliSession: async () => {
       try {
-        await ctx.env.SESSION_INGEST.deleteSessionForCloudAgent({
-          sessionId: kiloSessionId,
+        await rollbackHostedSessionOwnership(getPgDb(ctx.env), {
           kiloUserId: ctx.userId,
-          ...(cloneFromKiloSessionId
-            ? { cloneSourceSessionId: cloneFromKiloSessionId }
-            : { onlyIfEmpty: true }),
+          sessionId: kiloSessionId,
+          worktreeId: worktreeId ?? null,
         });
       } catch (rollbackError: unknown) {
         logger
           .withFields({
             error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
           })
-          .error('Failed to rollback cli_sessions_v2 record');
+          .error('Failed to roll back hosted session ownership');
       }
     },
   };
@@ -2303,6 +2212,186 @@ async function registerAndAdmitInitialTurn(
     await ledger.onSuccess(result);
   }
   return result;
+}
+
+/** A clone copy that refused or failed; the code is the answer the create reports. */
+class CloneSeedError extends Error {
+  constructor(readonly code: string) {
+    super(code);
+    this.name = 'CloneSeedError';
+  }
+}
+
+function cloneSeedCode(error: unknown): string {
+  return error instanceof CloneSeedError ? error.code : 'session_clone_failed';
+}
+
+/** A clone dependency failure the same key can retry; the outer paths keep the row open. */
+function cloneSeedUnavailable(cause?: unknown): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'session_clone_unavailable',
+    ...(cause === undefined ? {} : { cause }),
+  });
+}
+
+/** Answers from the destination seed that mean "try again", not "this create is over". */
+const RETRYABLE_CLONE_SEED_ERRORS: ReadonlySet<string> = new Set([
+  'session_clone_unavailable',
+  'session_clone_failed',
+]);
+
+function cloneSeedRejection(error: unknown): TRPCError {
+  const code = cloneSeedCode(error);
+  return new TRPCError({
+    code:
+      code === 'source_access_denied' ||
+      code === 'clone_cut_not_found' ||
+      code === 'session_clone_source_empty'
+        ? 'BAD_REQUEST'
+        : 'INTERNAL_SERVER_ERROR',
+    message: code,
+  });
+}
+
+type CloneSeedDestination = {
+  cloudAgentSessionId: string;
+  kiloSessionId: string;
+  sandboxId: string;
+  sandboxKind?: SandboxKind;
+  worktreeId?: SessionRegistrationResult['worktreeId'];
+};
+
+/** One authorized clone copy into a destination DO, shared by create/resume and siblings. */
+export type CloneSeedRequest = {
+  env: SessionRegistrationContext['env'];
+  executionCtx: SessionRegistrationContext['executionCtx'];
+  userId: string;
+  organizationId: string | null;
+  sourceKiloSessionId: string;
+  upToMessageId?: string;
+  destination: CloneSeedDestination;
+};
+
+/**
+ * Copies the authorized clone source into the destination before it registers. The access read
+ * proves ownership, live organization access and the same tenant for both source kinds, as the
+ * retired ingest copy did. The destination DO owns the copy and its idempotency.
+ */
+async function seedCloneTranscriptInto(input: CloneSeedRequest): Promise<void> {
+  const cloneFromKiloSessionId = input.sourceKiloSessionId;
+  const organizationId = input.organizationId;
+  const allocation = input.destination;
+  const ctx = { env: input.env, executionCtx: input.executionCtx, userId: input.userId };
+  const destination = getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId);
+  // A completed seed is proof of the copy: a retry must not read the source again, even when
+  // the source is no longer readable. A probe failure is a transport failure, not a miss.
+  let completed: boolean;
+  try {
+    completed = await destination.hasCompletedCloneSeed(allocation.kiloSessionId);
+  } catch (error) {
+    throw cloneSeedUnavailable(error);
+  }
+  if (completed) return;
+  let source: Awaited<ReturnType<typeof resolveCloneSource>>;
+  try {
+    source = await resolveCloneSource(ctx.env, ctx.executionCtx, {
+      kiloUserId: ctx.userId,
+      kiloSessionId: cloneFromKiloSessionId,
+      organizationId,
+    });
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') throw error;
+    throw cloneSeedUnavailable(error);
+  }
+  if (source === null) throw new CloneSeedError('source_access_denied');
+  let sourceCloudAgentSessionId = source.cloudAgentSessionId;
+  if (sourceCloudAgentSessionId !== undefined) {
+    let format: Awaited<
+      ReturnType<ReturnType<typeof getSandboxSessionStub>['getSessionHistorySource']>
+    >;
+    try {
+      format = await getSandboxSessionStub(
+        ctx.env,
+        ctx.userId,
+        sourceCloudAgentSessionId
+      ).getSessionHistorySource(cloneFromKiloSessionId);
+    } catch (error) {
+      // A failed format probe is unavailable, never legacy history.
+      throw cloneSeedUnavailable(error);
+    }
+    if (format !== 'v2') sourceCloudAgentSessionId = undefined;
+  }
+  const directory = getControlPlaneSessionDirectory({
+    workspacePath:
+      allocation.worktreeId === undefined
+        ? undefined
+        : getWorktreeWorkspacePath(organizationId, ctx.userId, allocation.worktreeId),
+    sandboxId: allocation.sandboxId,
+    ...(allocation.sandboxKind === undefined ? {} : { sandboxKind: allocation.sandboxKind }),
+    orgId: organizationId ?? undefined,
+    userId: ctx.userId,
+    sessionId: allocation.cloudAgentSessionId,
+  });
+  let seeded: { success: true } | { success: false; error: string };
+  try {
+    seeded = await destination.seedClonedHistory({
+      destinationKiloSessionId: allocation.kiloSessionId,
+      sourceKiloSessionId: cloneFromKiloSessionId,
+      directory,
+      userId: ctx.userId,
+      organizationId,
+      ...(sourceCloudAgentSessionId === undefined ? {} : { sourceCloudAgentSessionId }),
+      ...(input.upToMessageId === undefined ? {} : { upToMessageId: input.upToMessageId }),
+    });
+  } catch (error) {
+    // A thrown RPC is a transport failure, not a copy rejection: keep it retryable so the same
+    // key resumes the seed instead of settling the create failed.
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'session_clone_unavailable',
+      cause: error,
+    });
+  }
+  if (!seeded.success) {
+    // A returned outage or generic copy failure keeps the same key retryable; a denial, invalid
+    // source, missing cut or incomplete source stays terminal.
+    if (RETRYABLE_CLONE_SEED_ERRORS.has(seeded.error)) throw cloneSeedUnavailable();
+    throw new CloneSeedError(seeded.error);
+  }
+}
+
+async function seedCloneTranscript(
+  input: SessionRegistrationInput,
+  ctx: SessionRegistrationContext,
+  allocation: CloneSeedDestination
+): Promise<void> {
+  const sourceKiloSessionId = input.clone?.cloneFromKiloSessionId;
+  if (sourceKiloSessionId === undefined) return;
+  await seedCloneTranscriptInto({
+    env: ctx.env,
+    executionCtx: ctx.executionCtx,
+    userId: ctx.userId,
+    organizationId: input.options?.kilocodeOrganizationId ?? null,
+    sourceKiloSessionId,
+    ...(input.clone?.cloneUpToMessageId === undefined
+      ? {}
+      : { upToMessageId: input.clone.cloneUpToMessageId }),
+    destination: allocation,
+  });
+}
+
+/**
+ * The same authorized clone copy for a continuation sibling: the destination rolls back only an
+ * unregistered ownership, and a dependency outage stays retryable for the same operation key.
+ */
+export async function seedWorkspaceSiblingClone(input: CloneSeedRequest): Promise<void> {
+  try {
+    await seedCloneTranscriptInto(input);
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') throw error;
+    throw cloneSeedRejection(error);
+  }
 }
 
 /**
@@ -3289,10 +3378,10 @@ function hasTombstoneForIds(
 }
 
 /**
- * Resumes a clone create whose ownership row is absent: re-issues the ingest
- * call with the stored destination IDs and clone source, then rebuilds the
- * allocation and re-runs registration plus initial admission. The outcome
- * mapping matches `allocateNewSession` exactly.
+ * Resumes a clone create whose ownership row is absent: recreates the ownership
+ * row with the stored destination IDs, rebuilds the allocation, repeats the
+ * idempotent clone seed, then re-runs registration plus initial admission. The
+ * outcome mapping matches `allocateNewSession` exactly.
  */
 async function resumeCloneCreate(
   input: SessionRegistrationInput,
@@ -3311,10 +3400,10 @@ async function resumeCloneCreate(
   const allocation = await rebuildRecordedSessionAllocation(input, ctx, row, options);
   const hooks = await buildLedgerHooks(input, ctx, options, db, row, 'takeover');
 
-  let ingestResult: CreateSessionForCloudAgentResult | undefined;
+  let ownershipResult: Awaited<ReturnType<typeof createHostedSessionOwnership>>;
   try {
-    ingestResult = await createIngestOwnershipRow(
-      ctx.env,
+    ownershipResult = await createHostedSessionOwnership(
+      getPgDb(ctx.env),
       ownershipRequestForCreate(input, ctx, allocation)
     );
   } catch (error) {
@@ -3330,35 +3419,10 @@ async function resumeCloneCreate(
     await hooks.onTransportFailure();
     throw error;
   }
-
-  if (ingestResult === undefined) {
-    // Old worker with no clone acknowledgement: the clone outcome is unknown.
-    // Delete the empty destination row best-effort so a same-key retry does
-    // not treat it as a finished clone with zero copied items.
-    try {
-      await ctx.env.SESSION_INGEST.deleteSessionForCloudAgent({
-        sessionId: ids.kiloSessionId,
-        kiloUserId: ctx.userId,
-        onlyIfEmpty: true,
-      });
-    } catch (deleteError) {
-      logger
-        .withFields({
-          error: deleteError instanceof Error ? deleteError.message : String(deleteError),
-        })
-        .error('Failed to remove empty destination row after missing clone acknowledgement');
-    }
-    await hooks.onTransportFailure();
-    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'session_clone_unavailable' });
-  }
-  if (ingestResult.status === 'rejected') {
+  if (ownershipResult.status === 'rejected') {
     await recordCloneTombstone(hooks, ids);
-    await hooks.onFailure('ownership_row', 'session_clone_failed');
-    throw ingestRejectionError(ingestResult.code);
-  }
-  if (ingestResult.status === 'in_progress') {
-    await hooks.onTransportFailure();
-    throw creationInProgressError();
+    await hooks.onFailure('ownership_row', ownershipResult.code);
+    throw ownershipRejectionError(ownershipResult.code);
   }
   return resumeAllocatedSession(input, ctx, options, allocation, hooks);
 }
@@ -3379,10 +3443,10 @@ async function resumeFirstWorktreeCreate(
 
   const hooks = await buildLedgerHooks(input, ctx, options, db, row, 'takeover');
   if (!ownershipExists) {
-    let ingestResult: CreateSessionForCloudAgentResult | undefined;
+    let ownershipResult: Awaited<ReturnType<typeof createHostedSessionOwnership>>;
     try {
-      ingestResult = await createIngestOwnershipRow(
-        ctx.env,
+      ownershipResult = await createHostedSessionOwnership(
+        getPgDb(ctx.env),
         ownershipRequestForCreate(input, ctx, allocation)
       );
     } catch (error) {
@@ -3398,32 +3462,17 @@ async function resumeFirstWorktreeCreate(
       await hooks.onTransportFailure();
       throw error;
     }
-
-    if (ingestResult === undefined) {
-      // The ingest outcome is unknown without the acknowledgement. Leave the
-      // recorded destination in place: a first worktree create copies nothing,
-      // and the create is idempotent for the recorded ids, so the destination
-      // is either absent or the row this session already owns. The ledger row
-      // stays non-terminal so a same-key retry re-issues the create and the
-      // typed unavailable error tells the caller to retry.
-      await hooks.onTransportFailure();
-      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'session_clone_unavailable' });
-    }
-    if (ingestResult.status === 'rejected') {
-      // A destination the ingest plane refuses must not be resumed: record
+    if (ownershipResult.status === 'rejected') {
+      // A destination the ownership fence refuses must not be resumed: record
       // the IDs as retired so a same-key retry allocates fresh ones.
-      if (ingestResult.code === 'session_retired') {
+      if (ownershipResult.code === 'session_retired') {
         await recordCloneTombstone(hooks, {
           cloudAgentSessionId: allocation.cloudAgentSessionId,
           kiloSessionId: allocation.kiloSessionId,
         });
       }
-      await hooks.onFailure('ownership_row', ingestResult.code);
-      throw ingestRejectionError(ingestResult.code);
-    }
-    if (ingestResult.status === 'in_progress') {
-      await hooks.onTransportFailure();
-      throw creationInProgressError();
+      await hooks.onFailure('ownership_row', ownershipResult.code);
+      throw ownershipRejectionError(ownershipResult.code);
     }
   }
 
@@ -3437,6 +3486,28 @@ async function resumeAllocatedSession(
   allocation: NewSessionAllocation,
   hooks: SessionCreationLedgerHooks
 ): Promise<LedgerSessionCreateResult> {
+  if (input.clone !== undefined) {
+    // A resumed clone repeats the idempotent seed before it registers, so a retry that never
+    // copied the source (or lost the copy) cannot report a successful registration. A
+    // destination whose registration committed already holds the seed: never read the source
+    // again, and never roll back a registered chat because that read now fails.
+    const registered = await readSessionMetadata(ctx, allocation.cloudAgentSessionId, input);
+    if (registered === null) {
+      try {
+        await seedCloneTranscript(input, ctx, allocation);
+      } catch (error) {
+        await allocation.rollbackCliSession();
+        // A resolver outage is retryable: keep the ledger row reconcile-pending so the same
+        // key can recover, and surface the 503 unchanged.
+        if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') {
+          await hooks.onTransportFailure();
+          throw error;
+        }
+        await hooks.onFailure('registration', cloneSeedCode(error));
+        throw cloneSeedRejection(error);
+      }
+    }
+  }
   if (ctx.utsPrepareBearer === undefined) {
     try {
       allocation.runtimeAuthorization = await issueSessionRuntimeAuthorization(

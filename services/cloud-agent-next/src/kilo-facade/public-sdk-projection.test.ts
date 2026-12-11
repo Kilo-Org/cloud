@@ -3,7 +3,7 @@ import {
   projectKnownCloudAgentPath,
   projectPrivateWorktreePaths,
 } from '@kilocode/session-ingest-contracts';
-import type { KiloSdkStoredMessage } from '../session-ingest-binding.js';
+import type { KiloSdkStoredMessage } from '@kilocode/session-ingest-contracts';
 
 import {
   projectPublicMessageInfo,

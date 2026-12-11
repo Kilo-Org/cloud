@@ -16,11 +16,9 @@ import {
   sessionCostTotals,
 } from '../../src/control-plane/session/sqlite-schema.js';
 import { persistSessionEvent } from '../../src/control-plane/session/native-events.js';
-import { hydrateSessionHistory } from '../../src/control-plane/session/history-hydration.js';
 import { createPartTextBuffer } from '../../src/control-plane/session/part-text-buffer.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { sessionDoName } from '../../src/session-identity.js';
-import type { SessionIngestBinding } from '../../src/session-ingest-binding.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 
@@ -464,7 +462,7 @@ describe('durable session cost total', () => {
     expect(summary.snapshot).toMatchObject({ totalCostMicrodollars: 1_625_000 });
   });
 
-  it('replays idempotent deliveries and history imports without double counting', async () => {
+  it('replays idempotent deliveries without double counting', async () => {
     const { stub, sessionId, kiloSessionId } = await fixture();
     await runInDurableObject(stub, (_instance, state) => {
       const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
@@ -483,57 +481,7 @@ describe('durable session cost total', () => {
       ).not.toBeNull();
       expect(persistSessionEvent({ sessionId, event, queries, partText, seed: true })).toBeNull();
       expect(queries.getTotalCostMicrodollars(sessionId, kiloSessionId)).toBe(250_000);
-    });
-
-    await runInDurableObject(stub, async (_instance, state) => {
-      state.storage.kv.delete('client_history_hydration');
-      const db = drizzle(state.storage);
-      const queries = createSessionEventQueries(db, state.storage);
-      const ingest = {
-        getCloudAgentRootSessionSnapshot: async () => null,
-        getCloudAgentRootSessionMessages: async () => ({
-          kiloSessionId,
-          cloudAgentSessionId: sessionId,
-          history: {
-            messages: [
-              {
-                info: {
-                  ...assistantInfo(kiloSessionId, 'msg_imported', 2, 0.5),
-                  parentID: 'msg_parent',
-                  modelID: 'test/model',
-                  providerID: 'kilo',
-                  mode: 'code',
-                  agent: 'code',
-                  path: { cwd: '/workspace/app', root: '/workspace/app' },
-                  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-                },
-                parts: [],
-              },
-            ],
-            nextCursor: null,
-            omittedItemCount: 0,
-          },
-        }),
-      } as unknown as SessionIngestBinding;
-      await hydrateSessionHistory({
-        db,
-        storage: state.storage,
-        queries,
-        partText: createPartTextBuffer({
-          queries,
-          onFlushError: error => {
-            throw error;
-          },
-        }),
-        ingest,
-        sessionId,
-        kiloSessionId,
-        userId: USER_ID,
-        isCurrent: () => true,
-        broadcast: () => undefined,
-      });
-      expect(queries.getTotalCostMicrodollars(sessionId, kiloSessionId)).toBe(750_000);
-      expect(referenceTotalMicrodollars(state, sessionId, kiloSessionId)).toBe(750_000);
+      expect(referenceTotalMicrodollars(state, sessionId, kiloSessionId)).toBe(250_000);
     });
   });
 

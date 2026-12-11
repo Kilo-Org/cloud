@@ -185,6 +185,10 @@ function statusPush(status: string, organizationId: string | null) {
   };
 }
 
+function rosterPush(organizationId: string | null) {
+  return { event: 'cloud.roster.changed', data: { v: 1, organizationId } };
+}
+
 function refusal(): Error {
   return Object.assign(new Error('roster refused'), { data: { code: 'FORBIDDEN' } });
 }
@@ -278,6 +282,71 @@ describe('useActiveSessions push invalidation', () => {
     lastReadFor(key).resolve([row('busy', 'org-1')]);
     await settle();
 
+    expect(cached(key).map(session => session.status)).toEqual(['busy']);
+  });
+
+  it('invalidates the tenant roster on a roster push even when no row is shown', async () => {
+    const key = keyHashOf(ORG_INPUT);
+    render({ organizationId: 'org-1', tenant: 'org-1', scoped: false });
+    await settle();
+    if (!emitter.listener) throw new Error('roster did not subscribe');
+    lastReadFor(key).resolve([]);
+    await settle();
+    expect(readsFor(key)).toHaveLength(1);
+
+    // A hosted chat has no legacy row, so no shown row matches; the tenant match is the trigger.
+    await act(async () => {
+      emitter.listener?.(rosterPush('org-1'));
+    });
+    await waitForInvalidationWindow();
+
+    expect(readsFor(key).length).toBeGreaterThanOrEqual(2);
+    lastReadFor(key).resolve([row('busy', 'org-1')]);
+    await settle();
+    expect(cached(key).map(session => session.status)).toEqual(['busy']);
+  });
+
+  it('ignores a roster push for another tenant', async () => {
+    const key = keyHashOf(ORG_INPUT);
+    render({ organizationId: 'org-1', tenant: 'org-1', scoped: false });
+    await settle();
+    if (!emitter.listener) throw new Error('roster did not subscribe');
+    lastReadFor(key).resolve([]);
+    await settle();
+    expect(readsFor(key)).toHaveLength(1);
+
+    await act(async () => {
+      emitter.listener?.(rosterPush('org-2'));
+    });
+    await waitForInvalidationWindow();
+
+    expect(readsFor(key)).toHaveLength(1);
+  });
+
+  it('invalidates the personal roster only on a personal roster push', async () => {
+    const key = keyHashOf(undefined);
+    render({ scoped: false });
+    await settle();
+    if (!emitter.listener) throw new Error('roster did not subscribe');
+    lastReadFor(key).resolve([]);
+    await settle();
+    expect(readsFor(key)).toHaveLength(1);
+
+    // An organization frame is not this roster's state.
+    await act(async () => {
+      emitter.listener?.(rosterPush('org-1'));
+    });
+    await waitForInvalidationWindow();
+    expect(readsFor(key)).toHaveLength(1);
+
+    // The personal frame names a null tenant, which is this roster's own scope.
+    await act(async () => {
+      emitter.listener?.(rosterPush(null));
+    });
+    await waitForInvalidationWindow();
+    expect(readsFor(key).length).toBeGreaterThanOrEqual(2);
+    lastReadFor(key).resolve([row('busy', null)]);
+    await settle();
     expect(cached(key).map(session => session.status)).toEqual(['busy']);
   });
 

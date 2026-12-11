@@ -84,6 +84,14 @@ describe('createSessionLiveStatePublisher', () => {
     });
   });
 
+  it('publishes a roster read trigger on the same path', async () => {
+    const { publisher, publish, scheduled } = createPublisher();
+    publisher.publishRoster();
+    await Promise.all(scheduled);
+
+    expect(publish).toHaveBeenCalledWith({ kind: 'roster', cloudAgentSessionId: sessionId });
+  });
+
   it('publishes a sandbox snapshot on the same path', async () => {
     const { publisher, publish, scheduled } = createPublisher();
     const sandbox = { status: 'active', observedAt: 1 };

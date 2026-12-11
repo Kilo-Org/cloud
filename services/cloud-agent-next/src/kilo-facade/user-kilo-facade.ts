@@ -1,31 +1,33 @@
-import { cli_sessions_v2, organization_memberships } from '@kilocode/db/schema';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { logger } from '../logger.js';
 import {
-  cloudAgentWorktreeIdSchema,
+  DEFAULT_KILO_SDK_MESSAGE_PAGE_SIZE,
+  kiloSdkSessionInfoSchema,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
+  persistedKiloSdkMessageHistorySchema,
   validateKiloSdkMessagesCursor,
   type CloudAgentRootSessionsPage,
+  type GetCloudAgentRootSessionMessagesParams,
+  type ListCloudAgentRootSessionsParams,
 } from '@kilocode/session-ingest-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { TRPCError } from '@trpc/server';
-import { and, eq, isNotNull, isNull, or } from 'drizzle-orm';
-import type {
-  GetCloudAgentRootSessionMessagesParams,
-  ListCloudAgentRootSessionsParams,
-} from '../session-ingest-binding.js';
 import type { BalanceOnlyResult } from '../balance-validation.js';
 import type {
   QueueExecutionTurnCommand,
   SubmittedSessionMessageRequest,
   SessionMessageAdmissionResult,
 } from '../execution/types.js';
-import { getPgDb } from '../db/pg.js';
-import { listHostedRootSessions } from '../session-sync-root-sessions.js';
+import {
+  listHostedRootSessions,
+  resolveHostedRootSessionForKiloSession,
+} from '../session-sync-root-sessions.js';
 import type { Env } from '../types.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
+import { readSessionIngestExport, readSessionIngestMessagesPage } from '../session-ingest-read.js';
+import { projectPublicStoredMessages } from './public-sdk-projection.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
 import {
   defaultValidatePromptBalance,
@@ -74,7 +76,6 @@ import { hasDuplicateQueryParameters } from '../shared/http-query.js';
 import {
   projectPublicListedSession,
   projectPublicSession,
-  projectPublicStoredMessages,
   publicCloudAgentDirectory,
 } from './public-sdk-projection.js';
 import { openSystemFeedStream, SYSTEM_FEED_KILO_PATH } from './system-feed.js';
@@ -91,7 +92,7 @@ const HEARTBEAT_INTERVAL_MS = 10_000;
 /**
  * How often a global subscriber re-lists its roots. The heartbeat stays at
  * 10 s so a dead connection is noticed quickly, but the root list is a
- * `SESSION_INGEST` RPC per subscriber; it does not need that cadence.
+ * Session Sync summary read per subscriber; it does not need that cadence.
  */
 export const GLOBAL_NATIVE_REFRESH_INTERVAL_MS = 30_000;
 const MAX_PUBLIC_GLOBAL_EVENT_QUEUE_SIZE = 64;
@@ -107,8 +108,10 @@ const KNOWN_UNSUPPORTED_ROUTES = new Set([
   'GET /global/health',
 ]);
 const MAX_KILO_PROMPT_JSON_BYTES = 256 * 1024;
+/** The export stream starts with its session info; only that prefix is read for a detail fallback. */
+const MAX_LEGACY_SESSION_INFO_BYTES = 8 * 1024 * 1024;
+const LEGACY_EXPORT_INFO_PREFIX = '{"info":';
 const MAX_TIMESTAMP_MILLISECONDS = 8_640_000_000_000_000;
-const MAX_PUBLIC_SESSION_TITLE_CHARACTERS = 512;
 const PUBLIC_VIRTUAL_SERVER_DIRECTORY = '/cloud-agent';
 
 type KiloEventPayload = Record<string, unknown> & {
@@ -128,7 +131,7 @@ type PublicSubscriber = {
   controller: ReadableStreamDefaultController<Uint8Array>;
   heartbeat: ReturnType<typeof setInterval>;
   scope: { kind: 'global' } | { kind: 'session'; kiloSessionId: string };
-  /** When the global root list was last refreshed from `SESSION_INGEST`. */
+  /** When the global root list was last refreshed from Session Sync. */
   globalRefreshedAt?: number;
 };
 
@@ -245,6 +248,14 @@ function missingRootKiloSessionResponse(): Response {
   return facadeError(404, 'KILO_SESSION_NOT_FOUND', 'Cloud Agent root Kilo session was not found');
 }
 
+function sessionSnapshotTooLargeResponse(): Response {
+  return facadeError(
+    413,
+    'KILO_SESSION_SNAPSHOT_TOO_LARGE',
+    'Persisted Kilo session snapshot exceeds the safe cold-read budget'
+  );
+}
+
 /**
  * Projects a failed payer balance check. A payer scope the caller cannot reach
  * reads as a hidden root, so it does not confirm that the session exists.
@@ -266,14 +277,6 @@ function pendingSessionSnapshotResponse(): Response {
   );
   response.headers.set('Retry-After', '1');
   return response;
-}
-
-function sessionSnapshotTooLargeResponse(): Response {
-  return facadeError(
-    413,
-    'KILO_SESSION_SNAPSHOT_TOO_LARGE',
-    'Persisted Kilo session snapshot exceeds the safe cold-read budget'
-  );
 }
 
 function retryableSessionReadResponse(): Response {
@@ -342,6 +345,89 @@ async function readBoundedBody(
     offset += chunk.byteLength;
   }
   return bytes;
+}
+
+type LegacyExportInfo =
+  | { kind: 'value'; info: unknown }
+  | { kind: 'empty' }
+  | { kind: 'invalid' }
+  | { kind: 'too_large' }
+  | { kind: 'unreadable' };
+
+/** The end (exclusive) of the JSON object that starts at `start`, or undefined while incomplete. */
+function jsonObjectEnd(text: string, start: number): number | undefined {
+  if (text[start] !== '{') return undefined;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === '{') depth += 1;
+    else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Reads only the leading `info` object of an authorized legacy export, which streams as
+ * `{"info":<info>,"messages":[...`. The transcript is never buffered; an oversized info, an
+ * abort, a timeout or a truncated stream is unreadable, and the caller answers retryable.
+ */
+async function readLegacyExportInfo(response: Response): Promise<LegacyExportInfo> {
+  if (response.body === null) return { kind: 'unreadable' };
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return { kind: 'unreadable' };
+      const value: unknown = chunk.value;
+      if (!(value instanceof Uint8Array)) return { kind: 'unreadable' };
+      bytes += value.byteLength;
+      text += decoder.decode(value, { stream: true });
+      if (text.length < LEGACY_EXPORT_INFO_PREFIX.length) continue;
+      if (!text.startsWith(LEGACY_EXPORT_INFO_PREFIX)) return { kind: 'invalid' };
+      const infoStart = LEGACY_EXPORT_INFO_PREFIX.length;
+      const infoEnd = jsonObjectEnd(text, infoStart);
+      if (infoEnd === undefined) {
+        // An info that cannot close under the cap is deterministic across retries.
+        if (bytes > MAX_LEGACY_SESSION_INFO_BYTES) return { kind: 'too_large' };
+        continue;
+      }
+      const rawInfo = text.slice(infoStart, infoEnd);
+      if (new TextEncoder().encode(rawInfo).byteLength > MAX_LEGACY_SESSION_INFO_BYTES) {
+        return { kind: 'too_large' };
+      }
+      let info: unknown;
+      try {
+        info = JSON.parse(rawInfo);
+      } catch {
+        return { kind: 'invalid' };
+      }
+      if (typeof info !== 'object' || info === null || Array.isArray(info)) {
+        return { kind: 'empty' };
+      }
+      const id = (info as { id?: unknown }).id;
+      if (typeof id !== 'string' || id.length === 0) return { kind: 'empty' };
+      return { kind: 'value', info };
+    }
+  } catch {
+    return { kind: 'unreadable' };
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
 }
 
 function duplicateQueryParametersResponse(): Response {
@@ -780,134 +866,60 @@ async function persistedSessionDetailResponse(params: {
   env: Env;
   userId: string;
   kiloSessionId: string;
-}): Promise<Response> {
-  const snapshot = await params.env.SESSION_INGEST.getCloudAgentRootSessionSnapshot({
-    kiloUserId: params.userId,
-    kiloSessionId: params.kiloSessionId,
-  });
-  if (!snapshot) {
-    return missingRootKiloSessionResponse();
-  }
-  switch (snapshot.snapshot.kind) {
-    case 'pending':
-      return pendingSessionSnapshotResponse();
-    case 'too_large':
-      return sessionSnapshotTooLargeResponse();
-    case 'retryable_failure':
-      return retryableSessionReadResponse();
-    case 'invalid_data':
-      return invalidPersistedSessionDataResponse('session');
-    case 'value':
-      return Response.json(projectPublicSession(snapshot.snapshot.info, snapshot.kiloSessionId));
-  }
-}
-
-function publicRepositoryTitle(repositoryUrl: string | null): string | null {
-  if (!repositoryUrl) return null;
-  try {
-    const repository = new URL(repositoryUrl);
-    if (repository.protocol !== 'https:' || repository.username || repository.password) return null;
-    const title = repository.pathname.split('/').filter(Boolean).slice(-2).join('/');
-    return title.replace(/\.git$/, '') || null;
-  } catch {
-    return null;
-  }
-}
-
-async function groupedPendingSessionDetailResponse(params: {
-  env: Env;
-  userId: string;
-  kiloSessionId: string;
   cloudAgentSessionId: string;
-}): Promise<Response | null> {
-  const snapshot = await params.env.SESSION_INGEST.getCloudAgentRootSessionSnapshot({
-    kiloUserId: params.userId,
-    kiloSessionId: params.kiloSessionId,
-  });
-  if (
-    !snapshot ||
-    snapshot.kiloSessionId !== params.kiloSessionId ||
-    snapshot.cloudAgentSessionId !== params.cloudAgentSessionId
-  ) {
-    return missingRootKiloSessionResponse();
+}): Promise<Response> {
+  let info: unknown;
+  try {
+    const result = (await getSandboxSessionStub(
+      params.env,
+      params.userId,
+      params.cloudAgentSessionId
+    ).getNativeSessionInfo(params.kiloSessionId)) as
+      | { kind: 'value'; info: unknown }
+      | { kind: 'pending' }
+      | { kind: 'missing' }
+      | { kind: 'invalid' };
+    if (result.kind === 'invalid') return invalidPersistedSessionDataResponse('session');
+    if (result.kind === 'value') {
+      info = result.info;
+    } else {
+      // A historical chat can have no registration, or a registration without a session-info
+      // row. Its authorized legacy snapshot is the only metadata source; keep a pending answer
+      // only when the snapshot is also absent.
+      const exported = await readSessionIngestExport(params.env, undefined, {
+        kiloUserId: params.userId,
+        organizationId: null,
+        kiloSessionId: params.kiloSessionId,
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (exported.kind === 'missing') {
+        return result.kind === 'pending'
+          ? pendingSessionSnapshotResponse()
+          : missingRootKiloSessionResponse();
+      }
+      if (exported.kind === 'denied') {
+        return facadeError(403, 'KILO_ACCESS_DENIED', 'Session access denied');
+      }
+      if (exported.kind !== 'ok') return retryableSessionReadResponse();
+      const legacy = await readLegacyExportInfo(exported.response);
+      if (legacy.kind === 'empty') {
+        return result.kind === 'pending'
+          ? pendingSessionSnapshotResponse()
+          : missingRootKiloSessionResponse();
+      }
+      if (legacy.kind === 'invalid') return invalidPersistedSessionDataResponse('session');
+      if (legacy.kind === 'too_large') return sessionSnapshotTooLargeResponse();
+      if (legacy.kind === 'unreadable') return retryableSessionReadResponse();
+      info = legacy.info;
+    }
+  } catch {
+    return retryableSessionReadResponse();
   }
-  if (snapshot.snapshot.kind !== 'pending') return null;
-
-  const [ownership] = await getPgDb(params.env)
-    .select({
-      kiloSessionId: cli_sessions_v2.session_id,
-      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-      userId: cli_sessions_v2.kilo_user_id,
-      organizationId: cli_sessions_v2.organization_id,
-      organizationMembershipId: organization_memberships.id,
-      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
-      cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
-      title: cli_sessions_v2.title,
-      repositoryUrl: cli_sessions_v2.git_url,
-      createdAt: cli_sessions_v2.created_at,
-      updatedAt: cli_sessions_v2.updated_at,
-    })
-    .from(cli_sessions_v2)
-    .leftJoin(
-      organization_memberships,
-      and(
-        eq(organization_memberships.organization_id, cli_sessions_v2.organization_id),
-        eq(organization_memberships.kilo_user_id, params.userId)
-      )
-    )
-    .where(
-      and(
-        eq(cli_sessions_v2.session_id, params.kiloSessionId),
-        eq(cli_sessions_v2.kilo_user_id, params.userId),
-        eq(cli_sessions_v2.cloud_agent_session_id, params.cloudAgentSessionId),
-        isNull(cli_sessions_v2.parent_session_id),
-        or(isNull(cli_sessions_v2.organization_id), isNotNull(organization_memberships.id))
-      )
-    )
-    .limit(1);
-
-  if (
-    !ownership ||
-    ownership.userId !== params.userId ||
-    ownership.kiloSessionId !== params.kiloSessionId ||
-    ownership.cloudAgentSessionId !== params.cloudAgentSessionId ||
-    (ownership.organizationId !== null && ownership.organizationMembershipId === null)
-  ) {
-    return missingRootKiloSessionResponse();
-  }
-  if (
-    ownership.cloudAgentSessionScopeId !== params.cloudAgentSessionId ||
-    !cloudAgentWorktreeIdSchema.safeParse(ownership.worktreeId).success
-  ) {
-    return null;
-  }
-
-  const created = new Date(ownership.createdAt).getTime();
-  const updated = new Date(ownership.updatedAt).getTime();
-  if (!Number.isFinite(created) || !Number.isFinite(updated)) {
+  const parsed = kiloSdkSessionInfoSchema.safeParse(info);
+  if (!parsed.success || parsed.data.id !== params.kiloSessionId) {
     return invalidPersistedSessionDataResponse('session');
   }
-
-  return Response.json(
-    projectPublicListedSession({
-      kiloSessionId: ownership.kiloSessionId,
-      cloudAgentSessionId: params.cloudAgentSessionId,
-      workspaceId: cloudAgentWorktreeIdSchema.parse(ownership.worktreeId),
-      userId: ownership.userId,
-      organizationId: ownership.organizationId,
-      title:
-        (ownership.title ?? publicRepositoryTitle(ownership.repositoryUrl))?.slice(
-          0,
-          MAX_PUBLIC_SESSION_TITLE_CHARACTERS
-        ) ?? null,
-      gitUrl: ownership.repositoryUrl,
-      gitBranch: null,
-      profileId: null,
-      createdOnPlatform: 'unknown',
-      created,
-      updated,
-    })
-  );
+  return Response.json(projectPublicSession(parsed.data, params.kiloSessionId));
 }
 
 async function persistedSessionMessagesResponse(params: {
@@ -957,19 +969,29 @@ async function persistedSessionMessagesResponse(params: {
   }
   if (params.query.before !== undefined && !validateKiloSdkMessagesCursor(params.query.before))
     return facadeError(400, 'KILO_QUERY_INVALID', 'Session messages before is not a valid cursor');
-  const result = await params.env.SESSION_INGEST.getCloudAgentRootSessionMessages({
+  // A legacy (v1) transcript is read from Session Ingest's authorized page route with an
+  // internal-service assertion for this owner. A denial or an outage is an error, never an empty
+  // page.
+  const page = await readSessionIngestMessagesPage(params.env, undefined, {
     kiloUserId: params.userId,
+    organizationId: null,
     kiloSessionId: params.kiloSessionId,
-    ...params.query,
-  });
-  if (!result) {
-    return missingRootKiloSessionResponse();
+    limit: params.query.limit ?? DEFAULT_KILO_SDK_MESSAGE_PAGE_SIZE,
+    ...(params.query.before === undefined ? {} : { before: params.query.before }),
+  }).catch(() => ({ kind: 'unavailable', code: 'fetch_failed' }) as const);
+  if (page.kind === 'missing') return missingRootKiloSessionResponse();
+  if (page.kind === 'denied') {
+    return facadeError(403, 'KILO_ACCESS_DENIED', 'Session access denied');
   }
-  if (result.history === null) {
-    return pendingSessionSnapshotResponse();
+  if (page.kind !== 'ok') return retryableSessionReadResponse();
+  if (page.page.kiloSessionId !== params.kiloSessionId) {
+    return invalidPersistedSessionDataResponse('messages');
   }
-  if ('kind' in result.history) {
-    switch (result.history.kind) {
+  if (page.page.history === null) return pendingSessionSnapshotResponse();
+  const history = persistedKiloSdkMessageHistorySchema.safeParse(page.page.history);
+  if (!history.success) return invalidPersistedSessionDataResponse('messages');
+  if ('kind' in history.data) {
+    switch (history.data.kind) {
       case 'too_large':
         return transcriptTooLargeResponse();
       case 'retryable_failure':
@@ -978,12 +1000,11 @@ async function persistedSessionMessagesResponse(params: {
         return invalidPersistedSessionDataResponse('messages');
     }
   }
-  const publicMessages = projectPublicStoredMessages(result.history.messages, params.kiloSessionId);
   return messagesPageResponse(
     params.url,
-    publicMessages,
-    result.history.nextCursor,
-    result.history.omittedItemCount ?? 0
+    projectPublicStoredMessages(history.data.messages, params.kiloSessionId),
+    history.data.nextCursor,
+    history.data.omittedItemCount ?? 0
   );
 }
 
@@ -1028,19 +1049,50 @@ function encodeSseComment(comment: string): Uint8Array {
   return encoder.encode(`: ${comment}\n\n`);
 }
 
+/**
+ * A dependency failure while resolving the root. The caller answers 503 so the client retries;
+ * collapsing it to `null` would report a permanent missing session.
+ */
+export class FacadeRootResolutionUnavailableError extends Error {
+  constructor(readonly code: string) {
+    super(code);
+    this.name = 'FacadeRootResolutionUnavailableError';
+  }
+}
+
 export async function defaultResolveRootSessionForKiloSession(params: {
   env: Env;
   userId: string;
   kiloSessionId: string;
   tenant?: HostedTenant;
 }): Promise<{ cloudAgentSessionId: string } | null> {
-  const lookup = { kiloUserId: params.userId, kiloSessionId: params.kiloSessionId };
-  return params.tenant
-    ? params.env.SESSION_INGEST.resolveTenantCloudAgentRootSession(
-        params.tenant.organizationId,
-        lookup
-      )
-    : params.env.SESSION_INGEST.resolveCloudAgentRootSessionForKiloSession(lookup);
+  const resolved = await resolveHostedRootSessionForKiloSession(params.env, undefined, {
+    userId: params.userId,
+    kiloSessionId: params.kiloSessionId,
+    ...(params.tenant === undefined ? {} : { organizationId: params.tenant.organizationId }),
+  });
+  if (resolved.kind === 'unavailable') {
+    throw new FacadeRootResolutionUnavailableError(resolved.code);
+  }
+  if (resolved.kind !== 'found') return null;
+  return { cloudAgentSessionId: resolved.cloudAgentSessionId };
+}
+
+type ResolveRootSession = NonNullable<KiloFacadeRequestDeps['resolveRootSessionForKiloSession']>;
+
+/** Resolves the root, mapping a transient dependency failure to a retryable 503. */
+async function resolveRootSessionForRequest(
+  resolveRoot: ResolveRootSession,
+  params: Parameters<ResolveRootSession>[0]
+): Promise<{ cloudAgentSessionId: string } | null | Response> {
+  try {
+    return await resolveRoot(params);
+  } catch (error) {
+    if (error instanceof FacadeRootResolutionUnavailableError) {
+      return facadeError(503, error.code, 'Session lookup is temporarily unavailable');
+    }
+    throw error;
+  }
 }
 
 /**
@@ -1086,12 +1138,13 @@ async function resolvePublicEventTarget(params: {
   }
   const resolveRoot =
     params.deps?.resolveRootSessionForKiloSession ?? defaultResolveRootSessionForKiloSession;
-  const root = await resolveRoot({
+  const root = await resolveRootSessionForRequest(resolveRoot, {
     env: params.env,
     userId: params.userId,
     kiloSessionId,
     tenant: params.tenant,
   });
+  if (root instanceof Response) return root;
   if (!root) {
     return missingRootKiloSessionResponse();
   }
@@ -1215,15 +1268,6 @@ async function readOwnedKiloSession(params: {
   cloudAgentSessionId: string;
   read: PersistedSessionRead;
 }): Promise<Response> {
-  if (params.read.kind === 'detail') {
-    const pendingResponse = await groupedPendingSessionDetailResponse({
-      env: params.env,
-      userId: params.userId,
-      kiloSessionId: params.kiloSessionId,
-      cloudAgentSessionId: params.cloudAgentSessionId,
-    });
-    if (pendingResponse) return pendingResponse;
-  }
   return persistedSessionReadResponse({
     env: params.env,
     userId: params.userId,
@@ -1325,7 +1369,13 @@ export async function handleKiloFacadeRequest(params: {
 
   const resolveRoot =
     deps?.resolveRootSessionForKiloSession ?? defaultResolveRootSessionForKiloSession;
-  const root = await resolveRoot({ env, userId, kiloSessionId: route.kiloSessionId, tenant });
+  const root = await resolveRootSessionForRequest(resolveRoot, {
+    env,
+    userId,
+    kiloSessionId: route.kiloSessionId,
+    tenant,
+  });
+  if (root instanceof Response) return root;
   if (!root) {
     return missingRootKiloSessionResponse();
   }
@@ -1486,12 +1536,13 @@ async function resolveNativeRouteSession(params: {
   if (!isSessionIngestKiloSessionId(kiloSessionId)) return missingRootKiloSessionResponse();
   const resolveRoot =
     params.deps?.resolveRootSessionForKiloSession ?? defaultResolveRootSessionForKiloSession;
-  const root = await resolveRoot({
+  const root = await resolveRootSessionForRequest(resolveRoot, {
     env: params.env,
     userId: params.userId,
     kiloSessionId,
     tenant: params.tenant,
   });
+  if (root instanceof Response) return root;
   if (!root) return missingRootKiloSessionResponse();
   if (!isControlSession(root.cloudAgentSessionId)) return missingRootKiloSessionResponse();
   return { kiloSessionId, cloudAgentSessionId: root.cloudAgentSessionId };
@@ -1849,13 +1900,12 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     event: PublicCloudAgentExtensionEvent;
   }): Promise<void> {
     if (input.organizationId) {
-      const sessionIngest = this.env.SESSION_INGEST;
-      if (!sessionIngest) return;
-      const resolved = await sessionIngest.resolveCloudAgentRootSessionForKiloSession({
-        kiloUserId: input.kiloUserId,
+      const resolved = await resolveHostedRootSessionForKiloSession(this.env, undefined, {
+        userId: input.kiloUserId,
         kiloSessionId: input.kiloSessionId,
       });
-      if (resolved?.cloudAgentSessionId !== input.cloudAgentSessionId) return;
+      if (resolved.kind !== 'found' || resolved.cloudAgentSessionId !== input.cloudAgentSessionId)
+        return;
     }
     this.broadcastGlobalEvent(
       { directory: publicCloudAgentDirectory(input.kiloSessionId), payload: input.event },

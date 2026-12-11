@@ -15,6 +15,7 @@ import type { Env } from '../../../src/types.js';
 
 export const TEST_SESSION_SYNC_SUMMARIES_KEY = 'test:session-sync:summaries';
 export const TEST_SESSION_SYNC_REQUESTS_KEY = 'test:session-sync:requests';
+export const TEST_SESSION_SYNC_METADATA_KEY = 'test:session-sync:metadata';
 
 type StorageLike = Pick<DurableObjectStorage, 'get' | 'put' | 'delete'>;
 
@@ -25,6 +26,44 @@ export type TestSessionSyncListRequest = {
 };
 
 const LIST_PATH = /^\/internal\/users\/[^/]+\/sessions\/list$/;
+const LOOKUP_PATH = /^\/internal\/users\/[^/]+\/sessions\/lookup$/;
+const METADATA_PATH = /^\/internal\/sessions\/([^/]+)\/metadata$/;
+const DELETE_PATH = /^\/internal\/sessions\/([^/]+)$/;
+
+/** One recorded hosted metadata update, in the order it reached the double. */
+export type TestSessionSyncMetadataRequest = {
+  sessionID: string;
+  title?: string | null;
+  status?: string | null;
+  activityAt?: number;
+};
+
+export async function readTestSessionSyncMetadata(
+  storage: StorageLike
+): Promise<TestSessionSyncMetadataRequest[]> {
+  return (
+    (await storage.get<TestSessionSyncMetadataRequest[]>(TEST_SESSION_SYNC_METADATA_KEY)) ?? []
+  );
+}
+
+function hostedSessionResponse(summary: SessionSummary) {
+  return {
+    session: {
+      sessionID: summary.sessionID,
+      tenant: summary.tenant,
+      creatorID: summary.tenant.id,
+      producerEpoch: 0,
+      hostedAllocationID: null,
+      sourceID: null,
+      retentionPolicy: 'hosted_explicit' as const,
+      cloudAgentSessionId: summary.cloudAgentSessionId,
+      createdOnPlatform: summary.createdOnPlatform,
+      title: summary.title,
+      deleted: false,
+      deletedAt: null,
+    },
+  };
+}
 
 export async function writeTestSessionSyncSummaries(
   storage: StorageLike,
@@ -40,7 +79,11 @@ export async function readTestSessionSyncRequests(
 }
 
 export function clearTestSessionSyncState(storage: StorageLike): Promise<void> {
-  return storage.delete([TEST_SESSION_SYNC_SUMMARIES_KEY, TEST_SESSION_SYNC_REQUESTS_KEY]);
+  return storage.delete([
+    TEST_SESSION_SYNC_SUMMARIES_KEY,
+    TEST_SESSION_SYNC_REQUESTS_KEY,
+    TEST_SESSION_SYNC_METADATA_KEY,
+  ]);
 }
 
 function sameTenant(left: SessionSyncTenant, right: SessionSyncTenant): boolean {
@@ -52,6 +95,61 @@ export function createTestSessionSyncDouble(storage: StorageLike): Fetcher {
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
       const url = new URL(request.url);
+      const summaries =
+        (await storage.get<SessionSummary[]>(TEST_SESSION_SYNC_SUMMARIES_KEY)) ?? [];
+      if (request.method === 'POST' && LOOKUP_PATH.test(url.pathname)) {
+        const body = (await request.json()) as {
+          sessionID?: string;
+          cloudAgentSessionId?: string;
+        };
+        const summary = summaries.find(
+          item =>
+            (body.sessionID !== undefined && item.sessionID === body.sessionID) ||
+            (body.cloudAgentSessionId !== undefined &&
+              item.cloudAgentSessionId === body.cloudAgentSessionId)
+        );
+        return Response.json(summary ?? null);
+      }
+      const metadataMatch = METADATA_PATH.exec(url.pathname);
+      if (request.method === 'PATCH' && metadataMatch?.[1]) {
+        const sessionID = decodeURIComponent(metadataMatch[1]);
+        const body = (await request.json()) as {
+          title?: string | null;
+          status?: string | null;
+          activityAt?: number;
+        };
+        const recorded = await readTestSessionSyncMetadata(storage);
+        recorded.push({ sessionID, ...body });
+        await storage.put(TEST_SESSION_SYNC_METADATA_KEY, recorded);
+        const index = summaries.findIndex(item => item.sessionID === sessionID);
+        const summary = index >= 0 ? summaries[index] : undefined;
+        if (summary === undefined) {
+          return Response.json({ error: { code: 'session_not_found' } }, { status: 404 });
+        }
+        const updated: SessionSummary = {
+          ...summary,
+          ...(body.title === undefined ? {} : { title: body.title }),
+          ...(body.status === undefined
+            ? {}
+            : { status: body.status, statusUpdatedAt: Date.now() }),
+          ...(body.activityAt === undefined ? {} : { lastActivityAt: body.activityAt }),
+        };
+        summaries[index] = updated;
+        await storage.put(TEST_SESSION_SYNC_SUMMARIES_KEY, summaries);
+        return Response.json(hostedSessionResponse(updated));
+      }
+      const deleteMatch = DELETE_PATH.exec(url.pathname);
+      if (request.method === 'DELETE' && deleteMatch?.[1]) {
+        const sessionID = decodeURIComponent(deleteMatch[1]);
+        const index = summaries.findIndex(item => item.sessionID === sessionID);
+        const summary = index >= 0 ? summaries[index] : undefined;
+        if (summary === undefined) {
+          return Response.json({ error: { code: 'session_not_found' } }, { status: 404 });
+        }
+        summaries.splice(index, 1);
+        await storage.put(TEST_SESSION_SYNC_SUMMARIES_KEY, summaries);
+        return Response.json(hostedSessionResponse(summary));
+      }
       if (request.method !== 'POST' || !LIST_PATH.test(url.pathname)) {
         return new Response('SESSION_SYNC route is not modeled by the integration test double', {
           status: 501,
@@ -67,8 +165,6 @@ export function createTestSessionSyncDouble(storage: StorageLike): Fetcher {
       const requests = await readTestSessionSyncRequests(storage);
       requests.push({ tenant: body.tenant, cloudAgentOnly: body.cloudAgentOnly === true });
       await storage.put(TEST_SESSION_SYNC_REQUESTS_KEY, requests);
-      const summaries =
-        (await storage.get<SessionSummary[]>(TEST_SESSION_SYNC_SUMMARIES_KEY)) ?? [];
       return Response.json({
         summaries: summaries.filter(summary => sameTenant(summary.tenant, body.tenant)),
         nextCursor: null,

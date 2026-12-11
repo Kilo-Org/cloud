@@ -81,11 +81,13 @@ export function notifyUserSessionEvent(
           event: notification.type,
           ...('session' in notification.data
             ? { sessionId: notification.data.session.sessionId }
-            : 'sessionId' in notification.data
-              ? { sessionId: notification.data.sessionId }
-              : 'cloudAgentSessionId' in notification.data
-                ? { sessionId: notification.data.cloudAgentSessionId }
-                : { worktreeId: notification.data.worktreeId }),
+            : notification.type === 'cloud.roster.changed'
+              ? { organizationId: notification.data.organizationId }
+              : 'sessionId' in notification.data
+                ? { sessionId: notification.data.sessionId }
+                : 'cloudAgentSessionId' in notification.data
+                  ? { sessionId: notification.data.cloudAgentSessionId }
+                  : { worktreeId: notification.data.worktreeId }),
           error: error instanceof Error ? error.message : String(error),
         });
       }

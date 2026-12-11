@@ -1,11 +1,49 @@
 import type { db } from '@kilocode/web-shared/lib/drizzle';
-import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
+import {
+  queryAccessibleCloudAgentSession,
+  queryRetiringHostedSession,
+} from '@kilocode/worker-utils/cloud-agent-session-access';
+import { lookupHostedSessionSummary } from './session-sync-summaries';
 
 /**
  * Database type for dependency injection in functions.
  * Allows passing either the primary db or a read replica.
  */
 type DrizzleDb = typeof db;
+
+/**
+ * A rowless standalone hosted chat has no manifest and no retired row. Its ownership comes from
+ * the user-scoped Session Sync summary, with the same tenant and retirement guards the Worker
+ * applies. A failed read refuses access, so a Session Sync outage never widens access.
+ */
+async function summaryOwnsSession(
+  fromDb: DrizzleDb,
+  userId: string,
+  organizationId: string | null,
+  cloudAgentSessionId: string
+): Promise<{ kiloSessionId: string } | null> {
+  const read = await lookupHostedSessionSummary(
+    { userId, organizationId },
+    { cloudAgentSessionId }
+  );
+  if (!read.ok || read.value === null) return null;
+  const summary = read.value;
+  const tenantMatches =
+    organizationId === null
+      ? summary.tenant.type === 'user' && summary.tenant.id === userId
+      : summary.tenant.type === 'organization' && summary.tenant.id === organizationId;
+  if (summary.cloudAgentSessionId !== cloudAgentSessionId || !tenantMatches) return null;
+  if (
+    await queryRetiringHostedSession(fromDb, {
+      kiloUserId: userId,
+      kiloSessionId: summary.sessionID,
+      organizationId,
+    })
+  ) {
+    return null;
+  }
+  return { kiloSessionId: summary.sessionID };
+}
 
 /**
  * Verifies that a user owns a V2 session by cloud_agent_session_id.
@@ -23,7 +61,9 @@ export async function verifyUserOwnsSessionV2ByCloudAgentId(
     expectedOrganizationId: null,
   });
 
-  return session ? { kiloSessionId: session.kiloSessionId } : null;
+  return session
+    ? { kiloSessionId: session.kiloSessionId }
+    : summaryOwnsSession(fromDb, userId, null, cloudAgentSessionId);
 }
 
 /**
@@ -50,5 +90,7 @@ export async function verifyOrgOwnsSessionV2ByCloudAgentId(
     expectedOrganizationId: organizationId,
   });
 
-  return session ? { kiloSessionId: session.kiloSessionId } : null;
+  return session
+    ? { kiloSessionId: session.kiloSessionId }
+    : summaryOwnsSession(fromDb, userId, organizationId, cloudAgentSessionId);
 }

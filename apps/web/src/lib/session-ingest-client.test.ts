@@ -17,6 +17,7 @@ import {
   fetchSessionMessagesPage,
   deleteSession,
   shareSession,
+  SessionIngestNotFoundError,
   SessionShareTooLargeError,
   SessionIngestAuthDeniedError,
   SessionIngestUnavailableError,
@@ -555,7 +556,9 @@ describe('shareSession', () => {
       statusText: 'Not Found',
     });
 
-    await expect(shareSession('ses_nonexistent', 'user_123')).rejects.toThrow('Session not found');
+    await expect(shareSession('ses_nonexistent', 'user_123')).rejects.toBeInstanceOf(
+      SessionIngestNotFoundError
+    );
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 

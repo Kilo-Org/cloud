@@ -69,11 +69,17 @@ import { projectTrpcErrorData } from '../trpc-error.js';
 import type * as LoggerModule from '../logger.js';
 import type * as BotWorkGrantModule from '../bot-work-grant.js';
 import type * as HostedLifecycleModule from '../session-sync-hosted-lifecycle.js';
+import type * as SessionAccessModule from '../session-access.js';
 
 const precreateHostedSessionMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 vi.mock('../session-sync-hosted-lifecycle.js', async importOriginal => ({
   ...(await importOriginal<typeof HostedLifecycleModule>()),
   precreateHostedSession: precreateHostedSessionMock,
+}));
+
+vi.mock('../persistence/hosted-session-ownership.js', () => ({
+  createHostedSessionOwnership: createCliSessionMock,
+  rollbackHostedSessionOwnership: deleteCliSessionMock,
 }));
 
 const {
@@ -94,13 +100,14 @@ const {
   fetchByocVercelEnrollmentMock,
   fetchByocVercelEnrollmentForUserMock,
   readSecretMock,
+  resolveCloneSourceMock,
 } = vi.hoisted(() => ({
   admitOperationMock: vi.fn(),
   settleOperationMock: vi.fn().mockResolvedValue({ settled: true }),
   markReconcilePendingMock: vi.fn().mockResolvedValue({}),
   recordOperationProgressMock: vi.fn().mockResolvedValue(undefined),
   getPgDbMock: vi.fn(),
-  createCliSessionMock: vi.fn().mockResolvedValue(undefined),
+  createCliSessionMock: vi.fn().mockResolvedValue({ status: 'ready' }),
   deleteCliSessionMock: vi.fn().mockResolvedValue(undefined),
   generateSessionIdMock: vi.fn(),
   generateKiloSessionIdMock: vi.fn(),
@@ -112,6 +119,7 @@ const {
   fetchByocVercelEnrollmentMock: vi.fn(),
   fetchByocVercelEnrollmentForUserMock: vi.fn(),
   readSecretMock: vi.fn(),
+  resolveCloneSourceMock: vi.fn(),
 }));
 
 vi.mock('../secrets.js', async importOriginal => {
@@ -126,6 +134,11 @@ vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => 
   sealRuntimeAuthorization: vi.fn(),
 }));
 vi.mock('../model-validation.js', () => ({ assertKiloModelAvailable: vi.fn() }));
+
+vi.mock('../session-access.js', async importOriginal => ({
+  ...(await importOriginal<typeof SessionAccessModule>()),
+  resolveCloneSource: resolveCloneSourceMock,
+}));
 
 const logging = vi.hoisted(() => {
   const entries: { level: string; message: string; fields: Record<string, unknown> }[] = [];
@@ -319,6 +332,9 @@ type DoStubOverrides = {
   getMessageResult?: ReturnType<typeof vi.fn>;
   recordChild?: ReturnType<typeof vi.fn>;
   authorizeChild?: ReturnType<typeof vi.fn>;
+  seedClonedHistory?: ReturnType<typeof vi.fn>;
+  hasCompletedCloneSeed?: ReturnType<typeof vi.fn>;
+  getSessionHistorySource?: ReturnType<typeof vi.fn>;
 };
 
 function makeDoStub(overrides: DoStubOverrides = {}) {
@@ -337,6 +353,9 @@ function makeDoStub(overrides: DoStubOverrides = {}) {
     authorizeChild:
       overrides.authorizeChild ??
       vi.fn().mockResolvedValue({ token: 'runtime-token', seal: 'runtime-seal' }),
+    seedClonedHistory: overrides.seedClonedHistory ?? vi.fn().mockResolvedValue({ success: true }),
+    hasCompletedCloneSeed: overrides.hasCompletedCloneSeed ?? vi.fn().mockResolvedValue(false),
+    getSessionHistorySource: overrides.getSessionHistorySource ?? vi.fn().mockResolvedValue(null),
     getMetadata:
       overrides.getMetadata ??
       vi.fn().mockResolvedValue({
@@ -404,10 +423,6 @@ function makeEnv(doStub: ReturnType<typeof makeDoStub>): Env {
     HYPERDRIVE: {
       connectionString: 'postgres://session-create-test',
     } as Env['HYPERDRIVE'],
-    SESSION_INGEST: {
-      createSessionForCloudAgent: createCliSessionMock,
-      deleteSessionForCloudAgent: deleteCliSessionMock,
-    } as unknown as Env['SESSION_INGEST'],
   } as unknown as Env;
 }
 
@@ -466,6 +481,15 @@ function expectDropWarning(procedure: string) {
     }),
   });
 }
+
+beforeEach(() => {
+  // Every describe owns its own resets; clone source reads keep one default.
+  resolveCloneSourceMock.mockReset();
+  resolveCloneSourceMock.mockResolvedValue({
+    kiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+    organizationId: null,
+  });
+});
 
 afterEach(() => {
   vi.useRealTimers();
@@ -838,6 +862,7 @@ describe('explicit sandbox session creation', () => {
     );
     const expectedBranch = `kilo/${await generateBranchSlugFromSeed(WORKSPACE_SESSION_ID)}`;
     expect(createCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({ gitBranch: expectedBranch })
     );
     expect(createdMetadata(doStub)?.workspace?.branchName).toBe(expectedBranch);
@@ -923,7 +948,8 @@ describe('explicit sandbox session creation', () => {
       // A real split prepare sends the runtime authorization seal to the Session DO.
       expect(createdRpcInput(doStub).runtimeAuthorizationSeal).toBe('runtime-seal');
       expect(deleteCliSessionMock).toHaveBeenCalledWith(
-        expect.objectContaining({ kiloUserId: USER_ID, onlyIfEmpty: true })
+        expect.anything(),
+        expect.objectContaining({ kiloUserId: USER_ID, sessionId: KILO_SESSION_ID })
       );
     }
   );
@@ -2043,7 +2069,7 @@ describe('explicit sandbox session creation', () => {
           sandboxAllocation,
         })
       );
-      expect(createCliSessionMock.mock.calls[0]?.[0]).toMatchObject({
+      expect(createCliSessionMock.mock.calls[0]?.[1]).toMatchObject({
         cloudAgentWorktreeId: WORKTREE_ID,
         cloudAgentWorktreeLocation: {
           sandboxId: metadata.workspace?.sandboxId,
@@ -3654,6 +3680,7 @@ describe('createSessionWithLedger admission ladder', () => {
       expect(result.worktreeId).toBe(WORKTREE_ID);
 
       expect(createCliSessionMock).toHaveBeenCalledWith(
+        expect.anything(),
         expect.objectContaining({
           sessionId: KILO_SESSION_ID,
           cloudAgentSessionId: WORKSPACE_SESSION_ID,
@@ -4332,6 +4359,7 @@ describe('createSessionWithLedger admission ladder', () => {
       ctx.env
     );
     expect(createCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: KILO_SESSION_ID,
         cloudAgentSessionId: CONTROL_CLOUD_AGENT_SESSION_ID,
@@ -4696,6 +4724,7 @@ describe('createSessionWithLedger admission ladder', () => {
     );
 
     expect(createCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: KILO_SESSION_ID,
         cloudAgentSessionId: SANDBOX_SESSION_ID,
@@ -4718,6 +4747,7 @@ describe('createSessionWithLedger admission ladder', () => {
     );
 
     expect(createCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: KILO_SESSION_ID,
         cloudAgentSessionId: SANDBOX_SESSION_ID,
@@ -4745,6 +4775,7 @@ describe('createSessionWithLedger admission ladder', () => {
     );
 
     expect(createCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: KILO_SESSION_ID,
         cloudAgentSessionId: SANDBOX_SESSION_ID,
@@ -4881,10 +4912,10 @@ describe('createSessionWithLedger admission ladder', () => {
       })
     );
     expect(deleteCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: KILO_SESSION_ID,
         kiloUserId: USER_ID,
-        onlyIfEmpty: true,
       })
     );
     expect(recordSessionFailureMock).toHaveBeenCalledWith(
@@ -5344,6 +5375,7 @@ describe('createSessionWithLedger admission ladder', () => {
       expect.objectContaining({ [SESSION_CREATE_WORKTREE_ENABLED_KEY]: true })
     );
     expect(createCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         cloudAgentSessionId: SANDBOX_SESSION_ID,
         createdOnPlatform: 'cloud-agent-web',
@@ -6562,6 +6594,7 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
       const expectedBranch = branch ?? generatedBranch;
       expect(createdMetadata(stub)?.workspace?.branchName).toBe(expectedBranch);
       expect(createCliSessionMock).toHaveBeenCalledWith(
+        expect.anything(),
         expect.objectContaining({ gitBranch: expectedBranch })
       );
 
@@ -6579,7 +6612,7 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
         expectedBranch,
       ]);
       expect(createCliSessionMock).toHaveBeenCalledTimes(ownershipExists ? 1 : 2);
-      for (const [ownership] of createCliSessionMock.mock.calls) {
+      for (const [, ownership] of createCliSessionMock.mock.calls) {
         expect(ownership.gitBranch).toBe(expectedBranch);
       }
       expect(generateSessionIdMock).toHaveBeenCalledOnce();
@@ -6638,6 +6671,7 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
       expect(createCliSessionMock).toHaveBeenCalledTimes(ownershipExists ? 0 : 1);
       if (!ownershipExists) {
         expect(createCliSessionMock).toHaveBeenCalledWith(
+          expect.anything(),
           expect.objectContaining({ gitBranch: generatedBranch })
         );
       }
@@ -7203,6 +7237,7 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
       expect(createCliSessionMock).toHaveBeenCalledTimes(ownershipExists ? 0 : 1);
       if (!ownershipExists) {
         expect(createCliSessionMock).toHaveBeenCalledWith(
+          expect.anything(),
           expect.objectContaining({
             sessionId: KILO_SESSION_ID,
             cloudAgentSessionId: WORKSPACE_SESSION_ID,
@@ -7230,36 +7265,6 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
       expect(storedProgress[SESSION_CREATE_FINALIZATION_VERSION_KEY]).toBeUndefined();
     }
   );
-
-  it('surfaces SERVICE_UNAVAILABLE session_clone_unavailable when the worktree resume ingest resolves without an acknowledgement', async () => {
-    const input = request();
-    const doStub = makeDoStub({ getMetadata: vi.fn().mockResolvedValue(null) });
-    const ctx = context(doStub);
-    admitOperationMock.mockResolvedValueOnce({
-      admission: 'duplicate_reconcile_pending',
-      row: makeLedgerRow({
-        status: 'reconcile_pending',
-        canonical_result: await canonicalProgress(input, {
-          [SESSION_CREATE_WORKTREE_ENABLED_KEY]: true,
-        }),
-      }),
-    });
-    // Ownership row absent: the worktree resume re-issues the ingest create,
-    // and a worker without acknowledgement support resolves to undefined.
-    getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
-    createCliSessionMock.mockResolvedValueOnce(undefined);
-
-    await expect(runCreate(ctx, input)).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'session_clone_unavailable',
-    });
-
-    expect(deleteCliSessionMock).not.toHaveBeenCalled();
-    expect(markReconcilePendingMock).toHaveBeenCalledWith(expect.any(Object), { rowId: ROW_ID });
-    expect(settleOperationMock).not.toHaveBeenCalled();
-    expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
-    expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
-  });
 
   it('resumes an ownership-absent continuation clone with the worktree placement', async () => {
     const input = request({
@@ -7295,6 +7300,7 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
     // The clone resume now sends the worktree id and location it previously
     // omitted, plus the copied source title.
     expect(createCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         cloneFromKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
         cloudAgentWorktreeId: WORKTREE_ID,
@@ -7305,7 +7311,7 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
     expect(createdMetadata(doStub)).toMatchObject({ continuation: true });
   });
 
-  it('registers a continuation clone resume without an initial turn and without re-cloning', async () => {
+  it('repeats the idempotent clone seed before a resumed registration', async () => {
     const input = request({
       initialTurn: undefined,
       clone: { cloneFromKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
@@ -7335,13 +7341,297 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
       worktreeId: WORKTREE_ID,
       replayed: true,
     });
-    // A clone-only continuation never re-clones and never admits an initial turn.
+    // A clone-only continuation never recreates ownership and never admits an initial turn, but
+    // it repeats the idempotent seed before registration so a lost copy is restored.
     expect(createCliSessionMock).not.toHaveBeenCalled();
     expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+    expect(doStub.seedClonedHistory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        destinationKiloSessionId: KILO_SESSION_ID,
+        sourceKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+        directory: expect.any(String),
+      })
+    );
+    expect(doStub.seedClonedHistory.mock.invocationCallOrder[0]).toBeLessThan(
+      doStub.registerSessionFromMetadata.mock.invocationCallOrder[0] ?? Infinity
+    );
     expect(createdMetadata(doStub)).toMatchObject({
       continuation: true,
       clone: { cloneFromKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
     });
+  });
+
+  it('keeps a registered clone destination when a lost reply retry cannot read the source', async () => {
+    const input = request({
+      initialTurn: undefined,
+      clone: { cloneFromKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
+      options: {
+        operationKey: OPERATION_KEY,
+        createdOnPlatform: 'agent-manager',
+        clientProvenance: 'agent-manager',
+        workspaceContinuation: true,
+      },
+    });
+    // The registration committed; only its reply was lost. The source is now unreadable.
+    const doStub = makeDoStub({
+      getMetadata: vi.fn().mockResolvedValue({ identity: { sessionId: SANDBOX_SESSION_ID } }),
+    });
+    const ctx = context(doStub);
+    const storedProgress = await canonicalProgress(input, {
+      [SESSION_CREATE_WORKTREE_ENABLED_KEY]: true,
+    });
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_reconcile_pending',
+      row: makeLedgerRow({ status: 'reconcile_pending', canonical_result: storedProgress }),
+    });
+    // No legacy ownership row: the retry takes the clone resume path.
+    getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
+    resolveCloneSourceMock.mockResolvedValueOnce(null);
+
+    await expect(runCreate(ctx, input)).resolves.toEqual({
+      cloudAgentSessionId: WORKSPACE_SESSION_ID,
+      kiloSessionId: KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
+      replayed: true,
+    });
+    expect(resolveCloneSourceMock).not.toHaveBeenCalled();
+    expect(doStub.seedClonedHistory).not.toHaveBeenCalled();
+    // The committed workspace membership is preserved.
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    expect(settleOperationMock).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({ status: 'completed', outcomeCode: 'ok' })
+    );
+  });
+
+  it('does not read the source when the destination seed already completed', async () => {
+    const input = request({
+      initialTurn: undefined,
+      clone: { cloneFromKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
+      options: {
+        operationKey: OPERATION_KEY,
+        createdOnPlatform: 'agent-manager',
+        clientProvenance: 'agent-manager',
+        workspaceContinuation: true,
+      },
+    });
+    // The seed completed; the registration did not. The source is no longer readable.
+    const doStub = makeDoStub({
+      getMetadata: vi.fn().mockResolvedValue(null),
+      hasCompletedCloneSeed: vi.fn().mockResolvedValue(true),
+    });
+    const ctx = context(doStub);
+    const storedProgress = await canonicalProgress(input, {
+      [SESSION_CREATE_WORKTREE_ENABLED_KEY]: true,
+    });
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_reconcile_pending',
+      row: makeLedgerRow({ status: 'reconcile_pending', canonical_result: storedProgress }),
+    });
+    getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
+    resolveCloneSourceMock.mockResolvedValueOnce(null);
+
+    await expect(runCreate(ctx, input)).resolves.toEqual({
+      cloudAgentSessionId: WORKSPACE_SESSION_ID,
+      kiloSessionId: KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
+      replayed: true,
+    });
+    expect(doStub.hasCompletedCloneSeed).toHaveBeenCalledWith(KILO_SESSION_ID);
+    expect(resolveCloneSourceMock).not.toHaveBeenCalled();
+    expect(doStub.seedClonedHistory).not.toHaveBeenCalled();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a resolver outage retryable and recovers the same key with the recorded destination', async () => {
+    const input = request({
+      initialTurn: undefined,
+      clone: { cloneFromKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
+      options: {
+        operationKey: OPERATION_KEY,
+        createdOnPlatform: 'agent-manager',
+        clientProvenance: 'agent-manager',
+        workspaceContinuation: true,
+      },
+    });
+    resolveCloneSourceMock.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session access is temporarily unavailable',
+      })
+    );
+    const doStub = makeDoStub({ getMetadata: vi.fn().mockResolvedValue(null) });
+    const ctx = context(doStub);
+
+    await expect(runCreate(ctx, input)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Session access is temporarily unavailable',
+    });
+    // The row stays retryable instead of settling failed, and the unregistered ownership is
+    // rolled back.
+    expect(markReconcilePendingMock).toHaveBeenCalled();
+    expect(settleOperationMock).not.toHaveBeenCalled();
+    expect(deleteCliSessionMock).toHaveBeenCalledTimes(1);
+
+    // The same key resumes the recorded destination after the resolver recovers.
+    const storedProgress = await canonicalProgress(input, {
+      [SESSION_CREATE_WORKTREE_ENABLED_KEY]: true,
+    });
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_reconcile_pending',
+      row: makeLedgerRow({ status: 'reconcile_pending', canonical_result: storedProgress }),
+    });
+    getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
+    const retryStub = makeDoStub({ getMetadata: vi.fn().mockResolvedValue(null) });
+    const retryCtx = context(retryStub);
+
+    await expect(runCreate(retryCtx, input)).resolves.toEqual({
+      cloudAgentSessionId: WORKSPACE_SESSION_ID,
+      kiloSessionId: KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
+      replayed: true,
+    });
+    expect(resolveCloneSourceMock).toHaveBeenCalledTimes(2);
+    expect(retryStub.seedClonedHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ destinationKiloSessionId: KILO_SESSION_ID })
+    );
+    expect(deleteCliSessionMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a resolver outage on a resumed clone retryable', async () => {
+    const input = request({
+      initialTurn: undefined,
+      clone: { cloneFromKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
+      options: {
+        operationKey: OPERATION_KEY,
+        createdOnPlatform: 'agent-manager',
+        clientProvenance: 'agent-manager',
+        workspaceContinuation: true,
+      },
+    });
+    const storedProgress = await canonicalProgress(input, {
+      [SESSION_CREATE_WORKTREE_ENABLED_KEY]: true,
+    });
+    resolveCloneSourceMock.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session access is temporarily unavailable',
+      })
+    );
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_reconcile_pending',
+      row: makeLedgerRow({ status: 'reconcile_pending', canonical_result: storedProgress }),
+    });
+    getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
+    const doStub = makeDoStub({ getMetadata: vi.fn().mockResolvedValue(null) });
+    const ctx = context(doStub);
+
+    await expect(runCreate(ctx, input)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(markReconcilePendingMock).toHaveBeenCalled();
+    expect(settleOperationMock).not.toHaveBeenCalled();
+    expect(deleteCliSessionMock).toHaveBeenCalledTimes(1);
+
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_reconcile_pending',
+      row: makeLedgerRow({ status: 'reconcile_pending', canonical_result: storedProgress }),
+    });
+    getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
+    const retryStub = makeDoStub({ getMetadata: vi.fn().mockResolvedValue(null) });
+
+    await expect(runCreate(context(retryStub), input)).resolves.toEqual({
+      cloudAgentSessionId: WORKSPACE_SESSION_ID,
+      kiloSessionId: KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
+      replayed: true,
+    });
+    expect(resolveCloneSourceMock).toHaveBeenCalledTimes(2);
+    expect(retryStub.seedClonedHistory).toHaveBeenCalled();
+  });
+
+  it('recovers a returned clone outage on the same key with the recorded destination', async () => {
+    const input = request({
+      initialTurn: undefined,
+      clone: { cloneFromKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
+      options: {
+        operationKey: OPERATION_KEY,
+        createdOnPlatform: 'agent-manager',
+        clientProvenance: 'agent-manager',
+        workspaceContinuation: true,
+      },
+    });
+    const doStub = makeDoStub({
+      seedClonedHistory: vi
+        .fn()
+        .mockResolvedValue({ success: false, error: 'session_clone_unavailable' }),
+    });
+    const ctx = context(doStub);
+
+    await expect(runCreate(ctx, input)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'session_clone_unavailable',
+    });
+    expect(markReconcilePendingMock).toHaveBeenCalled();
+    expect(settleOperationMock).not.toHaveBeenCalled();
+    expect(deleteCliSessionMock).toHaveBeenCalledTimes(1);
+
+    const storedProgress = await canonicalProgress(input, {
+      [SESSION_CREATE_WORKTREE_ENABLED_KEY]: true,
+    });
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_reconcile_pending',
+      row: makeLedgerRow({ status: 'reconcile_pending', canonical_result: storedProgress }),
+    });
+    getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
+    const retryStub = makeDoStub({ getMetadata: vi.fn().mockResolvedValue(null) });
+
+    await expect(runCreate(context(retryStub), input)).resolves.toEqual({
+      cloudAgentSessionId: WORKSPACE_SESSION_ID,
+      kiloSessionId: KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
+      replayed: true,
+    });
+    expect(retryStub.seedClonedHistory).toHaveBeenCalled();
+  });
+
+  it('refuses a native clone source whose organization access was revoked', async () => {
+    const input = request({
+      initialTurn: undefined,
+      clone: { cloneFromKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
+      options: {
+        operationKey: OPERATION_KEY,
+        createdOnPlatform: 'agent-manager',
+        clientProvenance: 'agent-manager',
+        workspaceContinuation: true,
+      },
+    });
+    const doStub = makeDoStub({ getMetadata: vi.fn().mockResolvedValue(null) });
+    const ctx = context(doStub);
+    const storedProgress = await canonicalProgress(input, {
+      [SESSION_CREATE_WORKTREE_ENABLED_KEY]: true,
+    });
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_reconcile_pending',
+      row: makeLedgerRow({ status: 'reconcile_pending', canonical_result: storedProgress }),
+    });
+    getPgDbMock.mockReturnValue(makeDb([[ownershipRow()], [{ email: 'test@example.com' }]]));
+    // A source the user still owns but can no longer read is refused before the DO read.
+    resolveCloneSourceMock.mockResolvedValueOnce(null);
+
+    await expect(runCreate(ctx, input)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'source_access_denied',
+    });
+    expect(doStub.getSessionHistorySource).not.toHaveBeenCalled();
+    expect(doStub.seedClonedHistory).not.toHaveBeenCalled();
+    expect(deleteCliSessionMock).toHaveBeenCalled();
+    // A definitive denial is terminal, not a retryable transport failure.
+    expect(settleOperationMock).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({ status: 'failed' })
+    );
+    expect(markReconcilePendingMock).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -8219,6 +8509,7 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
     const result = await runCreate(ctx, cloneRequest());
 
     expect(createCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: KILO_SESSION_ID,
         cloudAgentSessionId: SANDBOX_SESSION_ID,
@@ -8258,6 +8549,7 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
     );
 
     expect(createCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: KILO_SESSION_ID,
         cloudAgentSessionId: SANDBOX_SESSION_ID,
@@ -8272,6 +8564,144 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
       cloneFromKiloSessionId: SOURCE_KILO_SESSION_ID,
       cloneUpToMessageId: cut,
     });
+  });
+
+  it('refuses a clone source outside the destination tenant before reading it', async () => {
+    const organizationId = 'org-clone-tenant';
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'admitted',
+      row: makeLedgerRow({ organization_id: organizationId }),
+    });
+    resolveCloneSourceMock.mockResolvedValueOnce(null);
+    const doStub = makeDoStub();
+    const ctx = makeContext(doStub);
+
+    await expect(
+      runCreate(
+        ctx,
+        makeRequest({
+          initialTurn: undefined,
+          clone: { cloneFromKiloSessionId: SOURCE_KILO_SESSION_ID },
+          options: { operationKey: OPERATION_KEY, kilocodeOrganizationId: organizationId },
+        })
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'source_access_denied' });
+    expect(resolveCloneSourceMock).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      expect.objectContaining({
+        kiloUserId: USER_ID,
+        kiloSessionId: SOURCE_KILO_SESSION_ID,
+        organizationId,
+      })
+    );
+    expect(doStub.seedClonedHistory).not.toHaveBeenCalled();
+    expect(deleteCliSessionMock).toHaveBeenCalled();
+    // A definitive denial is terminal, not a retryable transport failure.
+    expect(settleOperationMock).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({ status: 'failed' })
+    );
+    expect(markReconcilePendingMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a clone seed transport failure retryable', async () => {
+    const doStub = makeDoStub({
+      seedClonedHistory: vi.fn().mockRejectedValue(new Error('Network connection lost')),
+    });
+    const ctx = makeContext(doStub);
+
+    await expect(runCreate(ctx, cloneRequest())).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'session_clone_unavailable',
+    });
+    expect(markReconcilePendingMock).toHaveBeenCalled();
+    expect(settleOperationMock).not.toHaveBeenCalled();
+    expect(deleteCliSessionMock).toHaveBeenCalled();
+  });
+
+  it('treats a failed source-format probe as retryable, not legacy history', async () => {
+    const sourceCloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
+    resolveCloneSourceMock.mockResolvedValueOnce({
+      kiloSessionId: SOURCE_KILO_SESSION_ID,
+      organizationId: null,
+      cloudAgentSessionId: sourceCloudAgentSessionId,
+    });
+    const doStub = makeDoStub({
+      getSessionHistorySource: vi.fn().mockRejectedValue(new Error('source DO unavailable')),
+    });
+    const ctx = makeContext(doStub);
+
+    await expect(runCreate(ctx, cloneRequest())).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'session_clone_unavailable',
+    });
+    expect(doStub.seedClonedHistory).not.toHaveBeenCalled();
+    expect(markReconcilePendingMock).toHaveBeenCalled();
+    expect(settleOperationMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a seed-marker probe failure retryable', async () => {
+    const doStub = makeDoStub({
+      hasCompletedCloneSeed: vi.fn().mockRejectedValue(new Error('destination DO unavailable')),
+    });
+    const ctx = makeContext(doStub);
+
+    await expect(runCreate(ctx, cloneRequest())).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'session_clone_unavailable',
+    });
+    expect(resolveCloneSourceMock).not.toHaveBeenCalled();
+    expect(doStub.seedClonedHistory).not.toHaveBeenCalled();
+    expect(markReconcilePendingMock).toHaveBeenCalled();
+    expect(settleOperationMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps an invalid clone source terminal', async () => {
+    const doStub = makeDoStub({
+      seedClonedHistory: vi
+        .fn()
+        .mockResolvedValue({ success: false, error: 'session_clone_invalid_source' }),
+    });
+    const ctx = makeContext(doStub);
+
+    await expect(runCreate(ctx, cloneRequest())).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'session_clone_invalid_source',
+    });
+    expect(markReconcilePendingMock).not.toHaveBeenCalled();
+    expect(settleOperationMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'failed' })
+    );
+  });
+
+  it('clones a standalone hosted chat resolved from its Session Sync summary', async () => {
+    const sourceCloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
+    // No cli_sessions_v2 row and no workspace manifest: the user-scoped Session Sync summary
+    // is the source's authority.
+    resolveCloneSourceMock.mockResolvedValueOnce({
+      kiloSessionId: SOURCE_KILO_SESSION_ID,
+      organizationId: null,
+      cloudAgentSessionId: sourceCloudAgentSessionId,
+    });
+    const doStub = makeDoStub({
+      getSessionHistorySource: vi.fn().mockResolvedValue('v2'),
+    });
+    const ctx = makeContext(doStub);
+
+    await expect(runCreate(ctx, cloneRequest())).resolves.toEqual({
+      cloudAgentSessionId: SANDBOX_SESSION_ID,
+      kiloSessionId: KILO_SESSION_ID,
+    });
+    expect(doStub.getSessionHistorySource).toHaveBeenCalledWith(SOURCE_KILO_SESSION_ID);
+    expect(doStub.seedClonedHistory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceKiloSessionId: SOURCE_KILO_SESSION_ID,
+        sourceCloudAgentSessionId,
+        destinationKiloSessionId: KILO_SESSION_ID,
+      })
+    );
   });
 
   it('registers a clone-only workspace session on the sandbox-session namespace', async () => {
@@ -8293,7 +8723,8 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
     expect(generateSessionIdMock).toHaveBeenCalledWith();
 
     expect(sandboxSessionIdFromName).toHaveBeenCalledWith(`${USER_ID}:${WORKSPACE_SESSION_ID}`);
-    expect(sandboxSessionGet).toHaveBeenCalledTimes(1);
+    // The clone seed addresses the destination once before the registration does.
+    expect(sandboxSessionGet).toHaveBeenCalledTimes(2);
     expect(doStub.registerSessionFromMetadata.mock.calls.length).toBe(1);
     expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
     // A browser continuation clones a read-only session, so the wrapper must
@@ -8517,7 +8948,8 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
       generatedBranch: `kilo/${await generateBranchSlugFromSeed(CONTROL_CLOUD_AGENT_SESSION_ID)}`,
       sandboxAllocation: 'vercel-small',
     });
-    expect(getControlSession).toHaveBeenCalledOnce();
+    // The clone seed addresses the destination once before the registration does.
+    expect(getControlSession).toHaveBeenCalledTimes(2);
     expect(doStub.registerSessionFromMetadata).toHaveBeenCalledWith(
       expect.objectContaining({
         metadata: expect.objectContaining({
@@ -8603,14 +9035,14 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
     expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
   });
 
-  it('surfaces BAD_REQUEST session_clone_failed when the clone is rejected', async () => {
-    createCliSessionMock.mockResolvedValue({ status: 'rejected', code: 'source_access_denied' });
+  it('surfaces CONFLICT when the ownership write refuses the destination', async () => {
+    createCliSessionMock.mockResolvedValue({ status: 'rejected', code: 'destination_conflict' });
     const doStub = makeDoStub();
     const ctx = makeContext(doStub);
 
     await expect(runCreate(ctx, cloneRequest())).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: 'source_access_denied',
+      code: 'CONFLICT',
+      message: 'destination_conflict',
     });
 
     expect(settleOperationMock).toHaveBeenCalledWith(
@@ -8618,46 +9050,11 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
       expect.objectContaining({
         rowId: ROW_ID,
         status: 'failed',
-        outcomeCode: 'session_clone_failed',
+        outcomeCode: 'destination_conflict',
       })
     );
     expect(markReconcilePendingMock).not.toHaveBeenCalled();
     expect(deleteCliSessionMock).not.toHaveBeenCalled();
-  });
-
-  it('surfaces SERVICE_UNAVAILABLE session_clone_unavailable when the ingest sends no acknowledgement', async () => {
-    createCliSessionMock.mockResolvedValue(undefined);
-    const doStub = makeDoStub();
-    const ctx = makeContext(doStub);
-
-    await expect(runCreate(ctx, cloneRequest())).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'session_clone_unavailable',
-    });
-
-    expect(markReconcilePendingMock).toHaveBeenCalledWith(expect.any(Object), { rowId: ROW_ID });
-    expect(settleOperationMock).not.toHaveBeenCalled();
-    expect(deleteCliSessionMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: KILO_SESSION_ID,
-        kiloUserId: USER_ID,
-        onlyIfEmpty: true,
-      })
-    );
-  });
-
-  it('surfaces CONFLICT creation_in_progress when the clone is in progress', async () => {
-    createCliSessionMock.mockResolvedValue({ status: 'in_progress' });
-    const doStub = makeDoStub();
-    const ctx = makeContext(doStub);
-
-    await expect(runCreate(ctx, cloneRequest())).rejects.toMatchObject({
-      code: 'CONFLICT',
-      message: 'creation_in_progress',
-    });
-
-    expect(markReconcilePendingMock).toHaveBeenCalledWith(expect.any(Object), { rowId: ROW_ID });
-    expect(settleOperationMock).not.toHaveBeenCalled();
   });
 
   it('routes a thrown clone ingest outcome through reconcile-pending and rethrows the raw error', async () => {
@@ -8685,6 +9082,7 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
     await expect(runCreate(ctx)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
 
     expect(createCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: KILO_SESSION_ID,
         cloudAgentSessionId: SANDBOX_SESSION_ID,
@@ -8694,15 +9092,15 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
       })
     );
     expect(deleteCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: KILO_SESSION_ID,
         kiloUserId: USER_ID,
-        onlyIfEmpty: true,
       })
     );
   });
 
-  it('rolls back a clone with a matching-source delete when the DO rejects registration', async () => {
+  it('rolls back the hosted ownership when the DO rejects registration', async () => {
     createCliSessionMock.mockResolvedValue({
       status: 'ready',
       clone: { sessionId: KILO_SESSION_ID, copiedItemCount: 1 },
@@ -8721,10 +9119,10 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
     });
 
     expect(deleteCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: KILO_SESSION_ID,
         kiloUserId: USER_ID,
-        cloneSourceSessionId: SOURCE_KILO_SESSION_ID,
       })
     );
   });
@@ -8974,6 +9372,7 @@ describe('createSessionWithLedger clone reconciliation', () => {
     const result = await runCreate(ctx, request);
 
     expect(createCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: KILO_SESSION_ID,
         cloudAgentSessionId: SANDBOX_SESSION_ID,
@@ -9191,6 +9590,7 @@ describe('createSessionWithLedger clone reconciliation', () => {
     const result = await runCreate(ctx, request);
 
     expect(createCliSessionMock).toHaveBeenLastCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: KILO_SESSION_ID,
         cloudAgentSessionId: SANDBOX_SESSION_ID,
@@ -9221,36 +9621,10 @@ describe('createSessionWithLedger clone reconciliation', () => {
     expect(createdMetadata(doStub)?.workspace?.branchName).toBe(
       `kilo/${await generateBranchSlugFromSeed(SANDBOX_SESSION_ID)}`
     );
-    expect(createCliSessionMock.mock.calls.map(([input]) => input.gitBranch)).toEqual([
+    expect(createCliSessionMock.mock.calls.map(([, input]) => input.gitBranch)).toEqual([
       createdMetadata(doStub)?.workspace?.branchName,
       createdMetadata(doStub)?.workspace?.branchName,
     ]);
-  });
-
-  it('surfaces SERVICE_UNAVAILABLE session_clone_unavailable when the resume ingest sends no acknowledgement', async () => {
-    const request = cloneRequest();
-    admitOperationMock.mockResolvedValueOnce({
-      admission: 'takeover',
-      row: await cloneRow(),
-    });
-    createCliSessionMock.mockResolvedValue(undefined);
-    getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
-    const doStub = makeDoStub();
-    const ctx = makeContext(doStub);
-
-    await expect(runCreate(ctx, request)).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'session_clone_unavailable',
-    });
-
-    expect(deleteCliSessionMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: KILO_SESSION_ID,
-        kiloUserId: USER_ID,
-        onlyIfEmpty: true,
-      })
-    );
-    expect(markReconcilePendingMock).toHaveBeenCalledWith(expect.any(Object), { rowId: ROW_ID });
   });
 
   it('tombstones a rejected clone so the next same-key retry allocates fresh IDs', async () => {
@@ -9266,14 +9640,14 @@ describe('createSessionWithLedger clone reconciliation', () => {
     });
     createCliSessionMock.mockResolvedValueOnce({
       status: 'rejected',
-      code: 'source_access_denied',
+      code: 'destination_conflict',
     });
     settleOperationMock.mockRejectedValueOnce(new Error('ledger db unavailable'));
     getPgDbMock.mockReturnValue(makeDb([[{ email: 'test@example.com' }]]));
 
     await expect(runCreate(ctx, request)).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: 'source_access_denied',
+      code: 'CONFLICT',
+      message: 'destination_conflict',
     });
 
     expect(recordOperationProgressMock).toHaveBeenCalledWith(expect.any(Object), ROW_ID, {
@@ -9306,6 +9680,7 @@ describe('createSessionWithLedger clone reconciliation', () => {
     const result = await runCreate(ctx, request);
 
     expect(createCliSessionMock).toHaveBeenLastCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: FRESH_KILO_ID,
         cloudAgentSessionId: FRESH_CLOUD_ID,
@@ -9348,16 +9723,17 @@ describe('createSessionWithLedger clone reconciliation', () => {
     });
     createCliSessionMock.mockResolvedValueOnce({
       status: 'rejected',
-      code: 'source_access_denied',
+      code: 'destination_conflict',
     });
     getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
 
     await expect(runCreate(ctx, request)).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: 'source_access_denied',
+      code: 'CONFLICT',
+      message: 'destination_conflict',
     });
 
     expect(createCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: KILO_SESSION_ID,
         cloudAgentSessionId: SANDBOX_SESSION_ID,
@@ -9397,6 +9773,7 @@ describe('createSessionWithLedger clone reconciliation', () => {
     const result = await runCreate(ctx, request);
 
     expect(createCliSessionMock).toHaveBeenLastCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: FRESH_KILO_ID,
         cloudAgentSessionId: FRESH_CLOUD_ID,
@@ -9523,6 +9900,7 @@ describe('createSessionWithLedger non-clone rejection', () => {
     const result = await runCreate(ctx, request);
 
     expect(createCliSessionMock).toHaveBeenLastCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: FRESH_KILO_ID,
         cloudAgentSessionId: FRESH_CLOUD_ID,

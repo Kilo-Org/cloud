@@ -1,4 +1,3 @@
-import { containedKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { RuntimeProxyAttestationAudience } from '@kilocode/worker-utils/runtime-proxy-attestation';
 
 export type RuntimeCredentialProxyTargets = {
@@ -20,11 +19,6 @@ type ResolveRuntimeCredentialProxyRouteInput = {
   contentType?: string | null;
   bodyText?: string;
 };
-
-type ResolveRuntimeCredentialProxyScopedV2Input = Omit<
-  ResolveRuntimeCredentialProxyRouteInput,
-  'kiloSessionId'
->;
 
 const ID = /^[A-Za-z0-9_-]{1,256}$/;
 const ORGANIZATION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -258,218 +252,6 @@ function providerTargetUrl(base: string, path: string, search: string): URL | nu
   return targetUrl(base, path, search);
 }
 
-function hasAuthorizedSessionBody(input: ResolveRuntimeCredentialProxyRouteInput): boolean {
-  if (input.contentType?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json')
-    return false;
-  if (input.bodyText === undefined || input.bodyText.length > 8192) return false;
-  try {
-    const body: unknown = JSON.parse(input.bodyText);
-    if (typeof body !== 'object' || body === null || Array.isArray(body)) return false;
-    const sessionId = (body as Record<string, unknown>).sessionId;
-    return (
-      Object.keys(body).length === 1 &&
-      typeof sessionId === 'string' &&
-      ID.test(sessionId) &&
-      sessionId === input.kiloSessionId
-    );
-  } catch {
-    return false;
-  }
-}
-
-function isAllowedIngestRoute(
-  input: ResolveRuntimeCredentialProxyRouteInput,
-  path: string
-): boolean {
-  if (path === '/api/session') return input.method === 'POST' && hasAuthorizedSessionBody(input);
-  const match = /^\/api\/session\/([A-Za-z0-9_-]+)\/(export|ingest|title)$/.exec(path);
-  if (!match || match[1] !== input.kiloSessionId) return false;
-  return (
-    (match[2] === 'export' && input.method === 'GET') ||
-    (match[2] !== 'export' && input.method === 'POST')
-  );
-}
-
-function parseScopeCreateBody(input: {
-  contentType?: string | null;
-  bodyText?: string;
-}): Record<string, unknown> | null {
-  if (
-    input.contentType?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json' ||
-    input.bodyText === undefined ||
-    input.bodyText.length > 8192
-  ) {
-    return null;
-  }
-  try {
-    const body: unknown = JSON.parse(input.bodyText);
-    if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
-    const values = body as Record<string, unknown>;
-    if (Object.keys(values).some(key => key !== 'sessionId' && key !== 'parentSessionId'))
-      return null;
-    return values;
-  } catch {
-    return null;
-  }
-}
-
-export function resolveRuntimeCredentialProxyScopedIngestRoute(
-  input: ResolveRuntimeCredentialProxyRouteInput
-): URL | null {
-  if (
-    input.route !== 'ingest' ||
-    input.method !== 'POST' ||
-    !containedKiloSessionIdSchema.safeParse(input.kiloSessionId).success ||
-    (input.organizationId !== undefined && !ORGANIZATION_ID.test(input.organizationId))
-  ) {
-    return null;
-  }
-  const path = safePathname(input.pathname);
-  if (!path) return null;
-  let sessionId: unknown;
-  if (path === '/api/session') {
-    const values = parseScopeCreateBody(input);
-    if (values === null) return null;
-    if (
-      values.parentSessionId !== undefined &&
-      !containedKiloSessionIdSchema.safeParse(values.parentSessionId).success
-    ) {
-      return null;
-    }
-    sessionId = values.sessionId;
-  } else {
-    sessionId = /^\/api\/session\/([A-Za-z0-9_-]+)\/ingest$/.exec(path)?.[1];
-  }
-  if (
-    sessionId === input.kiloSessionId ||
-    !containedKiloSessionIdSchema.safeParse(sessionId).success
-  ) {
-    return null;
-  }
-  return targetUrl(input.targets.sessionIngestBaseUrl, path, input.search);
-}
-
-/**
- * Resolves the v2 forwarding target for a child session-scope request on an
- * adopted scope handle. This function only selects the forwarding path: it
- * checks the shape of the path id and the allowed method, and it makes no
- * membership decision. session-ingest authorizes every v2 create, ingest,
- * export and title request and answers 404 or 409 for an id outside the
- * asserted scope; see `resolveRuntimeCredentialProxyScopeIngestRoute` for the
- * enforcing functions.
- */
-export function resolveRuntimeCredentialProxyScopedV2IngestRoute(
-  input: ResolveRuntimeCredentialProxyScopedV2Input
-): URL | null {
-  if (input.route !== 'ingest') return null;
-  const path = safePathname(input.pathname);
-  if (!path) return null;
-
-  if (path === '/api/session') {
-    if (input.method !== 'POST') return null;
-    const values = parseScopeCreateBody(input);
-    if (values === null) return null;
-    if (
-      !containedKiloSessionIdSchema.safeParse(values.sessionId).success ||
-      !containedKiloSessionIdSchema.safeParse(values.parentSessionId).success
-    ) {
-      return null;
-    }
-    return targetUrl(input.targets.sessionIngestBaseUrl, path, input.search);
-  }
-
-  const match = /^\/api\/session\/([A-Za-z0-9_-]+)\/(ingest|export|title)$/.exec(path);
-  if (!match?.[1] || !match[2]) return null;
-  if (!containedKiloSessionIdSchema.safeParse(match[1]).success) return null;
-  const methodAllowed =
-    (match[2] === 'ingest' && input.method === 'POST') ||
-    (match[2] === 'export' && input.method === 'GET') ||
-    (match[2] === 'title' && input.method === 'POST');
-  if (!methodAllowed) return null;
-  return targetUrl(input.targets.sessionIngestBaseUrl, path, input.search);
-}
-
-/**
- * Decides, for one adopted scope handle, whether an ingest-plane request is a
- * member-root request served on the public path or a child candidate forwarded
- * as a v2 assertion. This is the single owner of the forwarding-path decision:
- * the caller passes the current member roots and receives either the public
- * URL or the scoped URL. A `{sessionId}`-only create whose id is a current
- * member root stays public; every other create needs a `parentSessionId` and
- * goes scoped.
- *
- * The forwarding path is not an authorization decision. session-ingest owns
- * scope membership for every v2 create, ingest, export and title request:
- *
- * - ingest, export and title: `resolveScopedChildSession` authorizes the path
- *   id, and the routes answer 404 `session_not_found` when it refuses.
- * - create: `resolveScopedCreateParent` authorizes the body's
- *   `parentSessionId`, and the route answers 409 `session_scope_conflict` when
- *   it refuses.
- *
- * Both functions live in
- * `services/session-ingest/src/services/cloud-agent-worktree-scope.ts` and
- * accept an id only with the same owner, organization and worktree. A non-root
- * id must also have an ancestry that reaches an asserted member root, and a
- * root id must itself be an asserted member root. The routes in
- * `services/session-ingest/src/routes/cloud-agent-session-scope.ts` use both.
- */
-export function resolveRuntimeCredentialProxyScopeIngestRoute(input: {
-  targets: RuntimeCredentialProxyTargets;
-  route: RuntimeCredentialProxyRoute;
-  method: string;
-  pathname: string;
-  search: string;
-  memberRootKiloSessionIds: readonly string[];
-  organizationId?: string;
-  contentType?: string | null;
-  bodyText?: string;
-}): { kind: 'public'; upstream: URL } | { kind: 'scoped'; upstream: URL } | null {
-  if (input.route !== 'ingest') return null;
-  const path = safePathname(input.pathname);
-  if (!path) return null;
-  const memberRoots = new Set(input.memberRootKiloSessionIds);
-  const shared = {
-    targets: input.targets,
-    route: 'ingest' as const,
-    method: input.method,
-    pathname: path,
-    search: input.search,
-    ...(input.organizationId === undefined ? {} : { organizationId: input.organizationId }),
-    ...(input.contentType === undefined ? {} : { contentType: input.contentType }),
-    ...(input.bodyText === undefined ? {} : { bodyText: input.bodyText }),
-  };
-  const publicUrl = (kiloSessionId: string): URL | null =>
-    resolveRuntimeCredentialProxyRoute({ ...shared, kiloSessionId });
-  const scopedUrl = (): URL | null => resolveRuntimeCredentialProxyScopedV2IngestRoute(shared);
-
-  if (path === '/api/session') {
-    if (input.method !== 'POST') return null;
-    const values = parseScopeCreateBody(input);
-    if (values === null) return null;
-    const sessionId = values.sessionId;
-    if (
-      Object.keys(values).length === 1 &&
-      typeof sessionId === 'string' &&
-      memberRoots.has(sessionId)
-    ) {
-      const upstream = publicUrl(sessionId);
-      return upstream === null ? null : { kind: 'public', upstream };
-    }
-    const upstream = scopedUrl();
-    return upstream === null ? null : { kind: 'scoped', upstream };
-  }
-
-  const match = /^\/api\/session\/([A-Za-z0-9_-]+)\/(ingest|export|title)$/.exec(path);
-  if (!match?.[1]) return null;
-  if (memberRoots.has(match[1])) {
-    const upstream = publicUrl(match[1]);
-    return upstream === null ? null : { kind: 'public', upstream };
-  }
-  const upstream = scopedUrl();
-  return upstream === null ? null : { kind: 'scoped', upstream };
-}
-
 /** Resolves only exact credential-bearing routes; unrecognized input fails closed. */
 export function resolveRuntimeCredentialProxyRoute(
   input: ResolveRuntimeCredentialProxyRouteInput
@@ -498,7 +280,13 @@ export function resolveRuntimeCredentialProxyRoute(
       return providerTargetUrl(input.targets.providerBaseUrl, logicalPath, input.search);
     }
   }
-  if (input.route === 'ingest' && isAllowedIngestRoute(input, path)) {
+  // The v1 harness restore downloads its transcript through this one read. Every write and every
+  // other read of the retired ingest plane stays refused.
+  if (
+    input.route === 'ingest' &&
+    input.method === 'GET' &&
+    path === `/api/session/${input.kiloSessionId}/export`
+  ) {
     return targetUrl(input.targets.sessionIngestBaseUrl, path, input.search);
   }
   return null;

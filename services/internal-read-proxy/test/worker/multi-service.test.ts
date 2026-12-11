@@ -82,6 +82,7 @@ async function mintDirect(
     name: `${service} token`,
     ttlDays: 7,
     permissionGeneration: 1,
+    ...(service === 'r2' ? { allowedBuckets: ['cloud-agent-runtime'] } : {}),
     nowMs,
   });
   if (res.status !== 'minted') throw new Error(`expected minted, got ${res.status}`);

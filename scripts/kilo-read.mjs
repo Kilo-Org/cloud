@@ -16,6 +16,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { R2_COMMANDS } from './kilo-read/r2.mjs';
 
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
@@ -254,11 +255,14 @@ export function formatTable(columns, rows) {
 export function parseCliArgs(argv) {
   const args = [...argv];
   const command = args.shift();
+  const origin = (process.env.KILO_READ_ORIGIN || DEFAULT_ORIGIN).replace(/\/+$/, '');
+  const parse = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].parseArgs : undefined;
+  if (parse !== undefined) return { command, opts: parse(args, origin) };
   const opts = {
     // Unset unless `--service` is given: `login` defaults to `db`, data commands use their own.
     service: undefined,
     format: 'table',
-    origin: (process.env.KILO_READ_ORIGIN || DEFAULT_ORIGIN).replace(/\/+$/, ''),
+    origin,
     params: [],
     maxRows: undefined,
     timeoutMs: undefined,
@@ -446,6 +450,7 @@ const DB_COMMANDS = {
  */
 export const COMMANDS = {
   ...DB_COMMANDS,
+  ...R2_COMMANDS,
 };
 
 export async function main(

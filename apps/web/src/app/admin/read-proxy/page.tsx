@@ -3,9 +3,12 @@
 import { useState } from 'react';
 import {
   INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE,
+  INTERNAL_READ_PROXY_R2_BUCKETS,
   INTERNAL_READ_PROXY_SERVICE_LABELS,
   INTERNAL_READ_PROXY_SERVICES,
+  InternalReadProxyR2BucketSchema,
   InternalReadProxyServiceSchema,
+  type InternalReadProxyR2Bucket,
   type InternalReadProxyService,
 } from '@kilocode/sts-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -44,12 +47,17 @@ import {
 } from '@/components/ui/table';
 
 type TtlDays = 1 | 7 | 30;
-type RevealedToken = { token: string; service: InternalReadProxyService };
+type RevealedToken = {
+  token: string;
+  service: InternalReadProxyService;
+  firstBucket?: InternalReadProxyR2Bucket;
+};
 
 // Token-free quickstart commands: each prompts with no-echo TTY input so the bearer never enters
 // shell history. Every enabled service needs one.
 const CLI_QUICKSTART: Readonly<Record<InternalReadProxyService, string>> = {
   db: 'node scripts/kilo-read.mjs login --service db && node scripts/kilo-read.mjs sql "SELECT count(*) FROM kilocode_users"',
+  r2: 'node scripts/kilo-read.mjs login --service r2 && node scripts/kilo-read.mjs r2 ls',
 };
 
 function formatIso(iso: string | null): string {
@@ -66,6 +74,7 @@ export default function AdminReadProxyPage() {
   const [label, setLabel] = useState('');
   const [ttlDays, setTtlDays] = useState<TtlDays>(7);
   const [service, setService] = useState<InternalReadProxyService>('db');
+  const [allowedBuckets, setAllowedBuckets] = useState<InternalReadProxyR2Bucket[]>([]);
   const [revealed, setRevealed] = useState<RevealedToken | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
@@ -93,7 +102,13 @@ export default function AdminReadProxyPage() {
         setMintOpen(false);
         setLabel('');
         setTtlDays(7);
-        setRevealed({ token: result.token, service: variables.service ?? 'db' });
+        setAllowedBuckets([]);
+        const [firstBucket] = result.summary.allowedBuckets ?? [];
+        setRevealed({
+          token: result.token,
+          service: variables.service ?? 'db',
+          ...(firstBucket === undefined ? {} : { firstBucket }),
+        });
         setCopiedToken(false);
         setCopiedCmd(false);
         setClipboardError(null);
@@ -183,7 +198,10 @@ export default function AdminReadProxyPage() {
   const mintCountLabel = isSuccess
     ? `${service} ${activeCountFor(service)}/${INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE}`
     : '…';
-  const cliSnippet = revealed === null ? '' : CLI_QUICKSTART[revealed.service];
+  const cliSnippet =
+    revealed === null
+      ? ''
+      : `${CLI_QUICKSTART[revealed.service]}${revealed.firstBucket ? ` ${revealed.firstBucket}` : ''}`;
 
   return (
     <div className="p-6 max-w-5xl space-y-6">
@@ -194,9 +212,8 @@ export default function AdminReadProxyPage() {
             Internal Read Proxy
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Self-serve short-lived read-only tokens for querying internal services (read replica).
-            Every query runs in a read-only transaction with strict timeouts, row caps, and full
-            audit logging.
+            Self-serve short-lived tokens for reading internal services. Each request is subject
+            to service-specific limits and audit logging.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -307,6 +324,15 @@ export default function AdminReadProxyPage() {
                         >
                           {token.service}
                         </Badge>
+                        {token.service === 'r2' && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {token.allowedBuckets?.map(bucket => (
+                              <Badge variant="secondary" key={bucket}>
+                                {bucket}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell className="font-mono text-xs">…{token.lastFour}</TableCell>
                       <TableCell>
@@ -362,7 +388,10 @@ export default function AdminReadProxyPage() {
                 value={service}
                 onValueChange={value => {
                   const parsed = InternalReadProxyServiceSchema.safeParse(value);
-                  if (parsed.success) setService(parsed.data);
+                  if (parsed.success) {
+                    setService(parsed.data);
+                    setAllowedBuckets([]);
+                  }
                 }}
                 disabled={INTERNAL_READ_PROXY_SERVICES.length <= 1}
               >
@@ -384,6 +413,57 @@ export default function AdminReadProxyPage() {
                 </p>
               )}
             </div>
+            {service === 'r2' && (
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-medium">Allowed R2 buckets</legend>
+                <p className="text-xs text-muted-foreground">
+                  Select one or more buckets. This token cannot access any other bucket.
+                </p>
+                <div className="max-h-56 space-y-1 overflow-y-auto rounded-md border p-2">
+                  {InternalReadProxyR2BucketSchema.options.map(bucket => {
+                    const { description, sensitivity, jurisdiction } =
+                      INTERNAL_READ_PROXY_R2_BUCKETS[bucket];
+                    return (
+                      <label
+                        key={bucket}
+                        className="flex cursor-pointer items-start gap-2 rounded-md p-2 hover:bg-muted"
+                      >
+                        <input
+                          type="checkbox"
+                          className="mt-1 size-4 shrink-0"
+                          checked={allowedBuckets.includes(bucket)}
+                          onChange={event => {
+                            const { checked } = event.currentTarget;
+                            setAllowedBuckets(current =>
+                              checked
+                                ? [...current, bucket]
+                                : current.filter(value => value !== bucket)
+                            );
+                          }}
+                        />
+                        <span className="min-w-0">
+                          <span className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
+                            {bucket}
+                            {sensitivity !== 'standard' && (
+                              <Badge
+                                className="capitalize"
+                                variant={sensitivity === 'restricted' ? 'destructive' : 'outline'}
+                              >
+                                {sensitivity}
+                              </Badge>
+                            )}
+                          </span>
+                          <span className="block text-xs text-muted-foreground">
+                            {description}
+                            {jurisdiction === 'eu' ? ' · EU' : ''}
+                          </span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            )}
             <div className="space-y-1.5">
               <Label htmlFor="token-label">Label</Label>
               <Input
@@ -413,12 +493,18 @@ export default function AdminReadProxyPage() {
               Cancel
             </Button>
             <Button
-              disabled={label.trim().length === 0 || selectedAtCap || mintMutation.isPending}
+              disabled={
+                label.trim().length === 0 ||
+                selectedAtCap ||
+                mintMutation.isPending ||
+                (service === 'r2' && allowedBuckets.length === 0)
+              }
               onClick={() =>
                 mintMutation.mutate({
                   service,
                   name: label.trim(),
                   ttlDays,
+                  ...(service === 'r2' ? { allowedBuckets } : {}),
                 })
               }
             >

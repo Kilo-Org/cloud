@@ -11,6 +11,8 @@ import type { z } from 'zod';
 import { executeReadOnlyExplain, executeReadOnlyQuery } from './db/query';
 import { redactSqlPreview } from './db/sql-sanitize';
 import type { Env } from './env';
+import { r2Routes } from './r2/routes';
+import type { AuthenticateTokenOutcome } from './token-ledger';
 import { sha256Hex } from './token-ledger';
 
 /** Request metadata every `query.*` audit event of a route carries after `operation`. */
@@ -29,10 +31,13 @@ export type RouteExecutionOutput = { result: RouteResult; bytesOut: number };
 /** Runs the admitted request; `hardDeadlineMs` is the absolute epoch deadline it must finish by. */
 export type RouteExecutor = (options: { hardDeadlineMs: number }) => Promise<RouteExecutionOutput>;
 
+type AuthenticatedToken = Extract<AuthenticateTokenOutcome, { status: 'ok' }>;
+
 /** Backends a test replaces; production uses the real implementations. */
 export type RouteDeps = {
   executeQuery?: typeof executeReadOnlyQuery;
   executeExplain?: typeof executeReadOnlyExplain;
+  fetch?: typeof fetch;
 };
 
 export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> = {
@@ -48,14 +53,19 @@ export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> 
   connect(
     env: Env,
     deps: RouteDeps,
-    body: Body
+    body: Body,
+    authToken: AuthenticatedToken
   ): Promise<RouteExecutor | InternalReadProxyServiceError>;
 };
 
 /** A validated request bound to its route. */
 export type RouteRequest = {
   buildAuditMetadata(): Promise<RouteAuditMetadata>;
-  connect(env: Env, deps: RouteDeps): Promise<RouteExecutor | InternalReadProxyServiceError>;
+  connect(
+    env: Env,
+    deps: RouteDeps,
+    authToken: AuthenticatedToken
+  ): Promise<RouteExecutor | InternalReadProxyServiceError>;
 };
 
 export type ProxyRoute = {
@@ -79,7 +89,7 @@ function defineRoute<S extends InternalReadProxyKnownService, Body>(
       const body = parsed.data;
       return {
         buildAuditMetadata: () => route.buildAuditMetadata(body),
-        connect: (env, deps) => route.connect(env, deps, body),
+        connect: (env, deps, authToken) => route.connect(env, deps, body, authToken),
       };
     },
   };
@@ -133,6 +143,7 @@ const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
       },
     }),
   ],
+  ...r2Routes(defineRoute),
 ]);
 
 /** The data-plane route registered at exactly `pathname`. */

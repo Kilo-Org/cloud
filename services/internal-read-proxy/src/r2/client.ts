@@ -1,0 +1,209 @@
+import { Buffer } from 'node:buffer';
+import {
+  INTERNAL_READ_PROXY_R2_BUCKETS,
+  INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH,
+  type InternalReadProxyR2Bucket,
+  type InternalReadProxyR2GetRequest,
+  type InternalReadProxyR2GetResult,
+  type InternalReadProxyR2HeadRequest,
+  type InternalReadProxyR2HeadResult,
+  type InternalReadProxyR2ListRequest,
+  type InternalReadProxyR2ListResult,
+  type InternalReadProxyServiceError,
+} from '@kilocode/sts-contracts';
+import { AwsClient } from 'aws4fetch';
+import type { Env } from '../env';
+import { mapUpstreamStatus, readBoundedResponse, readProxySecret } from '../upstream';
+import { parseR2ListXml } from './list-xml';
+
+const ORIGINS = {
+  default: 'https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com',
+  eu: 'https://e115e769bcdd4c3d66af59d3332cb394.eu.r2.cloudflarestorage.com',
+};
+const MAX_UPSTREAM_TIMEOUT_MS = 15_000;
+const MAX_LIST_BYTES = 2 * 1024 * 1024;
+const R2_UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: 10 } as const;
+const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
+const RANGE_NOT_SATISFIABLE = {
+  status: 'invalid_request',
+  message: 'offset is outside the object',
+} as const;
+const decoder = new TextDecoder('utf-8', { fatal: true });
+
+function objectPath(key: string): string {
+  return '/' + key.split('/').map(encodeURIComponent).join('/');
+}
+
+function parseByteCount(value: string | null | undefined): number {
+  if (value === undefined || value === null || !/^\d+$/.test(value)) return NaN;
+  const count = Number(value);
+  return Number.isSafeInteger(count) ? count : NaN;
+}
+
+function readError(kind: 'response_too_large' | 'timeout' | 'unavailable'): InternalReadProxyServiceError {
+  return kind === 'unavailable' ? R2_UNAVAILABLE : { status: kind };
+}
+
+export async function connectR2(
+  env: Env,
+  fetchImpl: typeof fetch,
+  bucket: InternalReadProxyR2Bucket,
+  allowedBuckets: readonly InternalReadProxyR2Bucket[] | undefined
+): Promise<R2Client | InternalReadProxyServiceError> {
+  if (!allowedBuckets?.includes(bucket)) {
+    return { status: 'forbidden', reason: 'bucket_not_allowed' };
+  }
+  try {
+    const [accessKeyId, secretAccessKey] = await Promise.all([
+      readProxySecret(env, 'IRP_R2_ACCESS_KEY_ID'),
+      readProxySecret(env, 'IRP_R2_SECRET_ACCESS_KEY'),
+    ]);
+    if (!accessKeyId || !secretAccessKey) return { status: 'not_configured' };
+    return new R2Client(
+      new AwsClient({ accessKeyId, secretAccessKey, service: 's3', region: 'auto' }),
+      fetchImpl,
+      `${ORIGINS[INTERNAL_READ_PROXY_R2_BUCKETS[bucket].jurisdiction]}/${bucket}`
+    );
+  } catch {
+    return R2_UNAVAILABLE;
+  }
+}
+
+export class R2Client {
+  constructor(
+    private readonly signer: AwsClient,
+    private readonly fetchImpl: typeof fetch,
+    private readonly bucketUrl: string
+  ) {}
+
+  private async request<Result>(
+    url: string | URL,
+    method: 'GET' | 'HEAD',
+    deadlineMs: number,
+    read: (response: Response) => Promise<Result> | Result,
+    headers?: HeadersInit
+  ): Promise<Result | InternalReadProxyServiceError> {
+    const timeoutMs = Math.min(MAX_UPSTREAM_TIMEOUT_MS, deadlineMs - Date.now() - 1);
+    if (timeoutMs <= 0) return { status: 'timeout' };
+    const signal = AbortSignal.timeout(timeoutMs);
+    try {
+      const signed = await this.signer.sign(url.toString(), {
+        method,
+        ...(headers === undefined ? {} : { headers }),
+        redirect: 'manual',
+        signal,
+      });
+      signal.throwIfAborted();
+      const { fetchImpl } = this;
+      const response = await fetchImpl(signed);
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        return response.status === 416 && headers !== undefined
+          ? RANGE_NOT_SATISFIABLE
+          : mapUpstreamStatus(response.status, response.headers.get('retry-after'));
+      }
+      const result = await read(response);
+      return signal.aborted ? { status: 'timeout' } : result;
+    } catch {
+      return signal.aborted ? { status: 'timeout' } : R2_UNAVAILABLE;
+    }
+  }
+
+  async list(
+    body: InternalReadProxyR2ListRequest,
+    deadlineMs: number
+  ): Promise<InternalReadProxyR2ListResult> {
+    const start = Date.now();
+    const url = new URL(this.bucketUrl);
+    const limit = body.limit ?? 1000;
+    url.searchParams.set('list-type', '2');
+    url.searchParams.set('max-keys', String(limit));
+    if (body.prefix !== undefined) url.searchParams.set('prefix', body.prefix);
+    if (body.delimiter !== undefined) url.searchParams.set('delimiter', body.delimiter);
+    if (body.cursor !== undefined) url.searchParams.set('continuation-token', body.cursor);
+    return await this.request(url, 'GET', deadlineMs, async response => {
+      const read = await readBoundedResponse(response, MAX_LIST_BYTES, deadlineMs);
+      if (!read.ok) return readError(read.kind);
+      const listing = parseR2ListXml(decoder.decode(read.bytes), limit);
+      return { status: 'ok' as const, bucket: body.bucket, ...listing, durationMs: Date.now() - start };
+    });
+  }
+
+  async head(
+    body: InternalReadProxyR2HeadRequest,
+    deadlineMs: number
+  ): Promise<InternalReadProxyR2HeadResult> {
+    const start = Date.now();
+    return await this.request(this.bucketUrl + objectPath(body.key), 'HEAD', deadlineMs, response => {
+      const size = parseByteCount(response.headers.get('content-length'));
+      const etag = response.headers.get('etag');
+      const uploaded = Date.parse(response.headers.get('last-modified') ?? '');
+      if (!Number.isFinite(size) || !etag || !Number.isFinite(uploaded)) return R2_UNAVAILABLE;
+      return {
+        status: 'ok' as const,
+        bucket: body.bucket,
+        key: body.key,
+        size,
+        etag,
+        uploaded: new Date(uploaded).toISOString(),
+        contentType: response.headers.get('content-type') ?? DEFAULT_CONTENT_TYPE,
+        durationMs: Date.now() - start,
+      };
+    });
+  }
+
+  async get(
+    body: InternalReadProxyR2GetRequest,
+    deadlineMs: number
+  ): Promise<InternalReadProxyR2GetResult> {
+    const start = Date.now();
+    const offset = body.offset ?? 0;
+    const length = body.length ?? INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH;
+    const inclusiveEnd = BigInt(offset) + BigInt(length) - 1n;
+    return await this.request(
+      this.bucketUrl + objectPath(body.key),
+      'GET',
+      deadlineMs,
+      async response => {
+        const read = await readBoundedResponse(response, length + 1024, deadlineMs);
+        if (!read.ok) return readError(read.kind);
+        let bytes = read.bytes;
+        let size = bytes.byteLength;
+        if (response.status === 206) {
+          const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '');
+          const startByte = parseByteCount(range?.[1]);
+          const endByte = parseByteCount(range?.[2]);
+          size = parseByteCount(range?.[3]);
+          if (
+            startByte !== offset ||
+            !Number.isFinite(size) ||
+            size <= offset ||
+            endByte !== offset + Math.min(length, size - offset) - 1 ||
+            bytes.byteLength !== endByte - offset + 1
+          ) {
+            return R2_UNAVAILABLE;
+          }
+        } else if (response.status === 200) {
+          const responseLength = response.headers.get('content-length');
+          if (responseLength !== null && parseByteCount(responseLength) !== size) return R2_UNAVAILABLE;
+          if (offset >= size && (offset !== 0 || size !== 0)) return RANGE_NOT_SATISFIABLE;
+          bytes = bytes.subarray(offset, offset + length);
+        } else {
+          return R2_UNAVAILABLE;
+        }
+        return {
+          status: 'ok' as const,
+          bucket: body.bucket,
+          key: body.key,
+          size,
+          offset,
+          length: bytes.byteLength,
+          contentType: response.headers.get('content-type') ?? DEFAULT_CONTENT_TYPE,
+          bodyBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
+          durationMs: Date.now() - start,
+        };
+      },
+      { range: `bytes=${offset}-${inclusiveEnd}`, 'accept-encoding': 'identity' }
+    );
+  }
+}

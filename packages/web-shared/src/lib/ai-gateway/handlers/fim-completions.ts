@@ -325,6 +325,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     ...(requestBody.stream ? { stream_options: { include_usage: true } } : {}),
   };
 
+  const vercelRequestId = extractHeaderAndLimitLength(request, 'x-vercel-id');
   // Make upstream request to the resolved provider
   const upstream = await fetchUpstream({
     provider: { type: fimProvider, apiUrl: upstreamUrl, apiKey, apiKeyHeader: null },
@@ -332,7 +333,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     method: 'POST',
     body: bodyForUpstream,
     signal: request.signal,
-    vercelRequestId: extractHeaderAndLimitLength(request, 'x-vercel-id'),
+    vercelRequestId,
     requestErrorMessage: 'FIM provider request failed',
     durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });
@@ -394,6 +395,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
       response: proxyRes,
       responseIds: archivedResponseIds(
         usageId,
+        vercelRequestId,
         accounting.statsPromise.then(stats => stats.messageId)
       ),
     }))

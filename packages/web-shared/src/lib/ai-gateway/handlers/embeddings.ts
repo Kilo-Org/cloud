@@ -177,6 +177,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
     );
     const responseIds = archivedResponseIds(
       upstream.usageId,
+      upstream.vercelRequestId,
       accounting.statsPromise.then(stats => stats?.messageId)
     );
     emitApiMetricsForResponse(

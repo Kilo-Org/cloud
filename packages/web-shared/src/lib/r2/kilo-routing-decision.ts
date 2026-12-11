@@ -11,6 +11,7 @@ import {
 } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
 import {
   createUpstreamIdFallback,
+  kiloRequestFacts,
   type UpstreamIdCapture,
 } from '@kilocode/web-shared/lib/r2/upstream-id';
 import { createVercelProviderMetadataCollector } from '@kilocode/web-shared/lib/r2/vercel-provider-metadata';
@@ -29,7 +30,8 @@ export type AiProviderMetadataCapture = UpstreamIdCapture & {
 };
 
 export function createAiProviderMetadataCapture(
-  usageId: string
+  usageId: string,
+  vercelRequestId: string | null
 ): AiProviderMetadataCapture | undefined {
   const bucket = aiProviderMetadataBucketName(LOG_SOURCE);
   if (!bucket) return undefined;
@@ -71,6 +73,7 @@ export function createAiProviderMetadataCapture(
             const fallbackId = await upstreamIdFallback.read();
             upstreamId ??= fallbackId;
           }
+          const kilo = kiloRequestFacts(upstreamId, vercelRequestId);
           const metadata = vercel.snapshot();
           const [enkrypt, failoverAttempts] = await Promise.all([
             readReport('Enkrypt report', enkryptReport),
@@ -78,7 +81,7 @@ export function createAiProviderMetadataCapture(
           ]);
           return JSON.stringify({
             ...record,
-            ...(upstreamId !== undefined ? { upstream_id: upstreamId } : {}),
+            ...(kilo ? { kilo } : {}),
             ...(metadata ? { vercel: { metadata } } : {}),
             ...(enkrypt ? { enkrypt } : {}),
             ...(failoverAttempts?.length ? { byok_failover_attempts: failoverAttempts } : {}),

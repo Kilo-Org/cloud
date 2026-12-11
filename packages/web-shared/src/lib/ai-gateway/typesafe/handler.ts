@@ -555,6 +555,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
     );
   }
 
+  const vercelRequestId = extractHeaderAndLimitLength(request, 'x-vercel-id');
   const upstream = await fetchUpstream({
     provider: isVercelRoute
       ? { ...route.provider, apiUrl: VERCEL_TYPESAFE_API_URL }
@@ -579,7 +580,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
     // client that leaves does not undo a generation the provider already started.
     // Only the duration bound stops the call, so a disconnect still reaches the
     // usage record below instead of discarding it.
-    vercelRequestId: extractHeaderAndLimitLength(request, 'x-vercel-id'),
+    vercelRequestId,
     // The route's maxDuration matches chat's, and so does the usage work after the response.
     durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });
@@ -608,7 +609,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
     if (kiloBalanceExhausted) {
       return errorResponse('Service temporarily unavailable', 'upstream_error', 503);
     }
-    const responseIds = archivedResponseIds(usageId);
+    const responseIds = archivedResponseIds(usageId, vercelRequestId);
     const readableError = await makeErrorReadable({
       provider: route.provider.type,
       requestedModel,
@@ -658,7 +659,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
     );
     const messageId = generationId.success ? generationIdOf(generationId.data) : stats.messageId;
     // The client gets no answer to carry the usage id, but the row records this id.
-    if (messageId) archivedResponseIds(usageId).onUpstreamId(messageId);
+    if (messageId) archivedResponseIds(usageId, vercelRequestId).onUpstreamId(messageId);
     deferReconciledUsage(
       {
         ...stats,
@@ -702,7 +703,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
     answer,
     stats,
     responseUsageContext(context),
-    archivedResponseIds(usageId)
+    archivedResponseIds(usageId, vercelRequestId)
   );
   return NextResponse.json(answer);
 }

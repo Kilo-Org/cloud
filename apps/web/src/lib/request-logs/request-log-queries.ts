@@ -35,7 +35,7 @@ import { CLAUDE_BILLING_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { readAiProviderMetadata } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
-import { isUpstreamIdRecord } from '@kilocode/web-shared/lib/r2/upstream-id';
+import { archivedUpstreamId, isUpstreamIdRecord } from '@kilocode/web-shared/lib/r2/upstream-id';
 import { and, desc, eq, gt, inArray, isNull, lte, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
@@ -130,21 +130,47 @@ function nullIfBlank(value: string | null): string | null {
   return value?.trim() ? value : null;
 }
 
-export async function readRequestLogMetadata(usageId: string): Promise<RequestLogMetadata> {
+/**
+ * Whether the request ran on the caller's own provider account with their own key, so they can
+ * look its upstream response id up there. BYOK through Vercel may run on Kilo's gateway account,
+ * which the row cannot tell apart, and ChatGPT and Claude subscriptions are called with Kilo's
+ * credentials, so their ids are not shown.
+ */
+function ranOnCallersProviderAccount(provider: string | null, isUserByok: boolean | null) {
+  return (
+    isUserByok === true &&
+    provider !== 'vercel' &&
+    provider !== OPENAI_CHATGPT_PROVIDER_ID &&
+    provider !== CLAUDE_BILLING_PROVIDER_ID
+  );
+}
+
+/** The routing details and upstream response id archived for a request. */
+async function readArchivedRequestLog(
+  usageId: string
+): Promise<{ metadata: RequestLogMetadata; upstreamId: string | null }> {
   try {
     const object = await readAiProviderMetadata(usageId, LOG_SOURCE);
-    if (object.status !== 'found') return { status: object.status };
+    if (object.status !== 'found') return { metadata: { status: object.status }, upstreamId: null };
+    const upstreamId = archivedUpstreamId(object.body);
     // Requests without a routing decision, such as embeddings, archive only their upstream id.
-    if (isUpstreamIdRecord(object.body)) return { status: 'not-found' };
+    if (isUpstreamIdRecord(object.body)) return { metadata: { status: 'not-found' }, upstreamId };
     const routing = parseRoutingDetails(object.body);
-    return routing ? { status: 'available', routing } : { status: 'unreadable' };
+    return {
+      metadata: routing ? { status: 'available', routing } : { status: 'unreadable' },
+      upstreamId,
+    };
   } catch (error) {
     console.error(`[${LOG_SOURCE}] failed to read AI provider metadata`, {
       usageId,
       errorType: error instanceof Error ? error.name : 'unknown',
     });
-    return { status: 'unreadable' };
+    return { metadata: { status: 'unreadable' }, upstreamId: null };
   }
+}
+
+export async function readRequestLogMetadata(usageId: string): Promise<RequestLogMetadata> {
+  return (await readArchivedRequestLog(usageId)).metadata;
 }
 
 export async function listRequestLogs(
@@ -263,6 +289,7 @@ export async function getRequestLogDetails(scope: RequestLogScope, usageId: stri
       requested_model: microdollar_usage.requested_model,
       provider: microdollar_usage.provider,
       inference_provider: microdollar_usage.inference_provider,
+      is_user_byok: microdollar_usage_metadata.is_user_byok,
       cache_write_tokens: microdollar_usage.cache_write_tokens,
       status_code: microdollar_usage_metadata.status_code,
       finish_reason: finish_reason.finish_reason,
@@ -369,13 +396,18 @@ export async function getRequestLogDetails(scope: RequestLogScope, usageId: stri
     fresh_pick_variant: nullIfBlank(routing.fresh_pick_variant),
   };
 
+  const { is_user_byok: isUserByok, ...requestFields } = request;
+  const archived = await readArchivedRequestLog(usageId);
   return {
     request: {
-      ...request,
+      ...requestFields,
       reasoning_setting: nullIfBlank(request.reasoning_setting),
       parent_session_id: nullIfBlank(request.parent_session_id),
       auto_routing: Object.values(autoRouting).some(value => value !== null) ? autoRouting : null,
     },
-    metadata: await readRequestLogMetadata(usageId),
+    metadata: archived.metadata,
+    upstream_id: ranOnCallersProviderAccount(request.provider, isUserByok)
+      ? archived.upstreamId
+      : null,
   };
 }

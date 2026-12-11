@@ -530,6 +530,7 @@ export async function accountAndRewriteUsageResponse(
   );
   const responseIds = archivedResponseIds(
     upstream.usageId,
+    upstream.vercelRequestId,
     accounting.statsPromise.then(stats => stats?.messageId)
   );
   emitApiMetricsForResponse(

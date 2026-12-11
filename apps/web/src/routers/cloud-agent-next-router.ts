@@ -162,6 +162,7 @@ import {
   type WorkerCallBudget,
 } from '@/lib/cloud-agent-next/worker-call-scope';
 import { WORKER_SESSION_NOT_FOUND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import { observeArtifactPathRefusal } from '@/lib/cloud-agent-next/artifact-path-refusal';
 import { sessionReadNotRegisteredError, sessionReadTrpcError } from '@/lib/session-trpc-errors';
 
 /**
@@ -257,6 +258,12 @@ async function assertUserOwnsSession(
   }
   return sessionOwnership;
 }
+
+/** Counts a path refusal from the raw request, then lets the input parse refuse it. */
+const artifactProcedure = baseProcedure.use(async ({ getRawInput, next }) => {
+  observeArtifactPathRefusal(await getRawInput());
+  return next();
+});
 
 /**
  * Cloud Agent Next Router (Personal Context)
@@ -787,7 +794,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
       }
     }),
 
-  getWorkspaceArtifactDownloadUrl: baseProcedure
+  getWorkspaceArtifactDownloadUrl: artifactProcedure
     .input(workspaceArtifactDownloadInputSchema)
     .output(getWorkspaceArtifactDownloadUrlOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -822,7 +829,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
       }
     }),
 
-  deleteWorkspaceArtifact: baseProcedure
+  deleteWorkspaceArtifact: artifactProcedure
     .input(workspaceArtifactDeleteInputSchema)
     .output(deleteWorkspaceArtifactOutputSchema)
     .mutation(async ({ ctx, input }) => {

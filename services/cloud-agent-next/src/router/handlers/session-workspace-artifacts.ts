@@ -52,6 +52,13 @@ const DeleteWorkspaceArtifactInput = workspaceArtifactDeleteInputSchema.extend({
 /** Stable searchable tag for one artifacts read on a retired shared sandbox. */
 export const WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG = 'workspace_artifacts_retired_shared';
 
+/**
+ * Stable searchable tag for a download that answers retryably because the
+ * session's Durable Object has not registered it yet. It carries no identity.
+ */
+export const WORKSPACE_ARTIFACT_DOWNLOAD_UNREGISTERED_LOG_TAG =
+  'workspace_artifact_download_unregistered';
+
 /** Which stored marker named a retired shared sandbox. */
 export type RetiredSharedArtifactReason =
   | 'legacy-workspace'
@@ -258,6 +265,9 @@ export function createSessionWorkspaceArtifactsHandlers() {
             // A download follows a successful list, but the session may still be
             // registering in its Durable Object after a web-first deploy or a
             // recently created chat. Answer the same retryable copy as the list.
+            logger
+              .withFields({ logTag: WORKSPACE_ARTIFACT_DOWNLOAD_UNREGISTERED_LOG_TAG })
+              .info('Workspace artifact download awaits session registration');
             throw workspaceArtifactsUnavailableError();
           }
           const sandboxId = requireWorkspaceArtifactSandboxId(sandbox);

@@ -165,6 +165,7 @@ import {
   type WorkerCallBudget,
 } from '@/lib/cloud-agent-next/worker-call-scope';
 import { WORKER_SESSION_NOT_FOUND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import { observeArtifactPathRefusal } from '@/lib/cloud-agent-next/artifact-path-refusal';
 import { sessionReadNotRegisteredError, sessionReadTrpcError } from '@/lib/session-trpc-errors';
 
 /**
@@ -382,6 +383,12 @@ const ListGitLabRepositoriesInput = z.object({
 const ListBitbucketRepositoriesInput = z.object({
   organizationId: z.uuid(),
   forceRefresh: z.boolean().optional().default(false),
+});
+
+/** Counts a path refusal from the raw request, then lets the input parse refuse it. */
+const artifactProcedure = organizationMemberProcedure.use(async ({ getRawInput, next }) => {
+  observeArtifactPathRefusal(await getRawInput());
+  return next();
 });
 
 /**
@@ -1108,7 +1115,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       }
     }),
 
-  getWorkspaceArtifactDownloadUrl: organizationMemberProcedure
+  getWorkspaceArtifactDownloadUrl: artifactProcedure
     .input(WorkspaceArtifactDownloadInput)
     .output(getWorkspaceArtifactDownloadUrlOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1152,7 +1159,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       }
     }),
 
-  deleteWorkspaceArtifact: organizationMemberProcedure
+  deleteWorkspaceArtifact: artifactProcedure
     .input(WorkspaceArtifactDeleteInput)
     .output(deleteWorkspaceArtifactOutputSchema)
     .mutation(async ({ ctx, input }) => {

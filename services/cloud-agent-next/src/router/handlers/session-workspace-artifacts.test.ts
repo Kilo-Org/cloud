@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_READ_UNAVAILABLE_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 import type { AccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
+import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import type {
   ListWorkspaceArtifactsOutput,
   WorkspaceArtifactEntry,
@@ -23,6 +24,7 @@ vi.mock('@kilocode/worker-utils/r2-client', () => ({ createR2Client }));
 import { logger } from '../../logger.js';
 import { appRouter } from '../../router.js';
 import {
+  WORKSPACE_ARTIFACT_DOWNLOAD_UNREGISTERED_LOG_TAG,
   WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG,
   type RetiredSharedArtifactReason,
 } from './session-workspace-artifacts.js';
@@ -57,6 +59,7 @@ function setup(
     userId?: string;
     metadata?: SessionMetadata | null;
     env?: Record<string, unknown>;
+    authority?: CloudAgentAuthority;
   } = {}
 ) {
   const sessionStub = { getMetadata: vi.fn().mockResolvedValue(metadata) };
@@ -70,9 +73,21 @@ function setup(
     deleteWorkspaceArtifactForUser: vi.fn().mockResolvedValue({ status: 'deleted', revision: 4 }),
   };
   const control = { getByName: vi.fn(() => controlStub) };
+  const workspaceStub = { assertAuthority: vi.fn().mockResolvedValue(undefined) };
+  const workspace = { idFromName: vi.fn(name => name), get: vi.fn(() => workspaceStub) };
 
   if (options.metadata !== undefined) {
     sessionStub.getMetadata.mockResolvedValue(options.metadata);
+  } else if (options.authority !== undefined) {
+    sessionStub.getMetadata.mockResolvedValue({
+      identity: {
+        sessionId,
+        userId: options.authority.ownerId,
+        orgId: options.authority.organizationId,
+      },
+      workspace: { sandboxId },
+      parentCloudAgentSessionId: options.authority.parentSessionId,
+    } as unknown as SessionMetadata);
   }
   createR2Client.mockReturnValue({ getSignedURL });
   getSignedURL.mockResolvedValue('https://account.r2.cloudflarestorage.com/signed');
@@ -81,10 +96,12 @@ function setup(
     userId: options.userId ?? 'user_owner',
     authToken: 'test-token',
     request: new Request('https://worker.test/trpc'),
+    ...(options.authority === undefined ? {} : { cloudAgentAuthority: options.authority }),
     env: {
       HYPERDRIVE: { connectionString: 'postgresql://test' },
       SANDBOX_SESSION: session,
       SANDBOX_CONTROL: control,
+      CLOUD_AGENT_WORKSPACE: workspace,
       R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
       WORKSPACE_ARTIFACTS_BUCKET_NAME: 'cloud-agent-workspace-artifacts',
       R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: 'test-access-key',
@@ -99,6 +116,8 @@ function setup(
     sessionStub,
     control,
     controlStub,
+    workspace,
+    workspaceStub,
   };
 }
 
@@ -511,6 +530,16 @@ describe('Worker workspace artifact procedures', () => {
       expect(harness.control.getByName).not.toHaveBeenCalled();
       expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
       expect(getSignedURL).not.toHaveBeenCalled();
+
+      const counted = emittedArtifactLogs().filter(
+        logged => logged.logTag === WORKSPACE_ARTIFACT_DOWNLOAD_UNREGISTERED_LOG_TAG
+      );
+      expect(counted).toHaveLength(1);
+      expect(counted[0]).toMatchObject({ level: 'info' });
+      expect(counted[0]?.tags).toMatchObject({ source: 'getWorkspaceArtifactDownloadUrl' });
+      for (const identityTag of ['userId', 'sessionId', 'sandboxId']) {
+        expect(counted[0]?.tags).not.toHaveProperty(identityTag);
+      }
     });
 
     it.each([
@@ -532,6 +561,61 @@ describe('Worker workspace artifact procedures', () => {
       expect(queryAccess).not.toHaveBeenCalled();
       expect(harness.control.getByName).not.toHaveBeenCalled();
       expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
+    });
+
+    describe('with a scoped Cloud Agent authority', () => {
+      const scopedSessionId = 'workspace_12345678-1234-4234-8234-123456789abc';
+      const parentSessionId = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const authority: CloudAgentAuthority = {
+        version: 1,
+        ownerId: 'user_owner',
+        parentSessionId,
+        organizationId: 'org_current',
+        authorizationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      };
+      const scopedMetadata = {
+        identity: { sessionId: scopedSessionId, userId: 'user_owner', orgId: 'org_current' },
+        workspace: { sandboxId },
+        parentCloudAgentSessionId: parentSessionId,
+      } as unknown as SessionMetadata;
+
+      it.each(['../x', 'reports/../../x', '/etc/passwd', '.git/config', 'node_modules/x.js'])(
+        'answers the invalid path %s as BAD_REQUEST before any index or sandbox read',
+        async relativePath => {
+          const harness = setup({ authority, metadata: scopedMetadata });
+
+          await expect(
+            harness.caller.getWorkspaceArtifactDownloadUrl({
+              cloudAgentSessionId: scopedSessionId,
+              relativePath,
+              organizationId: 'org_current',
+            })
+          ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+          expect(harness.control.getByName).not.toHaveBeenCalled();
+          expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
+        }
+      );
+
+      it('keeps a scoped caller for another target FORBIDDEN', async () => {
+        const harness = setup({
+          authority,
+          metadata: {
+            ...scopedMetadata,
+            parentCloudAgentSessionId: 'workspace_ffffffff-ffff-4fff-8fff-ffffffffffff',
+          } as unknown as SessionMetadata,
+        });
+
+        await expect(
+          harness.caller.getWorkspaceArtifactDownloadUrl({
+            cloudAgentSessionId: scopedSessionId,
+            relativePath: entry.relativePath,
+            organizationId: 'org_current',
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(harness.control.getByName).not.toHaveBeenCalled();
+        expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
+      });
     });
   });
 

@@ -8,7 +8,6 @@ import {
   workspaceAnchorSessionId,
 } from '@kilocode/session-ingest-contracts';
 import { AttachmentsSchema } from './cloud-agent-attachments';
-import { workspaceArtifactRelativePathSchema } from './cloud-agent-workspace-artifacts';
 import { CLOUD_AGENT_NEXT_AUDIENCE, KILO_API_AUDIENCE } from './internal-service-token-audiences';
 import { KILO_TOKEN_VERSION } from './kilo-token-version';
 import {
@@ -279,7 +278,9 @@ const scopedChildOperations = {
   listWorkspaceArtifacts: { kind: 'query', schema: childTarget },
   getWorkspaceArtifactDownloadUrl: {
     kind: 'query',
-    schema: childTarget.extend({ relativePath: workspaceArtifactRelativePathSchema }),
+    // The path rules belong to the procedure input. A scoped authority must not
+    // turn an invalid path into a FORBIDDEN answer before that parsing runs.
+    schema: childTarget.extend({ relativePath: z.string() }),
   },
   cancelQueuedMessage: {
     kind: 'mutation',

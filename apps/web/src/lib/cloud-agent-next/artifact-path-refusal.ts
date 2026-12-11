@@ -1,0 +1,28 @@
+import 'server-only';
+
+import { validateWorkspaceArtifactPath } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
+
+/**
+ * The countable event for one artifact request whose path fails the shared
+ * contract. One name covers the download and delete refusals in the personal
+ * and organization routers; the bounded reason code is the only field.
+ */
+export const ARTIFACT_PATH_REFUSED_EVENT = 'cloud_agent_artifact_path_refused';
+
+/**
+ * Count the refusal from the raw request, before the procedure's input parse
+ * refuses it with BAD_REQUEST. The path, session and caller never enter the
+ * line. A failure to log must never throw into the request path.
+ */
+export function observeArtifactPathRefusal(rawInput: unknown): void {
+  if (typeof rawInput !== 'object' || rawInput === null) return;
+  const relativePath = (rawInput as { relativePath?: unknown }).relativePath;
+  if (typeof relativePath !== 'string') return;
+  const result = validateWorkspaceArtifactPath(relativePath);
+  if (result.ok) return;
+  try {
+    console.log(JSON.stringify({ type: ARTIFACT_PATH_REFUSED_EVENT, reason: result.reason }));
+  } catch {
+    // Logging must never throw into the request path.
+  }
+}

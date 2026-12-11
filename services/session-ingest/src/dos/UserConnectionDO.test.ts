@@ -7481,12 +7481,12 @@ describe('UserConnectionDO', () => {
       expect(data.sessions).toHaveLength(MAX_HEARTBEAT_SESSIONS);
     });
 
-    it('refuses a heartbeat over the session limit before any per-session work', async () => {
-      const { doInstance, mockCtx, ctx } = setup();
+    it('keeps the rows it holds from a heartbeat over the session limit', async () => {
+      const { doInstance, mockCtx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       const webWs = addWebSocket(mockCtx, 'web-1');
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-      const sessions = Array.from({ length: MAX_HEARTBEAT_SESSIONS + 1 }, (_, index) =>
+      const sessions = Array.from({ length: MAX_HEARTBEAT_SESSIONS + 2 }, (_, index) =>
         makeSession(`ses-over-limit-${index}`)
       );
       const frame = JSON.stringify({ type: 'heartbeat', sessions });
@@ -7494,20 +7494,73 @@ describe('UserConnectionDO', () => {
       await doInstance.webSocketMessage(cliWs as never, frame);
       await flushAsync();
 
-      expect(warn).toHaveBeenCalledWith('CLI message parse failed', {
-        role: 'cli',
-        connectionId: 'cli-1',
-        byteCount: new TextEncoder().encode(frame).byteLength,
-        sessionCount: MAX_HEARTBEAT_SESSIONS + 1,
-        issues: [{ path: ['sessions'], code: 'too_big' }],
-      });
-      // No acknowledgement, no broadcast, no ready-push entry, no ownership.
-      expect(allSent(cliWs)).toEqual([]);
-      expect(allSent(webWs)).toEqual([]);
-      expect(ctx.storage.store.size).toBe(0);
-      expect(ctx.storage.put).not.toHaveBeenCalled();
-      expect(doInstance.getActiveSessions()).toEqual([]);
-      expect(cliWs.deserializeAttachment()).toMatchObject({ sessions: [] });
+      expect(allSent(cliWs)).toEqual([{ type: 'heartbeat_ack' }]);
+      const heartbeatEvent = allSent(webWs).find(message => message.event === 'sessions.heartbeat');
+      const data: unknown = heartbeatEvent?.data;
+      if (!isRecord(data) || !Array.isArray(data.sessions)) {
+        throw new Error('sessions.heartbeat must carry a session list');
+      }
+      expect(data.sessions).toHaveLength(MAX_HEARTBEAT_SESSIONS);
+      expect(doInstance.getActiveSessions()).toHaveLength(MAX_HEARTBEAT_SESSIONS);
+      // The attachment budget can shed further rows; the kept rows stay within
+      // the live bound and the row past it is never persisted.
+      const attachment = cliWs.deserializeAttachment() as { sessions: { id: string }[] };
+      expect(attachment.sessions.length).toBeLessThanOrEqual(MAX_HEARTBEAT_SESSIONS);
+      expect(attachment.sessions.map(session => session.id)).not.toContain(
+        `ses-over-limit-${MAX_HEARTBEAT_SESSIONS + 1}`
+      );
+      expect(warn).toHaveBeenCalledWith(
+        'Cut an oversized CLI heartbeat to the live presence bound',
+        {
+          connectionId: 'cli-1',
+          advertisedSessions: MAX_HEARTBEAT_SESSIONS + 2,
+          keptSessions: MAX_HEARTBEAT_SESSIONS,
+          omittedSessions: 2,
+        }
+      );
+    });
+
+    it('reports an oversized heartbeat once while its shape repeats', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const sessions = Array.from({ length: MAX_HEARTBEAT_SESSIONS + 1 }, (_, index) =>
+        makeSession(`ses-over-limit-${index}`)
+      );
+      const frame = JSON.stringify({ type: 'heartbeat', sessions });
+
+      await doInstance.webSocketMessage(cliWs as never, frame);
+      await doInstance.webSocketMessage(cliWs as never, frame);
+      await flushAsync();
+
+      expect(
+        warn.mock.calls.filter(
+          call => call[0] === 'Cut an oversized CLI heartbeat to the live presence bound'
+        )
+      ).toHaveLength(1);
+    });
+
+    it('keeps a needs-input session beyond the session limit', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const sessions = Array.from({ length: MAX_HEARTBEAT_SESSIONS + 1 }, (_, index) =>
+        makeSession(
+          `ses-over-limit-${index}`,
+          index === MAX_HEARTBEAT_SESSIONS ? 'permission' : 'busy'
+        )
+      );
+
+      await doInstance.webSocketMessage(
+        cliWs as never,
+        JSON.stringify({ type: 'heartbeat', sessions })
+      );
+      await flushAsync();
+
+      const ids = doInstance.getActiveSessions().map(session => session.id);
+      expect(ids).toContain(`ses-over-limit-${MAX_HEARTBEAT_SESSIONS}`);
+      // The row that lost its place is the one after the first count's worth.
+      expect(ids).not.toContain(`ses-over-limit-${MAX_HEARTBEAT_SESSIONS - 1}`);
     });
 
     it('shortens an over-limit title and relays the shortened value', async () => {

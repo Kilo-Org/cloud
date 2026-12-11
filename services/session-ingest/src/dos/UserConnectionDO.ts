@@ -26,6 +26,7 @@ import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
 import {
   CLIOutboundMessageSchema,
+  MAX_HEARTBEAT_SESSIONS,
   heartbeatSessionCount,
   type CLIInboundMessage,
   type CLIOutboundMessage,
@@ -215,6 +216,45 @@ function attachmentBytes(value: unknown): number {
 }
 
 /**
+ * Session ids whose row carries needs-input attention: a session in a
+ * needs-input status, or a root row that surfaces a subagent raise.
+ */
+function attentionSessionIds<T extends { id: string; status: string; parentSessionId?: string }>(
+  sessions: readonly T[]
+): Set<string> {
+  const ids = new Set(hoistedChildAttention(sessions).keys());
+  for (const session of sessions) {
+    if (isNeedsInputStatus(session.status)) ids.add(session.id);
+  }
+  return ids;
+}
+
+/**
+ * Keep at most `MAX_HEARTBEAT_SESSIONS` rows, in the CLI's order. Attention
+ * rows are kept first so a pending approval or question survives the cut; the
+ * rest follow in the producer's order, which puts presence-owned attached
+ * sessions ahead of status-only rows on the builds that exceed the bound.
+ */
+function boundHeartbeatSessions<T extends { id: string; status: string; parentSessionId?: string }>(
+  sessions: T[]
+): { sessions: T[]; omitted: number } {
+  if (sessions.length <= MAX_HEARTBEAT_SESSIONS) return { sessions, omitted: 0 };
+  const attentionIds = attentionSessionIds(sessions);
+  const keep = new Set<number>();
+  for (const attentionFirst of [true, false]) {
+    sessions.forEach((session, index) => {
+      if (attentionIds.has(session.id) !== attentionFirst) return;
+      if (keep.size >= MAX_HEARTBEAT_SESSIONS) return;
+      keep.add(index);
+    });
+  }
+  return {
+    sessions: sessions.filter((_session, index) => keep.has(index)),
+    omitted: sessions.length - keep.size,
+  };
+}
+
+/**
  * Keep the session rows that fit the budget, in the CLI's order. Attention
  * rows fit first: a pending approval or question must survive a hibernation
  * wake, including the root row that surfaces a subagent raise. The in-memory
@@ -229,10 +269,7 @@ function fitCliAttachment(
   if (attachmentBytes(attachment) <= budgetBytes) {
     return { attachment, droppedSessions: 0 };
   }
-  const attentionIds = new Set(hoistedChildAttention(attachment.sessions).keys());
-  for (const session of attachment.sessions) {
-    if (isNeedsInputStatus(session.status)) attentionIds.add(session.id);
-  }
+  const attentionIds = attentionSessionIds(attachment.sessions);
   const keep = new Set<number>();
   let bytes = attachmentBytes({ ...attachment, sessions: [] });
   for (const attentionFirst of [true, false]) {
@@ -507,6 +544,8 @@ export class UserConnectionDO extends DurableObject<Env> {
   private sessionOwners = new Map<string, string>();
   // Last reported attachment shape per CLI connection, so a steady trim logs once
   private trimReport = new Map<string, string>();
+  // Last reported heartbeat shape per CLI connection, so a steady cut logs once
+  private heartbeatTrimReport = new Map<string, string>();
   // Commands waiting for a heartbeat to restore the owner of a shed session
   private ownerWaiters = new Map<string, Set<(owned: boolean) => void>>();
   // Which web sockets want events for a session
@@ -952,7 +991,27 @@ export class UserConnectionDO extends DurableObject<Env> {
     const msg = result.data;
 
     switch (msg.type) {
-      case 'heartbeat':
+      case 'heartbeat': {
+        // A producer can advertise more rows than the relay holds: the CLI
+        // lists every session a viewer attaches, and builds before the
+        // client-side cap list the whole set. Refusing the frame would also
+        // refuse its liveness, so the CLI would lose presence, reconnect and
+        // resend the same frame. Keep the rows the relay holds and report the
+        // rest.
+        const bounded = boundHeartbeatSessions(msg.sessions);
+        if (bounded.omitted > 0) {
+          const signature = `${bounded.sessions.length}/${bounded.omitted}`;
+          if (this.heartbeatTrimReport.get(attachment.connectionId) !== signature) {
+            this.heartbeatTrimReport.set(attachment.connectionId, signature);
+            console.warn('Cut an oversized CLI heartbeat to the live presence bound', {
+              connectionId: attachment.connectionId,
+              advertisedSessions: msg.sessions.length,
+              keptSessions: bounded.sessions.length,
+              omittedSessions: bounded.omitted,
+            });
+          }
+        }
+        msg.sessions = bounded.sessions;
         if (attachment.grant?.personal) {
           const marker = {};
           this.latestPersonalHeartbeat.set(ws, marker);
@@ -990,6 +1049,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           msg.confirmationId
         );
         break;
+      }
       case 'event': {
         const parent = msg.parentSessionId;
         if (attachment.grant && !(await this.authorizeCliSocket(ws, attachment))) return;
@@ -2637,6 +2697,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     this.connectionCapabilities.delete(connectionId);
     this.lastHeartbeatAt.delete(connectionId);
     this.trimReport.delete(connectionId);
+    this.heartbeatTrimReport.delete(connectionId);
 
     console.log('CLI socket disconnected', {
       connectionId,

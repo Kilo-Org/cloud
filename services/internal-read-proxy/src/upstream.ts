@@ -219,6 +219,8 @@ function redactUrlUserinfo(text: string): string {
   if (sep === -1) return text;
   let out = '';
   let cursor = 0;
+  // Furthest index already proven '@'-free inside an unbroken scan, keeping worst-case time O(n).
+  let scannedNoAtUntil = 0;
   while (sep !== -1) {
     let schemeStart = sep;
     while (schemeStart > cursor && isSchemeChar(text.charCodeAt(schemeStart - 1), false)) {
@@ -229,33 +231,37 @@ function redactUrlUserinfo(text: string): string {
     }
     if (schemeStart < sep) {
       const afterSep = sep + 3;
-      // Bound scan to the next '://' (and 512 chars) so repeated '://' runs in strict O(n) time.
-      const nextSep = text.indexOf('://', afterSep);
-      const scanLimit = Math.min(nextSep === -1 ? text.length : nextSep, afterSep + 512);
-      let lastAt = -1;
-      let sawColonBeforeSlash = false;
-      let sawSlash = false;
-      for (let i = afterSep; i < scanLimit; i += 1) {
-        const ch = text[i];
-        if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '"' || ch === "'") {
-          break;
+      if (afterSep >= scannedNoAtUntil) {
+        let lastAt = -1;
+        let sawColonBeforeSlash = false;
+        let sawSlash = false;
+        let end = afterSep;
+        for (let i = afterSep; i < text.length; i += 1) {
+          end = i + 1;
+          const ch = text[i];
+          if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '"' || ch === "'") {
+            break;
+          }
+          if (ch === ':' && !sawSlash) {
+            sawColonBeforeSlash = true;
+          }
+          if (ch === '@') {
+            lastAt = i;
+          } else if ((ch === '/' || ch === '?' || ch === '#') && !sawColonBeforeSlash) {
+            break;
+          } else if (ch === '/') {
+            sawSlash = true;
+          }
         }
-        if (ch === ':' && !sawSlash) {
-          sawColonBeforeSlash = true;
+        if (lastAt > afterSep) {
+          out += text.slice(cursor, afterSep) + SECRET + '@';
+          cursor = lastAt + 1;
+          sep = text.indexOf('://', cursor);
+          continue;
         }
-        if (ch === '@') {
-          lastAt = i;
-        } else if ((ch === '/' || ch === '?' || ch === '#') && !sawColonBeforeSlash) {
-          break;
-        } else if (ch === '/') {
-          sawSlash = true;
+        if (end > scannedNoAtUntil) {
+          scannedNoAtUntil = end;
         }
-      }
-      if (lastAt > afterSep) {
-        out += text.slice(cursor, afterSep) + SECRET + '@';
-        cursor = lastAt + 1;
-        sep = text.indexOf('://', cursor);
-        continue;
       }
     }
     sep = text.indexOf('://', sep + 3);

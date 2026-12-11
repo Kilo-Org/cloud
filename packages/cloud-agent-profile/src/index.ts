@@ -348,12 +348,18 @@ export {
   listEnvironments,
   listEnvironmentsForOwner,
   loadEnvironmentForSession,
+  loadEnvironmentForSandbox,
   loadEnvironmentBuildInput,
   readEnvironmentReference,
   lockActiveOrganization,
+  type EnvironmentForSandboxResolution,
   type EnvironmentSessionResolution,
   type EnvironmentTransaction,
 } from './environment-service';
+export {
+  sandboxRepositoriesOf,
+  type EnvironmentSandboxRepository,
+} from './environment-repositories';
 export {
   networkSecretWrites,
   type AwsNetworkSecretStore,

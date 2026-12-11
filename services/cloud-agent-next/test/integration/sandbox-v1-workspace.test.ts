@@ -14,6 +14,8 @@ import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { buildControlPlaneSessionRegistration } from '../../src/control-plane/session/registration.js';
+import { chatMetadata } from '../../src/v1/chats.js';
+import { buildControlPlaneSandboxSelection } from '../../src/session/control-plane-session-input.js';
 import {
   liveSandboxProcesses,
   markSandboxProcessRunning,
@@ -86,7 +88,10 @@ function spec(overrides: Partial<WorkspaceSpecPayload> = {}): WorkspaceSpecPaylo
     providerBinding: { kind: 'cloudflare-containers' },
     allocation: 'cloudflare-containers-standard-3',
     payer: { type: 'user', id: USER_ID },
+    placement: {},
     repositories: [],
+    environment: null,
+    environmentSetupCommandCount: 0,
     environmentId: null,
     profileId: null,
     label: null,
@@ -159,6 +164,67 @@ const fakeComputeAdmission = {
   v1ComputeAdmission: async () => ({ ok: true }),
 };
 
+/** The preparation of a two-repository environment under `/workspace`. */
+function environmentPreparation() {
+  return {
+    ...prepareSpec,
+    directory: '/workspace',
+    mode: 'environment' as const,
+    git: { url: 'https://github.com/acme/web.git', platform: 'github' as const },
+    branch: 'trunk',
+    roots: [
+      {
+        directory: '/workspace/web',
+        repoFullName: 'acme/web',
+        git: { url: 'https://github.com/acme/web.git', platform: 'github' as const },
+        branch: 'trunk',
+      },
+      {
+        directory: '/workspace/api',
+        repoFullName: 'acme/api',
+        git: { url: 'https://github.com/acme/api.git', platform: 'github' as const },
+        branch: 'trunk',
+      },
+    ],
+  };
+}
+
+/** Fresh Git credentials for every root of the environment preparation. */
+function environmentCredentials() {
+  return {
+    sessionId: prepareSpec.sessionId,
+    gitCredentials: [
+      { url: 'https://github.com/acme/web.git', token: 'web-token', platform: 'github' as const },
+      {
+        url: 'https://github.com/acme/api.git',
+        token: 'api-token',
+        platform: 'github' as const,
+      },
+    ],
+  };
+}
+
+/** The pinned environment of the two-repository fixture. */
+const multiRepositoryEnvironment = {
+  environmentId: '44444444-4444-4444-8444-444444444444',
+  owner: { type: 'user' as const, id: USER_ID },
+  configurationRevision: 2,
+  repositories: [
+    {
+      identity: { platform: 'github' as const, repoFullName: 'acme/web' },
+      repoFullName: 'acme/web',
+      leaf: 'web',
+      branch: 'trunk',
+    },
+    {
+      identity: { platform: 'github' as const, repoFullName: 'acme/api' },
+      repoFullName: 'acme/api',
+      leaf: 'api',
+      branch: 'trunk',
+    },
+  ],
+};
+
 /**
  * Installs the in-memory test doubles on the Sandbox DO. Eviction discards
  * every in-memory field, so a test that keeps using the workspace after
@@ -220,9 +286,16 @@ async function prepareToReady(
   provider: { launchEnvs: Record<string, string>[] },
   wrapperId = 'wr_new',
   workspaceSnapshots = false,
-  preparation = prepareSpec
+  preparation = prepareSpec,
+  credentials?: Parameters<
+    Awaited<ReturnType<typeof adoptedStub>>['stub']['prepareWorkspaceSandbox']
+  >[0]['credentials']
 ) {
-  await stub.prepareWorkspaceSandbox({ ensure: {}, spec: preparation });
+  await stub.prepareWorkspaceSandbox({
+    ensure: {},
+    spec: preparation,
+    ...(credentials === undefined ? {} : { credentials }),
+  });
   const { wrapper, allocationId } = await connect(provider);
   await wrapper.hello({ wrapperId, allocationId, sandboxV1: true, workspaceSnapshots });
   const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
@@ -921,6 +994,187 @@ describe('sandbox v1 workspace spec', () => {
     const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
     expect(frame).toMatchObject({ type: 'session.prepare', spec: { directory: DIRECTORY } });
     if (frame?.type === 'session.prepare') expect(frame.spec.setupCommands).toBeUndefined();
+    wrapper.close();
+  });
+
+  it('prepares a multi-repository environment under /workspace with its roots', async () => {
+    const { stub, provider } = await adoptedStub({
+      mode: 'environment',
+      directory: '/workspace',
+      repositories: [
+        { fullName: 'acme/web', branch: 'trunk' },
+        { fullName: 'acme/api', branch: 'trunk' },
+      ],
+      environment: multiRepositoryEnvironment,
+      environmentId: multiRepositoryEnvironment.environmentId,
+      profileId: '22222222-2222-4222-8222-222222222222',
+    });
+    const { wrapper } = await prepareToReady(
+      stub,
+      provider,
+      'wr_new',
+      false,
+      environmentPreparation(),
+      environmentCredentials()
+    );
+    const status = await stub.getWorkspaceSandboxStatus();
+    expect(status.workspace).toMatchObject({
+      desiredState: 'ready',
+      spec: {
+        mode: 'environment',
+        directory: '/workspace',
+        environment: {
+          environmentId: multiRepositoryEnvironment.environmentId,
+          configurationRevision: 2,
+        },
+        repositories: [
+          { fullName: 'acme/web', branch: 'trunk' },
+          { fullName: 'acme/api', branch: 'trunk' },
+        ],
+      },
+    });
+    wrapper.close();
+  });
+
+  it('attaches a chat to an environment- and profile-backed workspace without a pin conflict', async () => {
+    const profileId = '22222222-2222-4222-8222-222222222222';
+    const workspaceSpec = spec({
+      mode: 'environment',
+      directory: '/workspace',
+      repositories: [
+        { fullName: 'acme/web', branch: 'trunk' },
+        { fullName: 'acme/api', branch: 'trunk' },
+      ],
+      environment: multiRepositoryEnvironment,
+      environmentId: multiRepositoryEnvironment.environmentId,
+      profileId,
+    });
+    const { stub, provider } = await adoptedStub(workspaceSpec);
+    const { wrapper } = await prepareToReady(
+      stub,
+      provider,
+      'wr_new',
+      false,
+      environmentPreparation(),
+      environmentCredentials()
+    );
+    const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    await runInDurableObject(stub, async instance => {
+      const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
+        userId: USER_ID,
+        kiloSessionId,
+      }));
+      Object.assign(instance, {
+        sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
+      });
+    });
+    const sandboxId = 'ses-0123456789abcdef';
+    const metadata = chatMetadata({
+      auth: { principal: { userId: USER_ID, orgId: null } } as never,
+      handle: {
+        row: {
+          worktreeId: WORKSPACE_ID,
+          userId: USER_ID,
+          orgId: null,
+          runtimeLocations: [],
+          gitUrl: 'https://github.com/acme/web',
+          gitBranch: 'trunk',
+          deletionStartedAt: null,
+          deletionCompletedAt: null,
+          createdAt: '2026-12-10T00:00:00.000Z',
+          updatedAt: '2026-12-10T00:00:00.000Z',
+        },
+        control: {} as never,
+        status: 'running',
+        sandboxId: sandboxId as never,
+        runtime: null,
+        summaryUnavailable: false,
+      },
+      spec: workspaceSpec,
+      cloudAgentSessionId: 'workspace_55555555-5555-4555-8555-555555555555',
+      kiloSessionId,
+      runtimeAuth: { kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } as never,
+      model: 'kilo/test',
+      environment: multiRepositoryEnvironment,
+      profile: {
+        resolvedProfileId: profileId,
+        envVars: { API_URL: 'https://api.example.com' },
+        mcpServers: {
+          docs: { type: 'remote', url: 'https://mcp.example.com', enabled: true },
+        },
+        runtimeSkills: [{ name: 'review', rawMarkdown: '# Review' }],
+      },
+    });
+    const registration = buildControlPlaneSessionRegistration(
+      metadata,
+      buildControlPlaneSandboxSelection(metadata, env as never, sandboxId as never)
+    );
+    await expect(stub.prepare(registration)).resolves.toMatchObject({ state: 'preparing' });
+    const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
+    expect(frame).toMatchObject({
+      type: 'session.prepare',
+      spec: { directory: '/workspace' },
+    });
+    wrapper.close();
+  });
+
+  it('refuses a chat that does not carry the pinned environment', async () => {
+    const workspaceSpec = spec({
+      mode: 'environment',
+      directory: '/workspace',
+      repositories: [
+        { fullName: 'acme/web', branch: 'trunk' },
+        { fullName: 'acme/api', branch: 'trunk' },
+      ],
+      environment: multiRepositoryEnvironment,
+      environmentId: multiRepositoryEnvironment.environmentId,
+    });
+    const { stub, provider } = await adoptedStub(workspaceSpec);
+    const { wrapper } = await prepareToReady(
+      stub,
+      provider,
+      'wr_new',
+      false,
+      environmentPreparation(),
+      environmentCredentials()
+    );
+    const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const sandboxId = 'ses-0123456789abcdef';
+    const metadata = chatMetadata({
+      auth: { principal: { userId: USER_ID, orgId: null } } as never,
+      handle: {
+        row: {
+          worktreeId: WORKSPACE_ID,
+          userId: USER_ID,
+          orgId: null,
+          runtimeLocations: [],
+          gitUrl: 'https://github.com/acme/web',
+          gitBranch: 'trunk',
+          deletionStartedAt: null,
+          deletionCompletedAt: null,
+          createdAt: '2026-12-10T00:00:00.000Z',
+          updatedAt: '2026-12-10T00:00:00.000Z',
+        },
+        control: {} as never,
+        status: 'running',
+        sandboxId: sandboxId as never,
+        runtime: null,
+        summaryUnavailable: false,
+      },
+      spec: workspaceSpec,
+      cloudAgentSessionId: 'workspace_55555555-5555-4555-8555-555555555555',
+      kiloSessionId,
+      runtimeAuth: { kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } as never,
+      model: 'kilo/test',
+    });
+    const registration = buildControlPlaneSessionRegistration(
+      metadata,
+      buildControlPlaneSandboxSelection(metadata, env as never, sandboxId as never)
+    );
+    await expect(stub.prepare(registration)).resolves.toMatchObject({
+      state: 'failed',
+      reason: 'invalid_configuration',
+    });
     wrapper.close();
   });
 

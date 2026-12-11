@@ -554,6 +554,10 @@ import {
   type SessionEnvironmentReference,
 } from '../../environment-build/reference.js';
 import {
+  environmentWorkspaceDirectory,
+  ISOLATED_CONTAINER_WORKSPACE_PATH,
+} from '../../shared/environment-workspace.js';
+import {
   beginWorktreeDeletion,
   controlPlaneWorktreeDeletionInputSchema,
   finishWorktreeDeletion,
@@ -11439,7 +11443,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initializeOwner(parsed.owner.userId);
     return this.enqueue(async () => {
       if (!this.workspaceMutable()) throw new Error('The workspace is deleted');
-      if (parsed.directory !== this.workspaceDirectory(input.workspaceId, parsed.owner)) {
+      if (
+        parsed.directory !==
+        this.workspaceDirectory(input.workspaceId, parsed.owner, parsed.environment)
+      ) {
         logControlDiagnostic('sandbox_v1_adopt_refused', {
           sandboxId: this.sandboxId,
           workspaceId: input.workspaceId,
@@ -11479,10 +11486,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
+  /**
+   * The directory a workspace owns. A workspace created from an environment uses
+   * the layout that environment's build and snapshot use; every other workspace
+   * keeps the worktree path derived from its identity.
+   */
   private workspaceDirectory(
     workspaceId: string,
-    owner: { userId: string; orgId: string | null }
+    owner: { userId: string; orgId: string | null },
+    environment: SessionEnvironmentReference | null
   ): string {
+    if (environment !== null) {
+      return environmentWorkspaceDirectory({
+        sessionDirectory: ISOLATED_CONTAINER_WORKSPACE_PATH,
+        environment,
+      });
+    }
     return getWorktreeWorkspacePath(
       owner.orgId ?? undefined,
       owner.userId,

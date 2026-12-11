@@ -42,6 +42,16 @@ import {
 import { V1Failure, forbidden, invalid, notFound, unavailable } from './errors.js';
 import type { ChatInfo } from './schemas.js';
 import type { V1Auth } from './auth.js';
+import type { SessionEnvironmentReference } from '../environment-build/reference.js';
+import type { SessionProfileBundle } from '../session-profile.js';
+import { getPgDb } from '../db/pg.js';
+import {
+  mergeProfileConfiguration,
+  ProfileNotFoundError,
+  profileMcpServersToClientRecord,
+  type MergeProfileConfigurationResult,
+} from '@kilocode/cloud-agent-profile';
+import { environmentOwner, loadChatEnvironment } from './sandbox-layers.js';
 
 type SessionStub = ReturnType<typeof getSandboxSessionStub>;
 
@@ -64,7 +74,7 @@ function pendingCount(pending: { questions: unknown[]; permissions: unknown[] })
 }
 
 /** Builds the grouped metadata for one chat on an existing workspace-owned sandbox. */
-function chatMetadata(input: {
+export function chatMetadata(input: {
   auth: V1Auth;
   runtimeAuth: ReturnType<typeof runtimeTokenAuth>;
   handle: SandboxHandle;
@@ -74,6 +84,8 @@ function chatMetadata(input: {
   agent?: string;
   model: string;
   effort?: string;
+  environment?: SessionEnvironmentReference;
+  profile?: SessionProfileBundle;
 }): SessionMetadata {
   const row = input.handle.row;
   const spec = input.spec;
@@ -105,6 +117,8 @@ function chatMetadata(input: {
       model: input.model,
       ...(input.effort === undefined ? {} : { variant: input.effort }),
     },
+    ...(input.environment === undefined ? {} : { environment: input.environment }),
+    ...(input.profile === undefined ? {} : { profile: input.profile }),
     ...(repository === undefined
       ? {}
       : {
@@ -121,8 +135,108 @@ function chatMetadata(input: {
       worktreeId: cloudAgentWorktreeIdSchema.parse(row.worktreeId),
       workspacePath: spec.directory,
       ...(row.gitBranch === null ? {} : { branchName: row.gitBranch }),
+      ...(spec.placement.egressMode === undefined
+        ? {}
+        : {
+            egressMode: spec.placement.egressMode,
+            egressAllowlist: spec.placement.egressAllowlist ?? [],
+          }),
+      ...(spec.placement.egressAudit === undefined
+        ? {}
+        : { egressAudit: spec.placement.egressAudit }),
     },
     lifecycle: { version: Date.now(), timestamp: Date.now() },
+  };
+}
+
+/** The profile-derived configuration a chat on a pinned workspace merges. */
+export function chatProfileBundle(merged: MergeProfileConfigurationResult): SessionProfileBundle {
+  const mcpServers = profileMcpServersToClientRecord(merged.mcpServers);
+  return {
+    ...(merged.resolvedProfileId === undefined
+      ? {}
+      : { resolvedProfileId: merged.resolvedProfileId }),
+    ...(merged.envVars === undefined ? {} : { envVars: merged.envVars }),
+    ...(merged.encryptedSecrets === undefined ? {} : { encryptedSecrets: merged.encryptedSecrets }),
+    ...(merged.networkSecrets === undefined ? {} : { networkSecrets: merged.networkSecrets }),
+    ...(mcpServers === undefined ? {} : { mcpServers }),
+    ...(merged.skills === undefined ? {} : { runtimeSkills: merged.skills }),
+    ...(merged.agents === undefined ? {} : { runtimeAgents: merged.agents }),
+    ...(merged.kiloCommands === undefined ? {} : { kiloCommands: merged.kiloCommands }),
+    ...(merged.instructions === undefined ? {} : { runtimeInstructions: merged.instructions }),
+  };
+}
+
+/** The repository a profile's binding resolves for, from the pinned environment or the row. */
+function bindingRepository(
+  spec: WorkspaceSpecPayload,
+  gitUrl: string | null
+): { repoFullName: string; platform: 'github' | 'gitlab' } | undefined {
+  const [repository] = spec.repositories;
+  if (repository === undefined) return undefined;
+  if (spec.environment?.repository !== undefined) {
+    const platform = spec.environment.repository.platform;
+    if (platform === 'bitbucket') return undefined;
+    return { repoFullName: repository.fullName, platform };
+  }
+  if (gitUrl === null) return undefined;
+  let hostname: string;
+  try {
+    hostname = new URL(gitUrl).hostname;
+  } catch {
+    return undefined;
+  }
+  return {
+    repoFullName: repository.fullName,
+    platform: hostname === 'github.com' ? 'github' : 'gitlab',
+  };
+}
+
+export type ChatLayers = {
+  environment?: SessionEnvironmentReference;
+  profile?: SessionProfileBundle;
+};
+
+/**
+ * The environment and profile a chat on a pinned sandbox merges. The workspace
+ * recorded both at creation, so a chat reproduces the same configuration
+ * instead of resolving today's defaults. A removed or changed environment or a
+ * removed profile is a clear refusal, never a silent pin conflict.
+ */
+export async function resolveChatLayers(
+  env: Env,
+  auth: V1Auth,
+  spec: WorkspaceSpecPayload,
+  gitUrl: string | null
+): Promise<ChatLayers> {
+  const owner = environmentOwner(auth.principal);
+  const environment =
+    spec.environment === null
+      ? undefined
+      : await loadChatEnvironment(env, getPgDb(env), owner, spec.environment);
+  if (environment === undefined && spec.profileId === null) return {};
+  let merged: MergeProfileConfigurationResult;
+  try {
+    merged = await mergeProfileConfiguration(getPgDb(env), {
+      ...(spec.profileId === null ? {} : { profileId: spec.profileId }),
+      owner,
+      ...(auth.principal.orgId === null ? {} : { userId: auth.principal.userId }),
+      ...(bindingRepository(spec, gitUrl) ?? {}),
+      ...(environment === undefined ? {} : { environment: environment.environment.layer }),
+    });
+  } catch (error) {
+    if (error instanceof ProfileNotFoundError) {
+      throw new V1Failure(
+        409,
+        'profile_unavailable',
+        'The profile of this sandbox no longer exists; create a new sandbox'
+      );
+    }
+    throw error;
+  }
+  return {
+    ...(spec.environment === null ? {} : { environment: spec.environment }),
+    profile: chatProfileBundle(merged),
   };
 }
 
@@ -150,6 +264,9 @@ export async function createChat(
   const spec = handle.runtime?.workspace?.spec;
   if (spec === undefined)
     throw unavailable('workspace_not_ready', 'The workspace is unavailable', 2);
+  // A profile or environment the workspace was created with is pinned here, so a
+  // chat merges the same configuration and the workspace pin cannot conflict.
+  const layers = await resolveChatLayers(env, auth, spec, handle.row.gitUrl);
   const initialMessageId = input.messageId ?? createMessageId();
   // A reclaimed create uses the same ownership row and initial turn.
   const kiloSessionId =
@@ -219,6 +336,7 @@ export async function createChat(
     agent: input.agent,
     model: input.model,
     effort: input.effort,
+    ...layers,
   });
   const stub = sessionStub(env, auth.principal.userId, cloudAgentSessionId);
   const registered = await stub.registerSessionFromMetadata({

@@ -607,7 +607,7 @@ it('checks environment and profile ownership before claiming an operation', asyn
       'POST',
       '/v1/sandboxes',
       { environmentId: environment.id },
-      'references'
+      'environment-reference'
     );
     expect(foreignEnvironment.status).toBe(403);
     expect(await foreignEnvironment.json()).toMatchObject({
@@ -622,33 +622,12 @@ it('checks environment and profile ownership before claiming an operation', asyn
       },
       'warn'
     );
-    const ownedProfile = await http(
-      'POST',
-      '/v1/sandboxes',
-      { profileId: profile.id },
-      'references'
-    );
-    expect(ownedProfile.status).toBe(400);
-    expect(await ownedProfile.json()).toMatchObject({
-      error: { code: 'unsupported_workspace_mode' },
-    });
-
     auth.principal.orgId = orgId;
-    const ownedEnvironment = await http(
-      'POST',
-      '/v1/sandboxes',
-      { environmentId: environment.id },
-      'references'
-    );
-    expect(ownedEnvironment.status).toBe(400);
-    expect(await ownedEnvironment.json()).toMatchObject({
-      error: { code: 'unsupported_workspace_mode' },
-    });
     const foreignProfile = await http(
       'POST',
       '/v1/sandboxes',
       { profileId: profile.id },
-      'references'
+      'profile-reference'
     );
     expect(foreignProfile.status).toBe(403);
     expect(await foreignProfile.json()).toMatchObject({ error: { code: 'profile_access_denied' } });

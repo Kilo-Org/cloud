@@ -540,16 +540,10 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
       repositories: {
         items: { properties: { platform: { enum: ['github', 'gitlab'] } } },
       },
+      environmentId: { type: 'string', format: 'uuid' },
+      profileId: { type: 'string', format: 'uuid' },
     },
   });
-  expect(create.requestBody?.content['application/json'].schema).not.toHaveProperty([
-    'properties',
-    'environmentId',
-  ]);
-  expect(create.requestBody?.content['application/json'].schema).not.toHaveProperty([
-    'properties',
-    'profileId',
-  ]);
   expect(patch.requestBody?.content['application/json'].schema).toMatchObject({
     additionalProperties: false,
     required: ['label'],
@@ -588,7 +582,7 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
     expect(mocks.createSandbox).toHaveBeenLastCalledWith(
       expect.anything(),
       expect.objectContaining({ principal: { userId: USER, orgId: ORG_ID } }),
-      expect.objectContaining({ repository })
+      expect.objectContaining({ repositories: [repository] })
     );
   }
   mocks.patchSandbox.mockResolvedValue({ id: SANDBOX_ID });

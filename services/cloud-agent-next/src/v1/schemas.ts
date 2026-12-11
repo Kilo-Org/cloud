@@ -42,13 +42,18 @@ export const createSandboxSchema = z
   .strictObject({
     provider: sandboxProviderSchema.optional(),
     size: sandboxSizeSchema.optional(),
-    repositories: z.array(repositorySchema).max(1).optional(),
+    /**
+     * Without an environment: the one repository the sandbox clones. With an
+     * environment: branch overrides for repositories the environment already
+     * contains; a named repository the environment lacks is refused.
+     */
+    repositories: z.array(repositorySchema).max(100).optional(),
     environmentId: z.uuid().optional(),
     profileId: z.uuid().optional(),
     idleTimeoutSeconds: z.int().min(60).max(1800).optional(),
     label: z.string().min(1).max(200).optional(),
   })
-  .describe('Create a blank or repository-backed sandbox');
+  .describe('Create a blank, repository-, environment- or profile-backed sandbox');
 
 export const patchSandboxSchema = z
   .strictObject({

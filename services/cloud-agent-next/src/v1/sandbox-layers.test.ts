@@ -1,0 +1,517 @@
+import { describe, expect, it, vi } from 'vitest';
+import type {
+  EnvironmentForSession,
+  EnvironmentReference,
+  MergeProfileConfigurationArgs,
+  MergeProfileConfigurationResult,
+} from '@kilocode/cloud-agent-profile';
+import type { NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
+import type { V1ResolvedPlacement } from './admission.js';
+import {
+  environmentFromLoad,
+  protectEnvironmentSecrets,
+  resolveSandboxLayers,
+  type SandboxEnvironment,
+  type SandboxLayerDeps,
+} from './sandbox-layers.js';
+import { V1Failure } from './errors.js';
+
+const OWNER = { type: 'user' as const, id: 'user-1' };
+const ENVIRONMENT_ID = '11111111-1111-4111-8111-111111111111';
+const PROFILE_ID = '22222222-2222-4222-8222-222222222222';
+
+const managedPlacement: V1ResolvedPlacement = {
+  provider: 'kilo-managed',
+  allocation: 'cloudflare-containers-standard-3',
+  binding: { kind: 'cloudflare-containers' },
+};
+
+const awsPlacement: V1ResolvedPlacement = {
+  provider: 'aws-ec2',
+  allocation: 'aws-ec2-8g',
+  binding: {
+    kind: 'aws-ec2',
+    source: { kind: 'byoc', userId: 'user-1', credentialId: 'credential-1' },
+  } as V1ResolvedPlacement['binding'],
+};
+
+function environmentReference(
+  repositories: Array<{ repoFullName: string; leaf: string }>
+): EnvironmentReference {
+  return {
+    environmentId: ENVIRONMENT_ID,
+    owner: OWNER,
+    configurationRevision: 3,
+    repositories: repositories.map(repository => ({
+      identity: { platform: 'github', repoFullName: repository.repoFullName },
+      repoFullName: repository.repoFullName,
+      leaf: repository.leaf,
+    })),
+  };
+}
+
+function oneRepositoryEnvironment(
+  overrides: Partial<EnvironmentForSession> = {}
+): SandboxEnvironment {
+  return {
+    environment: {
+      layer: {
+        envVars: { API_URL: 'https://api.example.com' },
+        encryptedSecrets: {
+          SERVICE_TOKEN: {
+            encryptedData: 'data',
+            encryptedDEK: 'dek',
+            algorithm: 'rsa-aes-256-gcm',
+            version: 1,
+          },
+        },
+        setupCommands: ['pnpm install'],
+        startCommands: ['pnpm start'],
+      },
+      reference: {
+        environmentId: ENVIRONMENT_ID,
+        owner: OWNER,
+        configurationRevision: 3,
+        repository: { platform: 'github', repoFullName: 'acme/widgets' },
+      },
+      sandboxAllocation: 'cloudflare-containers-standard-4',
+      egressMode: 'allowlist',
+      egressAllowlist: ['registry.example.com'],
+      egressRequiredHosts: ['api.example.com'],
+      ...overrides,
+    },
+    repositories: [
+      {
+        identity: { platform: 'github', repoFullName: 'acme/widgets' },
+        repoFullName: 'acme/widgets',
+        cloneUrl: null,
+      },
+    ],
+  };
+}
+
+function multiRepositoryEnvironment(networkSecrets?: NetworkSecrets): SandboxEnvironment {
+  const reference = environmentReference([
+    { repoFullName: 'acme/web', leaf: 'web' },
+    { repoFullName: 'acme/api', leaf: 'api' },
+  ]);
+  const members = reference.repositories ?? [];
+  return {
+    environment: {
+      layer: {
+        envVars: { STAGE: 'test' },
+        setupCommands: [],
+        ...(networkSecrets === undefined ? {} : { networkSecrets }),
+        repositories: members,
+      },
+      reference,
+      sandboxAllocation: null,
+      egressMode: null,
+      egressAllowlist: null,
+      egressRequiredHosts: [],
+    },
+    repositories: members.map(member => ({
+      identity: member.identity,
+      repoFullName: member.repoFullName,
+      cloneUrl: null,
+    })),
+  };
+}
+
+const mergedProfile: MergeProfileConfigurationResult = {
+  resolvedProfileId: PROFILE_ID,
+  envVars: { API_URL: 'https://api.example.com', PROFILE_VAR: 'profile' },
+  encryptedSecrets: {
+    SERVICE_TOKEN: {
+      encryptedData: 'data',
+      encryptedDEK: 'dek',
+      algorithm: 'rsa-aes-256-gcm',
+      version: 1,
+    },
+  },
+  setupCommands: ['pnpm install', 'pnpm profile-setup'],
+  startCommands: ['pnpm start'],
+  environmentSetupCommandCount: 1,
+  mcpServers: [
+    {
+      name: 'docs',
+      type: 'remote',
+      enabled: true,
+      url: 'https://mcp.example.com',
+      headers: {},
+    },
+  ],
+  skills: [{ name: 'review', source: 'acme/review' }],
+  agents: [],
+};
+
+function deps(overrides: Partial<SandboxLayerDeps> = {}): SandboxLayerDeps {
+  return {
+    principal: { userId: 'user-1', orgId: null },
+    loadEnvironment: async () => oneRepositoryEnvironment(),
+    resolvePlacement: async input =>
+      input.size === 'large'
+        ? {
+            provider: 'kilo-managed' as const,
+            allocation: 'cloudflare-containers-standard-4' as const,
+            binding: { kind: 'cloudflare-containers' as const },
+          }
+        : managedPlacement,
+    mergeProfile: async () => mergedProfile,
+    resolveGitCredential: async () => 'git-token',
+    resolveDefaultBranch: async () => 'trunk',
+    decryptSecrets: async () => ({ SERVICE_TOKEN: 'decrypted' }),
+    ...overrides,
+  };
+}
+
+describe('one environment-backed sandbox', () => {
+  it('resolves the repository, the snapshot layout, the variables and the egress policy', async () => {
+    const mergeProfile = vi.fn(async (_args: MergeProfileConfigurationArgs) => mergedProfile);
+    const layers = await resolveSandboxLayers(deps({ mergeProfile }), {
+      environmentId: ENVIRONMENT_ID,
+    });
+
+    expect(layers).toMatchObject({
+      mode: 'environment',
+      directory: '/workspace/app',
+      provider: 'kilo-managed',
+      allocation: 'cloudflare-containers-standard-4',
+      environmentSetupCommandCount: 1,
+      profileId: PROFILE_ID,
+      repositories: [{ fullName: 'acme/widgets', branch: 'trunk' }],
+      git: { url: 'https://github.com/acme/widgets', platform: 'github' },
+      roots: null,
+      env: {
+        API_URL: 'https://api.example.com',
+        PROFILE_VAR: 'profile',
+        SERVICE_TOKEN: 'decrypted',
+      },
+      setupCommands: ['pnpm install', 'pnpm profile-setup'],
+      startCommands: ['pnpm start'],
+      launchCredential: 'git-token',
+      egressMode: 'allowlist',
+      egressAllowlist: ['registry.example.com', 'api.example.com'],
+    });
+    expect(layers.environment).toMatchObject({
+      environmentId: ENVIRONMENT_ID,
+      configurationRevision: 3,
+      repository: { platform: 'github', repoFullName: 'acme/widgets' },
+    });
+    expect(mergeProfile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        owner: OWNER,
+        environment: expect.objectContaining({
+          envVars: { API_URL: 'https://api.example.com' },
+        }),
+        repoFullName: 'acme/widgets',
+        platform: 'github',
+      })
+    );
+    expect(mergeProfile.mock.calls[0]?.[0]?.profileId).toBeUndefined();
+  });
+
+  it('keeps every repository of a multi-repository environment under /workspace', async () => {
+    const layers = await resolveSandboxLayers(
+      deps({
+        loadEnvironment: async () => multiRepositoryEnvironment(),
+        resolvePlacement: async () => ({
+          provider: 'kilo-managed',
+          allocation: 'cloudflare-containers-standard-3',
+          binding: { kind: 'cloudflare-containers' },
+        }),
+      }),
+      { environmentId: ENVIRONMENT_ID }
+    );
+
+    expect(layers).toMatchObject({
+      mode: 'environment',
+      directory: '/workspace',
+      git: { url: 'https://github.com/acme/web', platform: 'github' },
+      environmentSetupCommandCount: 0,
+    });
+    expect(layers.roots).toEqual([
+      {
+        directory: '/workspace/web',
+        repoFullName: 'acme/web',
+        git: { url: 'https://github.com/acme/web', platform: 'github' },
+        branch: 'trunk',
+      },
+      {
+        directory: '/workspace/api',
+        repoFullName: 'acme/api',
+        git: { url: 'https://github.com/acme/api', platform: 'github' },
+        branch: 'trunk',
+      },
+    ]);
+    expect(layers.repositories).toEqual([
+      { fullName: 'acme/web', branch: 'trunk' },
+      { fullName: 'acme/api', branch: 'trunk' },
+    ]);
+    expect(layers.hostCredentials).toEqual([
+      { url: 'https://github.com/acme/web', token: 'git-token', platform: 'github' },
+      { url: 'https://github.com/acme/api', token: 'git-token', platform: 'github' },
+    ]);
+    expect(layers.environment?.repositories?.map(member => member.branch)).toEqual([
+      'trunk',
+      'trunk',
+    ]);
+  });
+
+  it('applies a branch override only to a repository the environment contains', async () => {
+    const resolveDefaultBranch = vi.fn(async () => 'trunk');
+    const layers = await resolveSandboxLayers(deps({ resolveDefaultBranch }), {
+      environmentId: ENVIRONMENT_ID,
+      repositories: [{ platform: 'github', fullName: 'acme/widgets', branch: 'release' }],
+    });
+    expect(layers.repositories).toEqual([{ fullName: 'acme/widgets', branch: 'release' }]);
+    expect(layers.environment?.repository).toEqual({
+      platform: 'github',
+      repoFullName: 'acme/widgets',
+    });
+    expect(resolveDefaultBranch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a repository the environment does not contain', async () => {
+    const failure = await resolveSandboxLayers(deps(), {
+      environmentId: ENVIRONMENT_ID,
+      repositories: [{ platform: 'github', fullName: 'acme/other' }],
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(V1Failure);
+    expect(failure).toMatchObject({
+      status: 400,
+      code: 'repositories_not_in_environment',
+    });
+  });
+
+  it('refuses a Bitbucket environment repository', async () => {
+    const bitbucket: SandboxEnvironment = {
+      environment: {
+        ...oneRepositoryEnvironment().environment,
+        reference: {
+          environmentId: ENVIRONMENT_ID,
+          owner: OWNER,
+          configurationRevision: 1,
+          repository: { platform: 'bitbucket', workspaceUuid: 'a', repositoryUuid: 'b' },
+        },
+      },
+      repositories: [
+        {
+          identity: { platform: 'bitbucket', workspaceUuid: 'a', repositoryUuid: 'b' },
+          repoFullName: 'acme/widgets',
+          cloneUrl: null,
+        },
+      ],
+    };
+    const failure = await resolveSandboxLayers(deps({ loadEnvironment: async () => bitbucket }), {
+      environmentId: ENVIRONMENT_ID,
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ status: 400, code: 'unsupported_repository_platform' });
+  });
+
+  it('refuses a saved allocation this API cannot request', async () => {
+    const environment = oneRepositoryEnvironment({
+      sandboxAllocation: 'aws-ec2-8g-4vcpu',
+    });
+    const failure = await resolveSandboxLayers(deps({ loadEnvironment: async () => environment }), {
+      environmentId: ENVIRONMENT_ID,
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      status: 400,
+      code: 'unsupported_environment_allocation',
+    });
+  });
+
+  it('refuses AWS network secrets on a provider that cannot use them', async () => {
+    const networkSecrets: NetworkSecrets = {
+      NPM_TOKEN: {
+        allowedHosts: ['registry.npmjs.org'],
+        locations: ['header'],
+        aws: {
+          installation: '33333333-3333-4333-8333-333333333333',
+          parameter:
+            '/kilo/33333333-3333-4333-8333-333333333333/secrets/44444444-4444-4444-8444-444444444444',
+          version: 1,
+        },
+      },
+    };
+    const failure = await resolveSandboxLayers(
+      deps({ loadEnvironment: async () => multiRepositoryEnvironment(networkSecrets) }),
+      { environmentId: ENVIRONMENT_ID }
+    ).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ status: 400, code: 'invalid_network_secrets' });
+
+    const layers = await resolveSandboxLayers(
+      deps({
+        loadEnvironment: async () => multiRepositoryEnvironment(networkSecrets),
+        resolvePlacement: async () => awsPlacement,
+      }),
+      { environmentId: ENVIRONMENT_ID }
+    );
+    expect(layers.provider).toBe('aws-ec2');
+  });
+
+  it('refuses an allowlist and required hosts above the shared cap', async () => {
+    const allowlist = Array.from({ length: 100 }, (_, index) => `host-${index}.example.com`);
+    const environment = oneRepositoryEnvironment({
+      egressAllowlist: allowlist,
+      egressRequiredHosts: ['required.example.com'],
+    });
+    const failure = await resolveSandboxLayers(deps({ loadEnvironment: async () => environment }), {
+      environmentId: ENVIRONMENT_ID,
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ status: 400, code: 'egress_allowlist_too_large' });
+  });
+
+  it('refuses an environment that does not belong to the caller', async () => {
+    const failure = await resolveSandboxLayers(deps({ loadEnvironment: async () => null }), {
+      environmentId: ENVIRONMENT_ID,
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ status: 403, code: 'environment_access_denied' });
+  });
+
+  it('lets the caller’s provider and size win over the saved allocation', async () => {
+    const resolvePlacement = vi.fn(async () => awsPlacement);
+    await resolveSandboxLayers(deps({ resolvePlacement }), {
+      environmentId: ENVIRONMENT_ID,
+      provider: 'aws-ec2',
+      size: 'medium',
+    });
+    expect(resolvePlacement).toHaveBeenCalledWith({ provider: 'aws-ec2', size: 'medium' });
+  });
+});
+
+describe('a profile-backed sandbox', () => {
+  it('resolves a blank sandbox with the profile variables and no repository', async () => {
+    const layers = await resolveSandboxLayers(deps(), { profileId: PROFILE_ID });
+    expect(layers).toMatchObject({
+      mode: 'blank',
+      directory: '/workspace/app',
+      profileId: PROFILE_ID,
+      repositories: [],
+      git: null,
+      roots: null,
+      environment: null,
+      env: {
+        API_URL: 'https://api.example.com',
+        PROFILE_VAR: 'profile',
+        SERVICE_TOKEN: 'decrypted',
+      },
+      setupCommands: ['pnpm install', 'pnpm profile-setup'],
+      startCommands: ['pnpm start'],
+    });
+  });
+
+  it('resolves one repository beside the profile', async () => {
+    const layers = await resolveSandboxLayers(deps(), {
+      profileId: PROFILE_ID,
+      repositories: [{ platform: 'gitlab', fullName: 'acme/widgets' }],
+    });
+    expect(layers).toMatchObject({
+      mode: 'repository',
+      profileId: PROFILE_ID,
+      repositories: [{ fullName: 'acme/widgets', branch: 'trunk' }],
+      git: { url: 'https://gitlab.com/acme/widgets', platform: 'gitlab' },
+      roots: null,
+    });
+  });
+
+  it('refuses more than one repository without an environment', async () => {
+    const failure = await resolveSandboxLayers(deps(), {
+      repositories: [
+        { platform: 'github', fullName: 'acme/one' },
+        { platform: 'github', fullName: 'acme/two' },
+      ],
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ status: 400, code: 'unsupported_repositories' });
+  });
+});
+
+describe('the by-id environment load', () => {
+  it('answers a missing environment and a draft with their refusals', () => {
+    expect(environmentFromLoad({ status: 'not-found' })).toBeNull();
+    expect(() => environmentFromLoad({ status: 'draft' })).toThrowError(
+      expect.objectContaining({ status: 400, code: 'environment_not_ready' })
+    );
+  });
+
+  it('records the AWS secret-read marker and reads the environment back', async () => {
+    const recordSecretRead = vi.fn(async () => undefined);
+    const environment = multiRepositoryEnvironment({
+      NPM_TOKEN: {
+        allowedHosts: ['registry.npmjs.org'],
+        locations: ['header'],
+        aws: {
+          installation: '33333333-3333-4333-8333-333333333333',
+          parameter:
+            '/kilo/33333333-3333-4333-8333-333333333333/secrets/44444444-4444-4444-8444-444444444444',
+          version: 1,
+        },
+      },
+    });
+    await protectEnvironmentSecrets(
+      {
+        env: { ENVIRONMENT_BUILD: { getByName: () => ({ recordSecretRead }) } } as never,
+        reload: async () => environment,
+      },
+      OWNER,
+      environment
+    );
+    expect(recordSecretRead).toHaveBeenCalledWith({ ownerType: 'user', ownerId: 'user-1' });
+
+    const failure = await protectEnvironmentSecrets(
+      {
+        env: { ENVIRONMENT_BUILD: { getByName: () => ({ recordSecretRead }) } } as never,
+        reload: async () => null,
+      },
+      OWNER,
+      environment
+    ).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ status: 409, code: 'environment_changed' });
+  });
+
+  it('does not record a marker when the environment has no AWS secret', async () => {
+    const recordSecretRead = vi.fn(async () => undefined);
+    await protectEnvironmentSecrets(
+      {
+        env: { ENVIRONMENT_BUILD: { getByName: () => ({ recordSecretRead }) } } as never,
+        reload: async () => oneRepositoryEnvironment(),
+      },
+      OWNER,
+      oneRepositoryEnvironment()
+    );
+    expect(recordSecretRead).not.toHaveBeenCalled();
+  });
+});
+
+describe('the profile merge of a sandbox resolution', () => {
+  it('passes the pinned profile and the environment layer in the documented order', async () => {
+    const mergeProfile = vi.fn(async (_args: MergeProfileConfigurationArgs) => mergedProfile);
+    await resolveSandboxLayers(deps({ mergeProfile }), {
+      environmentId: ENVIRONMENT_ID,
+      profileId: PROFILE_ID,
+    });
+    expect(mergeProfile).toHaveBeenCalledTimes(1);
+    expect(mergeProfile.mock.calls[0]?.[0]).toMatchObject({
+      profileId: PROFILE_ID,
+      owner: OWNER,
+      environment: expect.objectContaining({
+        setupCommands: ['pnpm install'],
+        envVars: { API_URL: 'https://api.example.com' },
+      }),
+    });
+  });
+
+  it('answers an unreadable profile as a definitive refusal', async () => {
+    const { ProfileNotFoundError } = await import('@kilocode/cloud-agent-profile');
+    const failure = await resolveSandboxLayers(
+      deps({
+        mergeProfile: async () => {
+          throw new ProfileNotFoundError(PROFILE_ID);
+        },
+      }),
+      { profileId: PROFILE_ID }
+    ).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ status: 403, code: 'profile_access_denied' });
+  });
+});

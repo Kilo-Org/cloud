@@ -1,4 +1,5 @@
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
+import type * as EnvironmentSecretReadsModule from '../../environment-secret-reads.js';
 import { BuiltinAgentSettingsSchema } from '@kilocode/cloud-agent-profile';
 import type * as OrganizationAdmission from '../../session/organization-admission.js';
 import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
@@ -105,7 +106,8 @@ vi.mock('../../control-plane/workspace/workspace-stub.js', async () => {
   };
 });
 vi.mock('../../balance-validation.js', () => ({ validateBalanceOnly: balanceMock }));
-vi.mock('../../environment-secret-reads.js', () => ({
+vi.mock('../../environment-secret-reads.js', async importOriginal => ({
+  ...(await importOriginal<typeof EnvironmentSecretReadsModule>()),
   recordEnvironmentSecretRead: recordEnvironmentSecretReadMock,
 }));
 

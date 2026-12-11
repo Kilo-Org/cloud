@@ -6,7 +6,7 @@ import { hashToSandboxId } from '../sandbox-id.js';
 import { getV1WorkspaceControl } from './workspace-peer.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { getPgDb } from '../db/pg.js';
-import { getWorktreeWorkspacePath } from '../workspace.js';
+import { mergeProfileConfiguration } from '@kilocode/cloud-agent-profile';
 import {
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
@@ -19,6 +19,8 @@ import type {
   SandboxPrepareSpec,
 } from '../shared/control-plane-protocol.js';
 import { workspaceAnchorSessionIdSchema } from '../shared/kilo-session-id.js';
+import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
+import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import type { V1Provider, V1Size, V1WorkspaceRow } from './admission.js';
@@ -27,10 +29,23 @@ import {
   loadWorkspaceForOwner,
   sandboxWorkspaceFields,
   sandboxOwnerScope,
-  resolvePlacement,
+  resolvePlacement as resolveV1Placement,
   sizeOf,
 } from './admission.js';
-import { V1Failure, forbidden, invalid, notFound, unavailable } from './errors.js';
+import type {
+  SandboxLayerDeps,
+  SandboxLayers,
+  SandboxRepositoryRequest,
+} from './sandbox-layers.js';
+import {
+  environmentOwner,
+  loadSandboxEnvironment,
+  resolveSandboxLayers,
+  samePinnedEnvironment,
+} from './sandbox-layers.js';
+import { V1Failure, conflict, forbidden, invalid, notFound, unavailable } from './errors.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
+import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
 import type { SandboxInfo } from './schemas.js';
 import type { V1WorkspaceControl, V1WorkspaceSummary } from './workspace-peer.js';
 
@@ -227,53 +242,314 @@ function repositoriesFromRuntime(
   }));
 }
 
-/** The prepare spec for a fresh workspace, with its Git credential. */
-function prepareSpecFor(input: {
+/** The first preparation input for a fresh workspace, with its Git credentials. */
+function preparePlanFor(input: {
   worktreeId: string;
-  workspaceDirectory: string;
+  layers: SandboxLayers;
   specRevision: number;
-  mode: 'blank' | 'repository';
-  repository?: { platform: 'github' | 'gitlab' | 'bitbucket'; fullName: string; branch: string };
-  credential: string | null;
 }): { spec: SandboxPrepareSpec; credentials?: SandboxPrepareCredentials } {
   const sessionId = `workspace_${input.worktreeId.slice('worktree_'.length)}` as const;
-  const attemptId = crypto.randomUUID();
-  if (input.repository === undefined) {
-    return {
-      spec: {
-        workspaceId: input.worktreeId as SandboxPrepareSpec['workspaceId'],
-        sessionId,
-        directory: input.workspaceDirectory,
-        rootAlias: '/workspace',
-        mode: input.mode,
-        specRevision: input.specRevision,
-        attemptId,
-      },
-    };
-  }
-  const repository = input.repository;
-  const url = repositoryUrl(repository.platform, repository.fullName);
-  const credential = input.credential;
-  return {
-    spec: {
-      workspaceId: input.worktreeId as SandboxPrepareSpec['workspaceId'],
-      sessionId,
-      directory: input.workspaceDirectory,
-      rootAlias: '/workspace',
-      mode: input.mode,
-      specRevision: input.specRevision,
-      attemptId,
-      git: { url, platform: repository.platform },
-      branch: repository.branch,
-    },
-    ...(credential === null
+  const layers = input.layers;
+  const [launch] = layers.repositories;
+  const spec: SandboxPrepareSpec = {
+    workspaceId: input.worktreeId as SandboxPrepareSpec['workspaceId'],
+    sessionId,
+    directory: layers.directory,
+    rootAlias: '/workspace',
+    mode: layers.mode,
+    specRevision: input.specRevision,
+    attemptId: crypto.randomUUID(),
+    ...(layers.environmentSetupCommandCount === 0
       ? {}
-      : {
-          credentials: {
-            sessionId,
-            git: { token: credential, platform: repository.platform },
+      : { environmentSetupCommandCount: layers.environmentSetupCommandCount }),
+    ...(layers.roots === null ? {} : { roots: layers.roots }),
+    ...(layers.git !== null && launch !== undefined
+      ? { git: layers.git, branch: launch.branch }
+      : {}),
+    ...(layers.env === undefined || Object.keys(layers.env).length === 0
+      ? {}
+      : { env: layers.env }),
+    ...(layers.setupCommands.length === 0 ? {} : { setupCommands: layers.setupCommands }),
+    ...(layers.startCommands.length === 0 ? {} : { startCommands: layers.startCommands }),
+  };
+  const credentials: SandboxPrepareCredentials = {
+    sessionId,
+    ...(layers.git === null || layers.launchCredential === null
+      ? {}
+      : { git: { token: layers.launchCredential, platform: layers.git.platform } }),
+    ...(layers.hostCredentials.length === 0 ? {} : { gitCredentials: layers.hostCredentials }),
+    ...(layers.networkSecrets === undefined || Object.keys(layers.networkSecrets).length === 0
+      ? {}
+      : { networkSecrets: layers.networkSecrets }),
+  };
+  return {
+    spec,
+    ...(Object.keys(credentials).length === 1 ? {} : { credentials }),
+  };
+}
+
+/**
+ * A repeat create must describe the workspace that already exists. A changed
+ * environment, profile or repository is refused instead of preparing a workspace
+ * whose record says something else. The adopted placement itself always wins: a
+ * default that moved between the two calls must not re-place the sandbox.
+ */
+function assertLayersMatchAdopted(spec: WorkspaceSpecPayload, layers: SandboxLayers): void {
+  if (
+    spec.environment !== null &&
+    layers.environment !== null &&
+    !samePinnedEnvironment(spec.environment, layers.environment)
+  ) {
+    throw conflict(
+      'environment_changed',
+      'The environment changed after this sandbox was created; create a new sandbox'
+    );
+  }
+  const matches =
+    spec.mode === layers.mode &&
+    spec.directory === layers.directory &&
+    spec.environmentId === (layers.environment?.environmentId ?? null) &&
+    spec.profileId === layers.profileId &&
+    spec.environmentSetupCommandCount === layers.environmentSetupCommandCount &&
+    JSON.stringify(spec.environment) === JSON.stringify(layers.environment) &&
+    JSON.stringify(spec.repositories) === JSON.stringify(layers.repositories);
+  if (!matches) {
+    throw conflict(
+      'workspace_conflict',
+      'The sandbox already exists with a different configuration'
+    );
+  }
+}
+
+export type CreateSandboxInput = {
+  sandboxId?: string;
+  repositories?: Array<{
+    platform: 'github' | 'gitlab' | 'bitbucket';
+    fullName: string;
+    branch?: string;
+  }>;
+  environmentId?: string;
+  profileId?: string;
+  idleTimeoutSeconds?: number;
+  label?: string;
+  provider?: V1Provider;
+  size?: V1Size;
+};
+
+/** Registers the PG ownership row, then adopts and prepares the workspace in its DOs. */
+export async function createSandbox(
+  env: Env,
+  auth: V1Auth,
+  input: CreateSandboxInput
+): Promise<SandboxInfo> {
+  const worktreeId = cloudAgentWorktreeIdSchema.parse(
+    `worktree_${input.sandboxId ?? crypto.randomUUID()}`
+  );
+  const sandboxId = await sandboxIdForWorktree(worktreeId);
+  const owner = auth.principal;
+  const control = getV1WorkspaceControl(env, sandboxId);
+  const prior = await loadWorkspaceForOwner(env, owner, worktreeId);
+  if (prior?.deletionStartedAt != null) throw notFound('No such sandbox');
+
+  // PG registration precedes any write to the DO. A repeat reads the already
+  // adopted spec before resolving any defaults or trying to register again.
+  const priorRuntime = prior === null ? null : await withTimeout(control.getV1WorkspaceSummary());
+  const adopted = priorRuntime?.workspace ?? null;
+  if (adopted !== null) {
+    if (
+      adopted.workspaceId !== worktreeId ||
+      adopted.contract !== 'sandbox_v1' ||
+      adopted.spec.owner.userId !== owner.userId ||
+      adopted.spec.owner.orgId !== owner.orgId
+    ) {
+      throw forbidden('workspace_not_programmable', 'The workspace identity does not match');
+    }
+    if (adopted.desiredState === 'deleted') throw notFound('No such sandbox');
+    await assertWorkspaceEntitled(env, owner, adopted);
+  }
+
+  const alreadyPreparing =
+    adopted?.desiredState === 'preparing' || adopted?.desiredState === 'ready';
+  const location = cloudAgentWorktreeLocationSchema.safeParse(
+    Array.isArray(prior?.runtimeLocations) ? prior.runtimeLocations[0] : undefined
+  );
+  const registeredProvider = adopted === null && location.success ? location.data.provider : null;
+  const pinnedProvider =
+    registeredProvider === 'aws'
+      ? 'aws-ec2'
+      : registeredProvider === 'cloudflare-containers'
+        ? 'kilo-managed'
+        : registeredProvider === 'vercel'
+          ? 'vercel'
+          : undefined;
+
+  let layers: SandboxLayers | null = null;
+  let revision: number;
+  let spec: WorkspaceSpecPayload;
+  if (adopted !== null) {
+    revision = adopted.specRevision;
+    spec = adopted.spec;
+  } else {
+    const requestedProvider = pinnedProvider ?? input.provider;
+    layers = await withTimeout(
+      resolveSandboxLayers(sandboxLayerDeps(env, auth), {
+        ...(requestedProvider === undefined ? {} : { provider: requestedProvider }),
+        ...(input.size === undefined ? {} : { size: input.size }),
+        ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
+        ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
+        ...(input.repositories === undefined ? {} : { repositories: input.repositories }),
+      })
+    );
+    const registered = await env.SESSION_INGEST.registerCloudAgentWorkspace({
+      worktreeId,
+      kiloUserId: owner.userId,
+      ...(owner.orgId === null ? {} : { organizationId: owner.orgId }),
+      sandboxId,
+      sandboxProvider: internalWorktreeProvider(layers.provider),
+      ...(layers.git === null || layers.repositories[0] === undefined
+        ? {}
+        : { gitUrl: layers.git.url, gitBranch: layers.repositories[0].branch }),
+    });
+    if (registered.status !== 'ready') {
+      if (registered.code === 'workspace_deleting') throw notFound('No such sandbox');
+      throw new V1Failure(409, 'workspace_conflict', 'The workspace could not be registered', {
+        details: { reason: registered.code },
+      });
+    }
+    spec = {
+      mode: layers.mode,
+      directory: layers.directory,
+      owner,
+      provider: layers.provider,
+      providerBinding: layers.binding,
+      allocation: layers.allocation,
+      payer:
+        owner.orgId === null
+          ? { type: 'user', id: owner.userId }
+          : { type: 'org', id: owner.orgId },
+      placement: {
+        provider: layers.provider,
+        ...(layers.egressMode === undefined
+          ? {}
+          : {
+              egressMode: layers.egressMode,
+              egressAllowlist: layers.egressAllowlist ?? [],
+            }),
+      },
+      repositories: layers.repositories,
+      environment: layers.environment,
+      environmentSetupCommandCount: layers.environmentSetupCommandCount,
+      environmentId: layers.environment?.environmentId ?? null,
+      profileId: layers.profileId,
+      label: input.label ?? null,
+      idleTimeoutMs:
+        input.idleTimeoutSeconds === undefined ? null : input.idleTimeoutSeconds * 1000,
+    };
+    const result = await withTimeout(
+      control.adoptWorkspace({
+        workspaceId: worktreeId,
+        contract: 'sandbox_v1',
+        origin: 'sandbox-v1',
+        spec,
+      })
+    );
+    revision = result.specRevision;
+    spec = result.spec;
+  }
+
+  const anchor = workspaceAnchorSessionId(worktreeId);
+  if (anchor === undefined) throw new Error('The workspace cannot have a canonical chat');
+  const established = await withTimeout(
+    getWorkspaceStub(env, owner.userId, anchor).establishFromWorkspace({
+      ownerId: owner.userId,
+      organizationId: owner.orgId,
+      worktreeId,
+    })
+  );
+  if (established === 'denied') {
+    throw new V1Failure(
+      409,
+      'workspace_conflict',
+      'The workspace identity could not be established'
+    );
+  }
+
+  if (!alreadyPreparing) {
+    if (layers === null) {
+      layers = await withTimeout(
+        resolveSandboxLayers(sandboxLayerDeps(env, auth), {
+          placement: {
+            provider: spec.provider,
+            allocation: sandboxAllocationSchema.parse(spec.allocation),
+            binding: SandboxProviderBindingSchema.parse(spec.providerBinding),
           },
-        }),
+          ...(spec.environmentId === null ? {} : { environmentId: spec.environmentId }),
+          ...(spec.profileId === null ? {} : { profileId: spec.profileId }),
+          repositories: spec.repositories.map(repository => ({
+            platform: adoptedRepositoryPlatform(spec, prior?.gitUrl ?? null),
+            fullName: repository.fullName,
+            ...(repository.branch === undefined ? {} : { branch: repository.branch }),
+          })),
+        })
+      );
+      assertLayersMatchAdopted(spec, layers);
+    }
+    const prepared = preparePlanFor({
+      worktreeId,
+      layers,
+      specRevision: revision,
+    });
+    const result = await withTimeout(control.prepareV1WorkspaceSandbox(prepared));
+    if (result.error !== undefined) throw startFailure(result.error);
+  }
+
+  const row = await loadWorkspaceForOwner(env, owner, worktreeId);
+  if (row === null || row.deletionStartedAt !== null) throw notFound('No such sandbox');
+  const runtime = await withTimeout(control.getV1WorkspaceSummary());
+  if (runtime.workspace?.lastError === 'quota_exceeded') throw quotaExceeded();
+  return sandboxInfo(row, runtime);
+}
+
+/**
+ * The platform of a workspace's repository when a repeat create must resolve it
+ * again. The environment records it; otherwise the recorded Git URL does.
+ */
+function adoptedRepositoryPlatform(
+  spec: WorkspaceSpecPayload,
+  gitUrl: string | null
+): 'github' | 'gitlab' {
+  const identity = spec.environment?.repository;
+  if (identity !== undefined) {
+    return identity.platform === 'github' ? 'github' : 'gitlab';
+  }
+  if (gitUrl === null) return 'github';
+  try {
+    return new URL(gitUrl).hostname === 'github.com' ? 'github' : 'gitlab';
+  } catch {
+    return 'github';
+  }
+}
+
+/**
+ * The Worker side of one layer resolution: the caller's own environment, a Git
+ * token and default branch per repository, and the Worker's secret decryption.
+ */
+function sandboxLayerDeps(env: Env, auth: V1Auth): SandboxLayerDeps {
+  return {
+    principal: auth.principal,
+    loadEnvironment: environmentId =>
+      loadSandboxEnvironment(env, getPgDb(env), environmentOwner(auth.principal), environmentId),
+    resolvePlacement: input => resolveV1Placement(env, auth.principal, input),
+    mergeProfile: args => mergeProfileConfiguration(getPgDb(env), args),
+    resolveGitCredential: repository => gitCredential(env, auth, repository),
+    resolveDefaultBranch: (repository, credential) =>
+      repositoryDefaultBranch(repository, credential),
+    decryptSecrets: async encrypted =>
+      mergeEnvVarsWithSecrets(
+        {},
+        encrypted as EncryptedSecrets,
+        await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY').catch(() => undefined)
+      ),
   };
 }
 
@@ -296,11 +572,24 @@ function repositoryUrl(platform: 'github' | 'gitlab' | 'bitbucket', fullName: st
 const DEFAULT_BRANCH_TIMEOUT_MS = 5_000;
 
 /**
+ * The GitLab API URL of one project. The canonical clone URL names the instance
+ * for a self-hosted environment; the public path names gitlab.com.
+ */
+function gitlabApiUrl(repository: { fullName: string; cloneUrl?: string | null }): string {
+  const cloneUrl = repository.cloneUrl ?? repositoryUrl('gitlab', repository.fullName);
+  const parsed = URL.parse(cloneUrl);
+  const path = (parsed?.pathname ?? `/${repository.fullName}`)
+    .replace(/^\/+/, '')
+    .replace(/\.git$/, '');
+  return `${parsed?.origin ?? 'https://gitlab.com'}/api/v4/projects/${encodeURIComponent(path)}`;
+}
+
+/**
  * The repository's default branch, read once with the credential the create already obtained.
  * A transient lookup failure is retryable; there is no `main` fallback.
  */
 async function repositoryDefaultBranch(
-  repository: { platform: 'github' | 'gitlab' | 'bitbucket'; fullName: string },
+  repository: SandboxRepositoryRequest,
   credential: string
 ): Promise<string> {
   if (repository.platform === 'bitbucket') {
@@ -312,7 +601,7 @@ async function repositoryDefaultBranch(
   const github = repository.platform === 'github';
   const url = github
     ? `https://api.github.com/repos/${repository.fullName}`
-    : `https://gitlab.com/api/v4/projects/${encodeURIComponent(repository.fullName)}`;
+    : gitlabApiUrl(repository);
   let response: Response;
   try {
     response = await fetch(url, {
@@ -360,7 +649,7 @@ async function repositoryDefaultBranch(
 async function gitCredential(
   env: Env,
   auth: V1Auth,
-  repository: { platform: 'github' | 'gitlab' | 'bitbucket'; fullName: string; branch?: string }
+  repository: SandboxRepositoryRequest
 ): Promise<string> {
   if (repository.platform === 'bitbucket') {
     throw invalid(
@@ -383,7 +672,7 @@ async function gitCredential(
     }
     const token = await env.GIT_TOKEN_SERVICE.getGitLabToken({
       userId: auth.principal.userId,
-      repositoryUrl: repositoryUrl('gitlab', repository.fullName),
+      repositoryUrl: repository.cloneUrl ?? repositoryUrl('gitlab', repository.fullName),
       ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
     });
     if (token.success) return token.token;
@@ -395,193 +684,6 @@ async function gitCredential(
     if (error instanceof V1Failure) throw error;
     throw unavailable('git_credential_unavailable', 'The Git credential is unavailable', 2);
   }
-}
-
-export type CreateSandboxInput = {
-  sandboxId?: string;
-  mode: 'blank' | 'repository';
-  repository?: { platform: 'github' | 'gitlab' | 'bitbucket'; fullName: string; branch?: string };
-  idleTimeoutSeconds?: number;
-  label?: string;
-  provider?: V1Provider;
-  size?: V1Size;
-};
-
-/** Registers the PG ownership row, then adopts and prepares the workspace in its DOs. */
-export async function createSandbox(
-  env: Env,
-  auth: V1Auth,
-  input: CreateSandboxInput
-): Promise<SandboxInfo> {
-  const worktreeId = cloudAgentWorktreeIdSchema.parse(
-    `worktree_${input.sandboxId ?? crypto.randomUUID()}`
-  );
-  const sandboxId = await sandboxIdForWorktree(worktreeId);
-  const owner = auth.principal;
-  const control = getV1WorkspaceControl(env, sandboxId);
-  const prior = await loadWorkspaceForOwner(env, owner, worktreeId);
-  if (prior?.deletionStartedAt != null) throw notFound('No such sandbox');
-
-  // PG registration precedes any write to the DO. A repeat reads the already
-  // adopted spec before resolving any defaults or trying to register again.
-  const priorRuntime = prior === null ? null : await withTimeout(control.getV1WorkspaceSummary());
-  const adopted = priorRuntime?.workspace ?? null;
-  if (adopted !== null) {
-    if (
-      adopted.workspaceId !== worktreeId ||
-      adopted.contract !== 'sandbox_v1' ||
-      adopted.spec.owner.userId !== owner.userId ||
-      adopted.spec.owner.orgId !== owner.orgId
-    ) {
-      throw forbidden('workspace_not_programmable', 'The workspace identity does not match');
-    }
-    if (adopted.desiredState === 'deleted') throw notFound('No such sandbox');
-    await assertWorkspaceEntitled(env, owner, adopted);
-  }
-
-  const alreadyPreparing =
-    adopted?.desiredState === 'preparing' || adopted?.desiredState === 'ready';
-  const repositoryCredential =
-    alreadyPreparing || input.repository === undefined
-      ? null
-      : await gitCredential(env, auth, input.repository);
-  // One branch for the catalog row, the adopted spec and the checkout: an explicit branch wins,
-  // an adopted workspace keeps the branch it was prepared with, and a new create resolves the
-  // repository's default. It never silently substitutes `main`.
-  const repositoryBranch =
-    input.repository === undefined
-      ? undefined
-      : (input.repository.branch ??
-        adopted?.spec.repositories[0]?.branch ??
-        (repositoryCredential === null
-          ? undefined
-          : await repositoryDefaultBranch(input.repository, repositoryCredential)));
-  if (input.repository !== undefined && repositoryBranch === undefined) {
-    throw unavailable(
-      'repository_default_branch_unavailable',
-      'The repository default branch is unavailable',
-      2
-    );
-  }
-  const repository =
-    input.repository === undefined || repositoryBranch === undefined
-      ? undefined
-      : { ...input.repository, branch: repositoryBranch };
-
-  let revision: number;
-  let spec: WorkspaceSpecPayload;
-  if (adopted !== null) {
-    revision = adopted.specRevision;
-    spec = adopted.spec;
-  } else {
-    const location = cloudAgentWorktreeLocationSchema.safeParse(
-      Array.isArray(prior?.runtimeLocations) ? prior.runtimeLocations[0] : undefined
-    );
-    const registeredProvider = location.success ? location.data.provider : null;
-    const provider =
-      registeredProvider === 'aws'
-        ? 'aws-ec2'
-        : registeredProvider === 'cloudflare-containers'
-          ? 'kilo-managed'
-          : registeredProvider === 'vercel'
-            ? 'vercel'
-            : input.provider;
-    const placement = await resolvePlacement(env, owner, { provider, size: input.size });
-    const registered = await env.SESSION_INGEST.registerCloudAgentWorkspace({
-      worktreeId,
-      kiloUserId: owner.userId,
-      ...(owner.orgId === null ? {} : { organizationId: owner.orgId }),
-      sandboxId,
-      sandboxProvider: internalWorktreeProvider(placement.provider),
-      ...(repository === undefined
-        ? {}
-        : {
-            gitUrl: repositoryUrl(repository.platform, repository.fullName),
-            gitBranch: repository.branch,
-          }),
-    });
-    if (registered.status !== 'ready') {
-      if (registered.code === 'workspace_deleting') throw notFound('No such sandbox');
-      throw new V1Failure(409, 'workspace_conflict', 'The workspace could not be registered', {
-        details: { reason: registered.code },
-      });
-    }
-    spec = {
-      mode: input.mode,
-      directory: getWorktreeWorkspacePath(owner.orgId, owner.userId, worktreeId),
-      owner,
-      provider: placement.provider,
-      providerBinding: placement.binding,
-      allocation: placement.allocation,
-      payer:
-        owner.orgId === null
-          ? { type: 'user', id: owner.userId }
-          : { type: 'org', id: owner.orgId },
-      placement: {},
-      repositories:
-        repository === undefined
-          ? []
-          : [{ fullName: repository.fullName, branch: repository.branch }],
-      environment: null,
-      environmentSetupCommandCount: 0,
-      environmentId: null,
-      profileId: null,
-      label: input.label ?? null,
-      idleTimeoutMs:
-        input.idleTimeoutSeconds === undefined ? null : input.idleTimeoutSeconds * 1000,
-    };
-    const result = await withTimeout(
-      control.adoptWorkspace({
-        workspaceId: worktreeId,
-        contract: 'sandbox_v1',
-        origin: 'sandbox-v1',
-        spec,
-      })
-    );
-    revision = result.specRevision;
-    spec = result.spec;
-  }
-
-  const anchor = workspaceAnchorSessionId(worktreeId);
-  if (anchor === undefined) throw new Error('The workspace cannot have a canonical chat');
-  const established = await withTimeout(
-    getWorkspaceStub(env, owner.userId, anchor).establishFromWorkspace({
-      ownerId: owner.userId,
-      organizationId: owner.orgId,
-      worktreeId,
-    })
-  );
-  if (established === 'denied') {
-    throw new V1Failure(
-      409,
-      'workspace_conflict',
-      'The workspace identity could not be established'
-    );
-  }
-
-  if (!alreadyPreparing) {
-    if (spec.mode === 'environment')
-      throw invalid(
-        'unsupported_workspace_mode',
-        'Environment-backed sandboxes are not available yet'
-      );
-    const prepared = prepareSpecFor({
-      worktreeId,
-      workspaceDirectory: spec.directory,
-      specRevision: revision,
-      mode: spec.mode,
-      ...(repository === undefined ? {} : { repository }),
-      credential: repositoryCredential,
-    });
-    const result = await withTimeout(control.prepareV1WorkspaceSandbox(prepared));
-    if (result.error !== undefined) throw startFailure(result.error);
-  }
-
-  const row = await loadWorkspaceForOwner(env, owner, worktreeId);
-  if (row === null || row.deletionStartedAt !== null) throw notFound('No such sandbox');
-  const runtime = await withTimeout(control.getV1WorkspaceSummary());
-  if (runtime.workspace?.lastError === 'quota_exceeded') throw quotaExceeded();
-  return sandboxInfo(row, runtime);
 }
 
 export function internalWorktreeProvider(

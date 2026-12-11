@@ -262,17 +262,10 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES)
       );
       await assertWorkspaceInputOwnership(c.env, auth.principal, body);
-      if (body.environmentId !== undefined || body.profileId !== undefined) {
-        throw invalid(
-          'unsupported_workspace_mode',
-          'Environment-backed sandboxes are not available yet'
-        );
-      }
       const repositories = body.repositories ?? [];
-      if (repositories.length > 1) {
+      if (body.environmentId === undefined && repositories.length > 1) {
         throw invalid('unsupported_repositories', 'One repository per sandbox is supported');
       }
-      const repository = repositories[0];
       const key = readIdempotencyKey(c.req.raw);
       const claim =
         key === null
@@ -295,11 +288,12 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       }
       try {
         const info = await createSandbox(c.env, auth, {
-          provider: body.provider,
-          size: body.size,
+          ...(body.provider === undefined ? {} : { provider: body.provider }),
+          ...(body.size === undefined ? {} : { size: body.size }),
           sandboxId: claim?.resourceId,
-          mode: repository === undefined ? 'blank' : 'repository',
-          ...(repository === undefined ? {} : { repository }),
+          ...(body.environmentId === undefined ? {} : { environmentId: body.environmentId }),
+          ...(body.profileId === undefined ? {} : { profileId: body.profileId }),
+          ...(repositories.length === 0 ? {} : { repositories }),
           ...(body.idleTimeoutSeconds === undefined
             ? {}
             : { idleTimeoutSeconds: body.idleTimeoutSeconds }),

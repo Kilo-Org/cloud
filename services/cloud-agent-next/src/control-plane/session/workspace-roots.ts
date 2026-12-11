@@ -5,7 +5,11 @@ import type {
   ControlPlaneRouteGit,
   ControlPlaneWorkspaceRoot,
 } from '../../shared/control-plane-protocol.js';
-import { environmentWorkspace } from '../../shared/environment-workspace.js';
+import {
+  environmentWorkspace,
+  isMultiRepositoryEnvironment,
+  ISOLATED_CONTAINER_WORKSPACE_PATH,
+} from '../../shared/environment-workspace.js';
 import { getControlPlaneSessionDirectory } from '../../workspace.js';
 
 /**
@@ -31,9 +35,14 @@ export function sessionWorkspaceLayout(metadata: SessionMetadata, sessionDirecto
     metadata.identity.createdOnPlatform === 'sandbox-v1' && metadata.workspace?.worktreeId
       ? metadata.workspace.workspacePath
       : undefined;
+  // A multi-repository environment is laid out under `/workspace`, which the
+  // sandbox-v1 spec records as its directory. The layout function derives the
+  // same cwd from the isolated root, so the adopted directory is not passed.
   const directory =
     sessionDirectory ??
-    adoptedDirectory ??
+    (adoptedDirectory !== undefined && isMultiRepositoryEnvironment(metadata.environment)
+      ? ISOLATED_CONTAINER_WORKSPACE_PATH
+      : adoptedDirectory) ??
     getControlPlaneSessionDirectory({
       workspacePath: metadata.workspace?.workspacePath,
       sandboxId: metadata.workspace?.sandboxId,

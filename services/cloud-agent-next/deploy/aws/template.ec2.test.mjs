@@ -291,3 +291,19 @@ test('the EC2 controller role name follows the installation, so Kilo knows its A
   });
   assert.match(template.Parameters.InstallationId.AllowedPattern, /^\[a-f0-9\]\{8\}-/);
 });
+
+test('both stack IAM roles attach an optional permissions boundary when supplied', () => {
+  assert.equal(template.Parameters.PermissionsBoundaryArn.Default, '');
+  assert.deepEqual(template.Conditions.HasPermissionsBoundary, {
+    'Fn::Not': [{ 'Fn::Equals': [{ Ref: 'PermissionsBoundaryArn' }, ''] }],
+  });
+  const expectedBoundary = {
+    'Fn::If': [
+      'HasPermissionsBoundary',
+      { Ref: 'PermissionsBoundaryArn' },
+      { Ref: 'AWS::NoValue' },
+    ],
+  };
+  assert.deepEqual(resources.ProxyRole.Properties.PermissionsBoundary, expectedBoundary);
+  assert.deepEqual(resources.ControllerRole.Properties.PermissionsBoundary, expectedBoundary);
+});

@@ -43,6 +43,7 @@ import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/au
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import {
   getOpenAiChatGptStoredConnection,
+  readOpenAiChatGptStoredConnection,
   readOpenAiChatGptUsageLimit,
   saveOpenAiChatGptConnection,
   type OpenAiChatGptOwner,
@@ -523,7 +524,7 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     });
   });
 
-  it('passes the 403 on and still removes the refused credential when the KMS service cannot create a data key', async () => {
+  it('passes the 403 on and still clears the refused credential when the KMS service cannot create a data key', async () => {
     kms.fail('/data-key');
 
     const result = await send(
@@ -536,17 +537,21 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     );
 
     expect(result.type === 'success' && result.response.status).toBe(403);
-    // The refusal cannot be sealed, so the refused credential is deleted: it reads as no
-    // connection.
+    // The refusal cannot be sealed, so the refused credential is cleared. The row stays enabled,
+    // so routing refuses it as not connected instead of reading no connection at all.
     const rows = await db
-      .select({ id: openai_chatgpt_connections.id })
+      .select({
+        isEnabled: openai_chatgpt_connections.is_enabled,
+        envelope: openai_chatgpt_connections.encrypted_connection_envelope,
+      })
       .from(openai_chatgpt_connections)
       .where(eq(openai_chatgpt_connections.kilo_user_id, owner.kiloUserId as string));
-    expect(rows).toEqual([]);
+    expect(rows).toEqual([{ isEnabled: true, envelope: null }]);
     await expect(getOpenAiChatGptStoredConnection(owner)).resolves.toBeNull();
+    await expect(readOpenAiChatGptStoredConnection(owner)).resolves.toEqual({ kind: 'invalid' });
   });
 
-  it('deletes the refused credential by its key id when the KMS service cannot open it', async () => {
+  it('clears the refused credential by its key id when the KMS service cannot open it', async () => {
     kms.fail('/decrypt');
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
 
@@ -561,10 +566,13 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
 
     expect(result.type === 'success' && result.response.status).toBe(403);
     const rows = await db
-      .select({ id: openai_chatgpt_connections.id })
+      .select({
+        isEnabled: openai_chatgpt_connections.is_enabled,
+        envelope: openai_chatgpt_connections.encrypted_connection_envelope,
+      })
       .from(openai_chatgpt_connections)
       .where(eq(openai_chatgpt_connections.kilo_user_id, owner.kiloUserId as string));
-    expect(rows).toEqual([]);
+    expect(rows).toEqual([{ isEnabled: true, envelope: null }]);
   });
 
   it('keeps the connection on another 403', async () => {

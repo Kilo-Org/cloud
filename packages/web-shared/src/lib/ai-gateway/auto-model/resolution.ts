@@ -448,6 +448,11 @@ export async function applyResolvedAutoModel(
   return result;
 }
 
+/** Gemini's thinking levels end at `high`, which also stands for the higher efforts. */
+function toGeminiThinkingLevel(effort: string): string {
+  return effort === 'xhigh' || effort === 'max' ? 'high' : effort;
+}
+
 export function applyResolvedModel(request: GatewayRequest, resolved: ResolvedAutoModel): void {
   request.body.model = resolved.model;
   if (resolved.reasoning) {
@@ -460,7 +465,10 @@ export function applyResolvedModel(request: GatewayRequest, resolved: ResolvedAu
         thinkingConfig:
           enabled === false || effort === 'none'
             ? { thinkingBudget: 0 }
-            : { includeThoughts: true, ...(effort ? { thinkingLevel: effort } : {}) },
+            : {
+                includeThoughts: true,
+                ...(effort ? { thinkingLevel: toGeminiThinkingLevel(effort) } : {}),
+              },
       };
     } else {
       request.body.reasoning = { ...resolved.reasoning };

@@ -35,6 +35,7 @@ describe('sql-sanitize catalog backing-function denylist', () => {
       'SELECT * FROM pg_roles',
       'SELECT * FROM pg_stats',
       'SELECT * FROM pg_indexes',
+      "SELECT ts_rewrite('a'::tsquery, 'SELECT ''a''::tsquery, ''b''::tsquery')",
     ]) {
       expect(normalizeSingleStatementSql(sql).ok, sql).toBe(false);
     }

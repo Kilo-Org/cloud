@@ -56,8 +56,8 @@ export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> 
   invalidBodyMessage: string;
   buildAuditMetadata(body: Body): Promise<RouteAuditMetadata>;
   /**
-   * Resolves the backend (binding, credential) before admission, so a route that cannot run
-   * refuses without recording an admitted query. Returns the executor, or the refusal.
+   * Resolves the backend (binding, credential) after atomic ledger admission and before recording
+   * `query.admitted`, so a route that cannot run refuses without leaving an admitted audit row.
    */
   connect(
     env: Env,

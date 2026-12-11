@@ -30,7 +30,13 @@ import {
 } from './auth';
 import { AuditDO } from './audit-do';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env, type ProxyConfig } from './env';
-import { findRoute, type RouteDeps, type RouteExecutionOutput, type RouteResult } from './routes';
+import {
+  findRoute,
+  type RouteDeps,
+  type RouteExecutionOutput,
+  type RouteExecutor,
+  type RouteResult,
+} from './routes';
 import { TokenLedgerDO, sha256Hex } from './token-ledger';
 import { readBoundedBody } from './upstream';
 
@@ -504,11 +510,22 @@ export async function handleRequest(
     let admissionAuditFailed = false;
     let releasePromise: Promise<unknown> = Promise.resolve();
     try {
-      const executor = await routeRequest.connect(env, deps, waitUntil);
+      let executor: RouteExecutor | InternalReadProxyServiceError;
+      try {
+        executor = await routeRequest.connect(env, deps, waitUntil);
+      } catch {
+        executor = { status: 'unavailable', retryAfterSeconds: 30 };
+      }
       if (typeof executor !== 'function') {
         connectError = executor;
       } else {
-        requestAttributes = await routeRequest.buildAuditMetadata();
+        try {
+          requestAttributes = await routeRequest.buildAuditMetadata();
+        } catch {
+          connectError = { status: 'unavailable', retryAfterSeconds: 30 };
+        }
+      }
+      if (connectError === undefined && typeof executor === 'function') {
         // Fail-closed pre-execution admission audit: never dispatch a request unaudited.
         try {
           await auditDo.record(

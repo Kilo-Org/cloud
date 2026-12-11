@@ -22,7 +22,7 @@ const ALLOWED_PG_HELPERS = new Set([
   'pg_database_size',
 ]);
 const FORBIDDEN_IDENT_PATTERN =
-  /^(?:current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|set_config$)/;
+  /^(?:current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|ts_rewrite$|set_config$)/;
 const SAFE_QUOTED_IDENT = /^[A-Za-z_][A-Za-z0-9_$]*$/;
 const FULL_TOKEN_OR_DSN =
   /kilo_irp_[A-Za-z0-9_]+(?:\s*-\s*[A-Za-z0-9_]+)*|postgres(?:ql)?\s*:\s*\/\s*\/\s*[^\s,;)]+(?:\s*[:/@._-]\s*[^\s,;)]+)*/gi;
@@ -410,7 +410,7 @@ export function normalizeSingleStatementSql(
     if (name === 'pg_catalog' || name === 'information_schema') {
       return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
     }
-    if (name === 'explain') {
+    if (idx === 0 && effectiveTokens[idx].kind === 'word' && name === 'explain') {
       // Reject EXPLAIN options that execute (ANALYZE) or generalize/expose backing catalog
       // detail (GENERIC_PLAN, VERBOSE); a bare parenthesized option list is scanned, as is the
       // unparenthesized `EXPLAIN ANALYZE` form.

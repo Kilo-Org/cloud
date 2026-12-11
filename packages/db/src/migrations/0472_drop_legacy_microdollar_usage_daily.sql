@@ -14,7 +14,7 @@ BEGIN
           DROP CONSTRAINT IF EXISTS "microdollar_usage_daily_repairs_usage_id_microdollar_usage_id_f";
       END IF;
       EXIT;
-    EXCEPTION WHEN lock_not_available OR query_canceled THEN
+    EXCEPTION WHEN lock_not_available THEN
       IF attempt = 5 THEN RAISE; END IF;
       PERFORM pg_sleep(1);
     END;

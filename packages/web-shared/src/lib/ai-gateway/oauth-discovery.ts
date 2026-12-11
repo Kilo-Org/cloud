@@ -3,6 +3,7 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
+  UTS_THIRD_PARTY_OAUTH_DOCS_URL,
   gatewayEndpointResource,
   gatewayProtectedResourceScopes,
 } from '@kilocode/uts-contracts';
@@ -45,6 +46,7 @@ export function handleGatewayProtectedResourceMetadata(request: Request): Respon
     authorization_servers: [discovery.transport.issuer],
     scopes_supported: [...scopesSupported],
     bearer_methods_supported: ['header'],
+    resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
   });
 }
 

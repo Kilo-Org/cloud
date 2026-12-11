@@ -5,6 +5,7 @@ import {
   UTS_GRANT_TYPES,
   UTS_INTROSPECT_PATH,
   UTS_REVOKE_PATH,
+  UTS_THIRD_PARTY_OAUTH_DOCS_URL,
   UTS_TOKEN_PATH,
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
@@ -59,5 +60,6 @@ export function authorizationServerMetadata(
     // from auto-enabling DPoP from public discovery metadata.
     authorization_response_iss_parameter_supported: true,
     client_id_metadata_document_supported: true,
+    service_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
   };
 }

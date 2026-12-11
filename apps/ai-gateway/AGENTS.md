@@ -80,6 +80,11 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   `x-internal-api-key`. The scopes come from `BOUNCER_APP_SCOPES`,
   which a test keeps equal to the production grant of `services/sts/policy/ai-gateway.yaml`. Only a
   Vercel production deployment calls Bouncer at all.
+- External OAuth 2.1 documentation lives in `Kilo-Org/kilocode` at
+  `packages/kilo-docs/pages/gateway/oauth.md` (published at `https://kilo.ai/docs/gateway/oauth` and
+  linked from `/.well-known/oauth-protected-resource` via `resource_documentation`). Keep that
+  guide up to date whenever gateway OAuth discovery, `WWW-Authenticate`, CORS,
+  `X-KiloCode-OrganizationId`, or `/api/v1/profile` changes.
 
 <!-- BEGIN:nextjs-agent-rules -->
 

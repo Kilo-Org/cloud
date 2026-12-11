@@ -7,6 +7,7 @@ import {
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   UTS_RESOURCE_ORIGINS,
   UTS_SCOPE_REGISTRY,
+  UTS_THIRD_PARTY_OAUTH_DOCS_URL,
   audienceOfResource,
   gatewayEndpointResource,
   isKiloExtensionRedirect,
@@ -343,6 +344,7 @@ describe('request parameters', () => {
       scopes_supported: [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE],
       bearer_methods_supported: ['header'],
       resource_name: 'Kilo AI gateway',
+      resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
     });
     expect(
       resourceTargetMismatch(

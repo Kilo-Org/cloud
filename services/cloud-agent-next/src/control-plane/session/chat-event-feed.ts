@@ -260,18 +260,19 @@ export async function pollChatEvents(
 ): Promise<ChatEventPollResult> {
   if (!deps.exists()) return { type: 'not-found' };
   const epoch = deps.epoch();
-  const resolveStart = () =>
-    resolveFeedStart({
+  const limit = Math.min(Math.max(1, Math.trunc(input.limit)), CHAT_EVENT_MAX_LIMIT);
+  // Every page resolves the input cursor against the current log, so a return path that runs
+  // after a wait (deadline, timeout, eviction) cannot stamp a newer watermark on a pruned
+  // position and silently skip the rows retention removed.
+  const page = (): ChatEventPage => {
+    deps.flush();
+    const start = resolveFeedStart({
       cursor: input.cursor,
       epoch,
       updateCursor: deps.updateCursor(),
       prunedThrough: deps.prunedThrough(),
       hasCursor: deps.hasCursor,
     });
-  let start = resolveStart();
-  const limit = Math.min(Math.max(1, Math.trunc(input.limit)), CHAT_EVENT_MAX_LIMIT);
-  const page = (): ChatEventPage => {
-    deps.flush();
     const read = deps.read(start.after, limit);
     return {
       type: 'page',
@@ -291,7 +292,7 @@ export async function pollChatEvents(
   const initialStatus = deps.status();
   let current = page();
   const waitMs = Math.min(Math.max(0, input.waitMs), CHAT_EVENT_MAX_WAIT_MS);
-  if (current.items.length > 0 || start.expired || waitMs === 0) return current;
+  if (current.items.length > 0 || current.cursorExpired || waitMs === 0) return current;
   const deadline = deps.now() + waitMs;
   for (;;) {
     const remaining = deadline - deps.now();
@@ -304,11 +305,8 @@ export async function pollChatEvents(
       waiter.cancel();
       return { type: 'not-found' };
     }
-    // A retention sweep during the wait must expire this cursor; otherwise the next read
-    // skips the rows it pruned and issues a cursor at the new watermark.
-    start = resolveStart();
     current = page();
-    if (current.items.length > 0 || current.chatStatus !== initialStatus || start.expired) {
+    if (current.items.length > 0 || current.chatStatus !== initialStatus || current.cursorExpired) {
       waiter.cancel();
       return current;
     }

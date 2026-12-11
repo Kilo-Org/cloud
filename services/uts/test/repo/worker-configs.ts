@@ -220,8 +220,8 @@ const EnvironmentSchema = z.looseObject({
   compatibility_flags: z.array(z.string()).optional(),
   build: z.looseObject({ command: z.string().optional() }).optional(),
   workers_dev: z.boolean().optional(),
+  logpush: z.boolean().optional(),
   route: RouteSchema.optional(),
-  routes: z.array(RouteSchema).optional(),
   placement: z
     .looseObject({ region: z.string().optional(), mode: z.string().optional() })
     .optional(),
@@ -888,6 +888,12 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
         problems.push(
           `${block.where}: observability.redact_query_string resolves to ${String(redacted)}; it must be true`
         );
+      }
+      // Workers Trace Events Logpush ignores `observability.redact_query_string` and exports raw
+      // `Event.Request.URL` query strings, so the mint Worker must keep logpush explicitly off.
+      const logpush = block.block?.logpush ?? mint.config.logpush;
+      if (logpush !== false) {
+        problems.push(`${block.where}: logpush resolves to ${String(logpush)}; it must be false`);
       }
     }
   }

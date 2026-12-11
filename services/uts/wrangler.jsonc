@@ -23,7 +23,10 @@
     "traces": { "enabled": false },
     "redact_query_string": true,
   },
-  "logpush": true,
+  // Cloudflare Workers Trace Events Logpush ignores `observability.redact_query_string` and
+  // exports raw `Event.Request.URL` query strings (including OAuth callback codes), so logpush
+  // stays explicitly off on the mint Worker; audit events go through `kilo-audit`.
+  "logpush": false,
   "routes": [
     {
       "pattern": "uts.kiloapps.io",

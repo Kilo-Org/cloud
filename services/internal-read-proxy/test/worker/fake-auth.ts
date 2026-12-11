@@ -1,6 +1,6 @@
+import type { Route } from '@kilocode/verify';
 import { vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
-
 /**
  * Auth dependencies that accept every Web STS token and every UTS staff token as `subject`, with
  * live eligibility at permission generation 1. `overrides` replaces whole dependencies.
@@ -8,7 +8,7 @@ import type { AuthDeps } from '../../src/auth';
 export function fakeAuthDeps(overrides: Partial<AuthDeps> = {}, subject = 'admin-1'): AuthDeps {
   return {
     verifier: {
-      verify: vi.fn(async (_input, route) => {
+      verify: vi.fn(async (_input: Request | string | null, route: Route) => {
         const now = Math.floor(Date.now() / 1000);
         if (route.issuer === 'sts') {
           return {

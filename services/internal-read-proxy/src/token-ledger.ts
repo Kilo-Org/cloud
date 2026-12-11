@@ -300,9 +300,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return { status: 'revoked', revokedCount: 0 };
     }
 
-    const stream = await this.#ensureStream(
-      InternalReadProxyKnownServiceSchema.parse(row.service)
-    );
+    const stream = await this.#ensureStream(InternalReadProxyKnownServiceSchema.parse(row.service));
     const event = this.#buildEvent(
       'ai.kilo.internal_read_proxy.token.revoked',
       OCSF_CLASS.accountChange,

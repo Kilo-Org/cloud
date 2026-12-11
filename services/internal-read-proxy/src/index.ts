@@ -270,8 +270,10 @@ export async function handleRequest(
       if (!parsed.success) {
         return jsonResponse({ status: 'invalid_request', message: 'invalid list request' }, 400);
       }
-      const results = await fanOutLedgers(targetServices(parsed.data.service), service =>
-        tokenLedgerStub(env, config, service).list({ subject, service })
+      const results = await fanOutLedgers(
+        targetServices(parsed.data.service),
+        async (service): Promise<InternalReadProxyManageResult> =>
+          await tokenLedgerStub(env, config, service).list({ subject, service })
       );
       if (results === null) return manageResponse(LEDGER_UNAVAILABLE);
       const tokens: InternalReadProxyTokenSummary[] = [];
@@ -307,8 +309,10 @@ export async function handleRequest(
         400
       );
     }
-    const results = await fanOutLedgers(targetServices(parsed.data.service), service =>
-      tokenLedgerStub(env, config, service).revokeAll({ subject, service })
+    const results = await fanOutLedgers(
+      targetServices(parsed.data.service),
+      async (service): Promise<InternalReadProxyManageResult> =>
+        await tokenLedgerStub(env, config, service).revokeAll({ subject, service })
     );
     return manageResponse(sumRevoked(results));
   }
@@ -340,8 +344,10 @@ export async function handleRequest(
     // Raise the generation floor in every known ledger, enabled or not, so no service keeps a
     // live token or accepts a stale mint. Each ledger replays `operationId` idempotently, so a
     // 503 after a partial fan-out is safe for Web's outbox to retry.
-    const results = await fanOutLedgers(INTERNAL_READ_PROXY_KNOWN_SERVICES, service =>
-      tokenLedgerStub(env, config, service).revokeSubject(service, parsed.data)
+    const results = await fanOutLedgers(
+      INTERNAL_READ_PROXY_KNOWN_SERVICES,
+      async (service): Promise<InternalReadProxyManageResult> =>
+        await tokenLedgerStub(env, config, service).revokeSubject(service, parsed.data)
     );
     return manageResponse(sumRevoked(results));
   }

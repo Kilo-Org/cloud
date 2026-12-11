@@ -140,7 +140,10 @@ test('formatCsv neutralizes formula injection while preserving negative numbers,
 
 test('tokenEnvVars names a per-service variable and keeps the legacy one for db only', () => {
   assert.deepEqual(tokenEnvVars('db'), ['KILO_READ_DB_TOKEN', 'KILO_READ_TOKEN']);
-  assert.deepEqual(tokenEnvVars('db', 'local'), ['KILO_READ_LOCAL_DB_TOKEN', 'KILO_READ_LOCAL_TOKEN']);
+  assert.deepEqual(tokenEnvVars('db', 'local'), [
+    'KILO_READ_LOCAL_DB_TOKEN',
+    'KILO_READ_LOCAL_TOKEN',
+  ]);
   assert.deepEqual(tokenEnvVars('analytics-engine'), ['KILO_READ_ANALYTICS_ENGINE_TOKEN']);
   assert.deepEqual(tokenEnvVars('axiom', 'local'), ['KILO_READ_LOCAL_AXIOM_TOKEN']);
   assert.throws(() => tokenEnvVars('posthog'), /Unsupported service/);

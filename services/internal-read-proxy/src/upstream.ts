@@ -145,10 +145,7 @@ const SENSITIVE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   // Sentry DSN: `https://<public key>@<host>/<project id>`.
   [/https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/gi, SECRET],
   // Secret-bearing query parameters, including `access_token`, `api_key`, `X-Amz-Signature`.
-  [
-    /([?&][A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)[^&\s#'"]*/gi,
-    `$1${SECRET}`,
-  ],
+  [/([?&][A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)[^&\s#'"]*/gi, `$1${SECRET}`],
   [/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, IP],
   [
     /(?<![0-9A-Za-z:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?![0-9A-Za-z:])/gi,

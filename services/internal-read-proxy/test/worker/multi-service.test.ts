@@ -25,7 +25,11 @@ const config = readConfig(env);
 async function post(
   path: string,
   body: unknown,
-  { subject = 'admin-1', headers = {}, deps = {} }: {
+  {
+    subject = 'admin-1',
+    headers = {},
+    deps = {},
+  }: {
     subject?: string;
     headers?: Record<string, string>;
     deps?: HandlerDeps;
@@ -99,9 +103,7 @@ describe('internal-read-proxy multi-service ledgers', () => {
     const axiom = await mintDirect('axiom', subject);
     expect(axiom.token.startsWith('kilo_irp_axiom_')).toBe(true);
 
-    expect((await listFor('axiom', subject)).map(token => token.tokenId)).toEqual([
-      axiom.tokenId,
-    ]);
+    expect((await listFor('axiom', subject)).map(token => token.tokenId)).toEqual([axiom.tokenId]);
     expect(await listFor('db', subject)).toEqual([]);
 
     const tokenHash = await sha256Hex(axiom.token);
@@ -137,18 +139,20 @@ describe('internal-read-proxy multi-service ledgers', () => {
       permissionGeneration: 1,
     });
     expect(minted.status).toBe('minted');
-    await expect(
-      stub.mint({
-        subject: 'user-mismatch',
-        service: 'db',
-        name: 'Wrong ledger',
-        ttlDays: 7,
-        permissionGeneration: 1,
-      })
-    ).rejects.toThrow(/cross-service stream mismatch/);
-    await expect(stub.revokeAll({ subject: 'user-mismatch', service: 'r2' })).rejects.toThrow(
-      /cross-service stream mismatch/
-    );
+    await runInDurableObject(stub, async inst => {
+      await expect(
+        inst.mint({
+          subject: 'user-mismatch',
+          service: 'db',
+          name: 'Wrong ledger',
+          ttlDays: 7,
+          permissionGeneration: 1,
+        })
+      ).rejects.toThrow(/cross-service stream mismatch/);
+      await expect(inst.revokeAll({ subject: 'user-mismatch', service: 'r2' })).rejects.toThrow(
+        /cross-service stream mismatch/
+      );
+    });
     const listed = await stub.list({ subject: 'user-mismatch' });
     expect(listed.status === 'listed' ? listed.tokens.map(token => token.service) : []).toEqual([
       'axiom',
@@ -377,4 +381,3 @@ describe('internal-read-proxy data-plane routing', () => {
     expect(executed?.data.attributes).not.toHaveProperty('rowCount');
   });
 });
-

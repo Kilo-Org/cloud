@@ -1,6 +1,7 @@
 import { createExecutionContext } from 'cloudflare:test';
 import {
   UTS_ENDPOINTS,
+  UTS_EXCHANGE_LIMITS,
   UTS_WORK_GRANT_DERIVE_PATH,
   UTS_WORK_GRANT_LINK_PATH,
   UTS_WORK_GRANT_LINK_SCOPE,
@@ -9,6 +10,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { UtsConfig } from '../../src/env';
+import { newExchangeWindows } from '../../src/exchange/limits';
 import {
   workGrantLinkValidator,
   type PrincipalMintBinding,
@@ -126,3 +128,39 @@ it.each([302, 307])(
     expect(publish).not.toHaveBeenCalled();
   }
 );
+
+it('charges the per-grant derive budget before the store, Web or a provider is reached', async () => {
+  const findRoot = vi.fn(async () => null);
+  const validateLink = vi.fn(async () => 'valid' as const);
+  const deps = {
+    config,
+    callers: async () => ({ status: 'verified' as const, workload: 'kilo-code-review-worker' }),
+    store: { create: vi.fn(), findRoot, derive: vi.fn(), exchange: vi.fn(), revoke: vi.fn() },
+    validateLink,
+    windows: newExchangeWindows(),
+  };
+  const derive = (id: string) =>
+    handleWorkSourceDerive(
+      new Request(`${config.endpoints.issuer}${UTS_WORK_GRANT_DERIVE_PATH}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          grant_id: id,
+          target: `review-attempt:${grantId}`,
+          scope: 'cloud-agent-next:review-session.start',
+        }),
+      }),
+      deps
+    );
+  const limit = UTS_EXCHANGE_LIMITS.subject;
+  for (let attempt = 0; attempt < limit; attempt += 1) {
+    expect((await derive(grantId)).status).toBe(400);
+  }
+  // The same root, spelled in capitals, is the same budget.
+  const refused = await derive(grantId.toUpperCase());
+  expect(refused.status).toBe(429);
+  expect(refused.headers.get('Retry-After')).not.toBeNull();
+  expect(findRoot).toHaveBeenCalledTimes(limit);
+  expect(validateLink).not.toHaveBeenCalled();
+  // Another root keeps its own budget.
+  expect((await derive(crypto.randomUUID())).status).toBe(400);
+});

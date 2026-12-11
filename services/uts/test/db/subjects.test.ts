@@ -2999,3 +2999,49 @@ describe('browser-session feed entry plan', () => {
     }
   });
 });
+
+describe('pending credentials a revocation must also end', () => {
+  it('consumes the open sign-in codes and links for the account’s address on a reset', async () => {
+    const accountId = await insertAccount(owner);
+    const {
+      rows: [{ primary_email: email }],
+    } = await owner.query<{ primary_email: string }>(
+      'SELECT primary_email FROM uts.accounts WHERE id = $1',
+      [accountId]
+    );
+    const code = async (address: string, status: 'pending' | 'exhausted') => {
+      const { rows } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.email_codes (purpose, email_hash, email, link_hash, code_hash, binder_hash,
+           return_to, expires_at, attempts, status)
+         VALUES ('sign_in', $1, $2, $3, $4, $5, '/', now() + interval '10 minutes', $6, $7)
+         RETURNING id`,
+        [
+          randomBytes(32),
+          address,
+          randomBytes(32),
+          randomBytes(32),
+          randomBytes(32),
+          status === 'exhausted' ? 5 : 0,
+          status,
+        ]
+      );
+      return rows[0].id;
+    };
+    const pending = await code(email, 'pending');
+    const exhausted = await code(email, 'exhausted');
+    const bystander = await code(`other-${email}`, 'pending');
+
+    expect((await operation('revoke', accountId, 'account_reset', 1)).outcome).toBe('applied');
+    const { rows } = await owner.query<{ id: string; status: string }>(
+      'SELECT id, status::text FROM uts.email_codes WHERE id = ANY ($1::uuid[])',
+      [[pending, exhausted, bystander]]
+    );
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        { id: pending, status: 'consumed' },
+        { id: exhausted, status: 'consumed' },
+        { id: bystander, status: 'pending' },
+      ])
+    );
+  });
+});

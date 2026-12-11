@@ -14,6 +14,7 @@ import { accounts, browserSessions, previewSessions, tickets } from '../db/schem
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityForBoundRow,
   browserSessionSatisfiesOrgSsoById,
   lockSelectedOrgAuthority,
   orgAuthorityIsMember,
@@ -44,6 +45,7 @@ async function canPreview(
   row: { organizationId: string | null; accountId: string; sessionId: string },
   authority: OrgAuthorityAnswer | null
 ) {
+  authorityForBoundRow(row.organizationId, authority);
   return (
     roleAllowsScopes(['cloud-agent-next:sessions.preview'], orgAuthorityRole(authority)) &&
     (row.organizationId === null ||

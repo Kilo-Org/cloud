@@ -13,7 +13,7 @@ import { browserSessions, secretCrudConfirmations } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
-  browserSessionSatisfiesInheritedOrgSso,
+  authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
   orgAuthorityIsMember,
@@ -86,16 +86,17 @@ export async function mintBrowserToken(
     sessionDeadline = new Date(locked.deadline);
   }
   let orgRole: UtsOrgRole | null = null;
-  if (inheritedMembership !== undefined) {
-    const { role } = inheritedMembership;
-    if (orgId === null || (role !== 'admin' && role !== 'owner')) return { outcome: 'org_denied' };
-    if (!browserSessionSatisfiesInheritedOrgSso(authority, live)) return { outcome: 'org_denied' };
-    orgRole = role;
-  } else if (orgId !== null) {
+  if (inheritedMembership !== undefined && orgId === null) return { outcome: 'org_denied' };
+  if (orgId !== null) {
+    // Web's live answer already carries inherited memberships, so an asserted inherited role
+    // proves nothing on its own: the live membership, its SSO proof and its role decide.
+    authorityForBoundRow(orgId, authority);
     await lockSelectedOrgAuthority(tx, live.accountId, orgId);
     if (!orgAuthorityIsMember(authority) || !browserSessionSatisfiesOrgSso(authority, live))
       return { outcome: 'org_denied' };
     orgRole = orgAuthorityRole(authority);
+    if (inheritedMembership !== undefined && orgRole !== 'admin' && orgRole !== 'owner')
+      return { outcome: 'org_denied' };
   }
   const scopes = [scope];
   if (!roleAllowsScopes(scopes, orgRole)) return { outcome: 'org_denied' };

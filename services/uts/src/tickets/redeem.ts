@@ -6,6 +6,7 @@ import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, deviceSessions, refreshGrants, tickets } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
   selectedOrgAuthorityIsCurrent,
@@ -15,6 +16,12 @@ import type { RedeemTicketResult } from './store';
 type Ticket = typeof tickets.$inferSelect;
 
 async function liveSourceExpiry(tx: UtsDb, ticket: Ticket, authority: OrgAuthorityAnswer | null) {
+  // The ticket names its organization: a pre-read that found none proves nothing, and a prepared
+  // subject hold fences the redemption of a grant ticket as it does a browser-session one.
+  if (ticket.orgId !== null) {
+    authorityForBoundRow(ticket.orgId, authority);
+    await lockSelectedOrgAuthority(tx, ticket.accountId, ticket.orgId);
+  }
   if (ticket.grantId !== null) {
     const [live] = await tx
       .select({
@@ -38,7 +45,6 @@ async function liveSourceExpiry(tx: UtsDb, ticket: Ticket, authority: OrgAuthori
       );
     return live && selectedOrgAuthorityIsCurrent(authority, live) ? live.expiresAt : null;
   }
-  if (ticket.orgId !== null) await lockSelectedOrgAuthority(tx, ticket.accountId, ticket.orgId);
   const [live] = await tx
     .select({
       ssoConnectionId: browserSessions.ssoConnectionId,

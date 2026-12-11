@@ -8,16 +8,22 @@ export const SIDEBAR_OPERATION_SCOPES = {
   move: 'cloud-agent-next:sidebar.worktree.move',
 } as const;
 
-const workspace = z.templateLiteral(['workspace_', z.uuid()]);
-const worktree = z.templateLiteral(['worktree_', z.uuid()]);
+/**
+ * Ids compared as text (JSONB fields, token `sid`s) must be one spelling: a `uuid` column matches
+ * either case, so an uppercase id could find a row its revoke then misses.
+ */
+const lowercase = (value: string) => value === value.toLowerCase();
+const uuid = z.uuid().refine(lowercase);
+const workspace = z.templateLiteral(['workspace_', z.uuid()]).refine(lowercase);
+const worktree = z.templateLiteral(['worktree_', z.uuid()]).refine(lowercase);
 
 export const WorkspaceParentBindingSchema = z.strictObject({
-  grantId: z.uuid(),
-  authorizationId: z.uuid(),
+  grantId: uuid,
+  authorizationId: uuid,
   workspaceSessionId: workspace,
   worktreeId: worktree,
   ownerId: z.string().min(1).max(255),
-  organizationId: z.uuid().nullable(),
+  organizationId: uuid.nullable(),
   deadline: z.number().int().positive().max(253402300799),
 });
 

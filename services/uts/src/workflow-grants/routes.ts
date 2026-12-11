@@ -30,6 +30,7 @@ import { type Params, readForm } from '../oauth/params';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import { type WebClientKeys, authenticateWebClient } from '../bff/client-auth';
 import {
@@ -61,6 +62,9 @@ import {
   workflowTokenLifetimeSeconds,
   workflowTokenPoliciesFor,
 } from './policy';
+
+/** Every internal workflow-grant body names a grant, a scope or an organization: 8 KiB is ample. */
+const MAX_BODY_BYTES = 8 * 1024;
 
 /**
  * The durable workflow grant API (`workflow-grants.ts`, design 5.3).
@@ -301,7 +305,7 @@ export async function handleWorkflowTokenRequest(
     );
     return callerFailure(check);
   }
-  const body = WorkflowTokenRequestSchema.safeParse(await request.json().catch(() => undefined));
+  const body = WorkflowTokenRequestSchema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!body.success) {
     return oauthError('invalid_request', 400, 'the body names a grant and a scope');
   }
@@ -443,7 +447,7 @@ export async function handleWorkflowGrantMigrateGitForgeRequest(
   }
   const workload = check.workload;
   const body = WorkflowGrantMigrateGitForgeRequestSchema.safeParse(
-    await request.json().catch(() => undefined)
+    await readBoundedJson(request, MAX_BODY_BYTES)
   );
   if (!body.success) {
     return oauthError(
@@ -537,7 +541,7 @@ export async function handleWorkflowGrantMigrateGitForgeRevokeRequest(
   }
   const workload = check.workload;
   const body = WorkflowGrantMigrateGitForgeRevokeRequestSchema.safeParse(
-    await request.json().catch(() => undefined)
+    await readBoundedJson(request, MAX_BODY_BYTES)
   );
   if (!body.success)
     return oauthError(
@@ -573,6 +577,9 @@ export async function handleWorkflowGrantMigrateGitForgeRevokeRequest(
   }
   try {
     const entries = await deps.grants(store => store.revokeMigratedGitForgeGrant(revocation));
+    // A grant whose provenance no longer shows is neither retired nor refused: the backfill must
+    // not record it as done.
+    if (!Array.isArray(entries)) return jsonResponse({ error: 'unproven_migration' }, 409);
     if ((await deps.publish(entries)) !== 'published') return temporarilyUnavailable();
     return jsonResponse(
       WorkflowGrantMigrateGitForgeRevokeResponseSchema.parse({ revoked: entries.length > 0 }),
@@ -640,7 +647,7 @@ export async function handleBitbucketGrantRevoke(
   if (caller.status !== 'verified' || caller.workload !== target.workload) {
     return jsonResponse({ error: 'insufficient_scope' }, 403);
   }
-  const body = target.schema.safeParse(await request.json().catch(() => null));
+  const body = target.schema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!body.success) return oauthError('invalid_request', 400, 'grant_id and org are required');
   if (deps.grants === null) return temporarilyUnavailable();
   try {

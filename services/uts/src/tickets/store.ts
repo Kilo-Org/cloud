@@ -1,8 +1,10 @@
 import type { UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import { and, eq, sql } from 'drizzle-orm';
+import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
+import { refreshGrants } from '../db/schema';
 import type { DpopProof } from '../oauth/dpop';
 import { byteaParameter } from '../bff/session-queries';
-import { grantBinding, ticketBinding } from '../sso-authority/prefetch';
+import { ticketBinding } from '../sso-authority/prefetch';
 import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
 import { issueGrantTicket, issueScopedGrantTicket } from './issue';
 import { redeemTicket } from './redeem';
@@ -73,34 +75,60 @@ export function ticketAccess(
 }
 
 /**
+ * The grant a ticket request presents, by the refresh token's hash and the grant id it names, and
+ * whether the request's DPoP key is the grant's. Only a caller holding both the token and its key
+ * makes UTS ask Web for the grant's organization authority: a forged or stolen token alone never
+ * reaches Web. A wrong key still runs the transaction, which records the mismatch.
+ */
+async function presentedGrant(db: UtsDb, input: IssueTicketInput) {
+  const [row] = await db
+    .select({
+      accountId: refreshGrants.accountId,
+      orgId: refreshGrants.orgId,
+      keyMatches: sql<boolean>`${refreshGrants.dpopJkt} = ${byteaParameter(input.proof.jkt)}`,
+    })
+    .from(refreshGrants)
+    .where(
+      and(
+        eq(refreshGrants.tokenHash, byteaParameter(input.tokenHash)),
+        eq(refreshGrants.id, input.grantId)
+      )
+    );
+  return row ?? null;
+}
+
+/**
  * Every ticket statement over one identity-store connection. The authority an organization-bound
- * ticket needs is read before the transaction opens.
+ * ticket needs is read before the transaction opens, and only for a request that proved its grant.
+ * A request that names no stored grant or ticket answers without opening a transaction.
  */
 export function identityStoreTickets(store: IdentityStore, ports: AuthorityPorts): TicketStore {
   return {
     async issue(input) {
-      const binding = await store.drizzle(db => grantBinding(db, input.grantId));
-      const authority =
-        binding === null
-          ? null
-          : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+      const presented = await store.drizzle(db => presentedGrant(db, input));
+      if (presented === null) return { outcome: 'invalid_grant' };
+      const authority = presented.keyMatches
+        ? await resolveOrgAuthorityOrNull(ports, presented.accountId, presented.orgId)
+        : null;
       return store.transaction(tx => issueGrantTicket(tx, input, authority));
     },
     async issueForScope(input) {
-      const binding = await store.drizzle(db => grantBinding(db, input.grantId));
-      const authority =
-        binding === null
-          ? null
-          : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId ?? input.orgId);
+      const presented = await store.drizzle(db => presentedGrant(db, input));
+      if (presented === null) return { outcome: 'invalid_grant' };
+      const authority = presented.keyMatches
+        ? await resolveOrgAuthorityOrNull(
+            ports,
+            presented.accountId,
+            presented.orgId ?? input.orgId
+          )
+        : null;
       return store.transaction(tx => issueScopedGrantTicket(tx, input, authority));
     },
 
     async redeem(environment, ticketHash, audience, purpose, resource) {
       const binding = await store.drizzle(db => ticketBinding(db, ticketHash));
-      const authority =
-        binding === null
-          ? null
-          : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+      if (binding === null) return { outcome: 'unknown' };
+      const authority = await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
       return store.transaction(tx =>
         redeemTicket(
           tx,

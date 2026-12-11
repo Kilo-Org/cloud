@@ -1,5 +1,5 @@
 import { reasonAllowed } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, inArray, sql, type SQLWrapper } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import {
   endBrowserSessionsOf,
@@ -14,11 +14,13 @@ import {
   ciTrustPolicies,
   credentialRemovalFences,
   deviceSessions,
+  emailCodes,
   gatePasses,
   orgBotKeys,
   personalAccessTokens,
   revocations,
   sandboxGrants,
+  signInMethods,
   subjectTombstones,
   thirdPartyConsents,
   thirdPartyGrantFamilies,
@@ -195,13 +197,63 @@ async function revokeCiTrustPolicies(tx: UtsDb, subject: string, proofScope?: 'e
   return rowCount;
 }
 
+/**
+ * The active third-party consents a mailbox session approved. `/authorize` approves a client that
+ * holds an active consent without asking again, so a consent planted through the old mailbox would
+ * otherwise send the new owner's later sign-in code to that client.
+ */
+async function revokeEmailConsents(tx: UtsDb, subject: string) {
+  const consent = thirdPartyConsents;
+  const { rowCount } = await tx
+    .update(consent)
+    .set({ status: 'revoked', revokedAt: now })
+    .where(
+      and(
+        eq(consent.accountId, subject),
+        eq(consent.status, 'active'),
+        emailProvenPass(consent.gatePassId)
+      )
+    );
+  return rowCount ?? 0;
+}
+
 export async function revokeEmailCredentials(tx: UtsDb, subject: string, environment: string) {
   const reason = 'scim_mailbox_move';
   return {
     revokedEmailPats: await revokePats(tx, subject, reason, environment, 'email'),
     flaggedEmailBotKeys: await flagBotKeys(tx, subject, environment, reason, 'email'),
     revokedEmailCiTrustPolicies: await revokeCiTrustPolicies(tx, subject, 'email'),
+    revokedEmailConsents: await revokeEmailConsents(tx, subject),
   };
+}
+
+/**
+ * The sign-in codes and links still open for an address the account signs in with. A sign-in
+ * code names no account (its `account_id` is null) until it is used, so ending the account's
+ * sessions leaves them redeemable for up to their ten minutes; a reset or recovery consumes them.
+ */
+async function consumeSignInEmailCodes(tx: UtsDb, subject: string) {
+  const privilege = await tx.execute<{ allowed: boolean }>(
+    sql`SELECT has_column_privilege(current_user, 'uts.email_codes', 'status', 'UPDATE') AS allowed`
+  );
+  if (!privilege.rows[0]?.allowed) return 0;
+  const c = emailCodes;
+  const m = signInMethods;
+  const { rowCount } = await tx
+    .update(c)
+    .set({ status: 'consumed', consumedAt: now })
+    .where(
+      and(
+        eq(c.purpose, 'sign_in'),
+        inArray(c.status, ['pending', 'exhausted']),
+        sql`${c.email} IN (
+          SELECT ${m.verifiedEmail} FROM ${m}
+          WHERE ${m.accountId} = ${subject} AND ${m.provider} = 'email'
+          UNION SELECT ${accounts.primaryEmail} FROM ${accounts} WHERE ${accounts.id} = ${subject}
+        )`
+      )
+    );
+  return rowCount ?? 0;
 }
 
 export async function revokeEverything(
@@ -209,7 +261,12 @@ export async function revokeEverything(
   subject: string,
   reason: Reason,
   keepMinutes: number,
-  context: { environment: string; auditPats?: boolean; botKeyReason?: string },
+  context: {
+    environment: string;
+    auditPats?: boolean;
+    botKeyReason?: string;
+    consumeEmailCodes?: boolean;
+  },
   feedMode: FeedMode = 'credential'
 ) {
   const r = revocations;
@@ -249,6 +306,8 @@ export async function revokeEverything(
     .where(and(eq(s.accountId, subject), eq(s.status, 'active')));
   const c = authorizationCodes;
   const removed = await tx.delete(c).where(and(eq(c.accountId, subject), eq(c.status, 'issued')));
+  const signInCodes =
+    context.consumeEmailCodes === false ? 0 : await consumeSignInEmailCodes(tx, subject);
   const consent = thirdPartyConsents;
   const activeConsents = and(eq(consent.accountId, subject), eq(consent.status, 'active'));
   // Erasure cascades to consents. Updating them first queues a deferred check whose family
@@ -267,6 +326,7 @@ export async function revokeEverything(
     ciTrustPolicies: policies,
     sandboxGrants: sandboxes.rowCount,
     authorizationCodes: removed.rowCount,
+    signInCodes,
     consents,
   };
 }

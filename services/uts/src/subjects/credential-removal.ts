@@ -19,9 +19,11 @@ import {
   identityRef,
   importBytes,
   lockCredentialMailbox,
+  mailboxDomain,
   passkeyRef,
   remainingAuthorityUnavailable,
   remainingMethods,
+  type SsoRequirement,
   type UnmirroredWorkos,
 } from './credential-authority';
 import {
@@ -38,13 +40,20 @@ const operation = 'credential_removal_sync';
 const effectKind = 'credential-removal';
 const recoveryError = 'credential_recovery_required';
 
+/**
+ * `required` is the live policy of the account's mailbox domain the caller resolved before its
+ * transaction (null: that read failed). `checkedEmail` is the address it was resolved for (null:
+ * the pre-read found no account); the decision retries when the locked account's domain differs.
+ * A caller that resolved the policy inside this transaction from its own snapshot omits it.
+ */
 export async function syncCredentialRemoval(
   tx: UtsDb,
   input: CredentialRemovalInput,
-  mirroredLegacyRef?: Buffer,
-  ssoRequired: boolean | null = false,
+  mirroredLegacyRef: Buffer | undefined,
+  required: SsoRequirement | null,
   unmirrored: UnmirroredWorkos = new Map(),
-  feedMode: FeedMode = 'credential'
+  feedMode: FeedMode = 'credential',
+  checkedEmail?: string | null
 ): Promise<SyncRow> {
   const { request, workload, environment } = input;
   const { subject, actor, credential, source_version: version } = request;
@@ -176,8 +185,15 @@ export async function syncCredentialRemoval(
     // it, so a WorkOS outage cannot roll the removal back with a retryable failure and
     // stall the very recovery flow that must clear it.
     if (!account.recovery && !quarantine) {
-      if (ssoRequired === null) throw remainingAuthorityUnavailable();
-      const methods = await remainingMethods(tx, subject, account.email, ssoRequired, unmirrored);
+      if (required === null) throw remainingAuthorityUnavailable();
+      // The policy was read for the address the caller saw before the lock: a mailbox that moved
+      // since then names another domain, whose policy that answer never covered.
+      if (
+        checkedEmail !== undefined &&
+        (checkedEmail === null || mailboxDomain(checkedEmail) !== mailboxDomain(account.email))
+      )
+        throw remainingAuthorityUnavailable();
+      const methods = await remainingMethods(tx, subject, account.email, required, unmirrored);
       if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
       else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
         strongestClassLost = 'sso';

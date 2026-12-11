@@ -39,3 +39,34 @@ export async function readBoundedText(
   }
   return new TextDecoder().decode(bytes);
 }
+
+/** How long a route waits for its whole body: a caller that stalls it gets no admission later. */
+export const BODY_DEADLINE_MS = 5000;
+
+/** The request's own abort, or the body deadline, whichever comes first. */
+export function deadlineSignal(request: Request, deadlineMs = BODY_DEADLINE_MS): AbortSignal {
+  return AbortSignal.any([request.signal, AbortSignal.timeout(deadlineMs)]);
+}
+
+/**
+ * The body parsed as JSON, read within `maxBytes` and the deadline. Null when it is over the cap,
+ * stalls past the deadline, or is not JSON: every such body is one bad request, refused before
+ * the route checks its caller or reads the store.
+ */
+export async function readBoundedJson(
+  request: Request,
+  maxBytes: number,
+  deadlineMs = BODY_DEADLINE_MS
+): Promise<unknown> {
+  const text = await readBoundedText(
+    request.body,
+    maxBytes,
+    deadlineSignal(request, deadlineMs)
+  ).catch(() => null);
+  if (text === null || text === '') return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}

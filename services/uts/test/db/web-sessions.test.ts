@@ -1321,9 +1321,10 @@ describe('an organization-bound token from the browser session', () => {
     });
   });
 
-  it('mints and audits an asserted inherited role for the child without a direct membership', async () => {
+  it('mints and audits an asserted inherited role that Web’s live answer carries', async () => {
     const { accountId, sessionId, handle } = await webSession();
     const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'owner');
     await owner.query(
       "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}' WHERE id = $1",
       [sessionId]
@@ -1335,7 +1336,6 @@ describe('an organization-bound token from the browser session', () => {
       orgId,
       inheritedMembership: { source: 'inherited', role: 'owner' },
     } as const;
-    expect((await mint(handle, ROLE_SCOPE, orgId)).outcome).toBe('org_denied');
     expect(await sessions.mint(inherited)).toMatchObject({
       outcome: 'issued',
       sessionId,
@@ -1350,9 +1350,29 @@ describe('an organization-bound token from the browser session', () => {
     });
   });
 
-  it('refuses an asserted inherited role outside the scope’s roles without issuing', async () => {
+  it('refuses an asserted inherited role when Web answers no membership', async () => {
     const { accountId, handle } = await webSession();
     const orgId = randomUUID();
+    authorityFixture.organization(orgId);
+    const before = await auditRows(accountId);
+    for (const role of ['owner', 'admin'] as const) {
+      expect(
+        await sessions.mint({
+          ...handleInput(handle),
+          scope: ROLE_SCOPE,
+          stepUp: false,
+          orgId,
+          inheritedMembership: { source: 'inherited', role },
+        })
+      ).toEqual({ outcome: 'org_denied' });
+    }
+    expect(await auditRows(accountId)).toEqual(before);
+  });
+
+  it('gates an asserted inherited role on the live role, not the asserted one', async () => {
+    const { accountId, handle } = await webSession();
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'admin');
     const before = await auditRows(accountId);
     const scopedMint = (role: 'owner' | 'admin') =>
       sessions.mint({
@@ -1363,8 +1383,10 @@ describe('an organization-bound token from the browser session', () => {
         inheritedMembership: { source: 'inherited', role },
       });
     expect(await scopedMint('admin')).toEqual({ outcome: 'org_denied' });
+    expect(await scopedMint('owner')).toEqual({ outcome: 'org_denied' });
     expect(await auditRows(accountId)).toEqual(before);
-    expect(await scopedMint('owner')).toMatchObject({ outcome: 'issued', orgId, orgRole: 'owner' });
+    authorityFixture.role(accountId, orgId, 'owner');
+    expect(await scopedMint('admin')).toMatchObject({ outcome: 'issued', orgId, orgRole: 'owner' });
   });
 
   it.each(['cloud-agent-next:allocation-offers.read', 'cloud-agent-next:org-message-result.read'])(

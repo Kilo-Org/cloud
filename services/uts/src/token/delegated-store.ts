@@ -24,8 +24,10 @@ import {
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
+  lockSelectedOrgAuthority,
   orgAuthorityRole,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
@@ -124,10 +126,12 @@ export async function exchangeDelegated(
   const [grantState] = await (clientKind === 'third_party'
     ? thirdParty(tx, input)
     : firstParty(tx, input));
-  if (input.orgId !== null && grantState !== undefined) {
+  if (input.orgId !== null && grantState?.live) {
     // Every organization-bound exchange re-checks the organization's live authority: a membership
-    // removed, an SSO proof that no longer names the organization's connection, or a failed read
-    // refuses the exchange for every client, not only the extension.
+    // refuses the exchange for every client, not only the extension. A pre-read that found no
+    // organization proves nothing here, and a prepared subject hold fences the mint.
+    authorityForBoundRow(input.orgId, authority);
+    await lockSelectedOrgAuthority(tx, accountId, input.orgId);
     const current =
       'amr' in grantState
         ? await familyOrgAuthorityIsCurrent(

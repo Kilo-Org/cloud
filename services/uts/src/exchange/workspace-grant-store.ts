@@ -19,9 +19,11 @@ import {
   worktreeRuntimeGrants as worktrees,
   worktreeRuntimeGrantRevocations as retired,
 } from '../db/schema';
+import type { FeedEntry } from '../revocation/entries';
+import { liveFeedEntries } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
-import { browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
+import { authorityForBoundRow, browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
 
 type WorktreeRequest = z.output<typeof WorktreeGrantRequestSchema>;
 type Destination = z.output<typeof WorktreeGrantDestinationSchema>;
@@ -77,14 +79,47 @@ async function browserDeadline(
       )
     );
   if (source === undefined) return undefined;
-  if (orgId !== null && !browserSessionSatisfiesOrgSso(authority, source)) return undefined;
+  if (
+    orgId !== null &&
+    !browserSessionSatisfiesOrgSso(authorityForBoundRow(orgId, authority), source)
+  )
+    return undefined;
   return source.deadline;
+}
+
+/**
+ * Retires a worktree grant for good and answers the live `workflow_grant` feed entry its tombstone
+ * wrote (or wrote before, for a retry), which the caller publishes before it answers: a token the
+ * grant already issued is refused from then on, not only after the feed's next backfill.
+ */
+export function revokeWorktreeGrant(
+  store: IdentityStore,
+  binding: WorktreeRequest['binding']
+): Promise<FeedEntry[]> {
+  return store.transaction(async tx => {
+    const { grantId } = binding;
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended('worktree_runtime_grant:' || ${grantId}::uuid::text, 0))`
+    );
+    const [mismatch] = await tx
+      .select({ id: worktrees.id })
+      .from(worktrees)
+      .where(
+        and(
+          eq(worktrees.id, grantId),
+          sql`not (${worktrees.binding} = ${JSON.stringify(binding)}::jsonb)`
+        )
+      );
+    if (mismatch !== undefined) return [];
+    await tx.insert(retired).values({ id: grantId, binding }).onConflictDoNothing();
+    return await liveFeedEntries(tx, 'workflow_grant', grantId);
+  });
 }
 
 export function worktreeGrant(
   store: IdentityStore,
   environment: string,
-  input: WorktreeRequest,
+  input: Exclude<WorktreeRequest, { action: 'revoke' }>,
   destination: Destination,
   source: Admission | null,
   authority: OrgAuthorityAnswer | null
@@ -97,16 +132,6 @@ export function worktreeGrant(
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended('worktree_runtime_grant:' || ${grantId}::uuid::text, 0))`
     );
-    if (action === 'revoke') {
-      const [mismatch] = await tx
-        .select({ id: worktrees.id })
-        .from(worktrees)
-        .where(and(key, sql`not (${match})`));
-      if (mismatch === undefined) {
-        await tx.insert(retired).values({ id: grantId, binding }).onConflictDoNothing();
-      }
-      return null;
-    }
     const [revoked] = await tx
       .select({ id: retired.id })
       .from(retired)
@@ -203,12 +228,17 @@ export function worktreeGrant(
   });
 }
 
+/**
+ * One sidebar grant action. `proofKid` is the signing key of the proof a `verify` presents: a key
+ * removed since is refused here, even while an isolate's cached key set still serves it.
+ */
 export function sidebarGrant(
   store: IdentityStore,
   environment: string,
   input: SidebarRequest,
   source: Admission | undefined,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  proofKid?: string
 ) {
   return store.transaction(async tx => {
     const { action, parent } = input;
@@ -287,6 +317,14 @@ export function sidebarGrant(
         .set({ endedAt: sql`now()` })
         .where(and(matches, isNull(sidebar.endedAt)));
       return null;
+    }
+    if (action === 'verify') {
+      if (proofKid === undefined) return null;
+      const [revokedKid] = await tx
+        .select({ kid: runtimeDelegationRevokedKeys.kid })
+        .from(runtimeDelegationRevokedKeys)
+        .where(eq(runtimeDelegationRevokedKeys.kid, proofKid));
+      if (revokedKid !== undefined) return null;
     }
     if (
       stored.endedAt !== null ||

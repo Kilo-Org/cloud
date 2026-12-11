@@ -1,4 +1,5 @@
 import { and, eq, gt, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { writeSessionAudit } from '../bff/session-audit';
 import type { UtsDb } from '../db/client';
 import { discordRunStreams as runs, discordRunStreamTickets as streamTickets } from '../db/schema';
 import { liveBotRuntimeLease, lockBotRuntime } from '../exchange/bot-runtime-authority';
@@ -146,10 +147,25 @@ export async function issueDiscordStreamTicket(
         )
       )
     );
-  await tx
+  const superseded = await tx
     .update(streamTickets)
     .set({ supersededAt: sql`now()` })
     .where(and(olderTickets, liveTicket()));
+  await writeSessionAudit(tx, {
+    environment,
+    type: 'ai.kilo.uts.ticket.issued',
+    activity: 1,
+    accountId: live.subject,
+    system: true,
+    attributes: {
+      ticketRef: hash.toString('base64url').slice(0, 8),
+      purpose: 'discord-stream',
+      runId: target.runId,
+      grantId: live.grantId,
+      org: live.organizationId,
+      superseded: superseded.rowCount ?? 0,
+    },
+  });
   return true;
 }
 
@@ -180,12 +196,25 @@ export async function redeemDiscordStreamTicket(
     .set({ consumedAt: sql`now()` })
     .where(and(eq(streamTickets.ticketHash, hash), eq(streamTickets.runId, runId), liveTicket()))
     .returning({ runId: streamTickets.runId });
-  return ticket
-    ? {
-        runId: ticket.runId,
-        kiloSessionId: stream.kiloSessionId,
-        subject: live.subject,
-        organizationId: live.organizationId,
-      }
-    : null;
+  if (!ticket) return null;
+  await writeSessionAudit(tx, {
+    environment,
+    type: 'ai.kilo.uts.ticket.redeemed',
+    activity: 2,
+    accountId: live.subject,
+    system: true,
+    attributes: {
+      ticketRef: hash.toString('base64url').slice(0, 8),
+      purpose: 'discord-stream',
+      runId: ticket.runId,
+      grantId: live.grantId,
+      org: live.organizationId,
+    },
+  });
+  return {
+    runId: ticket.runId,
+    kiloSessionId: stream.kiloSessionId,
+    subject: live.subject,
+    organizationId: live.organizationId,
+  };
 }

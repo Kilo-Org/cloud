@@ -8,7 +8,7 @@ import type { UtsSignerDO } from '../../src/dos/UtsSignerDO';
 import {
   KID_REMOVAL_RECEIPT_MS,
   SignerStateSchema,
-  type SignerState,
+  type StoredSignerState,
 } from '../../src/keys/lifecycle';
 import { claims, keySet, resetSigner, restartSigner } from './support';
 import { config, env } from './test-env';
@@ -19,7 +19,7 @@ const SIGNER = 5;
 
 const signer = () => getSignerStub(env, config, SIGNER);
 
-async function storedState(): Promise<SignerState> {
+async function storedState(): Promise<StoredSignerState> {
   return await runInDurableObject(signer(), async (_instance, state) =>
     SignerStateSchema.parse(await state.storage.get('signer-state'))
   );
@@ -298,8 +298,11 @@ describe('rotation', () => {
     expect(signed.kid).toBe(secondKid);
     await verify(signed.token);
 
-    expect(await alarmAt(t0 + 30 * DAY + RETIRED_WINDOW)).toBe(t0 + 60 * DAY);
+    expect(await alarmAt(t0 + 30 * DAY + RETIRED_WINDOW)).toBe(
+      t0 + 30 * DAY + RETIRED_WINDOW + DAY
+    );
     expect(await publishedKids()).toEqual([secondKid, thirdKid]);
+    expect(await alarmAt(t0 + 30 * DAY + RETIRED_WINDOW + DAY)).toBe(t0 + 60 * DAY);
   });
 
   it('applies a change whose alarm never ran at the next call, and stores the following alarm', async () => {

@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { createServer, type Socket } from 'node:net';
 import { inspect } from 'node:util';
 import { eq, sql } from 'drizzle-orm';
 import {
@@ -236,6 +237,32 @@ describe('identity-store client', () => {
       systemCode: 'ECONNREFUSED',
       message: 'identity store retryable failure (ECONNREFUSED)',
     });
+  });
+
+  it('ends a connect that never completes at its deadline, as a retryable failure', async () => {
+    // The listener accepts the socket and never answers the startup message, as a hung
+    // Hyperdrive socket does; `pg` alone would wait forever.
+    const sockets: Socket[] = [];
+    const silent = createServer(socket => sockets.push(socket));
+    await new Promise<void>(resolve => silent.listen(0, '127.0.0.1', resolve));
+    const address = silent.address();
+    if (address === null || typeof address === 'string') throw new Error('expected a TCP port');
+    try {
+      const started = Date.now();
+      const failure = await failureOf(() =>
+        withIdentityStore(
+          `postgres://uts_app_a@127.0.0.1:${address.port}/uts`,
+          { waitUntil: () => undefined },
+          async () => null,
+          { connectDeadlineMillis: 200 }
+        )
+      );
+      expect(failure).toMatchObject({ failure: 'retryable', systemCode: 'ETIMEDOUT' });
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>(resolve => silent.close(() => resolve()));
+    }
   });
 
   it('pins the backend and scopes all four timeouts to the transaction', async () => {

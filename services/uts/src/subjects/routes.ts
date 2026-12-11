@@ -3,6 +3,8 @@ import {
   AccountImportRequestSchema,
   type AuthorityHoldAction,
   AuthorityHoldActionSchema,
+  AuthorityHoldAnswerSchema,
+  AuthorityHoldCancelAnswerSchema,
   AuthorityKindSchema,
   SelectedOrganizationMobileCurrentRequestSchema,
   type SelectedOrganizationMobileCurrentRequest,
@@ -35,6 +37,7 @@ import {
   accountCanaryRefused,
   logAccountCanaryRefused,
 } from '../account/canary';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import {
   BULK_HEARTBEAT_PATH,
@@ -50,6 +53,7 @@ import {
   type SubjectDeps,
   runAccountImport,
   runAuthorityHold,
+  runAuthorityHoldCancel,
   runAuthoritySync,
   runSubjectOperation,
   runWebMirrorImport,
@@ -94,11 +98,18 @@ type Route =
   | { kind: 'import_continuity' }
   | { kind: 'authority'; authority: AuthoritySyncKind }
   | { kind: 'hold'; action: AuthorityHoldAction }
+  | { kind: 'hold_cancel' }
   | { kind: 'selected_org_mcp_current' }
   | { kind: 'selected_org_mobile_current' }
   | { kind: 'readiness'; heartbeat: boolean };
 
 const AUTHORITY_SYNC_PAUSED_RETRY_SECONDS = 60;
+
+/**
+ * The largest `/internal/` body: a whole-account import (32 identities, 16 passkeys) stays well
+ * under it, and no caller pushes more than this into the isolate.
+ */
+const MAX_INTERNAL_BODY_BYTES = 256 * 1024;
 
 function routeOf(pathname: string): Route | null {
   if (pathname === BULK_HEARTBEAT_PATH || pathname === BULK_READINESS_PATH) {
@@ -110,6 +121,7 @@ function routeOf(pathname: string): Route | null {
   if (pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH) {
     return { kind: 'selected_org_mobile_current' };
   }
+  if (pathname === `${UTS_AUTHORITY_HOLD_PATH_PREFIX}cancel`) return { kind: 'hold_cancel' };
   if (pathname.startsWith(UTS_AUTHORITY_HOLD_PATH_PREFIX)) {
     const action = AuthorityHoldActionSchema.safeParse(
       pathname.slice(UTS_AUTHORITY_HOLD_PATH_PREFIX.length)
@@ -143,6 +155,7 @@ function scopeOf(route: Route): string {
       return UTS_ACCOUNT_IMPORT_SCOPE;
     case 'authority':
     case 'hold':
+    case 'hold_cancel':
     case 'readiness':
       return UTS_AUTHORITY_SCOPE;
     case 'selected_org_mcp_current':
@@ -259,7 +272,20 @@ async function routeResponse(
       const result = await runAuthorityHold(deps, route.action, body, workload);
       if (result.outcome === 'invalid_request') return invalidRequest();
       if (result.outcome === 'unavailable') return unavailable(result.retryAfterSeconds);
-      return jsonResponse(result, result.outcome === 'refused' ? 409 : 200);
+      // Web parses the answer strictly: an answer outside the contract is a bug, not a reply.
+      return jsonResponse(
+        AuthorityHoldAnswerSchema.parse(result),
+        result.outcome === 'refused' ? 409 : 200
+      );
+    }
+    case 'hold_cancel': {
+      const result = await runAuthorityHoldCancel(deps, body, workload);
+      if (result.outcome === 'invalid_request') return invalidRequest();
+      if (result.outcome === 'unavailable') return unavailable(result.retryAfterSeconds);
+      return jsonResponse(
+        AuthorityHoldCancelAnswerSchema.parse(result),
+        result.outcome === 'refused' ? 409 : 200
+      );
     }
   }
 }
@@ -312,7 +338,7 @@ export async function handleInternalRequest(
   if (check.status !== 'verified' || !workloads.includes(check.workload)) {
     return workloadRefused(scope, check);
   }
-  const body: unknown = await request.json().catch(() => undefined);
+  const body = await readBoundedJson(request, MAX_INTERNAL_BODY_BYTES);
   if (route.kind === 'selected_org_mcp_current') {
     if (check.workload !== 'web') return workloadRefused(scope, check);
     const parsed = SelectedOrganizationMcpCurrentRequestSchema.safeParse(body);

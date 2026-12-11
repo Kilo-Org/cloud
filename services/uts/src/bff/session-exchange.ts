@@ -7,6 +7,7 @@ import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
 import { needsPerSessionMint } from '../scopes/policy';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
   orgAuthorityRole,
@@ -165,7 +166,10 @@ export async function exchangeWebCode(
   const chosen = selectTokenScopes(code.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   if (needsPerSessionMint(chosen.scopes, utsScopeEntry)) return { outcome: 'invalid_scope' };
-  if (code.orgId !== null) await lockSelectedOrgAuthority(tx, code.accountId, code.orgId);
+  if (code.orgId !== null) {
+    authorityForBoundRow(code.orgId, authority);
+    await lockSelectedOrgAuthority(tx, code.accountId, code.orgId);
+  }
   // A step-up that completed after this code was issued already moved the session's proof
   // forward. Exchanging the older code would mint a token from the stale proof, so the code is
   // refused before it is consumed or the stepped-up handle is rotated; its timestamp and its

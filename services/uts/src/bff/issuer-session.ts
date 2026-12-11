@@ -1,9 +1,17 @@
-import { and, eq, gt, lt, sql } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, lt, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, authorityHolds, browserSessions } from '../db/schema';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
-import { selectedOrgSsoFromBrowser, selectedOrgSsoRequirement } from '../subjects/selected-sso';
-import { byteaParameter } from './session-queries';
+import {
+  browserSessionProofMatches,
+  type OrgAuthority,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
+import {
+  orgAuthorityUnavailable,
+  selectedOrgSsoFromBrowser,
+  selectedOrgSsoRequirement,
+} from '../subjects/selected-sso';
+import { byteaParameter, subjectNotRevoked } from './session-queries';
 
 /**
  * The selected organization the request names. `requireSso` makes the SSO proof unconditional
@@ -40,18 +48,48 @@ export async function touchLiveSession(
     );
 }
 
+/**
+ * How a read treats the session beyond finding it. `renew: false` is for a passive read (a
+ * cross-site top-level GET of a page): it never extends the idle deadline, which only an
+ * origin-checked request may do. `sessionSso` is the live authority of the WorkOS connection the
+ * session signed in through, resolved before the transaction (`issuerSessionConnection`); a
+ * session whose stored proof no longer names it reads as ended, so a disabled or rotated
+ * connection stops admitting its sessions. A caller that did not resolve it leaves it out.
+ */
+export type IssuerSessionRead = { renew?: boolean; sessionSso?: OrgAuthority | null };
+
+/** The WorkOS connection a live session signed in through, for the pre-read of its authority. */
+export async function issuerSessionConnection(
+  db: UtsDb,
+  tokenHash: Uint8Array
+): Promise<string | null> {
+  const [row] = await db
+    .select({ connection: browserSessions.ssoConnectionId })
+    .from(browserSessions)
+    .where(
+      and(
+        eq(browserSessions.tokenHash, byteaParameter(tokenHash)),
+        isNotNull(browserSessions.ssoConnectionId)
+      )
+    );
+  return row?.connection ?? null;
+}
+
 export async function readIssuerBrowserSession(
   tx: UtsDb,
   tokenHash: Uint8Array,
   selected?: SelectedOrganizationSession,
-  authority: OrgAuthorityAnswer | null = null
+  authority: OrgAuthorityAnswer | null = null,
+  { renew = true, sessionSso }: IssuerSessionRead = {}
 ) {
   const selectedOrganizationId = selected?.organizationId;
   const match = and(
     eq(browserSessions.tokenHash, byteaParameter(tokenHash)),
     eq(browserSessions.status, 'active'),
     gt(browserSessions.idleExpiresAt, sql`now()`),
-    gt(browserSessions.expiresAt, sql`now()`)
+    gt(browserSessions.expiresAt, sql`now()`),
+    // A session committed while a revocation of its subject ran is dated before the cut-off.
+    subjectNotRevoked(tx, browserSessions.accountId, browserSessions.createdAt)
   );
   if (selectedOrganizationId !== undefined) {
     const [candidate] = await tx
@@ -97,7 +135,12 @@ export async function readIssuerBrowserSession(
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
     .where(and(match, eq(accounts.status, 'active')));
   if (!live) return null;
-  await touchLiveSession(tx, { id: live.sessionId, refresh: live.refresh });
+  if (live.ssoConnectionId !== null && sessionSso !== undefined) {
+    // The pre-read saw no proof (null) or the live read failed: neither proves the connection.
+    if (sessionSso === null || sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
+    if (!browserSessionProofMatches(sessionSso, live)) return null;
+  }
+  if (renew) await touchLiveSession(tx, { id: live.sessionId, refresh: live.refresh });
   const authTime = new Date(live.authTime);
   if (selected !== undefined) {
     const requirement = selectedOrgSsoRequirement(authority);

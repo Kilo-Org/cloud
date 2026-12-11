@@ -222,12 +222,20 @@ describe('UTS runtime handles', () => {
     const store = new IdentityStore(app);
     expect(
       await store.transaction(tx =>
-        issueRuntimeHandle(tx, 'development', hash, null, binding, null)
+        issueRuntimeHandle(tx, 'development', hash, null, binding, {
+          kind: 'member',
+          organization: {
+            id: orgId,
+            name: 'test-org',
+            role: 'member',
+            ssoEnforcement: 'off',
+          },
+          sso: { kind: 'not_checked' },
+        })
       )
     ).not.toBeNull();
     const base = authorityFixture.ports;
     const ports: AuthorityPorts = {
-      // The revocation lands while the authority read is in flight; the final local check runs
       // after it, so the handle cannot verify on an answer read before the revocation.
       orgs: async input => {
         await owner.query(

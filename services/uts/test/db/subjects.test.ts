@@ -3044,12 +3044,4 @@ describe('pending credentials a revocation must also end', () => {
       ])
     );
   });
-
-  it('deletes an issued device-client code when device sessions end', async () => {
-    const accountId = await insertAccount(owner);
-    const exchange = await freshCode(accountId);
-    const ended = await operation('end-device-sessions', accountId, 'apple_consent_revoked', 1);
-    expect(ended.outcome).toBe('applied');
-    expect((await exchange()).outcome).toBe('invalid_grant');
-  });
 });

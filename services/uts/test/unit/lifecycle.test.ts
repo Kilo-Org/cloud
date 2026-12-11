@@ -236,9 +236,9 @@ describe('removeKey', () => {
       T0 + 30 * DAY + RETIRED + UTS_SIGNER_KEYS_HOLD_MS,
       generate
     );
-    expect(
-      await removeKey(expired, retiredKid, T0 + 31 * DAY + RETIRED, generate)
-    ).toEqual({ status: 'unknown_kid' });
+    expect(await removeKey(expired, retiredKid, T0 + 31 * DAY + RETIRED, generate)).toEqual({
+      status: 'unknown_kid',
+    });
   });
 
   it('reports an unknown kid without a change', async () => {

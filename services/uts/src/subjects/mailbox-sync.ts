@@ -336,14 +336,7 @@ export async function syncPrimaryEmail(
       .limit(1);
     if (reserved) return emailTaken;
     if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
-    const applied = await syncMailboxRows(
-      tx,
-      input,
-      unconfirmed,
-      required,
-      unmirrored,
-      feedMode
-    );
+    const applied = await syncMailboxRows(tx, input, unconfirmed, required, unmirrored, feedMode);
     if (applied.outcome === 'retry_later') {
       if (effect.kind === 'held')
         await settleAuthorityEffect(tx, {

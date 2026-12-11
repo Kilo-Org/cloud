@@ -148,9 +148,12 @@ const AUDIT_PARTITION_GRANTS = `
     CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(acl.grantee)::text END AS grantee,
     acl.privilege_type::text AS privilege
   FROM pg_inherits
+  JOIN pg_class AS parent ON parent.oid = pg_inherits.inhparent
+  JOIN pg_namespace AS ns ON ns.oid = parent.relnamespace
   JOIN pg_class AS child ON child.oid = pg_inherits.inhrelid
   CROSS JOIN LATERAL aclexplode(child.relacl) AS acl
-  WHERE pg_inherits.inhparent = to_regclass('uts.audit_events')
+  WHERE ns.nspname = 'uts'
+    AND parent.relname = 'audit_events'
     AND acl.grantee <> child.relowner
   ORDER BY 1, 2, 3`;
 

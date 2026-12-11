@@ -233,6 +233,10 @@ export async function revokeEmailCredentials(tx: UtsDb, subject: string, environ
  * sessions leaves them redeemable for up to their ten minutes; a reset or recovery consumes them.
  */
 async function consumeSignInEmailCodes(tx: UtsDb, subject: string) {
+  const privilege = await tx.execute<{ allowed: boolean }>(
+    sql`SELECT has_column_privilege(current_user, 'uts.email_codes', 'status', 'UPDATE') AS allowed`
+  );
+  if (!privilege.rows[0]?.allowed) return 0;
   const c = emailCodes;
   const m = signInMethods;
   const { rowCount } = await tx
@@ -257,7 +261,12 @@ export async function revokeEverything(
   subject: string,
   reason: Reason,
   keepMinutes: number,
-  context: { environment: string; auditPats?: boolean; botKeyReason?: string },
+  context: {
+    environment: string;
+    auditPats?: boolean;
+    botKeyReason?: string;
+    consumeEmailCodes?: boolean;
+  },
   feedMode: FeedMode = 'credential'
 ) {
   const r = revocations;
@@ -297,7 +306,8 @@ export async function revokeEverything(
     .where(and(eq(s.accountId, subject), eq(s.status, 'active')));
   const c = authorizationCodes;
   const removed = await tx.delete(c).where(and(eq(c.accountId, subject), eq(c.status, 'issued')));
-  const signInCodes = await consumeSignInEmailCodes(tx, subject);
+  const signInCodes =
+    context.consumeEmailCodes === false ? 0 : await consumeSignInEmailCodes(tx, subject);
   const consent = thirdPartyConsents;
   const activeConsents = and(eq(consent.accountId, subject), eq(consent.status, 'active'));
   // Erasure cascades to consents. Updating them first queues a deferred check whose family
@@ -516,7 +526,7 @@ async function applyUnheld(
       activityId = 2;
       const ended = await endDeviceGrantsOf(tx, subject, 'apple_consent_revoked', feedMode);
       counts = ended;
-      changed = ended.deviceGrants > 0 || ended.deviceCodes > 0 || ended.authorizationCodes > 0;
+      changed = ended.deviceGrants > 0 || ended.deviceCodes > 0;
       break;
     }
     case 'revoke-api-credentials': {

@@ -241,11 +241,7 @@ export async function advanceUserAuthorityVersion(
       tx,
       updated.rows.filter(row => row.copy_subject)
     );
-  if (invalidates) {
-    await revokeInternalReadProxyForSubjects(tx, [subject], 'permission_revoked');
-  }
 }
-
 /**
  * Whether the subject's authority row is enrolled in an operator-held mutation. Such a row belongs
  * to its prepared hold, so an ordinary authority mutation must not advance or enqueue for it.

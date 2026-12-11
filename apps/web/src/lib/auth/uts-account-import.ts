@@ -37,6 +37,7 @@ import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
   advanceUserAuthorityVersion,
+  revokeInternalReadProxyForSubjects,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
@@ -426,6 +427,14 @@ async function persistAcceptedProof(
               await advanceUserAuthorityVersion(tx, userId, {
                 invalidates: previousMailbox !== null && currentMailbox === null,
               });
+              // Mirror UTS's `methodNarrowed` recovery condition so dormant read-proxy tokens
+              // stay revoked past the 70m UTS feed cutoff without revoking on ordinary sign-out.
+              const methodNarrowed =
+                (previousMailbox !== null && previousMailbox !== currentMailbox) ||
+                (prior !== undefined && prior.workosConnectionId !== asserted?.workosConnectionId);
+              if (methodNarrowed) {
+                await revokeInternalReadProxyForSubjects(tx, [userId], 'permission_revoked');
+              }
             }
           }
         }

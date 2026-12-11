@@ -648,7 +648,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     wrapper.close();
   });
 
-  it('keeps the Session DO support cache per session', async () => {
+  it('checks the Session DO support per session', async () => {
     const provider = createFakeProvider();
     const { stub, peer } = await setup(provider);
     await stub.prepare(prepareInput(SESSION));
@@ -678,6 +678,51 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect(peer.outcomes.find(outcome => outcome.sessionId === SESSION_NEXT)).not.toHaveProperty(
       'assistantUnknownSubtype'
     );
+    wrapper.close();
+  });
+
+  it('settles when the Session DO switches to the legacy reader after a successful probe', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    let legacy = false;
+    await runInDurableObject(stub, instance => {
+      instance.sessionPeerFor = (_owner, sessionId) => {
+        const base = peer.forSession(sessionId);
+        if (legacy) {
+          return {
+            ...base,
+            // The merge-base Session DO has no probe and a strict outcome schema.
+            onOutcome: async outcome => {
+              if ('assistantUnknownSubtype' in outcome)
+                throw new Error('strict legacy parser rejected the outcome');
+              await base.onOutcome(outcome);
+            },
+          };
+        }
+        return { ...base, supportsAssistantOutcomeSubtype: async () => true };
+      };
+    });
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    const outcome = {
+      type: 'session.outcome' as const,
+      sessionId: SESSION,
+      status: 'failed' as const,
+      reason: 'Assistant request failed',
+      assistantReason: 'unknown' as const,
+      assistantUnknownSubtype: 'provider.future-error' as const,
+      lastMessageId: outcomeMessageId,
+    };
+    wrapper.send(outcome);
+    await waitFor(() => expect(peer.outcomes).toHaveLength(1));
+    expect(peer.outcomes[0]).toHaveProperty('assistantUnknownSubtype');
+    // The same session's Session DO is now the strict merge-base reader.
+    legacy = true;
+    wrapper.send(outcome);
+    await waitFor(() => expect(peer.outcomes).toHaveLength(2));
+    expect(peer.outcomes[1]).not.toHaveProperty('assistantUnknownSubtype');
+    expect(peer.outcomes[1]).toMatchObject({ assistantReason: 'unknown' });
     wrapper.close();
   });
 

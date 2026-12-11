@@ -1235,13 +1235,13 @@ origin-derived default; snapshots use its owner, so capture and restore do not w
 - Diagnostic capability: a wrapper that can report the bounded native subtype of an unattributed
   assistant failure advertises `assistantOutcomeSubtype: true` in `hello`. The DO echoes it in
   `welcome`, and the wrapper adds the field to `session.outcome` only after the echo. The Sandbox
-  DO probes the Session DO per session and caches only a definitive answer; a failed probe strips
-  the field for that outcome and probes again on the next subtype outcome. A negative answer
-  emits `assistant_outcome_subtype_unavailable` with the reason and `result: dropped`, so lost
-  diagnostic coverage is visible. The fallback ladder carries the capability in the full hello
-  only, and its first retry keeps `sandboxV1` and the process inventory: a rollback to an older
-  Worker accepts the wrapper and settles without the diagnostic. The capability never changes a
-  turn's reason, responsibility or report.
+  DO probes the Session DO for every subtype outcome, on the session's notification lane and never
+  from a cache; a negative or failed probe strips the field for that outcome and emits
+  `assistant_outcome_subtype_unavailable` with the reason and `result: dropped`, so lost
+  diagnostic coverage is visible and a version switch is seen by the next outcome. The fallback
+  ladder carries the capability in the full hello only, and its first retry keeps `sandboxV1` and
+  the process inventory: a rollback to an older Worker accepts the wrapper and settles without the
+  diagnostic. The capability never changes a turn's reason, responsibility or report.
 - `sandbox.prepare` carries the workspace id, the reserved `workspace_<uuid>` first-chat identity,
   the directory, `/workspace` alias, mode, spec revision, repositories or snapshot, env, and
   setup/start commands. It carries git credentials only: no Kilo token, because no chat holds

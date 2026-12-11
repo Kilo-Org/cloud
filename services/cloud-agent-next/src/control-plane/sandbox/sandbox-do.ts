@@ -706,11 +706,6 @@ const WORKSPACE_ARTIFACT_ORPHAN_SWEEP_BATCH = 100;
 const CREDENTIAL_HASH_KEY = 'wrapper_credential_hash';
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
 const OWNER_KEY = 'control_plane_owner';
-/**
- * Upper bound on cached per-session Session DO subtype support. A sandbox
- * serves a bounded set of chats, and each entry is one boolean.
- */
-const ASSISTANT_OUTCOME_SUBTYPE_SUPPORT_LIMIT = 32;
 /** Durable workspace Stop epoch/at, shared by every route on this sandbox. */
 const COMPUTE_ADMISSION_CHECK_KEY = 'workspace_compute_admission_check';
 const COMPUTE_ADMISSION_INTERVAL_MS = 60_000;
@@ -1458,12 +1453,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
   private provider: ProviderAdapter;
   private providerPin: StoredProviderPin | null = null;
-  /**
-   * Definitive Session DO support for the outcome's native subtype, per session:
-   * one sandbox serves many sessions, and their Session DOs can run different
-   * versions during a deploy. A failed probe is not cached.
-   */
-  private readonly assistantOutcomeSubtypeSupport = new Map<string, boolean>();
   private readonly egressIdentities = createEgressIdentityCache();
   private createInFlight = false;
   /**
@@ -6561,48 +6550,48 @@ export class SandboxControlV2 extends DurableObject<Env> {
     fenceWorkspaceSnapshot(this.db, reason, sessionId);
   }
 
-  private async forwardOutcome(
+  private forwardOutcome(
     frame: Extract<ControlPlaneWrapperFrame, { type: 'session.outcome' }>,
     current: boolean
-  ): Promise<void> {
+  ): void {
     if (!current) return;
     const { type: _type, ...outcome } = frame;
-    if (
-      outcome.assistantUnknownSubtype !== undefined &&
-      !(await this.sessionSupportsAssistantOutcomeSubtype(outcome.sessionId))
-    ) {
-      // A Session DO from before the field has a strict outcome schema. Keep the
-      // legacy shape so settlement never depends on the diagnostic.
-      delete outcome.assistantUnknownSubtype;
-    }
     this.notifications.enqueue(outcome.sessionId, { kind: 'outcome', payload: outcome });
   }
 
   /**
-   * Session DO support for this outcome's native subtype. A definitive answer
-   * (method missing, answered false or true) is cached per session; a timeout,
-   * a thrown probe or a missing owner/peer is not cached, so the next subtype
-   * outcome probes again. Every negative answer strips the field and emits the
-   * coverage event for that session.
+   * The outcome for the receiving Session DO. The peer version is probed on the
+   * per-session notification lane, immediately before delivery, and never from
+   * a cache: a rollback can switch the Session DO to an older version while this
+   * sandbox and its socket stay live. A negative or failed probe strips the
+   * subtype for this outcome only, so the older strict parser still settles it.
    */
-  private async sessionSupportsAssistantOutcomeSubtype(sessionId: string): Promise<boolean> {
-    const cached = this.assistantOutcomeSubtypeSupport.get(sessionId);
-    if (cached !== undefined) return cached;
+  private async outcomeForReceiver(
+    peer: ControlPlaneSessionPeer,
+    outcome: ControlPlaneOutcome,
+    sessionId: string,
+    deadlineAt: number
+  ): Promise<ControlPlaneOutcome> {
+    if (outcome.assistantUnknownSubtype === undefined) return outcome;
+    if (await this.receiverSupportsOutcomeSubtype(peer, sessionId, deadlineAt)) return outcome;
+    const { assistantUnknownSubtype: _dropped, ...legacy } = outcome;
+    return legacy;
+  }
+
+  private async receiverSupportsOutcomeSubtype(
+    peer: ControlPlaneSessionPeer,
+    sessionId: string,
+    deadlineAt: number
+  ): Promise<boolean> {
+    let reason: 'method_missing' | 'unsupported' | 'probe_failed' = 'probe_failed';
     let result: boolean | undefined;
-    let reason: 'method_missing' | 'unsupported' | 'probe_failed' | 'owner_unavailable' =
-      'probe_failed';
     try {
-      const ownerId = await this.requireOwner();
-      const peer = ownerId === null ? null : this.sessionPeerFor(ownerId, sessionId);
-      if (peer === null) {
-        reason = 'owner_unavailable';
-      } else if (peer.supportsAssistantOutcomeSubtype === undefined) {
-        result = false;
+      if (peer.supportsAssistantOutcomeSubtype === undefined) {
         reason = 'method_missing';
       } else {
         result = await withTimeout(
           peer.supportsAssistantOutcomeSubtype(),
-          1_000,
+          Math.max(1, Math.min(1_000, deadlineAt - Date.now())),
           'Assistant outcome subtype probe timed out'
         );
         if (!result) reason = 'unsupported';
@@ -6610,21 +6599,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     } catch {
       result = undefined;
     }
-    if (result === undefined) {
-      logControlDiagnostic(
-        'assistant_outcome_subtype_unavailable',
-        { sessionId, reason, result: 'dropped' },
-        'warn'
-      );
-      return false;
-    }
-    this.assistantOutcomeSubtypeSupport.delete(sessionId);
-    this.assistantOutcomeSubtypeSupport.set(sessionId, result);
-    if (this.assistantOutcomeSubtypeSupport.size > ASSISTANT_OUTCOME_SUBTYPE_SUPPORT_LIMIT) {
-      const oldest = this.assistantOutcomeSubtypeSupport.keys().next().value;
-      if (oldest !== undefined) this.assistantOutcomeSubtypeSupport.delete(oldest);
-    }
-    if (!result) {
+    if (result !== true) {
       // Coverage loss is observable: settlement still succeeds, but operators
       // can tell a lost diagnostic apart from a day with no unknown failures.
       logControlDiagnostic(
@@ -6632,8 +6607,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
         { sessionId, reason, result: 'dropped' },
         'warn'
       );
+      return false;
     }
-    return result;
+    return true;
   }
 
   /**
@@ -7886,7 +7862,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (peer === null) throw new Error('Notification peer unavailable');
     // A transcript batch carries the delivery identity its dispatcher pinned on
     // the first send, so a retry is deduplicated by the Session DO receipt.
-    await withCallScope({ deadlineAt, signal }, () => {
+    await withCallScope({ deadlineAt, signal }, async () => {
       const target =
         this.sessionPeerFor(ownerId, sessionId, {
           retry: stubRetryForDeadline(deadlineAt),
@@ -7896,8 +7872,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
           return target.onEvents(notification.payload);
         case 'route':
           return target.onRoute(notification.payload);
-        case 'outcome':
-          return target.onOutcome(notification.payload);
+        case 'outcome': {
+          // The probe runs on this session's lane, not the shared lifecycle
+          // queue, so a slow Session DO cannot delay sibling chats or Stop.
+          const payload = await this.outcomeForReceiver(
+            target,
+            notification.payload,
+            sessionId,
+            deadlineAt
+          );
+          return target.onOutcome(payload);
+        }
         case 'workspace_stopped':
           return target.onWorkspaceStopped(notification.payload);
         case 'worktree_changes':
@@ -10405,7 +10390,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.forwardEvents(frame, current);
         return;
       case 'session.outcome':
-        await this.forwardOutcome(frame, current);
+        this.forwardOutcome(frame, current);
         return;
       case 'events_dropped':
         if (current) this.notifications.wrapperDropped(frame.dropped);

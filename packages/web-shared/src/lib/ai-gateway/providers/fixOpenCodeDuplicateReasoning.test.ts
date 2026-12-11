@@ -146,6 +146,38 @@ describe('fixOpenCodeDuplicateReasoning', () => {
     ]);
   });
 
+  it('keeps the tool calls of a turn whose foreign reasoning is dropped', () => {
+    const toolCalls = [
+      {
+        id: 'call_function_1',
+        type: 'function',
+        function: { name: 'get_weather', arguments: '{"city":"Paris"}' },
+      },
+    ];
+    const request = makeRequest([
+      {
+        text: 'We need call tool commentary.',
+        type: ReasoningDetailType.Text,
+        format: 'anthropic-claude-v1',
+        signature: '4c7f4eeabeb6deaa4c4eb95ca98fe03473163d5bb63d7381879b83744722b4bc',
+      },
+      { type: ReasoningDetailType.Text, text: '', signature: 'Claude+signature==' },
+      {
+        type: ReasoningDetailType.Encrypted,
+        data: 'gAAAAB',
+        format: 'openai-responses-v1-obscured',
+      },
+    ]);
+    Object.assign(request.messages[0], { tool_calls: toolCalls });
+
+    fixOpenCodeDuplicateReasoning('anthropic/claude-haiku-5.5', request, 'test-session');
+
+    expect(request.messages[0]).toMatchObject({ tool_calls: toolCalls });
+    expect(getReasoningDetails(request)).toEqual([
+      { type: ReasoningDetailType.Text, text: '', signature: 'Claude+signature==' },
+    ]);
+  });
+
   it('drops reasoning in another model format', () => {
     const request = makeRequest([
       {

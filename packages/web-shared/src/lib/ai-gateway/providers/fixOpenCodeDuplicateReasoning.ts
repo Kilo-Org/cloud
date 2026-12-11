@@ -21,7 +21,7 @@ function isForeignReasoning(rd: ReasoningDetailUnion) {
   }
   return (
     rd.type === ReasoningDetailType.Text &&
-    !!rd.signature &&
+    typeof rd.signature === 'string' &&
     FOREIGN_ANTHROPIC_SIGNATURE.test(rd.signature)
   );
 }

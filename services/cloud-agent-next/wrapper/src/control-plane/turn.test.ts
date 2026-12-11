@@ -5141,14 +5141,19 @@ describe('Bitbucket review publication recovery', () => {
       h.manager.observeKiloEvent(completedKiloTurn());
       await settle();
       expect(h.client(spec).prompts).toHaveLength(2);
+      const error = {
+        name: 'APIError',
+        data: { statusCode: 503, message: 'Assistant service is unavailable' },
+      };
+      // Kilo v2 settles a native failure on the turn close; v1 emits a session error.
       h.manager.observeKiloEvent(
-        kiloEvent('session.error', {
-          sessionID: KILO_SESSION,
-          error: {
-            name: 'APIError',
-            data: { statusCode: 503, message: 'Assistant service is unavailable' },
-          },
-        })
+        nativeDrain
+          ? kiloEvent('session.turn.close', {
+              sessionID: KILO_SESSION,
+              reason: 'error',
+              error,
+            })
+          : kiloEvent('session.error', { sessionID: KILO_SESSION, error })
       );
       await settle();
       expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);

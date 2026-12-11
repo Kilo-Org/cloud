@@ -1526,10 +1526,10 @@ the legacy profile restrictions.
   wording; the prompt still defers to the skill's head and completeness rules. Any failure that
   settles the review after that prompt was sent — an assistant or native error, an execution
   deadline, or a failed completion drain — keeps the review completed, because its own turn already
-  completed. The wrapper applies that at the one place it settles an outcome, logs
-  `code_review_bitbucket_publication_recovery_warning` with reason `recovery_failed`, and completes
-  the review, which the callback then classifies as missing or published. Failures of the review's
-  own turn are unchanged.
+  completed. The wrapper applies that at the one place it settles an outcome and completes the
+  review, which the callback then classifies as missing or published. The wrapper emits the warning
+  event; the Sandbox DO logs it as `code_review_bitbucket_publication_recovery_warning` with reason
+  `recovery_failed`. Failures of the review's own turn are unchanged.
 - Every GitHub code review reports each publication recovery decision from the wrapper as
   `review_publication_result` inside `session.events`. It carries only the signal (`verified`, an
   `error` with one of the publish tool's terminal codes, or `absent`) and the decision (`prompted`

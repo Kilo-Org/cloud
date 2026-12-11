@@ -63,7 +63,10 @@ import {
 import { replaceReasoningObjectWithReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { isQwenExplicitCacheModel } from '@kilocode/web-shared/lib/ai-gateway/providers/qwen';
 import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
-import { applyGeminiReasoningRequestTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/google-reasoning';
+import {
+  applyGeminiReasoningRequestTransform,
+  stripOpenRouterGeminiSignatureSuffixes,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/google-reasoning';
 import { sanitizeJsonRefToolResults } from '@kilocode/web-shared/lib/ai-gateway/providers/sanitize-json-ref-tool-results';
 import { isMuseModel } from '@kilocode/web-shared/lib/ai-gateway/providers/meta';
 import { addMissingToolSchemaEnumTypes } from '@kilocode/web-shared/lib/ai-gateway/providers/add-missing-tool-schema-enum-types';
@@ -319,6 +322,11 @@ export async function applyProviderSpecificLogic({
     scrubOpenCodeSpecificProperties(requestToMutate.body);
 
     repairChatCompletionsTools(requestToMutate.body);
+
+    if (provider.type !== 'openrouter') {
+      // A conversation that OpenRouter served earlier carries signatures only it can read.
+      stripOpenRouterGeminiSignatureSuffixes(requestToMutate.body);
+    }
 
     if (isClaudeModel(modelFamilyId)) {
       // Workaround for older clients corrupting Claude reasoning, resulting in:

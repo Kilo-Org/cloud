@@ -198,11 +198,19 @@ export function saveToken(token, { service = 'db', origin = DEFAULT_ORIGIN } = {
   renameSync(tmpFile, file);
   return file;
 }
-const ANSI_ESCAPE_RE =
-  /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;
-const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-const FORMULA_TRIGGER_RE = /^[\s\u0000-\u001f]*[=+\-@]/;
-
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+const C0_RANGE = `${String.fromCharCode(0x00)}-${String.fromCharCode(0x1f)}`;
+const C1_RANGE = `${String.fromCharCode(0x7f)}-${String.fromCharCode(0x9f)}`;
+const ANSI_ESCAPE_RE = new RegExp(
+  `${ESC}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|[@-Z\\\\-_])`,
+  'g'
+);
+const CONTROL_CHARS_RE = new RegExp(
+  `[${C0_RANGE}${C1_RANGE}\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]`,
+  'g'
+);
+const FORMULA_TRIGGER_RE = new RegExp(`^[\\s${C0_RANGE}]*[=+\\-@]`);
 export function formatCsvCell(value) {
   if (value === null || value === undefined) return '';
   // Preserve real numeric values (including negative numbers like -42) without formula prefixing.

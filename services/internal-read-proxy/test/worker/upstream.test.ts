@@ -118,10 +118,14 @@ describe('redactSensitive', () => {
     expect(redactSensitive(text)).toBe(text);
   });
 
-  it('stays linear on adversarial JWT-like input', () => {
+  it('stays linear on adversarial JWT-like input and redacts long JWT payloads', () => {
     const started = performance.now();
     redactSensitive('eyJ'.repeat(100_000));
     expect(performance.now() - started).toBeLessThan(200);
+    const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
+    expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
+    expect(redactSensitive(`file ${longJwt}.json`)).toBe('file [secret].json');
+    expect(redactSensitiveDeep({ token: longJwt })).toEqual({ token: '[secret]' });
   });
 
   it('keeps a __proto__ key as an own property without changing the prototype', () => {
@@ -163,11 +167,17 @@ describe('redactLiteralPreview', () => {
     );
   });
 
-  it('replaces a literal left open to the end of the request', () => {
+  it('replaces a literal left open or cut on a trailing backslash at the preview cutoff', () => {
     expect(redactLiteralPreview("x | where msg == 'unterminated secret value")).toBe(
       'x | where msg == ?'
     );
     expect(redactLiteralPreview('x | where msg == "unterminated')).toBe('x | where msg == ?');
+    const prefix = "x | where msg == '";
+    const body = `${'a'.repeat(512 * 4 - prefix.length - 1)}\\'secret'`;
+    expect(redactLiteralPreview(`${prefix}${body}`)).toBe('x | where msg == ?');
+    const dblPrefix = 'x | where msg == "';
+    const dblBody = `${'b'.repeat(512 * 4 - dblPrefix.length - 1)}\\"secret"`;
+    expect(redactLiteralPreview(`${dblPrefix}${dblBody}`)).toBe('x | where msg == ?');
   });
 
   it('redacts secrets before literals and truncates to the cap', () => {

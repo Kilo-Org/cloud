@@ -325,7 +325,7 @@ export async function applyProviderSpecificLogic({
 
     if (provider.type !== 'openrouter') {
       // A conversation that OpenRouter served earlier carries signatures only it can read.
-      stripOpenRouterGeminiSignatureSuffixes(requestToMutate.body);
+      stripOpenRouterGeminiSignatureSuffixes(requestToMutate.body, provider.type);
     }
 
     if (isClaudeModel(modelFamilyId)) {

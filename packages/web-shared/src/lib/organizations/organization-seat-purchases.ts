@@ -27,7 +27,7 @@ export function latestSeatPurchaseStatusSql() {
  */
 export async function getMostRecentSeatPurchase(
   organizationId: Organization['id'],
-  fromDb: typeof db = db
+  fromDb: Pick<typeof db, 'select'> = db
 ): Promise<OrganizationSeatsPurchase | null> {
   const [purchase] = await fromDb
     .select()

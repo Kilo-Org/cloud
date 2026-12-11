@@ -25,6 +25,7 @@ import {
   organization_group_memberships,
   organization_groups,
   organization_memberships,
+  organization_seats_purchases,
   organizations,
 } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
@@ -234,6 +235,164 @@ describe('organizations settings trpc router', () => {
     for (const organization of [testOrganization, orgWithSettings, orgWithModelDenyList]) {
       await db.delete(organizations).where(eq(organizations.id, organization.id));
     }
+  });
+
+  describe('updateLocalSessionSync', () => {
+    let organizationId: string;
+    const originalFlag = process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED;
+
+    beforeEach(async () => {
+      process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED = 'true';
+      organizationId = (
+        await createTestOrganization(
+          'Local session sync policy',
+          owner.id,
+          0,
+          { data_collection: 'deny' },
+          true
+        )
+      ).id;
+    });
+
+    afterEach(async () => {
+      if (originalFlag === undefined) delete process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED;
+      else process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED = originalFlag;
+      await db.delete(organizations).where(eq(organizations.id, organizationId));
+    });
+
+    function auditRows() {
+      return db
+        .select({
+          action: organization_audit_logs.action,
+          actor: organization_audit_logs.actor_id,
+          message: organization_audit_logs.message,
+          transactionId: sql<string>`xmin::text`,
+        })
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, organizationId));
+    }
+
+    async function policyRow() {
+      const [row] = await db
+        .select({ settings: organizations.settings, transactionId: sql<string>`xmin::text` })
+        .from(organizations)
+        .where(eq(organizations.id, organizationId));
+      return row;
+    }
+
+    it('treats absence as allow and audits concurrent owner requests exactly once in the settings transaction', async () => {
+      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
+        .settings;
+      const original = await policyRow();
+      await expect(
+        updateLocalSessionSync({ organizationId, localSessionSync: 'allow' })
+      ).resolves.toEqual({
+        localSessionSync: 'allow',
+      });
+      expect(await policyRow()).toEqual(original);
+      expect(await auditRows()).toEqual([]);
+
+      const disable = () => updateLocalSessionSync({ organizationId, localSessionSync: 'deny' });
+      await expect(Promise.all([disable(), disable()])).resolves.toEqual([
+        { localSessionSync: 'deny' },
+        { localSessionSync: 'deny' },
+      ]);
+      const disabled = await policyRow();
+      expect(disabled.settings).toEqual({ data_collection: 'deny', localSessionSync: 'deny' });
+      expect(await auditRows()).toEqual([
+        {
+          action: 'organization.settings.change',
+          actor: owner.id,
+          message: 'Local v2 session sync: denied',
+          transactionId: disabled.transactionId,
+        },
+      ]);
+
+      await addUserToOrganization(organizationId, member.id, 'admin');
+      const admin = await createCallerForUser(member.id);
+      await expect(
+        admin.organizations.settings.updateLocalSessionSync({
+          organizationId,
+          localSessionSync: 'allow',
+        })
+      ).resolves.toEqual({ localSessionSync: 'allow' });
+      const enabled = await policyRow();
+      expect(enabled.settings).toEqual({ data_collection: 'deny', localSessionSync: 'allow' });
+      expect(await auditRows()).toContainEqual({
+        action: 'organization.settings.change',
+        actor: member.id,
+        message: 'Local v2 session sync: allowed',
+        transactionId: enabled.transactionId,
+      });
+    });
+
+    it('allows a hard-expired org to disable; a paid subscription restores the ability to enable', async () => {
+      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
+        .settings;
+      await db
+        .update(organizations)
+        .set({ free_trial_end_at: '2020-01-01T00:00:00Z' })
+        .where(eq(organizations.id, organizationId));
+      await updateLocalSessionSync({ organizationId, localSessionSync: 'deny' });
+      await expect(
+        updateLocalSessionSync({ organizationId, localSessionSync: 'allow' })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect((await policyRow()).settings.localSessionSync).toBe('deny');
+      expect(await auditRows()).toHaveLength(1);
+
+      await db.insert(organization_seats_purchases).values({
+        organization_id: organizationId,
+        subscription_stripe_id: `sub_${randomUUID()}`,
+        seat_count: 1,
+        amount_usd: 30,
+        starts_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        subscription_status: 'active',
+      });
+      await expect(
+        updateLocalSessionSync({ organizationId, localSessionSync: 'allow' })
+      ).resolves.toEqual({ localSessionSync: 'allow' });
+    });
+
+    it('rejects nonmembers, ordinary members and billing managers', async () => {
+      const caller = await createCallerForUser(member.id);
+      const disable = { organizationId, localSessionSync: 'deny' } as const;
+      await expect(
+        caller.organizations.settings.updateLocalSessionSync(disable)
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      await addUserToOrganization(organizationId, member.id, 'member');
+      await addUserToOrganization(organizationId, billingManager.id, 'billing_manager');
+      const billing = await createCallerForUser(billingManager.id);
+      for (const unauthorized of [caller, billing]) {
+        await expect(
+          unauthorized.organizations.settings.updateLocalSessionSync(disable)
+        ).rejects.toMatchObject({
+          code: 'UNAUTHORIZED',
+        });
+      }
+      expect((await policyRow()).settings).not.toHaveProperty('localSessionSync');
+      expect(await auditRows()).toEqual([]);
+    });
+
+    it('rejects unsupported values and refuses edits before rollout', async () => {
+      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
+        .settings;
+      // Non-TypeScript callers can supply arbitrary policy values.
+      const unsupported = { organizationId, localSessionSync: 'off' } as unknown as Parameters<
+        typeof updateLocalSessionSync
+      >[0];
+      await expect(updateLocalSessionSync(unsupported)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      delete process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED;
+      await expect(
+        updateLocalSessionSync({ organizationId, localSessionSync: 'deny' })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect((await policyRow()).settings).not.toHaveProperty('localSessionSync');
+      expect(await auditRows()).toEqual([]);
+    });
   });
 
   describe('updateAllowLists procedure', () => {

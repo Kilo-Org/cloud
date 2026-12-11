@@ -24,6 +24,7 @@ import { useRoleTesting } from '@/contexts/RoleTestingContext';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { OrganizationProvidersAndModelsConfigurationCard } from '@/components/organizations/OrganizationProvidersAndModelsConfigurationCard';
 import { OrganizationBrowserControlCard } from '@/components/organizations/OrganizationBrowserControlCard';
+import { OrganizationLocalSessionSyncCard } from '@/components/organizations/OrganizationLocalSessionSyncCard';
 import { OrganizationChildOrganizationsCard } from '@/components/organizations/OrganizationChildOrganizationsCard';
 import { OrganizationEmailPreferencesCard } from '@/components/organizations/OrganizationEmailPreferencesCard';
 import { OrgActiveKiloclawsCard } from '@/components/organizations/OrgActiveKiloclawsCard';
@@ -60,6 +61,8 @@ type Props = {
   topupAmount: number;
   isAutoTopUpEnabled: boolean;
   isGuardrailsEnabled: boolean;
+  showLocalSessionSync: boolean;
+  canManageLocalSessionSync: boolean;
 };
 
 export function OrganizationDashboard({
@@ -68,6 +71,8 @@ export function OrganizationDashboard({
   topupAmount,
   isAutoTopUpEnabled,
   isGuardrailsEnabled,
+  showLocalSessionSync,
+  canManageLocalSessionSync,
 }: Props) {
   const [showWelcomeMessage, setShowWelcomeMessage] = useState(false);
   const [showNewOrgWelcome, setShowNewOrgWelcome] = useState(false);
@@ -186,6 +191,13 @@ export function OrganizationDashboard({
               <OrganizationBrowserControlCard
                 organizationId={organizationId}
                 readonly={!(canManageOrganization(currentRole) || isKiloAdmin)}
+              />
+            )}
+            {organizationData && showLocalSessionSync && (
+              <OrganizationLocalSessionSyncCard
+                organizationId={organizationId}
+                localSessionSync={organizationData.settings.localSessionSync}
+                readonly={!canManageLocalSessionSync || !canManageOrganization(currentRole)}
               />
             )}
           </div>

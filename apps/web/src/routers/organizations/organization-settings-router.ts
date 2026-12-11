@@ -12,6 +12,7 @@ import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
   organizationBillingMutationProcedure,
+  organizationAdminProcedure,
   organizationAdminMutationProcedure,
   organizationMemberProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -19,6 +20,9 @@ import { listAvailableModelsProcedure } from '@kilocode/web-shared/routers/organ
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
+import { classifyOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/trial-utils';
+import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { AuditDataCollectionTag } from '@kilocode/app-shared/organizations';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/model-allow.server';
@@ -41,12 +45,14 @@ import {
   OrganizationBrowserAllowedOriginSchema,
   OrganizationBrowserControlSchema,
   OrganizationDataRegionSchema,
+  OrganizationLocalSessionSyncSchema,
   normalizeOrganizationBrowserOrigin,
 } from '@kilocode/db/schema-types';
 import {
   resolveOrganizationBrowserPolicy,
   type OrganizationBrowserPolicy,
 } from '@/lib/organizations/browser-policy';
+import { isLocalSessionSyncPolicyAvailable } from '@/lib/organizations/local-session-sync-policy';
 import {
   isOrganizationFeatureEnabled,
   readOrganizationFeatures,
@@ -1277,6 +1283,62 @@ export const organizationsSettingsRouter = createTRPCRouter({
       return {
         settings: updatedSettings,
       };
+    }),
+
+  updateLocalSessionSync: organizationAdminProcedure
+    .input(
+      OrganizationIdInputSchema.extend({ localSessionSync: OrganizationLocalSessionSyncSchema })
+    )
+    .output(z.object({ localSessionSync: OrganizationLocalSessionSyncSchema }))
+    .mutation(async ({ input, ctx }) => {
+      if (ctx.organizationAccess.kind !== 'member' || !isLocalSessionSyncPolicyAvailable()) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Local session sync policy is unavailable.',
+        });
+      }
+
+      const { organizationId, localSessionSync } = input;
+      await db.transaction(async tx => {
+        await mutateOrganizationSettings(
+          organizationId,
+          async organization => {
+            if (organization.deleted_at) {
+              throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+            }
+            if ((organization.settings.localSessionSync ?? 'allow') === localSessionSync) {
+              return organization.settings;
+            }
+            // A lapsed organization can still stop uploads from members' devices.
+            if (localSessionSync === 'allow') {
+              const latestPurchase = await getMostRecentSeatPurchase(organizationId, tx);
+              const entitlement = classifyOrganizationEntitlement({
+                organization,
+                latestSeatPurchaseStatus: latestPurchase?.subscription_status ?? null,
+                now: new Date(),
+              });
+              if (entitlement.isTrialExpiredForEnforcement) {
+                throw new TRPCError({
+                  code: 'FORBIDDEN',
+                  message: ORGANIZATION_TRIAL_EXPIRED_MESSAGE,
+                });
+              }
+            }
+            await createAuditLog({
+              action: 'organization.settings.change',
+              actor_email: ctx.user.google_user_email,
+              actor_id: ctx.user.id,
+              actor_name: ctx.user.google_user_name,
+              message: `Local v2 session sync: ${localSessionSync === 'allow' ? 'allowed' : 'denied'}`,
+              organization_id: organizationId,
+              tx,
+            });
+            return { ...organization.settings, localSessionSync };
+          },
+          tx
+        );
+      });
+      return { localSessionSync };
     }),
 
   // Browser automation policy: owners and admins decide whether members get browser

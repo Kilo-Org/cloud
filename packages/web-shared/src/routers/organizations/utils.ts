@@ -1035,7 +1035,7 @@ export { assertOrganizationSso };
  * {@link assertOrganizationSso} for a batch: one read of every named organization's live policy
  * instead of one read per organization, and the same admission rule per organization.
  */
-async function assertOrganizationsSso(
+export async function assertOrganizationsSso(
   ctx: Pick<
     OrganizationAccessContext,
     'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId'

@@ -22,8 +22,33 @@ const PRUNE_MAX_BATCHES = 10;
 
 /** KV key: every audit row at or below this sequence is indexed in `bundle_delivered_key`. */
 export const BUNDLE_DELIVERED_KEY_CHECKPOINT = 'bundle-delivered-key-index-v1-through-seq';
+/**
+ * KV key: contiguous sequence range `[start, end]` atomically indexed by live
+ * `appendBundleDelivery` calls while an unindexed legacy gap sits below `start`.
+ * Covers valid zero-key deliveries as well as multi-key ones, and lets backfill
+ * scan only the fixed gap `(checkpoint, start)` instead of re-reading live traffic.
+ */
+export const BUNDLE_DELIVERED_KEY_LIVE_SUFFIX = 'bundle-delivered-key-index-v1-live-suffix';
+type LiveIndexedSuffix = { start: number; end: number };
 /** Index rows per INSERT, comfortably inside SQLite's bind-parameter limit. */
 const DELIVERED_KEY_INSERT_CHUNK = 25;
+
+function readLiveIndexedSuffix(kv: DurableObjectStorage['kv']): LiveIndexedSuffix | undefined {
+  const raw = kv.get<unknown>(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX);
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const { start, end } = raw as Record<string, unknown>;
+  if (
+    typeof start !== 'number' ||
+    typeof end !== 'number' ||
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 1 ||
+    end < start
+  ) {
+    return undefined;
+  }
+  return { start, end };
+}
 
 /** One secret key a `bundle.delivered` event names, and whether it proved own-folder provenance. */
 export type BundleDeliveredKeyProjection = { key: string; ownFolder: 0 | 1 };
@@ -170,8 +195,22 @@ export class AuditLog {
         .returning({ seq: auditEvent.seq })
         .get();
       this.insertDeliveredKeys(inserted.seq, projected);
-      if (checkpoint === inserted.seq - 1 || checkpoint === (previous?.seq ?? 0)) {
+      const previousSeq = previous?.seq ?? 0;
+      if (checkpoint === inserted.seq - 1 || checkpoint === previousSeq) {
         store.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, inserted.seq);
+        store.delete(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX);
+      } else {
+        const suffix = readLiveIndexedSuffix(store);
+        if (
+          suffix !== undefined &&
+          (suffix.end === inserted.seq - 1 || suffix.end === previousSeq)
+        ) {
+          store.put(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX, { start: suffix.start, end: inserted.seq });
+        } else {
+          // No prior suffix, or an unindexed writer appended after `suffix.end`: only the new
+          // contiguous range starting at `inserted.seq` is proven indexed.
+          store.put(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX, { start: inserted.seq, end: inserted.seq });
+        }
       }
       return inserted.seq;
     });
@@ -197,20 +236,32 @@ export class AuditLog {
       throw new RangeError('backfillDeliveredKeys maxKeys must be a positive integer');
     }
     return this.storage.transactionSync(() => {
-      const checkpoint = kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT) ?? 0;
-      // Stream only unindexed rows lazily from SQLite: rows already indexed atomically by live
-      // deliveries are skipped in SQL so sustained live traffic cannot starve catch-up against
-      // either `maxRows` or `maxKeys`, while any rollback-era unindexed row is still found.
-      const cursor = this.storage.sql.exec<{ seq: number; event: string }>(
-        `SELECT a.seq, a.event
-         FROM audit_event a
-         WHERE a.seq > ?
-           AND NOT EXISTS (SELECT 1 FROM bundle_delivered_key k WHERE k.seq = a.seq)
-         ORDER BY a.seq ASC
-         LIMIT ?`,
-        checkpoint,
-        maxRows
-      );
+      let checkpoint = kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT) ?? 0;
+      let suffix = readLiveIndexedSuffix(kv);
+      if (suffix !== undefined && suffix.start <= checkpoint) {
+        kv.delete(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX);
+        if (suffix.end > checkpoint) {
+          checkpoint = suffix.end;
+          kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, checkpoint);
+        }
+        suffix = undefined;
+      }
+      // Scan only the fixed unindexed gap `(checkpoint, suffix.start)` when a contiguous
+      // live-indexed suffix exists, so physical SQLite reads stay strictly bounded by `maxRows`
+      // regardless of how many live deliveries (including zero-key ones) arrive after cutover.
+      const cursor =
+        suffix !== undefined
+          ? this.storage.sql.exec<{ seq: number; event: string }>(
+              'SELECT seq, event FROM audit_event WHERE seq > ? AND seq < ? ORDER BY seq ASC LIMIT ?',
+              checkpoint,
+              suffix.start,
+              maxRows
+            )
+          : this.storage.sql.exec<{ seq: number; event: string }>(
+              'SELECT seq, event FROM audit_event WHERE seq > ? ORDER BY seq ASC LIMIT ?',
+              checkpoint,
+              maxRows
+            );
       let scanned = checkpoint;
       let indexedKeys = 0;
       let fetchedRows = 0;
@@ -223,17 +274,26 @@ export class AuditLog {
         // `projectBundleDeliveredKeys` validates `type` and every `data.attributes` field at runtime.
         const projected = projectBundleDeliveredKeys(parsed as AuditEvent);
         if (fetchedRows > 1 && indexedKeys + projected.length > maxKeys) {
-          // Every sequence in (checkpoint, row.seq) either passed NOT EXISTS (already indexed)
-          // or was indexed earlier in this slice, so checkpoint safely advances to row.seq - 1.
-          const beforeRow = Math.max(scanned, row.seq - 1);
-          kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, beforeRow);
-          return { done: false, checkpoint: beforeRow, indexedKeys };
+          kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, scanned);
+          return { done: false, checkpoint: scanned, indexedKeys };
         }
         this.insertDeliveredKeys(row.seq, projected);
         indexedKeys += projected.length;
         scanned = row.seq;
       }
       if (fetchedRows < maxRows) {
+        if (suffix !== undefined) {
+          kv.delete(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX);
+          const high = this.producerHighSeq();
+          if (high <= suffix.end) {
+            kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, high);
+            return { done: true, checkpoint: high, indexedKeys };
+          }
+          // An unindexed rollback writer appended past `suffix.end`: advance through the
+          // proven suffix and let the next bounded slice index `(suffix.end, high]`.
+          kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, suffix.end);
+          return { done: false, checkpoint: suffix.end, indexedKeys };
+        }
         const high = this.producerHighSeq();
         kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, high);
         return { done: true, checkpoint: high, indexedKeys };

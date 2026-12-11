@@ -1676,16 +1676,10 @@ describe('bundle delivered key index (B2-M01)', () => {
     expect(await indexRows(stub)).toHaveLength(1_280);
   });
 
-  it('skips rows already indexed by live deliveries without charging backfill row or key budget', async () => {
-    let stub = getBundleStub(env, config, 'o11y');
+  it('skips live-indexed suffix (including zero-key deliveries) in O(1) without scanning live rows', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
     const now = Date.now();
     const liveSecretNames = Array.from({ length: 20 }, (_, i) => `LIVE_KEY_${i}`);
-    const liveBundle = await workloadBundle(
-      Object.fromEntries(liveSecretNames.map(name => [name, { version: 1 }]))
-    );
-    await putBundle(stub, liveBundle);
-    // Seed 1 unindexed legacy row (checkpoint stays at 0), then append 505 real live deliveries
-    // (exceeding both the 500-row slice limit and the 1,000-key startup budget across 10,100 keys).
     await seedDeliveries(stub, [
       {
         attributes: {
@@ -1695,9 +1689,11 @@ describe('bundle delivered key index (B2-M01)', () => {
         createdAt: now,
       },
     ]);
+    // Append 505 real live deliveries (255 multi-key + 250 zero-key), exceeding both the 500-row
+    // slice cap and the 1,000-key startup budget.
     await runInDurableObject(stub, async (_instance, state) => {
       const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
-      const event = bundleDeliveredEvent({
+      const populated = bundleDeliveredEvent({
         environment: config.environment,
         workload: 'o11y',
         etag: 'test-etag',
@@ -1706,20 +1702,84 @@ describe('bundle delivered key index (B2-M01)', () => {
         missing: [],
         run: null,
       });
-      for (let i = 0; i < 505; i += 1) {
-        await log.appendBundleDelivery('sts:staging:bundle:o11y', event, state.storage.kv);
+      const empty = bundleDeliveredEvent({
+        environment: config.environment,
+        workload: 'o11y',
+        etag: 'empty-etag',
+        stale: false,
+        secrets: [],
+        missing: [],
+        run: null,
+      });
+      for (let i = 0; i < 255; i += 1) {
+        await log.appendBundleDelivery('sts:staging:bundle:o11y', populated, state.storage.kv);
       }
-    });
-    expect(await checkpoint(stub)).toBe(0);
-    // A single startup pass indexes seq 1, skips all 505 live-indexed rows in SQL, and catches up
-    // straight to seq 506 with complete projections verified beyond the first key.
-    stub = await restart(stub);
-    expect(await checkpoint(stub)).toBe(506);
-    await runInDurableObject(stub, (_instance, state) => {
-      expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBeUndefined();
+      for (let i = 0; i < 250; i += 1) {
+        await log.appendBundleDelivery('sts:staging:bundle:o11y', empty, state.storage.kv);
+      }
+      // Verify directly that backfillDeliveredKeys only reads the 1 legacy row (seq 1) and jumps
+      // over all 505 live-indexed rows without scanning them.
+      let rowsRead = 0;
+      const origExec = state.storage.sql.exec.bind(state.storage.sql);
+      const execSpy = vi.spyOn(state.storage.sql, 'exec').mockImplementation(((
+        query: string,
+        ...bindings: unknown[]
+      ) => {
+        const cursor = origExec(query, ...bindings);
+        if (query.startsWith('SELECT seq, event FROM audit_event')) {
+          const rows = [...cursor];
+          rowsRead += rows.length;
+          return rows[Symbol.iterator]() as unknown as ReturnType<typeof origExec>;
+        }
+        return cursor;
+      }) as typeof state.storage.sql.exec);
+      try {
+        const res = log.backfillDeliveredKeys(state.storage.kv, 500, 1_000);
+        expect(res).toEqual({ done: true, checkpoint: 506, indexedKeys: 20 });
+        expect(rowsRead).toBe(1);
+      } finally {
+        execSpy.mockRestore();
+      }
     });
     const lastKeyTail = await stub.secretCrudDeliveryTail('LIVE_KEY_19', 0);
     expect(lastKeyTail.scannedAll).toBe(true);
-    expect(lastKeyTail.deliveriesNamingKey).toBe(506);
+    expect(lastKeyTail.deliveriesNamingKey).toBe(256);
+  });
+
+  it('catches rollback-era unindexed rows appended past the live-indexed suffix', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    // Seq 1: legacy unindexed row.
+    await seedDeliveries(stub, [
+      { attributes: { secrets: ['LEGACY_KEY:1'], sources: ['own'] }, createdAt: now },
+    ]);
+    // Seqs 2..11: live-indexed suffix [2, 11].
+    await runInDurableObject(stub, async (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      const event = bundleDeliveredEvent({
+        environment: config.environment,
+        workload: 'o11y',
+        etag: 'test-etag',
+        stale: false,
+        secrets: [{ name: 'LIVE_KEY', version: 1, source: 'own' }],
+        missing: [],
+        run: null,
+      });
+      for (let i = 0; i < 10; i += 1) {
+        await log.appendBundleDelivery('sts:staging:bundle:o11y', event, state.storage.kv);
+      }
+    });
+    // Seq 12: simulated rollback writer inserts an unindexed row past suffix.end (11).
+    await seedDeliveries(stub, [
+      { attributes: { secrets: ['ROLLBACK_KEY:1'], sources: ['own'] }, createdAt: now },
+    ]);
+    // Startup indexes seq 1, jumps to suffix.end (11), and sees high (12) > 11 so leaves backfill pending.
+    stub = await restart(stub);
+    expect(await checkpoint(stub)).toBe(11);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await checkpoint(stub)).toBe(12);
+    expect((await stub.secretCrudDeliveryTail('LEGACY_KEY', 0)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('LIVE_KEY', 0)).deliveriesNamingKey).toBe(10);
+    expect((await stub.secretCrudDeliveryTail('ROLLBACK_KEY', 0)).deliveriesNamingKey).toBe(1);
   });
 });

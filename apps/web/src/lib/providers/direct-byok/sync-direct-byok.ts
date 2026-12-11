@@ -99,20 +99,13 @@ function toOpenAICompatibleRawModels(parsed: OpenAICompatibleModelsResponse): Ra
 
 export function parseModelsDevProviderModels(
   entry: unknown,
-  providerId: DirectUserByokInferenceProviderId,
   availableModelIds?: ReadonlySet<string>
 ): RawModel[] {
   const provider = ModelsDevProviderSchema.parse(entry);
-  // The gateway cannot use native Gemini endpoints. OpenCode Go also serves its Google models
-  // over Chat Completions, and its model list determines which of them are available.
-  const hasOpenCodeGoModelList = providerId === 'opencode-go' && availableModelIds !== undefined;
   return Object.values(provider.models)
     .filter(
       model =>
-        isUsableModelsDevModel(model) &&
-        (!availableModelIds || availableModelIds.has(model.id)) &&
-        model.provider?.npm !== '@ai-sdk/google-vertex' &&
-        (hasOpenCodeGoModelList || model.provider?.npm !== '@ai-sdk/google')
+        isUsableModelsDevModel(model) && (!availableModelIds || availableModelIds.has(model.id))
     )
     .map(model => toRawModel(model));
 }
@@ -206,11 +199,11 @@ function modelsDevFetcher(
     async fetch(ctx) {
       const entry = getModelsDevEntry(providerId, await ctx.getModelsDevCatalog());
       if (!metadataSource) {
-        return parseModelsDevProviderModels(entry, providerId);
+        return parseModelsDevProviderModels(entry);
       }
       const availableModels = await getMetadata(metadataSource, readDb);
       const availableModelIds = new Set(availableModels.data.map(model => model.id));
-      return parseModelsDevProviderModels(entry, providerId, availableModelIds);
+      return parseModelsDevProviderModels(entry, availableModelIds);
     },
   };
 }

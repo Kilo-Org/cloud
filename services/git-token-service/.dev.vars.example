@@ -1,6 +1,6 @@
 # Local dev GitHub App: `Kilo Code Local Dev` (slug: kilo-code-local-dev)
 # Public identifiers: GITHUB_APP_ID=6166630, GITHUB_APP_CLIENT_ID=Iv23li3QApSLp3FW1fO3
-# Dev secrets (GITHUB_APP_PRIVATE_KEY, GITHUB_APP_CLIENT_SECRET): export `/shared` from `/admin/secrets` (DEV tab).
+# Dev secrets from /admin/secrets (DEV tab): /shared (GITHUB_APP_CLIENT_SECRET) and /workloads/git-token-service (GITHUB_APP_PRIVATE_KEY).
 GITHUB_APP_ID=
 # @pkcs8
 GITHUB_APP_PRIVATE_KEY=

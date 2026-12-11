@@ -14,21 +14,20 @@
  */
 export const KILO_GITHUB_BOT_SLUGS: Record<string, true> = {
   kiloconnect: true,
-  'kiloconnect-development': true,
   'kiloconnect-lite': true,
   'kilo-code': true,
   'kilo-code-bot': true,
   'kilo-code-review-bot': true,
-  'kilo-code-local-dev': true,
   kilocode: true,
 };
 
 export const KILO_GITHUB_BOT_USER_IDS: Record<string, true> = {
-  '240665456': true, // kiloconnect[bot]
-  '242397087': true, // kiloconnect-development[bot]
+  '240665456': true, // kilo-code-bot[bot]
   '257753004': true, // kiloconnect-lite[bot]
-  '367816113': true, // kilo-code-local-dev[bot]
 };
+
+const DEV_GITHUB_BOT_SLUG = 'kilo-code-local-dev';
+const DEV_GITHUB_BOT_USER_ID = '367816113';
 
 export function normalizeGitHubLogin(login: string): string {
   return login
@@ -38,7 +37,10 @@ export function normalizeGitHubLogin(login: string): string {
 }
 
 export function isKiloGitHubBotLogin(login: string | undefined): boolean {
-  return login !== undefined && KILO_GITHUB_BOT_SLUGS[normalizeGitHubLogin(login)] === true;
+  if (login === undefined) return false;
+  const normalized = normalizeGitHubLogin(login);
+  if (KILO_GITHUB_BOT_SLUGS[normalized] === true) return true;
+  return process.env.NODE_ENV === 'development' && normalized === DEV_GITHUB_BOT_SLUG;
 }
 
 /** Exact identity: a GitHub App bot account belonging to Kilo. */
@@ -49,5 +51,8 @@ export function isKiloReviewBotAuthor(author: {
 }): boolean {
   if (author.type !== 'Bot') return false;
   if (isKiloGitHubBotLogin(author.login)) return true;
-  return author.id != null && KILO_GITHUB_BOT_USER_IDS[String(author.id)] === true;
+  if (author.id == null) return false;
+  const id = String(author.id);
+  if (KILO_GITHUB_BOT_USER_IDS[id] === true) return true;
+  return process.env.NODE_ENV === 'development' && id === DEV_GITHUB_BOT_USER_ID;
 }

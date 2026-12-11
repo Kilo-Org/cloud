@@ -398,11 +398,11 @@ export function isValidInternalReadProxyStreamRest(rest: string): boolean {
  * `Bearer`/`Basic` credentials, Sentry DSNs), or Postgres connection URLs.
  */
 const SAFE_ATTR_VALUE_FORBIDDEN =
-  /kilo_irp_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{4,}\.|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
-// Case-sensitive: avoids false positives on lowercase `task-…` identifiers in query previews while
-// keeping provider key prefixes strict.
+  /kilo_irp_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
+// Case-sensitive: avoids false positives on lowercase `task-…` or `surveyj.users.id` identifiers
+// in SQL previews while keeping provider key prefixes and `eyJ` JWT headers strict.
 const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =
-  /(?<![A-Za-z])sk-[A-Za-z0-9_-]{16,}|(?<![A-Za-z])ghp_[A-Za-z0-9]{20,}|(?<![A-Za-z])github_pat_[A-Za-z0-9_]{20,}/;
+  /(?<![A-Za-z])sk-[A-Za-z0-9_-]{16,}|(?<![A-Za-z])ghp_[A-Za-z0-9]{20,}|(?<![A-Za-z])github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\./;
 // Header-context auth check applied across all attributes (including `sqlPreview`). Requires a
 // non-operator 6+ char credential token and excludes SQL keywords so valid SQL array slices such
 // as `arr[t$authorization:basic + 1]` pass while pasted `Authorization: Bearer/Basic` headers fail.

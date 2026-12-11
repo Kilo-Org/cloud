@@ -1,21 +1,11 @@
-import { workspaceArtifactRelativePathSchema } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 import { z } from 'zod';
 
-export {
-  validateWorkspaceArtifactPath,
-  workspaceArtifactRelativePathSchema,
-  WORKSPACE_ARTIFACT_EXCLUDED_SEGMENTS,
-  WORKSPACE_ARTIFACT_MAX_DEPTH,
-  WORKSPACE_ARTIFACT_MAX_FILES,
-  WORKSPACE_ARTIFACT_MAX_PATH_BYTES,
-} from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
-export type {
-  WorkspaceArtifactPathError,
-  WorkspaceArtifactPathValidation,
-} from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
+export const WORKSPACE_ARTIFACT_MAX_FILES = 1_000;
+export const WORKSPACE_ARTIFACT_MAX_PATH_BYTES = 1_024;
 
 export const WORKSPACE_ARTIFACT_MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const WORKSPACE_ARTIFACT_MAX_TOTAL_BYTES = 500 * 1024 * 1024;
+export const WORKSPACE_ARTIFACT_MAX_DEPTH = 16;
 export const WORKSPACE_ARTIFACT_SCAN_INTERVAL_MS = 4_000;
 export const WORKSPACE_ARTIFACT_TRANSFER_TIMEOUT_MS = 120_000;
 export const WORKSPACE_ARTIFACT_RESERVATION_TTL_MS = 10 * 60 * 1_000;
@@ -23,8 +13,72 @@ export const WORKSPACE_ARTIFACT_RESERVATION_TTL_MS = 10 * 60 * 1_000;
 export const WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS = 8;
 export const WORKSPACE_ARTIFACT_FLUSH_BUDGET_MS = 30_000;
 export const WORKSPACE_ARTIFACT_DOWNLOAD_URL_SECONDS = 300;
+export const WORKSPACE_ARTIFACT_EXCLUDED_SEGMENTS = [
+  'node_modules',
+  '__pycache__',
+  'venv',
+] as const;
 
 export const WORKSPACE_ARTIFACT_SHA256_HEADER = 'X-Content-SHA256';
+
+export type WorkspaceArtifactPathError =
+  | 'empty'
+  | 'not_nfc'
+  | 'too_long'
+  | 'too_deep'
+  | 'invalid_segment'
+  | 'invalid_character'
+  | 'excluded_segment';
+
+export type WorkspaceArtifactPathValidation =
+  | { ok: true; relativePath: string }
+  | { ok: false; reason: WorkspaceArtifactPathError };
+
+const EXCLUDED_SEGMENTS = new Set<string>(WORKSPACE_ARTIFACT_EXCLUDED_SEGMENTS);
+// Format characters (bidi overrides, zero-width) and line or paragraph separators
+// let a name render as something else, for example `invoice\u202Efdp.exe`.
+const CONTROL_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+const UTF8 = new TextEncoder();
+
+export function validateWorkspaceArtifactPath(
+  relativePath: string
+): WorkspaceArtifactPathValidation {
+  if (typeof relativePath !== 'string' || relativePath.length === 0) {
+    return { ok: false, reason: 'empty' };
+  }
+  if (relativePath.normalize('NFC') !== relativePath) {
+    return { ok: false, reason: 'not_nfc' };
+  }
+  if (relativePath.includes('\\') || CONTROL_CHARACTERS.test(relativePath)) {
+    return { ok: false, reason: 'invalid_character' };
+  }
+  if (UTF8.encode(relativePath).byteLength > WORKSPACE_ARTIFACT_MAX_PATH_BYTES) {
+    return { ok: false, reason: 'too_long' };
+  }
+  const segments = relativePath.split('/');
+  if (segments.length > WORKSPACE_ARTIFACT_MAX_DEPTH) {
+    return { ok: false, reason: 'too_deep' };
+  }
+  for (const segment of segments) {
+    if (segment.length === 0 || segment === '.' || segment === '..') {
+      return { ok: false, reason: 'invalid_segment' };
+    }
+    if (segment.startsWith('.') || EXCLUDED_SEGMENTS.has(segment)) {
+      return { ok: false, reason: 'excluded_segment' };
+    }
+  }
+  return { ok: true, relativePath };
+}
+
+export const workspaceArtifactRelativePathSchema = z.string().superRefine((value, context) => {
+  const result = validateWorkspaceArtifactPath(value);
+  if (!result.ok) {
+    context.addIssue({
+      code: 'custom',
+      message: `Invalid workspace artifact path (${result.reason})`,
+    });
+  }
+});
 
 export const workspaceArtifactContentHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
 

@@ -5,22 +5,160 @@ import {
   workspaceArtifactContentType,
   workspaceArtifactObjectKey,
   workspaceArtifactRelativePathSchema,
+  WORKSPACE_ARTIFACT_EXCLUDED_SEGMENTS,
+  WORKSPACE_ARTIFACT_MAX_DEPTH,
   WORKSPACE_ARTIFACT_MAX_FILES,
   WORKSPACE_ARTIFACT_MAX_PATH_BYTES,
 } from './workspace-artifacts.js';
 
-describe('workspace artifact helpers', () => {
-  it('uses the shared artifact path contract', () => {
-    expect(validateWorkspaceArtifactPath).toBe(publicArtifacts.validateWorkspaceArtifactPath);
-    expect(workspaceArtifactRelativePathSchema).toBe(
-      publicArtifacts.workspaceArtifactRelativePathSchema
-    );
+describe('validateWorkspaceArtifactPath', () => {
+  it('accepts nested regular relative paths', () => {
+    expect(validateWorkspaceArtifactPath('reports/2026/summary.pdf')).toEqual({
+      ok: true,
+      relativePath: 'reports/2026/summary.pdf',
+    });
+  });
+
+  it('rejects excluded segments and dot segments', () => {
+    expect(validateWorkspaceArtifactPath('node_modules/pkg/index.js')).toEqual({
+      ok: false,
+      reason: 'excluded_segment',
+    });
+    expect(validateWorkspaceArtifactPath('src/__pycache__/x.pyc')).toEqual({
+      ok: false,
+      reason: 'excluded_segment',
+    });
+    expect(validateWorkspaceArtifactPath('venv/bin/python')).toEqual({
+      ok: false,
+      reason: 'excluded_segment',
+    });
+    expect(validateWorkspaceArtifactPath('reports/.hidden')).toEqual({
+      ok: false,
+      reason: 'excluded_segment',
+    });
+    expect(validateWorkspaceArtifactPath('.git/config')).toEqual({
+      ok: false,
+      reason: 'excluded_segment',
+    });
+  });
+
+  it('rejects traversal, absolute, malformed, and control-character paths', () => {
+    expect(validateWorkspaceArtifactPath('../secret')).toEqual({
+      ok: false,
+      reason: 'invalid_segment',
+    });
+    expect(validateWorkspaceArtifactPath('reports/../secret')).toEqual({
+      ok: false,
+      reason: 'invalid_segment',
+    });
+    expect(validateWorkspaceArtifactPath('/etc/passwd')).toEqual({
+      ok: false,
+      reason: 'invalid_segment',
+    });
+    expect(validateWorkspaceArtifactPath('reports//summary.pdf')).toEqual({
+      ok: false,
+      reason: 'invalid_segment',
+    });
+    expect(validateWorkspaceArtifactPath('reports\\summary.pdf')).toEqual({
+      ok: false,
+      reason: 'invalid_character',
+    });
+    expect(validateWorkspaceArtifactPath('reports/\u0000summary.pdf')).toEqual({
+      ok: false,
+      reason: 'invalid_character',
+    });
+    expect(validateWorkspaceArtifactPath('')).toEqual({ ok: false, reason: 'empty' });
+  });
+
+  it('rejects characters that make a name display as something else', () => {
+    for (const spoofed of [
+      'invoice\u202Efdp.exe',
+      'report\u200B.pdf',
+      'a\u2066b.txt',
+      'line\u2028break.txt',
+      'para\u2029break.txt',
+    ]) {
+      expect(validateWorkspaceArtifactPath(spoofed)).toEqual({
+        ok: false,
+        reason: 'invalid_character',
+      });
+    }
+    expect(validateWorkspaceArtifactPath('rapport-été.pdf').ok).toBe(true);
+  });
+
+  it('rejects non-NFC paths, deep paths, and long paths', () => {
+    expect(validateWorkspaceArtifactPath('reports/cafe\u0301.txt')).toEqual({
+      ok: false,
+      reason: 'not_nfc',
+    });
+    const deep = Array.from({ length: WORKSPACE_ARTIFACT_MAX_DEPTH + 1 }, () => 'dir').join('/');
+    expect(validateWorkspaceArtifactPath(deep)).toEqual({ ok: false, reason: 'too_deep' });
+    const long = `${'a'.repeat(WORKSPACE_ARTIFACT_MAX_PATH_BYTES)}/x`;
+    expect(validateWorkspaceArtifactPath(long)).toEqual({ ok: false, reason: 'too_long' });
+  });
+});
+
+describe('standalone wrapper artifact rules', () => {
+  const deepPath = Array.from({ length: WORKSPACE_ARTIFACT_MAX_DEPTH + 1 }, () => 'dir').join('/');
+  const longPath = `${'a'.repeat(WORKSPACE_ARTIFACT_MAX_PATH_BYTES)}/x`;
+  /**
+   * The wrapper bundle cannot resolve workspace packages, so its shared module
+   * owns a copy of the path rules. This table proves the copy and the public
+   * contract answer the same for every refusal class and a valid path.
+   */
+  const cases: string[] = [
+    'reports/2026/summary.pdf',
+    'rapport-été.pdf',
+    '',
+    '../secret',
+    'reports/../secret',
+    '/etc/passwd',
+    'reports//summary.pdf',
+    'reports\\summary.pdf',
+    'reports/\u0000summary.pdf',
+    '.git/config',
+    'reports/.hidden',
+    'node_modules/pkg/index.js',
+    'src/__pycache__/x.pyc',
+    'venv/bin/python',
+    'invoice\u202Efdp.exe',
+    'report\u200B.pdf',
+    'line\u2028break.txt',
+    'para\u2029break.txt',
+    'reports/cafe\u0301.txt',
+    deepPath,
+    longPath,
+  ];
+
+  it('matches the public validator on every case', () => {
+    for (const path of cases) {
+      expect(validateWorkspaceArtifactPath(path), path).toEqual(
+        publicArtifacts.validateWorkspaceArtifactPath(path)
+      );
+    }
+  });
+
+  it('matches the public schema acceptance on every case', () => {
+    for (const path of cases) {
+      expect(workspaceArtifactRelativePathSchema.safeParse(path).success, path).toBe(
+        publicArtifacts.workspaceArtifactRelativePathSchema.safeParse(path).success
+      );
+    }
+  });
+
+  it('keeps the standalone constants aligned with the public API', () => {
     expect(WORKSPACE_ARTIFACT_MAX_FILES).toBe(publicArtifacts.WORKSPACE_ARTIFACT_MAX_FILES);
     expect(WORKSPACE_ARTIFACT_MAX_PATH_BYTES).toBe(
       publicArtifacts.WORKSPACE_ARTIFACT_MAX_PATH_BYTES
     );
+    expect(WORKSPACE_ARTIFACT_MAX_DEPTH).toBe(publicArtifacts.WORKSPACE_ARTIFACT_MAX_DEPTH);
+    expect(WORKSPACE_ARTIFACT_EXCLUDED_SEGMENTS).toEqual(
+      publicArtifacts.WORKSPACE_ARTIFACT_EXCLUDED_SEGMENTS
+    );
   });
+});
 
+describe('workspace artifact helpers', () => {
   it('maps file extensions to content types and falls back to octet-stream', () => {
     expect(workspaceArtifactContentType('reports/summary.PDF')).toBe('application/pdf');
     expect(workspaceArtifactContentType('images/photo.png')).toBe('image/png');

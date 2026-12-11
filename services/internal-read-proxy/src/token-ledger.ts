@@ -336,6 +336,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
           )
         )
         .run();
+      this.ctx.storage.kv.delete(feedVerifiedKey(input.tokenId));
       commitAudit();
       return 1;
     });
@@ -380,6 +381,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
           )
         )
         .run();
+      for (const live of liveRows) {
+        this.ctx.storage.kv.delete(feedVerifiedKey(live.tokenId));
+      }
       const event = this.#buildEvent(
         'ai.kilo.internal_read_proxy.token.revoked',
         OCSF_CLASS.accountChange,
@@ -467,8 +471,10 @@ export class TokenLedgerDO extends DurableObject<Env> {
               )
             )
             .run();
+          for (const target of liveTargets) {
+            this.ctx.storage.kv.delete(feedVerifiedKey(target.tokenId));
+          }
         }
-
         this.#db
           .insert(schema.revocationOperation)
           .values({
@@ -793,14 +799,26 @@ export class TokenLedgerDO extends DurableObject<Env> {
     const now = Date.now();
     const pruneResult = this.#outbox.pruneIfDue(now);
     const pruneBefore = now - TOKEN_RETENTION_MS;
-    this.#db
-      .delete(schema.readProxyToken)
-      .where(lte(schema.readProxyToken.expiresAt, pruneBefore))
-      .run();
-    this.#db
-      .delete(schema.revocationOperation)
-      .where(lte(schema.revocationOperation.appliedAt, pruneBefore))
-      .run();
+    this.ctx.storage.transactionSync(() => {
+      // Remove coverage watermarks as soon as a token is expired or revoked, and atomically when
+      // pruning expired token rows so watermark keys never outlive their token lifecycle.
+      const staleWatermarks = this.#db
+        .select({ tokenId: schema.readProxyToken.tokenId })
+        .from(schema.readProxyToken)
+        .where(lte(schema.readProxyToken.expiresAt, now))
+        .all();
+      for (const row of staleWatermarks) {
+        this.ctx.storage.kv.delete(feedVerifiedKey(row.tokenId));
+      }
+      this.#db
+        .delete(schema.readProxyToken)
+        .where(lte(schema.readProxyToken.expiresAt, pruneBefore))
+        .run();
+      this.#db
+        .delete(schema.revocationOperation)
+        .where(lte(schema.revocationOperation.appliedAt, pruneBefore))
+        .run();
+    });
     this.#db
       .delete(schema.tokenRateWindow)
       .where(lte(schema.tokenRateWindow.windowStartMs, now - RATE_WINDOW_RETENTION_MS))

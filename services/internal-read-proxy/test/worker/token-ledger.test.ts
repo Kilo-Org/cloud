@@ -1,5 +1,5 @@
 import { INTERNAL_READ_PROXY_TOKEN_PATTERN } from '@kilocode/sts-contracts';
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '../../src/token-ledger';
 
@@ -169,5 +169,73 @@ describe('TokenLedgerDO', () => {
         })
       ).status
     ).toBe('ok');
+  });
+
+  it('deletes feed coverage watermarks on management revocation and alarm expiry pruning', async () => {
+    const stub = ledgerStub('test-ledger-watermarks');
+    const now = Date.now();
+
+    const m1 = await stub.mint({
+      subject: 'user-wm',
+      service: 'db',
+      name: 'Revoked WM',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (m1.status !== 'minted') throw new Error('expected minted');
+    expect(
+      await stub.recordTokenFeedCheck({
+        tokenId: m1.summary.tokenId,
+        service: 'db',
+        verifiedAtMs: now + 5_000,
+        nowMs: now + 5_000,
+      })
+    ).toEqual({ status: 'ok' });
+
+    // Watermark exists before management revocation and is removed on revoke.
+    const beforeRevoke = await runInDurableObject(stub, (_inst, state) =>
+      state.storage.kv.get<number>(`feed_verified:${m1.summary.tokenId}`)
+    );
+    expect(beforeRevoke).toBe(now + 5_000);
+    expect(
+      await stub.revoke({
+        subject: 'user-wm',
+        tokenId: m1.summary.tokenId,
+        service: 'db',
+        nowMs: now + 10_000,
+      })
+    ).toEqual({ status: 'revoked', revokedCount: 1 });
+    const afterRevoke = await runInDurableObject(stub, (_inst, state) =>
+      state.storage.kv.get<number>(`feed_verified:${m1.summary.tokenId}`)
+    );
+    expect(afterRevoke).toBeUndefined();
+
+    // Naturally expired token has its watermark removed when alarm runs after expiry.
+    const past = now - 2 * 24 * 60 * 60 * 1000;
+    const m2 = await stub.mint({
+      subject: 'user-wm',
+      service: 'db',
+      name: 'Expired WM',
+      ttlDays: 1,
+      permissionGeneration: 1,
+      nowMs: past,
+    });
+    if (m2.status !== 'minted') throw new Error('expected minted');
+    expect(
+      await stub.recordTokenFeedCheck({
+        tokenId: m2.summary.tokenId,
+        service: 'db',
+        verifiedAtMs: past + 10_000,
+        nowMs: past + 10_000,
+      })
+    ).toEqual({ status: 'ok' });
+    await runInDurableObject(stub, async inst => {
+      await inst.alarm();
+    });
+    const afterAlarm = await runInDurableObject(stub, (_inst, state) =>
+      state.storage.kv.get<number>(`feed_verified:${m2.summary.tokenId}`)
+    );
+    expect(afterAlarm).toBeUndefined();
   });
 });

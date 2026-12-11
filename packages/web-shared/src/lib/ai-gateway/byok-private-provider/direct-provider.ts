@@ -14,7 +14,8 @@ import {
 import { applyMistralDefaultReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
 import { applyReasoningEffortMap } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-effort-map';
 import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
-import { deleteAtPath } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
+import { removeConfiguredRequestFields } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
+import { removeUnsupportedFields } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
 import {
   credentialHeaders,
@@ -244,8 +245,11 @@ function createProvider(
         replaceMaxTokensWithMaxCompletionTokens(request.body);
       }
       if (route.dropsReasoning && request.kind === 'chat_completions') {
-        delete request.body.reasoning;
-        delete request.body.reasoning_effort;
+        removeUnsupportedFields(
+          request.body,
+          ['reasoning', 'reasoning_effort'],
+          'private-provider'
+        );
       }
       const body = request.body as Record<string, unknown>;
       // So the effort map sees the effort Mistral thinking would otherwise default to.
@@ -253,7 +257,7 @@ function createProvider(
         applyMistralDefaultReasoningEffort(request);
       }
       applyReasoningEffortMap(request, route.reasoningEffortMap);
-      for (const path of route.removeFromBody ?? []) deleteAtPath(body, path);
+      removeConfiguredRequestFields(body, route.removeFromBody);
       // A copy, so later request transforms never change the loaded definition.
       if (route.extraBody) Object.assign(body, structuredClone(route.extraBody));
       // An organization's upstream has no use for the user and session ids Kilo adds. This runs

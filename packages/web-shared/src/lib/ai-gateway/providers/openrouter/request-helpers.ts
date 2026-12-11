@@ -2,6 +2,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
 import { ReasoningDetailType } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
+import { removeUnsupportedFields } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import type {
   GatewayRequest,
   GatewayResponsesRequest,
@@ -336,17 +337,20 @@ export function fixResponsesRequest(request: GatewayResponsesRequest) {
   if (!Array.isArray(request.input)) {
     return;
   }
+  let patchedMessages = 0;
   for (const msg of request.input) {
     const outputMsg = msg as Partial<OpenAI.Responses.ResponseOutputMessage>;
-    if (outputMsg.role !== 'assistant') {
+    if (outputMsg.role !== 'assistant' || (outputMsg.type && outputMsg.status)) {
       continue;
     }
-    if (!outputMsg.type) {
-      outputMsg.type = 'message';
-    }
-    if (!outputMsg.status) {
-      outputMsg.status = 'completed';
-    }
+    outputMsg.type ||= 'message';
+    outputMsg.status ||= 'completed';
+    patchedMessages++;
+  }
+  if (patchedMessages > 0) {
+    console.debug('[fixResponsesRequest] filled missing assistant message fields', {
+      patchedMessages,
+    });
   }
 }
 
@@ -412,10 +416,11 @@ export function mapReasoningDetailsToReasoning(request: OpenRouterChatCompletion
 }
 
 export function scrubOpenCodeSpecificProperties(request: OpenRouterChatCompletionRequest) {
-  const body = request as OpenCodeSpecificProperties;
-  delete body.description;
-  delete body.usage;
-  delete body.reasoningEffort;
+  removeUnsupportedFields(
+    request as OpenCodeSpecificProperties,
+    ['description', 'usage', 'reasoningEffort'],
+    'scrubOpenCodeSpecificProperties'
+  );
 }
 
 export function enableReasoningSummaries(request: GatewayRequest) {
@@ -426,10 +431,12 @@ export function enableReasoningSummaries(request: GatewayRequest) {
     !request.body.thinking.display
   ) {
     request.body.thinking.display = 'summarized';
+    console.debug('[enableReasoningSummaries] enabled Messages thinking summaries');
   }
   if (request.kind === 'responses' && !request.body.reasoning?.summary) {
     // Requested even without a reasoning object: Vercel omits summaries otherwise,
     // although models with mandatory reasoning (e.g. Muse Spark) still reason.
     request.body.reasoning = { ...request.body.reasoning, summary: 'auto' };
+    console.debug('[enableReasoningSummaries] enabled Responses reasoning summaries');
   }
 }

@@ -1624,7 +1624,7 @@ describe('applyProviderSpecificLogic paid server features', () => {
     expect(request.body).not.toHaveProperty('plugins');
     expect(warn).toHaveBeenCalledWith(
       '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
-      expect.objectContaining({ model, removedToolTypes: ['vercel:perplexity_search'] })
+      expect.objectContaining({ model, removedToolCount: 1 })
     );
     warn.mockRestore();
   });

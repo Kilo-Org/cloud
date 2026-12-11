@@ -4,7 +4,10 @@ import {
   COMPATIBLE_USER_AGENT,
   type DirectByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
-import { applyThinkingToggleAndReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import {
+  applyThinkingToggleAndReasoningEffort,
+  removeUnsupportedFields,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 
 export default {
   id: 'kimi-coding',
@@ -20,7 +23,7 @@ export default {
       context.request.kind === 'chat_completions' &&
       context.request.body.reasoning_effort === 'none'
     ) {
-      delete context.request.body.reasoning_effort;
+      removeUnsupportedFields(context.request.body, ['reasoning_effort'], 'kimi-coding');
     }
     context.extraHeaders['user-agent'] = COMPATIBLE_USER_AGENT;
   },

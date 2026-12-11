@@ -78,7 +78,9 @@ export async function handleGatewayProfileRequest(
           }
           // Only positively confirmed inherited parent members or billing_managers read the full
           // organization ledger balance; an absent membership returns null -> 403 org_mismatch.
-          if (!(await hasEffectiveOrganizationAccess(tx, { kiloUserId: user.id, organizationId }))) {
+          if (
+            !(await hasEffectiveOrganizationAccess(tx, { kiloUserId: user.id, organizationId }))
+          ) {
             return null;
           }
           return {

@@ -16,8 +16,7 @@ const mockSelectChain: {
 const mockReadTx = { select: jest.fn(() => mockSelectChain) };
 
 jest.mock('./gateway-uts-verifier', () => ({
-  verifyGatewayProfileUtsBearer: (...args: unknown[]) =>
-    mockVerifyGatewayProfileUtsBearer(...args),
+  verifyGatewayProfileUtsBearer: (...args: unknown[]) => mockVerifyGatewayProfileUtsBearer(...args),
 }));
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
@@ -28,9 +27,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/drizzle'),
   readDb: {
     select: jest.fn(() => mockSelectChain),
-    transaction: jest.fn(async (fn: (tx: typeof mockReadTx) => Promise<unknown>) =>
-      fn(mockReadTx)
-    ),
+    transaction: jest.fn(async (fn: (tx: typeof mockReadTx) => Promise<unknown>) => fn(mockReadTx)),
   },
 }));
 

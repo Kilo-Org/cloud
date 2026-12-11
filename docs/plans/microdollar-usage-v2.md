@@ -99,7 +99,7 @@ value is clear.
 | `has_error` as a status code | **No** | It is already a 1-byte boolean. |
 | Merge the metadata columns into the same row | **Yes** | See [One table](#one-table-for-usage-and-metadata). |
 | `session_id` and `parent_session_id` as `bigint` ids pointing to `usage_session` | **Yes** | A large minority of rows carry a session id of about 30 bytes. A `bigint` shrinks those rows and the session index, as in `enkrypt_usage_v2`. Readers that filter by session resolve the id once: request logs, the code review billing summary, the agent briefing reconciliation, the admin provider-metadata download and the benchmark scoreboard. |
-| Leave out `client_request_id` | **Yes** | It holds the client's `x-kilo-request` message id. Nothing reads it back, in the repository or in production. The gateway's uses (the agent briefing settlement check, the auto-routing request, Enkrypt and disconnect logs) read the header during the request. It is set on very few rows. |
+| Keep `client_request_id` | **Yes** | It holds the client's `x-kilo-request` message id, joinable to PostHog `parentMessageID`. Nothing reads it back yet, but the usage-analytics request source reserves it for turn matching (T12; see `apps/web/src/lib/usage-analytics/README.md`). It is null on almost every row, so it costs nearly nothing. It goes at the end of the row. |
 | Move `machine_id` to the per-request R2 object | **Pending** | Nothing in the repository reads it, and it is the widest remaining text column (about 60 bytes on roughly a third of rows). It is known before the response, so it can go into the R2 record when it is created. It waits on [external consumers](#open-questions). |
 | Move the auto-routing decision columns to `auto_routing_decision_v2` | **Yes** | See [Auto-routing decision columns](#auto-routing-decision-columns). |
 | Foreign keys from v2, including today's metadata lookup foreign keys (`http_user_agent` and the others) | **No** | This follows the `usage_hourly` and `enkrypt_usage_v2` convention: ids are logical references, so an insert does no extra lookups. |
@@ -120,7 +120,7 @@ Columns are ordered widest alignment first, as in `enkrypt_usage_v2`.
 | `provider_id`, `inference_provider_id` | `integer` | null | Point to `usage_provider`. |
 | `project_id` | `integer` | null | Points to `usage_project`. |
 | `has_error` | `boolean` | not null | |
-| Today's metadata columns | as today | null | They keep their types and lookup ids, ordered by alignment, except as listed above. Session ids become `usage_session` ids, `client_request_id` is left out, and the auto-routing decision columns move to the companion table. `created_at` and `id` are not repeated. |
+| Today's metadata columns | as today | null | They keep their types and lookup ids, ordered by alignment, except as listed above. Session ids become `usage_session` ids, and the auto-routing decision columns move to the companion table. `created_at` and `id` are not repeated. |
 
 The core columns take roughly 125 bytes, about half of today's
 `microdollar_usage` row. Merged rows also hold what is now a separate metadata
@@ -188,9 +188,10 @@ The trade-off is a wider row for readers that need only core columns:
 
 ### Per-request R2 record
 
-The upstream response id (OpenRouter's `gen-…` id and the like) is not stored
-in PostgreSQL. The gateway archives it in the per-request R2 object keyed by
-usage id (`lib/r2/upstream-id.ts`), with a 30-day lifecycle. Values that move
+The usage ledger does not store the upstream response id (OpenRouter's `gen-…`
+id and the like). The gateway archives it in the per-request R2 object keyed by
+usage id (`lib/r2/upstream-id.ts`), with a 30-day lifecycle. Logged requests also
+keep it in `api_request_log_2.generation_id`. Values that move
 to R2 follow the same pattern:
 
 - They are only for per-request diagnostics, read one request at a time.
@@ -673,7 +674,7 @@ One migration PR:
 - Extend `schema.test.ts` with the partition key, primary key names, storage
   parameters and pruning (`EXPLAIN`).
 
-- **Verification.** Apply locally and in CI on PostgreSQL 15. Confirm that the previous release still works, since nothing writes v2. After the production deploy, check the first weekly `ANALYZE` run's duration.
+- **Verification.** Apply locally on PostgreSQL 15. CI runs PostgreSQL 16, so this phase adds a CI job that applies the migrations and runs `schema.test.ts` on PostgreSQL 15, where partitioning and `ANALYZE` behave as in production. Confirm that the previous release still works, since nothing writes v2. After the production deploy, check the first weekly `ANALYZE` run's duration.
 - **Rollback.** A migration that drops the empty tables.
 
 ### Phase 2: dual-table readers and the routing writer

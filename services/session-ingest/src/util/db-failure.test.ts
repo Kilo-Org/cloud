@@ -40,7 +40,7 @@ describe('describeDbFailure', () => {
     expect(reasonOf(drizzleFailure({ code: 'ECONNREFUSED' }))).toBe('cannot_connect');
     expect(reasonOf(drizzleFailure({ code: '53300' }))).toBe('connection_limit');
     expect(reasonOf(drizzleFailure({ code: '57P01' }))).toBe('server_shutdown');
-    expect(reasonOf(drizzleFailure({ code: '57P03' }))).toBe('connection_lost');
+    expect(reasonOf(drizzleFailure({ code: '57P03' }))).toBe('cannot_connect');
   });
 
   it('reports the query faults that must not be retried', () => {
@@ -67,6 +67,15 @@ describe('describeDbFailure', () => {
     expect(isTransientConnectionFailure(readReset)).toBe(true);
   });
 
+  it('gives a message-only errno the same reason as the coded errno', () => {
+    expect(reasonOf(drizzleFailure(new Error('read ECONNREFUSED')))).toBe('cannot_connect');
+    expect(reasonOf(drizzleFailure(new Error('read EAI_AGAIN')))).toBe('cannot_connect');
+    expect(reasonOf(drizzleFailure(new Error('read ETIMEDOUT')))).toBe('connection_timeout');
+    for (const errno of ['ECONNREFUSED', 'EAI_AGAIN', 'ETIMEDOUT']) {
+      expect(isTransientConnectionFailure(drizzleFailure(new Error(`read ${errno}`)))).toBe(true);
+    }
+  });
+
   it('keeps a recognized socket errno out of the SQLSTATE field', () => {
     const error = drizzleFailure({ code: 'EPIPE' });
     expect(describeDbFailure(error)).toEqual({
@@ -75,6 +84,43 @@ describe('describeDbFailure', () => {
       reason: 'connection_lost',
     });
     expect(isTransientConnectionFailure(error)).toBe(true);
+  });
+
+  it('never reports a five-character errno as a SQLSTATE or a driver error', () => {
+    for (const errno of ['EBADF', 'EPERM', 'ELOOP', 'ENXIO', 'EINTR']) {
+      const error = drizzleFailure({ code: errno });
+      expect(describeDbFailure(error)).toEqual({
+        errorClass: 'Error',
+        sqlState: null,
+        reason: 'unknown',
+      });
+      expect(isTransientConnectionFailure(error)).toBe(false);
+    }
+  });
+
+  it('finds the SQLSTATE below an outer wrapper code', () => {
+    const error = drizzleFailure({ code: 'APP_ERROR', cause: { code: '57014' } });
+    expect(describeDbFailure(error)).toEqual({
+      errorClass: 'Error',
+      sqlState: '57014',
+      reason: 'statement_timeout',
+    });
+    expect(isTransientConnectionFailure(error)).toBe(false);
+  });
+
+  it('falls through to originalError when the cause is not usable', () => {
+    for (const cause of [undefined, null, 'not an object']) {
+      const error = Object.assign(new Error('Failed query: select 1'), {
+        cause,
+        originalError: { code: '08006' },
+      });
+      expect(describeDbFailure(error)).toEqual({
+        errorClass: 'Error',
+        sqlState: '08006',
+        reason: 'connection_lost',
+      });
+      expect(isTransientConnectionFailure(error)).toBe(true);
+    }
   });
 
   it('reports an unknown failure without retrying it', () => {

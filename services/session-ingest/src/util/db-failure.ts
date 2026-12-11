@@ -75,19 +75,27 @@ const CONNECTION_TIMEOUT_MESSAGES = new Set([
 ]);
 
 /** `pg` reports a socket read failure as `read <ERRNO>` when the error carries no code. */
-const SOCKET_READ_FAILURE = /^read ([A-Z]+)$/;
+const SOCKET_READ_FAILURE = /^read ([A-Z_]+)$/;
 
 const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
 
 /**
- * Five-character socket errnos that are not connection failures but would
- * otherwise pass the SQLSTATE shape. Connection errnos are filtered separately.
+ * The reason for a recognized socket or DNS errno, shared by the coded path and
+ * the `read <ERRNO>` message path so the two never disagree.
  */
-const SOCKET_ERRNOS_WITH_SQLSTATE_LENGTH = new Set(['ENXIO', 'EBUSY', 'EINTR']);
+function errnoReason(code: string): DbFailureReason | null {
+  if (!CONNECTION_ERRNOS.has(code)) return null;
+  if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+    return 'cannot_connect';
+  }
+  return code === 'ETIMEDOUT' ? 'connection_timeout' : 'connection_lost';
+}
 
 function causeOf(error: unknown): unknown {
   if (typeof error !== 'object' || error === null) return undefined;
-  if ('cause' in error) return error.cause;
+  if ('cause' in error && typeof error.cause === 'object' && error.cause !== null) {
+    return error.cause;
+  }
   if ('originalError' in error) return error.originalError;
   return undefined;
 }
@@ -115,12 +123,29 @@ export function driverField(error: unknown, field: 'code' | 'constraint'): strin
   return undefined;
 }
 
-/** The PostgreSQL SQLSTATE, when the failure is a database error rather than a socket error. */
+/** Every non-empty driver `code` on the error and its wrapped causes, outermost first. */
+function driverCodes(error: unknown): string[] {
+  const codes: string[] = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (typeof current !== 'object' || current === null) break;
+    const code = 'code' in current && typeof current.code === 'string' ? current.code : undefined;
+    if (code !== undefined && code.length > 0) codes.push(code);
+    current = causeOf(current);
+  }
+  return codes;
+}
+
+/**
+ * The first PostgreSQL SQLSTATE on the error or one of its wrapped causes. Node
+ * socket and DNS errnos start with `E`, and no PostgreSQL SQLSTATE class does,
+ * so an E-prefixed code is an errno and is skipped.
+ */
 export function sqlStateOf(error: unknown): string | null {
-  const code = driverField(error, 'code');
-  if (code === undefined || !SQLSTATE_PATTERN.test(code)) return null;
-  if (CONNECTION_ERRNOS.has(code) || SOCKET_ERRNOS_WITH_SQLSTATE_LENGTH.has(code)) return null;
-  return code;
+  for (const code of driverCodes(error)) {
+    if (SQLSTATE_PATTERN.test(code) && !code.startsWith('E')) return code;
+  }
+  return null;
 }
 
 function connectionFailureReason(error: unknown): DbFailureReason | null {
@@ -129,23 +154,21 @@ function connectionFailureReason(error: unknown): DbFailureReason | null {
     if (typeof current !== 'object' || current === null) return null;
     const code = 'code' in current && typeof current.code === 'string' ? current.code : undefined;
     if (code !== undefined) {
-      if (CONNECTION_STATES.has(code) || code === '57P03') return 'connection_lost';
+      if (CONNECTION_STATES.has(code)) return 'connection_lost';
       if (SERVER_SHUTDOWN_STATES.has(code)) return 'server_shutdown';
+      if (code === '57P03') return 'cannot_connect';
       if (code === '53300') return 'connection_limit';
-      if (CONNECTION_ERRNOS.has(code)) {
-        if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
-          return 'cannot_connect';
-        }
-        return code === 'ETIMEDOUT' ? 'connection_timeout' : 'connection_lost';
-      }
+      const errno = errnoReason(code);
+      if (errno !== null) return errno;
     }
     const message =
       'message' in current && typeof current.message === 'string' ? current.message : '';
     if (CONNECTION_LOST_MESSAGES.has(message)) return 'connection_lost';
     if (CONNECTION_TIMEOUT_MESSAGES.has(message)) return 'connection_timeout';
     const readFailure = SOCKET_READ_FAILURE.exec(message);
-    if (readFailure !== null && CONNECTION_ERRNOS.has(readFailure[1])) {
-      return readFailure[1] === 'ETIMEDOUT' ? 'connection_timeout' : 'connection_lost';
+    if (readFailure !== null) {
+      const errno = errnoReason(readFailure[1]);
+      if (errno !== null) return errno;
     }
     current = causeOf(current);
   }
@@ -178,6 +201,9 @@ function reasonOf(error: unknown): DbFailureReason {
   if (connectionReason !== null) return connectionReason;
 
   switch (sqlStateOf(error)) {
+    case null:
+      // No SQLSTATE: a non-connection socket errno, or no driver code at all.
+      return 'unknown';
     case '57014':
       return 'statement_timeout';
     case '55P03':
@@ -186,10 +212,8 @@ function reasonOf(error: unknown): DbFailureReason {
       return 'deadlock';
     case '40001':
       return 'serialization';
-    default: {
-      const code = driverField(error, 'code');
-      return code === undefined ? 'unknown' : 'driver_error';
-    }
+    default:
+      return 'driver_error';
   }
 }
 

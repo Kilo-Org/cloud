@@ -74,7 +74,7 @@ import {
 } from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { isPersonalDiffSession, resolveAccessibleKiloSession } from '../services/session-access';
-import { reportDbFailureOnce } from '../util/db-failure';
+import { describeDbFailure, reportDbFailureOnce } from '../util/db-failure';
 import { findHostedShareIdentity } from '../services/worktree-session-manifest';
 import { readHostedSessionRevision, readHostedShareTitle } from '../services/hosted-share';
 import {
@@ -1403,7 +1403,12 @@ api.post('/session/:sessionId/ingest', async c => {
       ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
     });
   } catch (error) {
-    reportDbFailureOnce('session_access_read', error);
+    // A throwable that is not a database fault stays with the request boundary, which
+    // reports the route and method. Only a classified database failure gets this label,
+    // and only a labeled failure is marked as already reported.
+    if (describeDbFailure(error).reason !== 'unknown') {
+      reportDbFailureOnce('session_access_read', error);
+    }
     throw error;
   }
 

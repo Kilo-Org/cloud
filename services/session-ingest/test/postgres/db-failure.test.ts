@@ -8,7 +8,14 @@ let connectionString: string;
 beforeAll(() => {
   connectionString = process.env.POSTGRES_URL ?? '';
   if (!connectionString) throw new Error('Set POSTGRES_URL to a local test database');
-  if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(connectionString).hostname)) {
+  const target = new URL(connectionString);
+  // `pg` honors `?host=` and `?port=` over the authority, so the guard must name
+  // the effective target, not only the parsed hostname.
+  if (
+    !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) ||
+    target.searchParams.has('host') ||
+    target.searchParams.has('port')
+  ) {
     throw new Error('DB failure diagnostics tests require a local PostgreSQL database');
   }
 });

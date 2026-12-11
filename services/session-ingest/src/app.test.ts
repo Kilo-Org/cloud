@@ -76,6 +76,19 @@ describe('uncaught request failure reporting', () => {
     expect(serialized).not.toContain('ses_abc');
   });
 
+  it('uses a placeholder when the matched route pattern is empty', () => {
+    logUnhandledRequestFailure(new Error('boom'), { method: 'GET', routePath: '' });
+
+    expect(error).toHaveBeenCalledWith({
+      event: 'unhandled_request_error',
+      method: 'GET',
+      route: 'unknown',
+      errorClass: 'Error',
+      sqlState: null,
+      reason: 'unknown',
+    });
+  });
+
   it('does not repeat a failure that an operation already labeled', () => {
     const failure = Object.assign(new Error('Failed query: select 1\nparams: user-1'), {
       name: 'DrizzleQueryError',

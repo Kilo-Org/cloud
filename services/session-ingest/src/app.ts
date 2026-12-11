@@ -149,7 +149,7 @@ export function logUnhandledRequestFailure(
   console.error({
     event: 'unhandled_request_error',
     method: request.method,
-    route: request.routePath,
+    route: request.routePath || 'unknown',
     ...describeDbFailure(error),
   });
 }

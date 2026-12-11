@@ -2168,15 +2168,14 @@ describe('shouldRouteToVercel cold-default fail-closed', () => {
       resolveOpenRouterModelAlias: jest.fn(async (id: string) => id),
     }));
     jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => {
-        const actual = jest.requireActual<typeof MapModelIdToVercelModule>(
-          '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel'
-        );
-        return {
-          ...actual,
-          getVercelModelIdOverrides: coldOverrides,
-        };
-      }
-    );
+      const actual = jest.requireActual<typeof MapModelIdToVercelModule>(
+        '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel'
+      );
+      return {
+        ...actual,
+        getVercelModelIdOverrides: coldOverrides,
+      };
+    });
     const { shouldRouteToVercel } =
       await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel');
     const { GatewayRoutingConfigUnavailableError } =

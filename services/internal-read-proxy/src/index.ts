@@ -32,6 +32,7 @@ import { AuditDO } from './audit-do';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env, type ProxyConfig } from './env';
 import {
   findRoute,
+  type RouteConnectionRefusal,
   type RouteDeps,
   type RouteExecutionOutput,
   type RouteExecutor,
@@ -291,6 +292,9 @@ export async function handleRequest(
           name: parsed.data.name,
           ttlDays: parsed.data.ttlDays,
           permissionGeneration: parsed.data.permissionGeneration,
+          ...(parsed.data.allowedBuckets === undefined
+            ? {}
+            : { allowedBuckets: parsed.data.allowedBuckets }),
         });
         return manageResponse(res);
       } catch {
@@ -505,14 +509,14 @@ export async function handleRequest(
     const lease = admission;
 
     let exec: RouteExecutionOutput | undefined;
-    let connectError: InternalReadProxyServiceError | undefined;
+    let connectError: RouteConnectionRefusal | undefined;
     let requestAttributes: Record<string, unknown> = {};
     let admissionAuditFailed = false;
     let releasePromise: Promise<unknown> = Promise.resolve();
     try {
-      let executor: RouteExecutor | InternalReadProxyServiceError;
+      let executor: RouteExecutor | RouteConnectionRefusal;
       try {
-        executor = await routeRequest.connect(env, deps, waitUntil);
+        executor = await routeRequest.connect(env, deps, waitUntil, authToken);
       } catch {
         executor = { status: 'unavailable', retryAfterSeconds: 30 };
       }
@@ -574,6 +578,31 @@ export async function handleRequest(
         .catch(() => undefined);
     }
     if (connectError !== undefined) {
+      if (connectError.status === 'forbidden') {
+        const { reason, target } = connectError;
+        await Promise.allSettled([
+          releasePromise,
+          auditDo
+            .record(
+              shard,
+              buildQueryAuditEvent(
+                config,
+                'ai.kilo.internal_read_proxy.query.denied',
+                'denied',
+                authToken.subject,
+                {
+                  service,
+                  tokenId: authToken.tokenId,
+                  operation,
+                  reason,
+                  ...(target === undefined ? {} : { target }),
+                }
+              )
+            )
+            .catch(() => undefined),
+        ]);
+        return serviceResponse({ status: 'forbidden', reason });
+      }
       await releasePromise;
       return serviceResponse(connectError);
     }

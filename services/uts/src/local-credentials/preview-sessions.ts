@@ -90,7 +90,7 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
         binding === null
           ? null
           : await resolveOrgAuthorityOrNull(deps.ports, binding.accountId, binding.orgId);
-      return store.transaction(tx => verifyPreviewSession(tx, hash, host, authority));
+      return store.transaction(tx => verifyPreviewSession(tx, hash, host, authority, binding));
     });
     if (!claims) return localCredentialRefused();
     const { parentSid, parentIssuedAt, ...response } = claims;

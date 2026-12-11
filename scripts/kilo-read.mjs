@@ -17,6 +17,9 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ANALYTICS_ENGINE_COMMANDS } from './kilo-read/analytics-engine.mjs';
+import { AXIOM_COMMANDS } from './kilo-read/axiom.mjs';
+import { R2_COMMANDS } from './kilo-read/r2.mjs';
+import { sentryCommands } from './kilo-read/sentry.mjs';
 
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
@@ -263,11 +266,16 @@ export function formatTable(columns, rows) {
 export function parseCliArgs(argv) {
   const args = [...argv];
   const command = args.shift();
+  const origin = (process.env.KILO_READ_ORIGIN || DEFAULT_ORIGIN).replace(/\/+$/, '');
+  const parse = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].parseArgs : undefined;
+  if (parse !== undefined) return { command, opts: parse(args, origin) };
+  const valueFlags = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].valueFlags : undefined;
+  const acceptsQueryFlags = !valueFlags;
   const opts = {
     // Unset unless `--service` is given: `login` defaults to `db`, data commands use their own.
     service: undefined,
     format: 'table',
-    origin: (process.env.KILO_READ_ORIGIN || DEFAULT_ORIGIN).replace(/\/+$/, ''),
+    origin,
     params: [],
     maxRows: undefined,
     timeoutMs: undefined,
@@ -276,15 +284,27 @@ export function parseCliArgs(argv) {
   };
   while (args.length > 0) {
     const arg = args.shift();
-    if (arg === '--service') opts.service = args.shift();
+    if (valueFlags && arg === '--') {
+      opts.positional.push(arg, ...args);
+      break;
+    }
+    if (valueFlags?.has(arg)) {
+      opts.positional.push(arg);
+      if (args.length > 0) opts.positional.push(args.shift());
+    } else if (arg === '--service') opts.service = args.shift();
     else if (arg === '--json') opts.format = 'json';
     else if (arg === '--csv') opts.format = 'csv';
     else if (arg === '--table') opts.format = 'table';
     else if (arg === '--origin') opts.origin = (args.shift() ?? DEFAULT_ORIGIN).replace(/\/+$/, '');
-    else if (arg === '--param' || arg === '-p') opts.params.push(args.shift() ?? '');
-    else if (arg === '--max-rows') opts.maxRows = Number(args.shift());
-    else if (arg === '--timeout-ms') opts.timeoutMs = Number(args.shift());
-    else if (arg === '-f' || arg === '--file') opts.file = args.shift();
+    else if (acceptsQueryFlags && (arg === '--param' || arg === '-p'))
+      opts.params.push(args.shift() ?? '');
+    else if (acceptsQueryFlags && arg === '--max-rows') opts.maxRows = Number(args.shift());
+    else if (acceptsQueryFlags && arg === '--timeout-ms') opts.timeoutMs = Number(args.shift());
+    else if (command === 'apl' && (arg === '--since' || arg === '--start' || arg === '--end')) {
+      const value = args.shift();
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value.`);
+      opts[arg.slice(2)] = value;
+    } else if (acceptsQueryFlags && (arg === '-f' || arg === '--file')) opts.file = args.shift();
     else opts.positional.push(arg);
   }
   return { command, opts };
@@ -457,6 +477,9 @@ const DB_COMMANDS = {
 export const COMMANDS = {
   ...ANALYTICS_ENGINE_COMMANDS,
   ...DB_COMMANDS,
+  ...AXIOM_COMMANDS,
+  ...R2_COMMANDS,
+  ...sentryCommands(formatTable),
 };
 
 export async function main(

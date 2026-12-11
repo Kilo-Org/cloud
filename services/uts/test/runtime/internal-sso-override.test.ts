@@ -46,6 +46,7 @@ describe('the internal subject dependencies', () => {
     recordingMailer: null,
     serviceTokens: refusing,
     botTokenCallers: refusing,
+    runtimeDelegationCallers: refusing,
     metadataFetcher: async () => {
       throw new Error('unexpected metadata fetch');
     },

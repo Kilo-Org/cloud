@@ -1,7 +1,9 @@
 import {
   InternalReadProxyKnownServiceSchema,
+  InternalReadProxyR2AllowedBucketsSchema,
   InternalReadProxyServiceSchema,
   InternalReadProxyTokenIdSchema,
+  requireInternalReadProxyR2BucketBinding,
 } from '@kilocode/sts-contracts';
 import { internal_read_proxy_revocations, kilocode_users } from '@kilocode/db/schema';
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
@@ -64,11 +66,14 @@ export const adminReadProxyRouter = createTRPCRouter({
   mintToken: internalReadProxyProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['internal_read_proxy.token.minted'] } })
     .input(
-      z.object({
-        service: InternalReadProxyServiceSchema.default('db'),
-        name: z.string().trim().min(1).max(80),
-        ttlDays: TtlDaysSchema.default(7),
-      })
+      z
+        .object({
+          service: InternalReadProxyServiceSchema.default('db'),
+          name: z.string().trim().min(1).max(80),
+          ttlDays: TtlDaysSchema.default(7),
+          allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
+        })
+        .superRefine(requireInternalReadProxyR2BucketBinding)
     )
     .mutation(async ({ ctx, input }) => {
       const actorId = ctx.user.id;
@@ -87,6 +92,7 @@ export const adminReadProxyRouter = createTRPCRouter({
           service: input.service,
           name: input.name,
           ttlDays: input.ttlDays,
+          ...(input.allowedBuckets === undefined ? {} : { allowedBuckets: input.allowedBuckets }),
           permissionGeneration: liveUser.internal_read_proxy_generation,
         });
       } catch (error) {
@@ -103,12 +109,14 @@ export const adminReadProxyRouter = createTRPCRouter({
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: minted.status });
       }
 
+      const { allowedBuckets } = minted.summary;
       await recordAdminAction(ctx, {
         action: 'internal_read_proxy.token.minted',
         target: { type: 'other', id: minted.summary.tokenId },
         message: 'Minted an internal read-proxy token',
         metadata: {
           service: minted.summary.service,
+          ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
           lastFour: minted.summary.lastFour,
           ttlDays: input.ttlDays,
           permissionGeneration: liveUser.internal_read_proxy_generation,

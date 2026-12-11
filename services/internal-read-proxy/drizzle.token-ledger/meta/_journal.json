@@ -8,6 +8,13 @@
       "when": 1796937646741,
       "tag": "0000_wide_supernaut",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796958929020,
+      "tag": "0001_allowed_resources",
+      "breakpoints": true
     }
   ]
 }

@@ -36,8 +36,7 @@ import {
   type WorkflowGrantDeps,
   type WorkflowGrantMigrationDeps,
   type WorkflowTokenDeps,
-  handleBitbucketWorkspaceAccessTokenGrantRevoke,
-  handleBitbucketCodeReviewGrantRevoke,
+  handleBitbucketGrantRevoke,
   handleWorkflowGrantMigrateGitForgeRequest,
   handleWorkflowGrantMigrateGitForgeRevokeRequest,
   handleWorkflowGrantRequest,
@@ -1132,7 +1131,7 @@ it('authenticates Bitbucket grant retirement as Web and refuses a caller-supplie
     publish,
   };
   const call = async (workload: string, body: object) =>
-    handleBitbucketCodeReviewGrantRevoke(
+    handleBitbucketGrantRevoke(
       new Request(`${config.endpoints.issuer}${UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH}`, {
         method: 'POST',
         headers: {
@@ -1141,7 +1140,8 @@ it('authenticates Bitbucket grant retirement as Web and refuses a caller-supplie
         },
         body: JSON.stringify(body),
       }),
-      deps
+      deps,
+      'code-review'
     );
   const body = { grant_id: GRANT, org: ORG };
   expect((await call('security-auto-analysis', body)).status).toBe(403);
@@ -1186,7 +1186,7 @@ describe('POST the Bitbucket workspace grant revocation', () => {
   }
 
   async function call(deps: RevokeDeps, workload: string, input: object = body): Promise<Response> {
-    return await handleBitbucketWorkspaceAccessTokenGrantRevoke(
+    return await handleBitbucketGrantRevoke(
       new Request(
         `${config.endpoints.issuer}${UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH}`,
         {
@@ -1198,7 +1198,8 @@ describe('POST the Bitbucket workspace grant revocation', () => {
           body: JSON.stringify(input),
         }
       ),
-      deps
+      deps,
+      'workspace-access-token'
     );
   }
 

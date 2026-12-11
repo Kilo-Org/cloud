@@ -27,7 +27,7 @@ import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/er
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
-import type { ServiceTokenCheck, ServiceTokenVerifier } from '../subjects/service-tokens';
+import { callerFailure, type ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import type { WorkSources } from './work-source-store';
 
@@ -100,21 +100,6 @@ export type WorkGrantService = {
 export type WorkGrantLinkValidator = (
   input: z.infer<typeof WorkGrantLinkSchema>
 ) => Promise<'valid' | 'not_found' | 'unavailable'>;
-
-function callerFailure(caller: Exclude<ServiceTokenCheck, { status: 'verified' }>) {
-  switch (caller.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, { 'WWW-Authenticate': 'Bearer' });
-    case 'unavailable':
-      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-        'Retry-After': String(caller.retryAfterSeconds),
-      });
-    case 'insufficient_scope':
-    case 'workload_refused':
-      return jsonResponse({ error: 'insufficient_scope' }, 403);
-  }
-}
 
 const MAX_WORK_GRANT_BODY_BYTES = 4096;
 

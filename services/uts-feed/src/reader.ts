@@ -32,7 +32,7 @@ export async function readerJwks(
   }
   return {
     status: 'ok',
-    jwks: z.record(z.string(), z.unknown()).parse(JSON.parse(read.body)),
+    jwks: read.jwks,
     keyAges: {
       newest: Math.floor(read.ageMs / 1000),
       oldest: Math.floor(read.oldestAgeMs / 1000),

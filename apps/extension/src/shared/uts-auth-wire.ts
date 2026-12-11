@@ -311,6 +311,7 @@ export async function mintTokens(
     throw new UtsAuthError('issuer');
   }
   const tokens = new Map<ExtensionUtsScope, AccessToken>();
+  let account: MintedTokens['account'] | undefined = undefined;
   try {
     if (
       issued_tokens.length !== scopes.length ||
@@ -325,19 +326,14 @@ export async function mintTokens(
       if (issued.audience !== audienceOfScope(issued.scope) || tokens.has(issued.scope)) {
         throw new UtsAuthError('issuer');
       }
-      const { expiresAt } = claimsOf(target, issued.access_token, issued.scope, organizationId);
-      tokens.set(issued.scope, { expiresAt, token: issued.access_token });
+      const claims = claimsOf(target, issued.access_token, issued.scope, organizationId);
+      tokens.set(issued.scope, { expiresAt: claims.expiresAt, token: issued.access_token });
+      // The grant is the same on every token; the profile scope only adds the account's email read.
+      account ??= claims;
     }
-    const [first] = issued_tokens;
-    if (first === undefined) {
+    if (account === undefined) {
       throw new UtsAuthError('issuer');
     }
-    const firstScope = first.scope;
-    if (!isExtensionUtsScope(firstScope)) {
-      throw new UtsAuthError('issuer');
-    }
-    // The grant is the same on every token; the profile scope only adds the account's email read.
-    const account = claimsOf(target, first.access_token, firstScope, organizationId);
     return { account, refreshToken, tokens };
   } catch (error) {
     if (fields.grant_type === 'authorization_code' && refreshToken !== undefined) {

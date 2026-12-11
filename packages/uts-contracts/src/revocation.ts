@@ -308,8 +308,10 @@ function disposeResult(result: unknown): void {
 }
 
 /**
- * The validated result of one RPC call, or a rejection when `signal` aborts first. The result is
- * copied by the parse and then disposed; one that lands after the abort is only disposed.
+ * The validated result of one RPC call, or a rejection when `signal` aborts first. The parse
+ * copies the result, which is then disposed exactly once: an arrived result in the `finally`
+ * below, a result the abort left behind when it lands. Only the abort outcome attaches that late
+ * disposer, so a result the schema refuses is never disposed twice.
  */
 async function rpcCall<Schema extends z.ZodType>(
   call: () => Promise<unknown>,
@@ -322,15 +324,17 @@ async function rpcCall<Schema extends z.ZodType>(
   const aborted = Promise.withResolvers<never>();
   const onAbort = () => aborted.reject(signal.reason);
   signal.addEventListener('abort', onAbort, { once: true });
+  let held = false;
   try {
     const result = await Promise.race([pending, aborted.promise]);
+    held = true;
     try {
       return schema.parse(result);
     } finally {
       disposeResult(result);
     }
   } catch (error) {
-    void pending.then(disposeResult, () => undefined);
+    if (!held) void pending.then(disposeResult, () => undefined);
     throw error;
   } finally {
     signal.removeEventListener('abort', onAbort);
@@ -342,13 +346,23 @@ function copyBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
 }
 
 /**
+ * One port set per binding object in this isolate. Every verifier and gate a Worker builds from
+ * the same `env.UTS_FEED` then receives the same `{ jwks, feed, bootstrap }` objects, so
+ * `createVerifier` shares one UTS trust cache instead of one per call site. A binding is a
+ * Worker's own service binding, stable for the isolate's lifetime.
+ */
+const readerSources = new WeakMap<FeedReaderBinding, UtsFeedSources & { jwks: JwksSourcePort }>();
+
+/**
  * The feed, bootstrap and key-set ports over a `FeedReader` service binding, for Worker
  * verifiers.
  */
 export function feedReaderSources(
   binding: FeedReaderBinding
 ): UtsFeedSources & { jwks: JwksSourcePort } {
-  return {
+  const cached = readerSources.get(binding);
+  if (cached !== undefined) return cached;
+  const sources: UtsFeedSources & { jwks: JwksSourcePort } = {
     feed: {
       async head(signal) {
         const read = await rpcCall(() => binding.head(), FeedReaderHeadSchema, signal);
@@ -395,6 +409,8 @@ export function feedReaderSources(
       };
     },
   };
+  readerSources.set(binding, sources);
+  return sources;
 }
 
 /**

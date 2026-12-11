@@ -218,7 +218,7 @@ export function oauthService(
   const liveSso = options.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx);
   // Every authorization decision reads this memo, so a failed read is the answer: no stale
   // authority serves a mint, refresh, exchange, ticket or consent.
-  const sso = memoizeSsoAuthority(liveSso, { staleGraceMs: 0 });
+  const sso = memoizeSsoAuthority(liveSso);
   const freshOrgs = options.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx);
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };

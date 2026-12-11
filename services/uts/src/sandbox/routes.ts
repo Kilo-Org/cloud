@@ -16,7 +16,12 @@ import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
-import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
+import {
+  NO_VERIFIER_RETRY_SECONDS,
+  callerFailure,
+  serviceTokenFailure,
+  type ServiceTokenVerifier,
+} from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import type { SandboxGrantAccess } from './store';
 
@@ -56,29 +61,12 @@ async function callerOf(
   scope: string
 ): Promise<{ workload: string } | Response> {
   const check = await deps.callers(request.headers.get('Authorization'), scope);
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${scope}"`,
-      });
-    case 'unavailable':
-      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-        'Retry-After': String(check.retryAfterSeconds),
-      });
-    case 'workload_refused':
-      refused('uts.internal.workload_refused', scope, check.workload);
-      return jsonResponse({ error: 'insufficient_scope' }, 403);
-    case 'verified':
-      break;
+  if (check.status !== 'verified' && check.status !== 'workload_refused') {
+    return serviceTokenFailure(check, scope);
   }
-  if (check.workload !== UTS_SANDBOX_WORKLOAD) {
+  if (check.status !== 'verified' || check.workload !== UTS_SANDBOX_WORKLOAD) {
     refused('uts.internal.workload_refused', scope, check.workload);
-    return jsonResponse({ error: 'insufficient_scope' }, 403);
+    return callerFailure(check);
   }
   return { workload: check.workload };
 }

@@ -11,7 +11,11 @@ The cost of the request path, the background fetches and the memory bounds is in
 
 ## Use
 
-Create one verifier per isolate or process, at module scope, so its caches serve every request:
+Create one verifier per isolate or process, at module scope, so its caches serve every request.
+Verifiers built in one isolate from the same UTS sources (`jwks`, `revocation` and `bootstrap`
+objects) share one key-set, feed and bootstrap cache; `feedReaderSources` answers the same three
+objects for one binding, so a Worker with several verifiers reads UTS once. Audience, scope
+registry, PAT and bot-key ports stay per verifier.
 
 ```ts
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
@@ -187,11 +191,11 @@ Code is in `src/verifier.ts` unless named; tests are table-driven, one `describe
 
 | Row | Rule | Code | Tests |
 |---|---|---|---|
-| 1 Algorithm | `EdDSA` only, header names a `kid`; no `crit` or `b64` | `verifySignedToken`, `jws.ts` | `rows.test.ts` row 1 |
-| 2 Signature | The JWKS key for that `kid`, Ed25519 only, over the bytes received (decoded once) | `verifySignedToken`, `jws.ts`, `jwks.ts` `importKeySet` | row 2; `jwks.test.ts` key-set validation |
-| 3 Issuer | Exact `iss`, checked again on the verified claims; key only from that issuer's set; no feed key; `env` equals `config.environment` | `verifySignedToken`, one `KeySetCache` per issuer, kid prefixes | row 3; environment |
+| 1 Algorithm | `EdDSA` only, header names a `kid`; no `crit` or `b64` | `inspectSignedToken`, `jws.ts` | `rows.test.ts` row 1 |
+| 2 Signature | The JWKS key for that `kid`, Ed25519 only, over the bytes received (decoded once) | `verifyTokenSignature`, `jws.ts`, `jwks.ts` `importKeySet` | row 2; `jwks.test.ts` key-set validation |
+| 3 Issuer | Exact `iss`, checked again on the verified claims; key only from that issuer's set; no feed key; `env` equals `config.environment` | `inspectSignedToken`, `verifyTokenSignature`, the shared `KeySetCache` per issuer, kid prefixes | row 3; environment |
 | 4 Audience | One string equal to this service; an array is refused | `AccessTokenClaimsSchema` (`sts-contracts`), `verifyStsToken`, `verifyUtsToken`, `verifyPat` | row 4; PAT record checks |
-| 5 Type | `typ` is `at+jwt` | `verifySignedToken` | row 5 |
+| 5 Type | `typ` is `at+jwt` | `inspectSignedToken` | row 5 |
 | 6 Time | `exp` after `iat` and after any `nbf`; then `exp`, `iat`, `nbf` with 60 s skew | `timeFailure` | row 6 |
 | 7 Identity | `sub`, `jti`, `client_id`; STS profile | claim schemas, `claimsReason` | row 7 |
 | 8 Scope | Registered scope of this audience, equal to the route scope; PATs only for PAT-eligible scopes | `verifyStsToken`, `verifyUtsToken`, `verifyPat` | row 8; PAT record checks |
@@ -200,7 +204,7 @@ Code is in `src/verifier.ts` unless named; tests are table-driven, one `describe
 | 11 Session | A session-bound route or scope needs a live `sid`; a PAT never qualifies | `verifyUtsToken`, `verifyPat` | row 11; PAT record checks |
 | 12 PAT | Offline check, client address, two cache layers, feed override, fail-closed lookups | `pat-format.ts`, `pat.ts`, `verifyPat` | row 12; `pat.test.ts` |
 | 13 Account | Blocked accounts from the feed; STS skips | `verifyUtsToken`, `verifyPat` | row 13; PAT record checks |
-| 14 Issuer per route | One issuer per route; a PAT is a UTS credential | `dispatch`, `verifySignedToken` | row 14 |
+| 14 Issuer per route | One issuer per route; a PAT is a UTS credential | `dispatch`, `inspectSignedToken` | row 14 |
 
 Fail-closed and caching rules:
 
@@ -218,6 +222,7 @@ Fail-closed and caching rules:
 | Feed: retry wait 5 s, doubling per failure up to 30 s while the copy still serves short tokens | `revocation.ts` | head-age limits while the feed is down |
 | Feed: every credential refuses a head older than 55 s, even cached (I1: revocation within 60 s wall clock, less the 5 s head skew) | `maxHeadAgeForLifetime` | head-age limits while the feed is down |
 | Cold start: one bootstrap call fills the UTS key set and the feed; `warm` starts it beside the STS key set | `bootstrap.ts`, `warm` | `bootstrap.test.ts` |
+| Cold start: a UTS bearer that cannot be a token of the route (not a compact JWS, another issuer, a non-token `kid`) is 401 before a bootstrap call; a plausible one still starts it and is 503 while verification data is unavailable | `inspectSignedToken`, `verifyUtsToken` | `cold-bootstrap.test.ts` |
 | PAT: malformed is 401 with no cache write | `verifyPat` | `pat.test.ts` offline check |
 | PAT: no client address is 400 `invalid_request`, before any cache or feed read | `verifyPat` | the client address |
 | PAT: 60 s positive / 30 s negative in the instance and in the shared cache, by full hash; HMAC keys read per access (current and previous); workload in the key; a shared read over 1 s is a miss | `pat.ts` | two cache layers; shared-cache keys from the bundle; a slow shared cache |

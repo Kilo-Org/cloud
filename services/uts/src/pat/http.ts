@@ -180,22 +180,35 @@ async function handleLookup(request: Request, deps: LookupDeps): Promise<Respons
   }
 }
 
-/** The PAT lookup route: STS `ai-gateway` only, one inference target. */
-export async function handlePatLookup(
+/** The PAT and Sandbox PAT lookup routes' one body: a caller check and a `last_used_at` touch. */
+type PatLookupRoute = {
+  environment: UtsEnvironment;
+  callers: ServiceTokenVerifier;
+  lookup: (hash: string, target: PatLookupTarget) => Promise<UtsPatLookupResult>;
+  touch?: (patId: string) => void;
+};
+
+/**
+ * One PAT lookup route: the caller's STS scope and workload, the audience and scopes its statement
+ * filters on, and whether a development run may reach its own UTS over loopback HTTP.
+ */
+async function patLookup(
   request: Request,
-  deps: {
-    environment: UtsEnvironment;
-    callers: ServiceTokenVerifier;
-    lookup: (hash: string, target: PatLookupTarget) => Promise<UtsPatLookupResult>;
-    touch?: (patId: string) => void;
+  deps: PatLookupRoute,
+  route: {
+    scope: string;
+    workload: string;
+    target: PatLookupTarget;
+    allowLocalDevelopment: boolean;
   }
 ): Promise<Response> {
   return await handleLookup(request, {
     environment: deps.environment,
     callers: deps.callers,
-    scope: STS_UTS_PAT_LOOKUP.scope,
-    workload: 'ai-gateway',
-    target: INFERENCE_TARGET,
+    scope: route.scope,
+    workload: route.workload,
+    target: route.target,
+    ...(route.allowLocalDevelopment ? { allowLocalDevelopment: true } : {}),
     ...(deps.touch === undefined ? {} : { touch: deps.touch }),
     lookup: async (hash, target) => {
       const result = await deps.lookup(hash, target);
@@ -211,36 +224,27 @@ export async function handlePatLookup(
   });
 }
 
+/** The PAT lookup route: STS `ai-gateway` only, one inference target. */
+export async function handlePatLookup(request: Request, deps: PatLookupRoute): Promise<Response> {
+  return await patLookup(request, deps, {
+    scope: STS_UTS_PAT_LOOKUP.scope,
+    workload: 'ai-gateway',
+    target: INFERENCE_TARGET,
+    allowLocalDevelopment: false,
+  });
+}
+
 /** The `/v1` Sandbox API PAT lookup: the Cloud Agent workload, and only the sandbox scopes. */
 export async function handleSandboxPatLookup(
   request: Request,
-  deps: {
-    environment: UtsEnvironment;
-    callers: ServiceTokenVerifier;
-    lookup: (hash: string, target: PatLookupTarget) => Promise<UtsPatLookupResult>;
-    touch?: (patId: string) => void;
-  }
+  deps: PatLookupRoute
 ): Promise<Response> {
-  return await handleLookup(request, {
-    environment: deps.environment,
-    callers: deps.callers,
+  return await patLookup(request, deps, {
     scope: STS_UTS_SANDBOX_PAT_LOOKUP.scope,
     workload: SANDBOX_V1_WORKLOAD,
     target: SANDBOX_V1_PAT_TARGET,
     // A local Worker reaches its own UTS over loopback HTTP; a deployed route stays HTTPS-only.
     allowLocalDevelopment: deps.environment === 'development',
-    ...(deps.touch === undefined ? {} : { touch: deps.touch }),
-    lookup: async (hash, target) => {
-      const result = await deps.lookup(hash, target);
-      return result.status === 'found'
-        ? {
-            status: 'found',
-            id: result.record.patId,
-            live: patRecordIsLive(result.record, Date.now()),
-            record: result.record,
-          }
-        : result;
-    },
   });
 }
 

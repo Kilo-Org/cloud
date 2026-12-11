@@ -600,6 +600,29 @@ describe('revocation feed shapes', () => {
     }
   });
 
+  it('disposes a result its schema refuses exactly once', async () => {
+    const dispose: unknown = Reflect.get(Symbol, 'dispose');
+    if (typeof dispose !== 'symbol') throw new Error('this runtime has no Symbol.dispose');
+    let disposed = 0;
+    // An ok arm whose `head` is not a string answers, then fails the schema after the call.
+    const result = Object.defineProperty({ status: 'ok', head: 7 }, dispose, {
+      value: () => {
+        disposed++;
+      },
+    });
+    const binding: FeedReaderBinding = {
+      head: async () => result,
+      list: async () => ({ status: 'not_found' }),
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    };
+    await expect(
+      feedReaderSources(binding).feed.head(new AbortController().signal)
+    ).rejects.toThrow();
+    await Promise.resolve();
+    expect(disposed).toBe(1);
+  });
+
   it('asks the FeedReader for the incomplete signers and keeps what it answers', async () => {
     const requests: unknown[] = [];
     const binding: FeedReaderBinding = {

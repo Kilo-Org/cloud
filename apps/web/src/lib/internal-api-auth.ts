@@ -34,6 +34,7 @@ import {
 import {
   createVerifier,
   httpJwksSource,
+  inspectBearerScope,
   type Verifier,
   type VerifyFailure,
 } from '@kilocode/verify';
@@ -206,12 +207,13 @@ export type ServiceTokenCheck<G extends ServiceGrant = ServiceGrant> =
   | { ok: false; response: Response; status: number; error: string; reason: string };
 
 /**
- * Verifies the request's STS bearer for one of `grants`, tried in order: audience `web`, the
- * deployment's issuer and `env`, a registered scope equal to the grant's, then the grant's
- * workload. Each distinct scope is checked once, even if several workloads may use it. Only a
- * scope mismatch moves to the next scope; every other refusal is final, and nothing here ever
- * falls back to another credential. `resourceMetadataUrl` is the document the
- * refusal's challenge names.
+ * Verifies the request's STS bearer for one of `grants`: audience `web`, the deployment's issuer
+ * and `env`, a registered scope equal to the grant's, then the grant's workload. The bearer's own
+ * `scope` claim selects the grant to check, so one verification answers the request; several
+ * workloads may share that scope. An absent or unknown hint keeps the first grant's verification
+ * and refusal, the answer a bearer that cannot name one of these scopes receives. Nothing here
+ * ever falls back to another credential. `resourceMetadataUrl` is the document the refusal's
+ * challenge names.
  */
 export async function verifyServiceToken<G extends ServiceGrant>(
   request: Request,
@@ -220,45 +222,40 @@ export async function verifyServiceToken<G extends ServiceGrant>(
   resourceMetadataUrl: string
 ): Promise<ServiceTokenCheck<G>> {
   const instance = verifierFor(deployment);
-  // The refusal reported when every grant names another scope is the first grant's.
-  let failure: VerifyFailure | null = null;
-  for (let index = 0; index < grants.length; index++) {
-    const grant = grants[index];
-    if (grants.findIndex(candidate => candidate.scope === grant.scope) !== index) continue;
-    const result = await instance.verify(
-      request,
-      { issuer: 'sts', scope: grant.scope },
-      { waitUntil }
-    );
-    if (result.ok) {
-      const caller = result.caller;
-      const matched =
-        caller.kind === 'service' &&
-        grants.find(
-          candidate => candidate.scope === grant.scope && candidate.workload === caller.workload
-        );
-      if (matched) return { ok: true, grant: matched };
-      return {
-        ok: false,
-        response: insufficientScope(grant.scope, resourceMetadataUrl),
-        status: 403,
-        error: 'insufficient_scope',
-        reason: 'workload',
-      };
-    }
-    if (result.reason !== 'scope_mismatch') {
-      failure = result;
-      break;
-    }
-    failure ??= result;
+  const [firstGrant] = grants;
+  if (firstGrant === undefined) throw new Error('verifyServiceToken needs at least one grant');
+  const inspection = inspectBearerScope(request.headers.get('authorization'));
+  const scopeHint = inspection?.scopeHint ?? null;
+  const grant =
+    (scopeHint !== null && grants.find(candidate => candidate.scope === scopeHint)) || firstGrant;
+  const result = await instance.verify(
+    request,
+    { issuer: 'sts', scope: grant.scope },
+    { waitUntil },
+    inspection ?? undefined
+  );
+  if (!result.ok) {
+    return {
+      ok: false,
+      response: failureResponseFor(result, deployment.origin, resourceMetadataUrl),
+      status: result.status,
+      error: result.error ?? 'missing_credential',
+      reason: result.reason,
+    };
   }
-  if (failure === null) throw new Error('verifyServiceToken needs at least one grant');
+  const caller = result.caller;
+  const matched =
+    caller.kind === 'service' &&
+    grants.find(
+      candidate => candidate.scope === grant.scope && candidate.workload === caller.workload
+    );
+  if (matched) return { ok: true, grant: matched };
   return {
     ok: false,
-    response: failureResponseFor(failure, deployment.origin, resourceMetadataUrl),
-    status: failure.status,
-    error: failure.error ?? 'missing_credential',
-    reason: failure.reason,
+    response: insufficientScope(grant.scope, resourceMetadataUrl),
+    status: 403,
+    error: 'insufficient_scope',
+    reason: 'workload',
   };
 }
 

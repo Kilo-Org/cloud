@@ -12,7 +12,12 @@ import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
-import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
+import {
+  NO_VERIFIER_RETRY_SECONDS,
+  callerFailure,
+  serviceTokenFailure,
+  type ServiceTokenVerifier,
+} from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import type { RuntimeTokenStore } from './store';
 
@@ -55,25 +60,10 @@ export async function handleRuntimeTokenRequest(
     request.headers.get('Authorization'),
     SESSION_INGEST_RUNTIME_MINT_STS_SCOPE
   );
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${SESSION_INGEST_RUNTIME_MINT_STS_SCOPE}"`,
-      });
-    case 'unavailable':
-      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-        'Retry-After': String(check.retryAfterSeconds),
-      });
-    case 'workload_refused':
-    case 'verified':
-      break;
+  if (check.status !== 'verified' && check.status !== 'workload_refused') {
+    return serviceTokenFailure(check, SESSION_INGEST_RUNTIME_MINT_STS_SCOPE);
   }
-  if (check.workload !== SESSION_INGEST_RUNTIME_ACTOR) {
+  if (check.status !== 'verified' || check.workload !== SESSION_INGEST_RUNTIME_ACTOR) {
     console.warn(
       JSON.stringify({
         event: 'uts.internal.workload_refused',
@@ -81,7 +71,7 @@ export async function handleRuntimeTokenRequest(
         workload: check.workload,
       })
     );
-    return jsonResponse({ error: 'insufficient_scope' }, 403);
+    return callerFailure(check);
   }
   const store = deps.mint;
   if (store === null) {

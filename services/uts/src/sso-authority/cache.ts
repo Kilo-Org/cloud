@@ -18,16 +18,9 @@ const MAX_CACHE_ENTRIES = 1024;
 type Entry = { response: UtsSsoResolveResponse; at: number };
 
 /**
- * `staleGraceMs` is how long a failed read may serve the last definite answer past its TTL. It
- * defaults to zero, because every authorization decision refuses on an outage; only a
- * non-authorizing UI hint may ask for a positive grace.
- */
-export type SsoAuthorityCacheOptions = { staleGraceMs?: number };
-
-/**
  * Per isolate. The SSO authority of an organization changes rarely, and a cold login or a grant
  * binding asks for it on the same organization repeatedly, so one answer serves every request
- * until it expires; a failed read falls back to the last good answer inside the grace window.
+ * until it expires; a failed read is the caller's answer, never a stale one.
  */
 const entries = new Map<string, Entry>();
 const inFlight = new Map<string, Promise<UtsSsoResolveResponse>>();
@@ -44,20 +37,11 @@ function keyOf(request: UtsSsoResolveRequest): string {
   }
 }
 
-/**
- * How long one answer stays worth keeping. An absence is only a hint that the next request asks
- * again; only a definite success outlives its TTL, so a caller that opted into a stale grace can
- * still fall back to it.
- */
-function retentionOf(response: UtsSsoResolveResponse, staleGraceMs: number): number {
-  if (response.outcome === 'ok') return Math.max(POSITIVE_TTL_MS, staleGraceMs);
-  return response.outcome === 'not_found' ? ABSENT_TTL_MS : POSITIVE_TTL_MS;
-}
-
-/** Forgets every answer past its retention, then the oldest while the cache is over its cap. */
-function prune(now: number, staleGraceMs: number): void {
+/** Forgets every answer past its TTL, then the oldest while the cache is over its cap. */
+function prune(now: number): void {
   for (const [key, entry] of entries) {
-    if (now - entry.at >= retentionOf(entry.response, staleGraceMs)) entries.delete(key);
+    const ttl = entry.response.outcome === 'not_found' ? ABSENT_TTL_MS : POSITIVE_TTL_MS;
+    if (now - entry.at >= ttl) entries.delete(key);
   }
   while (entries.size > MAX_CACHE_ENTRIES) {
     const oldest = entries.keys().next();
@@ -66,16 +50,11 @@ function prune(now: number, staleGraceMs: number): void {
   }
 }
 
-/** Stores one definite answer as the newest entry, moving a refreshed key to the back. */
-function remember(
-  key: string,
-  response: UtsSsoResolveResponse,
-  now: number,
-  staleGraceMs: number
-): void {
+/** Stores one answer as the newest entry, moving a refreshed key to the back. */
+function remember(key: string, response: UtsSsoResolveResponse, now: number): void {
   entries.delete(key);
   entries.set(key, { response, at: now });
-  prune(now, staleGraceMs);
+  prune(now);
 }
 
 /** Empties the cache; only a test needs it, because the store lives for the isolate. */
@@ -86,17 +65,11 @@ export function resetSsoAuthorityCache(): void {
 
 /**
  * Memoizes the authority port: one Web answer per organization per minute, one absence per
- * fifteen seconds, and one call at a time per key. A failed read is the caller's answer unless
- * this cache was built with a stale grace, which only a non-authorizing hint may choose. A
- * failure with no usable earlier answer returns `unavailable`, so every caller refuses instead of
- * failing open. An expired absence is never extended: a `retry` after one is the caller's answer,
- * never the stale `not_found`.
+ * fifteen seconds, and one call at a time per key. A failed read is the caller's answer: it is
+ * never cached, so every caller refuses instead of failing open. An expired absence is never
+ * extended: a `retry` after one is the caller's answer, never the stale `not_found`.
  */
-export function memoizeSsoAuthority(
-  inner: SsoAuthority,
-  options: SsoAuthorityCacheOptions = {}
-): SsoAuthority {
-  const staleGraceMs = Math.max(0, options.staleGraceMs ?? 0);
+export function memoizeSsoAuthority(inner: SsoAuthority): SsoAuthority {
   return async request => {
     const key = keyOf(request);
     const now = Date.now();
@@ -109,19 +82,7 @@ export function memoizeSsoAuthority(
     if (pending !== undefined) return await pending;
     const call = (async (): Promise<UtsSsoResolveResponse> => {
       const response = await inner(request);
-      if (response.outcome !== 'retry') {
-        remember(key, response, Date.now(), staleGraceMs);
-        return response;
-      }
-      const previous = entries.get(key);
-      if (
-        staleGraceMs > 0 &&
-        previous !== undefined &&
-        previous.response.outcome === 'ok' &&
-        Date.now() - previous.at < staleGraceMs
-      ) {
-        return previous.response;
-      }
+      if (response.outcome !== 'retry') remember(key, response, Date.now());
       return response;
     })();
     inFlight.set(key, call);

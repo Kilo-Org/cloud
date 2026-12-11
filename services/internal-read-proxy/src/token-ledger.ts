@@ -750,6 +750,10 @@ export class TokenLedgerDO extends DurableObject<Env> {
       ) {
         return { status: 'unauthorized' };
       }
+      const allowedBuckets = readAllowedBuckets(row);
+      if (row.service === 'r2' && allowedBuckets === undefined) {
+        return { status: 'unauthorized' };
+      }
       // Bind before this transaction writes anything, so a mismatch commits nothing.
       this.#bindStream(input.service);
       const floor = this.#db
@@ -804,7 +808,6 @@ export class TokenLedgerDO extends DurableObject<Env> {
         .set({ lastUsedAt: now })
         .where(eq(schema.readProxyToken.tokenId, row.tokenId))
         .run();
-      const allowedBuckets = readAllowedBuckets(row);
       return {
         status: 'ok',
         tokenId: row.tokenId,

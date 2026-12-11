@@ -78,15 +78,30 @@ export const InternalReadProxyR2HeadResultSchema = z.discriminatedUnion('status'
 export type InternalReadProxyR2HeadResult = z.infer<typeof InternalReadProxyR2HeadResultSchema>;
 
 export const InternalReadProxyR2GetResultSchema = z.discriminatedUnion('status', [
-  z.strictObject({
-    ...ResultShape,
-    key: R2KeySchema,
-    size: z.number().int().nonnegative(),
-    offset: z.number().int().nonnegative(),
-    length: z.number().int().nonnegative().max(INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH),
-    contentType: z.string(),
-    bodyBase64: z.base64(),
-  }),
+  z
+    .strictObject({
+      ...ResultShape,
+      key: R2KeySchema,
+      size: z.number().int().nonnegative(),
+      offset: z.number().int().nonnegative(),
+      length: z.number().int().nonnegative().max(INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH),
+      contentType: z.string(),
+      bodyBase64: z
+        .string()
+        .max(Math.ceil(INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH / 3) * 4)
+        .pipe(z.string().regex(/^[A-Za-z0-9+/]*={0,2}(?![\s\S])/)),
+    })
+    .superRefine(({ bodyBase64, length }, ctx) => {
+      const padding = bodyBase64.endsWith('==') ? 2 : bodyBase64.endsWith('=') ? 1 : 0;
+      const decodedLength = (bodyBase64.length / 4) * 3 - padding;
+      if (bodyBase64.length % 4 !== 0 || decodedLength !== length) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['bodyBase64'],
+          message: 'Decoded body length does not match length',
+        });
+      }
+    }),
   InternalReadProxyServiceErrorSchema,
 ]);
 export type InternalReadProxyR2GetResult = z.infer<typeof InternalReadProxyR2GetResultSchema>;

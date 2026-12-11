@@ -15,7 +15,12 @@ import { DEFAULT_R2_LIST_LIMIT, MAX_R2_LIST_BYTES, connectR2, type R2Client } fr
 function r2Definition<Body extends { bucket: InternalReadProxyR2Bucket }>(
   operation: InternalReadProxyOperation<'r2'>,
   bodySchema: ProxyRouteDefinition<'r2', Body>['bodySchema'],
-  preview: (body: Body) => string,
+  audit: (body: Body) => {
+    fields?:
+      | { maxKeys: number; hasPrefix: boolean; hasCursor: boolean }
+      | { offset: number; length: number };
+    preview?: string;
+  },
   execute: (client: R2Client, body: Body, deadlineMs: number) => Promise<RouteResult>
 ): ProxyRouteDefinition<'r2', Body> {
   return {
@@ -24,12 +29,14 @@ function r2Definition<Body extends { bucket: InternalReadProxyR2Bucket }>(
     bodySchema,
     invalidBodyMessage: `invalid R2 ${operation} body`,
     async buildAuditMetadata(body) {
-      const serialized = JSON.stringify(body);
+      const { bucket } = body;
+      const { fields, preview } = audit(body);
+      const serialized = JSON.stringify({ operation, bucket, ...fields });
       return {
         requestSha256: await sha256Hex(serialized),
         requestLength: Buffer.byteLength(serialized),
-        requestPreview: preview(body),
-        target: body.bucket,
+        requestPreview: `r2.${operation} bucket=${bucket}${preview ?? ''}`,
+        target: bucket,
       };
     },
     async connect(env, deps, body, waitUntil, authToken) {
@@ -64,7 +71,17 @@ export function r2Routes(
         r2Definition(
           'list',
           InternalReadProxyR2ListRequestSchema,
-          body => `r2.list bucket=${body.bucket} maxKeys=${body.limit ?? DEFAULT_R2_LIST_LIMIT}`,
+          body => {
+            const maxKeys = body.limit ?? DEFAULT_R2_LIST_LIMIT;
+            return {
+              fields: {
+                maxKeys,
+                hasPrefix: body.prefix !== undefined,
+                hasCursor: body.cursor !== undefined,
+              },
+              preview: ` maxKeys=${maxKeys}`,
+            };
+          },
           (client, body, deadline) => client.list(body, deadline)
         )
       ),
@@ -75,7 +92,7 @@ export function r2Routes(
         r2Definition(
           'head',
           InternalReadProxyR2HeadRequestSchema,
-          body => `r2.head bucket=${body.bucket}`,
+          () => ({}),
           (client, body, deadline) => client.head(body, deadline)
         )
       ),
@@ -86,8 +103,11 @@ export function r2Routes(
         r2Definition(
           'get',
           InternalReadProxyR2GetRequestSchema,
-          body =>
-            `r2.get bucket=${body.bucket} offset=${body.offset ?? 0} length=${body.length ?? INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH}`,
+          body => {
+            const offset = body.offset ?? 0;
+            const length = body.length ?? INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH;
+            return { fields: { offset, length }, preview: ` offset=${offset} length=${length}` };
+          },
           (client, body, deadline) => client.get(body, deadline)
         )
       ),

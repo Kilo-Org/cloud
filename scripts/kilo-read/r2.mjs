@@ -1,4 +1,6 @@
-import { closeSync, constants, openSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const OPERATIONS = {
@@ -50,13 +52,30 @@ function writeNewFile(path, result) {
     throw new Error('The proxy returned invalid object bounds.');
   }
 
-  // O_EXCL|O_CREAT are the numeric form of wx; O_NOFOLLOW also refuses a symlink.
-  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
-  const fd = openSync(path, flags, 0o600);
+  const dir = dirname(path);
+  const tempPath = join(dir, `.kilo-read-${randomBytes(16).toString('hex')}.tmp`);
+  const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, O_RDONLY, O_DIRECTORY } = fs.constants;
+  const fd = fs.openSync(tempPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
   try {
-    writeFileSync(fd, bytes);
+    try {
+      fs.writeFileSync(fd, bytes);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.linkSync(tempPath, path);
   } finally {
-    closeSync(fd);
+    fs.unlinkSync(tempPath);
+  }
+  try {
+    const dirFd = fs.openSync(dir, O_RDONLY | O_DIRECTORY);
+    try {
+      fs.fsyncSync(dirFd);
+    } finally {
+      fs.closeSync(dirFd);
+    }
+  } catch {
+    // Not all filesystems support directory fsync. The complete file is already published.
   }
 }
 

@@ -109,12 +109,14 @@ export const adminReadProxyRouter = createTRPCRouter({
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: minted.status });
       }
 
+      const { allowedBuckets } = minted.summary;
       await recordAdminAction(ctx, {
         action: 'internal_read_proxy.token.minted',
         target: { type: 'other', id: minted.summary.tokenId },
         message: 'Minted an internal read-proxy token',
         metadata: {
           service: minted.summary.service,
+          ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
           lastFour: minted.summary.lastFour,
           ttlDays: input.ttlDays,
           permissionGeneration: liveUser.internal_read_proxy_generation,

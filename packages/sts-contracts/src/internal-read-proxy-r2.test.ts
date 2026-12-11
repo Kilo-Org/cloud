@@ -4,7 +4,9 @@ import {
   InternalReadProxyTokenSummarySchema,
 } from './internal-read-proxy';
 import {
+  INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH,
   InternalReadProxyR2GetRequestSchema,
+  InternalReadProxyR2GetResultSchema,
   InternalReadProxyR2ListRequestSchema,
   R2KeySchema,
 } from './internal-read-proxy-r2';
@@ -19,6 +21,15 @@ const summary = {
   expiresAt: '2026-12-17T00:00:00.000Z',
   lastUsedAt: null,
   revokedAt: null,
+};
+
+const getResult = {
+  status: 'ok',
+  bucket,
+  key: 'file',
+  offset: 0,
+  contentType: 'application/octet-stream',
+  durationMs: 1,
 };
 
 describe('R2 read proxy contracts', () => {
@@ -110,5 +121,51 @@ describe('R2 read proxy contracts', () => {
     expect(
       InternalReadProxyR2GetRequestSchema.safeParse({ bucket, key: 'file', offset: -1 }).success
     ).toBe(false);
+  });
+
+  it.each([
+    { bodyBase64: '', length: 0 },
+    { bodyBase64: 'YQ==', length: 1 },
+    { bodyBase64: 'YWI=', length: 2 },
+    { bodyBase64: 'YWJj', length: 3 },
+  ])('requires an exact decoded byte length of $length', ({ length, bodyBase64 }) => {
+    const value = { ...getResult, size: length, length, bodyBase64 };
+    expect(InternalReadProxyR2GetResultSchema.safeParse(value).success).toBe(true);
+    expect(
+      InternalReadProxyR2GetResultSchema.safeParse({ ...value, size: length + 1, length: length + 1 })
+        .success
+    ).toBe(false);
+  });
+
+  it('rejects malformed or unpadded base64, even when the claimed length looks valid', () => {
+    for (const [bodyBase64, length] of [
+      ['YWJ\n', 3],
+      ['YWI', 2],
+      ['Y=I=', 2],
+    ]) {
+      expect(
+        InternalReadProxyR2GetResultSchema.safeParse({
+          ...getResult,
+          size: length,
+          length,
+          bodyBase64,
+        }).success
+      ).toBe(false);
+    }
+  });
+
+  it('accepts a maximum-sized slice but bounds the encoded body before validating it', () => {
+    const length = INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH;
+    const maxEncodedLength = Math.ceil(length / 3) * 4;
+    const bodyBase64 = `${'A'.repeat(maxEncodedLength - 2)}==`;
+    const value = { ...getResult, size: length, length, bodyBase64 };
+    expect(InternalReadProxyR2GetResultSchema.safeParse(value).success).toBe(true);
+    const oversized = InternalReadProxyR2GetResultSchema.safeParse({
+      ...value,
+      bodyBase64: 'A'.repeat(maxEncodedLength + 4),
+    });
+    expect(oversized.error?.issues).toContainEqual(
+      expect.objectContaining({ code: 'too_big', path: ['bodyBase64'] })
+    );
   });
 });

@@ -18,6 +18,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
+import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
 
 const RUNTIME = 'cloud-agent-runtime';
@@ -207,6 +208,38 @@ describe('R2 read proxy', () => {
     expect(events.some(event => event.type.endsWith('.query.admitted'))).toBe(false);
   });
 
+  it.each([
+    { binding: null, description: 'missing' },
+    { binding: '{', description: 'malformed' },
+    { binding: '[]', description: 'empty' },
+  ])('does not consume rate or mark usage for a $description bucket binding', async ({ binding }) => {
+    const { token, summary } = await mint([RUNTIME]);
+    const ledger = tokenLedgerStub(env, auditConfig, 'r2');
+    await runInDurableObject(ledger, (_instance, state) => {
+      state.storage.sql.exec(
+        'UPDATE read_proxy_token SET allowed_resources = ? WHERE token_id = ?',
+        binding,
+        summary.tokenId
+      );
+    });
+
+    const fetchImpl = vi.fn();
+    expect(await post(PATHS.r2List, { bucket: RUNTIME }, { token, fetchImpl })).toEqual({
+      status: 401,
+      body: { status: 'unauthorized' },
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const persisted = await runInDurableObject(ledger, (_instance, state) => ({
+      token: state.storage.sql
+        .exec('SELECT last_used_at FROM read_proxy_token WHERE token_id = ?', summary.tokenId)
+        .toArray(),
+      rate: state.storage.sql
+        .exec('SELECT count FROM token_rate_window WHERE token_id = ?', summary.tokenId)
+        .toArray(),
+    }));
+    expect(persisted).toEqual({ token: [{ last_used_at: null }], rate: [] });
+  });
+
   it('rejects dot segments before contacting S3', async () => {
     const { token } = await mint([RUNTIME]);
     const fetchImpl = vi.fn();
@@ -261,9 +294,18 @@ describe('R2 read proxy', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const events = await auditEvents(summary.tokenId);
     const admitted = events.find(event => event.type.endsWith('.query.admitted'));
+    const auditPayload = JSON.stringify({
+      operation: 'list',
+      bucket: ARCHIVE,
+      maxKeys: 5,
+      hasPrefix: true,
+      hasCursor: true,
+    });
     expect(admitted?.data.attributes).toMatchObject({
       target: ARCHIVE,
       requestPreview: `r2.list bucket=${ARCHIVE} maxKeys=5`,
+      requestLength: auditPayload.length,
+      requestSha256: await sha256Hex(auditPayload),
     });
     expect(JSON.stringify(events)).not.toContain('path &/');
   });
@@ -333,6 +375,12 @@ describe('R2 read proxy', () => {
       events.find(event => event.type.endsWith('.token.issued'))?.data.attributes.allowedBuckets
     ).toEqual([RUNTIME]);
     for (const operation of ['head', 'get']) {
+      const auditPayload = JSON.stringify({
+        operation,
+        bucket: RUNTIME,
+        ...(operation === 'get' ? { offset: 2, length: 4 } : {}),
+      });
+      const requestSha256 = await sha256Hex(auditPayload);
       const queries = events.filter(event => event.data.attributes.operation === operation);
       expect(queries.map(event => event.type.split('.').at(-1))).toEqual(['admitted', 'executed']);
       for (const event of queries) {
@@ -342,8 +390,8 @@ describe('R2 read proxy', () => {
             operation === 'head'
               ? `r2.head bucket=${RUNTIME}`
               : `r2.get bucket=${RUNTIME} offset=2 length=4`,
-          requestLength: expect.any(Number),
-          requestSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+          requestLength: auditPayload.length,
+          requestSha256,
         });
       }
     }

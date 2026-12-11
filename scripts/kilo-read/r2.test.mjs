@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -98,6 +106,7 @@ test('r2 get writes exact bytes privately and never replaces an existing path', 
   assert.equal(stderr.mock.callCount(), 1);
   assert.equal(readFileSync(target, 'utf8'), 'preserve');
   assert.throws(() => readFileSync(missing), { code: 'ENOENT' });
+  assert.deepEqual(readdirSync(dir).sort(), ['dangling.bin', 'object.bin', 'symlink.bin']);
 });
 
 test('r2 get writes the full object without a truncation notice', async t => {
@@ -109,6 +118,19 @@ test('r2 get writes the full object without a truncation notice', async t => {
   await run('get', bucket, 'obj', '-o', target);
   assert.equal(readFileSync(target, 'utf8'), 'a');
   assert.equal(stderr.mock.callCount(), 0);
+});
+
+test('r2 get cleans up a failed partial write without publishing the destination', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'kilo-read-r2-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const target = join(dir, 'object.bin');
+  t.mock.method(fs, 'writeFileSync', (fd, bytes) => {
+    fs.writeSync(fd, bytes.subarray(0, 1));
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+  });
+  const { run } = fixture(t, { status: 'ok', offset: 0, size: 2, length: 2, bodyBase64: 'YWI=' });
+  await assert.rejects(run('get', bucket, 'obj', '-o', target), { code: 'ENOSPC' });
+  assert.deepEqual(readdirSync(dir), []);
 });
 
 test('r2 get refuses an invalid base64 body without creating the output file', async t => {

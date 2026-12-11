@@ -68,19 +68,18 @@ export function getToolsAvailable(request: GatewayRequest): string[] {
   }
 
   if (request.kind === 'generate_content') {
+    // One Tool object can declare functions and enable built-in tools, such as `googleSearch` or
+    // `codeExecution`, which are named by their keys.
     return request.body.tools.flatMap((tool): string[] => {
       if (!isObjectEntry(tool)) return [];
-      const declarations = Array.isArray(tool.functionDeclarations)
-        ? tool.functionDeclarations
-        : null;
-      if (declarations) {
-        return declarations.flatMap(declaration =>
-          isObjectEntry(declaration) ? [labeledTool('function', declaration.name)] : []
-        );
-      }
-      // A built-in tool, such as `googleSearch` or `codeExecution`, is named by its only key.
-      const [name] = Object.keys(tool);
-      return name ? [name] : ['unknown:unknown'];
+      if (Object.keys(tool).length === 0) return ['unknown:unknown'];
+      return Object.keys(tool).flatMap(key =>
+        key === 'functionDeclarations'
+          ? (tool.functionDeclarations ?? []).flatMap(declaration =>
+              isObjectEntry(declaration) ? [labeledTool('function', declaration.name)] : []
+            )
+          : [key]
+      );
     });
   }
 
@@ -136,8 +135,11 @@ export function getToolsUsed(request: GatewayRequest): string[] {
         continue;
       }
       for (const part of content.parts) {
-        if (isObjectEntry(part) && isObjectEntry(part.functionCall)) {
+        if (!isObjectEntry(part)) continue;
+        if (isObjectEntry(part.functionCall)) {
           used.push(labeledTool('function', part.functionCall.name));
+        } else if (isObjectEntry(part.executableCode)) {
+          used.push('codeExecution');
         }
       }
     }

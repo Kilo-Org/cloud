@@ -177,6 +177,26 @@ describe('generate_content tools', () => {
     expect(getToolsAvailable(generateContentRequest())).toEqual([]);
   });
 
+  test('labels built-in tools a Tool object enables next to its function declarations', () => {
+    expect(
+      getToolsAvailable(
+        generateContentRequest({
+          tools: [{ functionDeclarations: [{ name: 'fetch' }], googleSearch: {} }],
+        })
+      )
+    ).toEqual(['function:fetch', 'googleSearch']);
+  });
+
+  test('labels code execution as used', () => {
+    expect(
+      getToolsUsed(
+        generateContentRequest({
+          contents: [{ role: 'model', parts: [{ executableCode: { code: 'print(1)' } }] }],
+        })
+      )
+    ).toEqual(['codeExecution']);
+  });
+
   test('labels function calls of model turns as used', () => {
     expect(
       getToolsUsed(

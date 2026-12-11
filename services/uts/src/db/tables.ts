@@ -2912,6 +2912,10 @@ export const workspaceSidebarGrantRevocations = uts.table(
       'workspace_sidebar_grant_revocations_parent_binding_check',
       sql`(jsonb_typeof(parent_binding) = 'object'::text)`
     ),
+    check(
+      'sidebar_revocation_binding_coherent',
+      sql`((((parent_binding ->> 'grantId'::text) = (id)::text) AND (jsonb_typeof((parent_binding -> 'authorizationId'::text)) = 'string'::text) AND (jsonb_typeof((parent_binding -> 'ownerId'::text)) = 'string'::text)) IS TRUE)`
+    ),
   ]
 );
 

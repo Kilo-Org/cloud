@@ -1836,6 +1836,30 @@ describe('Wave 2 schema', () => {
       ).rowCount
     ).toBe(1);
     expect(await sqlStateOf(() => insert(randomUUID(), [binding]))).toBe('23514');
+    expect(await sqlStateOf(() => insert(randomUUID(), {}))).toBe('23514');
+    expect(await sqlStateOf(() => insert(randomUUID(), binding))).toBe('23514');
+    const liveAccount = await insertAccount(owner);
+    const liveSession = await insertBrowserSession(owner, liveAccount);
+    const liveGrantId = randomUUID();
+    const liveAuthId = randomUUID();
+    const liveBinding = {
+      grantId: liveGrantId,
+      authorizationId: liveAuthId,
+      ownerId: liveAccount,
+      organizationId: null,
+    };
+    await owner.query(
+      `INSERT INTO uts.workspace_sidebar_grants
+         (id, authorization_id, account_id, browser_session_id, subject_issued_at, subject_kid, parent_binding, expires_at)
+       VALUES ($1, $2, $3, $4, now(), 'kid-1', $5::jsonb, now() + interval '1 hour')`,
+      [liveGrantId, liveAuthId, liveAccount, liveSession, JSON.stringify(liveBinding)]
+    );
+    // A tombstone whose binding disagrees with the live sidebar grant is silently skipped.
+    expect(
+      (await insert(liveGrantId, { ...liveBinding, ownerId: 'oauth/wrong-owner' })).rowCount
+    ).toBe(0);
+    // A tombstone matching the live sidebar grant binding succeeds.
+    expect((await insert(liveGrantId, liveBinding)).rowCount).toBe(1);
     for (const statement of [
       'SELECT parent_binding FROM uts.workspace_sidebar_grant_revocations WHERE id = $1',
       `UPDATE uts.workspace_sidebar_grant_revocations SET parent_binding = '{}' WHERE id = $1`,

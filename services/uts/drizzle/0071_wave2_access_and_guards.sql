@@ -31,8 +31,37 @@ CREATE TRIGGER play_decode_budget_guard BEFORE INSERT OR UPDATE ON uts.play_deco
 --> statement-breakpoint
 
 -- Sidebar grant tombstones (B4-39): the app may record one and test that its id exists. It never
--- reads a stored binding back, and a tombstone is never rewritten or removed.
+-- reads a stored binding back, and a tombstone is never rewritten or removed. The binding must
+-- name this grant id, an authorization id, and an owner id, and may never contradict an existing
+-- live sidebar grant row for the same id (mirroring 0024's check_worktree_retirement_binding).
 GRANT SELECT (id), INSERT (id, parent_binding) ON uts.workspace_sidebar_grant_revocations TO uts_app;
+--> statement-breakpoint
+ALTER TABLE uts.workspace_sidebar_grant_revocations
+  ADD CONSTRAINT sidebar_revocation_binding_coherent CHECK ((
+    ((parent_binding ->> 'grantId'::text) = (id)::text)
+    AND (jsonb_typeof((parent_binding -> 'authorizationId'::text)) = 'string'::text)
+    AND (jsonb_typeof((parent_binding -> 'ownerId'::text)) = 'string'::text)
+  ) IS TRUE);
+--> statement-breakpoint
+CREATE FUNCTION uts.check_sidebar_retirement_binding() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('workspace_sidebar_grant:' || NEW.id::text, 0));
+  IF EXISTS (
+    SELECT 1 FROM uts.workspace_sidebar_grants
+    WHERE id = NEW.id AND parent_binding IS DISTINCT FROM NEW.parent_binding
+  ) THEN
+    RETURN NULL;
+  END IF;
+  RETURN NEW;
+END
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION uts.check_sidebar_retirement_binding() FROM PUBLIC;
+--> statement-breakpoint
+CREATE TRIGGER sidebar_retirement_binding
+  BEFORE INSERT ON uts.workspace_sidebar_grant_revocations
+  FOR EACH ROW EXECUTE FUNCTION uts.check_sidebar_retirement_binding();
 --> statement-breakpoint
 
 -- The rolling 24-hour device-proof window of one client network (B3-30). Drizzle names every

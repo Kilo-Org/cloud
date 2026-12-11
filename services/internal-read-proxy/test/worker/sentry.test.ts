@@ -188,7 +188,8 @@ describe('Sentry internal read proxy', () => {
           metadata: { ...ISSUE.metadata, arbitrary: 'private' },
           assignedTo: { email: 'private' },
         },
-      ])
+      ]),
+      Response.json([ISSUE])
     );
     const proxy = await setup(fetchUpstream);
     const query = `message:"${UPSTREAM_TOKEN}"&limit=1#private`;
@@ -202,20 +203,32 @@ describe('Sentry internal read proxy', () => {
     );
     expect(Object.fromEntries(url.searchParams)).toEqual({ ...body, limit: '25' });
     expect(url.hash).toBe('');
+    const otherResult = await proxy.post(PATHS.sentryIssuesList, { ...body, query: 'second term' });
+    expect(otherResult.status).toBe(200);
 
     const events = await queryAudit(proxy.tokenId);
     expect(events.map(event => event.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
+      'ai.kilo.internal_read_proxy.query.admitted',
+      'ai.kilo.internal_read_proxy.query.executed',
     ]);
-    const request = JSON.stringify(body);
+    const canonical = JSON.stringify({
+      operation: 'issues.list',
+      project: body.project,
+      statsPeriod: body.statsPeriod,
+      cursor: body.cursor,
+      limit: body.limit,
+      query: '<redacted>',
+      hasQuery: true,
+    });
     const metadata = {
       service: 'sentry',
       operation: 'issues.list',
       tokenId: proxy.tokenId,
-      requestSha256: await sha256Hex(request),
-      requestLength: new TextEncoder().encode(request).byteLength,
-      requestPreview: `issues.list project=web query=?${query.length}`,
+      requestSha256: await sha256Hex(canonical),
+      requestLength: new TextEncoder().encode(canonical).byteLength,
+      requestPreview: 'issues.list project=web query=?',
       target: 'web',
     };
     expect(events[0]?.data.attributes).toEqual(metadata);
@@ -226,8 +239,21 @@ describe('Sentry internal read proxy', () => {
       rowCount: 1,
       bytesOut: new TextEncoder().encode(result.text).byteLength,
     });
+    expect(events[2]?.data.attributes).toEqual(metadata);
     expect(events.every(isInternalReadProxyAuditEvent)).toBe(true);
     expect(JSON.stringify(events)).not.toContain(UPSTREAM_TOKEN);
+  });
+
+  it('discards direct event-ID hits from other projects and issues with unknown project scope', async () => {
+    const crossProject = { ...ISSUE, project: { ...ISSUE.project, slug: 'other' } };
+    const unscoped = { ...ISSUE, id: '98', project: undefined };
+    const proxy = await setup(
+      stubFetch(Response.json([crossProject]), Response.json([crossProject, ISSUE, unscoped]))
+    );
+    const directHit = await proxy.post(PATHS.sentryIssuesList, { project: 'web', query: EVENT_ID });
+    const mixedPage = await proxy.post(PATHS.sentryIssuesList, { project: 'web' });
+    expect(directHit.body).toMatchObject({ status: 'ok', issues: [], rowCount: 0 });
+    expect(mixedPage.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
   });
 
   it('does not disclose credential-shaped project slugs in audit previews or targets', async () => {
@@ -246,6 +272,27 @@ describe('Sentry internal read proxy', () => {
     }
     expect(JSON.stringify(events)).not.toContain(project);
   });
+
+  it.each([
+    ['_web', '_web'],
+    ['-web', '-web'],
+    [['app', 'sk', 'q'.repeat(20)].join('-'), 'app-[secret]'],
+  ])(
+    'uses the organization audit target when the rendered slug cannot be a target',
+    async (project, preview) => {
+      const proxy = await setup(stubFetch(Response.json([])));
+      const result = await proxy.post(PATHS.sentryIssuesList, { project });
+      expect(result.status).toBe(200);
+      const audit = await queryAudit(proxy.tokenId);
+      expect(audit).toHaveLength(2);
+      for (const event of audit) {
+        expect(event.data.attributes).toMatchObject({
+          requestPreview: `issues.list project=${preview}`,
+          target: 'org',
+        });
+      }
+    }
+  );
 
   it('gets numeric and short IDs through different fixed organization-scoped endpoints', async () => {
     const fetchUpstream = stubFetch(
@@ -287,6 +334,8 @@ describe('Sentry internal read proxy', () => {
 
   it('gets an event without releasing request, user, or arbitrary data and redacts retained strings', async () => {
     const privateText = 'private fixture';
+    const email = 'reader@example.test';
+    const cookie = `Cookie: session=${privateText}; secondary=${privateText}`;
     const message = 'failed at 10.1.2.3';
     const fetchUpstream = stubFetch(
       Response.json({
@@ -300,14 +349,17 @@ describe('Sentry internal read proxy', () => {
         sdk: { name: privateText },
         tags: [
           { key: 'environment', value: 'development', internal: privateText },
-          { key: 'transaction', value: message },
+          { key: 'transaction', value: `${message} for ${email}\n${cookie}` },
           { key: 'user.email', value: privateText },
         ],
         entries: [
           { type: 'request', data: { cookies: privateText } },
           {
             type: 'message',
-            data: { formatted: `${message} with Bearer ${UPSTREAM_TOKEN}`, params: [privateText] },
+            data: {
+              formatted: `${message} with Bearer ${UPSTREAM_TOKEN} and ${email}\n${cookie}`,
+              params: [privateText],
+            },
           },
           {
             type: 'exception',
@@ -315,18 +367,17 @@ describe('Sentry internal read proxy', () => {
               values: [
                 {
                   type: 'NetworkError',
-                  value: `${message} with ${UPSTREAM_TOKEN}`,
+                  value: `${message} with ${UPSTREAM_TOKEN} and ${email}\nx-api-key=${privateText}\nset-cookie: sid=${privateText}; path=/`,
                   stacktrace: {
                     frames: [
                       {
                         filename: 'worker.ts',
                         lineNo: 20,
-                        context: [
-                          [19, privateText],
-                          [20, `token = ${UPSTREAM_TOKEN}`],
-                        ],
+                        context: [[20, privateText]],
+                        contextLine: privateText,
                         vars: { payload: privateText },
                       },
+                      { filename: 'legacy.ts', context: null, contextLine: null },
                     ],
                   },
                 },
@@ -350,18 +401,18 @@ describe('Sentry internal read proxy', () => {
         eventID: EVENT_ID,
         release: 'app@1.2.3',
         environment: 'development',
-        message: 'failed at [ip] with Bearer [secret]',
+        message: 'failed at [ip] with Bearer [secret] and [email]\n[secret]',
         tags: [
           { key: 'environment', value: 'development' },
-          { key: 'transaction', value: 'failed at [ip]' },
+          { key: 'transaction', value: 'failed at [ip] for [email]\n[secret]' },
         ],
         exception: {
           values: [
             {
               type: 'NetworkError',
-              value: 'failed at [ip] with [secret]',
+              value: 'failed at [ip] with [secret] and [email]\n[secret]\n[secret]',
               stacktrace: {
-                frames: [{ filename: 'worker.ts', lineNo: 20, contextLine: 'token = [secret]' }],
+                frames: [{ filename: 'worker.ts', lineNo: 20 }, { filename: 'legacy.ts' }],
               },
             },
           ],
@@ -370,6 +421,7 @@ describe('Sentry internal read proxy', () => {
       },
     });
     expect(result.text).not.toContain(privateText);
+    expect(result.text).not.toContain(email);
     expect(urlOf(fetchUpstream.mock.calls[0]?.[0])).toBe(
       `https://sentry.io/api/0/projects/anaconda-nq/web/events/${EVENT_ID}/`
     );
@@ -382,6 +434,7 @@ describe('Sentry internal read proxy', () => {
       [PATHS.sentryProjectsList, { cursor: '-1:0:1' }],
       [PATHS.sentryIssuesList, { organization: 'other' }],
       [PATHS.sentryIssuesGet, { shortId: 'WEB-1', issueId: '32' }],
+      [PATHS.sentryIssuesGet, { shortId: `WEB-${'X'.repeat(500)}` }],
       [PATHS.sentryIssuesEvents, { issueId: '32/../events' }],
       [PATHS.sentryEventsGet, { project: 'web', eventId: EVENT_ID.toUpperCase() }],
     ] as const) {

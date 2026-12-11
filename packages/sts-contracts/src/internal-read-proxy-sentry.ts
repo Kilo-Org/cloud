@@ -2,9 +2,9 @@ import { z } from 'zod';
 import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
 
 export const SentryCursorSchema = z.string().regex(/^\d+:\d+:[01]$/);
-export const SentryProjectSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,49}$/);
+export const SentryProjectSlugSchema = z.string().regex(/^[a-z0-9_-]{1,100}$/);
 export const SentryIssueIdSchema = z.string().regex(/^\d{1,20}$/);
-export const SentryShortIdSchema = z.string().regex(/^[A-Z0-9][A-Z0-9-]{0,63}-[A-Z0-9]+$/);
+export const SentryShortIdSchema = z.string().regex(/^[A-Z0-9_-]{1,100}-[A-Z0-9]{1,24}$/);
 export const SentryEventIdSchema = z.string().regex(/^[0-9a-f]{32}$/);
 
 const Cursor = { cursor: SentryCursorSchema.optional() };
@@ -87,7 +87,6 @@ const SentryFrameSchema = z.strictObject({
   lineNo: OptionalInt,
   colNo: OptionalInt,
   inApp: z.boolean().nullable().optional(),
-  contextLine: OptionalText,
 });
 
 export const SentryEventProjectionSchema = z.strictObject({

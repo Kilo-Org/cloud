@@ -23,6 +23,9 @@ describe('Sentry request contracts', () => {
     expect(SentryIssuesGetRequestSchema.parse({ shortId: 'MY-APP-A1' })).toEqual({
       shortId: 'MY-APP-A1',
     });
+    for (const shortId of ['WEB_APP-1', `${'A'.repeat(100)}-${'Z'.repeat(24)}`]) {
+      expect(SentryIssuesGetRequestSchema.parse({ shortId })).toEqual({ shortId });
+    }
     expect(SentryIssuesEventsRequestSchema.parse({ issueId: '42', limit: 1 })).toEqual({
       issueId: '42',
       limit: 1,
@@ -31,6 +34,12 @@ describe('Sentry request contracts', () => {
       project: 'my-app',
       eventId,
     });
+    for (const project of ['_web', '-web', 'a'.repeat(100)]) {
+      expect(SentryEventsGetRequestSchema.parse({ project, eventId })).toEqual({
+        project,
+        eventId,
+      });
+    }
   });
 
   it.each([
@@ -39,7 +48,9 @@ describe('Sentry request contracts', () => {
     [SentryProjectsListRequestSchema, { org: 'other' }],
     [SentryIssuesListRequestSchema, { project: '../web' }],
     [SentryIssuesListRequestSchema, { project: 'WEB' }],
-    [SentryIssuesListRequestSchema, { project: 'a'.repeat(51) }],
+    [SentryIssuesListRequestSchema, { project: 'a'.repeat(101) }],
+    [SentryIssuesListRequestSchema, { project: 'web.app' }],
+    [SentryIssuesListRequestSchema, { project: 'web app' }],
     [SentryIssuesListRequestSchema, { query: 'x'.repeat(513) }],
     [SentryIssuesListRequestSchema, { statsPeriod: '91d' }],
     [SentryIssuesListRequestSchema, { limit: '100' }],
@@ -49,6 +60,8 @@ describe('Sentry request contracts', () => {
     [SentryIssuesGetRequestSchema, { issueId: '1'.repeat(21) }],
     [SentryIssuesGetRequestSchema, { shortId: 'WEB-1/..' }],
     [SentryIssuesGetRequestSchema, { shortId: 'web-1' }],
+    [SentryIssuesGetRequestSchema, { shortId: `${'A'.repeat(101)}-1` }],
+    [SentryIssuesGetRequestSchema, { shortId: `WEB-${'X'.repeat(500)}` }],
     [SentryIssuesEventsRequestSchema, { issueId: 'WEB-1' }],
     [SentryIssuesEventsRequestSchema, { issueId: '42', limit: 0 }],
     [SentryEventsGetRequestSchema, { project: 'web', eventId: eventId.toUpperCase() }],
@@ -86,6 +99,12 @@ describe('Sentry response contracts', () => {
       event: {
         eventID: eventId,
         exception: { values: [{ stacktrace: { frames: [{ vars: {} }] } }] },
+      },
+    },
+    {
+      event: {
+        eventID: eventId,
+        exception: { values: [{ stacktrace: { frames: [{ contextLine: 'private' }] } }] },
       },
     },
     { events: [], rowCount: 0, nextCursor: 'https://example.test/page' },

@@ -2,7 +2,15 @@ import { SentryTagKeySchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { redactSensitive } from '../upstream';
 
-const Text = z.string().transform(redactSensitive);
+const Email = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const CookieHeader = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
+const CredentialHeader = /\b(?:x-api-key|x-auth-token)[ \t]*[:=][^\r\n;]*/gi;
+const Text = z.string().transform(value =>
+  redactSensitive(value.replace(CookieHeader, '[secret]').replace(CredentialHeader, '[secret]')).replace(
+    Email,
+    '[email]'
+  )
+);
 const OptionalText = Text.nullish().catch(undefined);
 const OptionalInt = z.number().int().nullish().catch(undefined);
 
@@ -38,28 +46,14 @@ export const Issue = z.object({
     .catch(undefined),
 });
 
-const Frame = z
-  .object({
-    filename: OptionalText,
-    function: OptionalText,
-    module: OptionalText,
-    lineNo: OptionalInt,
-    colNo: OptionalInt,
-    inApp: z.boolean().nullish().catch(undefined),
-    contextLine: OptionalText,
-    context: z
-      .array(z.tuple([z.number(), z.string()]))
-      .optional()
-      .catch(undefined),
-  })
-  .transform(({ context, contextLine, ...frame }) => {
-    // Sentry's REST serializer also puts the source line in numbered `context` pairs.
-    const source = context?.find(([line]) => line === frame.lineNo)?.[1];
-    return {
-      ...frame,
-      contextLine: contextLine ?? (source === undefined ? undefined : redactSensitive(source)),
-    };
-  });
+const Frame = z.object({
+  filename: OptionalText,
+  function: OptionalText,
+  module: OptionalText,
+  lineNo: OptionalInt,
+  colNo: OptionalInt,
+  inApp: z.boolean().nullish().catch(undefined),
+});
 
 const Exception = z.object({
   values: z.array(

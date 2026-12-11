@@ -20,6 +20,7 @@ const Projects = z.array(Project);
 const Issues = z.array(Issue);
 const Events = z.array(Event);
 const ShortIdLookup = z.object({ group: Issue }).transform(body => body.group);
+const InternalReadProxyAuditTargetSchema = z.string().regex(/^[a-z0-9][a-z0-9._:/-]{0,127}$/);
 
 // Even a syntactically valid slug or short ID can start with a credential prefix.
 function auditId(value: string): string {
@@ -35,6 +36,8 @@ type AuditFields = {
   eventId?: string;
   cursor?: string;
   query?: string;
+  statsPeriod?: string;
+  limit?: number;
 };
 
 async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields) {
@@ -44,14 +47,28 @@ async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields
   if (issueId !== undefined) preview.push(`issueId=${auditId(issueId)}`);
   if (shortId !== undefined) preview.push(`shortId=${auditId(shortId)}`);
   if (eventId !== undefined) preview.push(`eventId=${auditId(eventId)}`);
-  if (query !== undefined) preview.push(`query=?${query.length}`);
-  const request = JSON.stringify(body);
-  const target = project === undefined ? 'org' : auditId(project);
+  if (query !== undefined) preview.push('query=?');
+  const request = JSON.stringify({
+    operation,
+    project,
+    issueId,
+    shortId,
+    eventId,
+    statsPeriod: body.statsPeriod,
+    cursor: body.cursor,
+    limit: body.limit,
+    query: query === undefined ? undefined : '<redacted>',
+    hasQuery: Boolean(query),
+  });
+  const target =
+    project === undefined
+      ? undefined
+      : InternalReadProxyAuditTargetSchema.safeParse(auditId(project)).data;
   return {
     requestSha256: await sha256Hex(request),
     requestLength: new TextEncoder().encode(request).byteLength,
     requestPreview: preview.join(' '),
-    target: target === '[secret]' ? 'org' : target,
+    target: target ?? 'org',
   };
 }
 
@@ -108,7 +125,13 @@ export function sentryRoutes(
           waitUntil,
           { segments: [...ORGANIZATION, 'issues'], query: body },
           Issues,
-          (issues, metadata) => ({ ...pageMetadata(metadata, issues.length), issues })
+          (page, metadata) => {
+            const issues =
+              body.project === undefined
+                ? page
+                : page.filter(issue => issue.project?.slug === body.project);
+            return { ...pageMetadata(metadata, issues.length), issues };
+          }
         )
       ),
     ],

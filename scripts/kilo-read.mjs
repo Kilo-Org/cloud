@@ -264,6 +264,7 @@ export function parseCliArgs(argv) {
   const args = [...argv];
   const command = args.shift();
   const valueFlags = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].valueFlags : undefined;
+  const acceptsDbFlags = Object.hasOwn(DB_COMMANDS, command) || command === 'login';
   const opts = {
     // Unset unless `--service` is given: `login` defaults to `db`, data commands use their own.
     service: undefined,
@@ -285,10 +286,11 @@ export function parseCliArgs(argv) {
     else if (arg === '--csv') opts.format = 'csv';
     else if (arg === '--table') opts.format = 'table';
     else if (arg === '--origin') opts.origin = (args.shift() ?? DEFAULT_ORIGIN).replace(/\/+$/, '');
-    else if (arg === '--param' || arg === '-p') opts.params.push(args.shift() ?? '');
-    else if (arg === '--max-rows') opts.maxRows = Number(args.shift());
-    else if (arg === '--timeout-ms') opts.timeoutMs = Number(args.shift());
-    else if (arg === '-f' || arg === '--file') opts.file = args.shift();
+    else if (acceptsDbFlags && (arg === '--param' || arg === '-p'))
+      opts.params.push(args.shift() ?? '');
+    else if (acceptsDbFlags && arg === '--max-rows') opts.maxRows = Number(args.shift());
+    else if (acceptsDbFlags && arg === '--timeout-ms') opts.timeoutMs = Number(args.shift());
+    else if (acceptsDbFlags && (arg === '-f' || arg === '--file')) opts.file = args.shift();
     else opts.positional.push(arg);
   }
   return { command, opts };

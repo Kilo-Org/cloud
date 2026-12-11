@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { main, saveToken } from '../kilo-read.mjs';
 
 const ORIGIN = 'https://internal-read-proxy.kiloapps.io';
@@ -118,5 +120,30 @@ test('Sentry refuses missing IDs, mismatched flags, and unsafe service overrides
   await assert.rejects(cli.run('projects', '--query', 'x'), /Unknown option/);
   await assert.rejects(cli.run('projects', '--cursor'), /requires a value/);
   await assert.rejects(cli.run('projects', '--service', 'db'), /queries the "sentry" service/);
+  for (const flag of ['--file', '-f', '--max-rows', '--timeout-ms', '--param', '-p']) {
+    await assert.rejects(cli.run('issues', flag, 'filters.txt'), /Unknown option for sentry issues/);
+  }
   assert.equal(cli.requests.length, 0);
+});
+
+test('Sentry --file exits nonzero without fetching', () => {
+  const script = fileURLToPath(new URL('../kilo-read.mjs', import.meta.url));
+  const blockFetch = 'globalThis.fetch = () => { throw new Error("unexpected fetch"); };';
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--import',
+      `data:text/javascript,${encodeURIComponent(blockFetch)}`,
+      script,
+      'sentry',
+      'issues',
+      '--file',
+      'filters.txt',
+      '--origin',
+      ORIGIN,
+    ],
+    { encoding: 'utf8', env: { ...process.env, KILO_READ_SENTRY_TOKEN: TOKEN } }
+  );
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Unknown option for sentry issues: --file/);
 });

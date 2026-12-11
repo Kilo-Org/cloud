@@ -1,6 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { base64url } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bundleDeliveredEvent } from '../../src/audit/events';
 import { AuditLog } from '../../src/audit/log';
 import { computeBundleEtag } from '../../src/bundle/etag';
 import { BUNDLE_OBJECT_DEADLINE_MS } from '../../src/constants';
@@ -1675,33 +1676,50 @@ describe('bundle delivered key index (B2-M01)', () => {
     expect(await indexRows(stub)).toHaveLength(1_280);
   });
 
-  it('skips rows already indexed by live deliveries without charging backfill key budget', async () => {
+  it('skips rows already indexed by live deliveries without charging backfill row or key budget', async () => {
     let stub = getBundleStub(env, config, 'o11y');
     const now = Date.now();
-    const secrets = Array.from({ length: 100 }, (_, i) => `LIVE_KEY_${i}:1`);
-    const sources = Array.from({ length: 100 }, () => 'own');
-    // Seed 1 unindexed legacy row followed by 15 rows that already have index rows (simulating live appends).
-    await seedDeliveries(
-      stub,
-      Array.from({ length: 16 }, () => ({
-        attributes: { secrets, sources },
-        createdAt: now,
-      }))
+    const liveSecretNames = Array.from({ length: 20 }, (_, i) => `LIVE_KEY_${i}`);
+    const liveBundle = await workloadBundle(
+      Object.fromEntries(liveSecretNames.map(name => [name, { version: 1 }]))
     );
-    await runInDurableObject(stub, (_instance, state) => {
-      for (let seq = 2; seq <= 16; seq += 1) {
-        state.storage.sql.exec(
-          `INSERT INTO bundle_delivered_key (seq, key, own_folder) VALUES (?, 'LIVE_KEY_0', 1)`,
-          seq
-        );
+    await putBundle(stub, liveBundle);
+    // Seed 1 unindexed legacy row (checkpoint stays at 0), then append 505 real live deliveries
+    // (exceeding both the 500-row slice limit and the 1,000-key startup budget across 10,100 keys).
+    await seedDeliveries(stub, [
+      {
+        attributes: {
+          secrets: liveSecretNames.map(name => `${name}:1`),
+          sources: liveSecretNames.map(() => 'own'),
+        },
+        createdAt: now,
+      },
+    ]);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      const event = bundleDeliveredEvent({
+        environment: config.environment,
+        workload: 'o11y',
+        etag: 'test-etag',
+        stale: false,
+        secrets: liveSecretNames.map(name => ({ name, version: 1, source: 'own' as const })),
+        missing: [],
+        run: null,
+      });
+      for (let i = 0; i < 505; i += 1) {
+        await log.appendBundleDelivery('sts:staging:bundle:o11y', event, state.storage.kv);
       }
     });
-    // Total keys across 16 rows would be 1,600 (> 1,000 startup cap), but only seq 1 needs indexing (100 keys),
-    // so startup sweeps through all 16 rows in a single pass instead of stalling behind live traffic.
+    expect(await checkpoint(stub)).toBe(0);
+    // A single startup pass indexes seq 1, skips all 505 live-indexed rows in SQL, and catches up
+    // straight to seq 506 with complete projections verified beyond the first key.
     stub = await restart(stub);
-    expect(await checkpoint(stub)).toBe(16);
+    expect(await checkpoint(stub)).toBe(506);
     await runInDurableObject(stub, (_instance, state) => {
       expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBeUndefined();
     });
+    const lastKeyTail = await stub.secretCrudDeliveryTail('LIVE_KEY_19', 0);
+    expect(lastKeyTail.scannedAll).toBe(true);
+    expect(lastKeyTail.deliveriesNamingKey).toBe(506);
   });
 });

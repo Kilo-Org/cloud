@@ -71,8 +71,10 @@ const STAGES = {
 function issued(
   scopes: string | readonly string[],
   environment: keyof typeof STAGES = 'development',
-  org?: string
+  orgOrExtra?: string | { org?: string; extraClaims?: Record<string, unknown> }
 ) {
+  const org = typeof orgOrExtra === 'string' ? orgOrExtra : orgOrExtra?.org;
+  const extraClaims = typeof orgOrExtra === 'string' ? undefined : orgOrExtra?.extraClaims;
   const now = Math.floor(Date.now() / 1000);
   const list = typeof scopes === 'string' ? [scopes] : scopes;
   return {
@@ -87,6 +89,7 @@ function issued(
         aud: audience,
         scope,
         ...(org === undefined ? {} : { org }),
+        ...extraClaims,
         jti: '00000000-0000-4000-8000-000000000002',
         iat: now,
         exp: now + 600,
@@ -708,5 +711,26 @@ describe('mobile UTS grant ownership', () => {
     expect(widgetKeyMock.deleteUtsWidgetKey).toHaveBeenCalledWith(stagingKey);
     expect(deps.store.has('mobile.uts.credentials.v1.staging')).toBe(false);
     expect(deps.revokeMobileGrant).not.toHaveBeenCalled();
+  });
+
+  it('accepts sso_org and unknown future claims on issued UTS access tokens', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.requestUtsTokens.mockResolvedValueOnce(
+      issued(MOBILE_STARTUP_SCOPES, 'development', {
+        extraClaims: {
+          sso_org: 'org_01K1V7KF5MXBPGS665QA5JRXSX',
+          future_claim: 'v2',
+        },
+      })
+    );
+    const epoch = currentAuthEpoch();
+    const restored = await restoreMobileGrant(epoch, () => true);
+    if (restored === null) {
+      throw new Error('restore returned no session');
+    }
+    publishMobileGrant(restored, epoch);
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
   });
 });

@@ -59,7 +59,15 @@ const audienceOf = (scope: string): string => scope.slice(0, scope.indexOf(':'))
 function accessToken(
   target: UtsTarget,
   environment = target.environment,
-  override: { aud?: string; env?: string; iss?: string; org?: string; scope?: string } = {},
+  override: {
+    aud?: string;
+    env?: string;
+    iss?: string;
+    org?: string;
+    scope?: string;
+    sso_org?: string;
+    future_claim?: string;
+  } = {},
   scope = 'kilo-api:profile.read'
 ): string {
   const now = Math.floor(Date.now() / 1000);
@@ -420,5 +428,35 @@ describe('token exchange per environment', () => {
     expect(issuer.requests[0]?.body.getAll('resource')).toStrictEqual([
       ...targetResources(production, REQUESTED_SCOPES),
     ]);
+  });
+
+  it('accepts sso_org and unknown future claims on issued UTS access tokens', async () => {
+    const organizationId = crypto.randomUUID();
+    const issued = REQUESTED_SCOPES.map(scope => ({
+      access_token: accessToken(
+        production,
+        production.environment,
+        { future_claim: 'v2', sso_org: organizationId },
+        scope
+      ),
+      audience: audienceOf(scope),
+      expires_in: 600,
+      scope,
+      token_type: 'Bearer' as const,
+    }));
+    const first = issued.at(0);
+    const body = {
+      access_token: first?.access_token,
+      expires_in: 600,
+      issued_tokens: issued,
+      scope: first?.scope,
+      token_type: 'Bearer',
+    };
+    vi.stubGlobal('fetch', () => Promise.resolve(Response.json(body)));
+    const minted = await mintTokens(production, await generateDeviceKey(), {
+      fields: { grant_type: 'refresh_token', refresh_token: canonical },
+      scopes: REQUESTED_SCOPES,
+    });
+    expect([...minted.tokens.keys()]).toStrictEqual([...REQUESTED_SCOPES]);
   });
 });

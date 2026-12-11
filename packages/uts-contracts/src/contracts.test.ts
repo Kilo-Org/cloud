@@ -63,7 +63,7 @@ import {
   UTS_SUBJECT_OPERATIONS,
 } from './subjects';
 import { AuthorityHoldPrepareSchema } from './authority-holds';
-import { UtsAccessTokenClaimsSchema } from './token';
+import { UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema } from './token';
 import {
   decodeBase64Url,
   encodeBase64Url,
@@ -1461,5 +1461,36 @@ describe('the staff scope step-up policy', () => {
       privileged: true,
       subjects: { kind: 'any_user' },
     });
+  });
+});
+
+describe('client vs server UTS access-token claim schemas', () => {
+  const baseClaims = {
+    iss: 'https://uts.kiloapps.io',
+    exp: 2_000_000_600,
+    iat: 2_000_000_000,
+    aud: 'kilo-api',
+    sub: 'user_123',
+    client_id: 'kilo-mobile',
+    jti: '00000000-0000-4000-8000-000000000001',
+    scope: 'kilo-api:profile.read',
+    sid: '00000000-0000-4000-8000-000000000002',
+    env: 'production',
+    sso_org: 'org_01K1V7KF5MXBPGS665QA5JRXSX',
+  };
+
+  it('accepts sso_org in both schemas, accepts unknown future claims only on the client schema, and keeps all cross-field refinements', () => {
+    expect(UtsAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);
+    expect(UtsClientAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);
+
+    const withFutureClaim = { ...baseClaims, future_claim: 'v2' };
+    expect(UtsAccessTokenClaimsSchema.safeParse(withFutureClaim).success).toBe(false);
+    expect(UtsClientAccessTokenClaimsSchema.safeParse(withFutureClaim).success).toBe(true);
+
+    const invalidWorkflowRoot = {
+      ...withFutureClaim,
+      workflow_root: '00000000-0000-4000-8000-000000000003',
+    };
+    expect(UtsClientAccessTokenClaimsSchema.safeParse(invalidWorkflowRoot).success).toBe(false);
   });
 });

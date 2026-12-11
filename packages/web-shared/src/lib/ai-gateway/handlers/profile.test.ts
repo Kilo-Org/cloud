@@ -396,7 +396,9 @@ describe('handleGatewayProfileRequest', () => {
       })
     );
     expect(firstPartyPersonalWithOrg.status).toBe(403);
-    await expect(firstPartyPersonalWithOrg.json()).resolves.toMatchObject({ error: 'org_mismatch' });
+    await expect(firstPartyPersonalWithOrg.json()).resolves.toMatchObject({
+      error: 'org_mismatch',
+    });
   });
 
   test('returns 403 org_mismatch if the bound organization row no longer exists', async () => {

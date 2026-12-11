@@ -92,7 +92,9 @@ export function publicClientRefusalDescription(reason: string): string {
 export function publicUnknownClientDescription(clientId: string): string {
   if (!clientId.includes('://') && clientId.length <= 2048) return 'unknown client';
   const problem = clientIdUrlProblem(clientId);
-  return problem === null ? 'unknown client' : publicClientRefusalDescription(`client id ${problem}`);
+  return problem === null
+    ? 'unknown client'
+    : publicClientRefusalDescription(`client id ${problem}`);
 }
 
 /** After a failed fetch, the client id waits this long before the next fetch in the isolate. */

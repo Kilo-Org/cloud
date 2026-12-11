@@ -478,8 +478,10 @@ export async function resolveGatewayProfileAccount(headers: Headers) {
   // Resolve the profile organization solely from the signed `org` claim for both third-party and
   // first-party tokens so a personal token can never select an organization via header.
   const organizationId =
-    (bearer.kind === 'uts-cimd' ? bearer.organizationId : bearer.boundOrganizationId)?.toLowerCase() ??
-    undefined;
+    (bearer.kind === 'uts-cimd'
+      ? bearer.organizationId
+      : bearer.boundOrganizationId
+    )?.toLowerCase() ?? undefined;
   const requested = requestedOrganizationId(headers);
   if (requested !== null && requested.toLowerCase() !== organizationId) {
     return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });

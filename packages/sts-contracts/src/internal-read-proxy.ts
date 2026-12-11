@@ -396,12 +396,12 @@ const SAFE_ATTR_VALUE_FORBIDDEN =
 // Case-sensitive: avoids false positives on lowercase `task-…` identifiers in query previews while
 // keeping provider key prefixes strict.
 const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =
-  /\bsk-[A-Za-z0-9_-]{16,}|\bghp_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}/;
-// Header-context auth check for non-SQL attributes (`requestPreview`, `reason`, `actor`). Lexed
-// `sqlPreview` already strips all string literals to `?`, so header syntax cannot match SQL slices.
+  /(?<![A-Za-z])sk-[A-Za-z0-9_-]{16,}|(?<![A-Za-z])ghp_[A-Za-z0-9]{20,}|(?<![A-Za-z])github_pat_[A-Za-z0-9_]{20,}/;
+// Header-context auth check applied across all attributes (including `sqlPreview`). Requires a
+// non-operator 6+ char credential token and excludes SQL keywords so valid SQL array slices such
+// as `arr[t$authorization:basic + 1]` pass while pasted `Authorization: Bearer/Basic` headers fail.
 const SAFE_ATTR_HEADER_FORBIDDEN =
-  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+/i;
-
+  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)\b)[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
 const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
 const TokenIssuedAttrsSchema = z.strictObject({
@@ -555,17 +555,15 @@ const AUDIT_ATTRS_BY_TYPE: Readonly<Record<InternalReadProxyAuditEventType, z.Zo
   'ai.kilo.internal_read_proxy.query.failed': QueryFailedAttrsSchema,
 };
 
-function containsForbiddenSecretValue(value: unknown, checkAuthHeader = true): boolean {
+function containsForbiddenSecretValue(value: unknown): boolean {
   if (typeof value === 'string') {
     return (
       SAFE_ATTR_VALUE_FORBIDDEN.test(value) ||
       SAFE_ATTR_VALUE_FORBIDDEN_EXACT.test(value) ||
-      (checkAuthHeader && SAFE_ATTR_HEADER_FORBIDDEN.test(value))
+      SAFE_ATTR_HEADER_FORBIDDEN.test(value)
     );
   }
-  if (Array.isArray(value)) {
-    return value.some(item => containsForbiddenSecretValue(item, checkAuthHeader));
-  }
+  if (Array.isArray(value)) return value.some(containsForbiddenSecretValue);
   return false;
 }
 
@@ -576,8 +574,8 @@ export function isInternalReadProxyAuditEvent(event: AuditEvent): boolean {
   if (containsForbiddenSecretValue(event.data.actor.kind)) return false;
   const schema = AUDIT_ATTRS_BY_TYPE[event.type as InternalReadProxyAuditEventType];
   if (!schema.safeParse(event.data.attributes).success) return false;
-  for (const [key, value] of Object.entries(event.data.attributes)) {
-    if (containsForbiddenSecretValue(value, key !== 'sqlPreview')) return false;
+  for (const value of Object.values(event.data.attributes)) {
+    if (containsForbiddenSecretValue(value)) return false;
   }
   return true;
 }

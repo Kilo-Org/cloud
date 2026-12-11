@@ -408,6 +408,19 @@ describe('internal-read-proxy contracts', () => {
         })
       )
     ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        sampleEvent({
+          data: {
+            ...sampleEvent().data,
+            attributes: {
+              ...sampleEvent().data.attributes,
+              sqlPreview: 'Authorization: Basic dXNlcjpwYXNz',
+            },
+          },
+        })
+      )
+    ).toBe(false);
   });
 
   it('maps upstream service refusals to HTTP statuses', () => {

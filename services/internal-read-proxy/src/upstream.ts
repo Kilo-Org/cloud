@@ -147,8 +147,8 @@ const SENSITIVE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   // Secret-bearing query or fragment parameters (`access_token`, `api_key`, `X-Amz-Signature`),
   // quoted values included.
   [
-    /([?&#][A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"[^"]*"|'[^']*'|[^&\s#'"]*)/gi,
-    `$1${SECRET}`,
+    /(^|[?&#;])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'";]*)/gi,
+    `$1$2${SECRET}`,
   ],
   [/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, IP],
   [
@@ -157,32 +157,52 @@ const SENSITIVE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   ],
 ];
 
-// Linear-time JWT redactor: scans each `eyJ…` run once (no backtracking on adversarial input and
-// no payload-length cap) and redacts 3-segment `header.payload.signature` tokens, including
-// unsigned `header.payload.` tokens, while preserving trailing sentence punctuation.
-const JWT_RUN_RE = /\beyJ[A-Za-z0-9_.-]+/g;
+// Linear-time JWT redactor: scans each `eyJ…` run once (no backtracking on adversarial input,
+// no payload-length cap, and catches identifier-prefixed embeddings like `jwt_eyJ…`) and redacts
+// 3-segment `header.payload.signature` tokens while preserving dotted suffixes such as `.json`.
+const JWT_RUN_RE = /eyJ[A-Za-z0-9_.-]+/g;
 
 function redactJwts(text: string): string {
   return text.replace(JWT_RUN_RE, run => {
+    if (!run.includes('.')) return run;
     let out = '';
     let pos = 0;
     while (pos < run.length) {
       if (run.startsWith('eyJ', pos)) {
         const firstDot = run.indexOf('.', pos);
-        const secondDot = firstDot >= pos + 4 ? run.indexOf('.', firstDot + 1) : -1;
-        if (secondDot >= firstDot + 2) {
-          const thirdDot = run.indexOf('.', secondDot + 1);
-          out += SECRET;
-          if (thirdDot === -1) return out;
-          out += '.';
-          pos = thirdDot + 1;
-          continue;
+        if (firstDot === -1) {
+          out += run.slice(pos);
+          break;
         }
+        if (firstDot >= pos + 4) {
+          const secondDot = run.indexOf('.', firstDot + 1);
+          if (secondDot === -1) {
+            out += run.slice(pos);
+            break;
+          }
+          if (secondDot >= firstDot + 2) {
+            const thirdDot = run.indexOf('.', secondDot + 1);
+            out += SECRET;
+            if (thirdDot === -1) return out;
+            out += '.';
+            pos = thirdDot + 1;
+            continue;
+          }
+        }
+        out += run.slice(pos, firstDot + 1);
+        pos = firstDot + 1;
+        continue;
       }
       const nextDot = run.indexOf('.', pos);
       if (nextDot === -1) {
         out += run.slice(pos);
         break;
+      }
+      const nextEyj = run.indexOf('eyJ', pos + 1);
+      if (nextEyj !== -1 && nextEyj < nextDot) {
+        out += run.slice(pos, nextEyj);
+        pos = nextEyj;
+        continue;
       }
       out += run.slice(pos, nextDot + 1);
       pos = nextDot + 1;
@@ -228,7 +248,7 @@ export function redactSensitiveDeep(value: unknown, depth = 0): unknown {
 // Verbatim (`@'…'`, `@"…"`) and obfuscated (`h'…'`) literals, then quoted strings, then numbers.
 // A literal left open (a truncated or malformed request) runs to the end of the text.
 const STRING_LITERAL_RE =
-  /(?:\b[hH]|@)?(?:'(?:[^'\\]|\\[\s\S]|'')*(?:'|\\?$)|"(?:[^"\\]|\\[\s\S])*(?:"|\\?$))/g;
+  /(?:(?:\b[hH]|@)'|(?<!\w)')(?:[^'\\]|\\[\s\S]|'')*(?:'|\\?$)|(?:\b[hH]|@)?"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)/g;
 const NUMBER_LITERAL_RE = /\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g;
 
 /**
@@ -239,13 +259,18 @@ export function redactLiteralPreview(
   text: string,
   maxChars = INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS
 ): string {
-  // Only a bounded prefix can reach the preview, so redaction never scans an unbounded request.
-  return redactSensitive(text.slice(0, maxChars * 4))
+  // Bound the scan window while dropping any partial non-whitespace token straddling the cutoff,
+  // then re-apply redaction on the collapsed preview so truncated fragments never leak.
+  const windowLen = maxChars * 4;
+  const bounded =
+    text.length > windowLen ? text.slice(0, windowLen).replace(/[^\s'"]+$/, '') : text;
+  const preview = redactSensitive(bounded)
     .replace(STRING_LITERAL_RE, '?')
     .replace(NUMBER_LITERAL_RE, '?')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxChars);
+  return redactSensitive(preview);
 }
 
 const DEFAULT_RETRY_AFTER_SECONDS = 10;

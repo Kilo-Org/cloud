@@ -126,6 +126,11 @@ describe('redactSensitive', () => {
     expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
     expect(redactSensitive(`file ${longJwt}.json`)).toBe('file [secret].json');
     expect(redactSensitive(`${longJwt}.${longJwt}.json`)).toBe('[secret].[secret].json');
+    expect(redactSensitive(`jwt_${longJwt}`)).toBe('jwt_[secret]');
+    expect(redactSensitive(`${longJwt}.jwt_${longJwt}.json`)).toBe('[secret].jwt_[secret].json');
+    expect(redactSensitive('access_token=abc&next=1;api_key="a\\"b";code="unterminated')).toBe(
+      'access_token=[secret]&next=1;api_key=[secret];code=[secret]'
+    );
     expect(redactSensitiveDeep({ token: longJwt })).toEqual({ token: '[secret]' });
   });
 

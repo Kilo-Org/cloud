@@ -567,10 +567,13 @@ function formatRelationSuffix(rels: { names: string[]; overflow: number }): stri
  * - Captures referenced FROM/JOIN relations (including ONLY and comma-separated lists) without
  *   ever truncating the `+N` overflow marker.
  */
+const SQL_AUTH_HEADER_RE =
+  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)\b)[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
+
 export function redactSqlPreview(sql: string): string {
-  if (RAW_CREDENTIAL_PREFIX.test(sql)) {
-    // Never lex or echo any identifier from credential-bearing SQL (a hyphenless bearer token is
-    // itself a valid identifier); execution is already rejected deterministically by normalizeSingleStatementSql.
+  if (RAW_CREDENTIAL_PREFIX.test(sql) || SQL_AUTH_HEADER_RE.test(sql)) {
+    // Never lex or echo any identifier from credential-bearing SQL (a hyphenless bearer token or
+    // pasted Authorization header is itself lexable as identifiers); execution is already rejected.
     return '[redacted credential in sql]';
   }
   const lexed = lexPostgresSql(sql);

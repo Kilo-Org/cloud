@@ -2379,7 +2379,7 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
       },
       clients: async () => ({ kind: 'refused', reason }) as ClientResolution,
       web: { keys: async () => ({ status: 'unconfigured' as const }) },
-      attestation: { kind: 'refused' as const },
+      attestation: { kind: 'refused' as const, problems: [] },
     });
 
     const redirectedJson = await handleAuthorize(

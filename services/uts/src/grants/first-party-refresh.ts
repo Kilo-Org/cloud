@@ -261,10 +261,10 @@ export async function introspectRefresh(
     authority !== null ? 'share_no_wait' : false,
     { clientId: input.clientId, jkt: input.proof.jkt }
   );
+  // The read already filtered by client and DPoP key before locking; check liveness and proof
+  // before the hold answer so an ended grant or mismatched key stays terminal during a hold.
+  if (grant === undefined) return { outcome: 'inactive' };
   if (
-    grant &&
-    grant.clientId === input.clientId &&
-    grant.jkt.equals(input.proof.jkt) &&
     grant.orgId !== null &&
     !grantProofIsCurrent(
       {
@@ -278,10 +278,7 @@ export async function introspectRefresh(
     )
   )
     return { outcome: 'inactive' };
-  if (grant === undefined || grant.clientId !== input.clientId) return { outcome: 'inactive' };
-  // The grant's own liveness and proof are checked before the hold answer, so an ended grant or a
-  // wrong key stays terminal even while a prepared hold masks the account.
-  if (!grant.grantLive || !grant.jkt.equals(input.proof.jkt)) return { outcome: 'inactive' };
+  if (!grant.grantLive) return { outcome: 'inactive' };
   // The same prepared-hold fence refreshFirstParty reads, from the same single snapshot, so
   // introspection and refresh agree during a credential removal hold: a hold that masks an
   // otherwise active account clears on its own, so the caller retries instead of discarding the

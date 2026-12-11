@@ -626,7 +626,7 @@ function renewalScopes(owner: Active, scope: string): string[] {
 function requestedToken(tokens: Map<string, ScopedToken>, scope: string): string {
   const token = tokens.get(scope);
   if (token === undefined) {
-    /* The batch fell back to the requested scope alone: this grant predates the sibling scope. */
+    /* Defensive guard: readScopedTokens requires every renewed scope in the response. */
     throw new MobileUtsError('invalid_scope');
   }
   return token.value;

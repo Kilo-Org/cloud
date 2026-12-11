@@ -56,13 +56,17 @@ export function stepUpReturnUrl(
  */
 const REAUTH_AWARE_ADMIN_PATHS = new Set(['/admin/secrets', '/admin/read-proxy']);
 
-function recoveryAdminPath(returnTo: string): string {
+function returnPathname(returnTo: string): string | null {
   try {
-    const pathname = new URL(returnTo, 'https://example.invalid').pathname;
-    if (REAUTH_AWARE_ADMIN_PATHS.has(pathname)) return pathname;
+    return new URL(returnTo, 'https://example.invalid').pathname;
   } catch {
-    // Fall through to the default recovery page.
+    return null;
   }
+}
+
+function recoveryAdminPath(returnTo: string): string {
+  const pathname = returnPathname(returnTo);
+  if (pathname !== null && REAUTH_AWARE_ADMIN_PATHS.has(pathname)) return pathname;
   return '/admin/secrets';
 }
 
@@ -86,15 +90,14 @@ function signInCallbackPath(returnTo: string): string {
 
 function recoveryPage(deps: SignInDeps, returnTo: string): Response {
   const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
-  const adminPath = recoveryAdminPath(returnTo);
+  const pathname = returnPathname(returnTo);
   const callbackPath = signInCallbackPath(returnTo);
   const signIn = `/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}`;
   const signInHref = origin === null ? signIn : `${origin}${signIn}`;
-  const isDirectAdminPage = callbackPath === adminPath || callbackPath === '/admin/secrets';
   const pageLabel =
-    adminPath === '/admin/read-proxy'
+    pathname === '/admin/read-proxy'
       ? 'admin read-proxy'
-      : isDirectAdminPage
+      : pathname === '/admin/secrets'
         ? 'admin secrets'
         : 'admin re-authentication';
   return page(

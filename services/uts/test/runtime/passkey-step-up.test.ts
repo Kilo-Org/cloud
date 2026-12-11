@@ -144,6 +144,23 @@ describe('passkey step-up page', () => {
     expect(html).toContain(
       `href="${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent('/admin/read-proxy')}"`
     );
+    expect(html).toContain('Return to the admin read-proxy page');
+  });
+
+  it('labels recovery page from return_to pathname even when query params are present', async () => {
+    const live = session();
+    const { deps } = fakeSignIn({ readSession: async () => ({ ...live, hasHandle: false }) });
+    const secretsResponse = await handlePasskeyStepUpPage(
+      pageRequest(`?return_to=${encodeURIComponent('/admin/secrets?tab=production')}`),
+      deps
+    );
+    expect(await secretsResponse.text()).toContain('Return to the admin secrets page');
+
+    const genericResponse = await handlePasskeyStepUpPage(
+      pageRequest(`?return_to=${encodeURIComponent('/admin')}`),
+      deps
+    );
+    expect(await genericResponse.text()).toContain('Return to the admin re-authentication page');
   });
   it('answers a retryable session read with 503 and the validated retry target', async () => {
     const { deps } = fakeSignIn({

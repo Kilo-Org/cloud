@@ -1,6 +1,11 @@
-import { describe, expect, test, beforeEach, afterEach } from '@jest/globals';
+import { describe, expect, test, beforeAll, beforeEach, afterEach } from '@jest/globals';
+import { randomUUID } from 'crypto';
+import { inArray } from 'drizzle-orm';
+import { microdollar_usage, microdollar_usage_metadata, type User } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
-import { readRequestLogMetadata } from './request-log-queries';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { getRequestLogDetails, readRequestLogMetadata } from './request-log-queries';
 
 jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
   jest
@@ -35,19 +40,23 @@ const routingRecord = {
   },
 };
 
-function archive(body: string) {
-  fakeR2.objects.set(`test-provider-metadata/${USAGE_ID}.json`, body);
+function archive(body: string, usageId = USAGE_ID) {
+  fakeR2.objects.set(`test-provider-metadata/${usageId}.json`, body);
+}
+
+function useMetadataBucket() {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    R2_ACCOUNT_ID: 'test-metadata-account',
+    R2_AI_PROVIDER_METADATA_BUCKET_NAME: 'test-provider-metadata',
+    R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID: 'test-metadata-access-key',
+    R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY: 'test-metadata-secret-key',
+  });
 }
 
 describe('readRequestLogMetadata', () => {
   beforeEach(() => {
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      R2_ACCOUNT_ID: 'test-metadata-account',
-      R2_AI_PROVIDER_METADATA_BUCKET_NAME: 'test-provider-metadata',
-      R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID: 'test-metadata-access-key',
-      R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY: 'test-metadata-secret-key',
-    });
+    useMetadataBucket();
     jest.spyOn(console, 'debug').mockImplementation(() => {});
     fakeR2.objects.clear();
   });
@@ -62,7 +71,7 @@ describe('readRequestLogMetadata', () => {
         schema_version: 1,
         usage_id: USAGE_ID,
         created_at: '2026-12-10T12:00:00.000Z',
-        upstream_id: 'gen-upstream',
+        kilo: { upstream_id: 'gen-upstream' },
       })
     );
 
@@ -74,7 +83,7 @@ describe('readRequestLogMetadata', () => {
   });
 
   test('returns the routing of a routing record without exposing the upstream id', async () => {
-    archive(JSON.stringify({ ...routingRecord, upstream_id: 'gen-upstream' }));
+    archive(JSON.stringify({ ...routingRecord, kilo: { upstream_id: 'gen-upstream' } }));
 
     const metadata = await readRequestLogMetadata(USAGE_ID);
 
@@ -89,5 +98,152 @@ describe('readRequestLogMetadata', () => {
     archive('{not json');
 
     await expect(readRequestLogMetadata(USAGE_ID)).resolves.toEqual({ status: 'unreadable' });
+  });
+});
+
+describe('getRequestLogDetails upstream_id', () => {
+  let user: User;
+  const usageIds: string[] = [];
+
+  beforeAll(async () => {
+    user = await insertTestUser({ google_user_name: 'Request Log Upstream Id User' });
+  });
+
+  beforeEach(() => {
+    useMetadataBucket();
+    jest.spyOn(console, 'debug').mockImplementation(() => {});
+    fakeR2.objects.clear();
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    if (usageIds.length === 0) return;
+    await db
+      .delete(microdollar_usage_metadata)
+      .where(inArray(microdollar_usage_metadata.id, usageIds));
+    await db.delete(microdollar_usage).where(inArray(microdollar_usage.id, usageIds));
+    usageIds.length = 0;
+  });
+
+  async function insertRequest(provider: string, isUserByok: boolean | null) {
+    const id = randomUUID();
+    usageIds.push(id);
+    await db.insert(microdollar_usage).values({
+      id,
+      kilo_user_id: user.id,
+      organization_id: null,
+      cost: 1000,
+      input_tokens: 100,
+      output_tokens: 50,
+      cache_write_tokens: 0,
+      cache_hit_tokens: 0,
+      created_at: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+      provider,
+      model: 'anthropic/claude-sonnet-4.6',
+      requested_model: 'anthropic/claude-sonnet-4.6',
+      inference_provider: 'anthropic',
+    });
+    if (isUserByok !== null) {
+      await db
+        .insert(microdollar_usage_metadata)
+        .values({ id, message_id: `msg-${id}`, is_user_byok: isUserByok });
+    }
+    return id;
+  }
+
+  function archiveUpstreamId(usageId: string, upstreamId = 'gen-upstream') {
+    archive(
+      JSON.stringify({
+        schema_version: 1,
+        usage_id: usageId,
+        created_at: '2026-12-10T12:00:00.000Z',
+        kilo: { upstream_id: upstreamId, vercel_request_id: 'fra1::sfo1::request-id' },
+      }),
+      usageId
+    );
+  }
+
+  async function upstreamIdOf(usageId: string) {
+    const details = await getRequestLogDetails({ kind: 'personal', kiloUserId: user.id }, usageId);
+    expect(details).not.toBeNull();
+    return details?.upstream_id;
+  }
+
+  test.each(['direct-byok', 'openrouter'])(
+    'returns the upstream id of a user BYOK request on provider %s',
+    async provider => {
+      const id = await insertRequest(provider, true);
+      archiveUpstreamId(id);
+
+      await expect(upstreamIdOf(id)).resolves.toBe('gen-upstream');
+    }
+  );
+
+  test('reads the upstream id from a routing record, which still yields its routing', async () => {
+    const id = await insertRequest('direct-byok', true);
+    archive(
+      JSON.stringify({
+        ...routingRecord,
+        usage_id: id,
+        kilo: { upstream_id: 'gen-routing', vercel_request_id: 'fra1::sfo1::request-id' },
+      }),
+      id
+    );
+
+    const details = await getRequestLogDetails({ kind: 'personal', kiloUserId: user.id }, id);
+
+    expect(details?.upstream_id).toBe('gen-routing');
+    expect(details?.metadata).toMatchObject({ status: 'available' });
+  });
+
+  test('reads the upstream id from a standalone record, which has no routing', async () => {
+    const id = await insertRequest('direct-byok', true);
+    archiveUpstreamId(id, 'gen-standalone');
+
+    const details = await getRequestLogDetails({ kind: 'personal', kiloUserId: user.id }, id);
+
+    expect(details?.upstream_id).toBe('gen-standalone');
+    expect(details?.metadata).toEqual({ status: 'not-found' });
+  });
+
+  test.each([
+    ['BYOK through vercel', 'vercel', true],
+    ['an openai-chatgpt subscription', 'openai-chatgpt', true],
+    ['a claude-billing subscription', 'claude-billing', true],
+    ['a request that is not BYOK', 'openrouter', false],
+    ['a request without metadata', 'openrouter', null],
+  ])('returns no upstream id for %s', async (_name, provider, isUserByok) => {
+    const id = await insertRequest(provider, isUserByok);
+    archiveUpstreamId(id);
+
+    await expect(upstreamIdOf(id)).resolves.toBeNull();
+  });
+
+  test('returns no upstream id when no object was archived', async () => {
+    const id = await insertRequest('direct-byok', true);
+
+    await expect(upstreamIdOf(id)).resolves.toBeNull();
+  });
+
+  test('returns no upstream id when the bucket is not configured', async () => {
+    delete process.env.R2_AI_PROVIDER_METADATA_BUCKET_NAME;
+    const id = await insertRequest('direct-byok', true);
+    archiveUpstreamId(id);
+
+    await expect(upstreamIdOf(id)).resolves.toBeNull();
+  });
+
+  test('returns no upstream id for a record that holds only the Vercel request id', async () => {
+    const id = await insertRequest('direct-byok', true);
+    archive(
+      JSON.stringify({
+        ...routingRecord,
+        usage_id: id,
+        kilo: { vercel_request_id: 'fra1::sfo1::request-id' },
+      }),
+      id
+    );
+
+    await expect(upstreamIdOf(id)).resolves.toBeNull();
   });
 });

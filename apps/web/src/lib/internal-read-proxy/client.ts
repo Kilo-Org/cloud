@@ -105,6 +105,7 @@ async function postManage(
         'content-type': 'application/json',
       },
       body: JSON.stringify(body),
+      redirect: 'manual',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch {
@@ -114,7 +115,9 @@ async function postManage(
       'Failed to reach internal-read-proxy'
     );
   }
-
+  if (response.status >= 300 && response.status < 400) {
+    throw new InternalReadProxyClientError(502, 'unexpected_redirect');
+  }
   const json: unknown = await response.json().catch(() => null);
   const parsed = InternalReadProxyManageResultSchema.safeParse(json);
   if (!parsed.success) {
@@ -194,6 +197,7 @@ export async function revokeInternalReadProxySubject(
         'content-type': 'application/json',
       },
       body: JSON.stringify(input),
+      redirect: 'manual',
       signal: AbortSignal.timeout(remainingMs),
     });
   } catch {
@@ -205,6 +209,9 @@ export async function revokeInternalReadProxySubject(
       'unavailable',
       'Failed to reach internal-read-proxy'
     );
+  }
+  if (response.status >= 300 && response.status < 400) {
+    throw new InternalReadProxyClientError(502, 'unexpected_redirect');
   }
   const json: unknown = await response.json().catch(() => null);
   const parsed = InternalReadProxyManageResultSchema.safeParse(json);

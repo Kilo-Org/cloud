@@ -173,7 +173,7 @@ export function saveToken(token, { service = 'db', origin = DEFAULT_ORIGIN } = {
 }
 const ANSI_ESCAPE_RE =
   /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;
-const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const FORMULA_TRIGGER_RE = /^[\s\u0000-\u001f]*[=+\-@]/;
 
 export function formatCsvCell(value) {
@@ -322,11 +322,12 @@ async function runLogin(opts) {
 }
 
 async function runQuery(kind, opts, fetchImpl = fetch) {
-  const { origin } = validateOrigin(opts.origin);
+  const { origin, scope } = validateOrigin(opts.origin);
   const token = resolveToken({ service: opts.service, origin });
   if (!token) {
+    const envVar = scope === 'local' ? 'KILO_READ_LOCAL_TOKEN' : 'KILO_READ_TOKEN';
     throw new Error(
-      `No token found for service "${opts.service}" at ${origin}. Run "kilo-read login --service ${opts.service}" or set KILO_READ_TOKEN.`
+      `No token found for service "${opts.service}" at ${origin}. Run "kilo-read login --service ${opts.service}" or set ${envVar}.`
     );
   }
   let sql = opts.sqlParts.join(' ').trim();

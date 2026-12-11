@@ -35,6 +35,7 @@ import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants'
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import {
   advanceUserAuthorityVersion,
   revokeInternalReadProxyForSubjects,
@@ -410,31 +411,34 @@ async function persistAcceptedProof(
             });
           }
           await tx.update(user_auth_provider).set({ uts_import_proof: current }).where(key);
-          if (webAccountCopyEnabled()) {
-            const prior = utsAuthMethodProofSchema.safeParse(previous).data;
-            if (
-              !previous ||
-              previousMailbox !== currentMailbox ||
-              prior?.issuer !== asserted?.issuer ||
-              prior?.clientId !== asserted?.clientId ||
-              prior?.subject !== asserted?.subject ||
-              prior?.sourceEnvironment !== asserted?.sourceEnvironment ||
-              prior?.googleHostedDomain !== asserted?.googleHostedDomain ||
-              prior?.appleTeamId !== asserted?.appleTeamId ||
-              prior?.workosConnectionId !== asserted?.workosConnectionId ||
-              prior?.workosOrganizationId !== asserted?.workosOrganizationId
-            ) {
-              await advanceUserAuthorityVersion(tx, userId, {
-                invalidates: previousMailbox !== null && currentMailbox === null,
-              });
-              // Mirror UTS's `methodNarrowed` recovery condition so dormant read-proxy tokens
-              // stay revoked past the 70m UTS feed cutoff without revoking on ordinary sign-out.
-              const methodNarrowed =
-                (previousMailbox !== null && previousMailbox !== currentMailbox) ||
-                (prior !== undefined && prior.workosConnectionId !== asserted?.workosConnectionId);
-              if (methodNarrowed) {
-                await revokeInternalReadProxyForSubjects(tx, [userId], 'permission_revoked');
-              }
+          const prior = utsAuthMethodProofSchema.safeParse(previous).data;
+          const proofChanged =
+            !previous ||
+            previousMailbox !== currentMailbox ||
+            prior?.issuer !== asserted?.issuer ||
+            prior?.clientId !== asserted?.clientId ||
+            prior?.subject !== asserted?.subject ||
+            prior?.sourceEnvironment !== asserted?.sourceEnvironment ||
+            prior?.googleHostedDomain !== asserted?.googleHostedDomain ||
+            prior?.appleTeamId !== asserted?.appleTeamId ||
+            prior?.workosConnectionId !== asserted?.workosConnectionId ||
+            prior?.workosOrganizationId !== asserted?.workosOrganizationId;
+          if (webAccountCopyEnabled() && proofChanged) {
+            await advanceUserAuthorityVersion(tx, userId, {
+              invalidates: previousMailbox !== null && currentMailbox === null,
+            });
+          }
+          // Mirror UTS's `methodNarrowed` recovery condition across both account-copy and legacy
+          // authority modes (including receipt-only prior proofs where `prior` is undefined).
+          if (webAuthorityEnabled() && proofChanged) {
+            const methodNarrowed =
+              (previousMailbox !== null && previousMailbox !== currentMailbox) ||
+              (asserted?.workosConnectionId !== undefined &&
+                prior?.workosConnectionId !== asserted.workosConnectionId) ||
+              (prior?.workosConnectionId !== undefined &&
+                prior.workosConnectionId !== asserted?.workosConnectionId);
+            if (methodNarrowed) {
+              await revokeInternalReadProxyForSubjects(tx, [userId], 'permission_revoked');
             }
           }
         }

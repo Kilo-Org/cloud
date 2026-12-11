@@ -5623,7 +5623,7 @@ describe('kilo-auto/efficient classifier billing', () => {
 
   describe('kilo-auto/free session stickiness', () => {
     const stickiness = {
-      key: autoFreeStickyKey('task-1', 'user-123'),
+      key: autoFreeStickyKey('task-1'),
       model: 'vendor/model:free',
     };
 
@@ -5680,9 +5680,7 @@ describe('kilo-auto/efficient classifier billing', () => {
         makeRequest({ ...makeBody('kilo-auto/free'), prompt_cache_key: 'client-key' })
       );
 
-      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(
-        autoFreeStickyKey('client-key', 'user-123')
-      );
+      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(autoFreeStickyKey('client-key'));
     });
   });
 

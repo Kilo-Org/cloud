@@ -751,7 +751,7 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
   describe('session stickiness', () => {
     const user = { id: 'user-1' } as User;
     const userPromise = Promise.resolve(user);
-    const stickyKey = autoFreeStickyKey('task-1', 'user-1');
+    const stickyKey = autoFreeStickyKey('task-1');
     const freeParams = {
       ...baseParams,
       model: KILO_AUTO_FREE_MODEL.id,
@@ -815,42 +815,36 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       });
     });
 
-    it('keys anonymous sessions by client IP', async () => {
+    it('keys a session by the session alone, without waiting for the caller', async () => {
+      const result = await resolveAutoModel(
+        freeParams,
+        new Promise<User | null>(() => {}),
+        zeroBalancePromise
+      );
+      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(stickyKey);
+      expect(result).toMatchObject({ kind: 'ok', autoFreeStickiness: { key: stickyKey } });
+    });
+
+    it.each([
+      ['the user', userPromise, '203.0.113.1', 'user-1'],
+      ['the client IP of an anonymous caller', nullUserPromise, '203.0.113.1', '203.0.113.1'],
+    ])('keys a request without a session by %s', async (_, user, clientIp, identity) => {
       await resolveAutoModel(
-        { ...freeParams, clientIp: '203.0.113.1' },
+        { ...freeParams, sessionId: null, clientIp },
+        user,
+        zeroBalancePromise
+      );
+      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(autoFreeStickyKey(identity));
+    });
+
+    it('is not sticky without a session, user or client IP', async () => {
+      const result = await resolveAutoModel(
+        { ...freeParams, sessionId: null },
         nullUserPromise,
         zeroBalancePromise
       );
-      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(
-        autoFreeStickyKey('task-1', 'ip:203.0.113.1')
-      );
-    });
-
-    it('is not sticky for an anonymous caller without an IP', async () => {
-      const result = await resolveAutoModel(freeParams, nullUserPromise, zeroBalancePromise);
       expect(mockedReadAutoFreeStickyModel).not.toHaveBeenCalled();
       expect(result).toMatchObject({ kind: 'ok' });
-      expect(result).not.toHaveProperty('autoFreeStickiness');
-    });
-
-    it('routes without stickiness when the caller cannot be loaded', async () => {
-      const result = await resolveAutoModel(
-        freeParams,
-        Promise.reject(new Error('caller lookup failed')),
-        zeroBalancePromise
-      );
-      expect(mockedReadAutoFreeStickyModel).not.toHaveBeenCalled();
-      expect(result).toMatchObject({ kind: 'ok' });
-      expect(result).not.toHaveProperty('autoFreeStickiness');
-    });
-
-    it('is not sticky without a session', async () => {
-      const result = await resolveAutoModel(
-        { ...freeParams, sessionId: null },
-        userPromise,
-        zeroBalancePromise
-      );
-      expect(mockedReadAutoFreeStickyModel).not.toHaveBeenCalled();
       expect(result).not.toHaveProperty('autoFreeStickiness');
     });
   });

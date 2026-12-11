@@ -17,11 +17,12 @@ export const AUTO_FREE_STICKY_TTL_SECONDS = 60 * 60;
 export type AutoFreeStickiness = { key: RedisKey; model: string };
 
 /**
- * The caller is part of the key, so one caller's session id cannot pick another caller's model.
- * `caller` is the user id, or `ip:<address>` for an anonymous caller.
+ * Keyed by the identity that also seeds the weighted pick: the session, else the user id, else the
+ * client IP. Like that pick, it is not scoped to the caller; a remembered model is only used while
+ * it is one of the reader's own eligible candidates.
  */
-export function autoFreeStickyKey(sessionId: string, caller: string): RedisKey {
-  return autoFreeStickyModelRedisKey(sessionCacheDigest([caller, sessionId]));
+export function autoFreeStickyKey(routingIdentity: string): RedisKey {
+  return autoFreeStickyModelRedisKey(sessionCacheDigest([routingIdentity]));
 }
 
 /** The model the session last succeeded with, or null on a miss or Redis trouble. */

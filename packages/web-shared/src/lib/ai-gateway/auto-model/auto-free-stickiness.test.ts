@@ -34,19 +34,17 @@ beforeEach(() => {
 });
 
 describe('autoFreeStickyKey', () => {
-  it('separates callers and sessions without exposing either', () => {
-    const key = autoFreeStickyKey('task-1', 'user-1');
+  it('separates routing identities without exposing them', () => {
+    const key = autoFreeStickyKey('task-1');
     expect(key).toMatch(/^auto-free:sticky-model:v1:[0-9a-f]{64}$/);
     expect(key).not.toContain('task-1');
-    expect(key).not.toContain('user-1');
-    expect(autoFreeStickyKey('task-1', 'user-1')).toBe(key);
-    expect(autoFreeStickyKey('task-1', 'user-2')).not.toBe(key);
-    expect(autoFreeStickyKey('task-2', 'user-1')).not.toBe(key);
+    expect(autoFreeStickyKey('task-1')).toBe(key);
+    expect(autoFreeStickyKey('task-2')).not.toBe(key);
   });
 });
 
 describe('readAutoFreeStickyModel', () => {
-  const key = autoFreeStickyKey('task-1', 'user-1');
+  const key = autoFreeStickyKey('task-1');
 
   it('returns the remembered model', async () => {
     mockedGet.mockResolvedValue('acme/model:free');
@@ -67,7 +65,7 @@ describe('readAutoFreeStickyModel', () => {
 
 describe('rememberAutoFreeStickyModel', () => {
   it('stores the model after the response with a fresh TTL', async () => {
-    const key = autoFreeStickyKey('task-1', 'user-1');
+    const key = autoFreeStickyKey('task-1');
     rememberAutoFreeStickyModel({ key, model: 'acme/model:free' });
     expect(mockedSet).not.toHaveBeenCalled();
 

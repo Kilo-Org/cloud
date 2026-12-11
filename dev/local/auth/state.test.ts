@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { test } from 'node:test';
 
-import { resolveLocalGitHubAppSecrets, resolveSharedSecret } from './state.js';
+import {
+  resolveLocalGitHubAppIdentityVars,
+  resolveLocalGitHubAppSecrets,
+  resolveSharedSecret,
+} from './state.js';
 
 void test('resolveSharedSecret uses the env file value when the environment is unset', () => {
   assert.equal(
@@ -102,4 +106,25 @@ void test('resolveLocalGitHubAppSecrets rejects invalid PEM without printing the
       return true;
     }
   );
+});
+
+void test('resolveLocalGitHubAppIdentityVars forwards non-empty vars and omits empty ones', () => {
+  const resolved = resolveLocalGitHubAppIdentityVars(
+    {
+      GITHUB_APP_ID: '9999999',
+      GITHUB_APP_CLIENT_ID: 'Iv23test',
+      GITHUB_APP_SLUG: 'my-dev-app',
+      GITHUB_APP_BOT_USER_ID: '123456789',
+      GITHUB_LITE_APP_ID: '',
+      GITHUB_LITE_APP_SLUG: '   ',
+    },
+    {}
+  );
+
+  assert.deepEqual(resolved, {
+    GITHUB_APP_ID: '9999999',
+    GITHUB_APP_CLIENT_ID: 'Iv23test',
+    GITHUB_APP_SLUG: 'my-dev-app',
+    GITHUB_APP_BOT_USER_ID: '123456789',
+  });
 });

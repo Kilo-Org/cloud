@@ -73,8 +73,8 @@ async function insertFeatureUsage(userId: string, features: string[]): Promise<v
       FROM features
       RETURNING id
     )
-    INSERT INTO microdollar_usage_metadata (id, created_at, message_id, feature_id)
-    SELECT usage.id, ${USAGE_TIME}::timestamptz, usage.id::text, features.feature_id
+    INSERT INTO microdollar_usage_metadata (id, created_at, feature_id)
+    SELECT usage.id, ${USAGE_TIME}::timestamptz, features.feature_id
     FROM (SELECT id, row_number() OVER () AS n FROM usage) usage
     JOIN (SELECT feature_id, row_number() OVER () AS n FROM features) features USING (n)
   `);

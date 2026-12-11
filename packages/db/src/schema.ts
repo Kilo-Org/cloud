@@ -3292,11 +3292,6 @@ export const microdollar_usage_metadata = pgTable(
 
     id: uuid().notNull().primaryKey(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }),
-    /**
-     * OBSOLETE: no longer written; the upstream response id is archived in R2 instead. Drop it,
-     * with the view's column, once no deployed code writes it.
-     */
-    message_id: text(),
     http_user_agent_id: integer().references(() => http_user_agent.http_user_agent_id),
     http_ip_id: integer().references(() => http_ip.http_ip_id),
     vercel_ip_city_id: integer().references(() => vercel_ip_city.vercel_ip_city_id),
@@ -3577,8 +3572,6 @@ export const inference_region = pgTable(
 export const microdollar_usage_view = pgView('microdollar_usage_view', {
   id: uuid().notNull(),
   kilo_user_id: text().notNull(),
-  /** OBSOLETE: nothing reads it, and new rows have null. Drop it in a later migration. */
-  message_id: text(),
   cost: bigint({ mode: 'number' }).notNull(),
   input_tokens: bigint({ mode: 'number' }).notNull(),
   output_tokens: bigint({ mode: 'number' }).notNull(),
@@ -3626,7 +3619,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   SELECT
     mu.id,
     mu.kilo_user_id,
-    meta.message_id,
     mu.cost,
     mu.input_tokens,
     mu.output_tokens,

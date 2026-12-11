@@ -3284,6 +3284,13 @@
       "when": 1796982204204,
       "tag": "0468_usage_metadata_message_id_nullable",
       "breakpoints": true
+    },
+    {
+      "idx": 469,
+      "version": "7",
+      "when": 1796985309475,
+      "tag": "0469_drop_usage_metadata_message_id",
+      "breakpoints": true
     }
   ]
 }

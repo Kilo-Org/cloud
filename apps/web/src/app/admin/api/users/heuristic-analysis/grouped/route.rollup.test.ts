@@ -214,9 +214,7 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
     await db.insert(microdollar_usage_metadata).values(
       inserted.flatMap(({ id, created_at }, index) => {
         const featureId = featureIds[index % featureIds.length];
-        return featureId === null
-          ? []
-          : [{ id, created_at, message_id: id, feature_id: featureId }];
+        return featureId === null ? [] : [{ id, created_at, feature_id: featureId }];
       })
     );
     // The per-user daily totals the usage writer keeps alongside each row.

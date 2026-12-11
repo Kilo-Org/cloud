@@ -103,9 +103,7 @@ beforeEach(() => {
           throw new Error('Unexpected fixture lock');
         };
         return Object.assign(
-          Promise.resolve(
-            table === web_browser_continuations ? [{ count: pending ? 1 : 0 }] : []
-          ),
+          Promise.resolve(table === web_browser_continuations ? [{ count: pending ? 1 : 0 }] : []),
           {
             for: locked,
             orderBy: () => ({ for: locked }),

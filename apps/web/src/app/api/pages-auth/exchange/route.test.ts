@@ -309,10 +309,7 @@ describe('POST /api/pages-auth/exchange', () => {
         ['a domain-verified Google row', providerRows(['google', 'ada@kilo.test', 'kilo.test'])],
         ['an Anaconda row', providerRows(['anaconda', 'ada@kilo.test'])],
         ['an email row', providerRows(['email', 'ada@kilo.test'])],
-        [
-          'a row that differs only in case',
-          providerRows(['google', 'Ada@Kilo.TEST', 'kilo.test']),
-        ],
+        ['a row that differs only in case', providerRows(['google', 'Ada@Kilo.TEST', 'kilo.test'])],
         [
           'a verified row beside unverified ones',
           providerRows(['github', 'ada@kilo.test'], ['email', 'ada@kilo.test']),

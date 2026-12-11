@@ -203,8 +203,7 @@ export async function POST(request: Request): Promise<Response> {
           // on an already-ended handle, then finish through it and record the audit event.
           if (!revokeAllBrowsers || auth.credentialsRejected !== true) return refused();
           const handleSession = await readBrowserSession(setup, cookieHeader);
-          if (handleSession.status === 'unavailable')
-            return retry(handleSession.retryAfterSeconds);
+          if (handleSession.status === 'unavailable') return retry(handleSession.retryAfterSeconds);
           if (handleSession.status !== 'active') return refused();
           if (
             body.data.expectedUserId !== undefined &&

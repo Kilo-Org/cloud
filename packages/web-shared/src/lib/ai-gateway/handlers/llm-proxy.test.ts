@@ -2286,6 +2286,64 @@ describe('POST /api/v1/chat/completions request handling', () => {
     expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].isStreaming).toBe(true);
   });
 
+  it('sends a generateContent request under the v1beta API version Google SDKs default to', async () => {
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(
+        { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
+        undefined,
+        '/models/openai/gpt-4o:streamGenerateContent?alt=sse',
+        '/api/v1beta'
+      ) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request).toMatchObject({
+      kind: 'generate_content',
+      body: { model: 'openai/gpt-4o', stream: true },
+    });
+  });
+
+  it.each(['/api/v1', '/api/v1beta'])(
+    'refuses a generateContent path with a second API version under %s',
+    async prefix => {
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      const response = await handleLlmProxyRequest(
+        makeRequest(
+          { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
+          undefined,
+          '/v1beta/models/gemini-4-argon:generateContent',
+          prefix
+        ) as never
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: 'Invalid path',
+        error_type: 'invalid_path',
+        message: expect.stringContaining('/api/v1beta'),
+      });
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['/chat/completions', '/responses', '/messages'])(
+    'does not serve %s under /api/v1beta',
+    async path => {
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      const response = await handleLlmProxyRequest(
+        makeRequest(makeBody(), undefined, path, '/api/v1beta') as never
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error_type: 'invalid_path' });
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    }
+  );
+
   it('archives the routing decision under the id of the usage row it bills', async () => {
     const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
       '@kilocode/web-shared/lib/r2/create-client'

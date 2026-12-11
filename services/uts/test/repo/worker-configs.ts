@@ -222,6 +222,7 @@ const EnvironmentSchema = z.looseObject({
   workers_dev: z.boolean().optional(),
   logpush: z.boolean().optional(),
   route: RouteSchema.optional(),
+  routes: z.array(RouteSchema).optional(),
   placement: z
     .looseObject({ region: z.string().optional(), mode: z.string().optional() })
     .optional(),

@@ -1,7 +1,7 @@
 import 'server-only';
 import { headers } from 'next/headers';
 import { cloudAgentEntryTicketResource } from '@kilocode/uts-contracts';
-import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { TRPCError } from '@trpc/server';
 
@@ -59,7 +59,7 @@ export async function mintUtsEntryTicket(params: {
   ) {
     throw new EntryTicketRefusal(401, 'A live browser session is required');
   }
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (setup === null) throw new EntryTicketRefusal(503, 'Ticket issuance is unavailable');
 
   const { purpose } = params.target;

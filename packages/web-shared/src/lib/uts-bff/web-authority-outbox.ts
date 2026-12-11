@@ -266,27 +266,8 @@ export async function captureDeletedUserAuthority(
   actor: string
 ) {
   const event = { kind: 'revoke', subject, body: { actor, reason: 'account_deleted' } } as const;
-  if (webAuthorityEnabled()) {
-    await enqueue(tx, [event]);
-    return;
-  }
-  if (process.env.UTS_WEB_AUTHORITY_SCRUB !== 'on') return;
-  try {
-    await tx.transaction(savepoint => {
-      const outerSeen = readProxyRevokedInTx.get(tx);
-      if (outerSeen) readProxyRevokedInTx.set(savepoint, outerSeen);
-      return enqueue(savepoint, [event]);
-    });
-  } catch (error) {
-    const cause = error instanceof Error && error.cause ? error.cause : error;
-    if (typeof cause !== 'object' || cause === null || !('code' in cause) || cause.code !== '42P01')
-      throw error;
-    const { rows } = await tx.execute(sql`
-      SELECT to_regclass('web_uts_authority.uts_web_authority_versions') IS NULL
-        AND to_regclass('web_uts_authority.uts_web_authority_outbox') IS NULL AS absent
-    `);
-    if (rows[0]?.absent !== true) throw error;
-  }
+  if (!webAuthorityEnabled() && process.env.UTS_WEB_AUTHORITY_SCRUB !== 'on') return;
+  await enqueue(tx, [event]);
 }
 
 /**

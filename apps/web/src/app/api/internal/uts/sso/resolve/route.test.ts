@@ -3,12 +3,11 @@ import { inArray } from 'drizzle-orm';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { UtsSsoResolveResponseSchema } from '@kilocode/uts-contracts';
-import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
+import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
-  webStsDeployment: jest.fn(),
-  verifyServiceToken: jest.fn(),
+  verifyInternalServiceCall: jest.fn(),
 }));
 
 const mockWorkos = jest.fn();
@@ -47,7 +46,6 @@ const provider = {
 };
 
 const organizationIds: string[] = [];
-const grant = { workload: 'uts', caller: 'uts', scope: 'web:uts-sso.resolve' };
 const development = {
   environment: 'development',
   issuer: 'http://localhost:3000',
@@ -68,7 +66,7 @@ const callJson = async (body: object) => {
     body: await response.json(),
   };
 };
-const deployment = jest.mocked(webStsDeployment);
+const deployment = jest.mocked(verifyInternalServiceCall);
 
 function workosNotFound(): Error {
   return Object.assign(new Error('Not Found'), { status: 404 });
@@ -111,8 +109,7 @@ function resetProvider() {
 }
 
 beforeEach(() => {
-  jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
-  deployment.mockReset().mockResolvedValue(development);
+  deployment.mockReset().mockResolvedValue({ ok: true, deployment: development });
   mockWorkos.mockReset().mockResolvedValue(workosClient);
   mockGetConnection.mockReset();
   mockListConnections.mockReset();
@@ -638,7 +635,10 @@ describe('the connection branch', () => {
 
 describe('the route itself', () => {
   it('answers 503 without an STS deployment', async () => {
-    deployment.mockResolvedValue(null);
+    deployment.mockImplementationOnce(async (_request, _grants, body) => ({
+      ok: false,
+      response: Response.json(body, { status: 503, headers: { 'cache-control': 'no-store' } }),
+    }));
 
     const { status, cache, body } = await callJson({ kind: 'domain', domain: uniqueDomain() });
 

@@ -86,11 +86,16 @@ jest.mock('@kilocode/web-shared/lib/blacklist-domains-config', () => ({
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
   isBlockedTLD: async () => false,
 }));
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: jest.fn(),
-  endBrowserSession: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session');
+  const setup = jest.fn();
+  return {
+    ...actual,
+    browserSessionSetup: setup,
+    existingBrowserSessionSetup: () => setup(undefined, undefined, 'existing'),
+    endBrowserSession: jest.fn(),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-signin'),
   servesUtsBrowserSignIn: jest.fn(),

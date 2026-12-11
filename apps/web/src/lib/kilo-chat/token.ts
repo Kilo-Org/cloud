@@ -12,7 +12,7 @@ import {
 import { decodeJwt } from 'jose';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -98,7 +98,7 @@ async function mintBrowserServiceToken(
   const unavailable = isChat ? 'kilo_chat_token_unavailable' : 'event_service_token_unavailable';
   const denied = isChat ? 'kilo_chat_token_denied' : 'event_service_token_denied';
   // `existing`: a live UTS session can still be served, and minted for, while new issuance is off.
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (setup === null) return refused(503, unavailable);
 
   if (

@@ -33,14 +33,13 @@ import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { lookupSso } from '@/lib/organizations/workos-authority';
-import { verifyServiceToken } from '@/lib/internal-api-auth';
+import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
-  webStsDeployment: () => ({ environment: 'development', origin: 'http://localhost:3000' }),
-  verifyServiceToken: jest.fn(),
+  verifyInternalServiceCall: jest.fn(),
 }));
 const mockSend = jest.fn<Promise<AccountImportDelivery>, [WebMirrorImportRequest]>();
 const mockEmailReserved = jest.fn<Promise<boolean | null>, [string, string]>();
@@ -100,7 +99,12 @@ const users: string[] = [];
 const organizationIds: string[] = [];
 const initialSwitch = process.env.UTS_WEB_ACCOUNT_COPY;
 const initialBrowser = process.env.UTS_BROWSER_SESSIONS;
-const grant = { workload: 'uts', caller: 'uts', scope: 'web:uts-sign-in.resolve' };
+const admission = jest.mocked(verifyInternalServiceCall);
+const deployment = {
+  environment: 'development',
+  issuer: 'http://localhost:3000',
+  origin: 'http://localhost:3000',
+} as const;
 /** What a current Worker sends: the answers it understands and the client it authenticated with. */
 const workerHeaders = {
   'x-uts-resolve-capabilities': 'mailbox_unverified',
@@ -123,7 +127,7 @@ const call = (
 
 beforeEach(() => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
-  jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
+  admission.mockReset().mockResolvedValue({ ok: true, deployment });
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
   );
@@ -1134,11 +1138,8 @@ it('finds and enrolls a mixed-case primary with no normalized email', async () =
 
 it('requires service authorization and enables exact copy at browser cutover', async () => {
   const fixture = await seed('google');
-  jest.mocked(verifyServiceToken).mockResolvedValueOnce({
+  admission.mockResolvedValueOnce({
     ok: false,
-    status: 403,
-    error: 'insufficient_scope',
-    reason: 'scope',
     response: new Response(null, { status: 403 }),
   });
   expect((await call({ provider: 'google', subject: fixture.subject })).status).toBe(403);

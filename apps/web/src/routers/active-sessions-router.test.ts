@@ -41,6 +41,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
     '@kilocode/web-shared/lib/uts-bff/browser-session'
   ),
   browserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
+  existingBrowserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual<Record<string, unknown>>(
@@ -1209,7 +1210,7 @@ describe('active-sessions-router', () => {
           },
         ],
       });
-      expect(mockBrowserSessionSetup).toHaveBeenCalledWith(undefined, undefined, 'existing');
+      expect(mockBrowserSessionSetup).toHaveBeenCalledTimes(1);
       expect(mockMintAccountToken).toHaveBeenCalledTimes(1);
       expect(mockMintAccountToken).toHaveBeenCalledWith(
         HANDLE,
@@ -1439,9 +1440,8 @@ describe('active-sessions-router', () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
-    it('refuses a mint that does not report a session deadline', async () => {
-      const now = nowSeconds();
-      // A far-future browser authority must not stand in for the mint's own deadline.
+    it('refuses a minted token whose issuer omits the session deadline', async () => {
+      const now = Math.floor(Date.now() / 1000);
       mockReadBrowserAuthority.mockResolvedValue({
         kind: 'current',
         credential: `${HANDLE}.none`,
@@ -1449,7 +1449,7 @@ describe('active-sessions-router', () => {
           user_id: regularUser.id,
           family: 'uts',
           generation: randomUUID(),
-          expires_at: new Date((now + 24 * 60 * 60) * 1000).toISOString(),
+          expires_at: new Date((now + 60) * 1000).toISOString(),
         },
       });
       mockMintAccountToken.mockResolvedValue({

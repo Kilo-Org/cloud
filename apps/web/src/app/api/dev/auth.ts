@@ -8,8 +8,8 @@ import {
 } from '@kilocode/uts-contracts';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import {
-  browserSessionSetup,
   decodeBrowserSessionCookie,
+  existingBrowserSessionSetup,
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { primaryDatabaseWriteHost } from '@kilocode/web-shared/lib/drizzle';
@@ -47,7 +47,7 @@ export async function authorizeDevFixture(request: Request) {
       }
     );
   if (process.env.NODE_ENV !== 'development') return forbidden();
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (setup?.environment !== 'development' || !isAppOriginSubmission(setup, request))
     return forbidden();
   if (request.headers.has('authorization') || request.headers.has('dpop')) return stale();

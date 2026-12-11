@@ -15,6 +15,7 @@ import {
   browserSessionResponse,
   browserSessionSetup,
   endBrowserSession,
+  existingBrowserSessionSetup,
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -59,10 +60,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   const issuance = browserSessionSetup();
   const requireReauth = issuance === null;
   const setup =
-    issuance ??
-    (hasBrowserBinding(cookieHeader)
-      ? browserSessionSetup(undefined, undefined, 'existing')
-      : null);
+    issuance ?? (hasBrowserBinding(cookieHeader) ? existingBrowserSessionSetup() : null);
   if (setup === null) return browserSessionResponse({ status: 404 });
   if (!isAppOriginSubmission(setup, request) || request.headers.has('authorization')) {
     return browserSessionResponse({ status: 403 });

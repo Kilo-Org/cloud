@@ -5,8 +5,8 @@ import { z } from 'zod';
 import { KILO_WEB_CLIENT_ID, UtsAccessTokenClaimsSchema } from '@kilocode/uts-contracts';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import {
-  browserSessionSetup,
   decodeBrowserSessionCookie,
+  existingBrowserSessionSetup,
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -40,7 +40,7 @@ export async function POST(request: Request) {
     return failure(403, 'Native Remote credentials are only available to the local preview');
   }
 
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (setup?.environment !== 'development') return unavailable();
   if (!isAppOriginSubmission(setup, request)) return failure(403, 'Invalid preview origin');
   const orgParams = orgParamsSchema.safeParse(new URL(request.url).searchParams.getAll('org'));

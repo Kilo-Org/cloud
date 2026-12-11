@@ -7,7 +7,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -60,7 +60,7 @@ export async function mintBrowserResourceToken(
 ): Promise<BrowserResourceTokenMint> {
   const { user, webSessionId, cookieHeader, ...target } = input;
   // `existing`: a live session can be served while new browser sign-in issuance is off.
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (setup === null) {
     return refused('unavailable', 'resource_token_unavailable', DEFAULT_RETRY_AFTER_SECONDS);
   }
@@ -99,6 +99,12 @@ export async function mintBrowserResourceToken(
   if (claims !== undefined && claims.sid !== webSessionId) {
     return refused('no_session', 'uts_session_stale');
   }
+  // A rolled-back issuer that omits `session_deadline` gives no bound on the token's lifetime, so
+  // this mint refuses rather than trusting the session's own expiry alone.
+  const sessionDeadline = minted.value.sessionDeadline;
+  if (sessionDeadline === null) {
+    return refused('unavailable', 'resource_token_unavailable', DEFAULT_RETRY_AFTER_SECONDS);
+  }
   if (
     claims?.iss !== setup.issuer ||
     claims.env !== setup.environment ||
@@ -111,8 +117,7 @@ export async function mintBrowserResourceToken(
     claims.act !== undefined ||
     claims.req !== undefined ||
     claims.bot_user !== undefined ||
-    minted.value.sessionDeadline === null ||
-    claims.exp > minted.value.sessionDeadline
+    claims.exp > sessionDeadline
   ) {
     return refused('unavailable', 'resource_token_unavailable', DEFAULT_RETRY_AFTER_SECONDS);
   }

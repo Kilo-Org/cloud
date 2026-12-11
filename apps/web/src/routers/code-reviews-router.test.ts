@@ -22,7 +22,15 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
   const actual = jest.requireActual<typeof browserSessions>(
     '@kilocode/web-shared/lib/uts-bff/browser-session'
   );
-  return { ...actual, browserSessionSetup: jest.fn(actual.browserSessionSetup) };
+  const setup = jest.fn(actual.browserSessionSetup);
+  return {
+    ...actual,
+    browserSessionSetup: setup,
+    existingBrowserSessionSetup: (
+      runtime?: Parameters<typeof actual.browserSessionSetup>[0],
+      fetchImpl?: Parameters<typeof actual.browserSessionSetup>[1]
+    ) => setup(runtime, fetchImpl, 'existing'),
+  };
 });
 
 jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({

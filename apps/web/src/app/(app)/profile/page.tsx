@@ -7,7 +7,10 @@ import { getCustomerInfo } from '@kilocode/web-shared/lib/customerInfo';
 import { DevNukeAccountButton } from '@/components/dev/DevNukeAccountButton';
 import { DevConsumeCreditsButton } from '@/components/dev/DevConsumeCreditsButton';
 import { DevAddCreditsButton } from '@/components/dev/DevAddCreditsButton';
-import { getUserFromSessionForCredentialIssuanceOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import {
+  getUserFromSessionForCredentialIssuance,
+  getUserFromSessionForCredentialIssuanceOrRedirect,
+} from '@kilocode/web-shared/lib/user/server';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getOAuthDisplayNames } from '@/lib/user';
 import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
@@ -43,8 +46,14 @@ import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
 export default async function ProfilePage({ searchParams }: AppPageProps) {
-  const user = await getUserFromSessionForCredentialIssuanceOrRedirect('/users/sign_in');
-  const sessionRef = await getCredentialCardReference(user.id);
+  // One read answers both the account and the credential card's session facts. A request without
+  // a session keeps the redirect that helper owns (bearer, retired cookie, blocked or absent).
+  const auth = await getUserFromSessionForCredentialIssuance();
+  const user =
+    auth.user ?? (await getUserFromSessionForCredentialIssuanceOrRedirect('/users/sign_in'));
+  // A failed auth read must not answer for the session: only a resolved user's own auth does, so
+  // a fallback-recovered user gets a fresh reference instead of a null one.
+  const sessionRef = await getCredentialCardReference(user.id, auth.user ? auth : undefined);
   // D54: released clients still read the legacy profile key, and a user needs self-service reset
   // to invalidate one that leaked. It stays available beside the UTS credential card.
   const legacyKiloToken = await generateApiToken(user, undefined, {

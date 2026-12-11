@@ -9,7 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { isSpeculativeHeaders } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { SignInForm } from '@/components/auth/SignInForm';
 import { UtsSignInButton } from '@/components/auth/UtsSignInButton';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
@@ -74,8 +74,8 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
     // A signed-in browser returns to the app; `?uts=1` is a reauth opt-in, not a new identity.
     if (state.status === 'signed_in') redirect(callbackPath);
   }
-  const entry = await utsSignInEntry(cookieHeader, params.uts === '1');
-  if (entry.surface === 'nextauth') {
+  const surface = servesUtsBrowserSignIn();
+  if (!surface) {
     return (
       <div className="flex flex-col items-center">
         <SignInForm

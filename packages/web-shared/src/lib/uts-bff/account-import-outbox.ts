@@ -18,7 +18,7 @@ import {
 } from './account-import-config';
 import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
 import { webCopySubject } from './account-import-marker';
-import type { SourceRefusal } from './account-import-source';
+import type { SourceRefusal } from './account-snapshot';
 
 const pending = sql`${outbox.status} = 'pending'`;
 const refused = sql`${outbox.status} = 'refused'`;

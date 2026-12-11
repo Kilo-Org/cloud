@@ -460,23 +460,45 @@ function normalizeGenerateContentToolCallIds(
   }
 }
 
+/** Replaces every string containing NUL in a tool result object, at any depth up to a bound. */
+function sanitizeBinaryStrings(value: Record<string, unknown> | unknown[], depth: number): boolean {
+  if (depth > 32) return false;
+  let replaced = false;
+  const entries: [string | number, unknown][] = Array.isArray(value)
+    ? value.map((item, index) => [index, item])
+    : Object.entries(value);
+  for (const [key, item] of entries) {
+    if (typeof item === 'string') {
+      if (!containsNul(item)) continue;
+      Reflect.set(value, key, BINARY_DATA_REPLACEMENT);
+      replaced = true;
+    } else if (typeof item === 'object' && item !== null) {
+      replaced = sanitizeBinaryStrings(item as Record<string, unknown>, depth + 1) || replaced;
+    }
+  }
+  return replaced;
+}
+
 /**
  * A Gemini function response names its function itself, and carries the result as an arbitrary
- * object; only a string `output` or `content`, the fields function results commonly use, is
- * replaced.
+ * object, so every string in it that contains NUL is replaced, as are text result parts.
  */
 function sanitizeGenerateContentToolResults(body: GatewayGenerateContentRequest): void {
   for (const content of body.contents ?? []) {
     for (const part of content.parts ?? []) {
       const functionResponse = part.functionResponse;
-      if (functionResponse?.name !== SANITIZED_TOOL_NAME || !functionResponse.response) continue;
-      const response = functionResponse.response;
-      for (const key of ['output', 'content']) {
-        const value = response[key];
-        if (typeof value === 'string' && containsNul(value)) {
-          console.warn('[sanitizeBinaryToolResults] replacing generate_content functionResponse');
-          response[key] = BINARY_DATA_REPLACEMENT;
+      if (functionResponse?.name !== SANITIZED_TOOL_NAME) continue;
+      let replaced = functionResponse.response
+        ? sanitizeBinaryStrings(functionResponse.response, 0)
+        : false;
+      for (const resultPart of functionResponse.parts ?? []) {
+        if (typeof resultPart.text === 'string' && containsNul(resultPart.text)) {
+          resultPart.text = BINARY_DATA_REPLACEMENT;
+          replaced = true;
         }
+      }
+      if (replaced) {
+        console.warn('[sanitizeBinaryToolResults] replacing generate_content functionResponse');
       }
     }
   }

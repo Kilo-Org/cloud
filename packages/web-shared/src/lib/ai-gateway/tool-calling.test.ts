@@ -987,6 +987,19 @@ describe('sanitizeBinaryToolResults', () => {
       }
     );
 
+    it('should replace NUL strings at any depth and in text result parts', () => {
+      const request = createGenerateContentRequest({ result: { lines: ['ok', 'bin\0ary'] } });
+      const functionResponse = request.body.contents?.[1].parts?.[0].functionResponse;
+      if (functionResponse) functionResponse.parts = [{ text: 'bin\0ary' }, { text: 'ok' }];
+
+      sanitizeBinaryToolResults(request);
+
+      expect(functionResponse).toMatchObject({
+        response: { result: { lines: ['ok', EXPECTED_REPLACEMENT] } },
+        parts: [{ text: EXPECTED_REPLACEMENT }, { text: 'ok' }],
+      });
+    });
+
     it('should keep clean read results and results of other functions', () => {
       const clean = createGenerateContentRequest({ output: 'clean output' });
       const other = createGenerateContentRequest({ output: 'binary\0data' }, 'execute_command');

@@ -117,6 +117,48 @@ describe('getByokPrivateModelRoute', () => {
       });
     });
 
+    it('sends Gemini generateContent to the base URL with the upstream model id', () => {
+      const definition = standard({
+        api_kinds: ['chat_completions', 'generate_content'],
+        client_api: 'chat_completions',
+        models: [
+          { id: 'a', internal_id: 'gemini-2.5-flash', ...SIZE },
+          {
+            id: 'b',
+            internal_id: 'publishers/google/models/gemini-2.5-pro',
+            ...SIZE,
+          },
+        ],
+      });
+
+      expect(routeOf(definition, 0)).toMatchObject({
+        baseUrl: 'https://llm.acme.example/v1',
+        requestFormat: 'standard',
+        apiKinds: ['chat_completions', 'generate_content'],
+        clientApiKind: 'chat_completions',
+        generateContent: {
+          baseUrl: 'https://llm.acme.example/v1',
+          model: 'gemini-2.5-flash',
+        },
+      });
+      expect(routeOf(definition, 1).generateContent).toEqual({
+        baseUrl: 'https://llm.acme.example/v1',
+        model: 'publishers/google/models/gemini-2.5-pro',
+      });
+      expect(getByokPrivateModelBaseUrls(definition)).toEqual(['https://llm.acme.example/v1']);
+    });
+
+    it.each([
+      [['chat_completions']],
+      [['chat_completions', 'responses']],
+      [['messages', 'chat_completions']],
+    ] as const)('does not serve generateContent over %j', api_kinds => {
+      const route = routeOf(standard({ api_kinds: [...api_kinds], client_api: api_kinds[0] }));
+
+      expect(route.apiKinds).not.toContain('generate_content');
+      expect(route.generateContent).toBeNull();
+    });
+
     it('sends a provider that turns the API path off to its full request URL', () => {
       expect(
         routeOf(standard({ disable_url_suffix: true, api_kinds: ['responses'] }))

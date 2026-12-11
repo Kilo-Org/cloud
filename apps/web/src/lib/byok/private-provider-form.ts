@@ -33,6 +33,7 @@ import type {
 } from '@/lib/byok/private-provider-form-types';
 import {
   DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT,
+  getClientApiKinds,
   getModelBedrockEndpoint,
   getModelVertexFamily,
   sendsPromptCacheKeyOver,
@@ -482,12 +483,13 @@ function toConnection(
     case 'standard': {
       const apiKinds = form.api_kinds;
       const chatCompletions = apiKinds.includes('chat_completions');
+      const clientApiKinds = getClientApiKinds(apiKinds);
       return {
         ...common,
         base_url: form.base_url.trim(),
         api_kinds: apiKinds,
         // The client API only shows when there is a choice.
-        client_api: apiKinds.length === 1 ? apiKinds[0] : form.client_api,
+        client_api: clientApiKinds.length === 1 ? clientApiKinds[0] : form.client_api,
         disable_url_suffix: form.disable_url_suffix,
         reasoning_format: chatCompletions
           ? form.reasoning_format

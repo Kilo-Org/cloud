@@ -3493,7 +3493,16 @@ export const ReasoningDetailsTransformSchema = z.enum(ReasoningDetailsTransform)
 
 export type ReasoningDetailsTransform = z.infer<typeof ReasoningDetailsTransformSchema>;
 
-export const CustomLlmApiKindSchema = z.enum(['chat_completions', 'messages', 'responses']);
+/**
+ * Every gateway API. Kilo clients do not call Gemini's `generate_content`, so it is never the API
+ * clients use, only one more an upstream serves.
+ */
+export const CustomLlmApiKindSchema = z.enum([
+  'chat_completions',
+  'messages',
+  'responses',
+  'generate_content',
+]);
 
 export type CustomLlmApiKind = z.infer<typeof CustomLlmApiKindSchema>;
 
@@ -3856,7 +3865,8 @@ export const ByokPrivateProviderBaseUrlSchema = z
  * How a private provider's requests are built. The type follows the upstream's protocol, not its
  * vendor: vendor differences are explicit settings.
  * - `standard`: a base URL that serves OpenAI's Chat Completions or Responses API or Anthropic's
- *   Messages API, such as OpenAI, Anthropic, Mistral, Azure OpenAI's v1 endpoint or a gateway.
+ *   Messages API, such as OpenAI, Anthropic, Mistral, Azure OpenAI's v1 endpoint or a gateway, and
+ *   optionally Gemini's `generateContent` API.
  * - `bedrock`: Amazon Bedrock in one region; each model picks the Bedrock endpoint it is served by.
  * - `vertex`: Google Vertex AI in one project and location; each model picks its model family.
  */
@@ -4005,7 +4015,10 @@ const ByokPrivateProviderCommonFields = {
 export const ByokPrivateProviderConnectionSchemas = {
   /**
    * Requests go to the base URL plus `/chat/completions`, `/messages` or `/responses`, with the
-   * upstream model id as `model`, or to the base URL itself with `disable_url_suffix`.
+   * upstream model id as `model`, or to the base URL itself with `disable_url_suffix`. Gemini
+   * `generateContent` requests go to `<base URL>/models/<upstream model id>:generateContent`, or
+   * `<base URL>/<upstream model id>:generateContent` for an id with a slash, such as
+   * `publishers/google/models/<model>` under a Vertex AI location.
    */
   standard: z.object({
     type: z.literal('standard'),
@@ -4121,6 +4134,30 @@ export const ByokPrivateProviderDefinitionSchema =
       const apiKinds: readonly CustomLlmApiKind[] = definition.api_kinds;
       if (new Set(apiKinds).size !== apiKinds.length) {
         ctx.addIssue({ code: 'custom', path: ['api_kinds'], message: 'Duplicate supported API' });
+      }
+      if (apiKinds.every(apiKind => apiKind === 'generate_content')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['api_kinds'],
+          message:
+            'Kilo clients do not call Gemini generateContent; select another supported API too',
+        });
+      } else if (definition.client_api === 'generate_content') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['client_api'],
+          message: 'Kilo clients do not call Gemini generateContent; choose another client API',
+        });
+      }
+      if (apiKinds.includes('generate_content')) {
+        // The gateway sends generateContent requests without a query, and its path names the model.
+        if (definition.base_url.includes('?')) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['base_url'],
+            message: 'Gemini generateContent needs a base URL without a query',
+          });
+        }
       }
       if (!apiKinds.includes(definition.client_api)) {
         ctx.addIssue({
@@ -4316,6 +4353,23 @@ export const CustomLlmDefinitionSchema = z
         path: ['api_kinds'],
         message: `api_kinds must include ${clientApiKind}, the API clients use for this ai_sdk_provider`,
       });
+    }
+    if (definition.api_kinds?.includes('generate_content')) {
+      // generateContent names the model and the streaming mode in the request path.
+      if (definition.internal_id === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['internal_id'],
+          message: 'api_kinds with generate_content needs internal_id, the upstream model',
+        });
+      }
+      if (definition.disable_url_suffix) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['disable_url_suffix'],
+          message: 'api_kinds with generate_content cannot use disable_url_suffix',
+        });
+      }
     }
     if (definition.may_train_on_prompts !== undefined && !definition.pricing) {
       ctx.addIssue({

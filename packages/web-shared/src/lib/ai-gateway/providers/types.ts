@@ -5,7 +5,9 @@ import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detec
 import type { OpenAiChatGptOwner } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import type { ClaudeBillingOwner } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
+  CustomLlmApiKindSchema,
   ReasoningDetailsTransform,
+  type CustomLlmApiKind,
   type CustomLlmAwsBedrockCredentials,
   type GatewayAiSdkProvider,
   type DirectByokModel,
@@ -53,14 +55,9 @@ export type TransformRequestContext = {
   session_id: string | null;
 };
 
-export type GatewayChatApiKind = GatewayRequest['kind'];
+export type GatewayChatApiKind = CustomLlmApiKind;
 
-export const GatewayChatApiKindSchema = z.enum([
-  'chat_completions',
-  'responses',
-  'messages',
-  'generate_content',
-]) satisfies z.ZodType<GatewayChatApiKind>;
+export const GatewayChatApiKindSchema = CustomLlmApiKindSchema;
 
 /**
  * The `opencode.ai_sdk_provider` that tells clients to use each API. Clients that do not know a

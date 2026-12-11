@@ -1,9 +1,9 @@
 'use client';
 
 import type {
+  CustomLlmApiKind,
   ByokPrivateProviderConnection,
   ByokPrivateProviderType,
-  CustomLlmApiKind,
 } from '@kilocode/db/schema-types';
 import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/api-path';
 import { getByokPrivateProviderBaseUrls } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
@@ -26,6 +26,7 @@ const API_PATHS = {
   chat_completions: '/chat/completions',
   messages: '/messages',
   responses: '/responses',
+  generate_content: '/models/<model ID>:generateContent',
 } as const satisfies Record<CustomLlmApiKind, string>;
 
 const TYPE_OPTIONS = PRIVATE_PROVIDER_TYPES.map(value => ({
@@ -227,6 +228,15 @@ export function ConnectionFields({
               A full request URL serves one API. Select exactly one, or turn the full request URL
               off under Advanced.
             </FieldWarning>
+          ) : null}
+          {form.api_kinds.length > 0 &&
+          form.api_kinds.every(apiKind => apiKind === 'generate_content') ? (
+            <FieldWarning>
+              Kilo clients do not call Gemini generateContent. Select another supported API too.
+            </FieldWarning>
+          ) : null}
+          {form.api_kinds.includes('generate_content') && form.base_url.includes('?') ? (
+            <FieldWarning>Gemini generateContent needs a base URL without a query.</FieldWarning>
           ) : null}
         </div>
       ) : null}

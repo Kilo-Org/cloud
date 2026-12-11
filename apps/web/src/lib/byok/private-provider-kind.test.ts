@@ -18,6 +18,8 @@ import {
   countModelOverrides,
   credentialsTypeForType,
   formatTokenCount,
+  getClientApiKinds,
+  getExtraHeaderNames,
   getModelApiKinds,
   getModelFieldVisibility,
   getProviderFieldVisibility,
@@ -85,6 +87,30 @@ describe('withApiKinds', () => {
     expect(withApiKinds(form, ['chat_completions']).client_api).toBe('chat_completions');
     expect(withApiKinds(form, ['responses', 'chat_completions']).client_api).toBe('responses');
   });
+
+  test('never picks Gemini generateContent as the client API', () => {
+    const form = formOf('standard', {
+      api_kinds: ['generate_content', 'messages'],
+      client_api: 'messages',
+    });
+
+    const withGenerateContent = withApiKinds(form, ['generate_content', 'chat_completions']);
+    expect(withGenerateContent.api_kinds).toEqual(['generate_content', 'chat_completions']);
+    expect(withGenerateContent.client_api).toBe('chat_completions');
+    expect(withApiKinds(form, ['messages', 'generate_content']).client_api).toBe('messages');
+    // Nothing a client can call: the client API stays as it was.
+    expect(withApiKinds(form, ['generate_content']).client_api).toBe('messages');
+  });
+});
+
+describe('getClientApiKinds', () => {
+  test('leaves out Gemini generateContent', () => {
+    expect(
+      getClientApiKinds(['chat_completions', 'generate_content', 'messages', 'responses'])
+    ).toEqual(['chat_completions', 'messages', 'responses']);
+    expect(getClientApiKinds(['generate_content'])).toEqual([]);
+    expect(getClientApiKinds([])).toEqual([]);
+  });
 });
 
 describe('getProviderFieldVisibility', () => {
@@ -122,6 +148,7 @@ describe('getProviderFieldVisibility', () => {
       'chat_completions',
       'messages',
       'responses',
+      'generate_content',
     ]);
   });
 
@@ -154,6 +181,41 @@ describe('getProviderFieldVisibility', () => {
       promptCacheKey: false,
       maxCompletionTokens: false,
     });
+  });
+
+  test('lets the user choose a client API only among the APIs clients call', () => {
+    const visibility = (api_kinds: PrivateProviderForm['api_kinds']) => {
+      const visible = getProviderFieldVisibility(formOf('standard', { api_kinds }));
+      return {
+        clientApi: visible.clientApi,
+        reasoningFormat: visible.reasoningFormat,
+        promptCacheKey: visible.promptCacheKey,
+        maxCompletionTokens: visible.maxCompletionTokens,
+      };
+    };
+
+    expect(visibility(['chat_completions', 'generate_content'])).toEqual({
+      clientApi: false,
+      reasoningFormat: true,
+      promptCacheKey: true,
+      maxCompletionTokens: true,
+    });
+    expect(visibility(['messages', 'generate_content'])).toMatchObject({
+      clientApi: false,
+      promptCacheKey: false,
+    });
+    expect(visibility(['chat_completions', 'responses', 'generate_content']).clientApi).toBe(true);
+  });
+
+  test('offers the OpenAI extra headers to the OpenAI APIs only', () => {
+    expect(getExtraHeaderNames('standard', ['generate_content'])).not.toContain('openai-beta');
+    expect(getExtraHeaderNames('standard', ['messages', 'generate_content'])).not.toContain(
+      'openai-beta'
+    );
+    expect(getExtraHeaderNames('standard', ['chat_completions', 'generate_content'])).toContain(
+      'openai-beta'
+    );
+    expect(getExtraHeaderNames('standard', ['responses'])).toContain('openai-beta');
   });
 
   test('offers a credentials type choice only where there is one', () => {
@@ -334,6 +396,15 @@ describe('counting settings', () => {
         })
       )
     ).toBe(0);
+    // The client API is no choice when only one API is one clients call.
+    expect(
+      countAdvancedProviderSettings(
+        formOf('standard', {
+          api_kinds: ['messages', 'generate_content'],
+          client_api: 'messages',
+        })
+      )
+    ).toBe(0);
     // Hidden settings do not count.
     expect(
       countAdvancedProviderSettings(
@@ -361,6 +432,8 @@ describe('sendsPromptCacheKeyOver', () => {
     expect(sendsPromptCacheKeyOver(['messages', 'responses'])).toBe(true);
     expect(sendsPromptCacheKeyOver(['chat_completions'])).toBe(true);
     expect(sendsPromptCacheKeyOver(['messages'])).toBe(false);
+    expect(sendsPromptCacheKeyOver(['messages', 'generate_content'])).toBe(false);
+    expect(sendsPromptCacheKeyOver(['chat_completions', 'generate_content'])).toBe(true);
   });
 });
 

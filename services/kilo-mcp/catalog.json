@@ -4177,7 +4177,8 @@
                     "enum": [
                       "chat_completions",
                       "messages",
-                      "responses"
+                      "responses",
+                      "generate_content"
                     ]
                   }
                 },
@@ -4186,7 +4187,8 @@
                   "enum": [
                     "chat_completions",
                     "messages",
-                    "responses"
+                    "responses",
+                    "generate_content"
                   ]
                 },
                 "disable_url_suffix": {
@@ -5286,7 +5288,8 @@
                     "enum": [
                       "chat_completions",
                       "messages",
-                      "responses"
+                      "responses",
+                      "generate_content"
                     ]
                   }
                 },
@@ -5295,7 +5298,8 @@
                   "enum": [
                     "chat_completions",
                     "messages",
-                    "responses"
+                    "responses",
+                    "generate_content"
                   ]
                 },
                 "disable_url_suffix": {
@@ -5618,8 +5622,8 @@
           "type": "string",
           "enum": [
             "chat_completions",
-            "responses",
             "messages",
+            "responses",
             "generate_content"
           ]
         }
@@ -5920,7 +5924,8 @@
                     "enum": [
                       "chat_completions",
                       "messages",
-                      "responses"
+                      "responses",
+                      "generate_content"
                     ]
                   }
                 },
@@ -5929,7 +5934,8 @@
                   "enum": [
                     "chat_completions",
                     "messages",
-                    "responses"
+                    "responses",
+                    "generate_content"
                   ]
                 },
                 "disable_url_suffix": {

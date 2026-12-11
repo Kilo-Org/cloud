@@ -232,6 +232,43 @@ describe('buildPrivateProviderDefinition', () => {
     });
   });
 
+  test('saves the only API clients call as the client API next to Gemini generateContent', () => {
+    for (const [api_kinds, client_api] of [
+      [['chat_completions', 'generate_content'], 'chat_completions'],
+      [['generate_content', 'messages'], 'messages'],
+      [['responses', 'generate_content'], 'responses'],
+    ] as const) {
+      const definition = build({
+        ...filledForm(),
+        api_kinds: [...api_kinds],
+        client_api: 'messages',
+      });
+      expect(definition.success && definition.data).toMatchObject({
+        api_kinds,
+        client_api,
+      });
+    }
+
+    const choice = build({
+      ...filledForm(),
+      api_kinds: ['chat_completions', 'responses', 'generate_content'],
+      client_api: 'responses',
+    });
+    expect(choice.success && choice.data).toMatchObject({
+      client_api: 'responses',
+    });
+  });
+
+  test('refuses Gemini generateContent alone', () => {
+    const definition = build({
+      ...filledForm(),
+      api_kinds: ['generate_content'],
+      client_api: 'chat_completions',
+    });
+
+    expect(definition.success).toBe(false);
+  });
+
   test('saves the endpoint or family the upstream id suggests when the model has none', () => {
     const models = [
       toPrivateModelRow({

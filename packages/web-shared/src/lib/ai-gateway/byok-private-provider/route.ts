@@ -21,7 +21,7 @@ import type {
 /**
  * How requests reach the upstream.
  * - `standard`: the base URL plus `/chat/completions`, `/messages` or `/responses`, with the
- *   upstream model id as `model` in the body.
+ *   upstream model id as `model` in the body, or plus the model's `generateContent` path.
  * - `full-url`: the base URL itself, for a provider that serves one API there.
  * - `vertex-anthropic`, `vertex-mistral`: Vertex AI's `rawPredict` URLs of Claude and Mistral
  *   models, `<base URL>/publishers/<anthropic|mistralai>/models/<upstream model id>:rawPredict`,
@@ -137,7 +137,9 @@ function getRouteConnection(
         sendPromptCacheKey: definition.send_prompt_cache_key,
         renameMaxTokens: definition.send_max_completion_tokens,
         dropsReasoning: skipsReasoning,
-        generateContent: null,
+        generateContent: definition.api_kinds.includes('generate_content')
+          ? { baseUrl: definition.base_url, model: model.internal_id }
+          : null,
       };
     }
     case 'bedrock': {

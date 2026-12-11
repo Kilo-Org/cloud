@@ -451,6 +451,88 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       expect(result.data).toMatchObject({ api_kinds, client_api });
     });
 
+    describe('Gemini generateContent', () => {
+      it('accepts it next to an API Kilo clients call', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({
+            api_kinds: ['chat_completions', 'generate_content'],
+            client_api: 'chat_completions',
+          })
+        );
+
+        expect(result.error).toBeUndefined();
+        expect(result.data).toMatchObject({
+          api_kinds: ['chat_completions', 'generate_content'],
+          client_api: 'chat_completions',
+        });
+      });
+
+      it('rejects it as the only supported API', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({
+            api_kinds: ['generate_content'],
+            client_api: 'chat_completions',
+          })
+        );
+
+        expect(result.error?.issues).toContainEqual(
+          expect.objectContaining({
+            path: ['api_kinds'],
+            message:
+              'Kilo clients do not call Gemini generateContent; select another supported API too',
+          })
+        );
+      });
+
+      it('rejects it as the client API', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({
+            api_kinds: ['chat_completions', 'generate_content'],
+            client_api: 'generate_content',
+          })
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.error?.issues).toContainEqual(
+          expect.objectContaining({ path: ['client_api'] })
+        );
+      });
+
+      it('rejects a base URL with a query', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({
+            base_url: 'https://llm.acme.example/v1beta?key=abc',
+            api_kinds: ['chat_completions', 'generate_content'],
+          })
+        );
+
+        expect(result.error?.issues).toContainEqual(
+          expect.objectContaining({
+            path: ['base_url'],
+            message: 'Gemini generateContent needs a base URL without a query',
+          })
+        );
+      });
+
+      it('accepts a base URL with a query for the other APIs', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({
+            base_url: 'https://llm.acme.example/v1?api-version=preview',
+          })
+        );
+
+        expect(result.error).toBeUndefined();
+      });
+
+      it('keeps the Bedrock and Vertex providers off generateContent as a stored API', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          bedrockDefinition({ api_kinds: ['generate_content'] })
+        );
+
+        expect(result.data).not.toHaveProperty('api_kinds');
+      });
+    });
+
     it('rejects an empty list of supported APIs', () => {
       expect(
         ByokPrivateProviderDefinitionSchema.safeParse(definition({ api_kinds: [] })).success
@@ -1199,6 +1281,44 @@ describe('CustomLlmDefinitionSchema partner', () => {
 
   it('keeps accepting a definition without a partner or pricing', () => {
     expect(CustomLlmDefinitionSchema.safeParse(baseDefinition).success).toBe(true);
+  });
+});
+
+describe('CustomLlmDefinitionSchema generate_content', () => {
+  const baseDefinition = {
+    internal_id: 'gemini-2.5-flash',
+    display_name: 'Gemini',
+    context_length: 1_000_000,
+    max_completion_tokens: 65_536,
+    base_url: 'https://llm.example.com/v1beta',
+  };
+
+  function issuePaths(definition: Record<string, unknown>) {
+    const result = CustomLlmDefinitionSchema.safeParse({ ...baseDefinition, ...definition });
+    return result.success ? null : result.error.issues.map(issue => issue.path.join('.'));
+  }
+
+  it('accepts generate_content next to the API clients use', () => {
+    expect(issuePaths({ api_kinds: ['chat_completions', 'generate_content'] })).toBeNull();
+  });
+
+  it('requires the API clients use', () => {
+    expect(issuePaths({ api_kinds: ['generate_content'] })).toEqual(['api_kinds']);
+  });
+
+  it('requires internal_id, which names the model in the request path', () => {
+    expect(
+      issuePaths({ internal_id: undefined, api_kinds: ['chat_completions', 'generate_content'] })
+    ).toEqual(['internal_id']);
+  });
+
+  it('refuses disable_url_suffix', () => {
+    expect(
+      issuePaths({
+        disable_url_suffix: true,
+        api_kinds: ['chat_completions', 'generate_content'],
+      })
+    ).toEqual(['disable_url_suffix']);
   });
 });
 

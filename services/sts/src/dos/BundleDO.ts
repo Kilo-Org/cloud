@@ -70,6 +70,8 @@ const DELIVERED_KEY_BACKFILL_SLICES_PER_ALARM = 20;
 const DELIVERED_KEY_BACKFILL_RETRY_MS = 1_000;
 const DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS = RELAY_RETRY_MS;
 const RELAY_NEXT_AT_KEY = 'audit-relay-next-at';
+const BACKFILL_PENDING_KEY = 'delivered-key-backfill-pending';
+
 const BundleKeysSchema = z.strictObject({
   sealKey: z.string().min(1),
   etagKey: z.string().min(1),
@@ -117,6 +119,7 @@ export class BundleDO extends DurableObject<Env> {
           DELIVERED_KEY_BACKFILL_ROWS
         );
         if (!done) {
+          this.ctx.storage.kv.put(BACKFILL_PENDING_KEY, true);
           const now = Date.now();
           if (
             this.#audit.unrelayedCount() > 0 &&
@@ -125,6 +128,8 @@ export class BundleDO extends DurableObject<Env> {
             this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, now + RELAY_DELAY_MS);
           }
           await scheduleAlarmAt(this.ctx.storage, now + DELIVERED_KEY_BACKFILL_RETRY_MS);
+        } else {
+          this.ctx.storage.kv.delete(BACKFILL_PENDING_KEY);
         }
       } catch (error) {
         console.warn('sts: delivered-key backfill failed; the alarm retries it', {
@@ -383,6 +388,8 @@ export class BundleDO extends DurableObject<Env> {
         );
       }
       backfillState = result.done ? 'done' : 'more';
+      if (backfillState === 'done') this.ctx.storage.kv.delete(BACKFILL_PENDING_KEY);
+      else this.ctx.storage.kv.put(BACKFILL_PENDING_KEY, true);
     } catch (error) {
       backfillState = 'failed';
       console.warn('sts: delivered-key backfill failed; the alarm retries it', {
@@ -692,7 +699,14 @@ export class BundleDO extends DurableObject<Env> {
 
   async #scheduleRelay(): Promise<void> {
     try {
-      await scheduleAlarmAt(this.ctx.storage, Date.now() + RELAY_DELAY_MS);
+      const now = Date.now();
+      if (
+        this.ctx.storage.kv.get<boolean>(BACKFILL_PENDING_KEY) === true &&
+        this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY) === undefined
+      ) {
+        this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, now + RELAY_DELAY_MS);
+      }
+      await scheduleAlarmAt(this.ctx.storage, now + RELAY_DELAY_MS);
     } catch (error) {
       // The row is committed; the next delivery or alarm relays it.
       console.warn('sts: relay alarm could not be set', { reason: errorName(error) });

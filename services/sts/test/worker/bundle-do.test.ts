@@ -1545,7 +1545,7 @@ describe('bundle delivered key index (B2-M01)', () => {
     });
   });
 
-  it('does not store the 6-hour audit prune deadline as a relay fence when backfill continues on a relayed log', async () => {
+  it('does not store the 6-hour audit prune deadline as a relay fence and preserves the 30s initial relay delay during backfill', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
     await read(stub);
@@ -1561,13 +1561,31 @@ describe('bundle delivered key index (B2-M01)', () => {
         );
         await instance.alarm();
         expect(state.storage.kv.get<number>('audit-relay-next-at')).toBeUndefined();
+        expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBe(true);
       } finally {
         relaySpy.mockRestore();
         backfillSpy.mockRestore();
       }
     });
-    // A fresh delivery must still be relayed on the next alarm, not deferred for 6 hours.
+    // A fresh delivery while backfill is pending sets a ~30s initial relay fence (never 6h) so the
+    // next 1s backfill wake does not bypass RELAY_DELAY_MS.
+    const beforeRead = Date.now();
     await read(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      const fence = state.storage.kv.get<number>('audit-relay-next-at');
+      expect(fence).toBeDefined();
+      expect(fence! - beforeRead).toBeGreaterThanOrEqual(25_000);
+      expect(fence! - beforeRead).toBeLessThan(60_000);
+      const relaySpy = vi.spyOn(AuditLog.prototype, 'relay');
+      try {
+        await instance.alarm();
+        expect(relaySpy).not.toHaveBeenCalled();
+        // Once the 30s relay delay expires, the next alarm relays the fresh row immediately.
+        state.storage.kv.put('audit-relay-next-at', Date.now() - 1);
+      } finally {
+        relaySpy.mockRestore();
+      }
+    });
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     await runInDurableObject(stub, (_instance, state) => {
       expect(

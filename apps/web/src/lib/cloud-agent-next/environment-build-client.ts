@@ -164,6 +164,7 @@ export async function environmentBuildClientFor(
     cancel: input => call(async () => (await customer()).cancelEnvironmentBuild(input)),
     environmentDeleted: environmentId =>
       call(async () => (await customer()).notifyEnvironmentDeleted({ environmentId })),
-    networkSecretPins: input => call(async () => (await customer()).getEnvironmentNetworkSecretPins(input)),
+    networkSecretPins: input =>
+      call(async () => (await customer()).getEnvironmentNetworkSecretPins(input)),
   };
 }

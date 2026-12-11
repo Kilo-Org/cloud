@@ -377,9 +377,7 @@ export const INTERNAL_READ_PROXY_AUDIT_STREAMS = {
     `internal-read-proxy:${environment}:query:${shard}`,
 } as const;
 
-const LEDGER_STREAM_RE = new RegExp(
-  `^ledger:(${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')})$`
-);
+const LEDGER_STREAM_RE = new RegExp(`^ledger:(${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')})$`);
 const QUERY_STREAM_RE = /^query:[0-3]$/;
 
 export function isValidInternalReadProxyStreamRest(rest: string): boolean {

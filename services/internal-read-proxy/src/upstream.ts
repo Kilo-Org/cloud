@@ -195,8 +195,7 @@ export function redactSensitiveDeep(value: unknown, depth = 0): unknown {
 
 // Verbatim (`@'…'`, `@"…"`) and obfuscated (`h'…'`) literals, then quoted strings, then numbers.
 // A literal left open (a truncated or malformed request) runs to the end of the text.
-const STRING_LITERAL_RE =
-  /(?:\b[hH]|@)?(?:'(?:[^'\\]|\\.|'')*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$))/g;
+const STRING_LITERAL_RE = /(?:\b[hH]|@)?(?:'(?:[^'\\]|\\.|'')*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$))/g;
 const NUMBER_LITERAL_RE = /\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g;
 
 /**

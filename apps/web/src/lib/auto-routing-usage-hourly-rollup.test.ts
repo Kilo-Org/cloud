@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { eq, sql, type SQL } from 'drizzle-orm';
 import {
   api_kind,
   auto_model,
@@ -25,10 +25,12 @@ import {
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { demoOrganizationSettings } from '@/lib/organizations/sales-demo-settings';
-import { buildRoutingUsageHours, rebuildRoutingUsageHour } from '@/lib/routing-usage-hourly-rollup';
-import { getRoutingUsageCoverage } from '@/lib/usage-analytics/coverage';
-import { isRoutingUsageRollupRow } from '@/lib/usage-analytics/routing-usage-cohort';
-import { ROUTING_USAGE_ERASURE_LOCK } from '@/lib/usage-analytics/routing-usage-lock';
+import {
+  buildAutoRoutingUsageHours,
+  rebuildAutoRoutingUsageHour,
+} from '@/lib/auto-routing-usage-hourly-rollup';
+import { getAutoRoutingUsageCoverage } from '@/lib/usage-analytics/coverage';
+import { isAutoRoutingUsageRollupRow } from '@/lib/usage-analytics/auto-routing-usage-cohort';
 import { rebuildUsageHourlyHour } from '@/lib/usage-hourly-rollup';
 import { anonymizeCloudUserData } from '@/lib/user';
 
@@ -255,7 +257,7 @@ test('reconciles scoped routing spend and task labels with the generic rollup', 
 
   for (const hour of [firstHour, secondHour]) {
     await rebuildUsageHourlyHour(hour, { db });
-    await rebuildRoutingUsageHour(hour, { db });
+    await rebuildAutoRoutingUsageHour(hour, { db });
   }
 
   const scope = sql`u.organization_numeric_id = ${org.organization_numeric_id}
@@ -272,7 +274,7 @@ test('reconciles scoped routing spend and task labels with the generic rollup', 
     rows: [base],
   } = await db.execute(sql`
     SELECT sum(request_count)::text AS requests, sum(cost_microdollars)::text AS billed
-    FROM usage_hourly u WHERE ${scope} AND ${isRoutingUsageRollupRow(sql`u.auto_model_id`, sql`u.model_id`)}
+    FROM usage_hourly u WHERE ${scope} AND ${isAutoRoutingUsageRollupRow(sql`u.auto_model_id`, sql`u.model_id`)}
   `);
   expect(totals).toMatchObject(base);
   const {
@@ -281,7 +283,7 @@ test('reconciles scoped routing spend and task labels with the generic rollup', 
     SELECT sum(request_count)::text AS requests, sum(cost_microdollars)::text AS billed
     FROM (
       SELECT request_count, cost_microdollars FROM usage_hourly u
-      WHERE ${scope} AND NOT ${isRoutingUsageRollupRow(sql`u.auto_model_id`, sql`u.model_id`)}
+      WHERE ${scope} AND NOT ${isAutoRoutingUsageRollupRow(sql`u.auto_model_id`, sql`u.model_id`)}
       UNION ALL
       SELECT request_count, cost_microdollars FROM auto_routing_usage_hourly u WHERE ${scope}
     ) traffic
@@ -350,7 +352,7 @@ test('reconciles scoped routing spend and task labels with the generic rollup', 
   ]);
 });
 
-const largeOrgQa = process.env.ROUTING_USAGE_LARGE_ORG_QA === '1' ? test : test.skip;
+const largeOrgQa = process.env.AUTO_ROUTING_USAGE_LARGE_ORG_QA === '1' ? test : test.skip;
 largeOrgQa(
   'measures a synthetic busy source hour through the hourly writer',
   async () => {
@@ -420,7 +422,7 @@ largeOrgQa(
     const legacy = await rebuildUsageHourlyHour(start, { db });
     const legacyMs = Math.round(performance.now() - legacyStarted);
     const started = performance.now();
-    const routeRows = await rebuildRoutingUsageHour(start, { db });
+    const routeRows = await rebuildAutoRoutingUsageHour(start, { db });
     const routingMs = Math.round(performance.now() - started);
     if ('stopped' in legacy) throw new Error('Generic hourly fixture did not complete');
     expect(legacy.slices).toBe(12);
@@ -548,7 +550,7 @@ const THIRD = '2026-11-10T10:00:00.000Z';
 const END = '2026-11-10T11:00:00.000Z';
 const NOW = new Date('2026-11-10T14:00:00.000Z');
 
-test('erasure unlinks routing user attribution while preserving exact organization totals and rebuilds', async () => {
+test('erasure keeps routing user attribution and exact organization totals through rebuilds', async () => {
   const org = await createOrganization('Routing erasure org');
   const deletedUser = await insertTestUser();
   const survivingUser = await insertTestUser();
@@ -572,37 +574,41 @@ test('erasure unlinks routing user attribution while preserving exact organizati
     routingMetadata,
   });
   await rebuildUsageHourlyHour(FIRST, { db });
-  await rebuildRoutingUsageHour(FIRST, { db });
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
 
-  const before = await db.execute(sql`SELECT sum(cost_microdollars)::text AS cost,
-    sum(request_count)::text AS requests FROM auto_routing_usage_hourly
-    WHERE organization_numeric_id = ${org.organization_numeric_id}`);
-  await db.transaction(tx => anonymizeCloudUserData(tx, deletedUser.id));
-  const afterErase = await db.execute(sql`SELECT sum(cost_microdollars)::text AS cost,
+  const totals = sql`SELECT sum(cost_microdollars)::text AS cost,
     sum(request_count)::text AS requests,
+    sum(cost_microdollars) FILTER (WHERE user_numeric_id = ${deletedUser.user_numeric_id})::text
+      AS erased_cost,
     count(*) FILTER (WHERE user_numeric_id IS NULL)::int AS anonymous_rows
-    FROM auto_routing_usage_hourly WHERE organization_numeric_id = ${org.organization_numeric_id}`);
-  expect(afterErase.rows[0]).toMatchObject({ ...before.rows[0], anonymous_rows: 1 });
+    FROM auto_routing_usage_hourly WHERE organization_numeric_id = ${org.organization_numeric_id}`;
+  const before = await db.execute(totals);
+  expect(before.rows[0]).toEqual({
+    cost: '304',
+    requests: '2',
+    erased_cost: '101',
+    anonymous_rows: 0,
+  });
+  await db.transaction(tx => anonymizeCloudUserData(tx, deletedUser.id));
+  const afterErase = await db.execute(totals);
+  expect(afterErase.rows[0]).toEqual(before.rows[0]);
 
   await db
     .delete(auto_routing_usage_hourly_hours)
     .where(eq(auto_routing_usage_hourly_hours.hour, FIRST));
   expect(
-    await buildRoutingUsageHours({
+    await buildAutoRoutingUsageHours({
       db,
       now: NOW,
       deadline: Date.now() + 60_000,
       window: { start: FIRST, end: SECOND },
     })
-  ).toMatchObject({ built: [FIRST], failed: [], overBudget: [] });
-  const afterRebuild = await db.execute(sql`SELECT sum(cost_microdollars)::text AS cost,
-    sum(request_count)::text AS requests,
-    count(*) FILTER (WHERE user_numeric_id IS NULL)::int AS anonymous_rows
-    FROM auto_routing_usage_hourly WHERE organization_numeric_id = ${org.organization_numeric_id}`);
-  expect(afterRebuild.rows[0]).toEqual(afterErase.rows[0]);
+  ).toMatchObject({ built: [FIRST], failed: [], overBudget: [], withoutTaskCoverage: [] });
+  const afterRebuild = await db.execute(totals);
+  expect(afterRebuild.rows[0]).toEqual(before.rows[0]);
 });
 
-test('erasure lock covers concurrent rebuilds of newly encountered source hours', async () => {
+test('rebuilds do not wait for an in-flight erasure and keep its user attribution', async () => {
   const org = await createOrganization('Routing concurrent erasure org');
   const deletedUser = await insertTestUser();
   const [auto] = await db
@@ -618,114 +624,36 @@ test('erasure lock covers concurrent rebuilds of newly encountered source hours'
   });
 
   let release: () => void = () => {};
-  let locked: () => void = () => {};
+  let erased: () => void = () => {};
+  let erasureFailed: (error: unknown) => void = () => {};
   const hold = new Promise<void>(resolve => {
     release = resolve;
   });
-  const acquired = new Promise<void>(resolve => {
-    locked = resolve;
+  const uncommitted = new Promise<void>((resolve, reject) => {
+    erased = resolve;
+    erasureFailed = reject;
   });
   const erasure = db.transaction(async tx => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ROUTING_USAGE_ERASURE_LOCK}))`);
-    locked();
-    await hold;
     await anonymizeCloudUserData(tx, deletedUser.id);
+    erased();
+    await hold;
   });
-  await acquired;
-  const rebuild = rebuildRoutingUsageHour(FIRST, { db });
+  void erasure.catch(erasureFailed);
   try {
+    await uncommitted;
+    await rebuildAutoRoutingUsageHour(FIRST, { db });
+  } finally {
     release();
-    await erasure;
-    await rebuild;
-  } catch (error) {
-    release();
-    throw error;
+    await Promise.allSettled([erasure]);
   }
+  await erasure;
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
 
   const { rows } = await db.execute(sql`SELECT sum(cost_microdollars)::text AS cost,
     sum(request_count)::text AS requests,
-    count(*) FILTER (WHERE user_numeric_id IS NOT NULL)::int AS attributed_rows
+    count(*) FILTER (WHERE user_numeric_id = ${deletedUser.user_numeric_id})::int AS erased_rows
     FROM auto_routing_usage_hourly WHERE organization_numeric_id = ${org.organization_numeric_id}`);
-  expect(rows[0]).toEqual({ cost: '101', requests: '1', attributed_rows: 0 });
-});
-
-test('erasure and an overlapping rebuild of a new hour queue without deadlock or restored attribution', async () => {
-  const orgA = await createOrganization('Routing overlap org A');
-  const orgB = await createOrganization('Routing overlap org B');
-  const deletedUser = await insertTestUser();
-  const survivingUser = await insertTestUser();
-  const [auto] = await db
-    .insert(auto_model)
-    .values({ auto_model: 'kilo-auto/efficient' })
-    .returning();
-  const routingMetadata = { auto_model_id: auto.auto_model_id };
-  await insertUsage({
-    created_at: FIRST,
-    organization_id: orgA.id,
-    kilo_user_id: deletedUser.id,
-    cost: 101,
-    routingMetadata,
-  });
-  await insertUsage({
-    created_at: FIRST,
-    organization_id: orgB.id,
-    kilo_user_id: survivingUser.id,
-    cost: 307,
-    routingMetadata,
-  });
-  await rebuildRoutingUsageHour(FIRST, { db });
-  await insertUsage({
-    created_at: SECOND,
-    organization_id: orgA.id,
-    kilo_user_id: deletedUser.id,
-    cost: 211,
-    routingMetadata,
-  });
-  await insertUsage({
-    created_at: SECOND,
-    organization_id: orgB.id,
-    kilo_user_id: deletedUser.id,
-    cost: 401,
-    routingMetadata,
-  });
-
-  let release: () => void = () => {};
-  let locked: () => void = () => {};
-  const hold = new Promise<void>(resolve => {
-    release = resolve;
-  });
-  const acquired = new Promise<void>(resolve => {
-    locked = resolve;
-  });
-  const gate = db.transaction(async tx => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ROUTING_USAGE_ERASURE_LOCK}))`);
-    locked();
-    await hold;
-  });
-  await acquired;
-  const erasure = db.transaction(tx => anonymizeCloudUserData(tx, deletedUser.id));
-  const rebuild = rebuildRoutingUsageHour(SECOND, { db });
-  try {
-    release();
-    await Promise.all([gate, erasure, rebuild]);
-  } catch (error) {
-    release();
-    throw error;
-  }
-
-  const { rows } = await db.execute(sql`SELECT organization_numeric_id AS org,
-      sum(cost_microdollars)::text AS cost,
-      sum(request_count)::text AS requests,
-      count(*) FILTER (WHERE user_numeric_id = ${deletedUser.user_numeric_id})::int AS erased_rows
-    FROM auto_routing_usage_hourly
-    WHERE organization_numeric_id IN (${orgA.organization_numeric_id}, ${orgB.organization_numeric_id})
-    GROUP BY organization_numeric_id ORDER BY organization_numeric_id`);
-  expect(rows).toEqual(
-    [
-      { org: orgA.organization_numeric_id, cost: '312', requests: '2', erased_rows: 0 },
-      { org: orgB.organization_numeric_id, cost: '708', requests: '2', erased_rows: 0 },
-    ].sort((a, b) => a.org - b.org)
-  );
+  expect(rows[0]).toEqual({ cost: '101', requests: '1', erased_rows: 1 });
 });
 
 async function seedErasureOrgs() {
@@ -762,8 +690,8 @@ async function seedErasureOrgs() {
       GROUP BY 1 ORDER BY 1`)
     ).rows;
   const expected = [
-    { org: orgA.organization_numeric_id, cost: '312', erased_rows: 0 },
-    { org: orgB.organization_numeric_id, cost: '708', erased_rows: 0 },
+    { org: orgA.organization_numeric_id, cost: '312', erased_rows: 2 },
+    { org: orgB.organization_numeric_id, cost: '708', erased_rows: 1 },
   ].sort((a, b) => a.org - b.org);
   return { erased, kept, orgTotals, expected };
 }
@@ -779,7 +707,7 @@ test('compatibility markers stay accurate across build, erase, retry and full re
   const { erased, orgTotals, expected } = await seedErasureOrgs();
   const window = { start: FIRST, end: THIRD, retryUnmatched: true };
   const build = () =>
-    buildRoutingUsageHours({ db, now: NOW, deadline: Date.now() + 60_000, window });
+    buildAutoRoutingUsageHours({ db, now: NOW, deadline: Date.now() + 60_000, window });
   for (const hour of [FIRST, SECOND]) await rebuildUsageHourlyHour(hour, { db });
   expect((await build()).built).toEqual([SECOND, FIRST]);
   expect(await markers()).toEqual([
@@ -814,10 +742,10 @@ test('concurrent erasures of users who blocked each other complete without deadl
     .update(kilocode_users)
     .set({ blocked_by_kilo_user_id: kept.id, blocked_reason: 'abuse' })
     .where(eq(kilocode_users.id, erased.id));
-  for (const hour of [FIRST, SECOND]) await rebuildRoutingUsageHour(hour, { db });
+  for (const hour of [FIRST, SECOND]) await rebuildAutoRoutingUsageHour(hour, { db });
 
   const erase = (id: string) => db.transaction(tx => anonymizeCloudUserData(tx, id));
-  const rebuild = (hour: string) => rebuildRoutingUsageHour(hour, { db });
+  const rebuild = (hour: string) => rebuildAutoRoutingUsageHour(hour, { db });
   const results = await Promise.allSettled([
     erase(erased.id),
     erase(kept.id),
@@ -831,19 +759,16 @@ test('concurrent erasures of users who blocked each other complete without deadl
   ).toEqual(['ok', 'ok', 'ok', 'ok']);
   expect(await orgTotals()).toEqual(expected);
   const { rows } = await db.execute(sql`SELECT count(*)::int AS n FROM auto_routing_usage_hourly
-    WHERE user_numeric_id IN (${erased.user_numeric_id}, ${kept.user_numeric_id})`);
-  expect(rows[0].n).toBe(0);
+    WHERE user_numeric_id = ${kept.user_numeric_id}`);
+  expect(rows[0].n).toBe(1);
 });
 
-test('rebuilds suppress erased attribution identified only by the synthetic email', async () => {
+test('an hour built after erasure keeps the erased user and passes the compatibility check', async () => {
   const { erased, orgTotals, expected } = await seedErasureOrgs();
-  await db
-    .update(kilocode_users)
-    .set({ google_user_email: `deleted+${erased.id}@deleted.invalid`, blocked_reason: null })
-    .where(eq(kilocode_users.id, erased.id));
+  await db.transaction(tx => anonymizeCloudUserData(tx, erased.id));
   for (const hour of [FIRST, SECOND]) {
     await rebuildUsageHourlyHour(hour, { db });
-    await rebuildRoutingUsageHour(hour, { db });
+    await rebuildAutoRoutingUsageHour(hour, { db });
   }
   expect(await orgTotals()).toEqual(expected);
   expect(await markers()).toEqual([
@@ -854,17 +779,17 @@ test('rebuilds suppress erased attribution identified only by the synthetic emai
 
 test('backfills missing settled routing hours including empty ones independently of generic coverage', async () => {
   await rebuildUsageHourlyHour(FIRST, { db });
-  expect(await getRoutingUsageCoverage()).toBeNull();
-  await rebuildRoutingUsageHour(FIRST, { db });
-  await rebuildRoutingUsageHour(THIRD, { db });
-  expect(await getRoutingUsageCoverage()).toEqual({ startDate: THIRD, endDate: END });
+  expect(await getAutoRoutingUsageCoverage()).toBeNull();
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
+  await rebuildAutoRoutingUsageHour(THIRD, { db });
+  expect(await getAutoRoutingUsageCoverage()).toEqual({ startDate: THIRD, endDate: END });
   const input = {
     db,
     now: NOW,
     deadline: Date.now() + 60_000,
     window: { start: '2026-11-10T08:00:00+00:00', end: END },
   };
-  expect(await buildRoutingUsageHours(input)).toEqual({
+  expect(await buildAutoRoutingUsageHours(input)).toEqual({
     built: [SECOND],
     failed: [],
     overBudget: [],
@@ -872,21 +797,21 @@ test('backfills missing settled routing hours including empty ones independently
     resumeEnd: null,
     withoutTaskCoverage: [SECOND, THIRD],
   });
-  expect(await getRoutingUsageCoverage()).toEqual({ startDate: FIRST, endDate: END });
+  expect(await getAutoRoutingUsageCoverage()).toEqual({ startDate: FIRST, endDate: END });
   expect(
     (await db.select().from(auto_routing_usage_hourly_hours)).map(marker => marker.rows)
   ).toEqual([0, 0, 0]);
   await rebuildUsageHourlyHour(FIRST, { db });
-  expect(await getRoutingUsageCoverage()).toEqual({ startDate: FIRST, endDate: END });
+  expect(await getAutoRoutingUsageCoverage()).toEqual({ startDate: FIRST, endDate: END });
   expect((await db.select().from(usage_hourly_hours)).length).toBe(1);
-  expect((await buildRoutingUsageHours(input)).built).toEqual([FIRST]);
-  expect((await buildRoutingUsageHours(input)).built).toEqual([]);
+  expect((await buildAutoRoutingUsageHours(input)).built).toEqual([FIRST]);
+  expect((await buildAutoRoutingUsageHours(input)).built).toEqual([]);
 });
 
 test('certifies an empty routing subset without discarding general manual usage', async () => {
   await insertUsage({ created_at: FIRST, cost: 28, market_cost: 40 });
   await rebuildUsageHourlyHour(FIRST, { db });
-  await rebuildRoutingUsageHour(FIRST, { db });
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
   const [general] = await db.select().from(usage_hourly_hours);
   const [routing] = await db.select().from(auto_routing_usage_hourly_hours);
   expect(routing).toMatchObject({
@@ -910,14 +835,14 @@ test('retains same-hour metadata across slice boundaries and marks an unreconcil
     routingMetadata: { auto_model_id: tier.auto_model_id, task_type: TASK_TYPE_CODES.debugging },
   });
   await rebuildUsageHourlyHour(FIRST, { db });
-  await rebuildRoutingUsageHour(FIRST, { db });
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
   expect(await db.select().from(auto_routing_usage_hourly)).toMatchObject([
     { task_type: TASK_TYPE_CODES.debugging, auto_model_id: tier.auto_model_id },
   ]);
   expect(await db.select().from(auto_routing_usage_hourly_hours)).toMatchObject([
     { general_usage_matches: false },
   ]);
-  expect(await getRoutingUsageCoverage()).toEqual({ startDate: FIRST, endDate: SECOND });
+  expect(await getAutoRoutingUsageCoverage()).toEqual({ startDate: FIRST, endDate: SECOND });
 });
 
 test('proves parity at the shared dimension grain and replaces stale compatibility after a repair', async () => {
@@ -945,7 +870,7 @@ test('proves parity at the shared dimension grain and replaces stale compatibili
     withMetadata: false,
   });
   await rebuildUsageHourlyHour(FIRST, { db });
-  await rebuildRoutingUsageHour(FIRST, { db });
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
   const compatible = async () => {
     const { rows } = await db.execute(sql`
       SELECT 1 FROM auto_routing_usage_hourly_hours r JOIN usage_hourly_hours g
@@ -971,7 +896,7 @@ test('proves parity at the shared dimension grain and replaces stale compatibili
       .where(eq(usage_hourly_hours.hour, FIRST));
   });
   expect(await compatible()).toBe(false);
-  await rebuildRoutingUsageHour(FIRST, { db });
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
   expect(await db.select().from(auto_routing_usage_hourly_hours)).toMatchObject([
     { general_usage_matches: false },
   ]);
@@ -983,7 +908,7 @@ test('proves parity at the shared dimension grain and replaces stale compatibili
     deadline: Date.now() + 60_000,
     window: { start: older, end: SECOND },
   };
-  expect(await buildRoutingUsageHours(input)).toEqual({
+  expect(await buildAutoRoutingUsageHours(input)).toEqual({
     built: [older],
     failed: [],
     overBudget: [],
@@ -992,15 +917,18 @@ test('proves parity at the shared dimension grain and replaces stale compatibili
     withoutTaskCoverage: [FIRST],
   });
   expect(
-    await buildRoutingUsageHours({ ...input, window: { ...input.window, retryUnmatched: true } })
+    await buildAutoRoutingUsageHours({
+      ...input,
+      window: { ...input.window, retryUnmatched: true },
+    })
   ).toMatchObject({
     built: [FIRST],
     withoutTaskCoverage: [FIRST],
   });
   await rebuildUsageHourlyHour(FIRST, { db });
-  expect((await buildRoutingUsageHours(input)).built).toEqual([FIRST]);
+  expect((await buildAutoRoutingUsageHours(input)).built).toEqual([FIRST]);
   expect(await compatible()).toBe(true);
-  expect((await buildRoutingUsageHours(input)).built).toEqual([]);
+  expect((await buildAutoRoutingUsageHours(input)).built).toEqual([]);
 });
 
 test('stores classifier usage without a saved Auto alias under a NULL auto_model_id', async () => {
@@ -1014,7 +942,7 @@ test('stores classifier usage without a saved Auto alias under a NULL auto_model
   });
   await insertUsage({ created_at: FIRST, model: 'auto-routing/classifier', cost: 5 });
   await rebuildUsageHourlyHour(FIRST, { db });
-  await rebuildRoutingUsageHour(FIRST, { db });
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
 
   expect(
     await db
@@ -1039,7 +967,7 @@ test('resumes an explicit retry past a newer persistent mismatch', async () => {
   for (const hour of [FIRST, SECOND]) {
     await rebuildUsageHourlyHour(hour, { db });
     await insertUsage({ created_at: hour, model: 'auto-routing/classifier' });
-    await rebuildRoutingUsageHour(hour, { db });
+    await rebuildAutoRoutingUsageHour(hour, { db });
   }
   // Repair only the older source hour, leaving its compared general version intact.
   await db.delete(microdollar_usage).where(eq(microdollar_usage.created_at, FIRST));
@@ -1054,7 +982,7 @@ test('resumes an explicit retry past a newer persistent mismatch', async () => {
     return result;
   });
   const window = { start: FIRST, end: THIRD, retryUnmatched: true };
-  const firstRun = await buildRoutingUsageHours({
+  const firstRun = await buildAutoRoutingUsageHours({
     db,
     now: NOW,
     deadline: startTime + 60_000,
@@ -1066,7 +994,7 @@ test('resumes an explicit retry past a newer persistent mismatch', async () => {
   expect(firstRun).toMatchObject({ built: [SECOND], remaining: [FIRST], resumeEnd: SECOND });
   if (firstRun.resumeEnd === null) throw new Error('Expected a backfill continuation');
 
-  const continued = await buildRoutingUsageHours({
+  const continued = await buildAutoRoutingUsageHours({
     db,
     now: NOW,
     deadline: Date.now() + 60_000,
@@ -1083,8 +1011,8 @@ test('resumes an explicit retry past a newer persistent mismatch', async () => {
 test('serializes routing replacements and preserves a previous build on failure', async () => {
   await insertUsage({ created_at: FIRST, model: 'auto-routing/classifier', cost: 16 });
   await Promise.all([
-    rebuildRoutingUsageHour(FIRST, { db }),
-    rebuildRoutingUsageHour(FIRST, { db }),
+    rebuildAutoRoutingUsageHour(FIRST, { db }),
+    rebuildAutoRoutingUsageHour(FIRST, { db }),
   ]);
   const [original] = await db.select().from(auto_routing_usage_hourly_hours);
   expect(original.rows).toBe(1);
@@ -1099,7 +1027,7 @@ test('serializes routing replacements and preserves a previous build on failure'
       CREATE TRIGGER fail_routing_insert BEFORE INSERT ON auto_routing_usage_hourly
       FOR EACH ROW EXECUTE FUNCTION fail_routing_insert()
     `);
-    await expect(rebuildRoutingUsageHour(FIRST, { db })).rejects.toThrow();
+    await expect(rebuildAutoRoutingUsageHour(FIRST, { db })).rejects.toThrow();
     const [row] = await db.select().from(auto_routing_usage_hourly);
     expect(row.cost_microdollars).toBe(16);
     expect(await db.select().from(auto_routing_usage_hourly_hours)).toEqual([original]);
@@ -1107,6 +1035,110 @@ test('serializes routing replacements and preserves a previous build on failure'
     await db.execute(sql`DROP TRIGGER IF EXISTS fail_routing_insert ON auto_routing_usage_hourly`);
     await db.execute(sql`DROP FUNCTION fail_routing_insert()`);
   }
+});
+
+async function waitForLockWaiters(count: number, stop: () => boolean = () => false) {
+  for (let attempt = 0; attempt < 500 && !stop(); attempt++) {
+    const { rows } = await db.execute<{ waiting: number }>(
+      sql`SELECT count(DISTINCT locks.pid)::int AS waiting
+        FROM pg_locks locks
+        JOIN pg_stat_activity activity ON activity.pid = locks.pid
+        WHERE NOT locks.granted AND activity.datname = current_database()`
+    );
+    if (rows[0].waiting >= count) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  if (!stop()) throw new Error(`Expected ${count} lock waiters`);
+}
+
+// Runs every statement, then rethrows the first failure.
+async function executeEach(statements: SQL[]) {
+  let failure: unknown;
+  for (const statement of statements) {
+    try {
+      await db.execute(statement);
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  if (failure !== undefined) throw failure;
+}
+
+test('an overlapping same-hour rebuild replaces the committed rows and marker', async () => {
+  await insertUsage({ created_at: FIRST, model: 'auto-routing/classifier', cost: 16 });
+  // Commit the lookup dictionary rows first, so neither rebuild waits on the
+  // other's uncommitted lookup inserts.
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
+  // The first rebuild to write its marker waits on a test-held lock, after it
+  // has replaced the hour's rows but before it commits.
+  await db.execute(sql`CREATE SEQUENCE routing_marker_gate`);
+  await db.execute(sql`
+    CREATE FUNCTION hold_first_routing_marker() RETURNS trigger LANGUAGE plpgsql AS
+    $$ BEGIN
+      IF nextval('routing_marker_gate') = 1 THEN PERFORM pg_advisory_xact_lock(911001); END IF;
+      RETURN NEW;
+    END; $$;
+  `);
+  await db.execute(sql`
+    CREATE TRIGGER hold_first_routing_marker BEFORE INSERT ON auto_routing_usage_hourly_hours
+    FOR EACH ROW EXECUTE FUNCTION hold_first_routing_marker()
+  `);
+  let release: () => void = () => {};
+  let held: () => void = () => {};
+  let gateFailed: (error: unknown) => void = () => {};
+  const hold = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const holding = new Promise<void>((resolve, reject) => {
+    held = resolve;
+    gateFailed = reject;
+  });
+  const gate = db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(911001)`);
+    held();
+    await hold;
+  });
+  void gate.catch(gateFailed);
+  let first: Promise<unknown> | undefined;
+  let second: Promise<unknown> | undefined;
+  try {
+    await holding;
+    let firstSettled = false;
+    first = rebuildAutoRoutingUsageHour(FIRST, { db }).finally(() => {
+      firstSettled = true;
+    });
+    await waitForLockWaiters(1, () => firstSettled);
+    if (firstSettled) {
+      await first;
+      throw new Error('The first rebuild finished before reaching its marker gate');
+    }
+    await insertUsage({ created_at: FIRST, model: 'auto-routing/classifier', cost: 1 });
+    let secondSettled = false;
+    second = rebuildAutoRoutingUsageHour(FIRST, { db }).finally(() => {
+      secondSettled = true;
+    });
+    // With the per-hour lock the second rebuild waits for the first to commit.
+    // Without it, the second rebuild only waits on the row the first one
+    // deleted, then inserts beside the first one's new rows.
+    await waitForLockWaiters(2, () => secondSettled);
+    release();
+    await Promise.all([gate, first, second]);
+  } finally {
+    release();
+    await Promise.allSettled([gate, first, second]);
+    await executeEach([
+      sql`DROP TRIGGER IF EXISTS hold_first_routing_marker ON auto_routing_usage_hourly_hours`,
+      sql`DROP FUNCTION IF EXISTS hold_first_routing_marker()`,
+      sql`DROP SEQUENCE IF EXISTS routing_marker_gate`,
+    ]);
+  }
+
+  const rows = await db.select().from(auto_routing_usage_hourly);
+  expect(rows.map(row => [row.request_count, row.cost_microdollars])).toEqual([[2, 17]]);
+  const markers = await db.select().from(auto_routing_usage_hourly_hours);
+  expect(markers.map(marker => [new Date(marker.hour).toISOString(), marker.rows])).toEqual([
+    [FIRST, 1],
+  ]);
 });
 
 test.each([
@@ -1117,7 +1149,7 @@ test.each([
   '2026-11-10T08:01:00Z',
 ])('rejects noncanonical or invalid backfill hour %s', async start => {
   await expect(
-    buildRoutingUsageHours({
+    buildAutoRoutingUsageHours({
       db,
       now: NOW,
       deadline: Date.now() + 1_000,
@@ -1145,7 +1177,7 @@ test('dictionary writes share one deadline and roll back when a later statement 
       FOR EACH STATEMENT EXECUTE FUNCTION delay_routing_lookup();
     `);
     await expect(
-      rebuildRoutingUsageHour(FIRST, { db, deadline: Date.now() + 1_500 })
+      rebuildAutoRoutingUsageHour(FIRST, { db, deadline: Date.now() + 1_500 })
     ).rejects.toMatchObject({ cause: { code: '57014' } });
     expect(await db.select().from(auto_routing_usage_hourly_hours)).toEqual([]);
     expect(await db.select().from(auto_routing_usage_hourly)).toEqual([]);
@@ -1156,5 +1188,5 @@ test('dictionary writes share one deadline and roll back when a later statement 
     await db.execute(sql`DROP TRIGGER IF EXISTS delay_routing_providers ON usage_provider`);
     await db.execute(sql`DROP FUNCTION delay_routing_lookup()`);
   }
-  await expect(rebuildRoutingUsageHour(FIRST, { db })).resolves.toBe(1);
+  await expect(rebuildAutoRoutingUsageHour(FIRST, { db })).resolves.toBe(1);
 });

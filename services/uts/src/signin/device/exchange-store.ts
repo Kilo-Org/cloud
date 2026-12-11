@@ -450,6 +450,10 @@ async function exchangeThirdPartyDeviceCode(
     .for('update', { of: familyTable });
   if (!family) return { outcome: 'invalid_grant', feedEntries: [] };
   const { orgId, authTime, amr } = family;
+  // A family approved from a session older than the subject's revocation never mints, exactly as
+  // the first-party device exchange and the authorization-code exchange refuse it.
+  if (!(await subjectIsUnrevoked(tx, accountId, sql`${authTime}::timestamptz`)))
+    return { outcome: 'invalid_grant', feedEntries: [] };
   // An approval that committed after the pre-read leaves no authority for its organization. The
   // caller must roll back and resolve it: treating that as a personal grant would skip the
   // organization's live authority entirely.

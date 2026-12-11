@@ -1,17 +1,4 @@
-import {
-  type SQL,
-  type SQLWrapper,
-  and,
-  eq,
-  exists,
-  gte,
-  gt,
-  isNotNull,
-  isNull,
-  lte,
-  or,
-  sql,
-} from 'drizzle-orm';
+import { type SQL, type SQLWrapper, and, eq, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -232,25 +219,27 @@ export async function countEmailStartPlayDecode(tx: UtsDb): Promise<boolean> {
   return rows.length !== 0;
 }
 
-export async function emailNetworkAtLimit(tx: UtsDb, clientIp: string) {
-  const network = networkEmailCodeFailures;
-  const limited = exists(
-    tx
-      .select({ one: sql`1` })
-      .from(network)
-      .where(
-        and(
-          eq(network.clientNetwork, clientNetwork(clientIp)),
-          gte(network.failures, networkCodeLimit),
-          gt(network.windowStartedAt, hourAgo)
-        )
-      )
-  );
-  const { rows } = await tx.execute<{ at_limit: boolean }>(sql`select ${limited} as at_limit`);
-  return rows[0].at_limit;
+/**
+ * Charges one email code entry to its network; false when the network already entered 30 wrong
+ * codes this hour, and the entry must not be compared at all. A correct entry only proves the
+ * network is under its cap: its charge runs in a savepoint it rolls back, which keeps the row
+ * locks the caller took before it. The charge holds the counter row's lock until the caller
+ * commits, so a concurrent entry waits for this one's outcome instead of reading a stale count.
+ */
+export async function chargeEmailCodeEntry(
+  tx: UtsDb,
+  clientIp: string,
+  correct: boolean
+): Promise<boolean> {
+  if (!correct) return await countEmailNetworkFailure(tx, clientIp);
+  await tx.execute(sql`SAVEPOINT email_code_entry`);
+  const allowed = await countEmailNetworkFailure(tx, clientIp);
+  await tx.execute(sql`ROLLBACK TO SAVEPOINT email_code_entry`);
+  await tx.execute(sql`RELEASE SAVEPOINT email_code_entry`);
+  return allowed;
 }
 
-export async function countEmailNetworkFailure(tx: UtsDb, clientIp: string) {
+async function countEmailNetworkFailure(tx: UtsDb, clientIp: string) {
   const network = networkEmailCodeFailures;
   const expired = lte(network.windowStartedAt, hourAgo);
   const rows = await tx
@@ -283,17 +272,20 @@ export function exhaustSignInCodes(tx: UtsDb, emailHash: Buffer) {
 }
 
 /**
- * Counts one wrong code entry of the address; true when this entry activated the mailbox stop (the
- * day's 20th failure), so the caller answers `codes_stopped` on that same entry.
+ * Counts one wrong code entry against the address's limit row (`limitHash`, the send-limit
+ * address); true when this entry activated the mailbox stop (the day's 20th failure), so the
+ * caller answers `codes_stopped` on that same entry. The stop exhausts the entered address's codes
+ * (`codeEmailHash`).
  */
 export async function countEmailCodeFailure(
   tx: UtsDb,
   environment: string,
-  emailHash: Buffer,
+  limitHash: Buffer,
+  codeEmailHash: Buffer,
   email: string
 ) {
   const limits = emailCodeLimits;
-  const address = and(eq(limits.purpose, 'sign_in'), eq(limits.emailHash, emailHash));
+  const address = and(eq(limits.purpose, 'sign_in'), eq(limits.emailHash, limitHash));
   const dayExpired = lte(limits.dayStartedAt, dayAgo);
   const [count] = await tx
     .update(limits)
@@ -314,7 +306,7 @@ export async function countEmailCodeFailure(
     .where(and(address, or(eq(limits.status, 'open'), lte(limits.stoppedUntil, now))))
     .returning({ purpose: limits.purpose });
   if (stopped.length === 0) return false;
-  await exhaustSignInCodes(tx, emailHash);
+  await exhaustSignInCodes(tx, codeEmailHash);
   const holder = await accountOfEmail(tx, email);
   if (holder) await writeCodeStopNotice(tx, environment, holder.id, 'failed_entries');
   return true;

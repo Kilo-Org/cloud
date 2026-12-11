@@ -16,6 +16,10 @@ import {
   extractResponsesPromptInfo,
   extractResponsesSystemPromptText,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.responses';
+import {
+  extractGenerateContentPromptInfo,
+  extractGenerateContentSystemPromptText,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage.generateContent';
 
 export function extractPromptInfo(requestBodyParsed: GatewayRequest): PromptInfo {
   if (requestBodyParsed.kind === 'messages') {
@@ -23,6 +27,9 @@ export function extractPromptInfo(requestBodyParsed: GatewayRequest): PromptInfo
   }
   if (requestBodyParsed.kind === 'responses') {
     return extractResponsesPromptInfo(requestBodyParsed.body);
+  }
+  if (requestBodyParsed.kind === 'generate_content') {
+    return extractGenerateContentPromptInfo(requestBodyParsed.body);
   }
   return extractChatCompletionsPromptInfo(requestBodyParsed.body);
 }
@@ -36,6 +43,9 @@ export function extractSystemPromptKind(
   }
   if (requestBodyParsed.kind === 'responses') {
     return classifySystemPrompt(extractResponsesSystemPromptText(requestBodyParsed.body));
+  }
+  if (requestBodyParsed.kind === 'generate_content') {
+    return classifySystemPrompt(extractGenerateContentSystemPromptText(requestBodyParsed.body));
   }
   try {
     return classifySystemPrompt(extractSystemPromptText(requestBodyParsed.body));

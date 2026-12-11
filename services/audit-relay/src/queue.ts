@@ -96,7 +96,7 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
   }
 
   try {
-    const { archive, r2Ms, axiomMs } = await deliverBatch(env, auditBatch, bytes);
+    const { archive, r2Ms, axiomMs } = await deliverBatch(env, auditBatch);
     console.log(
       JSON.stringify({
         event: archive === 'written' ? 'audit_relay.batch_archived' : 'audit_relay.batch_duplicate',

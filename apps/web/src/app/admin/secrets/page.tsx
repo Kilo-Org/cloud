@@ -9,7 +9,11 @@ import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useTRPC } from '@/lib/trpc/utils';
-import { dotenvLine } from '@/lib/admin-secrets/dotenv';
+import {
+  MAX_DEV_EXPORT_FOLDERS,
+  buildDotenvExport,
+  type DotenvExport,
+} from '@/lib/admin-secrets/dotenv';
 import { formatSecretCrudRefusal, isPublicBrowserKey } from '@/lib/admin-secrets/creation-guidance';
 import {
   hasEdgeWhitespace,
@@ -28,11 +32,10 @@ import {
   SecretKeyHints,
 } from './SecretCreationGuidance';
 import {
-  StepUpSignInAgainButton,
   reauthRequiredFromSearch,
   scrubbedReauthUrl,
 } from '@/components/admin/step-up/StepUpSignInAgainButton';
-
+import { UtsStepUpButton } from '@/components/admin/step-up/UtsStepUpButton';
 type EnvTab = 'dev' | 'production';
 
 const REASON_CODES = [
@@ -76,7 +79,7 @@ export default function AdminSecretsPage() {
   const [tab, setTab] = useState<EnvTab>('dev');
   const hydratedRef = useRef(false);
   const [reauthRequired, setReauthRequired] = useState(false);
-
+  const [reauthFromReturn, setReauthFromReturn] = useState(false);
   const invalidateRequests = () => {
     void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.listRequests.queryKey() });
   };
@@ -161,6 +164,7 @@ export default function AdminSecretsPage() {
     );
     setTab('production');
     setReauthRequired(true);
+    setReauthFromReturn(true);
   }, []);
 
   // Keep the active tab in `?tab=` so a re-authentication round trip (which
@@ -228,8 +232,9 @@ export default function AdminSecretsPage() {
               browser and sign in to Kilo again with a fresh session — your other browsers stay
               signed in — then return here and retry.
             </p>
-            <StepUpSignInAgainButton
-              revokeAllBrowsers={false}
+            <UtsStepUpButton
+              forceSignInAgain={reauthFromReturn}
+              verifyHint="Or verify with your passkey directly without signing out:"
               callbackPath={
                 tab === 'production' ? '/admin/secrets?tab=production' : '/admin/secrets'
               }
@@ -359,8 +364,10 @@ function DevTab({
   const [value, setValue] = useState('');
   const [keepExactWhitespace, setKeepExactWhitespace] = useState(false);
   const [revealed, setRevealed] = useState<string | null>(null);
-  const [exportFolder, setExportFolder] = useState<string | null>(null);
-  const [exported, setExported] = useState<string | null>(null);
+  const [selectedExportFolders, setSelectedExportFolders] = useState<string[] | null>(null);
+  const [primaryExportFolder, setPrimaryExportFolder] = useState<string | null>(null);
+  const [exported, setExported] = useState<DotenvExport | null>(null);
+  const [clipboardBlocked, setClipboardBlocked] = useState(false);
 
   const list = useQuery(trpc.admin.secrets.devList.queryOptions());
   useEffect(() => {
@@ -405,35 +412,92 @@ function DevTab({
     })
   );
 
+  const secrets = list.data?.secrets ?? [];
+  const folders = useMemo(
+    () => [...new Set(secrets.map(secret => secret.folder))].sort(),
+    [secrets]
+  );
+  const activeExportFolders = useMemo(() => {
+    if (selectedExportFolders === null) return folders;
+    return selectedExportFolders.filter(folderName => folders.includes(folderName));
+  }, [folders, selectedExportFolders]);
+  const nonSharedExportFolders = useMemo(
+    () => activeExportFolders.filter(folderName => folderName !== '/shared'),
+    [activeExportFolders]
+  );
+  const effectivePrimaryFolder = useMemo(() => {
+    if (nonSharedExportFolders.length < 2) return null;
+    if (primaryExportFolder !== null && nonSharedExportFolders.includes(primaryExportFolder)) {
+      return primaryExportFolder;
+    }
+    return nonSharedExportFolders.includes('/workloads/web')
+      ? '/workloads/web'
+      : (nonSharedExportFolders[0] ?? null);
+  }, [nonSharedExportFolders, primaryExportFolder]);
+
+  const primaryExportFolderRef = useRef<string | null>(null);
+  primaryExportFolderRef.current = effectivePrimaryFolder;
+  const exportSelectionVersionRef = useRef(0);
+  const activeExportFoldersRef = useRef<readonly string[]>([]);
+  activeExportFoldersRef.current = activeExportFolders;
+  const lastRequestedVersionRef = useRef(0);
+
   const exportSecrets = useMutation(
     trpc.admin.secrets.devExport.mutationOptions({
-      onSuccess: data => {
-        const lines: string[] = [];
-        const skipped: string[] = [];
-        for (const entry of data.entries) {
-          const line = dotenvLine(entry.key, entry.value);
-          if (line === null) skipped.push(entry.key);
-          else lines.push(line);
+      onSuccess: (data, variables) => {
+        if (lastRequestedVersionRef.current !== exportSelectionVersionRef.current) return;
+        const current = activeExportFoldersRef.current;
+        if (
+          variables.folders.length !== current.length ||
+          variables.folders.some((folderName, idx) => current[idx] !== folderName)
+        ) {
+          return;
         }
-        setExported(
-          [...lines, ...skipped.map(k => `# SKIPPED (unrepresentable value): ${k}`)].join('\n')
-        );
+        setClipboardBlocked(false);
+        setExported(buildDotenvExport(data.folders, primaryExportFolderRef.current));
       },
       onError: (error, variables) => {
         if (isStepUpRequired(error)) onReauthRequired();
-        toast.error(
-          `${formatSecretCrudRefusal(errorMessage(error), variables.folder)} — request state refreshed; do not retry blindly`
-        );
-        onChanged();
+        const folderLabel = variables.folders.length === 1 ? (variables.folders[0] ?? '') : '';
+        toast.error(formatSecretCrudRefusal(errorMessage(error), folderLabel));
       },
     })
   );
 
-  const secrets = list.data?.secrets ?? [];
-  const folders = [...new Set(secrets.map(secret => secret.folder))].sort();
-  const selectedExportFolder =
-    exportFolder !== null && folders.includes(exportFolder) ? exportFolder : folders[0];
+  const allFoldersSelected = folders.length > 0 && activeExportFolders.length === folders.length;
+  const overExportFolderLimit = activeExportFolders.length > MAX_DEV_EXPORT_FOLDERS;
 
+  const updateSelectedFolders = (next: string[]) => {
+    exportSelectionVersionRef.current += 1;
+    setSelectedExportFolders(next);
+    setExported(null);
+    setClipboardBlocked(false);
+  };
+
+  const handleCopyExport = async () => {
+    if (exported === null) return;
+    try {
+      await navigator.clipboard.writeText(exported.text);
+      setClipboardBlocked(false);
+      toast.success('Copied .env.local export');
+    } catch {
+      setClipboardBlocked(true);
+    }
+  };
+
+  const handleDownloadExport = () => {
+    if (exported === null) return;
+    const blob = new Blob([exported.text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    try {
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = '.env.local';
+      anchor.click();
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  };
   return (
     <div className="flex flex-col gap-4">
       <form
@@ -564,38 +628,128 @@ function DevTab({
       {secrets.length > 0 ? (
         <div className="flex flex-col gap-2">
           <h3 className="font-semibold">.env.local export (dev only)</h3>
-          <div className="flex gap-2">
-            <select
-              value={selectedExportFolder ?? ''}
-              onChange={e => setExportFolder(e.target.value)}
-              aria-label="Export folder"
-              className="rounded-md border px-2 py-2"
-            >
-              {folders.map(folderName => (
-                <option key={folderName} value={folderName}>
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <label className="flex items-center gap-1.5 font-medium">
+              <input
+                type="checkbox"
+                checked={allFoldersSelected}
+                disabled={exportSecrets.isPending}
+                onChange={e => updateSelectedFolders(e.target.checked ? [...folders] : [])}
+              />
+              All folders
+            </label>
+            {folders.map(folderName => {
+              const checked = activeExportFolders.includes(folderName);
+              return (
+                <label key={folderName} className="flex items-center gap-1.5 font-mono text-xs">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={exportSecrets.isPending}
+                    onChange={e => {
+                      if (e.target.checked) {
+                        updateSelectedFolders([...activeExportFolders, folderName]);
+                      } else {
+                        updateSelectedFolders(
+                          activeExportFolders.filter(name => name !== folderName)
+                        );
+                      }
+                    }}
+                  />
                   {folderName}
-                </option>
-              ))}
-            </select>
+                </label>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {nonSharedExportFolders.length >= 2 ? (
+              <label className="flex items-center gap-2 text-sm">
+                <span>Wins on conflict</span>
+                <select
+                  value={effectivePrimaryFolder ?? ''}
+                  disabled={exportSecrets.isPending}
+                  onChange={e => {
+                    exportSelectionVersionRef.current += 1;
+                    setPrimaryExportFolder(e.target.value);
+                    setExported(null);
+                    setClipboardBlocked(false);
+                  }}
+                  aria-label="Wins on conflict"
+                  className="rounded-md border px-2 py-2"
+                >
+                  {nonSharedExportFolders.map(folderName => (
+                    <option key={folderName} value={folderName}>
+                      {folderName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             <Button
               type="button"
-              disabled={selectedExportFolder === undefined || exportSecrets.isPending}
+              disabled={
+                activeExportFolders.length === 0 || overExportFolderLimit || exportSecrets.isPending
+              }
               onClick={() => {
-                if (selectedExportFolder !== undefined) {
-                  exportSecrets.mutate({ folder: selectedExportFolder });
+                if (activeExportFolders.length > 0 && !overExportFolderLimit) {
+                  lastRequestedVersionRef.current = exportSelectionVersionRef.current;
+                  exportSecrets.mutate({ folders: activeExportFolders });
                 }
               }}
             >
               Export real values
             </Button>
           </div>
+          {overExportFolderLimit ? (
+            <p role="alert" className="text-xs text-amber-900">
+              Select at most {MAX_DEV_EXPORT_FOLDERS} folders at once ({activeExportFolders.length}{' '}
+              selected).
+            </p>
+          ) : null}
           {exported !== null ? (
-            <pre
-              className="ph-no-capture rounded-md border p-3 font-mono text-xs whitespace-pre-wrap"
-              data-ph-no-capture
-            >
-              {exported}
-            </pre>
+            exported.count === 0 &&
+            exported.conflicts.length === 0 &&
+            exported.skipped.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                No dev secrets in the selected folders.
+              </p>
+            ) : (
+              <div className="ph-no-capture flex flex-col gap-2" data-ph-no-capture>
+                {exported.conflicts.length > 0 ? (
+                  <p role="alert" className="text-xs text-amber-900">
+                    Conflicting values were omitted:{' '}
+                    {exported.conflicts.map(conflict => conflict.key).join(', ')}.
+                  </p>
+                ) : null}
+                {clipboardBlocked ? (
+                  <p role="alert" className="text-xs text-amber-900">
+                    Clipboard blocked — select the text and copy it manually
+                  </p>
+                ) : null}
+                <div className="flex gap-2">
+                  <Button type="button" size="sm" variant="outline" onClick={handleCopyExport}>
+                    Copy
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" onClick={handleDownloadExport}>
+                    Download .env.local
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setExported(null);
+                      setClipboardBlocked(false);
+                    }}
+                  >
+                    Hide
+                  </Button>
+                </div>
+                <pre className="rounded-md border p-3 font-mono text-xs whitespace-pre-wrap">
+                  {exported.text}
+                </pre>
+              </div>
+            )
           ) : null}
           <p className="text-xs">Dev values only — never commit an exported file.</p>
         </div>

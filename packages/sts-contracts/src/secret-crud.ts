@@ -274,6 +274,7 @@ export const SECRET_CRUD_REFUSAL_REASONS = [
   'approver_revoked',
   'not_configured',
   'requester_limit_reached',
+  'not_in_production',
 ] as const;
 export type SecretCrudRefusalReason = (typeof SECRET_CRUD_REFUSAL_REASONS)[number];
 

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type * as ApiMetricsSender from './api-metrics-sender';
 import { after } from 'next/server';
 import type {
+  GatewayGenerateContentRequest,
   GatewayMessagesRequest,
   GatewayRequest,
   GatewayResponsesRequest,
@@ -138,6 +139,90 @@ describe('getToolsAvailable', () => {
         })
       )
     ).toEqual(['function:read_file']);
+  });
+});
+
+function generateContentRequest(
+  overrides: Partial<GatewayGenerateContentRequest> = {}
+): GatewayRequest {
+  return { kind: 'generate_content', body: { model: 'test-model', contents: [], ...overrides } };
+}
+
+describe('generate_content tools', () => {
+  test('labels function declarations and built-in tools as available', () => {
+    expect(
+      getToolsAvailable(
+        generateContentRequest({
+          tools: [
+            null as never,
+            {
+              functionDeclarations: [{ name: '  search  ' }, { name: 'fetch' }, null as never],
+            },
+            { googleSearch: {} },
+            { codeExecution: {} },
+            {},
+          ],
+        })
+      )
+    ).toEqual([
+      'function:search',
+      'function:fetch',
+      'googleSearch',
+      'codeExecution',
+      'unknown:unknown',
+    ]);
+  });
+
+  test('returns empty when tools are missing', () => {
+    expect(getToolsAvailable(generateContentRequest())).toEqual([]);
+  });
+
+  test('labels built-in tools a Tool object enables next to its function declarations', () => {
+    expect(
+      getToolsAvailable(
+        generateContentRequest({
+          tools: [{ functionDeclarations: [{ name: 'fetch' }], googleSearch: {} }],
+        })
+      )
+    ).toEqual(['function:fetch', 'googleSearch']);
+  });
+
+  test('labels code execution as used', () => {
+    expect(
+      getToolsUsed(
+        generateContentRequest({
+          contents: [{ role: 'model', parts: [{ executableCode: { code: 'print(1)' } }] }],
+        })
+      )
+    ).toEqual(['codeExecution']);
+  });
+
+  test('labels function calls of model turns as used', () => {
+    expect(
+      getToolsUsed(
+        generateContentRequest({
+          contents: [
+            null as never,
+            { role: 'user', parts: [{ functionCall: { name: 'ignored' } }] },
+            {
+              role: 'model',
+              parts: [
+                { text: 'hi' },
+                { functionCall: { name: 'search' } },
+                { functionCall: { name: 'fetch' } },
+                null as never,
+              ],
+            },
+            { role: 'model' },
+          ],
+        })
+      )
+    ).toEqual(['function:search', 'function:fetch']);
+  });
+
+  test('returns empty when contents is not an array', () => {
+    expect(getToolsUsed(generateContentRequest({ contents: 'x' as never }))).toEqual([]);
+    expect(getToolsUsed(generateContentRequest({ contents: undefined }))).toEqual([]);
   });
 });
 

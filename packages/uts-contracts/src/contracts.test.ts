@@ -761,6 +761,33 @@ describe('revocation feed shapes', () => {
     await expect(failing.feed.head(signal)).rejects.toThrow('HTTP 503');
   });
 
+  it('refuses an oversized HTTPS feed body and cancels its stream', async () => {
+    const streams: Array<{ cancelled: boolean; sent: number }> = [];
+    const fetcher = async (url: string) => {
+      const total = url.endsWith('/revocation/head') ? 64 * 1024 : 32 * 1024 * 1024;
+      const stream = { cancelled: false, sent: 0 };
+      streams.push(stream);
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (stream.sent >= total) return controller.close();
+            stream.sent += 1024;
+            controller.enqueue(new Uint8Array(1024).fill(0x61));
+          },
+          cancel() {
+            stream.cancelled = true;
+          },
+        })
+      );
+    };
+    const sources = httpsFeedSources('https://feed.example', fetcher);
+    const signal = new AbortController().signal;
+    await expect(sources.feed.head(signal)).rejects.toThrow('exceeds');
+    await expect(sources.feed.list(THUMBPRINT, signal)).rejects.toThrow('exceeds');
+    await expect(sources.bootstrap(signal)).rejects.toThrow('exceeds');
+    expect(streams.map(stream => stream.cancelled)).toEqual([true, true, true]);
+  });
+
   it('reads a bootstrap’s incomplete signers from its header, never its body', async () => {
     const bytes = new TextEncoder().encode(JSON.stringify(list));
     const body = {
@@ -1330,6 +1357,14 @@ describe('the staff scope step-up policy', () => {
       stepUp: true,
       privileged: true,
       requiresSession: true,
+    });
+  });
+
+  it('limits internal read-proxy token management to the staff list', () => {
+    expect(utsScopeEntry('internal-read-proxy:staff.manage')).toMatchObject({
+      stepUp: true,
+      privileged: true,
+      subjects: { kind: 'staff', list: UTS_KEYS_STAFF_LIST },
     });
   });
 });

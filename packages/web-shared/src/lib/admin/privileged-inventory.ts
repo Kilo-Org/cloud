@@ -208,6 +208,20 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     target: 'service',
   },
   {
+    id: 'trpc.admin.secrets.devRead',
+    surface: 'trpc',
+    route: 'admin.secrets.devRead',
+    write: 'platform_write',
+    target: 'service',
+  },
+  {
+    id: 'trpc.admin.secrets.devExport',
+    surface: 'trpc',
+    route: 'admin.secrets.devExport',
+    write: 'platform_write',
+    target: 'service',
+  },
+  {
     id: 'trpc.stepUp.getStatus',
     surface: 'trpc',
     route: 'stepUp.getStatus',

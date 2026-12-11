@@ -56,7 +56,7 @@ async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields
     statsPeriod: body.statsPeriod,
     cursor: body.cursor,
     limit: body.limit,
-    query: query === undefined ? undefined : '<redacted>',
+    query,
     hasQuery: Boolean(query),
   });
   const target =

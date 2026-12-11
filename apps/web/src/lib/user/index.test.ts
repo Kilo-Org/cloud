@@ -4001,7 +4001,7 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
-    it('unlinks only the erased user from routing usage, keeping organization totals and labels', async () => {
+    it('keeps the erased user on routing usage like general usage, with organization totals and labels', async () => {
       const erased = await insertTestUser();
       const control = await insertTestUser();
       const hour = '2001-02-03T04:00:00.000Z';
@@ -4059,7 +4059,7 @@ describe('User', () => {
         expect(rows).toHaveLength(2);
         expect(rows).toEqual(
           expect.arrayContaining([
-            { user_numeric_id: null, task_type: 1, subtask_type: 11 },
+            { user_numeric_id: erased.user_numeric_id, task_type: 1, subtask_type: 11 },
             { user_numeric_id: control.user_numeric_id, task_type: 2, subtask_type: 21 },
           ])
         );

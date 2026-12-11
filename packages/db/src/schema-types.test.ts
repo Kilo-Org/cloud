@@ -1150,6 +1150,13 @@ describe('CustomLlmDefinitionSchema partner', () => {
     return result.success ? null : result.error.issues.map(issue => issue.path.join('.'));
   }
 
+  it('refuses the google AI SDK provider, which no custom LLM route serves', () => {
+    expect(issuePaths({ opencode_settings: { ai_sdk_provider: 'google' } })).toEqual([
+      'opencode_settings.ai_sdk_provider',
+    ]);
+    expect(issuePaths({ opencode_settings: { ai_sdk_provider: 'anthropic' } })).toBeNull();
+  });
+
   it('parses a partner definition with pricing', () => {
     const result = CustomLlmDefinitionSchema.safeParse({ ...baseDefinition, partner, pricing });
 

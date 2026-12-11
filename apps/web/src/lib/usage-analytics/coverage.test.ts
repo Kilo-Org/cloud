@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   clearUsageCoverageCacheForTest,
-  getRoutingUsageCoverage,
+  getAutoRoutingUsageCoverage,
   getUsageCoverage,
 } from '@/lib/usage-analytics/coverage';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
@@ -16,7 +16,7 @@ async function forgetHour(hour: string): Promise<void> {
   await db.execute(sql`DELETE FROM usage_hourly_hours WHERE hour = ${hour}::timestamptz`);
 }
 
-async function recordRoutingUsageHours(from: string, to: string): Promise<void> {
+async function recordAutoRoutingUsageHours(from: string, to: string): Promise<void> {
   await db.execute(sql`
     INSERT INTO auto_routing_usage_hourly_hours (hour, rows)
     SELECT hour, 0
@@ -121,27 +121,27 @@ describe('getUsageCoverage', () => {
   });
 
   test('reads only general markers and logs the general label', async () => {
-    await recordRoutingUsageHours('2026-11-01T00:00:00.000Z', '2026-11-02T00:00:00.000Z');
+    await recordAutoRoutingUsageHours('2026-11-01T00:00:00.000Z', '2026-11-02T00:00:00.000Z');
 
     await expect(getUsageCoverage()).resolves.toBeNull();
     expect(loggedQueryLabels()).toEqual(['coverage']);
   });
 });
 
-describe('getRoutingUsageCoverage', () => {
+describe('getAutoRoutingUsageCoverage', () => {
   test('is null when no routing hour is recorded, even with general coverage', async () => {
     await recordUsageHours('2026-11-01T00:00:00.000Z', '2026-12-15T12:00:00.000Z');
 
-    await expect(getRoutingUsageCoverage()).resolves.toBeNull();
+    await expect(getAutoRoutingUsageCoverage()).resolves.toBeNull();
     expect(loggedQueryLabels()).toEqual(['routing_usage_coverage']);
   });
 
   test('starts after the latest missing routing hour, independently of general markers', async () => {
     await recordUsageHours('2026-11-01T00:00:00.000Z', '2026-11-03T00:00:00.000Z');
-    await recordRoutingUsageHours('2026-11-01T00:00:00.000Z', '2026-11-01T10:00:00.000Z');
-    await recordRoutingUsageHours('2026-11-01T11:00:00.000Z', '2026-11-02T05:00:00.000Z');
+    await recordAutoRoutingUsageHours('2026-11-01T00:00:00.000Z', '2026-11-01T10:00:00.000Z');
+    await recordAutoRoutingUsageHours('2026-11-01T11:00:00.000Z', '2026-11-02T05:00:00.000Z');
 
-    await expect(getRoutingUsageCoverage()).resolves.toEqual({
+    await expect(getAutoRoutingUsageCoverage()).resolves.toEqual({
       startDate: '2026-11-01T11:00:00.000Z',
       endDate: '2026-11-02T05:00:00.000Z',
     });
@@ -155,9 +155,9 @@ describe('getRoutingUsageCoverage', () => {
     const rollupStartMs = Date.parse(USAGE_HOURLY_START);
     const hourBefore = new Date(rollupStartMs - 60 * 60 * 1000).toISOString();
     const dayAfter = new Date(rollupStartMs + 24 * 60 * 60 * 1000).toISOString();
-    await recordRoutingUsageHours(hourBefore, dayAfter);
+    await recordAutoRoutingUsageHours(hourBefore, dayAfter);
 
-    await expect(getRoutingUsageCoverage()).resolves.toEqual({
+    await expect(getAutoRoutingUsageCoverage()).resolves.toEqual({
       startDate: USAGE_HOURLY_START,
       endDate: dayAfter,
     });
@@ -168,14 +168,14 @@ describe('getRoutingUsageCoverage', () => {
     await expect(getUsageCoverage()).resolves.toMatchObject({
       endDate: '2026-11-02T00:00:00.000Z',
     });
-    await recordRoutingUsageHours('2026-11-01T00:00:00.000Z', '2026-11-01T06:00:00.000Z');
-    await expect(getRoutingUsageCoverage()).resolves.toMatchObject({
+    await recordAutoRoutingUsageHours('2026-11-01T00:00:00.000Z', '2026-11-01T06:00:00.000Z');
+    await expect(getAutoRoutingUsageCoverage()).resolves.toMatchObject({
       endDate: '2026-11-01T06:00:00.000Z',
     });
 
-    await recordRoutingUsageHours('2026-11-01T06:00:00.000Z', '2026-11-01T07:00:00.000Z');
+    await recordAutoRoutingUsageHours('2026-11-01T06:00:00.000Z', '2026-11-01T07:00:00.000Z');
     await recordUsageHours('2026-11-02T00:00:00.000Z', '2026-11-02T01:00:00.000Z');
-    await expect(getRoutingUsageCoverage()).resolves.toMatchObject({
+    await expect(getAutoRoutingUsageCoverage()).resolves.toMatchObject({
       endDate: '2026-11-01T07:00:00.000Z',
     });
     await expect(getUsageCoverage()).resolves.toMatchObject({

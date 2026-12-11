@@ -810,10 +810,9 @@ describe('checkOpenAiChatGptByok', () => {
     global.fetch = mockFetch;
 
     const outcome = await upstreamRequest({
-      chatApi: 'responses',
       search: '',
       method: 'POST',
-      body,
+      request: { kind: 'responses', body },
       extraHeaders,
       provider,
       reasoningEffort: null,

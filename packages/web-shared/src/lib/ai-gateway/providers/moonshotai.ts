@@ -10,6 +10,11 @@ export function isKimiModel(model: string) {
  * other than 0.95, and any other value fails the request with a 400.
  */
 export function applyMoonshotModelSettings(requestToMutate: GatewayRequest) {
+  if (requestToMutate.kind === 'generate_content') {
+    delete requestToMutate.body.generationConfig?.temperature;
+    delete requestToMutate.body.generationConfig?.topP;
+    return;
+  }
   delete requestToMutate.body.temperature;
   delete requestToMutate.body.top_p;
 }

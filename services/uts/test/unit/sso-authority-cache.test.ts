@@ -52,6 +52,27 @@ describe('memoizeSsoAuthority', () => {
     expect(inner).toHaveBeenCalledTimes(2);
   });
 
+  it('counts the TTL from when the answer was asked, not when a slow upstream returned (B3-23)', async () => {
+    let calls = 0;
+    const inner = vi.fn(async () => {
+      calls += 1;
+      // The upstream answers 5 seconds after the request started.
+      if (calls === 1) vi.setSystemTime(Date.now() + 5_000);
+      return ok;
+    });
+    const sso = memoizeSsoAuthority(inner);
+    const started = Date.now();
+    expect(await sso(request)).toEqual(ok);
+    // Within the minute counted from the request's start, the answer serves from the cache.
+    vi.setSystemTime(started + 59_000);
+    expect(await sso(request)).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(1);
+    // At the minute from the start the answer is stale, though only 55 s passed since it returned.
+    vi.setSystemTime(started + 60_000);
+    expect(await sso(request)).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(2);
+  });
+
   it('never serves an expired answer on a failed read', async () => {
     let failing = false;
     const inner = vi.fn(async () => (failing ? retry : ok));

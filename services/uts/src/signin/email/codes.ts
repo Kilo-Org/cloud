@@ -1,3 +1,5 @@
+import { sendLimitAddress } from './address';
+
 /**
  * The values of one sign-in email (design 5.1, 5.3): the six-digit code the message carries and
  * the keyed hashes the identity store keeps of the address and of the code. Shared by the sign-in
@@ -28,14 +30,22 @@ async function keyedHash(key: Uint8Array, label: string, value: string): Promise
   );
 }
 
-/** The keyed hashes of an address and of a code sent to it; a code's hash names its address. */
+/**
+ * The keyed hashes of an address and of a code sent to it; a code's hash names its address. The
+ * send-limit hash keys the per-mailbox caps: it is the address hash of `sendLimitAddress`, so a
+ * plain address keeps the one hash and every `+tag` spelling of a mailbox shares its limits.
+ */
 export async function emailHashes(
   key: Uint8Array,
   email: string,
   code: string
-): Promise<{ emailHash: Uint8Array; codeHash: Uint8Array }> {
+): Promise<{ emailHash: Uint8Array; sendLimitHash: Uint8Array; codeHash: Uint8Array }> {
+  const emailHash = await keyedHash(key, 'kilo-uts-email', email);
+  const limitAddress = sendLimitAddress(email);
   return {
-    emailHash: await keyedHash(key, 'kilo-uts-email', email),
+    emailHash,
+    sendLimitHash:
+      limitAddress === email ? emailHash : await keyedHash(key, 'kilo-uts-email', limitAddress),
     codeHash: await keyedHash(key, 'kilo-uts-email-code', `${email}:${code}`),
   };
 }

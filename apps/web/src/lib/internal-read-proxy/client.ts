@@ -61,8 +61,11 @@ async function mintStsToken(
 
 async function mintUtsStaffToken(): Promise<string> {
   const auth = await getUserFromAuth({ adminOnly: true });
-  const handle = auth.utsBrowserSession?.handle;
-  if (handle === undefined) throw new InternalReadProxyStepUpRequiredError();
+  const session = auth.utsBrowserSession;
+  if (!session || session.generation === null || session.reservationLive) {
+    throw new InternalReadProxyStepUpRequiredError();
+  }
+  const { handle } = session;
   const setup = existingBrowserSessionSetup();
   if (setup === null) {
     throw new InternalReadProxyClientError(

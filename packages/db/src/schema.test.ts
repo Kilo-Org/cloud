@@ -2436,6 +2436,7 @@ describe('database schema', () => {
         'usage_prompt_prefixes',
         'posthog',
         'substack',
+        'iterable',
         'anonymize',
         'pylon_reply',
         'pylon_finalize',

@@ -245,4 +245,31 @@ describe('mapUpstreamStatus', () => {
     const fromDate = mapUpstreamStatus(503, inTwoMinutes);
     expect(fromDate.status === 'unavailable' && fromDate.retryAfterSeconds).toBeGreaterThan(100);
   });
+
+  it('redacts embedded URL userinfo credentials including @, /, and leading punctuation', () => {
+    expect(redactSensitive('redis connect failed: http://svc:hunter2@redis:6379/0')).toBe(
+      'redis connect failed: http://[secret]@redis:6379/0'
+    );
+    expect(redactSensitive('err -redis://svc:p@ss@redis:6379/0')).toBe(
+      'err -redis://[secret]@redis:6379/0'
+    );
+    expect(redactSensitive('err amqp://user:pa/ss@mq:5672')).toBe('err amqp://[secret]@mq:5672');
+    expect(redactSensitive("err redis://svc:pa'ss@redis:6379/0")).toBe(
+      'err redis://[secret]@redis:6379/0'
+    );
+    expect(redactSensitive('err http://user:p://ss@host/')).toBe('err http://[secret]@host/');
+    const longPass = 'x'.repeat(600);
+    expect(redactSensitive(`err http://user:${longPass}@host/path`)).toBe(
+      'err http://[secret]@host/path'
+    );
+  });
+
+  it('redacts URL userinfo in linear time on repeated :// inputs without @', () => {
+    const start = Date.now();
+    const repeatedScheme = 'a://'.repeat(200_000);
+    const repeatedColonSlash = 'h://x:1/'.repeat(100_000);
+    expect(redactSensitive(repeatedScheme)).toBe(repeatedScheme);
+    expect(redactSensitive(repeatedColonSlash)).toBe(repeatedColonSlash);
+    expect(Date.now() - start).toBeLessThan(1_000);
+  });
 });

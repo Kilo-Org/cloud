@@ -234,12 +234,22 @@ async function cliOrgHandoff(
         status: 'interaction',
         response:
           preflight.kind === 'needs_sso'
-            ? cliOrgSsoPage(orgId, binding, pending.redirectUri)
-            : confirmAppPage(pending.client.name, pending.redirectUri, pending.scopes, {
-                organizationId: orgId,
-                binding,
-                allowDenial: true,
-              }),
+            ? cliOrgSsoPage(orgId, binding, pending.redirectUri, preflight.organizationName)
+            : confirmAppPage(
+                pending.client.name,
+                pending.redirectUri,
+                pending.scopes,
+                {
+                  organizationId: orgId,
+                  binding,
+                  allowDenial: true,
+                  organizationName: preflight.organizationName,
+                },
+                undefined,
+                undefined,
+                undefined,
+                preflight.organizationName
+              ),
       };
     }
     const body = await readBoundedText(request.body, 256);
@@ -255,7 +265,12 @@ async function cliOrgHandoff(
       return preflight.kind === 'needs_sso'
         ? {
             status: 'interaction',
-            response: cliOrgSsoPage(orgId, binding, pending.redirectUri),
+            response: cliOrgSsoPage(
+              orgId,
+              binding,
+              pending.redirectUri,
+              preflight.organizationName
+            ),
           }
         : refused;
     }
@@ -580,11 +595,13 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           selected,
           confirmation,
           approval.orgId ?? undefined,
-          session.primaryEmail ?? null
+          session.primaryEmail ?? null,
+          null,
+          true
         ),
       };
     }
-    const body = await readBoundedText(request.body, 128);
+    const body = await readBoundedText(request.body, 256);
     const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
     if (values.length !== 1 || values[0] !== confirmation) {
       if (selected !== undefined) return { status: 'denied' };
@@ -600,10 +617,15 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           undefined,
           confirmation,
           approval.orgId ?? undefined,
-          session.primaryEmail ?? null
+          session.primaryEmail ?? null,
+          null,
+          true
         ),
       };
     }
+    const decisions = body === null ? [] : new URLSearchParams(body).getAll('decision');
+    if (decisions.length === 1 && decisions[0] === 'deny') return { status: 'denied' };
+    if (decisions.length !== 0) return { status: 'denied' };
     return { status: 'approved', approval };
   };
 }

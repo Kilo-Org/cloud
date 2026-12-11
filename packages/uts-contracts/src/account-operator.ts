@@ -24,6 +24,7 @@ import {
   type WebMirrorImportRequest,
 } from './subjects';
 import { UTS_ENDPOINTS } from './environment';
+import { readCapped } from './read-capped';
 
 type OperatorScope =
   | typeof UTS_ACCOUNT_IMPORT_SCOPE
@@ -72,11 +73,21 @@ function withinDeadline<T>(
   );
 }
 
+/**
+ * The longest wait a receiver's `Retry-After` can impose. The import drain persists the pause and
+ * only ever moves it forward, so an unbounded value would stall every account import.
+ */
+const MAX_RETRY_AFTER_MS = 15 * 60_000;
+/** A receiver answers a small JSON object; a longer body is refused while it streams in. */
+const OPERATOR_BODY_LIMIT = 64 * 1024;
+
 function retryAfterMs(value: string | null): number {
   if (value === null) return 0;
-  if (/^\d+$/.test(value)) return Math.min(Number(value), 2_147_483_647) * 1000;
+  if (/^\d+$/.test(value)) return Math.min(Number(value) * 1000, MAX_RETRY_AFTER_MS);
   const date = new Date(value);
-  return date.toUTCString() === value ? Math.max(0, date.getTime() - Date.now()) : 0;
+  return date.toUTCString() === value
+    ? Math.min(Math.max(0, date.getTime() - Date.now()), MAX_RETRY_AFTER_MS)
+    : 0;
 }
 
 export function createUtsAccountOperator({
@@ -133,9 +144,8 @@ export function createUtsAccountOperator({
     }
     let body: unknown = null;
     try {
-      body = await response.json();
+      body = JSON.parse(new TextDecoder().decode(await readCapped(response, OPERATOR_BODY_LIMIT)));
     } catch {
-      void response.body?.cancel().catch(() => {});
       // A body the caller's deadline cancelled is a budget cancellation, not a malformed reply.
       if (deadline?.aborted) return { kind: 'cancelled' };
     }

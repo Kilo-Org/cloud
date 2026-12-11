@@ -109,8 +109,9 @@ export async function requirePrivilegedActor(
     // measures it for its own action and target.
     stepUp = await runStepUpGuard({
       userId: currentUser.id,
-      credential: 'session',
+      credential: ctx.browserSessionFamily === 'uts' ? 'uts_session' : 'session',
       webSessionId: ctx.webSessionId,
+      utsPasskeyVerifiedAt: ctx.utsPasskeyVerifiedAt,
       actionClass: params.actionClass,
       target,
       enabled: isAdminStepUpEnabled(),

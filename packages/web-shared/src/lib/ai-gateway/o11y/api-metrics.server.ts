@@ -67,6 +67,22 @@ export function getToolsAvailable(request: GatewayRequest): string[] {
     );
   }
 
+  if (request.kind === 'generate_content') {
+    // One Tool object can declare functions and enable built-in tools, such as `googleSearch` or
+    // `codeExecution`, which are named by their keys.
+    return request.body.tools.flatMap((tool): string[] => {
+      if (!isObjectEntry(tool)) return [];
+      if (Object.keys(tool).length === 0) return ['unknown:unknown'];
+      return Object.keys(tool).flatMap(key =>
+        key === 'functionDeclarations'
+          ? (tool.functionDeclarations ?? []).flatMap(declaration =>
+              isObjectEntry(declaration) ? [labeledTool('function', declaration.name)] : []
+            )
+          : [key]
+      );
+    });
+  }
+
   return request.body.tools.flatMap((tool): string[] => {
     if (!isObjectEntry(tool)) return [];
     if (tool.type === 'function') return [labeledTool('function', tool.function?.name)];
@@ -105,6 +121,25 @@ export function getToolsUsed(request: GatewayRequest): string[] {
         if (!block || typeof block !== 'object') continue;
         if (block.type === 'tool_use') {
           used.push(labeledTool('function', block.name));
+        }
+      }
+    }
+    return used;
+  }
+
+  if (request.kind === 'generate_content') {
+    const used = new Array<string>();
+    if (!Array.isArray(request.body.contents)) return used;
+    for (const content of request.body.contents) {
+      if (!isObjectEntry(content) || content.role !== 'model' || !Array.isArray(content.parts)) {
+        continue;
+      }
+      for (const part of content.parts) {
+        if (!isObjectEntry(part)) continue;
+        if (isObjectEntry(part.functionCall)) {
+          used.push(labeledTool('function', part.functionCall.name));
+        } else if (isObjectEntry(part.executableCode)) {
+          used.push('codeExecution');
         }
       }
     }

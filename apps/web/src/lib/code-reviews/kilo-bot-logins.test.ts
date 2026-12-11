@@ -64,4 +64,20 @@ describe('kilo-bot-logins', () => {
       ).toBe(false);
     }
   });
+
+  it('rejects the reassigned kiloconnect slug unless the immutable bot user id matches', () => {
+    for (const env of ['production', 'development', 'test']) {
+      setNodeEnv(env);
+      expect(isKiloGitHubBotLogin('kiloconnect[bot]')).toBe(false);
+      expect(isKiloReviewBotAuthor({ login: 'kiloconnect[bot]', type: 'Bot', id: 280893899 })).toBe(
+        false
+      );
+      expect(isKiloReviewBotAuthor({ login: 'kiloconnect[bot]', type: 'Bot', id: null })).toBe(
+        false
+      );
+      expect(isKiloReviewBotAuthor({ login: 'kiloconnect[bot]', type: 'Bot', id: 240665456 })).toBe(
+        true
+      );
+    }
+  });
 });

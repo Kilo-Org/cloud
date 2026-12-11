@@ -8,7 +8,10 @@ jest.mock('@/lib/trpc/utils', () => ({
     stepUp: { getStatus: { queryOptions: () => ({ queryKey: ['step-up-status'] }) } },
   }),
 }));
-const mockStatus = { enrolled: true };
+const mockStatus: {
+  enrolled: boolean;
+  utsStepUp: { issuer: string; sessionId: string } | null;
+} = { enrolled: true, utsStepUp: null };
 const mockRefetchStatus = jest.fn(async () => ({}));
 const mockSetQueryData = jest.fn();
 const mockCancelQueries = jest.fn(async (_filters?: unknown) => undefined);
@@ -19,6 +22,7 @@ jest.mock('@tanstack/react-query', () => ({
       passkeyCount: mockStatus.enrolled ? 1 : 0,
       sessionBound: true,
       status: { status: 'required' },
+      utsStepUp: mockStatus.utsStepUp,
     },
     queryKey: ['step-up-status'],
     isSuccess: true,
@@ -192,6 +196,7 @@ beforeAll(async () => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockStatus.enrolled = true;
+  mockStatus.utsStepUp = null;
   mockFetch.mockReset();
   (globalThis as { fetch: unknown }).fetch = mockFetch;
 });
@@ -433,6 +438,54 @@ describe('StepUpDialog', () => {
       .mockResolvedValueOnce({ ok: true, json: async () => ({ verified: true }) });
     mockStartAuthentication.mockResolvedValue({ id: 'assertion' });
     mount();
+
+    act(() => button('Verify with passkey')?.click());
+    await flush();
+
+    expect(onVerified).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('redirects session-class step-up on a UTS browser session directly to UTS passkey step-up', async () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
+    mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { pathname: '/admin/read-proxy', search: '', assign },
+    });
+
+    act(() => button('Verify with passkey')?.click());
+    await flush();
+
+    expect(assign).toHaveBeenCalledWith(
+      `https://uts.kiloapps.io/signin/passkey/step-up?return_to=%2Fadmin%2Fread-proxy&session_id=${sessionId}`
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps local WebAuthn verification for operation-class step-up even on a UTS browser session', async () => {
+    mockStatus.utsStepUp = {
+      issuer: 'https://uts.kiloapps.io',
+      sessionId: '11111111-1111-4111-8111-111111111111',
+    };
+    mockFetch
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ challengeId: 'c', options: {} }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ verified: true }) });
+    mockStartAuthentication.mockResolvedValue({ id: 'assertion' });
+    mount({
+      code: 'MFA_REQUIRED',
+      actionClass: 'support_write',
+      binding: {
+        actionClass: 'support_write',
+        surface: 'trpc',
+        route: 'admin.addCredit',
+        method: 'mutation',
+        targetKind: 'organization',
+        targetId: 'org-1',
+      },
+    });
 
     act(() => button('Verify with passkey')?.click());
     await flush();

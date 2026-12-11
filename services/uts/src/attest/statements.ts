@@ -209,12 +209,15 @@ export async function advanceAppAttestKey(
 }
 
 export async function maintainAttestationRows(tx: UtsDb) {
+  const unused = lt(key.lastUsedAt, sql`now() - interval '400 days'`);
   const stale = tx
     .select({ keyId: key.keyId })
     .from(key)
-    .where(lt(key.lastUsedAt, sql`now() - interval '400 days'`))
+    .where(unused)
     .orderBy(key.lastUsedAt)
     .limit(5000);
-  const { rowCount } = await tx.delete(key).where(sql`${key.keyId} in (${stale})`);
+  // Rechecked on the row itself: a key used between the subquery and the lock must survive, and
+  // deleting it would make the retention trigger roll back the whole batch.
+  const { rowCount } = await tx.delete(key).where(and(unused, sql`${key.keyId} in (${stale})`));
   return [{ kind: 'app_attest_keys', deleted: rowCount ?? 0 }];
 }

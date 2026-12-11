@@ -776,6 +776,7 @@ async function main(
     },
     // Route preparation output (progress/ready/failed) out over the connection.
     emit: frame => connection.send(frame),
+    supportsGitFailureEvidence: () => connection.supportsGitFailureEvidence(),
     readHistoryPage: request => historyRequests.readPage(request),
     readRecentHistory: request => historyRequests.readRecent(request),
     log: logToFile,

@@ -204,7 +204,7 @@ describe('EnkryptUsageWriteSchema', () => {
     }
   );
 
-  test.each(['embeddings', 'fim_completions', ''])('rejects the api kind %j', apiKind => {
+  test.each(['unknown_kind', ''])('rejects the api kind %j', apiKind => {
     expect(EnkryptUsageWriteSchema.safeParse(writeWith({ apiKind })).success).toBe(false);
   });
 

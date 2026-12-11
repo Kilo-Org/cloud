@@ -1,5 +1,10 @@
 import type { GatewayRequest } from './types';
-import { addCacheBreakpoints, enableReasoningSummaries } from './request-helpers';
+import {
+  addCacheBreakpoints,
+  enableReasoningSummaries,
+  getMaxTokens,
+  getReasoningEffort,
+} from './request-helpers';
 
 function responsesRequest(
   body: Partial<Extract<GatewayRequest, { kind: 'responses' }>['body']>
@@ -144,5 +149,32 @@ describe('addCacheBreakpoints', () => {
     const blocks = lastMessageContent(request);
     expect(blocks[2]).toHaveProperty('cache_control');
     expect(blocks[0]).not.toHaveProperty('cache_control');
+  });
+});
+
+describe('getMaxTokens and getReasoningEffort for generate_content', () => {
+  function generateContentRequest(
+    generationConfig?: Extract<
+      GatewayRequest,
+      { kind: 'generate_content' }
+    >['body']['generationConfig']
+  ): GatewayRequest {
+    return { kind: 'generate_content', body: { model: 'm', contents: [], generationConfig } };
+  }
+
+  test('reads maxOutputTokens', () => {
+    expect(getMaxTokens(generateContentRequest({ maxOutputTokens: 512 }))).toBe(512);
+    expect(getMaxTokens(generateContentRequest({}))).toBeNull();
+    expect(getMaxTokens(generateContentRequest())).toBeNull();
+  });
+
+  test('reads the thinking level in lower case', () => {
+    expect(
+      getReasoningEffort(generateContentRequest({ thinkingConfig: { thinkingLevel: 'HIGH' } }))
+    ).toBe('high');
+    expect(
+      getReasoningEffort(generateContentRequest({ thinkingConfig: { thinkingBudget: 1 } }))
+    ).toBeNull();
+    expect(getReasoningEffort(generateContentRequest())).toBeNull();
   });
 });

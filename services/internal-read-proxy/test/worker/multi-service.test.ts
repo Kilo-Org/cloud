@@ -50,7 +50,11 @@ async function post(
       },
       body: JSON.stringify(body),
     }),
-    { ...env, DB_REPLICA: { connectionString: 'postgresql://fake' } as Hyperdrive },
+    {
+      ...env,
+      IRP_STAFF_ACCOUNT_IDS: subject,
+      DB_REPLICA: { connectionString: 'postgresql://fake' } as Hyperdrive,
+    },
     ctx,
     { authDeps: () => authDeps, ...deps }
   );

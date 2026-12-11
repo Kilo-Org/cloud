@@ -1476,6 +1476,14 @@ const controlPlaneHelloFrameSchema = z
      */
     assistantOutcomeSubtype: z.literal(true).optional(),
     /**
+     * Optional capability: the wrapper sends the git classifier's closed
+     * evidence in `session.failed` for an unmatched clone or checkout refusal.
+     * The Worker echoes it in `welcome` only when the wrapper advertised it, so
+     * a Worker that predates the field never receives it and a rollback still
+     * reads the failure instead of timing out.
+     */
+    gitFailureEvidence: z.literal(true).optional(),
+    /**
      * Optional capability: the wrapper installs skills.sh `{name, source}`
      * references during setup. A prepare containing a source reference is not
      * sent to a wrapper that did not advertise it.
@@ -1520,6 +1528,12 @@ const controlPlaneWelcomeFrameSchema = z
      * field its strict outcome schema rejects.
      */
     assistantOutcomeSubtype: z.literal(true).optional(),
+    /**
+     * Echo of the wrapper's `gitFailureEvidence` capability. The wrapper sends
+     * the evidence only after this echo, so an older Worker never reads a field
+     * its strict failure schema rejects.
+     */
+    gitFailureEvidence: z.literal(true).optional(),
   })
   .strict();
 
@@ -1665,6 +1679,45 @@ const controlPlaneWorkspaceCapturedFrameSchema = z
  */
 export const CONTROL_PLANE_REMOTE_BRANCH_REF_COUNT_MAX = 100_000;
 
+/** Route class only: a token was injected into the URL (`managed`) or the plain URL was used. */
+export const CONTROL_PLANE_GIT_FAILURE_ROUTES = ['managed', 'direct', 'unknown'] as const;
+/** How the git process ended, so a timeout kind is readable without free text. */
+export const CONTROL_PLANE_GIT_FAILURE_TERMINATIONS = [
+  'timeout',
+  'inactivity_timeout',
+  'hard_timeout',
+  'abort',
+  'completed',
+  'nonzero_exit',
+] as const;
+/** The classifier branches that are not a workspace failure subtype. */
+export const CONTROL_PLANE_GIT_FAILURE_BRANCHES = [
+  'timeout',
+  'checkout_conflict',
+  'unmatched',
+] as const;
+
+/**
+ * The wrapper git classifier's closed decision for a failure frame. Every value
+ * is an enum or the remote HTTP status, so no repository, URL, token or free
+ * text can travel here. The matcher is a pattern subtype or one of the three
+ * non-pattern branches.
+ */
+export const controlPlaneGitFailureSchema = z
+  .object({
+    matcher: z.union([
+      z.enum(CONTROL_PLANE_GIT_FAILURE_BRANCHES),
+      controlPlaneWorkspaceFailureSubtypeSchema,
+    ]),
+    operation: z.enum(['clone', 'checkout']),
+    route: z.enum(CONTROL_PLANE_GIT_FAILURE_ROUTES),
+    termination: z.enum(CONTROL_PLANE_GIT_FAILURE_TERMINATIONS),
+    /** Parsed from "The requested URL returned error: NNN". */
+    httpStatus: z.number().int().min(100).max(599).optional(),
+  })
+  .strict();
+export type ControlPlaneGitFailure = z.infer<typeof controlPlaneGitFailureSchema>;
+
 const controlPlaneSessionFailedFrameSchema = z
   .object({
     type: z.literal('session.failed'),
@@ -1687,6 +1740,11 @@ const controlPlaneSessionFailedFrameSchema = z
       .max(CONTROL_PLANE_REMOTE_BRANCH_REF_COUNT_MAX)
       .optional()
       .catch(undefined),
+    /**
+     * The git classifier's closed evidence for an unmatched clone or checkout
+     * refusal. Absent for a matched subtype and from wrappers that do not send it.
+     */
+    gitFailure: controlPlaneGitFailureSchema.optional().catch(undefined),
   })
   .strict();
 

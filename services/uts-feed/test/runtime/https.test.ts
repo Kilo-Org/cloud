@@ -494,7 +494,7 @@ describe('the production feed as deployed', () => {
     expect(limit).toHaveBeenCalledTimes(4);
   });
 
-  it('limits production cache fills separately, leaving cache hits and Session Sync RPC available', async () => {
+  it('limits production cache fills per workload and route, leaving cache hits and Session Sync RPC available', async () => {
     const issuer = STS_ISSUERS.production;
     await serveStsKeySet({ issuer });
     const reads = feedReads();
@@ -512,13 +512,19 @@ describe('the production feed as deployed', () => {
     const headers = await bearer({ issuer, environment: 'production', workload: 'ai-gateway' });
     expect((await get('/revocation/head', env, headers)).status).toBe(200);
     expect((await get('/revocation/head', env, headers)).status).toBe(200);
-    expect(limit.mock.calls).toEqual([[{ key: 'feed-reads' }]]);
+    expect(limit.mock.calls).toEqual([[{ key: 'ai-gateway:head' }]]);
 
-    const refused = await get('/revocation/bootstrap', env, headers);
+    // The list route has its own bucket: one miss fills, the next is refused.
+    expect((await get(`/revocation/list/${'A'.repeat(43)}`, env, headers)).status).toBe(404);
+    const refused = await get(`/revocation/list/${'B'.repeat(43)}`, env, headers);
     expect(refused.status).toBe(503);
     expect(refused.headers.get('Retry-After')).toBe('10');
-    expect(limit.mock.calls).toEqual([[{ key: 'feed-reads' }], [{ key: 'feed-reads' }]]);
-    expect(reads.calls).toEqual(['head 0']);
+    expect(limit.mock.calls).toEqual([
+      [{ key: 'ai-gateway:head' }],
+      [{ key: 'ai-gateway:list' }],
+      [{ key: 'ai-gateway:list' }],
+    ]);
+    expect(reads.calls).toEqual(['head 0', 'list 0', 'list 1']);
 
     const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
     expect(await new FeedReader(ctx, env).list(listHash)).toEqual({
@@ -526,8 +532,42 @@ describe('the production feed as deployed', () => {
       list: new TextEncoder().encode(LIST),
     });
     await waitOnExecutionContext(ctx);
-    expect(reads.calls).toEqual(['head 0', 'list 0']);
-    expect(limit).toHaveBeenCalledTimes(2);
+    expect(reads.calls).toEqual(['head 0', 'list 0', 'list 1', 'list 0']);
+    expect(limit).toHaveBeenCalledTimes(3);
+  });
+
+  it("never lets one workload's list misses spend another workload's head fills", async () => {
+    const issuer = STS_ISSUERS.production;
+    await serveStsKeySet({ issuer });
+    const reads = feedReads();
+    // One fill per key, as the production limiter allows a burst per key.
+    const charged = new Map<string, number>();
+    const limit = vi.fn(async ({ key }: { key: string }) => {
+      charged.set(key, (charged.get(key) ?? 0) + 1);
+      return { success: (charged.get(key) ?? 0) <= 1 };
+    });
+    const env = envOf(
+      {
+        UTS_ENVIRONMENT: 'production',
+        STS_URL: issuer,
+        HTTPS_FEED_LIMITER: { limit: async () => ({ success: true }) },
+        HTTPS_FEED_UPSTREAM_LIMITER: { limit },
+      },
+      reads.binding
+    );
+    const options = { issuer, environment: 'production' } as const;
+    const web = await bearer({ ...options, workload: 'web' });
+    for (const filler of ['C', 'D', 'E']) {
+      await get(`/revocation/list/${filler.repeat(43)}`, env, web);
+    }
+    const gateway = await bearer({ ...options, workload: 'ai-gateway' });
+    expect((await get('/revocation/head', env, gateway)).status).toBe(200);
+    expect(charged).toEqual(
+      new Map([
+        ['web:list', 3],
+        ['ai-gateway:head', 1],
+      ])
+    );
   });
 
   it('fails closed on missing or failed production cache-fill admission', async () => {

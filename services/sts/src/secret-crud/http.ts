@@ -30,6 +30,7 @@ import { verifyUtsStaffToken } from './staff-token';
  */
 
 let crudClient: { identityId: string; client: InfisicalClient } | null = null;
+let devCrudClient: { identityId: string; client: InfisicalClient } | null = null;
 
 function clientFor(env: Env, config: StsConfig): InfisicalClient | null {
   if (config.crud === null) return null;
@@ -43,6 +44,21 @@ function clientFor(env: Env, config: StsConfig): InfisicalClient | null {
     };
   }
   return crudClient.client;
+}
+
+function devClientFor(env: Env, config: StsConfig): InfisicalClient | null {
+  if (config.devCrud === null) return null;
+  if (devCrudClient === null || devCrudClient.identityId !== config.devCrud.identityId) {
+    devCrudClient = {
+      identityId: config.devCrud.identityId,
+      client: new InfisicalClient(
+        config.devCrud,
+        () => signManagerAssertion(env, config, 'dev-crud'),
+        { sharePendingLogin: false }
+      ),
+    };
+  }
+  return devCrudClient.client;
 }
 
 function bearer(request: Request, header: string): string | null {
@@ -116,7 +132,12 @@ export async function handleSecretCrudRequest(params: {
 
   // No body buffering and no key-set RPC before this gate and the credential checks below:
   // an unauthenticated caller costs this route nothing but header reads.
-  if (config.crud === null) return json({ status: 'not_configured' });
+  if (
+    config.crud === null ||
+    (secretCrudTargetEnvironment(pathname) === 'dev' && config.devCrud === null)
+  ) {
+    return json({ status: 'not_configured' });
+  }
 
   const workloadToken = bearer(request, 'authorization');
   const staffToken = bearer(request, UTS_STAFF_AUTHORIZATION_HEADER);
@@ -168,6 +189,7 @@ export async function handleSecretCrudRequest(params: {
   const result = await serveSecretCrud(pathname, body, staffResult.staff, {
     crud: config.crud,
     client: clientFor(env, config),
+    devClient: devClientFor(env, config),
     ledger: getSecretCrudStub(env, config),
     freshLedger: () => getSecretCrudStub(env, config),
     deliveryTail: async (workload, key, sinceMs, ownFolderOnly) => {

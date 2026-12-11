@@ -317,4 +317,15 @@ describe('formatSecretCrudRefusal', () => {
       'services/sts/policy/<workload>.yaml'
     );
   });
+
+  it('explains not_in_production and the dev-read vs staff split on not_staff', () => {
+    const missingProd = formatSecretCrudRefusal('not_in_production', '/workloads/web');
+    expect(missingProd).toContain('Dev secrets mirror production');
+    expect(missingProd).toContain('Production tab');
+    expect(missingProd).toContain('Folder: /workloads/web.');
+
+    const notStaff = formatSecretCrudRefusal('not_staff', '/shared');
+    expect(notStaff).toContain('Every Kilo admin can list, reveal, and export dev secrets');
+    expect(notStaff).toContain('secret-CRUD staff allowlist');
+  });
 });

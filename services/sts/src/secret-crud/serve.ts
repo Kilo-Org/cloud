@@ -60,9 +60,10 @@ import type { SecretCrudAuditRecord } from '../audit/events';
 /**
  * Every secret-CRUD route's business logic (Step 14). The HTTP layer has already verified the
  * scoped `web` STS token and the staff member's UTS token; `staff.sub` here is cryptographic,
- * never BFF-asserted, and staff entitlement is re-checked against STS's own allowlist before
- * anything else. All Infisical calls and the approval ledger live on this side of the
- * boundary. No production value read exists in this file.
+ * never BFF-asserted. Staff entitlement is re-checked against STS's own allowlist before
+ * anything else on every route except dev list/read/export, which any verified Kilo admin
+ * may use; the ledger re-checks the same split. All Infisical calls and the approval ledger
+ * live on this side of the boundary. No production value read exists in this file.
  */
 
 export type SecretCrudLedger = Pick<
@@ -94,6 +95,16 @@ export type SecretCrudDeps = {
     | 'listMetadataForCrud'
     | 'writeSecretForCrud'
     | 'deleteSecretForCrud'
+    | 'hasSecretForCrud'
+  > | null;
+  /** Dedicated `dev`-only Infisical client (`DEV_CRUD_MANAGER_IDENTITY_ID`). Never falls back to `client`. */
+  devClient: Pick<
+    InfisicalClient,
+    | 'readFolderForCrud'
+    | 'listMetadataForCrud'
+    | 'writeSecretForCrud'
+    | 'deleteSecretForCrud'
+    | 'ensureFolderForCrud'
   > | null;
   ledger: SecretCrudLedger;
   /**
@@ -253,6 +264,7 @@ function randomToken(): string {
 type RouteDescriptor = {
   attemptedAction: string;
   targetEnvironment: 'dev' | 'production';
+  access: 'staff' | 'dev_read';
   auditedAction?: SecretCrudAuditRecord['action'];
   failedAction?: SecretCrudAuditRecord['action'];
   schema: { safeParse: (body: unknown) => { success: boolean; data?: unknown } };
@@ -262,69 +274,82 @@ const ROUTE_DESCRIPTORS = {
   [STS_SECRET_CRUD_LIST_METADATA_PATH]: {
     attemptedAction: 'list_metadata',
     targetEnvironment: 'production',
+    access: 'staff',
     auditedAction: 'metadata_listed',
     schema: SecretCrudListMetadataRequestSchema,
   },
   [STS_SECRET_CRUD_VALIDATE_CREATE_PATH]: {
     attemptedAction: 'validate_create',
     targetEnvironment: 'production',
+    access: 'staff',
     schema: SecretCrudValidateCreateRequestSchema,
   },
   [STS_SECRET_CRUD_SUBMIT_REQUEST_PATH]: {
     attemptedAction: 'submit_request',
     targetEnvironment: 'production',
+    access: 'staff',
     schema: SecretCrudSubmitRequestSchema,
   },
   [STS_SECRET_CRUD_LIST_REQUESTS_PATH]: {
     attemptedAction: 'list_requests',
     targetEnvironment: 'production',
+    access: 'staff',
     schema: SecretCrudListRequestsRequestSchema,
   },
   [STS_SECRET_CRUD_APPROVE_PATH]: {
     attemptedAction: 'approve',
     targetEnvironment: 'production',
+    access: 'staff',
     schema: SecretCrudApproveRequestSchema,
   },
   [STS_SECRET_CRUD_REJECT_PATH]: {
     attemptedAction: 'reject',
     targetEnvironment: 'production',
+    access: 'staff',
     schema: SecretCrudRejectRequestSchema,
   },
   [STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH]: {
     attemptedAction: 'approval_challenge',
     targetEnvironment: 'production',
+    access: 'staff',
     schema: SecretCrudApprovalChallengeRequestSchema,
   },
   [STS_SECRET_CRUD_OPEN_SLOT_PATH]: {
     attemptedAction: 'open_slot',
     targetEnvironment: 'production',
+    access: 'staff',
     schema: SecretCrudOpenSlotRequestSchema,
   },
   [STS_SECRET_CRUD_EXECUTE_WRITE_PATH]: {
     attemptedAction: 'execute_write',
     targetEnvironment: 'production',
+    access: 'staff',
     schema: SecretCrudExecuteWriteRequestSchema,
   },
   [STS_SECRET_CRUD_EXECUTE_DELETE_PATH]: {
     attemptedAction: 'execute_delete',
     targetEnvironment: 'production',
+    access: 'staff',
     schema: SecretCrudExecuteDeleteRequestSchema,
   },
   [STS_SECRET_CRUD_DEV_LIST_PATH]: {
     attemptedAction: 'dev_list',
     targetEnvironment: 'dev',
+    access: 'dev_read',
     auditedAction: 'dev_list',
     schema: SecretCrudDevListRequestSchema,
   },
   [STS_SECRET_CRUD_DEV_READ_PATH]: {
     attemptedAction: 'dev_read',
     targetEnvironment: 'dev',
+    access: 'dev_read',
     auditedAction: 'dev_read',
     schema: SecretCrudDevReadRequestSchema,
   },
   [STS_SECRET_CRUD_DEV_WRITE_PATH]: {
     attemptedAction: 'dev_write',
     targetEnvironment: 'dev',
+    access: 'staff',
     auditedAction: 'dev_write',
     failedAction: 'dev_write_failed',
     schema: SecretCrudDevWriteRequestSchema,
@@ -332,6 +357,7 @@ const ROUTE_DESCRIPTORS = {
   [STS_SECRET_CRUD_DEV_DELETE_PATH]: {
     attemptedAction: 'dev_delete',
     targetEnvironment: 'dev',
+    access: 'staff',
     auditedAction: 'dev_delete',
     failedAction: 'dev_delete_failed',
     schema: SecretCrudDevDeleteRequestSchema,
@@ -339,6 +365,7 @@ const ROUTE_DESCRIPTORS = {
   [STS_SECRET_CRUD_DEV_EXPORT_PATH]: {
     attemptedAction: 'dev_export',
     targetEnvironment: 'dev',
+    access: 'dev_read',
     auditedAction: 'dev_export',
     schema: SecretCrudDevExportRequestSchema,
   },
@@ -513,9 +540,19 @@ async function serveSecretCrudRoutes(
 ): Promise<SecretCrudResult> {
   const path = parsedBody.path;
   if (deps.crud === null || deps.client === null) return { status: 'not_configured' };
-  // Entitlement rests on STS's own allowlists, never on the caller's staff admission: an
-  // ordinary customer UTS session must fail here even through a compromised BFF.
-  if (!deps.staff.includes(staff.sub) && !deps.superAdmins.includes(staff.sub)) {
+  if (ROUTE_DESCRIPTORS[path].targetEnvironment === 'dev' && deps.devClient === null) {
+    return { status: 'not_configured' };
+  }
+  // For production routes and dev mutations (`access: 'staff'`), entitlement rests on STS's own
+  // allowlists — an ordinary customer UTS session fails here even through a compromised BFF.
+  // For `dev` reads (`access: 'dev_read'`, served exclusively by the `dev`-only Infisical
+  // identity), STS admits any BFF-minted `sts:secret-crud` UTS session and relies on the web BFF's
+  // `adminProcedure` to restrict access to Kilo admins.
+  if (
+    ROUTE_DESCRIPTORS[path].access === 'staff' &&
+    !deps.staff.includes(staff.sub) &&
+    !deps.superAdmins.includes(staff.sub)
+  ) {
     return refused('not_staff');
   }
   // Exact scope per route, before anything reads the body or calls Infisical: only the
@@ -1023,9 +1060,10 @@ async function serveSecretCrudRoutes(
 
     case STS_SECRET_CRUD_DEV_LIST_PATH: {
       if (!parsedBody.result.success) return INVALID;
-      const auth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      const auth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_read' });
       if (!auth.ok) return refused(auth.reason);
-      const read = await client.listMetadataForCrud(DEV_ENVIRONMENT_SLUG);
+      if (deps.devClient === null) return { status: 'not_configured' };
+      const read = await deps.devClient.listMetadataForCrud(DEV_ENVIRONMENT_SLUG);
       if (read.status !== 'fresh') return UNAVAILABLE;
       return { status: 'ok', secrets: sortMetadata(read.secrets) };
     }
@@ -1034,9 +1072,10 @@ async function serveSecretCrudRoutes(
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
-      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_read' });
       if (!devAuth.ok) return refused(devAuth.reason);
-      const read = await client.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
+      if (deps.devClient === null) return { status: 'not_configured' };
+      const read = await deps.devClient.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
       if (read.status !== 'fresh') return UNAVAILABLE;
       const entry = read.entries.find(
         candidate => candidate.path === parsed.data.folder && candidate.name === parsed.data.key
@@ -1049,9 +1088,10 @@ async function serveSecretCrudRoutes(
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
-      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_read' });
       if (!devAuth.ok) return refused(devAuth.reason);
-      const read = await client.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
+      if (deps.devClient === null) return { status: 'not_configured' };
+      const read = await deps.devClient.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
       if (read.status !== 'fresh') return UNAVAILABLE;
       return {
         status: 'ok',
@@ -1070,8 +1110,17 @@ async function serveSecretCrudRoutes(
       if (parsed.data.value.includes('${')) return refused('reference_not_allowed');
       // The attempt is durably audited BEFORE the mutation reaches Infisical, so even
       // a Worker crash or a failed settled-outcome audit cannot hide that it was sent.
-      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_write' });
       if (!devAuth.ok) return refused(devAuth.reason);
+      // Dev secrets mirror production: the same folder and key must exist in
+      // production first, checked before any attempt is audited or written.
+      const inProduction = await client.hasSecretForCrud(
+        prodSlug,
+        parsed.data.folder,
+        parsed.data.key
+      );
+      if (inProduction.status !== 'fresh') return UNAVAILABLE;
+      if (!inProduction.exists) return refused('not_in_production');
       const auditRefusal = await deps.ledger.recordAudit(
         {
           action: 'dev_write_attempted',
@@ -1087,13 +1136,23 @@ async function serveSecretCrudRoutes(
       );
       if (auditRefusal !== undefined) return refused(auditRefusal.reason);
       auditCtx.devAttempted = true;
-      const written = await client.writeSecretForCrud({
+      const writeParams = {
         environmentSlug: DEV_ENVIRONMENT_SLUG,
         folder: parsed.data.folder,
         key: parsed.data.key,
         value: parsed.data.value,
         operation: parsed.data.operation,
-      });
+      };
+      if (deps.devClient === null) return { status: 'not_configured' };
+      let written = await deps.devClient.writeSecretForCrud(writeParams);
+      if (written.status === 'not_found' && parsed.data.operation === 'create') {
+        const ensured = await deps.devClient.ensureFolderForCrud(
+          DEV_ENVIRONMENT_SLUG,
+          parsed.data.folder
+        );
+        if (ensured.status !== 'ok') return UNAVAILABLE;
+        written = await deps.devClient.writeSecretForCrud(writeParams);
+      }
       if (written.status === 'conflict') return refused('already_exists');
       if (written.status === 'not_found') return refused('not_found');
       if (written.status !== 'ok') return UNAVAILABLE;
@@ -1104,7 +1163,7 @@ async function serveSecretCrudRoutes(
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
-      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_write' });
       if (!devAuth.ok) return refused(devAuth.reason);
       const auditRefusal = await deps.ledger.recordAudit(
         {
@@ -1121,7 +1180,8 @@ async function serveSecretCrudRoutes(
       );
       if (auditRefusal !== undefined) return refused(auditRefusal.reason);
       auditCtx.devAttempted = true;
-      const deleted = await client.deleteSecretForCrud({
+      if (deps.devClient === null) return { status: 'not_configured' };
+      const deleted = await deps.devClient.deleteSecretForCrud({
         environmentSlug: DEV_ENVIRONMENT_SLUG,
         folder: parsed.data.folder,
         key: parsed.data.key,

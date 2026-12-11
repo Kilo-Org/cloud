@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { parse } from 'dotenv';
 import { afterEach, describe, expect, it } from '@jest/globals';
-import { dotenvLine } from './dotenv';
+import { buildDotenvExport, dotenvLine } from './dotenv';
 
 /**
  * The `dotenv-expand` pass `@next/env` runs after dotenv. apps/web takes it through Next's own
@@ -120,5 +120,117 @@ describe('dotenvLine', () => {
     );
     expect(env[blockKey]).toBe(blockValue);
     expect(env[tagKey]).toBe('#tag');
+  });
+});
+
+describe('buildDotenvExport', () => {
+  it('lets a workload value win over /shared and notes the shadow without values', () => {
+    const result = buildDotenvExport(
+      [
+        { folder: '/shared', entries: [{ key: 'API_URL', value: 'shared-value' }] },
+        { folder: '/workloads/web', entries: [{ key: 'API_URL', value: 'web-value' }] },
+      ],
+      null
+    );
+    expect(result.count).toBe(1);
+    expect(result.conflicts).toEqual([]);
+    expect(result.skipped).toEqual([]);
+    expect(result.text).toContain('API_URL=web-value');
+    expect(result.text).toContain('# SHADOWED (using /workloads/web; also in /shared): API_URL');
+    expect(result.text).not.toContain('shared-value');
+  });
+
+  it('exports one line when two workloads hold the exact same value', () => {
+    const result = buildDotenvExport(
+      [
+        { folder: '/workloads/web', entries: [{ key: 'REGION', value: 'eu-west-1' }] },
+        { folder: '/workloads/api', entries: [{ key: 'REGION', value: 'eu-west-1' }] },
+      ],
+      null
+    );
+    expect(result.count).toBe(1);
+    expect(result.conflicts).toEqual([]);
+    expect(result.text).toBe('REGION=eu-west-1');
+  });
+
+  it('lets the primary folder win over differing workloads and never leaks the losing value', () => {
+    const result = buildDotenvExport(
+      [
+        { folder: '/workloads/web', entries: [{ key: 'TOKEN', value: 'web-secret' }] },
+        { folder: '/workloads/api', entries: [{ key: 'TOKEN', value: 'api-secret' }] },
+      ],
+      '/workloads/api'
+    );
+    expect(result.count).toBe(1);
+    expect(result.conflicts).toEqual([]);
+    expect(result.text).toContain('TOKEN=api-secret');
+    expect(result.text).toContain(
+      '# SHADOWED (using /workloads/api; also in /workloads/web): TOKEN'
+    );
+    expect(result.text).not.toContain('web-secret');
+  });
+
+  it('omits differing values with no covering primary and reports the conflict', () => {
+    const result = buildDotenvExport(
+      [
+        { folder: '/workloads/web', entries: [{ key: 'TOKEN', value: 'web-secret' }] },
+        { folder: '/workloads/api', entries: [{ key: 'TOKEN', value: 'api-secret' }] },
+        { folder: '/shared', entries: [{ key: 'TOKEN', value: 'shared-secret' }] },
+      ],
+      '/workloads/cli'
+    );
+    expect(result.count).toBe(0);
+    expect(result.conflicts).toEqual([
+      { key: 'TOKEN', folders: ['/workloads/api', '/workloads/web'] },
+    ]);
+    expect(result.text).toBe(
+      '# CONFLICT (differs in /workloads/api, /workloads/web; not exported): TOKEN'
+    );
+    expect(result.text).not.toContain('web-secret');
+    expect(result.text).not.toContain('api-secret');
+    expect(result.text).not.toContain('shared-secret');
+  });
+
+  it('skips a value containing $ and flags the key', () => {
+    const result = buildDotenvExport(
+      [{ folder: '/workloads/web', entries: [{ key: 'PASSWORD', value: 'pa$$word' }] }],
+      null
+    );
+    expect(result.count).toBe(0);
+    expect(result.conflicts).toEqual([]);
+    expect(result.skipped).toEqual(['PASSWORD']);
+    expect(result.text).toBe('# SKIPPED (unrepresentable value): PASSWORD');
+  });
+
+  it('returns an empty export for empty groups', () => {
+    expect(buildDotenvExport([], null)).toEqual({
+      text: '',
+      conflicts: [],
+      skipped: [],
+      count: 0,
+    });
+    expect(buildDotenvExport([{ folder: '/shared', entries: [] }], '/shared')).toEqual({
+      text: '',
+      conflicts: [],
+      skipped: [],
+      count: 0,
+    });
+  });
+
+  it('sorts keys deterministically', () => {
+    const result = buildDotenvExport(
+      [
+        {
+          folder: '/shared',
+          entries: [
+            { key: 'ZEBRA', value: 'z' },
+            { key: 'ALPHA', value: 'a' },
+          ],
+        },
+      ],
+      null
+    );
+    expect(result.text).toBe('ALPHA=a\nZEBRA=z');
+    expect(result.count).toBe(2);
   });
 });

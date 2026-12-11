@@ -222,6 +222,7 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('agent_environment_profile_vars'),
   ('agent_environment_profile_mcp_servers'),
   ('cloud_agent_environment_vars'),
+  ('cloud_agent_environment_setup_runs'),
   ('platform_bot_grants'),
   ('work_grant_root_retirements'),
   -- Webhooks, push/activity tokens, invitations, payment instruments, support grants, exports, logs
@@ -278,8 +279,16 @@ INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('organizations', 'anthropic_user_profile_id'),
   ('auto_top_up_configs', 'stripe_payment_method_id'),
   ('cli_sessions_v2', 'public_id'),
-  ('anthropic_user_profile_deletions', 'user_profile_id');
-
+  ('anthropic_user_profile_deletions', 'user_profile_id'),
+  ('security_advisor_scans', 'public_ip'),
+  ('security_remediation_attempts', 'claim_token'),
+  ('security_remediation_attempts', 'callback_attempt_token_hash'),
+  ('security_remediation_attempts', 'final_assistant_message'),
+  ('security_remediation_attempts', 'structured_result'),
+  ('security_remediation_attempts', 'validation_evidence'),
+  ('security_remediation_attempts', 'risk_notes'),
+  ('agent_briefing_snapshots', 'facts'),
+  ('agent_briefing_snapshots', 'summary');
 -- 1. Validate caller, owner role, password, and create/update the read-only proxy role.
 DO $$
 DECLARE
@@ -463,7 +472,9 @@ BEGIN
       AND c.relkind IN ('r', 'p')
       AND NOT c.relispartition
       AND NOT EXISTS (
-        SELECT 1 FROM kilo_irp_excluded_tables e WHERE e.relname = c.relname
+        SELECT 1 FROM kilo_irp_excluded_tables e
+        WHERE e.relname = c.relname
+           OR c.relname ~ ('^' || e.relname || '_[0-9]{4}_[0-9]{2}_[0-9]{2}$')
       )
       AND NOT EXISTS (
         SELECT 1 FROM kilo_irp_excluded_columns ec WHERE ec.relname = c.relname
@@ -472,7 +483,6 @@ BEGIN
   LOOP
     EXECUTE format('GRANT SELECT ON TABLE %s TO %I', rel.fqname, proxy_role);
   END LOOP;
-
   -- Column-level SELECT grants for top-level tables with excluded columns.
   FOR rel IN
     SELECT DISTINCT c.oid, c.oid::regclass AS fqname, c.relname
@@ -580,7 +590,11 @@ BEGIN
     WHERE n.nspname = 'public'
       AND c.relkind IN ('r', 'p')
       AND (
-        EXISTS (SELECT 1 FROM kilo_irp_excluded_tables e WHERE e.relname = c.relname)
+        EXISTS (
+          SELECT 1 FROM kilo_irp_excluded_tables e
+          WHERE e.relname = c.relname
+             OR c.relname ~ ('^' || e.relname || '_[0-9]{4}_[0-9]{2}_[0-9]{2}$')
+        )
         OR EXISTS (SELECT 1 FROM kilo_irp_excluded_tables e WHERE e.relname = root.relname)
       )
   LOOP
@@ -620,7 +634,8 @@ BEGIN
   LOOP
     IF pg_catalog.has_column_privilege(proxy_role, att.fqname, att.attname, 'SELECT')
       OR pg_catalog.has_column_privilege(proxy_role, att.fqname, att.attname, 'INSERT')
-      OR pg_catalog.has_column_privilege(proxy_role, att.fqname, att.attname, 'UPDATE') THEN
+      OR pg_catalog.has_column_privilege(proxy_role, att.fqname, att.attname, 'UPDATE')
+      OR pg_catalog.has_column_privilege(proxy_role, att.fqname, att.attname, 'REFERENCES') THEN
       RAISE EXCEPTION '% holds privilege on excluded column %.%', proxy_role, att.fqname, att.attname;
     END IF;
   END LOOP;
@@ -646,8 +661,14 @@ BEGIN
           RAISE EXCEPTION '% holds write privilege % on %', proxy_role, priv, rel.fqname;
         END IF;
       END LOOP;
+      IF pg_catalog.has_any_column_privilege(proxy_role, rel.fqname, 'INSERT, UPDATE, REFERENCES') THEN
+        RAISE EXCEPTION '% holds column write/reference privilege on %', proxy_role, rel.fqname;
+      END IF;
       IF rel.relkind IN ('v', 'm', 'f')
-        AND pg_catalog.has_table_privilege(proxy_role, rel.fqname, 'SELECT') THEN
+        AND (
+          pg_catalog.has_table_privilege(proxy_role, rel.fqname, 'SELECT')
+          OR pg_catalog.has_any_column_privilege(proxy_role, rel.fqname, 'SELECT')
+        ) THEN
         RAISE EXCEPTION '% holds SELECT on non-table relation % (relkind=%)',
           proxy_role, rel.fqname, rel.relkind;
       END IF;

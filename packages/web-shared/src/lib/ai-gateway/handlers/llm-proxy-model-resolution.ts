@@ -25,6 +25,8 @@ import {
   applyResolvedModel,
   type BuiltInRoutingOutcome,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
+import type { AutoFreeStickiness } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import { gatewaySessionId } from '@kilocode/web-shared/lib/ai-gateway/session-cache';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import { ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import { decideCustomRouter } from '@kilocode/web-shared/lib/ai-gateway/auto-model/custom-router';
@@ -138,6 +140,8 @@ type ModelResolution =
       classifierCostUsd: number;
       /** Reporting fields for an Auto Efficient or Frontier answer; null for every other route. */
       routingUsage: AnswerRoutingUsage | null;
+      /** The kilo-auto/free session's sticky model, remembered once the upstream answers. */
+      autoFreeStickiness?: AutoFreeStickiness;
     }
   | {
       kind: 'rejected';
@@ -486,7 +490,7 @@ async function resolveAutoModelId(
     {
       model: autoModel,
       modeHeader: ctx.headers.mode,
-      sessionId: ctx.headers.taskId,
+      sessionId: gatewaySessionId(ctx.request, ctx.headers.taskId),
       apiKind: ctx.request.kind,
       clientIp: ctx.ipAddress,
       efficientDecision:
@@ -552,6 +556,7 @@ async function resolveAutoModelId(
           isCustomRouterModelId(autoModel),
         classifierCostUsd,
         routingUsage: answerRoutingUsage(builtInDecision, result.routingOutcome),
+        ...(result.autoFreeStickiness ? { autoFreeStickiness: result.autoFreeStickiness } : {}),
       };
     case 'no_free_models_available':
       return rejected({ kind: 'no_free_models_available' }, autoModel, classifierCostUsd);

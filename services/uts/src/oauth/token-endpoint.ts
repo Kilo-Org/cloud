@@ -626,7 +626,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
     if (!parsedOrg.success) {
       return oauthError('invalid_request', 400, 'org must be a UUID');
     }
-    requestedOrgId = parsedOrg.data;
+    requestedOrgId = parsedOrg.data.toLowerCase();
   }
 
   if (identity.kind === 'first_party') {

@@ -3,6 +3,7 @@ import {
   KILO_API_PROFILE_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_CLI_CLIENT_ID,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   type UtsOrgRole,
@@ -35,14 +36,22 @@ import type {
 } from './store';
 import { familyOrgAuthorityIsCurrent, selectedOrgMcpGrantIsCurrent } from './third-party-refresh';
 
+const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
+
 /**
  * The narrow scopes `kilo-cli` can mint silently for a non-SSO organization using its primary
- * account-scoped DPoP refresh grant. Enterprise SSO-enforced organizations always return
- * `interaction_required` so strict single-connection WorkOS proof is never bypassed.
+ * account-scoped DPoP refresh grant:
+ * - `kilo-api:permission-policy.read`: read-only org policy scope for an authenticated `kilo-cli`
+ *   primary grant (`profile.read` + `gateway:inference`). Cannot be stored on an account-scoped
+ *   grant directly because it is an `org_member` scope.
+ * - `session-sync:grants.exchange`: admitted ONLY when the primary grant already holds
+ *   `session-sync:grants.exchange` (no RFC 6749 §6 scope widening).
+ * Enterprise SSO-enforced organizations always return `interaction_required` so strict
+ * single-connection WorkOS proof is never bypassed.
  */
 const CLI_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
   KILO_API_UTS_SCOPES.permissionPolicyRead,
-  'session-sync:grants.exchange',
+  SESSION_SYNC_EXCHANGE_SCOPE,
 ];
 
 /**
@@ -173,24 +182,35 @@ export async function refreshFirstParty(
     if (grant.clientId !== KILO_CLI_CLIENT_ID || grant.orgId !== null) {
       return { outcome: 'invalid_request' };
     }
-    if (!grant.scopes.includes(KILO_API_PROFILE_READ_SCOPE)) {
+    if (
+      !grant.scopes.includes(KILO_API_PROFILE_READ_SCOPE) ||
+      !grant.scopes.includes(KILO_GATEWAY_INFERENCE_SCOPE)
+    ) {
       return { outcome: 'invalid_scope' };
     }
+    const allowedSilentScopes = [
+      KILO_API_UTS_SCOPES.permissionPolicyRead,
+      ...(grant.scopes.includes(SESSION_SYNC_EXCHANGE_SCOPE) ? [SESSION_SYNC_EXCHANGE_SCOPE] : []),
+    ];
     if (
       input.scopes === null ||
       input.scopes.length === 0 ||
-      input.scopes.some(scope => !CLI_SILENT_ORG_SCOPES.includes(scope))
+      input.scopes.some(scope => !CLI_SILENT_ORG_SCOPES.includes(scope)) ||
+      input.scopes.some(scope => !allowedSilentScopes.includes(scope))
     ) {
       return { outcome: 'invalid_scope' };
     }
     const cli = selectedCliOrgAuthority(authority);
     if (cli.kind === 'not_member') return { outcome: 'org_denied' };
-    if (cli.kind === 'invalid_sso') return { outcome: 'invalid_grant' };
-    if (cli.kind === 'required') return { outcome: 'interaction_required' };
+    // Never answer terminal `invalid_grant` for an organization-side SSO misconfiguration; that
+    // would make `kilo-cli` discard its healthy personal refresh grant.
+    if (cli.kind === 'invalid_sso' || cli.kind === 'required') {
+      return { outcome: 'interaction_required' };
+    }
     if (authority === null || authority.kind !== 'member') return { outcome: 'org_denied' };
-    mintedOrgId = silentOrgId;
+    mintedOrgId = authority.organization.id;
     mintedOrgRole = authority.organization.role;
-    chosen = selectTokenScopes([...CLI_SILENT_ORG_SCOPES], input, mintedOrgRole);
+    chosen = selectTokenScopes(allowedSilentScopes, input, mintedOrgRole);
     if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   } else {
     const stored = storedOrgAuthority(authority, {
@@ -256,7 +276,8 @@ export async function refreshFirstParty(
     outcome: 'issued',
     subjectId: grant.accountId,
     orgId: mintedOrgId,
-    ssoOrganizationId: grant.ssoOrganizationId,
+    // Silent org mints never assert a different organization's SSO proof.
+    ssoOrganizationId: silentOrgId !== null ? null : grant.ssoOrganizationId,
     orgRole: mintedOrgRole,
     authTime: new Date(grant.authTime),
     amr: grant.amr,

@@ -2538,26 +2538,25 @@ describe('token endpoint: refused grants', () => {
 describe('kilo-cli silent org refresh (/token org parameter)', () => {
   const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
-  it('forwards valid org UUID to refreshFirstParty and mints org-scoped token', async () => {
+  it('forwards canonical lowercase org UUID to refreshFirstParty and mints org-scoped token', async () => {
     const key = await dpopKey();
     const grantId = crypto.randomUUID();
-    const refreshToken = firstPartyRefreshToken(grantId);
+    const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
     let seen: FirstPartyRefreshInput | undefined;
-    const deps = oauthDeps(
-      fakeGrants({
-        refreshFirstParty: async input => {
-          seen = input;
-          return {
-            outcome: 'issued',
-            ...minted({
-              orgId: input.requestedOrgId ?? null,
-              orgRole: 'member',
-              scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
-            }),
-          };
-        },
-      })
-    );
+    const store = fakeGrants({
+      refreshFirstParty: async input => {
+        seen = input;
+        return {
+          outcome: 'issued',
+          ...minted({
+            orgId: input.requestedOrgId ?? null,
+            orgRole: 'member',
+            scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+          }),
+        };
+      },
+    });
+    const deps = oauthDeps(store.access);
     const response = await call(
       formRequest(
         '/token',
@@ -2565,11 +2564,11 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
           grant_type: 'refresh_token',
           client_id: 'kilo-cli',
           refresh_token: refreshToken,
-          org: orgId,
+          org: orgId.toUpperCase(),
           scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
           resource: 'urn:kilo:service:kilo-api',
         },
-        { DPoP: await dpopProof(key, 'POST', `${config.endpoints.issuer}/token`) }
+        { DPoP: await dpopProof(key) }
       ),
       deps
     );
@@ -2584,12 +2583,11 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
   it('returns interaction_required when silent org mint hits SSO-enforced org', async () => {
     const key = await dpopKey();
     const grantId = crypto.randomUUID();
-    const refreshToken = firstPartyRefreshToken(grantId);
-    const deps = oauthDeps(
-      fakeGrants({
-        refreshFirstParty: async () => ({ outcome: 'interaction_required' }),
-      })
-    );
+    const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
+    const store = fakeGrants({
+      refreshFirstParty: async () => ({ outcome: 'interaction_required' }),
+    });
+    const deps = oauthDeps(store.access);
     const response = await call(
       formRequest(
         '/token',
@@ -2601,7 +2599,7 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
           scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
           resource: 'urn:kilo:service:kilo-api',
         },
-        { DPoP: await dpopProof(key, 'POST', `${config.endpoints.issuer}/token`) }
+        { DPoP: await dpopProof(key) }
       ),
       deps
     );
@@ -2615,7 +2613,7 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
   it('rejects malformed org or non-kilo-cli client before touching the store', async () => {
     const key = await dpopKey();
     const grantId = crypto.randomUUID();
-    const refreshToken = firstPartyRefreshToken(grantId);
+    const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
     const deps = oauthDeps(unexpectedStore);
     const badUuid = await call(
       formRequest(
@@ -2626,7 +2624,7 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
           refresh_token: refreshToken,
           org: 'not-a-uuid',
         },
-        { DPoP: await dpopProof(key, 'POST', `${config.endpoints.issuer}/token`) }
+        { DPoP: await dpopProof(key) }
       ),
       deps
     );
@@ -2642,7 +2640,7 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
           refresh_token: refreshToken,
           org: orgId,
         },
-        { DPoP: await dpopProof(key, 'POST', `${config.endpoints.issuer}/token`) }
+        { DPoP: await dpopProof(key) }
       ),
       deps
     );

@@ -1158,25 +1158,42 @@ function confirmationField(binding: string | undefined): string {
 }
 
 /** Plain-English lines for the first-party scopes a sign-in most often asks for. */
-const SCOPE_LABELS: Readonly<Record<string, string>> = {
-  [KILO_API_UTS_SCOPES.permissionPolicyRead]: 'Read organization rules and settings',
-  'session-sync:grants.exchange': 'Sync chat sessions across your devices',
-  [KILO_API_PROFILE_READ_SCOPE]: 'Read your Kilo profile and organizations',
-  [KILO_GATEWAY_INFERENCE_SCOPE]: 'Send AI model requests through Kilo Gateway',
-  [KILO_API_AUTO_ROUTING_READ_SCOPE]: 'Use Kilo Auto Routing',
-  [KILO_API_AUTO_ROUTING_WRITE_SCOPE]: 'Use Kilo Auto Routing',
-  [AUTO_ROUTING_UTS_SCOPES.decide]: 'Use Kilo Auto Routing',
-  [AUTO_ROUTING_UTS_SCOPES.evalPlan]: 'Use Kilo Auto Routing',
-  [AUTO_ROUTING_UTS_SCOPES.evalCase]: 'Use Kilo Auto Routing',
-  [AUTO_ROUTING_UTS_SCOPES.evalResult]: 'Use Kilo Auto Routing',
-};
+const SCOPE_LABELS: ReadonlyMap<string, string> = new Map([
+  [KILO_API_UTS_SCOPES.permissionPolicyRead, 'Read organization rules and settings'],
+  ['session-sync:grants.exchange', 'Sync chat sessions across your devices'],
+  [KILO_API_PROFILE_READ_SCOPE, 'Read your Kilo profile and organizations'],
+  [KILO_GATEWAY_INFERENCE_SCOPE, 'Send AI model requests through Kilo Gateway'],
+  [KILO_API_AUTO_ROUTING_READ_SCOPE, 'Read Kilo Auto Routing settings'],
+  [KILO_API_AUTO_ROUTING_WRITE_SCOPE, 'Change Kilo Auto Routing settings'],
+  [AUTO_ROUTING_UTS_SCOPES.decide, 'Use Kilo Auto Routing'],
+  [AUTO_ROUTING_UTS_SCOPES.evalPlan, 'Use Kilo Auto Routing'],
+  [AUTO_ROUTING_UTS_SCOPES.evalCase, 'Use Kilo Auto Routing'],
+  [AUTO_ROUTING_UTS_SCOPES.evalResult, 'Use Kilo Auto Routing'],
+]);
 
 /** The line a confirm page shows for one scope: its plain-English label when known, else the scope itself. */
 function scopeLabel(scope: string): string {
   const label =
-    SCOPE_LABELS[scope] ??
-    (scope.startsWith('auto-routing:') ? 'Use Kilo Auto Routing' : undefined);
+    SCOPE_LABELS.get(scope) ??
+    (scope.startsWith('auto-routing:')
+      ? scope.endsWith('.write')
+        ? 'Change Kilo Auto Routing settings'
+        : 'Use Kilo Auto Routing'
+      : undefined);
   return label === undefined ? `<code>${escapeHtml(scope)}</code>` : escapeHtml(label);
+}
+
+/** Visible destination summary for RFC 8252 §8.6 disclosure without dumping raw callback noise. */
+function redirectTargetSummary(redirectUri: string): string {
+  try {
+    const parsed = new URL(redirectUri);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.host;
+    }
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return redirectUri;
+  }
 }
 
 /**
@@ -1227,7 +1244,7 @@ export function confirmAppPage(
     'Continue to the app',
     'confirm-app',
     `${signedIn}<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>
-<details><summary>Technical details</summary><p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p></details>
+<details><summary>Sign-in destination: <code>${escapeHtml(redirectTargetSummary(redirectUri))}</code></summary><p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p></details>
 ${organization}${access}<form method="post" id="confirm-app-form">
 ${confirmationField(selected?.binding ?? confirmation)}
 <button type="submit" id="confirm-app">Continue</button>

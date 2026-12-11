@@ -2429,22 +2429,27 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
     });
     authorityFixture.organization(otherOrg).policy(otherOrg, 'off');
 
-    const code = await issueFirstPartyCode(
-      accountId,
-      {},
-      [KILO_API_PROFILE_READ_SCOPE, 'kilo-gateway:inference']
-    );
-    const exchanged = exchangeInput(code);
-    expect((await grants.exchangeCode(exchanged)).outcome).toBe('issued');
+    const brokenSsoOrg = randomUUID();
+    authorityFixture
+      .organization(brokenSsoOrg)
+      .policy(brokenSsoOrg, 'required')
+      .member(accountId, brokenSsoOrg, 'member');
 
-    // Non-SSO org: silent mint succeeds for permission-policy.read and session-sync:grants.exchange.
+    const baseCode = await issueFirstPartyCode(accountId, {}, [
+      KILO_API_PROFILE_READ_SCOPE,
+      'kilo-gateway:inference',
+    ]);
+    const baseExchanged = exchangeInput(baseCode);
+    expect((await grants.exchangeCode(baseExchanged)).outcome).toBe('issued');
+
+    // Non-SSO org: silent mint succeeds for read-only permission-policy.read with canonical org UUID.
     const policyMint = await grants.refreshFirstParty({
       environment,
-      tokenHash: sha256(exchanged.refreshToken),
-      grantId: exchanged.grantId,
+      tokenHash: sha256(baseExchanged.refreshToken),
+      grantId: baseExchanged.grantId,
       clientId: 'kilo-cli',
-      proof: proofOf(code.jkt),
-      requestedOrgId: openOrg,
+      proof: proofOf(baseCode.jkt),
+      requestedOrgId: openOrg.toUpperCase(),
       scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
       resources: ['kilo-api'],
     });
@@ -2452,8 +2457,31 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
       outcome: 'issued',
       orgId: openOrg,
       orgRole: 'member',
+      ssoOrganizationId: null,
       scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
     });
+
+    // Grant without session-sync:grants.exchange cannot widen scope to mint it silently.
+    const widenedSync = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(baseExchanged.refreshToken),
+      grantId: baseExchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(baseCode.jkt),
+      requestedOrgId: openOrg,
+      scopes: ['session-sync:grants.exchange'],
+      resources: ['session-sync'],
+    });
+    expect(widenedSync).toEqual({ outcome: 'invalid_scope' });
+
+    // Grant that DOES hold session-sync:grants.exchange can mint org-scoped session-sync silently.
+    const code = await issueFirstPartyCode(accountId, {}, [
+      KILO_API_PROFILE_READ_SCOPE,
+      'kilo-gateway:inference',
+      'session-sync:grants.exchange',
+    ]);
+    const exchanged = exchangeInput(code);
+    expect((await grants.exchangeCode(exchanged)).outcome).toBe('issued');
 
     const syncMint = await grants.refreshFirstParty({
       environment,
@@ -2471,6 +2499,19 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
       orgRole: 'member',
       scopes: ['session-sync:grants.exchange'],
     });
+
+    // Misconfigured SSO org returns non-terminal interaction_required, never invalid_grant.
+    const brokenSso = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(code.jkt),
+      requestedOrgId: brokenSsoOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(brokenSso).toEqual({ outcome: 'interaction_required' });
 
     // SSO-enforced org: refuses silently with interaction_required so SSO proof is never bypassed.
     const ssoRefused = await grants.refreshFirstParty({

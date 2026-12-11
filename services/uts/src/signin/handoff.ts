@@ -268,7 +268,12 @@ async function cliOrgHandoff(
       return preflight.kind === 'needs_sso'
         ? {
             status: 'interaction',
-            response: cliOrgSsoPage(orgId, binding, pending.redirectUri, preflight.organizationName),
+            response: cliOrgSsoPage(
+              orgId,
+              binding,
+              pending.redirectUri,
+              preflight.organizationName
+            ),
           }
         : refused;
     }

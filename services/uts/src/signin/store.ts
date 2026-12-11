@@ -530,8 +530,7 @@ export function identityStoreSignIn(
         if (session === null) return { kind: 'anonymous' };
         const cli = selectedCliOrgAuthority(authority);
         if (cli.kind === 'not_member' || cli.kind === 'invalid_sso') return { kind: cli.kind };
-        const organizationName =
-          authority?.kind === 'member' ? authority.organization.name : null;
+        const organizationName = authority?.kind === 'member' ? authority.organization.name : null;
         if (cli.kind === 'open')
           return { kind: 'eligible', session, hasSelectedProof: false, organizationName };
         const proof = await selectedOrgSsoFromBrowser(

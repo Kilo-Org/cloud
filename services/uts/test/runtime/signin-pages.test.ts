@@ -1565,7 +1565,7 @@ describe('lazy import refusal', () => {
       expect(html.match(/Use Kilo Auto Routing/g)).toHaveLength(1);
       expect(html).not.toContain('kilo-api:permission-policy.read');
       expect(html).toContain(
-        '<details><summary>Technical details</summary><p>The app receives the sign-in at <code>http://127.0.0.1:50276/callback</code>.</p></details>'
+        '<details><summary>Sign-in destination: <code>127.0.0.1:50276</code></summary><p>The app receives the sign-in at <code>http://127.0.0.1:50276/callback</code>.</p></details>'
       );
       expect(html).toContain('<button type="submit" name="decision" value="deny"');
     });

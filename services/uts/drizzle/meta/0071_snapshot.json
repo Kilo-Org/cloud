@@ -1,6 +1,6 @@
 {
-  "id": "fa3f907e-d624-4539-9dd3-51d5b57f80d0",
-  "prevId": "d8029b3d-4cad-44ea-9918-2a92e107b529",
+  "id": "ad4b2c4f-baee-4f8b-ab52-21d05fd5d26c",
+  "prevId": "6df0f987-c108-4cc9-9357-50da5cf2c115",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -8900,6 +8900,10 @@
         "workspace_sidebar_grant_revocations_parent_binding_check": {
           "name": "workspace_sidebar_grant_revocations_parent_binding_check",
           "value": "(jsonb_typeof(parent_binding) = 'object'::text)"
+        },
+        "sidebar_revocation_binding_coherent": {
+          "name": "sidebar_revocation_binding_coherent",
+          "value": "((((parent_binding ->> 'grantId'::text) = (id)::text) AND (jsonb_typeof((parent_binding -> 'authorizationId'::text)) = 'string'::text) AND (jsonb_typeof((parent_binding -> 'ownerId'::text)) = 'string'::text)) IS TRUE)"
         }
       },
       "isRLSEnabled": false

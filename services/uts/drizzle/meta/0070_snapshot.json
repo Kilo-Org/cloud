@@ -1,5 +1,5 @@
 {
-  "id": "d8029b3d-4cad-44ea-9918-2a92e107b529",
+  "id": "6df0f987-c108-4cc9-9357-50da5cf2c115",
   "prevId": "4e4f2798-9f73-4d86-9603-d37c4b7061b3",
   "version": "7",
   "dialect": "postgresql",
@@ -8900,6 +8900,10 @@
         "workspace_sidebar_grant_revocations_parent_binding_check": {
           "name": "workspace_sidebar_grant_revocations_parent_binding_check",
           "value": "(jsonb_typeof(parent_binding) = 'object'::text)"
+        },
+        "sidebar_revocation_binding_coherent": {
+          "name": "sidebar_revocation_binding_coherent",
+          "value": "((((parent_binding ->> 'grantId'::text) = (id)::text) AND (jsonb_typeof((parent_binding -> 'authorizationId'::text)) = 'string'::text) AND (jsonb_typeof((parent_binding -> 'ownerId'::text)) = 'string'::text)) IS TRUE)"
         }
       },
       "isRLSEnabled": false

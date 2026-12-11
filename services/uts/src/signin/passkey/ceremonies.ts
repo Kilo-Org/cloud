@@ -16,6 +16,7 @@ import type { SignInDeps } from '../deps';
 import type { PasskeyDescriptor, SignInStore } from '../store';
 import {
   AuthenticationResponseSchema,
+  type ResponseChallenge,
   challengeHashOf,
   signInWithPasskeyAssertion,
   verifyAssertion,
@@ -172,15 +173,19 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
   const { ceremony } = body;
   const sessionTokenHash = ceremony === 'sign_in' ? null : await sessionHashOf(request);
   if (ceremony !== 'sign_in' && sessionTokenHash === null) return refused('no_session');
-  if (ceremony === 'sign_in') {
-    const address = requestNetwork(request).clientIp;
-    const autofill = 'autofill' in body && body.autofill === true;
-    const limited = anonymousWriteRefusal(
-      address,
-      autofill ? 'passkey_autofill_challenge' : 'passkey_sign_in_challenge'
-    );
-    if (limited !== null) return limited;
-  }
+  // Every challenge is a row: a sign-in counts per network in its own windows, and a session
+  // ceremony (registration, step-up) counts in one of its own before its session read.
+  const address = requestNetwork(request).clientIp;
+  const autofill = 'autofill' in body && body.autofill === true;
+  const limited = anonymousWriteRefusal(
+    address,
+    ceremony !== 'sign_in'
+      ? 'passkey_session_challenge'
+      : autofill
+        ? 'passkey_autofill_challenge'
+        : 'passkey_sign_in_challenge'
+  );
+  if (limited !== null) return limited;
   const challenge = await newChallenge();
 
   try {
@@ -256,39 +261,43 @@ type Verified = z.output<typeof VerifyRequestSchema>;
 
 async function verifySignIn(
   request: Request,
-  body: Extract<Verified, { ceremony: 'sign_in' | 'step_up' }>,
+  body: Extract<Verified, { ceremony: 'sign_in' }>,
   deps: SignInDeps,
   store: SignInStore
 ): Promise<Response> {
-  if (body.ceremony === 'sign_in') {
-    const sessionToken = randomCredential();
-    const result = await signInWithPasskeyAssertion(
-      body.response,
-      deps,
-      store,
-      requestNetwork(request),
-      await sha256(sessionToken)
-    );
-    if (result.outcome === 'temporarily_unavailable') {
-      return jsonResponse({ error: 'temporarily_unavailable' }, 503);
-    }
-    // The assertion verified, so the page may name the address its organization requires; every
-    // refusal before that point answers with its reason alone.
-    if (result.outcome === 'sso_required') {
-      return jsonResponse({ error: 'sso_required', email: result.email }, 403);
-    }
-    if (result.outcome !== 'signed_in') return refused(result.outcome);
-    const response = jsonResponse({ outcome: 'signed_in' }, 200, {
-      'Set-Cookie': sessionCookie(sessionToken),
-    });
-    response.headers.append('Set-Cookie', lastMethodCookie('passkey'));
-    return response;
+  const sessionToken = randomCredential();
+  const result = await signInWithPasskeyAssertion(
+    body.response,
+    deps,
+    store,
+    requestNetwork(request),
+    await sha256(sessionToken)
+  );
+  if (result.outcome === 'temporarily_unavailable') {
+    return jsonResponse({ error: 'temporarily_unavailable' }, 503);
   }
+  // The assertion verified, so the page may name the address its organization requires; every
+  // refusal before that point answers with its reason alone.
+  if (result.outcome === 'sso_required') {
+    return jsonResponse({ error: 'sso_required', email: result.email }, 403);
+  }
+  // An unknown credential answers like a refused one, so the answer never tells which credential
+  // ids exist.
+  if (result.outcome === 'unknown_passkey') return refused('passkey_refused');
+  if (result.outcome !== 'signed_in') return refused(result.outcome);
+  const response = jsonResponse({ outcome: 'signed_in' }, 200, {
+    'Set-Cookie': sessionCookie(sessionToken),
+  });
+  response.headers.append('Set-Cookie', lastMethodCookie('passkey'));
+  return response;
+}
 
-  const sessionTokenHash = await sessionHashOf(request);
-  if (sessionTokenHash === null) return refused('no_session');
-  const challenge = await challengeHashOf(body.response.response.clientDataJSON);
-  if (challenge === null) return refused('unknown_challenge');
+async function verifyStepUp(
+  body: Extract<Verified, { ceremony: 'step_up' }>,
+  { sessionTokenHash, challenge }: SessionCeremony,
+  deps: SignInDeps,
+  store: SignInStore
+): Promise<Response> {
   const local = await store.readAssertion({
     ceremony: 'step_up',
     challengeHash: challenge.hash,
@@ -330,16 +339,18 @@ async function verifySignIn(
   );
 }
 
+/** A session ceremony's request: the session cookie's hash and the response's own challenge. */
+type SessionCeremony = {
+  sessionTokenHash: Uint8Array;
+  challenge: ResponseChallenge;
+};
+
 async function verifyRegistration(
-  request: Request,
   body: Extract<Verified, { ceremony: 'registration' }>,
+  { sessionTokenHash, challenge }: SessionCeremony,
   deps: SignInDeps,
   store: SignInStore
 ): Promise<Response> {
-  const sessionTokenHash = await sessionHashOf(request);
-  if (sessionTokenHash === null) return refused('no_session');
-  const challenge = await challengeHashOf(body.response.response.clientDataJSON);
-  if (challenge === null) return refused('unknown_challenge');
   const json: RegistrationResponseJSON = { ...body.response, clientExtensionResults: {} };
   let info;
   try {
@@ -377,12 +388,37 @@ async function verifyRegistration(
 export async function handlePasskeyVerify(request: Request, deps: SignInDeps): Promise<Response> {
   const body = await readSameOriginJson(request, VerifyRequestSchema, MAX_BODY_BYTES);
   if (body instanceof Response) return body;
-  try {
-    return await deps.signIn(async store =>
-      body.ceremony === 'registration'
-        ? await verifyRegistration(request, body, deps, store)
-        : await verifySignIn(request, body, deps, store)
+  // Every cheap refusal runs before the store opens a connection: an anonymous sign-in counts in
+  // its own window (each one can reach Web's resolver), and a session ceremony needs its cookie
+  // and a decodable challenge first.
+  if (body.ceremony === 'sign_in') {
+    const limited = anonymousWriteRefusal(
+      requestNetwork(request).clientIp,
+      'passkey_sign_in_verify'
     );
+    if (limited !== null) return limited;
+    if ((await challengeHashOf(body.response.response.clientDataJSON)) === null)
+      return refused('unknown_challenge');
+    return await inStore(deps, store => verifySignIn(request, body, deps, store));
+  }
+  const sessionTokenHash = await sessionHashOf(request);
+  if (sessionTokenHash === null) return refused('no_session');
+  const challenge = await challengeHashOf(body.response.response.clientDataJSON);
+  if (challenge === null) return refused('unknown_challenge');
+  const session = { sessionTokenHash, challenge };
+  return await inStore(deps, store =>
+    body.ceremony === 'registration'
+      ? verifyRegistration(body, session, deps, store)
+      : verifyStepUp(body, session, deps, store)
+  );
+}
+
+async function inStore(
+  deps: SignInDeps,
+  verify: (store: SignInStore) => Promise<Response>
+): Promise<Response> {
+  try {
+    return await deps.signIn(verify);
   } catch (error) {
     return failureResponse(error, 'passkey_verify');
   }

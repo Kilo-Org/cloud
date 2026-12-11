@@ -13,6 +13,7 @@ import { recordBrowserSignIn } from '../notices/sign-in';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { proofMatches, ssoAuthorityForDomain } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
+import { subjectNotRevoked } from '../bff/session-queries';
 import type { AccountRefusal, SignedIn } from './providers/store';
 import type { AuthMethod, NetworkContext } from './store';
 import { claimAccountDeniedAudit } from './rate-store';
@@ -238,6 +239,14 @@ export async function openBrowserSession(
   const b = browserSessions;
   const { userAgent, clientIp, asn, country, city } = input.network;
   const tokenHash = bytes(input.sessionTokenHash);
+  // Every caller holds `lockAccount`, so this read sees a revocation that committed while the
+  // sign-in waited. Its `revoked_before` is later than this transaction's `now()`, the new
+  // session's `auth_time`, so the session would be born revoked: retry in a fresh transaction.
+  const [unrevoked] = await tx
+    .select({ id: accounts.id })
+    .from(accounts)
+    .where(and(eq(accounts.id, accountId), subjectNotRevoked(tx, accounts.id, now)));
+  if (!unrevoked) throw authorityUnavailable();
   const { rows } = await tx.execute<{ id: string; auth_time: Date }>(sql`
     insert into ${b} (${col(b.accountId)}, ${col(b.tokenHash)}, ${col(b.authTime)}, ${col(b.amr)},
       ${col(b.idleExpiresAt)}, ${col(b.expiresAt)}, ${col(b.userAgent)}, ${col(b.clientIp)},
@@ -378,6 +387,18 @@ export async function signInWithMethod(
     // means no session, and a list that could not be read is a retry.
     if (membership === null || membership.kind === 'unavailable') throw authorityUnavailable();
     if (membership.kind === 'not_member') {
+      await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
+      return { outcome: 'sso_required' };
+    }
+  }
+  if (identity.provider === 'workos' && sso.required) {
+    // The account's primary domain requires SSO: only an identity from that same domain is the
+    // organization's SSO. A WorkOS identity linked from another organization's domain is not, as
+    // the imported-account rule above already holds. A decision read for another account or
+    // domain than the locked row is a retry.
+    if (sso.checkedAccountId !== accountId || ssoDomain(known.email) !== sso.checkedDomain)
+      throw authorityUnavailable();
+    if (identity.email === null || mailboxDomain(known.email) !== mailboxDomain(identity.email)) {
       await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
       return { outcome: 'sso_required' };
     }

@@ -2,6 +2,7 @@ import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import type { UtsDb } from '../../db/client';
 import { touchLiveSession } from '../../bff/issuer-session';
+import { subjectNotRevoked } from '../../bff/session-queries';
 import {
   accounts,
   browserSessions,
@@ -65,7 +66,8 @@ export async function liveBrowserSession(tx: UtsDb, tokenHash: Uint8Array | null
         eq(b.status, 'active'),
         eq(accounts.status, 'active'),
         gt(b.idleExpiresAt, now),
-        gt(b.expiresAt, now)
+        gt(b.expiresAt, now),
+        subjectNotRevoked(tx, b.accountId, b.createdAt)
       )
     );
   return session;
@@ -115,13 +117,27 @@ function usableChallenge(
   );
 }
 
-function insertChallenge(
+async function insertChallenge(
   tx: UtsDb,
   input: ChallengeInput,
   accountId: string | null,
   sessionId: string | null,
   userHandle: Uint8Array | null
 ) {
+  // A session ceremony keeps at most one challenge outstanding: a new one spends the session's
+  // earlier issued challenges of the same ceremony, so repeated option calls cannot pile up rows.
+  if (sessionId !== null) {
+    await tx
+      .update(c)
+      .set({ status: 'consumed', consumedAt: now })
+      .where(
+        and(
+          eq(c.browserSessionId, sessionId),
+          eq(c.ceremony, input.ceremony),
+          eq(c.status, 'issued')
+        )
+      );
+  }
   return tx.execute(sql`
     insert into ${c} (${col(c.challengeHash)}, ${col(c.ceremony)}, ${col(c.rpId)}, ${col(c.accountId)},
       ${col(c.browserSessionId)}, ${col(c.userHandle)}, ${col(c.expiresAt)})

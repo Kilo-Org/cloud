@@ -33,9 +33,16 @@ let held: HeldKeySet | null = null;
 /** Counts the login JWTs this isolate signed; a key-set read that overlaps one is not kept. */
 let signedLogins = 0;
 
+/**
+ * The isolate's one key-set read in flight per environment: concurrent misses await it instead of
+ * each asking the key object. It resolves to plain data only and never rejects.
+ */
+const reading = new Map<string, Promise<HeldKeySet>>();
+
 /** Drops the isolate's key-set read; tests only. */
 export function resetManagerKeySet(): void {
   held = null;
+  reading.clear();
 }
 
 /** Copies a workerd RPC result into plain data, then releases the result's disposer. */
@@ -80,6 +87,20 @@ export async function managerKeySet(env: Env, config: UtsConfig): Promise<Respon
   if (held !== null && held.environment === config.environment && held.expiresAt > Date.now()) {
     return heldResponse(held);
   }
+  const environment = config.environment;
+  let read = reading.get(environment);
+  if (read === undefined) {
+    const started = readKeySet(env, config).finally(() => {
+      if (reading.get(environment) === started) reading.delete(environment);
+    });
+    read = started;
+    reading.set(environment, read);
+  }
+  return heldResponse(await read);
+}
+
+/** One read of the key object, kept in `held` unless a login signed while it was in flight. */
+async function readKeySet(env: Env, config: UtsConfig): Promise<HeldKeySet> {
   const loginsBefore = signedLogins;
   let result: ManagerJwksResult | { status: 'failed' };
   try {
@@ -117,7 +138,7 @@ export async function managerKeySet(env: Env, config: UtsConfig): Promise<Respon
   // A login signed while this read was in flight may have created the key after the object
   // answered, so an older answer must not replace what that login cleared.
   if (signedLogins === loginsBefore) held = entry;
-  return heldResponse(entry);
+  return entry;
 }
 
 /**
@@ -137,6 +158,8 @@ export async function signManagerLoginJwt(
   if (signed.status === 'signed') {
     signedLogins += 1;
     if (held?.kind !== 'keys') held = null;
+    // A read already in flight may predate the key this login created: the next miss asks again.
+    reading.clear();
   }
   return signed;
 }

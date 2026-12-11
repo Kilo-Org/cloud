@@ -212,6 +212,12 @@ export async function startFlow(
     }
     sessionId = live.id;
     gatePassId = input.intent.gatePassId;
+    // One gate pass keeps at most one issued link flow: a new start spends the earlier ones, so
+    // repeated starts on one pass cannot pile up rows.
+    await tx
+      .update(f)
+      .set({ status: 'consumed', consumedAt: now })
+      .where(and(eq(f.gatePassId, gatePassId), eq(f.status, 'issued')));
   }
   // The marker binds this flow to its session and its grants locally; it is compared only against
   // other UTS rows. No WorkOS flow writes one of its own: a CLI flow carries the marker its
@@ -279,6 +285,19 @@ export async function readFlow(
     .from(f)
     .where(liveFlow(state, binder, provider));
   return flow ?? null;
+}
+
+/** Spends a live flow without a sign-in; a flow already spent or expired stays as it is. */
+export async function consumeFlow(
+  tx: UtsDb,
+  state: Uint8Array,
+  binder: Uint8Array,
+  provider: CompleteFlowInput['provider']
+): Promise<void> {
+  await tx
+    .update(f)
+    .set({ status: 'consumed', consumedAt: now })
+    .where(liveFlow(state, binder, provider));
 }
 
 export async function completeFlow(

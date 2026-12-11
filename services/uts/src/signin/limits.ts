@@ -27,7 +27,10 @@ import { anonymousWriter } from './network';
  * must leave the button's 60 free; 30 create-card POSTs in a window of their own, so confirming a
  * sign-up never uses up a sign-in start; and two metadata fetches per IPv4 /24 or IPv6 /48,
  * separate from sign-in. Revocation and introspection each get 60 requests per writer before
- * reaching the identity store, in separate windows.
+ * reaching the identity store, in separate windows. Each of these gets 10 a minute in a window of
+ * its own: email code and link entries, passkey sign-in verifications, session passkey challenges
+ * (registration and step-up), native token settlements, create-card reads, and secret-CRUD ledger
+ * lookups (counted per signed-in account, not per address).
  * The count is plain data in the isolate, like the PAT miss limit:
  * a caller spread over many isolates gets more, which the rows' short lives, the store's
  * per-writer cap on pending device codes and the pruning of unconsented clients
@@ -47,6 +50,12 @@ const ALLOWANCES = {
   client_metadata: 2,
   token_revoke: 60,
   token_introspect: 60,
+  email_code_entry: 10,
+  passkey_sign_in_verify: 10,
+  passkey_session_challenge: 10,
+  native_token: 10,
+  secret_crud_lookup: 10,
+  signup_card_read: 10,
 } as const;
 const WINDOW_MS = 60_000;
 /** The map holds at most this many windows; past it, the oldest window is dropped first. */
@@ -70,7 +79,13 @@ export type AnonymousWrite =
   | 'signup_create'
   | 'client_metadata_fetch'
   | 'token_revoke'
-  | 'token_introspect';
+  | 'token_introspect'
+  | 'email_code_entry'
+  | 'passkey_sign_in_verify'
+  | 'passkey_session_challenge'
+  | 'native_token'
+  | 'secret_crud_lookup'
+  | 'signup_card_read';
 
 const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   passkey_sign_in_challenge: 'passkey',
@@ -88,6 +103,12 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   client_metadata_fetch: 'client_metadata',
   token_revoke: 'token_revoke',
   token_introspect: 'token_introspect',
+  email_code_entry: 'email_code_entry',
+  passkey_sign_in_verify: 'passkey_sign_in_verify',
+  passkey_session_challenge: 'passkey_session_challenge',
+  native_token: 'native_token',
+  secret_crud_lookup: 'secret_crud_lookup',
+  signup_card_read: 'signup_card_read',
 };
 
 /**

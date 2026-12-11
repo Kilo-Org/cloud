@@ -35,6 +35,17 @@ export function mailAddress(value: string | null): string | null {
   return isMailAddress(address) ? address : null;
 }
 
+/**
+ * The mailbox one address's send limits count against: the address with any `+tag` dropped from
+ * its local part, so `a+1@x` and `a+2@x` share `a@x`'s caps instead of each getting its own.
+ * A local part that starts with `+` keeps it: no shorter mailbox name is left to share.
+ */
+export function sendLimitAddress(email: string): string {
+  const at = email.lastIndexOf('@');
+  const plus = email.indexOf('+');
+  return plus > 0 && plus < at ? `${email.slice(0, plus)}${email.slice(at)}` : email;
+}
+
 /** `a…@example.com` tells the mailbox owner which address to use without showing it in full. */
 export function maskedAddress(email: string): string {
   return `${email[0]}…${email.slice(email.lastIndexOf('@'))}`;

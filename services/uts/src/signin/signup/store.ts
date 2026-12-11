@@ -106,6 +106,17 @@ export async function readSignUp(
     : { ...row, provider: signUpProvider(row.provider), method: signUpMethod(row.method) };
 }
 
+export async function consumeSignUp(
+  tx: UtsDb,
+  id: string,
+  cookieHash: Uint8Array
+): Promise<void> {
+  await tx
+    .update(p)
+    .set({ consumedAt: now })
+    .where(and(eq(p.id, id), eq(p.cookieHash, bytes(cookieHash)), isNull(p.consumedAt)));
+}
+
 /**
  * The card's one completion: lock the pending row, sign the proven method in, and consume the row
  * in the same transaction. The lock makes a double submit safe: the second request finds the row

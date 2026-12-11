@@ -36,37 +36,35 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
     )
   );
   const l = emailCodeLimits;
+  // Each outer DELETE repeats its subquery's predicate on the row itself: a concurrent start or
+  // entry may renew a window between the subquery and the lock, and the retention trigger would
+  // then roll back the whole batch for deleting a live counter.
+  const staleLimit = and(
+    eq(l.purpose, 'sign_in'),
+    lt(l.hourStartedAt, hourAgo),
+    lt(l.dayStartedAt, sql`now() - interval '1 day'`),
+    or(eq(l.status, 'open'), lt(l.stoppedUntil, sql`now()`))
+  );
   const limits = await tx.delete(l).where(
     and(
-      eq(l.purpose, 'sign_in'),
-      inArray(
-        l.emailHash,
-        tx
-          .select({ hash: l.emailHash })
-          .from(l)
-          .where(
-            and(
-              eq(l.purpose, 'sign_in'),
-              lt(l.hourStartedAt, hourAgo),
-              lt(l.dayStartedAt, sql`now() - interval '1 day'`),
-              or(eq(l.status, 'open'), lt(l.stoppedUntil, sql`now()`))
-            )
-          )
-          .limit(batch)
-      )
+      staleLimit,
+      inArray(l.emailHash, tx.select({ hash: l.emailHash }).from(l).where(staleLimit).limit(batch))
     )
   );
   const n = networkEmailCodeFailures;
   const network = await tx
     .delete(n)
     .where(
-      inArray(
-        n.clientNetwork,
-        tx
-          .select({ key: n.clientNetwork })
-          .from(n)
-          .where(lte(n.windowStartedAt, hourAgo))
-          .limit(batch)
+      and(
+        lte(n.windowStartedAt, hourAgo),
+        inArray(
+          n.clientNetwork,
+          tx
+            .select({ key: n.clientNetwork })
+            .from(n)
+            .where(lte(n.windowStartedAt, hourAgo))
+            .limit(batch)
+        )
       )
     );
   const t = networkEmailSignInStarts;

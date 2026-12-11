@@ -634,6 +634,11 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       ...selection,
     })
   );
+  if (result.outcome === 'slow_down') {
+    return oauthError('temporarily_unavailable', 429, 'the refresh token rotated moments ago', {
+      'Retry-After': String(result.retryAfterSeconds),
+    });
+  }
   if (result.outcome !== 'issued') {
     await deps.publish(result.feedEntries);
     return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);

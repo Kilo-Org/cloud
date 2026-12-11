@@ -20,10 +20,9 @@ import type {
 } from '../providers/store';
 import {
   accountOfEmail,
+  chargeEmailCodeEntry,
   countEmailCodeFailure,
-  countEmailNetworkFailure,
   countEmailNetworkStart,
-  emailNetworkAtLimit,
 } from '../rate-store';
 import { writeCodeStopNotice, writeSignInAudit } from '../store-effects';
 
@@ -45,6 +44,7 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
   requireInputs(
     input.email,
     input.emailHash,
+    input.sendLimitHash,
     input.linkHash,
     input.codeHash,
     input.binderHash,
@@ -59,12 +59,13 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
     return { outcome: 'rate_limited', retryAfterSeconds: counted.retryAfterSeconds };
   }
   const hash = bytes(input.emailHash);
+  const limitHash = bytes(input.sendLimitHash);
   const l = emailCodeLimits;
   await tx.execute(sql`
     insert into ${l} (${col(l.purpose)}, ${col(l.emailHash)}, ${col(l.hourStartedAt)}, ${col(l.dayStartedAt)})
-    values ('sign_in', ${hash}, now(), now()) on conflict (${col(l.purpose)}, ${col(l.emailHash)}) do nothing
+    values ('sign_in', ${limitHash}, now(), now()) on conflict (${col(l.purpose)}, ${col(l.emailHash)}) do nothing
   `);
-  const address = and(eq(l.purpose, 'sign_in'), eq(l.emailHash, hash));
+  const address = and(eq(l.purpose, 'sign_in'), eq(l.emailHash, limitHash));
   const [limit] = await tx
     .select({
       sentInHour: l.sentInHour,
@@ -124,14 +125,15 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
  */
 export async function settleEmailStart(
   tx: UtsDb,
-  input: { emailHash: Uint8Array; id: string; delivered: boolean }
+  input: { emailHash: Uint8Array; sendLimitHash: Uint8Array; id: string; delivered: boolean }
 ): Promise<void> {
   const hash = bytes(input.emailHash);
+  const limitHash = bytes(input.sendLimitHash);
   const l = emailCodeLimits;
   await tx
     .select({ purpose: l.purpose })
     .from(l)
-    .where(and(eq(l.purpose, 'sign_in'), eq(l.emailHash, hash)))
+    .where(and(eq(l.purpose, 'sign_in'), eq(l.emailHash, limitHash)))
     .for('update');
   const c = emailCodes;
   if (!input.delivered) {
@@ -175,19 +177,25 @@ export async function verifyEmailCode(
   input: VerifyCodeInput,
   sso: SsoDecision
 ): Promise<VerifyCodeResult> {
-  requireInputs(input.environment, input.emailHash, input.codeHash, input.sessionTokenHash);
+  requireInputs(
+    input.environment,
+    input.emailHash,
+    input.sendLimitHash,
+    input.codeHash,
+    input.sessionTokenHash
+  );
   const ip = input.network.clientIp;
-  if (ip !== null && (await emailNetworkAtLimit(tx, ip))) return { outcome: 'network_limited' };
   const hash = bytes(input.emailHash);
+  const limitHash = bytes(input.sendLimitHash);
   const l = emailCodeLimits;
   // Lock the mailbox's limit row before its codes, the order `startEmail` uses. Reading the stop
   // state under this lock keeps a wrong entry that stops the mailbox and a concurrent start from
   // taking the two rows in opposite orders, which would deadlock them. No row means no code was
-  // ever started for this address.
+  // ever started for this address. The row is keyed by the send-limit address (`+tag` stripped).
   const [limit] = await tx
     .select({ stopped: sql<boolean>`(${l.status} = 'stopped' and ${l.stoppedUntil} > now())` })
     .from(l)
-    .where(and(eq(l.purpose, 'sign_in'), eq(l.emailHash, hash)))
+    .where(and(eq(l.purpose, 'sign_in'), eq(l.emailHash, limitHash)))
     .for('update');
   if (limit?.stopped === true) return { outcome: 'codes_stopped' };
 
@@ -199,6 +207,7 @@ export async function verifyEmailCode(
     .select({
       id: c.id,
       email: c.email,
+      binderHash: c.binderHash,
       returnTo: c.returnTo,
       turnstilePassed: c.turnstilePassed,
       codeHash: c.codeHash,
@@ -218,12 +227,22 @@ export async function verifyEmailCode(
     .limit(5)
     .for('update');
   const row = pending.find(entry => entry.correct && entry.codeHash !== null) ?? pending[0];
+  const correct = row !== undefined && row.correct && row.codeHash !== null;
+  // Every entry is charged to its network before it is answered: a miss and a wrong guess keep
+  // the charge, and a correct code only proves the network is under its cap. Concurrent entries
+  // serialize on the network's counter row, so none compares a guess past the cap for free.
+  if (ip !== null && !(await chargeEmailCodeEntry(tx, ip, correct)))
+    return { outcome: 'network_limited' };
   if (!row || row.codeHash === null)
-    return { outcome: 'invalid_code', entriesLeft: 0, returnTo: null };
-  const proof = EmailProofSchema.parse(row);
-  if (!row.correct) {
-    if (ip !== null && !(await countEmailNetworkFailure(tx, ip)))
-      return { outcome: 'network_limited' };
+    return { outcome: 'invalid_code', entriesLeft: 0, returnTo: null, bound: false };
+  // Only the browser that started this email follows its stored return path: a start from
+  // another browser may name an authorization request or a device code of its own choosing.
+  const bound = input.binderHashes.some(binderHash => bytes(binderHash).equals(row.binderHash));
+  const proof = EmailProofSchema.parse({
+    ...row,
+    returnTo: bound ? row.returnTo : input.unboundReturnTo,
+  });
+  if (!correct) {
     const attempts = row.attempts + 1;
     const entriesLeft = 5 - attempts;
     // The guess was compared with every pending code fetched here, so every one of them spends
@@ -239,7 +258,13 @@ export async function verifyEmailCode(
         })
         .where(eq(c.id, compared.id));
     }
-    const stoppedNow = await countEmailCodeFailure(tx, input.environment, hash, proof.email);
+    const stoppedNow = await countEmailCodeFailure(
+      tx,
+      input.environment,
+      limitHash,
+      hash,
+      proof.email
+    );
     const holder = await accountOfEmail(tx, proof.email);
     if (holder) {
       const reason = stoppedNow
@@ -264,7 +289,7 @@ export async function verifyEmailCode(
     if (stoppedNow) return { outcome: 'codes_stopped' };
     return entriesLeft === 0
       ? { outcome: 'code_locked', returnTo: proof.returnTo }
-      : { outcome: 'invalid_code', entriesLeft, returnTo: proof.returnTo };
+      : { outcome: 'invalid_code', entriesLeft, returnTo: proof.returnTo, bound };
   }
   await tx.update(c).set({ status: 'consumed', consumedAt: now }).where(eq(c.id, row.id));
   if (input.redeemOnly)

@@ -19,6 +19,7 @@ import {
   thirdPartyClients,
   thirdPartyConsents,
 } from '../db/schema';
+import { subjectNotRevoked } from '../bff/session-queries';
 import type { FeedEntry } from '../revocation/entries';
 import { requiresSelectedOrgProof } from '../sso-authority/prefetch';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
@@ -579,7 +580,8 @@ export function identityStoreThirdParty(
               eq(browserSessions.status, 'active'),
               gt(browserSessions.idleExpiresAt, sql`now()`),
               gt(browserSessions.expiresAt, sql`now()`),
-              eq(accounts.status, 'active')
+              eq(accounts.status, 'active'),
+              subjectNotRevoked(db, browserSessions.accountId, browserSessions.createdAt)
             )
           )
           .orderBy(sql`${consents.grantedAt} DESC NULLS LAST`, consents.consentId)

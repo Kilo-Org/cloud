@@ -826,8 +826,9 @@ function signInWrite(provider: FlowProvider, idpInitiated: boolean): AnonymousWr
 
 /**
  * Stores one provider or SSO flow for this browser: its anonymous write window, the statement, and
- * the connection the statement selected. A `sign_in` start stores a row before anyone is signed
- * in; a link's start runs under the session's own authority.
+ * the connection the statement selected. Every start counts in its window before the statement
+ * runs: a `sign_in` start stores a row before anyone is signed in, and a link's start reads the
+ * session (and, for WorkOS, the live authority) before its own gate pass is checked.
  */
 async function startStoredFlow(
   request: Request,
@@ -842,13 +843,11 @@ async function startStoredFlow(
     ssoConfirmed: { organizationId: string; domains: readonly string[] } | null;
   }
 ): Promise<FlowStart> {
-  if (params.intent.kind === 'sign_in') {
-    const retryAfter = anonymousWriteRetryAfter(
-      requestNetwork(request).clientIp,
-      signInWrite(provider, params.ssoConnectionId !== null)
-    );
-    if (retryAfter !== null) return { kind: 'rate_limited', retryAfter };
-  }
+  const retryAfter = anonymousWriteRetryAfter(
+    requestNetwork(request).clientIp,
+    signInWrite(provider, params.ssoConnectionId !== null)
+  );
+  if (retryAfter !== null) return { kind: 'rate_limited', retryAfter };
   const flow = await newFlow(
     params.intent.kind === 'sign_in' ? params.intent.cliOrgSso : undefined
   );

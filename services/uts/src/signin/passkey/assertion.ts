@@ -46,10 +46,11 @@ export const AuthenticationResponseSchema = z.strictObject({
 });
 export type AuthenticationResponse = z.output<typeof AuthenticationResponseSchema>;
 
+/** A response's challenge and the SHA-256 the identity store keeps of it. */
+export type ResponseChallenge = { challenge: string; hash: Uint8Array };
+
 /** The SHA-256 of a response's challenge, or null when the client data holds no valid one. */
-export async function challengeHashOf(
-  clientDataJSON: string
-): Promise<{ challenge: string; hash: Uint8Array } | null> {
+export async function challengeHashOf(clientDataJSON: string): Promise<ResponseChallenge | null> {
   let challenge: string;
   try {
     challenge = (await webauthnHelpers()).decodeClientDataJSON(clientDataJSON).challenge;

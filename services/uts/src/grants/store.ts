@@ -168,7 +168,9 @@ export type FirstPartyRefreshResult =
 /** A failed third-party refresh carries the feed entries of a family that reuse revoked. */
 export type ThirdPartyRefreshResult =
   | ({ outcome: 'issued'; familyId: string; refreshExpiresAt: Date } & Minted)
-  | { outcome: SelectionFailure | 'reuse_detected'; feedEntries: FeedEntry[] };
+  | { outcome: SelectionFailure | 'reuse_detected'; feedEntries: FeedEntry[] }
+  /** The token rotated under 30 seconds ago: the client retries later with the same token. */
+  | { outcome: 'slow_down'; retryAfterSeconds: number };
 
 export type RevokeInput = { environment: UtsEnvironment; tokenHash: Uint8Array; clientId: string };
 /** The outcome and the feed entries the statement wrote, which the caller publishes. */

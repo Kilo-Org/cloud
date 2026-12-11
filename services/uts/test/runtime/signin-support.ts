@@ -167,14 +167,27 @@ export function fakeTickets(implementation: Partial<TicketStore> = {}) {
 /** The issuer origin the sign-in pages run on in the test config. */
 export const ORIGIN = new URL(config.endpoints.issuer).origin;
 
-/** A JSON POST from a sign-in page: same origin, the session cookie when given. */
+let pageCaller = 0;
+
+/**
+ * A JSON POST from a sign-in page: same origin, the session cookie when given. Each request comes
+ * from its own client address, so its own anonymous write windows, unless `clientIp` names one.
+ */
 export function pageJson(
   path: string,
   body: unknown,
-  options: { cookie?: string; origin?: string | null; contentType?: string } = {}
+  options: {
+    cookie?: string;
+    origin?: string | null;
+    contentType?: string;
+    clientIp?: string;
+  } = {}
 ): Request {
+  pageCaller += 1;
   const headers: Record<string, string> = {
     'Content-Type': options.contentType ?? 'application/json',
+    'CF-Connecting-IP':
+      options.clientIp ?? `10.200.${(pageCaller >> 8) & 0xff}.${pageCaller & 0xff}`,
   };
   if (options.origin !== null) headers.Origin = options.origin ?? ORIGIN;
   if (options.cookie !== undefined) headers.Cookie = `__Host-uts_session=${options.cookie}`;

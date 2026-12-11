@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { rawToDerSignature } from '../../scripts/attest-standins';
 import type { UtsConfig } from '../../src/env';
 import { lastMethodCookie } from '../../src/signin/last-method';
-import { handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
+import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { fakeSignIn, pageJson } from '../runtime/signin-support';
 import { config } from '../runtime/test-env';
 
@@ -188,5 +188,79 @@ describe('passkey sign-in', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'passkey_refused' });
     expect(store.calls.map(call => call.method)).toEqual(['readAssertion', 'recordPasskeyFailure']);
+  });
+
+  it('answers an unknown credential exactly like a refused one (B3-10)', async () => {
+    const assertion = await assertionOf();
+    const store = fakeSignIn({ readAssertion: async () => ({ outcome: 'unknown_passkey' }) });
+    const response = await handlePasskeyVerify(
+      pageJson('/signin/passkey/verify', assertion.body),
+      store.deps
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'passkey_refused' });
+  });
+
+  it('limits sign-in verifications per writer before any store call (B3-10)', async () => {
+    const assertion = await assertionOf();
+    const store = fakeSignIn({ readAssertion: async () => ({ outcome: 'unknown_passkey' }) });
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      const response = await handlePasskeyVerify(
+        pageJson('/signin/passkey/verify', assertion.body, { clientIp: '198.51.100.81' }),
+        store.deps
+      );
+      statuses.push(response.status);
+    }
+    expect(statuses.slice(0, 10).every(status => status === 400)).toBe(true);
+    expect(statuses[10]).toBe(429);
+    expect(store.calls.filter(call => call.method === 'readAssertion')).toHaveLength(10);
+  });
+
+  it('refuses a step-up without a session cookie or a challenge before opening the store (B3-10)', async () => {
+    const assertion = await assertionOf();
+    const store = fakeSignIn({});
+    const stepUp = { ...assertion.body, ceremony: 'step_up' as const };
+    const noCookie = await handlePasskeyVerify(
+      pageJson('/signin/passkey/verify', stepUp),
+      store.deps
+    );
+    expect(noCookie.status).toBe(401);
+    expect(await noCookie.json()).toEqual({ error: 'no_session' });
+    const badChallenge = {
+      ...stepUp,
+      response: {
+        ...stepUp.response,
+        response: { ...stepUp.response.response, clientDataJSON: 'e30' },
+      },
+    };
+    const noChallenge = await handlePasskeyVerify(
+      pageJson('/signin/passkey/verify', badChallenge, { cookie: 'A'.repeat(43) }),
+      store.deps
+    );
+    expect(noChallenge.status).toBe(400);
+    expect(await noChallenge.json()).toEqual({ error: 'unknown_challenge' });
+    expect(store.calls).toEqual([]);
+  });
+
+  it('limits session ceremony challenges per writer before the session read (B3-13)', async () => {
+    const store = fakeSignIn({
+      createChallenge: async () => ({ outcome: 'created', registration: null, passkeys: [] }),
+    });
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      const response = await handlePasskeyOptions(
+        pageJson(
+          '/signin/passkey/options',
+          { ceremony: 'step_up' },
+          { cookie: 'A'.repeat(43), clientIp: '198.51.100.82' }
+        ),
+        store.deps
+      );
+      statuses.push(response.status);
+    }
+    expect(statuses.slice(0, 10).every(status => status !== 429)).toBe(true);
+    expect(statuses[10]).toBe(429);
+    expect(store.calls.filter(call => call.method === 'createChallenge')).toHaveLength(10);
   });
 });

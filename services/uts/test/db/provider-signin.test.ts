@@ -9,6 +9,7 @@ import { IdentityStore } from '../../src/db/client';
 import { deviceRenewalReturnTo } from '../../src/signin/device/continuation';
 import { sendLimitAddress } from '../../src/signin/email/address';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
+import { signInWithMethod } from '../../src/signin/identity-settlement';
 import { ssoConnectionOf } from '../../src/signin/providers/flow-store';
 import { maintainProviderSignInRows } from '../../src/signin/providers/maintenance';
 import { countEmailStartPlayDecode } from '../../src/signin/rate-store';
@@ -419,6 +420,78 @@ describe('linking inside a session', () => {
     const rows = await auditRows(accountId);
     expect(rows.map(row => row.type)).toEqual(['ai.kilo.uts.sign_in_method.linked']);
     expect(rows[0].event.data.attributes).toMatchObject({ linkedBy: 'gate_pass', gatePassId });
+  });
+
+  it('keeps one issued link flow per gate pass: a new start spends the earlier ones (B3-15)', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+    const flows = [];
+    for (let start = 0; start < 5; start += 1) {
+      const { flow, result } = await linkFlow('gitlab', session, gatePassId);
+      expect(result.outcome).toBe('started');
+      flows.push(flow);
+    }
+    const issued = await owner.query(
+      `SELECT state_hash FROM uts.sign_in_flows WHERE gate_pass_id = $1 AND status = 'issued'`,
+      [gatePassId]
+    );
+    expect(issued.rows).toEqual([{ state_hash: sha256(flows[4].state) }]);
+    // A spent earlier flow no longer completes; the newest one still links.
+    expect((await complete(flows[0], {})).result).toEqual({ outcome: 'invalid_state' });
+    expect((await complete(flows[4], {})).result.outcome).toBe('linked');
+  });
+
+  it('never serves a session created before the subject revocation (B3-04)', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    expect(await store.readRenewalSession?.(sha256(session.token))).toMatchObject({
+      sessionId: session.id,
+    });
+    await owner.query('UPDATE uts.accounts SET revoked_before = clock_timestamp() WHERE id = $1', [
+      accountId,
+    ]);
+    expect(await store.readRenewalSession?.(sha256(session.token))).toBeNull();
+  });
+
+  it('refuses retryably to open a session born before a revocation that committed meanwhile (B3-04)', async () => {
+    const email = address();
+    const accountId = await accountWithEmailMethod(email);
+    const holder = await db.connect('uts_app_b');
+    const sessionToken = token();
+    await holder.query('BEGIN');
+    try {
+      // The sign-in's transaction starts first, so its `now()` predates the revocation.
+      await holder.query('SELECT now()');
+      await owner.query(
+        'UPDATE uts.accounts SET revoked_before = clock_timestamp() WHERE id = $1',
+        [accountId]
+      );
+      await expect(
+        new IdentityStore(holder).drizzle(tx =>
+          signInWithMethod(
+            tx,
+            { environment, network, sessionTokenHash: sha256(sessionToken) },
+            {
+              provider: 'email',
+              subject: email,
+              email,
+              connectionId: null,
+              workosOrganizationId: null,
+            },
+            'email_code',
+            undefined,
+            { checkedAccountId: accountId, checkedDomain: 'example.com', required: false },
+            null,
+            null
+          )
+        )
+      ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    } finally {
+      await holder.query('ROLLBACK');
+      await holder.end();
+    }
+    expect(await sessionRow(sessionToken)).toBeUndefined();
   });
 
   it('keeps an ended session while a method row keeps its pass', async () => {
@@ -1157,6 +1230,22 @@ describe('WorkOS SSO', () => {
       (await complete(started.flow, { email, workosConnectionId: optionalConnection })).result
     ).toMatchObject({ outcome: 'account_missing' });
     expect(await auditTypes(accountId)).toEqual([]);
+  });
+
+  it('refuses a local account on an SSO-required domain through another org linked WorkOS identity (B3-16)', async () => {
+    const accountId = await accountWithEmail(`local-${randomBytes(3).toString('hex')}@${domain}`);
+    const subject = randomUUID();
+    await seedMethod(accountId, 'workos', subject, undefined, optionalConnection);
+    const started = await startFlow('workos', { ssoConnectionId: optionalConnection });
+    expect(started.result).toEqual({ outcome: 'started', workosConnectionId: optionalConnection });
+    const { result, sessionToken } = await complete(started.flow, {
+      subject,
+      email: `local@${optionalDomain}`,
+      workosConnectionId: optionalConnection,
+      workosOrganizationId: optionalWorkosOrg,
+    });
+    expect(result).toMatchObject({ outcome: 'sso_required' });
+    expect(await sessionRow(sessionToken)).toBeUndefined();
   });
 
   it('sends an address of a domain that requires SSO to SSO', async () => {
@@ -2102,6 +2191,125 @@ describe('email sign-in', () => {
     expect(await store.readEmailLink(sha256(link))).toBeNull();
   });
 
+  it('follows the stored return only for the browser that started the email (B3-01)', async () => {
+    const email = address();
+    await accountWithEmailMethod(email);
+    await sendEmail(email);
+    // Another browser's right code proves the mailbox, but returns to its own form's path.
+    expect((await enter(email, '123456', network, 'other')).result).toMatchObject({
+      outcome: 'signed_in',
+      returnTo: UNBOUND_RETURN,
+    });
+    await sendEmail(email, '654321');
+    expect((await enter(email, '000000', network, 'other')).result).toEqual({
+      outcome: 'invalid_code',
+      entriesLeft: 4,
+      returnTo: UNBOUND_RETURN,
+      bound: false,
+    });
+    // The starting browser follows the stored request.
+    expect((await enter(email, '654321')).result).toMatchObject({
+      outcome: 'signed_in',
+      returnTo: '/signin/done',
+    });
+  });
+
+  it('charges a miss to the network like a wrong guess, and a right code nothing (B3-03)', async () => {
+    expect((await enter(address(), '123456')).result).toEqual({
+      outcome: 'invalid_code',
+      entriesLeft: 0,
+      returnTo: null,
+      bound: false,
+    });
+    const failures = () => owner.query('SELECT failures FROM uts.network_email_code_failures');
+    expect((await failures()).rows).toEqual([{ failures: 1 }]);
+    const email = address();
+    await accountWithEmailMethod(email);
+    await sendEmail(email);
+    expect((await enter(email, '123456')).result).toMatchObject({ outcome: 'signed_in' });
+    expect((await failures()).rows).toEqual([{ failures: 1 }]);
+  });
+
+  it('never compares a right guess past the cap while a wrong one holds the last slot (B3-02)', async () => {
+    await owner.query(
+      `INSERT INTO uts.network_email_code_failures (client_network, failures, window_started_at)
+       VALUES ('192.0.2.0/24', 29, now())`
+    );
+    const email = address();
+    const accountId = await accountWithEmailMethod(email);
+    await sendEmail(email);
+    const storeOn = async () =>
+      identityStoreProviderSignIn(new IdentityStore(await db.connect('uts_app_a')), authorityFixture.sso, {
+        orgs: authorityFixture.orgs,
+      });
+    const [wrongStore, rightStore] = [await storeOn(), await storeOn()];
+    const entry = (entryStore: ProviderSignInStore, code: string, sessionToken: string) =>
+      entryStore.verifyEmailCode({
+        environment,
+        emailHash: keyed('kilo-uts-email', email),
+        sendLimitHash: limitKey(email),
+        codeHash: keyed('kilo-uts-email-code', `${email}:${code}`),
+        sessionTokenHash: sha256(sessionToken),
+        network,
+        binderHashes: [...binders.values()].map(binder => sha256(binder)),
+        unboundReturnTo: UNBOUND_RETURN,
+      });
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT 1 FROM uts.email_code_limits WHERE email_hash = $1 FOR UPDATE', [
+      limitKey(email),
+    ]);
+    const rightToken = token();
+    let wrong;
+    let right;
+    try {
+      wrong = entry(wrongStore, '000000', token());
+      await waitForLockWaiters(owner, pid, 1);
+      right = entry(rightStore, '123456', rightToken);
+      await waitForLockWaiters(owner, pid, 2);
+    } finally {
+      await blocker.query('ROLLBACK');
+      await blocker.end();
+    }
+    expect(await wrong).toMatchObject({ outcome: 'invalid_code' });
+    expect(await right).toEqual({ outcome: 'network_limited' });
+    expect(await sessionRow(rightToken)).toBeUndefined();
+    const sessions = await owner.query('SELECT 1 FROM uts.browser_sessions WHERE account_id = $1', [
+      accountId,
+    ]);
+    expect(sessions.rowCount).toBe(0);
+    expect(
+      (await owner.query('SELECT failures FROM uts.network_email_code_failures')).rows
+    ).toEqual([{ failures: 30 }]);
+  });
+
+  it('counts every +tag spelling of a mailbox against one send limit (B3-27)', async () => {
+    const local = randomBytes(5).toString('hex');
+    const sent = [];
+    for (let tag = 1; tag <= 6; tag += 1) {
+      sent.push((await sendEmail(`${local}+${tag}@example.com`)).result);
+    }
+    expect(sent.map(result => result.outcome === 'stored' && result.withCode)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+    ]);
+    const limits = await owner.query<{ sent_in_hour: number; status: string }>(
+      `SELECT sent_in_hour, status FROM uts.email_code_limits WHERE email_hash = $1`,
+      [keyed('kilo-uts-email', `${local}@example.com`)]
+    );
+    expect(limits.rows).toEqual([{ sent_in_hour: 5, status: 'stopped' }]);
+    // Each spelling keeps its own code: the first tag's code still names its own address.
+    expect(sendLimitAddress(`${local}+1@example.com`)).toBe(`${local}@example.com`);
+    expect(sendLimitAddress(`+${local}@example.com`)).toBe(`+${local}@example.com`);
+  });
+
   it('reuses the already enrolled email method after code or link redemption', async () => {
     const email = address();
     const accountId = await accountWithEmailMethod(email);
@@ -2636,6 +2844,43 @@ describe('privileges and maintenance', () => {
       [expired, live]
     );
     expect(left.rows).toEqual([{ ja4: 'live' }]);
+  });
+
+  it('skips a mailbox limit renewed between its batch read and its delete, and deletes the rest (B3-20)', async () => {
+    const [renewed, stale] = [randomBytes(32), randomBytes(32)];
+    await owner.query(
+      `INSERT INTO uts.email_code_limits (purpose, email_hash, hour_started_at, day_started_at)
+       VALUES ('sign_in', $1, now() - interval '2 hours', now() - interval '2 days'),
+              ('sign_in', $2, now() - interval '2 hours', now() - interval '2 days')`,
+      [renewed, stale]
+    );
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    // A start renews the row and still holds it when the batch reaches it.
+    await blocker.query(
+      `UPDATE uts.email_code_limits SET hour_started_at = now(), day_started_at = now()
+       WHERE purpose = 'sign_in' AND email_hash = $1`,
+      [renewed]
+    );
+    let maintained;
+    try {
+      maintained = new IdentityStore(await db.connect('uts_app_b')).drizzle(tx =>
+        maintainProviderSignInRows(tx)
+      );
+      await waitForLockWaiters(owner, pid, 1);
+      await blocker.query('COMMIT');
+    } finally {
+      await blocker.end();
+    }
+    await expect(maintained).resolves.toBeDefined();
+    const left = await owner.query<{ email_hash: Buffer }>(
+      `SELECT email_hash FROM uts.email_code_limits WHERE email_hash IN ($1, $2)`,
+      [renewed, stale]
+    );
+    expect(left.rows).toEqual([{ email_hash: renewed }]);
   });
 
   it('deletes network counts of wrong email codes whose hour has passed', async () => {

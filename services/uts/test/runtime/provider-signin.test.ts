@@ -720,13 +720,81 @@ describe('provider routes', () => {
     const { methods, calls } = methodsWith({});
     const response = await handleProviderRequest(
       new Request(
-        `${ISSUER}/signin/oauth/google/start?intent=link&gate_pass=${crypto.randomUUID()}`
+        `${ISSUER}/signin/oauth/google/start?intent=link&gate_pass=${crypto.randomUUID()}`,
+        { headers: { 'CF-Connecting-IP': '198.51.100.140' } }
       ),
       '/signin/oauth/google/start',
       methods
     );
     expect(response?.status).toBe(401);
     expect(calls).toEqual([]);
+  });
+
+  it('counts link starts in the start window too (B3-15)', async () => {
+    const { methods, calls } = methodsWith({
+      startFlow: async () => ({ outcome: 'gate_required' }),
+    });
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      const response = await handleProviderRequest(
+        new Request(
+          `${ISSUER}/signin/oauth/google/start?intent=link&gate_pass=${crypto.randomUUID()}`,
+          {
+            headers: {
+              Cookie: `__Host-uts_session=${'S'.repeat(43)}`,
+              'CF-Connecting-IP': '198.51.100.141',
+            },
+          }
+        ),
+        '/signin/oauth/google/start',
+        methods
+      );
+      statuses.push(response?.status ?? 0);
+    }
+    expect(statuses.slice(0, 10).every(status => status !== 429)).toBe(true);
+    expect(statuses[10]).toBe(429);
+    expect(calls.filter(call => call.method === 'startFlow')).toHaveLength(10);
+  });
+
+  it.each([
+    ['an image load', { 'Sec-Fetch-Mode': 'no-cors', 'Sec-Fetch-Dest': 'image' }],
+    ['a frame', { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'iframe' }],
+    ['a fetch', { 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty' }],
+    ['a speculative prefetch', { 'Sec-Purpose': 'prefetch;prerender' }],
+    ['a legacy prefetch', { Purpose: 'prefetch' }],
+  ])('refuses a provider start from %s without storing a flow (B3-14)', async (_name, headers) => {
+    const { methods, calls } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: null }),
+    });
+    const response = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/google/start?return_to=%2Fsignin%2Fdone`, {
+        headers: { ...headers, 'CF-Connecting-IP': '198.51.100.142' },
+      }),
+      '/signin/oauth/google/start',
+      methods
+    );
+    expect(response?.status).toBe(403);
+    expect(calls).toEqual([]);
+  });
+
+  it('still starts a cross-site top-level navigation (B3-14)', async () => {
+    const { methods, calls } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: null }),
+    });
+    const response = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/google/start?return_to=%2Fsignin%2Fdone`, {
+        headers: {
+          'Sec-Fetch-Mode': 'navigate',
+          'Sec-Fetch-Dest': 'document',
+          'Sec-Fetch-Site': 'cross-site',
+          'CF-Connecting-IP': '198.51.100.143',
+        },
+      }),
+      '/signin/oauth/google/start',
+      methods
+    );
+    expect(response?.status).toBe(303);
+    expect(calls.map(call => call.method)).toEqual(['startFlow']);
   });
 
   it.each(['google', 'workos'] as const)(
@@ -2898,8 +2966,17 @@ describe('one address field', () => {
 });
 
 describe('email routes', () => {
-  /** A form post; `clientIp` gives a test its own anonymous write window (src/signin/limits.ts). */
-  function post(path: string, body: string, origin = ISSUER, clientIp: string | null = null) {
+  let posted = 0;
+  /**
+   * A form post. Each post comes from its own client address, so its own anonymous write windows
+   * (src/signin/limits.ts), unless `clientIp` names a shared one.
+   */
+  function post(
+    path: string,
+    body: string,
+    origin = ISSUER,
+    clientIp: string | null = `198.18.${Math.floor(++posted / 256)}.${posted % 256}`
+  ) {
     const headers: Record<string, string> = {
       Origin: origin,
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -3929,6 +4006,7 @@ describe('email routes', () => {
         outcome: 'invalid_code',
         entriesLeft: 2,
         returnTo: '/signin/done',
+        bound: true,
       }),
     });
     const wrong = await handleEmailRequest(
@@ -3946,12 +4024,85 @@ describe('email routes', () => {
     expect(foreign?.status).toBe(403);
   });
 
+  it('answers a miss and another browser wrong guess alike, without a try count (B3-03)', async () => {
+    const answers = [
+      { outcome: 'invalid_code', entriesLeft: 0, returnTo: null, bound: false },
+      { outcome: 'invalid_code', entriesLeft: 3, returnTo: '/signin/done', bound: false },
+    ] as const;
+    const bodies: string[] = [];
+    for (const answer of answers) {
+      const { methods } = methodsWith({ verifyEmailCode: async () => answer });
+      const response = await handleEmailRequest(
+        post('/signin/email/code', 'email=a%40example.com&code=000000'),
+        '/signin/email/code',
+        methods
+      );
+      expect(response?.status).toBe(400);
+      bodies.push((await response?.text()) ?? '');
+    }
+    expect(bodies[0]).toBe(bodies[1]);
+    expect(bodies[0]).toContain('If no code is waiting, request a new email.');
+    expect(bodies[0]).not.toContain('tries left');
+    expect(bodies[0]).not.toContain('No code is waiting for this address');
+  });
+
+  it('limits code entries per writer before the store reads anything (B3-03)', async () => {
+    const { methods, calls } = methodsWith({
+      verifyEmailCode: async () => ({
+        outcome: 'invalid_code',
+        entriesLeft: 0,
+        returnTo: null,
+        bound: false,
+      }),
+    });
+    const statuses: number[] = [];
+    for (let entry = 0; entry < 11; entry += 1) {
+      const response = await handleEmailRequest(
+        post('/signin/email/code', 'email=a%40example.com&code=000000', ISSUER, '203.0.113.231'),
+        '/signin/email/code',
+        methods
+      );
+      statuses.push(response?.status ?? 0);
+    }
+    expect(statuses.slice(0, 10).every(status => status === 400)).toBe(true);
+    expect(statuses[10]).toBe(429);
+    expect(calls.filter(call => call.method === 'verifyEmailCode')).toHaveLength(10);
+  });
+
+  it('passes the browser email binders and the form return as the unbound return (B3-01)', async () => {
+    const { methods, calls } = methodsWith({
+      verifyEmailCode: async () => ({
+        outcome: 'invalid_code',
+        entriesLeft: 0,
+        returnTo: null,
+        bound: false,
+      }),
+    });
+    const binder = 'B'.repeat(43);
+    const request = new Request(`${ISSUER}/signin/email/code`, {
+      method: 'POST',
+      headers: {
+        Origin: ISSUER,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'CF-Connecting-IP': '203.0.113.232',
+        Cookie: `__Host-uts_email_0011223344556677=${binder}; other=1`,
+      },
+      body: 'email=a%40example.com&code=000000&return_to=%2Fdevice',
+    });
+    await handleEmailRequest(request, '/signin/email/code', methods);
+    const input = calls.find(call => call.method === 'verifyEmailCode')?.input;
+    expect(input).toMatchObject({
+      binderHashes: [await sha256(binder)],
+      unboundReturnTo: '/device',
+    });
+  });
+
   it('re-renders the code entry inline for a malformed code, and strips spaces and hyphens', async () => {
     const seen: string[] = [];
     const { methods } = methodsWith({
       verifyEmailCode: async input => {
         seen.push(Buffer.from(input.codeHash).toString('hex'));
-        return { outcome: 'invalid_code', entriesLeft: 2, returnTo: '/signin/done' };
+        return { outcome: 'invalid_code', entriesLeft: 2, returnTo: '/signin/done', bound: true };
       },
     });
     const returnTo = webReturnTo();
@@ -4048,6 +4199,7 @@ describe('email routes', () => {
           outcome: 'invalid_code',
           entriesLeft: 2,
           returnTo: '/authorize?client_id=other-browser&state=leaked-state',
+          bound: true,
         }),
       });
       const body = new URLSearchParams({

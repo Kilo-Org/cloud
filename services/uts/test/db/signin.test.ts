@@ -703,10 +703,9 @@ describe('passkey step-up', () => {
       })
     ).toEqual({ outcome: 'unknown_challenge' });
     // The page's named session is compared on the challenge's own live read, before it is
-    // stored or consumed.
-    expect((await challenge('step_up', session.hash, session.id)).result).toMatchObject({
-      outcome: 'created',
-    });
+    // stored or consumed. A newer step-up challenge of the session supersedes the earlier one.
+    const named = await challenge('step_up', session.hash, session.id);
+    expect(named.result).toMatchObject({ outcome: 'created' });
     expect((await challenge('step_up', session.hash, other.id)).result).toEqual({
       outcome: 'session_mismatch',
     });
@@ -716,13 +715,22 @@ describe('passkey step-up', () => {
         challengeHash: hash,
         credentialId: passkey.credentialId,
         sessionTokenHash: session.hash,
+        expectedSessionId: session.id,
+      })
+    ).toEqual({ outcome: 'unknown_challenge' });
+    expect(
+      await signIn.readAssertion({
+        ceremony: 'step_up',
+        challengeHash: named.hash,
+        credentialId: passkey.credentialId,
+        sessionTokenHash: session.hash,
         expectedSessionId: other.id,
       })
     ).toEqual({ outcome: 'session_mismatch' });
     expect(
       await signIn.readAssertion({
         ceremony: 'step_up',
-        challengeHash: hash,
+        challengeHash: named.hash,
         credentialId: passkey.credentialId,
         sessionTokenHash: session.hash,
         expectedSessionId: session.id,
@@ -731,7 +739,7 @@ describe('passkey step-up', () => {
 
     const stepUp = await signIn.completeStepUp({
       environment,
-      challengeHash: hash,
+      challengeHash: named.hash,
       sessionTokenHash: session.hash,
       passkeyId: passkey.id,
       previousCount: 1n,
@@ -746,6 +754,23 @@ describe('passkey step-up', () => {
     );
     expect(stored.rows).toEqual([{ lifetime: 600, purpose: 'gate' }]);
     expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.step_up.completed']);
+  });
+
+  it('keeps one issued step-up challenge per session however often the options are asked (B3-13)', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    await storedPasskey(accountId, 1);
+    for (let ask = 0; ask < 5; ask += 1) {
+      expect((await challenge('step_up', session.hash)).result).toMatchObject({
+        outcome: 'created',
+      });
+    }
+    const issued = await owner.query(
+      `SELECT 1 FROM uts.webauthn_challenges
+       WHERE browser_session_id = $1 AND ceremony = 'step_up' AND status = 'issued'`,
+      [session.id]
+    );
+    expect(issued.rowCount).toBe(1);
   });
 
   it('answers session_mismatch for an ended session the page named, and renews only on a match', async () => {
@@ -1151,6 +1176,60 @@ describe('device grant', () => {
       [existing.grantId]
     );
     expect(await decide()).toBe('approved');
+  });
+
+  it('audits a device code that a mailbox move denies while its approval waits (B3-21)', async () => {
+    const accountId = await insertAccount(owner);
+    const value = token();
+    const {
+      rows: [{ id: sessionId }],
+    } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+       VALUES ($1, $2, now(), '{email_code}', now() + interval '14 days', now() + interval '29 days')
+       RETURNING id`,
+      [accountId, sha256(value)]
+    );
+    const { userCodeHash, deviceCodeId } = await deviceCode();
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT 1 FROM uts.accounts WHERE id = $1 FOR UPDATE', [accountId]);
+    let decided;
+    try {
+      decided = signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: sha256(value),
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      });
+      // The approval read the live session and now waits for the account lock the move holds.
+      await waitForLockWaiters(owner, pid, 1);
+      await blocker.query(
+        `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(),
+           revoke_reason = 'scim_mailbox_move' WHERE id = $1`,
+        [sessionId]
+      );
+      await blocker.query('COMMIT');
+    } finally {
+      await blocker.end();
+    }
+    expect(await decided).toBe('no_session');
+    expect(
+      (await owner.query('SELECT status FROM uts.device_codes WHERE id = $1', [deviceCodeId])).rows
+    ).toEqual([{ status: 'denied' }]);
+    const denied = (await auditRows(accountId)).filter(
+      row => row.type === 'ai.kilo.uts.device_code.denied'
+    );
+    expect(denied).toHaveLength(1);
+    expect(denied[0].event.data).toMatchObject({
+      outcomeDetail: 'scim_mailbox_move',
+      attributes: { deviceCodeId, sessionId },
+    });
   });
 
   it('shows a pending code only to a live session, and allows an account 10 wrong codes per hour over all its sessions', async () => {

@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { encode } from 'cbor2';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   KILO_MOBILE_CLIENT_ID,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
@@ -609,6 +609,36 @@ describe('native email start attestation', () => {
     expect(store.calls).toEqual([]);
   });
 
+  it('answers the recipient rule only after the challenge is spent (B3-12)', async () => {
+    const { deps, provider } = emailStartDeps({
+      attestation: { kind: 'unattested_development', store: exemptOnlyStore },
+    });
+    const allowList: SignInMethods['email'] = {
+      status: 'on',
+      hashKey: new Uint8Array(32),
+      delivery: {
+        kind: 'mailgun',
+        mailer: async () => 'sent',
+        turnstile: async () => 'passed',
+        siteKey: 'site-key',
+        recipients: { kind: 'allow_list', addresses: new Set(), domains: new Set(['allowed.test']) },
+      },
+    };
+    const listed = { ...deps, methods: { ...deps.methods, email: allowList } };
+    // A bogus challenge gets the challenge refusal, never the allow-list answer.
+    const bogus = await call(
+      listed,
+      UTS_NATIVE_EMAIL_START_PATH,
+      emailStartBody({ challenge_id: 'A'.repeat(43), challenge: 'B'.repeat(43) })
+    );
+    expect(bogus).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    // A spent, valid challenge for an address outside the list gets the recipient refusal.
+    const challenge = await issueEmailChallenge(listed);
+    const refused = await call(listed, UTS_NATIVE_EMAIL_START_PATH, emailStartBody(challenge));
+    expect(refused).toMatchObject({ status: 403, body: { error: 'recipient_not_allowed' } });
+    expect(provider.calls).toHaveLength(0);
+  });
+
   it('verifies an App Attest key over the challenge and stores it', async () => {
     const store = keyStore();
     const service = await verifiedAttestation(store.access, unexpectedDecode);
@@ -778,29 +808,44 @@ describe('native email start attestation', () => {
     expect(provider.calls).toHaveLength(0);
   });
 
-  it('answers 429 when the daily decode budget is spent, before any decode or send', async () => {
-    let decodes = 0;
-    const store = keyStore(null, undefined, false);
-    const service = await verifiedAttestation(store.access, async () => {
-      decodes += 1;
-      throw new Error('unexpected decode');
-    });
-    const { deps, provider } = emailStartDeps({ attestation: service.attestation });
-    const challenge = await issueEmailChallenge(deps);
-    const response = await handleNativeSignInRequest(
-      jsonRequest(
-        UTS_NATIVE_EMAIL_START_PATH,
-        emailStartBody(challenge, { type: 'play_integrity', proof: playIntegrityToken() })
-      ),
-      UTS_NATIVE_EMAIL_START_PATH,
-      deps
-    );
-    if (response === null) throw new Error('no native email start handler');
-    expect(response.status).toBe(429);
-    expect(Number(response.headers.get('Retry-After'))).toBeGreaterThan(0);
-    expect(decodes).toBe(0);
-    expect(provider.calls).toHaveLength(0);
-  });
+  it.each([
+    ['an ordinary evening', '2026-12-11T07:30:00Z', 1800],
+    ['just past midnight', '2026-12-11T08:30:00Z', 84_600],
+    ['the 23-hour spring-forward day', '2026-03-08T08:30:00Z', 81_000],
+    ['the 25-hour fall-back day', '2026-11-01T07:30:00Z', 88_200],
+  ])(
+    'answers 429 until the next Pacific midnight on %s, before any decode or send (B3-09)',
+    async (_name, now, retryAfter) => {
+      let decodes = 0;
+      const store = keyStore(null, undefined, false);
+      const service = await verifiedAttestation(store.access, async () => {
+        decodes += 1;
+        throw new Error('unexpected decode');
+      });
+      const { deps, provider } = emailStartDeps({ attestation: service.attestation });
+      const challenge = await issueEmailChallenge(deps);
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(now));
+      let response: Response | null;
+      try {
+        response = await handleNativeSignInRequest(
+          jsonRequest(
+            UTS_NATIVE_EMAIL_START_PATH,
+            emailStartBody(challenge, { type: 'play_integrity', proof: playIntegrityToken() })
+          ),
+          UTS_NATIVE_EMAIL_START_PATH,
+          deps
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+      if (response === null) throw new Error('no native email start handler');
+      expect(response.status).toBe(429);
+      expect(response.headers.get('Retry-After')).toBe(String(retryAfter));
+      expect(decodes).toBe(0);
+      expect(provider.calls).toHaveLength(0);
+    }
+  );
 
   it('never spends a send slot when the proof is refused', async () => {
     const store = keyStore(null);
@@ -1054,6 +1099,7 @@ describe('native sign-in token', () => {
         outcome: 'invalid_code',
         entriesLeft: 3,
         returnTo: '/signin/done',
+        bound: false,
       }),
     });
     const grants = fakeGrants();
@@ -1072,6 +1118,57 @@ describe('native sign-in token', () => {
       body: { error: 'invalid_code', entries_left: 3 },
     });
     expect(grants.calls).toHaveLength(0);
+    // The app holds no browser binder and follows no stored path.
+    expect(provider.calls.find(call => call.method === 'verifyEmailCode')?.input[0]).toMatchObject({
+      binderHashes: [],
+      redeemOnly: true,
+    });
+  });
+
+  it('reads the challenge before the ID token, so a spent challenge never reaches a verifier (B3-11)', async () => {
+    const provider = fakeProviderStore({ readFlow: async () => null });
+    const result = await call(
+      nativeDeps({ providerStore: provider.store }),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({
+        method: 'google',
+        id_token: 'not.a.token',
+        challenge_id: 'A'.repeat(43),
+        challenge: 'B'.repeat(43),
+      })
+    );
+    // Google is not configured here: verifying the token first would answer method_unavailable.
+    expect(result).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    expect(provider.calls.map(call => call.method)).toEqual(['readFlow']);
+  });
+
+  it('limits token settlements per writer before any statement runs (B3-11)', async () => {
+    const provider = fakeProviderStore({ readFlow: async () => null });
+    const deps = nativeDeps({ providerStore: provider.store });
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      const response = await handleNativeSignInRequest(
+        new Request(`${config.endpoints.issuer}${UTS_NATIVE_SIGNIN_TOKEN_PATH}`, {
+          method: 'POST',
+          body: JSON.stringify(
+            tokenBody({
+              method: 'google',
+              id_token: 'not.a.token',
+              challenge_id: 'A'.repeat(43),
+              challenge: 'B'.repeat(43),
+            })
+          ),
+          headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.77' },
+        }),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        deps
+      );
+      statuses.push(response?.status ?? 0);
+      if (attempt === 10) expect(response?.headers.get('Retry-After')).not.toBeNull();
+    }
+    expect(statuses.slice(0, 10).every(status => status === 400)).toBe(true);
+    expect(statuses[10]).toBe(429);
+    expect(provider.calls).toHaveLength(10);
   });
 
   it('names an exhausted code and stopped codes apart', async () => {

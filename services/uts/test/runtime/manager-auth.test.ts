@@ -127,6 +127,27 @@ describe('manager login key', () => {
     }
   });
 
+  it('shares one in-flight key-set read among concurrent misses (B3-24)', async () => {
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const jwks = vi.fn(async () => {
+      await gate;
+      return { status: 'ok' as const, jwks: { keys: [] } };
+    });
+    const target: Env = {
+      ...env,
+      UTS_MANAGER_AUTH_DO: {
+        jurisdiction: () => target.UTS_MANAGER_AUTH_DO,
+        getByName: () => ({ jwks }),
+      } as unknown as Env['UTS_MANAGER_AUTH_DO'],
+    };
+    const reads = Array.from({ length: 50 }, () => fetchKeySet(target));
+    await vi.waitFor(() => expect(jwks).toHaveBeenCalledTimes(1));
+    release();
+    const responses = await Promise.all(reads);
+    expect(responses.every(response => response.status === 200)).toBe(true);
+    expect(jwks).toHaveBeenCalledTimes(1);
+  });
+
   it('reads the key object once per JWKS read and never replays login signing', async () => {
     const transient = Object.assign(new Error('lost response'), { retryable: true });
     const jwks = vi.fn(async () => {

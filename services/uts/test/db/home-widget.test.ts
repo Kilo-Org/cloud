@@ -518,6 +518,36 @@ describe('the home-widget exchange in an organization', () => {
       await grants.exchangeHomeWidget(widgetExchange(parent, { orgId: randomUUID() }).input)
     ).toEqual({ outcome: 'org_denied' });
   });
+
+  it('answers a wrong key or a dead grant before it reveals anything about another org (B3-18)', async () => {
+    const parent = await appGrant();
+    const foreignOrg = randomUUID();
+    expect(
+      await grants.exchangeHomeWidget(
+        widgetExchange(parent, { orgId: foreignOrg, proof: proofOf(randomBytes(32)) }).input
+      )
+    ).toEqual({ outcome: 'dpop_mismatch' });
+    await owner.query(
+      `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out'
+       WHERE id = $1`,
+      [parent.grantId]
+    );
+    expect(
+      await grants.exchangeHomeWidget(widgetExchange(parent, { orgId: foreignOrg }).input)
+    ).toEqual({ outcome: 'invalid_grant' });
+  });
+
+  it('carries the SSO organization the app sign-in proved onto the widget mint (B3-32)', async () => {
+    const parent = await appGrant();
+    const ssoOrganization = `org_${randomUUID()}`;
+    await owner.query('UPDATE uts.device_sessions SET sso_organization_id = $2 WHERE id = $1', [
+      parent.sessionId,
+      ssoOrganization,
+    ]);
+    expect((await issuedWidget(parent)).result).toMatchObject({
+      ssoOrganizationId: ssoOrganization,
+    });
+  });
 });
 
 describe('widget grant status reads', () => {

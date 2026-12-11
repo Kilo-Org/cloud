@@ -120,9 +120,19 @@ function methodsWith(
   return { methods, calls, store };
 }
 
-function cardRequest(path = `/signin/create?id=${crypto.randomUUID()}`, cookie?: string) {
+let cardCaller = 0;
+
+/** A card GET, each from its own client address unless `clientIp` names one. */
+function cardRequest(
+  path = `/signin/create?id=${crypto.randomUUID()}`,
+  cookie?: string,
+  clientIp = `10.201.${(++cardCaller >> 8) & 0xff}.${cardCaller & 0xff}`
+) {
   return new Request(`${ISSUER}${path}`, {
-    headers: cookie === undefined ? {} : { Cookie: cookie },
+    headers: {
+      'CF-Connecting-IP': clientIp,
+      ...(cookie === undefined ? {} : { Cookie: cookie }),
+    },
   });
 }
 
@@ -181,6 +191,23 @@ describe('create card page', () => {
     expect(response?.status).toBe(400);
     expect(await response?.text()).toContain('This sign-up expired.');
     expect(calls).toEqual([]);
+  });
+
+  it('limits card reads per writer before the store reads the row (B3-26)', async () => {
+    const row = pending();
+    const { methods, calls } = methodsWith({ readSignUp: async () => null });
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      const response = await handleSignUpRequest(
+        cardRequest(`/signin/create?id=${row.id}`, cookieFor(row.id), '198.51.100.150'),
+        '/signin/create',
+        methods
+      );
+      statuses.push(response?.status ?? 0);
+    }
+    expect(statuses.slice(0, 10).every(status => status === 400)).toBe(true);
+    expect(statuses[10]).toBe(429);
+    expect(calls.filter(call => call.method === 'readSignUp')).toHaveLength(10);
   });
 
   it('serves no widget on an email card', async () => {
@@ -655,6 +682,56 @@ describe('create card post', () => {
     expect(response?.headers.get('Set-Cookie')).toContain(
       `${signUpCookieName(row.id)}=; Path=/; Max-Age=0`
     );
+  });
+
+  it.each([
+    ['email_in_use', { outcome: 'email_in_use' as const }],
+    ['sso_required', { outcome: 'sso_required' as const }],
+    ['email_signup_disabled', { outcome: 'email_signup_disabled' as const }],
+    ['invalid_email', { outcome: 'invalid_email' as const }],
+    ['step_up', { outcome: 'step_up' as const, methods: ['google'] }],
+  ])(
+    'consumes the pending row on a terminal %s refusal, so its binder cannot replay it (B3-08)',
+    async (_name, answer) => {
+      const row = pending();
+      const { methods, calls } = methodsWith(
+        { readSignUp: async () => row },
+        { create: async () => answer, turnstile: async () => 'passed' }
+      );
+      await handleSignUpRequest(
+        postRequest(
+          { id: row.id, [TURNSTILE_RESPONSE_FIELD]: 'ok' },
+          cookieFor(row.id),
+          '198.51.100.160'
+        ),
+        '/signin/create',
+        methods
+      );
+      expect(calls.filter(call => call.method === 'consumeSignUp')).toMatchObject([
+        { input: { id: row.id } },
+      ]);
+    }
+  );
+
+  it.each([
+    ['retry', { outcome: 'retry' as const }],
+    ['rate_limited', { outcome: 'rate_limited' as const }],
+  ])('keeps the pending row on a retryable %s answer (B3-08)', async (_name, answer) => {
+    const row = pending();
+    const { methods, calls } = methodsWith(
+      { readSignUp: async () => row },
+      { create: async () => answer, turnstile: async () => 'passed' }
+    );
+    await handleSignUpRequest(
+      postRequest(
+        { id: row.id, [TURNSTILE_RESPONSE_FIELD]: 'ok' },
+        cookieFor(row.id),
+        '198.51.100.161'
+      ),
+      '/signin/create',
+      methods
+    );
+    expect(calls.map(call => call.method)).not.toContain('consumeSignUp');
   });
 });
 

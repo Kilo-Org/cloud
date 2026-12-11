@@ -3298,6 +3298,13 @@
       "when": 1796990194551,
       "tag": "0470_light_gabe_jones",
       "breakpoints": true
+    },
+    {
+      "idx": 471,
+      "version": "7",
+      "when": 1796994899605,
+      "tag": "0471_drop_legacy_webhook_events",
+      "breakpoints": true
     }
   ]
 }

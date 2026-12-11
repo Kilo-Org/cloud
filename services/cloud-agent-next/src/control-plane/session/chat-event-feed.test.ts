@@ -146,7 +146,20 @@ function fakeFeed() {
       item: { entityId: `e/${cursor}`, type: 'kilocode', timestamp: '', data: text },
     });
   };
+  let revised: { cursor: number; text: string } | null = null;
   const flush = vi.fn(() => {
+    if (revised !== null) {
+      const { cursor: oldCursor, text } = revised;
+      revised = null;
+      const index = rows.findIndex(row => row.cursor === oldCursor);
+      if (index >= 0) rows.splice(index, 1);
+      cursor += 1;
+      rows.push({
+        cursor,
+        item: { entityId: `e/${oldCursor}`, type: 'kilocode', timestamp: '', data: text },
+      });
+      return;
+    }
     if (buffered === null) return;
     add(buffered);
     buffered = null;
@@ -202,6 +215,10 @@ function fakeFeed() {
     stream(text: string) {
       buffered = (buffered ?? '') + text;
       waiters.wake('delta');
+    },
+    /** A buffered delta for a retained entity: its flush re-upserts that row at a new cursor. */
+    reviseRetained(cursorValue: number, text: string) {
+      revised = { cursor: cursorValue, text };
     },
     setStatus(next: ChatFeedStatus) {
       status = next;
@@ -405,6 +422,19 @@ describe('pollChatEvents across pruned ranges', () => {
       items: [{ data: 'kept' }],
       cursorExpired: true,
     });
+  });
+
+  it('keeps a retained cursor whose own row a flush moves', async () => {
+    const feed = fakeFeed();
+    feed.storeDurable('old');
+    feed.prune(2);
+    feed.reviseRetained(1, 'new');
+    const page = await pollChatEvents(feed.deps, {
+      cursor: { mutationCursor: 1, prunedThrough: 2, epoch: 'epoch-1' },
+      waitMs: 0,
+      limit: 100,
+    });
+    expect(page).toMatchObject({ items: [{ data: 'new' }], cursorExpired: false });
   });
 
   it('issues a watermark continuation for an empty restart page', async () => {

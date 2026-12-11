@@ -265,7 +265,6 @@ export async function pollChatEvents(
   // after a wait (deadline, timeout, eviction) cannot stamp a newer watermark on a pruned
   // position and silently skip the rows retention removed.
   const page = (): ChatEventPage => {
-    deps.flush();
     const start = resolveFeedStart({
       cursor: input.cursor,
       epoch,
@@ -273,6 +272,9 @@ export async function pollChatEvents(
       prunedThrough: deps.prunedThrough(),
       hasCursor: deps.hasCursor,
     });
+    // Resolve before the flush: flushing a buffered delta re-upserts its entity at a new
+    // mutation cursor, so `hasCursor` must describe the log the cursor was issued against.
+    deps.flush();
     const read = deps.read(start.after, limit);
     return {
       type: 'page',

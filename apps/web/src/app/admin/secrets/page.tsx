@@ -9,11 +9,7 @@ import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useTRPC } from '@/lib/trpc/utils';
-import {
-  MAX_DEV_EXPORT_FOLDERS,
-  buildDotenvExport,
-  type DotenvExport,
-} from '@/lib/admin-secrets/dotenv';
+import { MAX_DEV_EXPORT_FOLDERS, buildDotenvExport } from '@/lib/admin-secrets/dotenv';
 import { formatSecretCrudRefusal, isPublicBrowserKey } from '@/lib/admin-secrets/creation-guidance';
 import {
   hasEdgeWhitespace,
@@ -364,10 +360,7 @@ function DevTab({
   const [value, setValue] = useState('');
   const [keepExactWhitespace, setKeepExactWhitespace] = useState(false);
   const [revealed, setRevealed] = useState<string | null>(null);
-  const [selectedExportFolders, setSelectedExportFolders] = useState<string[] | null>(null);
-  const [primaryExportFolder, setPrimaryExportFolder] = useState<string | null>(null);
-  const [exported, setExported] = useState<DotenvExport | null>(null);
-  const [clipboardBlocked, setClipboardBlocked] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const list = useQuery(trpc.admin.secrets.devList.queryOptions());
   useEffect(() => {
@@ -417,87 +410,44 @@ function DevTab({
     () => [...new Set(secrets.map(secret => secret.folder))].sort(),
     [secrets]
   );
-  const activeExportFolders = useMemo(() => {
-    if (selectedExportFolders === null) return folders;
-    return selectedExportFolders.filter(folderName => folders.includes(folderName));
-  }, [folders, selectedExportFolders]);
-  const nonSharedExportFolders = useMemo(
-    () => activeExportFolders.filter(folderName => folderName !== '/shared'),
-    [activeExportFolders]
-  );
-  const effectivePrimaryFolder = useMemo(() => {
-    if (nonSharedExportFolders.length < 2) return null;
-    if (primaryExportFolder !== null && nonSharedExportFolders.includes(primaryExportFolder)) {
-      return primaryExportFolder;
-    }
-    return nonSharedExportFolders.includes('/workloads/web')
-      ? '/workloads/web'
-      : (nonSharedExportFolders[0] ?? null);
-  }, [nonSharedExportFolders, primaryExportFolder]);
-
-  const primaryExportFolderRef = useRef<string | null>(null);
-  primaryExportFolderRef.current = effectivePrimaryFolder;
-  const exportSelectionVersionRef = useRef(0);
-  const activeExportFoldersRef = useRef<readonly string[]>([]);
-  activeExportFoldersRef.current = activeExportFolders;
-  const lastRequestedVersionRef = useRef(0);
+  const overExportFolderLimit = folders.length > MAX_DEV_EXPORT_FOLDERS;
 
   const exportSecrets = useMutation(
     trpc.admin.secrets.devExport.mutationOptions({
-      onSuccess: (data, variables) => {
-        if (lastRequestedVersionRef.current !== exportSelectionVersionRef.current) return;
-        const current = activeExportFoldersRef.current;
-        if (
-          variables.folders.length !== current.length ||
-          variables.folders.some((folderName, idx) => current[idx] !== folderName)
-        ) {
+      onSuccess: data => {
+        const result = buildDotenvExport(data.folders, '/workloads/web');
+        if (result.count === 0 && result.conflicts.length === 0 && result.skipped.length === 0) {
+          setExportNotice('No dev secrets to download.');
           return;
         }
-        setClipboardBlocked(false);
-        setExported(buildDotenvExport(data.folders, primaryExportFolderRef.current));
+        const blob = new Blob([`${result.text}\n`], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        try {
+          const anchor = document.createElement('a');
+          anchor.href = url;
+          anchor.download = '.env.local';
+          anchor.click();
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+        const warnings: string[] = [];
+        if (result.conflicts.length > 0) {
+          warnings.push(
+            `Conflicting values were omitted: ${result.conflicts.map(c => c.key).join(', ')}.`
+          );
+        }
+        if (result.skipped.length > 0) {
+          warnings.push(`Unrepresentable values were skipped: ${result.skipped.join(', ')}.`);
+        }
+        setExportNotice(warnings.length > 0 ? warnings.join(' ') : null);
+        toast.success('Downloaded .env.local');
       },
-      onError: (error, variables) => {
+      onError: error => {
         if (isStepUpRequired(error)) onReauthRequired();
-        const folderLabel = variables.folders.length === 1 ? (variables.folders[0] ?? '') : '';
-        toast.error(formatSecretCrudRefusal(errorMessage(error), folderLabel));
+        toast.error(formatSecretCrudRefusal(errorMessage(error), ''));
       },
     })
   );
-
-  const allFoldersSelected = folders.length > 0 && activeExportFolders.length === folders.length;
-  const overExportFolderLimit = activeExportFolders.length > MAX_DEV_EXPORT_FOLDERS;
-
-  const updateSelectedFolders = (next: string[]) => {
-    exportSelectionVersionRef.current += 1;
-    setSelectedExportFolders(next);
-    setExported(null);
-    setClipboardBlocked(false);
-  };
-
-  const handleCopyExport = async () => {
-    if (exported === null) return;
-    try {
-      await navigator.clipboard.writeText(exported.text);
-      setClipboardBlocked(false);
-      toast.success('Copied .env.local export');
-    } catch {
-      setClipboardBlocked(true);
-    }
-  };
-
-  const handleDownloadExport = () => {
-    if (exported === null) return;
-    const blob = new Blob([exported.text], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    try {
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = '.env.local';
-      anchor.click();
-    } finally {
-      URL.revokeObjectURL(url);
-    }
-  };
   return (
     <div className="flex flex-col gap-4">
       <form
@@ -628,130 +578,34 @@ function DevTab({
       {secrets.length > 0 ? (
         <div className="flex flex-col gap-2">
           <h3 className="font-semibold">.env.local export (dev only)</h3>
-          <div className="flex flex-wrap items-center gap-3 text-sm">
-            <label className="flex items-center gap-1.5 font-medium">
-              <input
-                type="checkbox"
-                checked={allFoldersSelected}
-                disabled={exportSecrets.isPending}
-                onChange={e => updateSelectedFolders(e.target.checked ? [...folders] : [])}
-              />
-              All folders
-            </label>
-            {folders.map(folderName => {
-              const checked = activeExportFolders.includes(folderName);
-              return (
-                <label key={folderName} className="flex items-center gap-1.5 font-mono text-xs">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    disabled={exportSecrets.isPending}
-                    onChange={e => {
-                      if (e.target.checked) {
-                        updateSelectedFolders([...activeExportFolders, folderName]);
-                      } else {
-                        updateSelectedFolders(
-                          activeExportFolders.filter(name => name !== folderName)
-                        );
-                      }
-                    }}
-                  />
-                  {folderName}
-                </label>
-              );
-            })}
-          </div>
           <div className="flex flex-wrap items-center gap-2">
-            {nonSharedExportFolders.length >= 2 ? (
-              <label className="flex items-center gap-2 text-sm">
-                <span>Wins on conflict</span>
-                <select
-                  value={effectivePrimaryFolder ?? ''}
-                  disabled={exportSecrets.isPending}
-                  onChange={e => {
-                    exportSelectionVersionRef.current += 1;
-                    setPrimaryExportFolder(e.target.value);
-                    setExported(null);
-                    setClipboardBlocked(false);
-                  }}
-                  aria-label="Wins on conflict"
-                  className="rounded-md border px-2 py-2"
-                >
-                  {nonSharedExportFolders.map(folderName => (
-                    <option key={folderName} value={folderName}>
-                      {folderName}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
             <Button
               type="button"
-              disabled={
-                activeExportFolders.length === 0 || overExportFolderLimit || exportSecrets.isPending
-              }
+              disabled={folders.length === 0 || overExportFolderLimit || exportSecrets.isPending}
               onClick={() => {
-                if (activeExportFolders.length > 0 && !overExportFolderLimit) {
-                  lastRequestedVersionRef.current = exportSelectionVersionRef.current;
-                  exportSecrets.mutate({ folders: activeExportFolders });
+                if (folders.length > 0 && !overExportFolderLimit) {
+                  setExportNotice(null);
+                  exportSecrets.mutate({ folders });
                 }
               }}
             >
-              Export real values
+              {exportSecrets.isPending ? 'Downloading…' : 'Download .env.local'}
             </Button>
           </div>
           {overExportFolderLimit ? (
             <p role="alert" className="text-xs text-amber-900">
-              Select at most {MAX_DEV_EXPORT_FOLDERS} folders at once ({activeExportFolders.length}{' '}
-              selected).
+              Too many dev folders to export at once ({folders.length} / {MAX_DEV_EXPORT_FOLDERS}).
             </p>
           ) : null}
-          {exported !== null ? (
-            exported.count === 0 &&
-            exported.conflicts.length === 0 &&
-            exported.skipped.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                No dev secrets in the selected folders.
-              </p>
-            ) : (
-              <div className="ph-no-capture flex flex-col gap-2" data-ph-no-capture>
-                {exported.conflicts.length > 0 ? (
-                  <p role="alert" className="text-xs text-amber-900">
-                    Conflicting values were omitted:{' '}
-                    {exported.conflicts.map(conflict => conflict.key).join(', ')}.
-                  </p>
-                ) : null}
-                {clipboardBlocked ? (
-                  <p role="alert" className="text-xs text-amber-900">
-                    Clipboard blocked — select the text and copy it manually
-                  </p>
-                ) : null}
-                <div className="flex gap-2">
-                  <Button type="button" size="sm" variant="outline" onClick={handleCopyExport}>
-                    Copy
-                  </Button>
-                  <Button type="button" size="sm" variant="outline" onClick={handleDownloadExport}>
-                    Download .env.local
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setExported(null);
-                      setClipboardBlocked(false);
-                    }}
-                  >
-                    Hide
-                  </Button>
-                </div>
-                <pre className="rounded-md border p-3 font-mono text-xs whitespace-pre-wrap">
-                  {exported.text}
-                </pre>
-              </div>
-            )
+          {exportNotice !== null ? (
+            <p role="alert" className="text-xs text-amber-900">
+              {exportNotice}
+            </p>
           ) : null}
-          <p className="text-xs">Dev values only — never commit an exported file.</p>
+          <p className="text-xs">
+            Save to the repo root, then run <code className="font-mono">pnpm dev:env</code>. Dev
+            values only — never commit this file.
+          </p>
         </div>
       ) : null}
     </div>

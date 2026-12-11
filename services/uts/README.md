@@ -1213,7 +1213,8 @@ time, and never the token, the sign-in input or an error's own message.
 **Secrets in request URLs.** Workers Trace Events Logpush is explicitly disabled (`logpush: false`
 in `services/uts/wrangler.jsonc`) because it ignores `observability.redact_query_string: true` and
 exports raw `Event.Request.URL` query strings. Workers Observability logs stay on with
-`redact_query_string: true`, and no sign-in route asks for a reusable secret in a URL: the email
+`redact_query_string: true` and export via the `axiom-uts-logs` OTel destination to Axiom
+(`cloudflare-workers-uts`), and no sign-in route asks for a reusable secret in a URL: the email
 link's token rides in the fragment and the form body, and `verification_uri_complete` puts the
 device user code in the fragment (RFC 8628 section 3.3.1 allows any URI). A continuation's `flow`
 id is in a URL but is not a secret: it only names a cookie that the browser holds. These values still
@@ -2512,9 +2513,9 @@ partition alerts, OAuth, sign-in and provider sign-in row maintenance and the la
 (`src/audit/maintenance.ts`), then one notice sweep. Each step logs its own failure and the next
 step still runs, so a partition call that gives up still leaves the kept-partition alerts and the
 runway check to run. It does nothing while `IDENTITY_STORE` is unbound. Its error log lines are
-recorded in Workers Observability Logs (with `logpush: false`, they are not exported to
-`cloudflare-logpush`; configure an OTel destination with `redact_query_string: true` before
-pointing an Axiom monitor at them):
+recorded in Workers Observability Logs and exported to Axiom (`cloudflare-workers-uts`) via the
+`axiom-uts-logs` OTel destination with `redact_query_string: true` (while `logpush: false` keeps
+raw query strings out of `cloudflare-logpush`):
 
 | Log event | Meaning |
 |---|---|

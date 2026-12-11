@@ -6,17 +6,12 @@ const mockRedirect = jest.fn((path: string) => {
   throw new Error(`redirect:${path}`);
 });
 const mockHeaders = jest.fn();
-const mockEntry = jest.fn();
 const mockState = jest.fn();
 const mockGetUserFromAuth = jest.fn();
 
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin', () => ({
-  utsSignInEntry: (...args: unknown[]) => mockEntry(...args),
-}));
-
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuth: (...args: unknown[]) => mockGetUserFromAuth(...args),
   getBrowserSessionState: (...args: unknown[]) => mockState(...args),
+  getUserFromAuth: (...args: unknown[]) => mockGetUserFromAuth(...args),
 }));
 
 jest.mock('@/components/auth/SignInForm', () => ({
@@ -42,9 +37,8 @@ const START_PATH =
   '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3Fsignup%3Dtrue&mode=signup';
 
 beforeEach(() => {
-  mockHeaders.mockReset().mockResolvedValue(new Headers());
   mockGetUserFromAuth.mockReset().mockResolvedValue({ user: null });
-  mockEntry.mockReset().mockResolvedValue({ surface: 'uts', alreadySignedIn: false });
+  mockHeaders.mockReset().mockResolvedValue(new Headers());
   mockState.mockReset();
   mockRedirect.mockClear();
   jest.replaceProperty(process, 'env', {
@@ -131,12 +125,13 @@ describe('SignUpPage', () => {
   });
 
   it('keeps the NextAuth create form when the deployment does not serve UTS sign-in', async () => {
-    mockEntry.mockResolvedValue({ surface: 'nextauth', alreadySignedIn: false });
+    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
     const html = renderToStaticMarkup(
       await SignUpPage({ searchParams: Promise.resolve({ callbackPath: '/profile' }) })
     );
     expect(html).toContain('<h1>Create your account</h1>');
     expect(html).not.toContain('/api/auth/uts/start');
+    expect(mockState).not.toHaveBeenCalled();
   });
 
   it('redirects a cross-site arrival straight to the start route, which owns the Continue page', async () => {
@@ -152,7 +147,7 @@ describe('SignUpPage', () => {
   });
 
   it('redirects a live session into the app with signup in the callback', async () => {
-    mockEntry.mockResolvedValue({ surface: 'uts', alreadySignedIn: true });
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'kilo-web-session=synthetic-handle' }));
     mockState.mockResolvedValue({ status: 'signed_in' });
     await expect(SignUpPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
       'redirect:/users/after-sign-in?signup=true'

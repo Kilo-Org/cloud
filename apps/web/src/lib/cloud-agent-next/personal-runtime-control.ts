@@ -13,7 +13,7 @@ import {
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -70,7 +70,7 @@ export async function controlPersonalRuntime<T>(
   ) {
     throw new TRPCError(stale);
   }
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   const audience = 'cloud-agent-next';
   const origin = setup && resourceOriginOf(setup.environment, audience);
   if (setup === null || origin === null) throw new TRPCError(unavailable);

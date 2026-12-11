@@ -17,7 +17,7 @@ import {
   type SessionIngestCredentialFailureStage,
 } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -166,7 +166,7 @@ export async function sessionIngestUserCredential(
   }
 
   // `existing`: a live browser session keeps working while new issuance is off.
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (setup === null) {
     throw failedCredential(operation, 'configuration', 'browser_sessions_off');
   }

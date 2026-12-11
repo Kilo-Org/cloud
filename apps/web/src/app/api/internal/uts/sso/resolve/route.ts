@@ -17,7 +17,7 @@ import {
   resolveEffectiveOrganizationSsoPolicy,
   resolveSsoAuthorityForDomain,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
+import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import {
   isWorkosNotFound,
   lookupLiveSso,
@@ -181,15 +181,8 @@ async function resolve(input: UtsSsoResolveRequest): Promise<UtsSsoResolveRespon
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const deployment = await webStsDeployment();
-  if (!deployment) return Response.json({ outcome: 'retry' }, { status: 503, headers });
-  const auth = await verifyServiceToken(
-    request,
-    deployment,
-    grants,
-    `${deployment.origin}/.well-known/oauth-protected-resource/api/internal`
-  );
-  if (!auth.ok) return auth.response;
+  const admission = await verifyInternalServiceCall(request, grants, retry);
+  if (!admission.ok) return admission.response;
   const parsed = UtsSsoResolveRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   try {

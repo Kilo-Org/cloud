@@ -19,11 +19,16 @@ import { GET as start } from '../start/route';
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: jest.fn(),
-  startBrowserSignIn: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session');
+  const setup = jest.fn();
+  return {
+    ...actual,
+    browserSessionSetup: setup,
+    existingBrowserSessionSetup: () => setup(undefined, undefined, 'existing'),
+    startBrowserSignIn: jest.fn(),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   createBrowserBinding: jest.fn(),
@@ -146,7 +151,7 @@ test.each([true, false])(
   }
 );
 
-test.each(['saved', 'store failed', 'malformed redirect', 'generator threw', 'lost CAS'] as const)(
+test.each(['saved', 'store failed', 'generator threw', 'lost CAS'] as const)(
   'same-origin UTS start settles committed recovery without issuing on failure: %s',
   async stage => {
     jest.mocked(browserSessionSetup).mockReturnValue(serving);
@@ -164,7 +169,8 @@ test.each(['saved', 'store failed', 'malformed redirect', 'generator threw', 'lo
     const location = 'https://issuer.example.test/authorize?state=synthetic-state';
     const transaction = '__Host-kilo-web-tx-synthetic=proof';
     jest.mocked(startBrowserSignIn).mockReturnValue({
-      location: stage === 'malformed redirect' ? 'https://[' : location,
+      state: 'synthetic-state',
+      location,
       setCookie: transaction,
     });
     if (stage === 'generator threw') {
@@ -234,6 +240,7 @@ test.each([true, false])(
     else commit.mockRejectedValueOnce(new Error('Synthetic recovery persistence failure'));
     const transaction = '__Host-kilo-web-tx-synthetic=proof';
     jest.mocked(startBrowserSignIn).mockReturnValue({
+      state: 'synthetic-state',
       location: 'https://issuer.example.test/authorize?state=synthetic-state',
       setCookie: transaction,
     });

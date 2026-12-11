@@ -23,12 +23,12 @@ import {
   createUtsImportContinuityReader,
   type UtsImportContinuityReader,
 } from './account-import-provider-registration';
-import type { SourceRefusal } from './account-import-source';
 import {
   loadUtsAccountSnapshot,
   loadWebAccountMirrors,
   type AccountSnapshotRefusal,
   type AccountSnapshotResult,
+  type SourceRefusal,
   type WebMirrorSnapshotResult,
 } from './account-snapshot';
 

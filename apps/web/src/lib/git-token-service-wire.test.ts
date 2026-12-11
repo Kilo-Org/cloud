@@ -51,6 +51,7 @@ const mockBrowserSetup = jest.fn();
 const mockBrowserAuthority = jest.fn();
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
+  existingBrowserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
   decodeBrowserSessionCookie: () => ({
     handle: 'fixture-browser-handle',
     binding: 'fixture-binding',

@@ -1,14 +1,14 @@
 import type { UUID } from 'node:crypto';
 import * as z from 'zod';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
-import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
+import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { SsoRequiredDomainError, createOrUpdateUser, findUserByNormalizedEmail } from '@/lib/user';
 import {
   exactProviderKey,
   webAuthProviderId,
   webProviderAccountId,
 } from '@/lib/auth/uts-signin-identity';
-import { deliverSnapshot, ssoRequiredFor } from '@/lib/auth/uts-signin-settle';
+import { settleMirror } from '@/lib/auth/uts-signin-settle';
 import {
   planSignupImport,
   signupIdentity,
@@ -30,11 +30,8 @@ import {
   getLowerDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
-import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
-import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { and, eq } from 'drizzle-orm';
 
 const headers = { 'Cache-Control': 'no-store' };
@@ -53,21 +50,20 @@ async function admittedAccount(
   subject: string,
   email: string
 ): Promise<string | 'reused' | null> {
-  const admitted = await db.query.kilocode_users.findFirst({
-    where: eq(users.id, admissionId),
-    columns: { id: true },
-  });
-  if (!admitted) return null;
-  // The signup owner and its one method share the transaction's `now()`. A method linked later
-  // runs in a later transaction, so its timestamp is strictly greater, and a callback proof
-  // refresh never touches it.
-  const [method] = await db
-    .select({ userEmail: users.google_user_email, methodEmail: methods.email })
-    .from(methods)
-    .innerJoin(users, eq(methods.kilo_user_id, users.id))
-    .where(
+  // One user-rooted read answers both the admission and the method it created. The join carries the
+  // provider, subject and creation instant, so a method linked later — which runs in a later
+  // transaction and so has a strictly greater timestamp — is not the method this admission created.
+  const [admitted] = await db
+    .select({
+      id: users.id,
+      userEmail: users.google_user_email,
+      methodEmail: methods.email,
+    })
+    .from(users)
+    .leftJoin(
+      methods,
       and(
-        eq(methods.kilo_user_id, admissionId),
+        eq(methods.kilo_user_id, users.id),
         eq(methods.provider, webAuthProviderId(provider)),
         eq(
           methods.provider_account_id,
@@ -76,10 +72,12 @@ async function admittedAccount(
         eq(methods.created_at, users.created_at)
       )
     )
+    .where(eq(users.id, admissionId))
     .limit(1);
-  if (!method) return 'reused';
-  if (getDeliveredEmailAddress(method.userEmail) !== email) return 'reused';
-  if (getDeliveredEmailAddress(method.methodEmail) !== email) return 'reused';
+  if (!admitted) return null;
+  if (admitted.methodEmail === null) return 'reused';
+  if (getDeliveredEmailAddress(admitted.userEmail) !== email) return 'reused';
+  if (getDeliveredEmailAddress(admitted.methodEmail) !== email) return 'reused';
   return admitted.id;
 }
 
@@ -105,31 +103,17 @@ async function settleExisting(
   subject: string,
   identity: SignupIdentity
 ): Promise<UtsSignInCreateResponse> {
-  const owner = await db.query.kilocode_users.findFirst({
-    where: eq(users.id, subject),
-    columns: { blocked_at: true, blocked_reason: true },
+  const settled = await settleMirror({
+    subject,
+    sso: true,
+    expected: identity,
+    // A signup may only land on an account outside an SSO-required domain.
+    answerFor: snapshot =>
+      snapshot.sso_authority !== null ? ({ outcome: 'sso_required' } as const) : null,
   });
-  if (owner) {
-    if (isGoneOrDeletingBlockedReason(owner.blocked_reason))
-      return refused(provider, 'account_deleted');
-    if (isBlockedAccount(owner)) return refused(provider, 'account_blocked');
-  }
-  if (await ssoRequiredFor(subject)) return { outcome: 'sso_required' };
-  const source = await loadWebAccountMirror(subject);
-  if (source.outcome === 'temporarily_unavailable' || source.outcome === 'budget_exhausted')
-    return { outcome: 'retry' };
-  // An undelivered session end defers the copy; retry so a resumed signup keeps its admission.
-  if (source.outcome === 'unsupported_snapshot' && source.reason === 'authority_effect_pending')
-    return { outcome: 'retry' };
-  if (source.outcome !== 'snapshot') return refused(provider, source.reason);
-  if (source.snapshot.status !== 'active')
-    return refused(provider, `account_${source.snapshot.status}`);
-  // A signup may only land on an account outside an SSO-required domain.
-  if (source.snapshot.sso_authority !== null) return { outcome: 'sso_required' };
-  const delivered = await deliverSnapshot(subject, source.snapshot, identity);
-  if (delivered.outcome === 'retry') return { outcome: 'retry' };
-  if (delivered.outcome === 'refused') return refused(provider, delivered.reason);
-  return { outcome: 'ready', accountId: delivered.accountId };
+  if (settled.outcome === 'refused') return refused(provider, settled.reason);
+  if (settled.outcome === 'mailbox_unverified') return refused(provider, settled.reason);
+  return settled;
 }
 
 async function create(
@@ -278,20 +262,15 @@ async function create(
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const deployment = await webStsDeployment();
-  if (!deployment) return Response.json({ outcome: 'retry' }, { status: 503, headers });
-  const auth = await verifyServiceToken(
-    request,
-    deployment,
-    grants,
-    `${deployment.origin}/.well-known/oauth-protected-resource/api/internal`
-  );
-  if (!auth.ok) return auth.response;
+  const admission = await verifyInternalServiceCall(request, grants, { outcome: 'retry' });
+  if (!admission.ok) return admission.response;
   const parsed = UtsSignInCreateRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   if (!webAccountCopyEnabled()) return new Response(null, { status: 404, headers });
   try {
-    return Response.json(await create(parsed.data, deployment.environment), { headers });
+    return Response.json(await create(parsed.data, admission.deployment.environment), {
+      headers,
+    });
   } catch {
     return Response.json({ outcome: 'retry' }, { status: 503, headers });
   }

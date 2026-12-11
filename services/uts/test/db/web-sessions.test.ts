@@ -149,7 +149,6 @@ function exchange(
     redirect?: string;
     challenge?: string;
     recovery?: WebCodeInput['recovery'];
-    inspect?: true;
   } = {}
 ) {
   return sessions.exchangeCode({
@@ -163,7 +162,6 @@ function exchange(
     scopes: null,
     resources: null,
     ...(overrides.recovery === undefined ? {} : { recovery: overrides.recovery }),
-    ...(overrides.inspect === undefined ? {} : { inspect: overrides.inspect }),
   });
 }
 
@@ -491,25 +489,6 @@ async function grantStatus(grantId: string): Promise<string> {
 }
 
 describe('kilo-web code exchange', () => {
-  it('inspects a code without consuming it or rotating an active handle', async () => {
-    const prior = await webSession();
-    const code = await issueWebCode(prior.accountId, prior.sessionId);
-    const replacement = token();
-    expect(await exchange(code, replacement, { inspect: true, challenge: token() })).toEqual({
-      outcome: 'invalid_grant',
-    });
-    expect(await exchange(code, replacement, { inspect: true })).toEqual({
-      outcome: 'inspected',
-      subject: prior.accountId,
-    });
-    expect(await sessions.read(handleInput(prior.handle))).toMatchObject({ outcome: 'active' });
-    expect(await sessions.read(handleInput(replacement))).toMatchObject({
-      outcome: 'invalid_session',
-    });
-    expect(await exchange(code, replacement)).toMatchObject({ outcome: 'issued' });
-    expect(await sessions.read(handleInput(replacement))).toMatchObject({ outcome: 'active' });
-  });
-
   it('audits the scope lifetime separately from the cap on a code exchange near expiry', async () => {
     const accountId = await insertAccount(owner);
     const sessionId = await insertBrowserSession(owner, accountId);

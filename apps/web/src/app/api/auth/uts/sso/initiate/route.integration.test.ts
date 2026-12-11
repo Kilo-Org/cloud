@@ -146,17 +146,15 @@ test('a fresh unbound browser completes the IdP start and the real callback', as
   const user = await insertTestUser();
   const first = await initiate(initiateRequest());
   expect(first.status).toBe(303);
-  const bindingCookie = cookiePair(first.headers.getSetCookie()[0] ?? '');
-  expect(bindingCookie).toMatch(/^kilo-web-binding-[0-9a-f]{64}=/);
-
-  const second = await initiate(initiateRequest(bindingCookie));
-  expect(second.status).toBe(303);
-  const location = new URL(second.headers.get('location') ?? '');
+  const location = new URL(first.headers.get('location') ?? '');
   expect(location.origin).toBe(setup().issuer);
   expect(location.searchParams.get('connection_id')).toBe(CONNECTION);
   const state = location.searchParams.get('state') ?? '';
-  const transactionCookie = cookiePair(second.headers.getSetCookie()[0] ?? '');
+  const cookies = first.headers.getSetCookie().map(cookiePair);
+  const transactionCookie = cookies.find(pair => pair.startsWith('kilo-web-tx-')) ?? '';
+  const bindingCookie = cookies.find(pair => pair.startsWith('kilo-web-binding-')) ?? '';
   expect(transactionCookie).toMatch(/^kilo-web-tx-[A-Za-z0-9_-]{43}=/);
+  expect(bindingCookie).toMatch(/^kilo-web-binding-[0-9a-f]{64}=/);
 
   const response = await callback(
     callbackRequest(

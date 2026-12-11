@@ -9,7 +9,7 @@ import {
   type SecretCrudPath,
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
-import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { UTS_ENDPOINTS, UTS_SECRET_CRUD_CONFIRM_PATH } from '@kilocode/uts-contracts';
 
 /**
@@ -80,7 +80,7 @@ async function utsStaffToken(approval: boolean, confirmationCode?: string): Prom
   const auth = await getUserFromAuth({ adminOnly: true });
   const handle = auth.utsBrowserSession?.handle;
   if (handle === undefined) throw new StsStaffStepUpRequiredError();
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (setup === null) throw new StsSecretCrudError({ status: 'not_configured' });
   // Approval decisions mint the step-up-gated scope: UTS itself refuses it without a
   // fresh passkey ceremony on the session, so the token STS receives is issuer-gated.

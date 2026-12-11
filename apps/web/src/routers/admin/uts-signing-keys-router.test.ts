@@ -18,6 +18,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import {
   browserSessionSetup,
+  existingBrowserSessionSetup,
   type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -34,6 +35,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/signing-key-operator', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   browserSessionSetup: jest.fn(),
+  existingBrowserSessionSetup: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
@@ -56,13 +58,16 @@ beforeEach(() => {
   mockAuthority.mockReset();
   mockReadSession.mockReset();
   mockMintAccountToken.mockReset();
-  jest.mocked(browserSessionSetup).mockReset();
-  jest.mocked(browserSessionSetup).mockReturnValue({
+  const setup = {
     environment: 'production',
     issuer: ISSUER,
     appOrigin: 'https://app.kilo.example.test',
     client: { readSession: mockReadSession, mintAccountToken: mockMintAccountToken },
-  } as unknown as BrowserSessionSetup);
+  } as unknown as BrowserSessionSetup;
+  jest.mocked(browserSessionSetup).mockReset();
+  jest.mocked(browserSessionSetup).mockReturnValue(setup);
+  jest.mocked(existingBrowserSessionSetup).mockReset();
+  jest.mocked(existingBrowserSessionSetup).mockReturnValue(setup);
 });
 
 async function staffToken(operatorId: string, sessionId: string): Promise<string> {
@@ -88,7 +93,6 @@ async function givenBoundBrowser(params: {
   operator: User;
   sessionId: string;
   bindingPepper?: string | null;
-  readSessionId?: string;
 }): Promise<string> {
   const binding = browserSessionPepperBinding(
     params.bindingPepper === undefined ? params.operator.web_session_pepper : params.bindingPepper
@@ -98,10 +102,6 @@ async function givenBoundBrowser(params: {
     credential: `${HANDLE}.${binding}`,
     authority: { family: 'uts', user_id: params.operator.id, generation: crypto.randomUUID() },
   } as unknown as BrowserAuthorityRead);
-  mockReadSession.mockResolvedValue({
-    kind: 'ok',
-    value: { session_id: params.readSessionId ?? params.sessionId, subject: params.operator.id },
-  });
   const token = await staffToken(params.operator.id, params.sessionId);
   mockMintAccountToken.mockResolvedValue({ kind: 'ok', value: token });
   return token;
@@ -239,13 +239,17 @@ describe('admin.signingKeys.revoke', () => {
     await withEnforcedAdminNetwork(async () => {
       const sessionId = crypto.randomUUID();
       const { operator, caller } = await superadminCaller(sessionId);
-      await givenBoundBrowser({ operator, sessionId, readSessionId: crypto.randomUUID() });
+      await givenBoundBrowser({ operator, sessionId });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: await staffToken(operator.id, crypto.randomUUID()),
+      });
 
       await expect(
         caller.admin.signingKeys.revoke({ kid: KID, reason: 'key material exposed' })
       ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     });
-    expect(mockMintAccountToken).not.toHaveBeenCalled();
+    expect(mockMintAccountToken).toHaveBeenCalledTimes(1);
     expect(revokeKid).not.toHaveBeenCalled();
   });
 

@@ -5,9 +5,8 @@ import {
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
-import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
-import { acceptClientAssertion, byteaParameter, readWebSession } from '../bff/session-queries';
+import { acceptClientAssertion, byteaParameter, webSessionState } from '../bff/session-queries';
 import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
 import { browserSessions, secretCrudConfirmations } from '../db/schema';
@@ -27,9 +26,6 @@ const now = sql`now()`;
 const touchBefore = sql`now() - interval '5 minutes'`;
 const trustedAmr = ['oauth', 'sso', 'email_link', 'email_code', 'passkey', 'access_code'];
 const deadline = sql<string>`least(${session.idleExpiresAt}, ${session.expiresAt})::text`;
-const ClockRow = z.object({ mint_time: z.string() });
-
-const FreshnessRow = z.object({ needs_touch: z.boolean(), fresh_passkey: z.boolean() });
 
 export async function mintBrowserToken(
   tx: UtsDb,
@@ -37,19 +33,22 @@ export async function mintBrowserToken(
   authority: OrgAuthorityAnswer | null
 ): Promise<MintResult> {
   const { environment, scope, orgId, assertion, inheritedMembership } = input;
-  const { rows } = await tx.execute(sql`select now()::text as mint_time, ${scope}::uts.scope`);
-  const mintTime = new Date(ClockRow.parse(rows[0]).mint_time);
   // One snapshot classifies the session before the assertion is spent: an ended, expired or
   // revoked session is terminal, and a live session whose active account a prepared hold masks is
-  // a retryable 503, so the retry's proof still works and delivery resumes after the abort.
+  // a retryable 503, so the retry's proof still works and delivery resumes after the abort. The
+  // same statement carries the transaction `now()` and the freshness flags, so neither the mint
+  // time nor a touch/step-up decision needs a second clock read.
   const hash = byteaParameter(input.handleHash);
-  const read = await readWebSession(tx, hash);
-  if (read.outcome === 'temporarily_unavailable') {
+  const state = await webSessionState(tx, hash);
+  if (state?.sessionLive && !state.accountActive && state.accountHeld) {
     return { outcome: 'temporarily_unavailable' };
   }
-  if (read.outcome === 'invalid_session') return { outcome: 'invalid_session' };
-  const live = read.session;
+  if (state === undefined || !state.sessionLive || !state.accountActive) {
+    return { outcome: 'invalid_session' };
+  }
+  const live = state.session;
   if (!live.handleAmr || !live.handleAuthTime) return { outcome: 'invalid_session' };
+  const mintTime = new Date(state.at);
   if (!(await acceptClientAssertion(tx, assertion.jkt, assertion.jti, assertion.expiresAt))) {
     return { outcome: 'assertion_replay' };
   }
@@ -67,11 +66,8 @@ export async function mintBrowserToken(
       return { outcome: 'invalid_session' };
     }
   }
-  const freshness = await tx.execute(sql`select
-    ${live.lastSeenAt}::timestamptz < ${touchBefore} as needs_touch,
-    ${live.handleAmr.includes('passkey')} and
-      ${live.handleAuthTime}::timestamptz > now() - interval '10 minutes' as fresh_passkey`);
-  const { needs_touch, fresh_passkey } = FreshnessRow.parse(freshness.rows[0]);
+  const needs_touch = state.needsTouch;
+  const fresh_passkey = state.freshPasskey;
   let touch = needs_touch;
   let sessionDeadline: Date | undefined;
   if (needs_touch) {

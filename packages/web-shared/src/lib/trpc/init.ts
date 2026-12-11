@@ -8,7 +8,10 @@ import type {
   KiloApiUtsScope,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import type { OrgPendingInteractionsGrant, UtsEnvironment } from '@kilocode/uts-contracts';
-import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  SessionCheckUnavailableError,
+  type RequestSessionMintSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { initTRPC, TRPCError } from '@trpc/server';
 import type { ProcedureType } from '@trpc/server';
 import type { User } from '@kilocode/db/schema';
@@ -139,6 +142,11 @@ export type TRPCContext = {
   /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
   browserSessionFamily?: 'uts';
   scopedUtsBrowserSession?: true;
+  /**
+   * The scoped UTS browser session this request authenticated with, resolved once at the
+   * boundary: a procedure mints from it without re-reading the authority or the issuer.
+   */
+  utsBrowserSession?: RequestSessionMintSession;
   /** Set by the Web HTTP adapter only, after authenticating a scoped UTS browser session. */
   interactiveUtsBrowser?: true;
   /**
@@ -443,6 +451,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     sessionCheckUnavailable,
     browserSessionFamily,
     scopedUtsBrowserSession,
+    utsBrowserSession,
     userBearerFamily,
     orgPendingInteractionsGrant,
     organizationId,
@@ -506,6 +515,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     webSessionPepper: webSessionPepper ?? null,
     browserSessionFamily,
     ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
+    ...(utsBrowserSession !== undefined && { utsBrowserSession }),
     userBearerFamily,
     ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
     ...(organizationId !== undefined && { organizationId }),

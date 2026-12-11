@@ -2,7 +2,7 @@ import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   isAppOriginSubmission,
   retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -108,7 +108,7 @@ function localNoSessionResponse(): NextResponse {
 export async function POST(request: Request) {
   // Browser-only and same-origin: a bearer never ends a browser session here, and a page of
   // another origin never asks this browser to. Both are refused before any cookie is inspected.
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   const sameOrigin =
     setup === null ? isSameOriginSubmission(request) : isAppOriginSubmission(setup, request);
   if (request.headers.has('authorization') || !sameOrigin) {

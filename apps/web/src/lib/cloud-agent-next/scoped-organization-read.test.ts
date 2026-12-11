@@ -27,6 +27,11 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
     issuer,
     client: { mintAccountToken: mockMint, readSession: mockSession },
   }),
+  existingBrowserSessionSetup: () => ({
+    environment: 'development',
+    issuer,
+    client: { mintAccountToken: mockMint, readSession: mockSession },
+  }),
   decodeBrowserSessionCookie: () => ({
     handle: 'synthetic-handle',
     binding: browserSessionPepperBinding(null),

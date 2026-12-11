@@ -2097,6 +2097,78 @@ describe('sandbox v1 lifecycle and eviction', () => {
     next.wrapper.close();
   });
 
+  it('requires the profile layers when a stopped ephemeral sandbox prepares a fresh disk', async () => {
+    // Vercel keeps no disk after a stop, so this blank profile sandbox always
+    // starts from a fresh disk. The persisted preparation strips the profile's
+    // environment, so a wake without rebuilt layers would run its setup without
+    // those values.
+    const profileId = '22222222-2222-4222-8222-222222222222';
+    const { stub, provider } = await adoptedStub({
+      mode: 'blank',
+      provider: 'vercel',
+      allocation: 'vercel-small',
+      providerBinding: {
+        kind: 'vercel',
+        source: { kind: 'byoc', userId: USER_ID, credentialId: 'byoc-credential-1' },
+      },
+      profileId,
+    });
+    const preparation = {
+      ...prepareSpec,
+      env: { PROFILE_VAR: 'profile-fixture-value', PROFILE_SECRET: 'profile-fixture-secret' },
+      setupCommands: ['node setup.js'],
+    };
+    const { wrapper } = await prepareToReady(
+      stub,
+      provider,
+      'wr_profile_fresh',
+      false,
+      preparation
+    );
+
+    await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+    wrapper.close();
+
+    // The disk decision belongs to the Durable Object: a layered workspace that
+    // must prepare a fresh disk refuses a stripped wake before any compute
+    // starts, even though a blank workspace needs no Git credential.
+    const launches = provider.launchEnvs.length;
+    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
+      preparing: false,
+      error: { code: 'layers_required', retryable: true },
+    });
+    expect(provider.launchEnvs).toHaveLength(launches);
+
+    // The rebuilt preparation carries the profile values and runs its setup.
+    await expect(stub.wakeWorkspaceSandbox({ spec: preparation })).resolves.toMatchObject({
+      preparing: true,
+    });
+    const next = await connect(provider, 1);
+    await next.wrapper.hello({
+      wrapperId: 'wr_profile_fresh_restore',
+      allocationId: next.allocationId,
+      sandboxV1: true,
+    });
+    const prepare = await next.wrapper.nextSkipping([
+      'heartbeat_ack',
+      'sandbox.process.credit',
+      'session.release',
+    ]);
+    expect(prepare).toMatchObject({
+      type: 'sandbox.prepare',
+      spec: {
+        directory: DIRECTORY,
+        env: {
+          PROFILE_VAR: 'profile-fixture-value',
+          PROFILE_SECRET: 'profile-fixture-secret',
+        },
+        setupCommands: ['node setup.js'],
+      },
+    });
+    next.wrapper.close();
+  });
+
   it('captures before Stop and restores the saved disk on Wake despite a failed chat route', async () => {
     const idleTimeoutMs = 1_800_000;
     const { stub, provider } = await adoptedStub({ idleTimeoutMs });

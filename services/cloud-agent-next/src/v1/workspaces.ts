@@ -12,7 +12,10 @@ import {
   cloudAgentWorktreeLocationSchema,
   workspaceAnchorSessionId,
 } from '@kilocode/session-ingest-contracts';
-import type { WorkspaceSpecPayload } from '../control-plane/sandbox/workspace-spec.js';
+import {
+  hasWorkspaceLayers,
+  type WorkspaceSpecPayload,
+} from '../control-plane/sandbox/workspace-spec.js';
 import type {
   ControlPlaneRequestError,
   SandboxPrepareCredentials,
@@ -821,6 +824,17 @@ export async function patchSandbox(
   return sandboxInfo(row, (await readSummary(handle.control, row)).runtime);
 }
 
+/**
+ * The wake refusals that mean this workspace cannot restore its disk from the
+ * persisted preparation, so the caller rebuilds the preparation from the pinned
+ * environment and profile. The Durable Object owns that decision and reports it
+ * as `layers_required`; `credential_expired` and `not_ready` keep their existing
+ * rebuild on the same start path.
+ */
+function layeredWakeNeedsRebuild(code: string): boolean {
+  return code === 'layers_required' || code === 'credential_expired' || code === 'not_ready';
+}
+
 /** Starts compute for a stopped workspace, re-establishing its persisted preparation. */
 export async function startSandbox(
   env: Env,
@@ -839,17 +853,14 @@ export async function startSandbox(
   // prepare a fresh disk. A verified disk restores from the persisted
   // preparation alone, so an environment edit or a deleted profile never blocks
   // access to the files that disk still holds.
-  const layered =
-    workspace !== null &&
-    pinnedSpec !== null &&
-    ((pinnedSpec.environmentId ?? null) !== null || (pinnedSpec.profileId ?? null) !== null);
+  const layered = pinnedSpec !== null && hasWorkspaceLayers(pinnedSpec);
   let result = await handle.control.wakeWorkspaceSandbox({});
   if (
     result.error !== undefined &&
     layered &&
     workspace !== null &&
     pinnedSpec !== null &&
-    (result.error.code === 'credential_expired' || result.error.code === 'not_ready')
+    layeredWakeNeedsRebuild(result.error.code)
   ) {
     result = await rebuiltWake(env, auth, handle, workspace, pinnedSpec);
   } else if (result.error?.code === 'credential_expired') {

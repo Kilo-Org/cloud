@@ -324,6 +324,47 @@ describe('starting a pinned environment or profile workspace', () => {
     });
   });
 
+  it('rebuilds the preparation when a fresh disk needs the workspace layers', async () => {
+    vi.mocked(resolveSandboxLayers).mockResolvedValue({
+      ...layers(),
+      networkSecrets: { SERVICE_TOKEN: { envelope: 'fixture-envelope' } },
+    });
+    const wake = vi
+      .fn()
+      .mockResolvedValueOnce({
+        generation: '',
+        preparing: false,
+        error: {
+          code: 'layers_required',
+          message: 'Needs its layers',
+          retryable: true,
+        },
+      })
+      .mockResolvedValueOnce({ generation: 'generation-3', preparing: true });
+
+    await expect(startSandbox(managedEnv, auth, startHandle(pinnedSpec(), wake))).resolves.toEqual({
+      generation: 'generation-3',
+      status: 'starting',
+    });
+
+    // The Durable Object decided that this allocation must prepare a fresh disk,
+    // so the start rebuilds the environment and profile layers instead of
+    // restarting without the variables and secrets they carry.
+    expect(wake).toHaveBeenNthCalledWith(1, {});
+    expect(resolveSandboxLayers).toHaveBeenCalledOnce();
+    expect(wake).toHaveBeenNthCalledWith(2, {
+      spec: expect.objectContaining({
+        env: { API_URL: 'https://api.example.com' },
+        setupCommands: ['pnpm install'],
+        startCommands: ['pnpm start'],
+      }),
+      credentials: expect.objectContaining({
+        git: { token: 'git-token', platform: 'github' },
+        networkSecrets: { SERVICE_TOKEN: { envelope: 'fixture-envelope' } },
+      }),
+    });
+  });
+
   it('keeps the existing wake path for a plain sandbox', async () => {
     const wake = vi.fn(async () => ({ generation: 'generation-2', preparing: true }));
     const plain = pinnedSpec({ mode: 'repository', environmentId: null });

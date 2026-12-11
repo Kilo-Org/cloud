@@ -620,6 +620,7 @@ import {
   beginWorkspacePrepare,
   completeWorkspacePrepare,
   failWorkspacePrepare,
+  hasWorkspaceLayers,
   isSandboxV1Workspace,
   markWorkspaceDeleted,
   markWorkspacePrepareFailed,
@@ -13303,7 +13304,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * A caller that holds configuration the persisted preparation deliberately
    * omits (environment and profile variables, decrypted secrets, every root's
    * credential) passes the rebuilt `spec`; it is validated against the stored
-   * record exactly like a first preparation.
+   * record exactly like a first preparation. A layered workspace that must
+   * prepare a fresh disk and names no rebuilt `spec` is refused with
+   * `layers_required` before compute starts, so its setup commands never run
+   * without those values.
    */
   async wakeWorkspaceSandbox(input: {
     ensure?: EnsureAllocationInput;
@@ -13344,11 +13348,36 @@ export class SandboxControlV2 extends DurableObject<Env> {
         },
       };
     }
-    if (
+    // The disk source is decided before any compute starts. A stopped
+    // allocation either restores a verified disk from the persisted
+    // preparation, or it must prepare a fresh disk. Ephemeral compute has no
+    // retained disk, so a stopped allocation there always prepares one.
+    const prepareFreshDisk =
       (await this.readAllocation()).kind === 'stopped' &&
-      !workspaceCloneCredentialsAvailable(parsed, input.credentials) &&
-      !(await this.workspaceDiskCanRestore(workspace))
-    ) {
+      !(await this.workspaceDiskCanRestore(workspace));
+    // A persisted preparation omits the environment and profile layers (their
+    // variables, decrypted secrets and every root's credential). A fresh disk
+    // cannot restore them, so a layered workspace refuses a caller that did not
+    // rebuild the preparation. This is the disk decision, not a credential
+    // check: a blank workspace needs no Git credential and would otherwise
+    // start commands without its profile values.
+    if (prepareFreshDisk && hasWorkspaceLayers(workspace.spec) && input.spec === undefined) {
+      logControlDiagnostic('sandbox_v1_layers_required', {
+        sandboxId: this.sandboxId,
+        workspaceId: workspace.workspaceId,
+        reason: 'fresh_disk_requires_rebuilt_preparation',
+      });
+      return {
+        generation: '',
+        preparing: false,
+        error: {
+          code: 'layers_required',
+          message: 'The workspace needs its environment and profile layers to prepare a fresh disk',
+          retryable: true,
+        },
+      };
+    }
+    if (prepareFreshDisk && !workspaceCloneCredentialsAvailable(parsed, input.credentials)) {
       logControlDiagnostic('workspace_credential_expired', {
         sandboxId: this.sandboxId,
         workspaceId: workspace.workspaceId,

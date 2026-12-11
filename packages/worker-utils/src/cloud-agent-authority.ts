@@ -355,6 +355,10 @@ const scopedChildOperations = {
 const WORKSPACE_FOLDER_PROCEDURE_PREFIX = 'workspaceFolders.';
 const scopedFolderOperations = {
   'workspaceFolders.list': { kind: 'query', schema: z.object({}).strict() },
+  // The scoped MCP gate asks whether the workspace still holds a live sidebar
+  // grant. It shares the folder procedures' organization pinning and is the only
+  // folder path that answers a visibility question instead of touching folders.
+  'workspaceFolders.grantStatus': { kind: 'query', schema: z.object({}).strict() },
   'workspaceFolders.moveWorktree': {
     kind: 'mutation',
     schema: z

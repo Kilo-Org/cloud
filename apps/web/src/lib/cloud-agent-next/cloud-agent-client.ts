@@ -839,6 +839,9 @@ type CloudAgentNextTRPCClient = {
   authorizeWorkspaceSidebar: {
     mutate: (input: { operation: SidebarOperation; proof?: string }) => Promise<unknown>;
   };
+  workspaceSidebarStatus: {
+    mutate: (input: Record<string, never>) => Promise<unknown>;
+  };
   cleanupSession: {
     mutate: (input: { sessionId: string }) => Promise<{ success: boolean; message?: string }>;
   };
@@ -1574,6 +1577,12 @@ export class CloudAgentNextClient {
   }): Promise<unknown> {
     return this.request('authorizeWorkspaceSidebar', () =>
       this.client.authorizeWorkspaceSidebar.mutate(input)
+    );
+  }
+
+  workspaceSidebarStatus(): Promise<unknown> {
+    return this.request('workspaceSidebarStatus', () =>
+      this.client.workspaceSidebarStatus.mutate({})
     );
   }
 

@@ -46,3 +46,37 @@ export const authorizeWorkspaceSidebar = t.procedure
       });
     }
   });
+
+/**
+ * The visibility read behind the scoped MCP folder tools. It answers whether a
+ * sidebar operation would be allowed now; it is a mutation only because the
+ * worker admits a Cloud Agent authority token on POST, no-query procedures.
+ * Folder calls still use `authorizeWorkspaceSidebar` and its proof.
+ */
+export const workspaceSidebarStatus = t.procedure
+  .input(z.strictObject({}))
+  .mutation(async ({ ctx }) => {
+    const authority = ctx.cloudAgentAuthority;
+    if (!authority || ctx.userId !== authority.ownerId) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED });
+    }
+    try {
+      return await getWorkspaceStub(
+        ctx.env,
+        authority.ownerId,
+        authority.parentSessionId
+      ).sidebarGrantStatus(authority);
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED) ||
+          error.message.includes('Workspace authority denied'))
+      ) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED });
+      }
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Workspace authority is temporarily unavailable',
+      });
+    }
+  });

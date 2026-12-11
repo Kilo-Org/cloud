@@ -94,11 +94,19 @@ export async function handleWorkspaceSidebarGrant(
     const row = await withIdentityStore(deps.connectionString, deps.ctx, store =>
       sidebarGrant(store, deps.config.environment, input, source, authority, proofKid)
     );
+    if (input.action === 'status')
+      return jsonResponse({ allowed: row !== null && 'allowed' in row && row.allowed }, 200, {
+        'Cache-Control': 'no-store',
+      });
     if (input.action === 'revoke') return new Response(null, { status: 204 });
     const issuedAt = Math.floor(Date.now() / 1000);
     // Recheck against the time after the identity-store call: a proof may lapse while it runs.
     if (
       !row ||
+      !('deadline' in row) ||
+      !('parent' in row) ||
+      row.deadline === undefined ||
+      row.parent === undefined ||
       row.deadline <= issuedAt ||
       (proofExpiresAt !== undefined && proofExpiresAt <= issuedAt)
     )

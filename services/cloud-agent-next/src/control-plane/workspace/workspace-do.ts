@@ -22,6 +22,7 @@ import {
 import {
   SIDEBAR_GRANT_PATH,
   SidebarGrantProofSchema,
+  SidebarGrantStatusSchema,
   SidebarOperationSchema,
 } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { readCloudAgentNextSecret } from '../../secrets.js';
@@ -210,6 +211,26 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   /** Checks a presented authority against the stored grant and the live owner and organization. */
   async assertAuthority(authority: unknown): Promise<void> {
     await this.liveAuthority(authority, checkRuntimeAuthorization);
+  }
+
+  /**
+   * Whether this workspace's stored sidebar grant would allow a sidebar
+   * operation now. A visibility hint for the scoped MCP tool list: it mints no
+   * proof and writes no audit event, and it never replaces the per-operation
+   * check `authorizeSidebar` runs on every call. A workspace that never
+   * registered a grant answers false without calling the grant service.
+   */
+  async sidebarGrantStatus(authority: unknown): Promise<{ allowed: boolean }> {
+    const { record } = await this.liveAuthority(authority, checkRuntimeAuthorization);
+    const parent = record.sidebarParent;
+    if (parent === undefined) return { allowed: false };
+    const response = await callWorkspaceUtsGrant(this.env, this.ctx, SIDEBAR_GRANT_PATH, {
+      action: 'status',
+      parent,
+    });
+    const status = SidebarGrantStatusSchema.parse(await response.json());
+    assertWorkspaceAuthority(await this.requireUnchanged(record), authority);
+    return status;
   }
 
   async authorizeSidebar(input: {

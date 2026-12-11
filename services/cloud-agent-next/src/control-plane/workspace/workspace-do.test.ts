@@ -315,6 +315,45 @@ describe('workspace sidebar authority', () => {
       withFields.mockRestore();
     }
   });
+
+  it('answers the live grant status without minting a proof', async () => {
+    const linked = fixture();
+    const parent = WorkspaceParentBindingSchema.parse({
+      ...binding,
+      authorizationId,
+      grantId: '4a345678-1234-4234-9234-123456789abc',
+      deadline: Math.floor(now.getTime() / 1000) + 3600,
+    });
+    if (!linked.seed.current) throw new Error('Missing fixture anchor');
+    linked.seed.current.sidebarParent = parent;
+    const authority = CloudAgentAuthoritySchema.parse(
+      scopeOf((await linked.workspace.issueMcpGrant(binding))?.token)
+    );
+
+    callWorkspaceUtsGrant.mockResolvedValueOnce(Response.json({ allowed: true }));
+    await expect(linked.workspace.sidebarGrantStatus(authority)).resolves.toEqual({
+      allowed: true,
+    });
+    expect(callWorkspaceUtsGrant).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      '/internal/workspace-sidebar-grants',
+      { action: 'status', parent }
+    );
+
+    callWorkspaceUtsGrant.mockResolvedValueOnce(Response.json({ allowed: false }));
+    await expect(linked.workspace.sidebarGrantStatus(authority)).resolves.toEqual({
+      allowed: false,
+    });
+
+    // A workspace that never registered a grant answers false without a grant-service call.
+    const unlinked = fixture();
+    callWorkspaceUtsGrant.mockClear();
+    await expect(unlinked.workspace.sidebarGrantStatus(authority)).resolves.toEqual({
+      allowed: false,
+    });
+    expect(callWorkspaceUtsGrant).not.toHaveBeenCalled();
+  });
 });
 
 describe('workspace MCP authority', () => {

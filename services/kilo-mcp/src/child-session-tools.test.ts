@@ -2,7 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import catalogJson from '../catalog.json';
 import type { CloudAgentAuthority } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import { isCanonicalMessageId } from '../../../packages/session-ingest-contracts/src/message-id';
-import { childSessionTools, runChildSessionTool } from './child-session-tools';
+import {
+  CHILD_SESSION_TOOL_NAMES,
+  childSessionTools,
+  childSessionToolsForList,
+  runChildSessionTool,
+  workspaceFolderToolsVisible,
+} from './child-session-tools';
 import { createMcpHandler } from './index';
 import type { Catalog, ForwardedAuth } from './types';
 
@@ -68,11 +74,16 @@ async function rpc(method: string, params: Record<string, unknown>, connection =
 }
 
 beforeEach(() => {
-  fetchImpl.mockReset().mockImplementation(async () =>
-    Response.json({
-      result: { data: { cloudAgentSessionId: childId, kiloSessionId: 'ses_fixture' } },
-    })
-  );
+  fetchImpl.mockReset().mockImplementation(async input => {
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    return Response.json({
+      result: {
+        data: url.pathname.endsWith('/workspaceFolders.grantStatus')
+          ? { allowed: true }
+          : { cloudAgentSessionId: childId, kiloSessionId: 'ses_fixture' },
+      },
+    });
+  });
 });
 
 describe('dedicated child session tools', () => {
@@ -108,6 +119,7 @@ describe('dedicated child session tools', () => {
     ]);
     const { cloudAgentAuthority: omitted, ...generalAuth } = auth;
     expect(omitted).toEqual(authority);
+    fetchImpl.mockClear();
     const general = await rpc('tools/list', {}, generalAuth);
     expect(general.result.tools.map((tool: { name: string }) => tool.name)).toEqual([
       'search',
@@ -578,6 +590,67 @@ describe('scoped workspace folder tools', () => {
     const assignment = tools.find(tool => tool.name === 'assign_workspace_to_folder');
     expect(assignment?.annotations.readOnlyHint).toBe(false);
     expect(assignment?.description).toContain('workspace and its chats');
+  });
+});
+
+describe('scoped workspace folder tool visibility', () => {
+  const folderNames = ['list_folders', 'assign_workspace_to_folder'];
+  const published = childSessionTools(authority).map(tool => tool.name);
+  const otherNames = published.filter(name => !folderNames.includes(name));
+  const names = (body: { result: { tools: Array<{ name: string }> } }) =>
+    body.result.tools.map(tool => tool.name);
+  const status = (allowed: boolean) =>
+    fetchImpl.mockResolvedValueOnce(Response.json({ result: { data: { allowed } } }));
+
+  it('advertises both folder tools only while the live sidebar grant allows them', async () => {
+    expect(names(await rpc('tools/list', {}))).toEqual(published);
+    status(false);
+    expect(names(await rpc('tools/list', {}))).toEqual(otherNames);
+  });
+
+  it('keeps every other tool and schema unchanged when the grant is absent', async () => {
+    const granted = await rpc('tools/list', {});
+    status(false);
+    const ungranted = await rpc('tools/list', {});
+    const others = (tools: Array<{ name: string }>) =>
+      tools.filter(tool => !folderNames.includes(tool.name));
+    expect(others(ungranted.result.tools)).toEqual(others(granted.result.tools));
+  });
+
+  it('reads the live grant status from the pinned folder status procedure', async () => {
+    const options = { auth, catalog, webBaseUrl: 'https://fixture.invalid', fetchImpl };
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    const request = new Request(...fetchImpl.mock.calls[0]!);
+    expect(request.method).toBe('GET');
+    expect(new URL(request.url).pathname).toBe('/api/trpc/workspaceFolders.grantStatus');
+    expect(JSON.parse(new URL(request.url).searchParams.get('input')!)).toEqual({
+      organizationId: null,
+    });
+    status(false);
+    expect(await workspaceFolderToolsVisible(options)).toBe(false);
+    fetchImpl.mockRejectedValueOnce(new Error('network unavailable'));
+    expect(await workspaceFolderToolsVisible(options)).toBe(false);
+  });
+
+  it('filters at the smallest unit and keeps both folder tools on the call path', async () => {
+    expect(new Set(published)).toEqual(new Set(CHILD_SESSION_TOOL_NAMES));
+    expect(childSessionToolsForList(authority, true).map(tool => tool.name)).toEqual(published);
+    expect(childSessionToolsForList(authority, false).map(tool => tool.name)).toEqual(otherNames);
+    expect(childSessionTools(authority).map(tool => tool.name)).toEqual(
+      expect.arrayContaining(folderNames)
+    );
+    await run('list_folders', {});
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    await expect(
+      run(
+        'list_folders',
+        {},
+        {
+          ...auth,
+          cloudAgentAuthority: { ...authority, expiresAt: 1 },
+        }
+      )
+    ).rejects.toThrow('does not permit');
   });
 });
 

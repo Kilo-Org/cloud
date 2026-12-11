@@ -23,7 +23,11 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 jest.mock('@/lib/cloud-agent/session-events', () => ({ queueWorkspaceUpdates: jest.fn() }));
 
 const mockAuthorizeWorkspaceSidebar = jest.fn<(input: unknown) => Promise<unknown>>();
-const mockClient = { authorizeWorkspaceSidebar: mockAuthorizeWorkspaceSidebar };
+const mockWorkspaceSidebarStatus = jest.fn<() => Promise<unknown>>();
+const mockClient = {
+  authorizeWorkspaceSidebar: mockAuthorizeWorkspaceSidebar,
+  workspaceSidebarStatus: mockWorkspaceSidebarStatus,
+};
 const mockCreateCloudAgentNextClient = jest.fn<() => typeof mockClient>(() => mockClient);
 const mockCreateControlTokenForRequest = jest.fn<
   (user: User, resource: string, options: unknown) => Promise<{ token: string }>
@@ -143,6 +147,7 @@ beforeEach(async () => {
   mockCreateCloudAgentNextClient.mockReturnValue(mockClient);
   mockCreateControlTokenForRequest.mockResolvedValue({ token: 'scoped-worker-token' });
   mockAuthorizeWorkspaceSidebar.mockReset();
+  mockWorkspaceSidebarStatus.mockReset();
   // The scope middleware verifies the sidebar proof in two calls: the operation first, then the
   // proof it issued. Tests that care about a refusal queue their own once-values over this.
   mockAuthorizeWorkspaceSidebar.mockImplementation(async input =>
@@ -175,6 +180,39 @@ beforeEach(async () => {
     { kilo_user_id: USER_ID, organization_id: OTHER_ORGANIZATION_ID, role: 'member' },
     { kilo_user_id: OTHER_USER_ID, organization_id: ORGANIZATION_ID, role: 'member' },
   ]);
+});
+
+describe('scoped workspace folder grant status', () => {
+  it('reports the live grant status read through the worker', async () => {
+    mockWorkspaceSidebarStatus.mockResolvedValueOnce({ allowed: true });
+    await expect(
+      callerFor(authorityFor(null)).workspaceFolders.grantStatus({ organizationId: null })
+    ).resolves.toEqual({ allowed: true });
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledWith(
+      user,
+      'cloud-agent-next',
+      expect.objectContaining({ tokenSource: 'cloud-agent' })
+    );
+    expect(mockWorkspaceSidebarStatus).toHaveBeenCalledTimes(1);
+
+    mockWorkspaceSidebarStatus.mockResolvedValueOnce({ allowed: false });
+    await expect(
+      callerFor(authorityFor(null)).workspaceFolders.grantStatus({ organizationId: null })
+    ).resolves.toEqual({ allowed: false });
+  });
+
+  it('allows a connection without a Cloud Agent authority and refuses another organization', async () => {
+    await expect(
+      callerFor().workspaceFolders.grantStatus({ organizationId: null })
+    ).resolves.toEqual({ allowed: true });
+    expect(mockWorkspaceSidebarStatus).not.toHaveBeenCalled();
+
+    await expect(
+      callerFor(authorityFor(ORGANIZATION_ID)).workspaceFolders.grantStatus({
+        organizationId: null,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
 });
 
 describe('scoped workspace folder moves', () => {

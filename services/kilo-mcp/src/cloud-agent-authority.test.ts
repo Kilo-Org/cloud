@@ -975,6 +975,9 @@ describe('Cloud Agent MCP authority', () => {
       const handler = createMcpHandler({
         catalog,
         webBaseUrl: 'https://fixture.invalid',
+        fetchImpl: vi
+          .fn<typeof fetch>()
+          .mockImplementation(async () => Response.json({ result: { data: { allowed: true } } })),
       });
       const response = await handler(
         new Request('https://fixture.invalid/mcp', {

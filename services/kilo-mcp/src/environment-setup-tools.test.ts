@@ -59,7 +59,9 @@ async function rpc(method: string, params: Record<string, unknown>, connection =
 }
 
 beforeEach(() => {
-  fetchImpl.mockReset();
+  fetchImpl
+    .mockReset()
+    .mockImplementation(async () => Response.json({ result: { data: { allowed: true } } }));
 });
 
 describe('environment setup tool discovery', () => {

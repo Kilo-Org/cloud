@@ -335,6 +335,25 @@ export function sidebarGrant(
       }
       return null;
     }
+    if (action === 'status') {
+      // The same live predicate `derive` applies below, answered without minting a
+      // proof or writing an audit event.
+      return {
+        allowed:
+          stored !== undefined &&
+          stored.endedAt === null &&
+          stored.live &&
+          (await browserDeadline(
+            tx,
+            stored.accountId,
+            stored.orgId,
+            stored.browserSessionId,
+            stored.subjectIssuedAt,
+            stored.subjectKid,
+            authority
+          )) !== undefined,
+      };
+    }
     if (stored === undefined) return null;
     if (action === 'verify') {
       if (proofKid === undefined) return null;

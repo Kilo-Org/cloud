@@ -73,6 +73,9 @@ it('serializes workspace retirement against renewal and derivation on two connec
       null
     );
     expect(registered?.deadline).toBeGreaterThan(Math.floor(issuedAt.getTime() / 1000));
+    expect(
+      await sidebarGrant(storeA, environment, { action: 'status', parent }, undefined, null)
+    ).toEqual({ allowed: true });
     const wrong = { ...binding, operationKey: crypto.randomUUID() };
     expect(
       await worktreeGrant(
@@ -172,6 +175,9 @@ it('serializes workspace retirement against renewal and derivation on two connec
       [account]
     );
     expect(retirement.rows).toEqual([{ retired: 1, feed: 1, ended: true }]);
+    expect(
+      await sidebarGrant(storeA, environment, { action: 'status', parent }, undefined, null)
+    ).toEqual({ allowed: false });
     expect(audit.rows).toEqual([
       { grant_type: 'worktree_runtime', action: 'issue', actor: 'user' },
       { grant_type: 'workspace_sidebar', action: 'register', actor: 'user' },

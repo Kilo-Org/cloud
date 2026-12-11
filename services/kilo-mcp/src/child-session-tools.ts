@@ -285,6 +285,55 @@ export function childSessionTools(authority: CloudAgentAuthority) {
   ];
 }
 
+/** The tools whose procedure needs a live workspace sidebar grant. */
+const SIDEBAR_TOOL_NAMES: ReadonlySet<string> = new Set(
+  childOperations
+    .filter(tool => tool.procedure.startsWith('workspaceFolders.'))
+    .map(tool => tool.name)
+);
+
+/**
+ * The scoped tools a connection advertises. The folder tools need a live
+ * sidebar grant: without one the sidebar surface refuses every call, so
+ * advertising them only steers the agent into a guaranteed refusal. The list is
+ * advisory — `runChildSessionTool` still routes both names, and the server
+ * still refuses a call the grant no longer covers.
+ */
+export function childSessionToolsForList(
+  authority: CloudAgentAuthority,
+  folderToolsVisible: boolean
+) {
+  const tools = childSessionTools(authority);
+  return folderToolsVisible ? tools : tools.filter(tool => !SIDEBAR_TOOL_NAMES.has(tool.name));
+}
+
+/**
+ * Whether this scoped connection may advertise the folder tools, from the live
+ * sidebar grant status. The read goes through the same apps/web hop as the
+ * folder tools and mints no proof. Any failure hides the tools: the call path
+ * keeps the server-side denial, so a hidden tool is only a lost hint, never a
+ * lost permission.
+ */
+export async function workspaceFolderToolsVisible(options: {
+  auth: ForwardedAuth;
+  catalog: Catalog;
+  webBaseUrl: string;
+  fetchImpl?: typeof fetch;
+}): Promise<boolean> {
+  const authority = options.auth.cloudAgentAuthority;
+  if (!authority) return false;
+  try {
+    const result = await callCatalogEndpoint({
+      ...options,
+      path: 'workspaceFolders.grantStatus',
+      input: { organizationId: authority.organizationId },
+    });
+    return z.strictObject({ allowed: z.boolean() }).parse(JSON.parse(result.text)).allowed;
+  } catch {
+    return false;
+  }
+}
+
 const repositoryListProcedures = {
   github: 'listGitHubRepositories',
   gitlab: 'listGitLabRepositories',

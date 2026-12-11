@@ -594,6 +594,34 @@ describe('SandboxControlV2 routes and forwarding', () => {
     wrapper.close();
   });
 
+  it.each([true, false])(
+    'echoes the git failure evidence capability only when the wrapper advertises it: %s',
+    async advertised => {
+      const provider = createFakeProvider();
+      const { stub } = await setup(provider);
+      await stub.prepare(prepareInput(SESSION));
+      await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+      const launchEnv = provider.launchEnvs[0];
+      if (!launchEnv?.SANDBOX_CONTROL_CREDENTIAL || !launchEnv.CONTROL_PLANE_ALLOCATION_ID)
+        throw new Error('Missing launch identity');
+      const wrapper = await FakeWrapper.connect({
+        sandboxId: SANDBOX_ID,
+        credential: launchEnv.SANDBOX_CONTROL_CREDENTIAL,
+      });
+      const welcome = await wrapper.hello({
+        wrapperId: 'wr_echo_git',
+        allocationId: launchEnv.CONTROL_PLANE_ALLOCATION_ID,
+        ...(advertised ? { gitFailureEvidence: true } : {}),
+      });
+      expect(welcome).toEqual({
+        type: 'welcome',
+        protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+        ...(advertised ? { gitFailureEvidence: true } : {}),
+      });
+      wrapper.close();
+    }
+  );
+
   it('delivers a two-argument outcome to a strict one-argument legacy Session DO', async () => {
     const provider = createFakeProvider();
     const { stub, peer } = await setup(provider);
@@ -3657,6 +3685,62 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect(peer.routeUpdatesFor(SESSION).filter(update => update.state === 'ready')).toHaveLength(
       0
     );
+  });
+
+  it('logs the closed git classifier evidence and step on an unmatched failure', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
+
+    // Capture the diagnostic the Sandbox DO writes for the frame the wrapper
+    // reports over the socket: the closed evidence must reach route_failed.
+    const failedDiagnostics: Record<string, unknown>[] = [];
+    const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+      const bounded = fields as unknown as Record<string, unknown>;
+      if (bounded.diagnosticEvent === 'route_failed') failedDiagnostics.push(bounded);
+      return logger;
+    });
+    try {
+      wrapper.send({
+        type: 'session.failed',
+        sessionId: SESSION,
+        reason: 'workspace_setup_failed',
+        step: 'clone',
+        subtype: 'workspace_setup_unknown',
+        gitFailure: {
+          matcher: 'unmatched',
+          operation: 'clone',
+          route: 'managed',
+          termination: 'nonzero_exit',
+          httpStatus: 502,
+        },
+      });
+      await waitFor(() =>
+        expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
+          state: 'failed',
+          attemptId,
+          reason: 'workspace_setup_failed',
+          subtype: 'workspace_setup_unknown',
+        })
+      );
+      expect(failedDiagnostics).toContainEqual(
+        expect.objectContaining({
+          diagnosticEvent: 'route_failed',
+          subtype: 'workspace_setup_unknown',
+          step: 'clone',
+          gitMatcher: 'unmatched',
+          gitOperation: 'clone',
+          gitRoute: 'managed',
+          gitTermination: 'nonzero_exit',
+          httpStatus: 502,
+        })
+      );
+    } finally {
+      withFields.mockRestore();
+    }
   });
 
   it('forwards wrapper events and outcomes to the session peer', async () => {

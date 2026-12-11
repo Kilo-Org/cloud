@@ -216,6 +216,9 @@ export function nameRepository(root: PrepareRoot, error: unknown): unknown {
     message,
     ...(error.detail === undefined ? {} : { detail: error.detail }),
     ...(error.gitFailure === undefined ? {} : { gitFailure: error.gitFailure }),
+    ...(error.gitFailureEvidence === undefined
+      ? {}
+      : { gitFailureEvidence: error.gitFailureEvidence }),
     ...(error.remoteBranchRefCount === undefined
       ? {}
       : { remoteBranchRefCount: error.remoteBranchRefCount }),

@@ -30,6 +30,7 @@ const readyConnection: ControlPlaneConnection = {
   supportsTransferGrants: () => false,
   supportsSandboxV1: () => false,
   supportsAssistantOutcomeSubtype: () => false,
+  supportsGitFailureEvidence: () => false,
   start: () => undefined,
   send: () => undefined,
   sendWakeupRequest: () => false,

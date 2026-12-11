@@ -31,6 +31,19 @@ export function localSessionSyncCardValues(value: unknown): LocalSessionSyncCard
   return { enabled: false, unreadable: true };
 }
 
+export function unreadableLocalSessionSyncMessage(params: {
+  readonly: boolean;
+  isTrialReadOnly: boolean;
+}): string {
+  if (params.readonly) {
+    return 'Local session uploads for this organization are failing with a retryable error until an organization owner or admin saves a valid setting.';
+  }
+  if (params.isTrialReadOnly) {
+    return 'Local session uploads for this organization are failing with a retryable error until a valid setting is saved. An active trial or subscription is required to repair it.';
+  }
+  return 'Local session uploads for this organization are failing with a retryable error until a valid setting is saved. Choose a policy below to repair it.';
+}
+
 type Props = {
   organizationId: string;
   localSessionSync: OrganizationSettings['localSessionSync'];
@@ -46,7 +59,8 @@ export function OrganizationLocalSessionSyncCard({
   const update = useUpdateOrganizationLocalSessionSync();
   const isTrialReadOnly = useOrganizationReadOnly(organizationId);
   const { enabled, unreadable } = localSessionSyncCardValues(localSessionSync);
-  const controlsDisabled = readonly || isTrialReadOnly || update.isPending;
+  const canRepair = !readonly && !isTrialReadOnly;
+  const controlsDisabled = !canRepair || update.isPending;
   const describedBy = update.error
     ? `${id}-help ${id}-status ${id}-error`
     : `${id}-help ${id}-status`;
@@ -64,11 +78,8 @@ export function OrganizationLocalSessionSyncCard({
           <Alert variant="destructive">
             <AlertTitle>Stored local session sync setting is invalid</AlertTitle>
             <AlertDescription className="space-y-3">
-              <p>
-                Local session uploads for this organization are failing with a retryable error until
-                a valid setting is saved. Choose a policy below to repair it.
-              </p>
-              {!readonly && !isTrialReadOnly ? (
+              <p>{unreadableLocalSessionSyncMessage({ readonly, isTrialReadOnly })}</p>
+              {canRepair ? (
                 <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"

@@ -1,5 +1,8 @@
 import { describe, expect, test } from '@jest/globals';
-import { localSessionSyncCardValues } from './OrganizationLocalSessionSyncCard';
+import {
+  localSessionSyncCardValues,
+  unreadableLocalSessionSyncMessage,
+} from './OrganizationLocalSessionSyncCard';
 
 describe('localSessionSyncCardValues', () => {
   test('defaults to enabled when absent or allow', () => {
@@ -27,5 +30,25 @@ describe('localSessionSyncCardValues', () => {
         unreadable: true,
       });
     }
+  });
+});
+
+describe('unreadableLocalSessionSyncMessage', () => {
+  test('invites editable admins to choose a policy below', () => {
+    expect(
+      unreadableLocalSessionSyncMessage({ readonly: false, isTrialReadOnly: false })
+    ).toContain('Choose a policy below to repair it.');
+  });
+
+  test('does not tell readonly members to use hidden repair controls', () => {
+    const message = unreadableLocalSessionSyncMessage({ readonly: true, isTrialReadOnly: false });
+    expect(message).toContain('owner or admin');
+    expect(message).not.toContain('below');
+  });
+
+  test('does not tell trial-locked admins to use hidden repair controls', () => {
+    const message = unreadableLocalSessionSyncMessage({ readonly: false, isTrialReadOnly: true });
+    expect(message).toContain('active trial or subscription');
+    expect(message).not.toContain('below');
   });
 });

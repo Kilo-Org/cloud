@@ -157,6 +157,23 @@ function row(status: string, organizationId: string | null): ActiveSession {
   };
 }
 
+/**
+ * A remote CLI row. The roster read does not set `includeCloudAgentSessions`, so it cannot return
+ * a hosted chat; a hosted chat's status is covered by the workspace sidebar read.
+ */
+function cliRow(status: string, organizationId: string | null): ActiveSession {
+  return {
+    id: SESSION_ID,
+    status,
+    title: 'Remote CLI session',
+    connectionId: FENCE,
+    organizationId,
+    createdOnPlatform: 'cli',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:05:00.000Z',
+  };
+}
+
 function statusPush(status: string, organizationId: string | null) {
   return {
     event: 'session.status.updated',
@@ -185,8 +202,8 @@ function statusPush(status: string, organizationId: string | null) {
   };
 }
 
-function rosterPush(organizationId: string | null) {
-  return { event: 'cloud.roster.changed', data: { v: 1, organizationId } };
+function rosterPush(organizationId: string | null, worktreeId: string | null = null) {
+  return { event: 'cloud.roster.changed', data: { v: 1, organizationId, worktreeId } };
 }
 
 function refusal(): Error {
@@ -301,7 +318,8 @@ describe('useActiveSessions push invalidation', () => {
     await waitForInvalidationWindow();
 
     expect(readsFor(key).length).toBeGreaterThanOrEqual(2);
-    lastReadFor(key).resolve([row('busy', 'org-1')]);
+    // The roster read is the remote CLI list; a hosted status is read by the workspace sidebar.
+    lastReadFor(key).resolve([cliRow('busy', 'org-1')]);
     await settle();
     expect(cached(key).map(session => session.status)).toEqual(['busy']);
   });
@@ -345,7 +363,8 @@ describe('useActiveSessions push invalidation', () => {
     });
     await waitForInvalidationWindow();
     expect(readsFor(key).length).toBeGreaterThanOrEqual(2);
-    lastReadFor(key).resolve([row('busy', null)]);
+    // The roster read is the remote CLI list; a hosted status is read by the workspace sidebar.
+    lastReadFor(key).resolve([cliRow('busy', null)]);
     await settle();
     expect(cached(key).map(session => session.status)).toEqual(['busy']);
   });

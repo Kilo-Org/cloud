@@ -147,10 +147,15 @@ export type CloudSandboxStatusEvent = z.infer<typeof cloudSandboxStatusEventSche
  * A tenant-scoped roster read trigger. A hosted chat has no legacy row, so a
  * session event about the chat cannot add it to or remove it from the sidebar;
  * this frame tells one tenant's roster to read its own exact list when a hosted
- * summary becomes readable. It carries no session id: the read is the authority.
+ * summary becomes readable. It carries the authorized workspace, not a session
+ * id: the workspace sidebar refreshes its own hosted summary and tab read for
+ * that workspace, while the remote CLI roster reads by tenant. The read is the
+ * authority in both cases.
  */
 export const cloudRosterChangedEventSchema = z.object({
   v: z.literal(1),
   organizationId: z.string().nullable(),
+  /** The session's workspace; null or absent for a standalone chat. */
+  worktreeId: z.string().nullable().optional(),
 });
 export type CloudRosterChangedEvent = z.infer<typeof cloudRosterChangedEventSchema>;

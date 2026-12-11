@@ -590,6 +590,18 @@ export function useSidebarLiveUpdates(options: Options): void {
               : chat
         );
       }),
+      connection.onSessionEvent('cloud.roster.changed', event => {
+        // A hosted status write has no legacy session event. Refresh the workspace sidebar's own
+        // authorized read: the summary row and the open workspace tab for the workspace the
+        // receiver proved. The remote CLI roster keeps its own tenant invalidation and is not
+        // touched here.
+        const scope = current.current;
+        if (event.organizationId !== scope.organizationId) return;
+        const parsed = cloudAgentWorktreeIdSchema.safeParse(event.worktreeId);
+        if (!parsed.success) return;
+        refresh.current?.schedule(parsed.data);
+        tabRefresh.schedule(parsed.data);
+      }),
       connection.onSessionEvent('session.deleted', event => {
         const scope = current.current;
         if (event.organizationId !== scope.organizationId) return;

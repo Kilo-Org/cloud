@@ -372,7 +372,20 @@ describe('publishAuthorizedCloudAgentLiveState', () => {
 
     expect(notifySessionEvent).toHaveBeenCalledWith({
       type: 'cloud.roster.changed',
-      data: { v: 1, organizationId: null },
+      data: { v: 1, organizationId: null, worktreeId: null },
+    });
+  });
+
+  it('names the authorized workspace on a roster frame', async () => {
+    await publishAuthorizedCloudAgentLiveState(
+      env,
+      ctx,
+      request({ update: { kind: 'roster', cloudAgentSessionId } })
+    );
+
+    expect(notifySessionEvent).toHaveBeenCalledWith({
+      type: 'cloud.roster.changed',
+      data: { v: 1, organizationId, worktreeId },
     });
   });
 

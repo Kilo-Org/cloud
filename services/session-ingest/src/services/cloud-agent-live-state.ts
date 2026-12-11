@@ -27,6 +27,7 @@ export type LiveStateDelivery = 'published' | 'too_large';
 
 function publishedEvent(
   organizationId: string | null,
+  worktreeId: string | null,
   update: CloudAgentLiveStateUpdate
 ): SessionEventPayload {
   if (update.kind === 'wakeup') {
@@ -42,7 +43,9 @@ function publishedEvent(
     };
   }
   if (update.kind === 'roster') {
-    return { type: 'cloud.roster.changed', data: { v: 1, organizationId } };
+    // The workspace sidebar refreshes the hosted summary and tab read for this exact workspace.
+    // The remote CLI roster still invalidates by tenant; both reads are the authority.
+    return { type: 'cloud.roster.changed', data: { v: 1, organizationId, worktreeId } };
   }
   if (organizationId === null) {
     return {
@@ -80,10 +83,12 @@ export function deliverCloudAgentLiveState(
   publication: {
     kiloUserId: string;
     organizationId: string | null;
+    /** The authorized workspace of the publication; null for a standalone chat. */
+    worktreeId: string | null;
     update: CloudAgentLiveStateUpdate;
   }
 ): LiveStateDelivery {
-  const { kiloUserId, organizationId, update } = publication;
+  const { kiloUserId, organizationId, worktreeId, update } = publication;
   const bytes = new TextEncoder().encode(JSON.stringify(update)).byteLength;
   if (bytes > MAX_CLOUD_AGENT_LIVE_STATE_BYTES) {
     console.warn('Dropped oversized cloud agent live-state publication', {
@@ -94,7 +99,7 @@ export function deliverCloudAgentLiveState(
     });
     return 'too_large';
   }
-  const event = publishedEvent(organizationId, update);
+  const event = publishedEvent(organizationId, worktreeId, update);
   const delivery = getUserConnectionDO(env, { kiloUserId })
     .notifySessionEvent(event)
     .then(result => {
@@ -210,6 +215,7 @@ export async function publishAuthorizedCloudAgentLiveState(
   return deliverCloudAgentLiveState(env, ctx, {
     kiloUserId: identity.kiloUserId,
     organizationId: identity.organizationId,
+    worktreeId: identity.worktreeId,
     update,
   });
 }

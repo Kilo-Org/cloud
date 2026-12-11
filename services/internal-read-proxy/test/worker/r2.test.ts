@@ -212,33 +212,36 @@ describe('R2 read proxy', () => {
     { binding: null, description: 'missing' },
     { binding: '{', description: 'malformed' },
     { binding: '[]', description: 'empty' },
-  ])('does not consume rate or mark usage for a $description bucket binding', async ({ binding }) => {
-    const { token, summary } = await mint([RUNTIME]);
-    const ledger = tokenLedgerStub(env, auditConfig, 'r2');
-    await runInDurableObject(ledger, (_instance, state) => {
-      state.storage.sql.exec(
-        'UPDATE read_proxy_token SET allowed_resources = ? WHERE token_id = ?',
-        binding,
-        summary.tokenId
-      );
-    });
+  ])(
+    'does not consume rate or mark usage for a $description bucket binding',
+    async ({ binding }) => {
+      const { token, summary } = await mint([RUNTIME]);
+      const ledger = tokenLedgerStub(env, auditConfig, 'r2');
+      await runInDurableObject(ledger, (_instance, state) => {
+        state.storage.sql.exec(
+          'UPDATE read_proxy_token SET allowed_resources = ? WHERE token_id = ?',
+          binding,
+          summary.tokenId
+        );
+      });
 
-    const fetchImpl = vi.fn();
-    expect(await post(PATHS.r2List, { bucket: RUNTIME }, { token, fetchImpl })).toEqual({
-      status: 401,
-      body: { status: 'unauthorized' },
-    });
-    expect(fetchImpl).not.toHaveBeenCalled();
-    const persisted = await runInDurableObject(ledger, (_instance, state) => ({
-      token: state.storage.sql
-        .exec('SELECT last_used_at FROM read_proxy_token WHERE token_id = ?', summary.tokenId)
-        .toArray(),
-      rate: state.storage.sql
-        .exec('SELECT count FROM token_rate_window WHERE token_id = ?', summary.tokenId)
-        .toArray(),
-    }));
-    expect(persisted).toEqual({ token: [{ last_used_at: null }], rate: [] });
-  });
+      const fetchImpl = vi.fn();
+      expect(await post(PATHS.r2List, { bucket: RUNTIME }, { token, fetchImpl })).toEqual({
+        status: 401,
+        body: { status: 'unauthorized' },
+      });
+      expect(fetchImpl).not.toHaveBeenCalled();
+      const persisted = await runInDurableObject(ledger, (_instance, state) => ({
+        token: state.storage.sql
+          .exec('SELECT last_used_at FROM read_proxy_token WHERE token_id = ?', summary.tokenId)
+          .toArray(),
+        rate: state.storage.sql
+          .exec('SELECT count FROM token_rate_window WHERE token_id = ?', summary.tokenId)
+          .toArray(),
+      }));
+      expect(persisted).toEqual({ token: [{ last_used_at: null }], rate: [] });
+    }
+  );
 
   it('rejects dot segments before contacting S3', async () => {
     const { token } = await mint([RUNTIME]);

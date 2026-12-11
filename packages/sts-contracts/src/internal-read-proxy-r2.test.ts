@@ -132,8 +132,11 @@ describe('R2 read proxy contracts', () => {
     const value = { ...getResult, size: length, length, bodyBase64 };
     expect(InternalReadProxyR2GetResultSchema.safeParse(value).success).toBe(true);
     expect(
-      InternalReadProxyR2GetResultSchema.safeParse({ ...value, size: length + 1, length: length + 1 })
-        .success
+      InternalReadProxyR2GetResultSchema.safeParse({
+        ...value,
+        size: length + 1,
+        length: length + 1,
+      }).success
     ).toBe(false);
   });
 

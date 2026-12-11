@@ -120,6 +120,58 @@ describe('fixOpenCodeDuplicateReasoning', () => {
     expect(getReasoningDetails(request)).toHaveLength(0);
   });
 
+  it('drops MiniMax reasoning that Vercel labels as anthropic and keeps Claude reasoning', () => {
+    const claudeSignature = 'CAQS4QYKEAgUGAI4AUIIdGhpbmtpbmc+sample+signature==';
+    const request = makeRequest([
+      {
+        text: 'We need call tool commentary.',
+        type: ReasoningDetailType.Text,
+        format: 'anthropic-claude-v1',
+        signature: '4c7f4eeabeb6deaa4c4eb95ca98fe03473163d5bb63d7381879b83744722b4bc',
+        index: 0,
+      },
+      {
+        text: 'Claude thinking',
+        type: ReasoningDetailType.Text,
+        format: 'anthropic-claude-v1',
+        signature: claudeSignature,
+        index: 0,
+      },
+    ]);
+
+    fixOpenCodeDuplicateReasoning('anthropic/claude-haiku-5.5', request, 'test-session');
+
+    expect(getReasoningDetails(request)).toEqual([
+      expect.objectContaining({ text: 'Claude thinking', signature: claudeSignature }),
+    ]);
+  });
+
+  it('drops reasoning in another model format', () => {
+    const request = makeRequest([
+      {
+        type: ReasoningDetailType.Summary,
+        summary: 'summary',
+        id: 'rs_1',
+        format: 'openai-responses-v1',
+        index: 0,
+      },
+      {
+        type: ReasoningDetailType.Encrypted,
+        data: 'gAAAAABencrypted',
+        id: 'rs_1',
+        format: 'openai-responses-v1',
+        index: 0,
+      },
+      { type: ReasoningDetailType.Encrypted, data: 'redacted', format: 'anthropic-claude-v1' },
+    ]);
+
+    fixOpenCodeDuplicateReasoning('anthropic/claude-haiku-5.5', request, 'test-session');
+
+    expect(getReasoningDetails(request)).toEqual([
+      { type: ReasoningDetailType.Encrypted, data: 'redacted', format: 'anthropic-claude-v1' },
+    ]);
+  });
+
   it('logs once after mutating a request', () => {
     const debugSpy = jest.spyOn(console, 'debug').mockImplementation(() => undefined);
     const request = makeRequest([

@@ -1,9 +1,30 @@
-import { ReasoningDetailType } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
+import { ReasoningFormat } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/format';
+import {
+  ReasoningDetailType,
+  type ReasoningDetailUnion,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
 import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
 import type {
   MessageWithReasoning,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+
+// Vercel streams MiniMax reasoning as `anthropic-claude-v1` with MiniMax's own signature, a hex
+// SHA-256. Anthropic signatures are long base64, so a hex one comes from another model, and
+// Anthropic rejects it with "Invalid `signature` in `thinking` block".
+const FOREIGN_ANTHROPIC_SIGNATURE = /^[0-9a-f]{64}$/i;
+
+// Reasoning another model produced earlier in the session, for example after Auto switched models.
+function isForeignReasoning(rd: ReasoningDetailUnion) {
+  if (rd.format && rd.format !== ReasoningFormat.AnthropicClaudeV1) {
+    return true;
+  }
+  return (
+    rd.type === ReasoningDetailType.Text &&
+    !!rd.signature &&
+    FOREIGN_ANTHROPIC_SIGNATURE.test(rd.signature)
+  );
+}
 
 export function fixOpenCodeDuplicateReasoning(
   requestedModel: string,
@@ -30,6 +51,10 @@ export function fixOpenCodeDuplicateReasoning(
       return false;
     };
     msgWithReasoning.reasoning_details = msgWithReasoning.reasoning_details.filter(rd => {
+      if (isClaudeModel(requestedModel) && isForeignReasoning(rd)) {
+        requestMutated = true;
+        return false;
+      }
       if (rd.type === ReasoningDetailType.Encrypted && rd.data) {
         return !isDuplicate(encryptedDataSet, rd.data);
       }

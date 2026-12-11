@@ -323,6 +323,7 @@ export async function applyProviderSpecificLogic({
     if (isClaudeModel(modelFamilyId)) {
       // Workaround for older clients corrupting Claude reasoning, resulting in:
       // `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified
+      // It also drops reasoning other models produced, which Claude rejects as an invalid signature.
       fixOpenCodeDuplicateReasoning(modelFamilyId, requestToMutate.body, taskId ?? undefined);
     }
   }

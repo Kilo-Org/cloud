@@ -378,6 +378,27 @@ describe('organizations settings trpc router', () => {
       expect((await policyRow()).settings).not.toHaveProperty('localSessionSync');
       expect(await auditRows()).toEqual([]);
     });
+
+    it('repairs an explicit JSON null stored in localSessionSync when saving allow', async () => {
+      await db.execute(
+        sql`UPDATE organizations SET settings = jsonb_set(settings, '{localSessionSync}', 'null'::jsonb) WHERE id = ${organizationId}`
+      );
+      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
+        .settings;
+      await expect(
+        updateLocalSessionSync({ organizationId, localSessionSync: 'allow' })
+      ).resolves.toEqual({ localSessionSync: 'allow' });
+      const repaired = await policyRow();
+      expect(repaired.settings).toEqual({ data_collection: 'deny', localSessionSync: 'allow' });
+      expect(await auditRows()).toEqual([
+        {
+          action: 'organization.settings.change',
+          actor: owner.id,
+          message: 'Local v2 session sync: allowed',
+          transactionId: repaired.transactionId,
+        },
+      ]);
+    });
   });
 
   describe('updateAllowLists procedure', () => {

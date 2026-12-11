@@ -1302,7 +1302,11 @@ export const organizationsSettingsRouter = createTRPCRouter({
             if (organization.deleted_at) {
               throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
             }
-            if ((organization.settings.localSessionSync ?? 'allow') === localSessionSync) {
+            const current =
+              organization.settings.localSessionSync === undefined
+                ? 'allow'
+                : organization.settings.localSessionSync;
+            if (current === localSessionSync) {
               return organization.settings;
             }
             await createAuditLog({

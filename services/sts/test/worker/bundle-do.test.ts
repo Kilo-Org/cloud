@@ -1717,9 +1717,9 @@ describe('bundle delivered key index (B2-M01)', () => {
       for (let i = 0; i < 250; i += 1) {
         await log.appendBundleDelivery('sts:staging:bundle:o11y', empty, state.storage.kv);
       }
-      // Verify directly that backfillDeliveredKeys only reads the 1 legacy row (seq 1) and jumps
-      // over all 505 live-indexed rows without scanning them.
-      let rowsRead = 0;
+      // Verify directly via SQLite's cursor.rowsRead that backfillDeliveredKeys scans only the
+      // 1 legacy row (seq 1) rather than walking the 505 live-indexed suffix rows.
+      const scanCursors: Array<{ rowsRead: number }> = [];
       const origExec = state.storage.sql.exec.bind(state.storage.sql);
       const execSpy = vi.spyOn(state.storage.sql, 'exec').mockImplementation(((
         query: string,
@@ -1727,16 +1727,16 @@ describe('bundle delivered key index (B2-M01)', () => {
       ) => {
         const cursor = origExec(query, ...bindings);
         if (query.startsWith('SELECT seq, event FROM audit_event')) {
-          const rows = [...cursor];
-          rowsRead += rows.length;
-          return rows[Symbol.iterator]() as unknown as ReturnType<typeof origExec>;
+          scanCursors.push(cursor);
         }
         return cursor;
       }) as typeof state.storage.sql.exec);
       try {
         const res = log.backfillDeliveredKeys(state.storage.kv, 500, 1_000);
         expect(res).toEqual({ done: true, checkpoint: 506, indexedKeys: 20 });
-        expect(rowsRead).toBe(1);
+        expect(scanCursors).toHaveLength(1);
+        // 1 legacy row + 1 B-tree range-termination probe at seq 2 (never walking the 505 live rows).
+        expect(scanCursors[0].rowsRead).toBeLessThanOrEqual(2);
       } finally {
         execSpy.mockRestore();
       }

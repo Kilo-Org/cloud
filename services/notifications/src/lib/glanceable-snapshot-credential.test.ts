@@ -55,13 +55,20 @@ const lifetime = () => ({ waitUntil: vi.fn() });
  * a failed read, so every credential case ends with no cards, which keeps the test on the
  * credential.
  */
-async function snapshot(vars: Record<string, unknown>) {
-  const requests: Array<{ url: string; headers: Headers }> = [];
+async function snapshot(
+  vars: Record<string, unknown>,
+  answer: () => Promise<Response> = async () => new Response(null, { status: 503 })
+) {
+  const requests: Array<{ url: string; headers: Headers; signal: AbortSignal | null }> = [];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit) => {
-      requests.push({ url, headers: new Headers(init.headers) });
-      return new Response(null, { status: 503 });
+      requests.push({
+        url,
+        headers: new Headers(init.headers),
+        signal: init.signal ?? null,
+      });
+      return answer();
     })
   );
   const env = {
@@ -250,5 +257,24 @@ describe('the glanceable snapshot credential', () => {
     ).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe('manual');
+  });
+
+  it('bounds the read so the caller keeps its post-response budget', async () => {
+    const { requests } = await snapshot({});
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.signal).toBeInstanceOf(AbortSignal);
+    expect(requests[0]?.signal?.aborted).toBe(false);
+  });
+
+  it('treats a read that outlives the bound as a failed read', async () => {
+    const { result, warn } = await snapshot({}, async () => {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    });
+
+    expect(result).toBeNull();
+    expect(warn).toHaveBeenCalledWith('Glanceable snapshot route request failed', {
+      error: 'TimeoutError',
+    });
   });
 });

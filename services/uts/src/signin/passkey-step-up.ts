@@ -87,9 +87,16 @@ function signInCallbackPath(returnTo: string): string {
 function recoveryPage(deps: SignInDeps, returnTo: string): Response {
   const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
   const adminPath = recoveryAdminPath(returnTo);
-  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent(signInCallbackPath(returnTo))}`;
+  const callbackPath = signInCallbackPath(returnTo);
+  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}`;
   const signInHref = origin === null ? signIn : `${origin}${signIn}`;
-  const pageLabel = adminPath === '/admin/read-proxy' ? 'admin read-proxy' : 'admin secrets';
+  const isDirectAdminPage = callbackPath === adminPath || callbackPath === '/admin/secrets';
+  const pageLabel =
+    adminPath === '/admin/read-proxy'
+      ? 'admin read-proxy'
+      : isDirectAdminPage
+        ? 'admin secrets'
+        : 'admin re-authentication';
   return page(
     'Verify your identity',
     'message',

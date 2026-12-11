@@ -29,15 +29,17 @@ const originalAdminStepUp = process.env.ADMIN_STEP_UP_ENABLED;
 
 function requireFresh(
   credential?: 'session' | 'uts_session' | 'human_bearer',
-  actionClass: SupportActionClass = 'support_write'
+  actionClass: SupportActionClass = 'support_write',
+  utsPasskeyVerifiedAt?: Date | null
 ) {
   return supportStepUpPort.requireFresh({
     userId: 'user-1',
-    action: 'support_write_request',
+    action: actionClass === 'support_read' ? 'support_read_request' : 'support_write_request',
     actionClass,
     organizationId: 'organization-1',
     credential,
     webSessionId: 'session-1',
+    utsPasskeyVerifiedAt,
     route: 'admin.supportAccess.request',
     method: 'mutation',
     surface: 'trpc',
@@ -89,6 +91,17 @@ describe('support step-up adapter', () => {
     );
   });
 
+  test('a UTS browser session with a fresh UTS passkey satisfies support_read without a Web proof, but never support_write', async () => {
+    const verifiedAt = new Date(Date.now() - 60_000);
+    await expect(requireFresh('uts_session', 'support_read', verifiedAt)).resolves.toBeUndefined();
+    expect(mockedEvaluate).not.toHaveBeenCalled();
+
+    mockedEvaluate.mockResolvedValue({ state: { status: 'required' } } as never);
+    expect(await stepUpCode(requireFresh('uts_session', 'support_write', verifiedAt))).toBe(
+      'MFA_REQUIRED'
+    );
+    expect(mockedEvaluate).toHaveBeenCalledTimes(1);
+  });
   test('binds the proof to the organization it acts on', async () => {
     mockedEvaluate.mockResolvedValue({ state: { status: 'required' } } as never);
     await stepUpCode(requireFresh('session'));

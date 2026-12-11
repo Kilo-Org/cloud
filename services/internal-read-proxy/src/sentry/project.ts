@@ -9,7 +9,7 @@ const Email =
   /(?<![\p{L}\p{N}\p{M}._%+-])[\p{L}\p{N}\p{M}._%+-]+(?:@|%40)[\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*/gu;
 const CookieHeader = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
 const CredentialHeader = /\b(?:x-api-key|x-auth-token)[ \t]*[:=][^\r\n;]*/gi;
-const AuthorizationHeader = /\bauthorization[ \t]*:[^\r\n]+/gi;
+const AuthorizationHeader = /\b(?:proxy-)?authorization[ \t]*:[^\r\n]+/gi;
 
 function secretValueEnd(text: string, start: number): number {
   const first = text[start];
@@ -79,7 +79,7 @@ function secretValueEnd(text: string, start: number): number {
 }
 
 const SECRET_KEY_NAMES =
-  'api_key|access_token|refresh_token|client_secret|password|passwd|private_key|secret|token|cookie|set-cookie|authorization|x-api-key|x-auth-token';
+  '[a-z0-9_-]*(?:api_?key|access_?token|refresh_?token|client_?secret|private_?key|auth_?token|password|passwd|secret|token|cookie|set-cookie|proxy-authorization|authorization|x-api-key|x-auth-token)';
 
 function redactQuotedSecrets(text: string): string {
   const key = new RegExp(

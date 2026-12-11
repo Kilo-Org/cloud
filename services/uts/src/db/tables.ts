@@ -846,6 +846,8 @@ export const thirdPartyGrantFamilies = uts.table(
     selectedSsoBrowserSessionId: uuid('selected_sso_browser_session_id'),
     selectedSsoConnection: text('selected_sso_connection'),
     selectedSsoOrganization: text('selected_sso_organization'),
+    /** The WorkOS organization the SSO sign-in behind this grant proved; not the selected one. */
+    ssoOrganizationId: text('sso_organization_id'),
   },
   table => [
     index('third_party_grant_families_account_idx')
@@ -1744,6 +1746,9 @@ export const signInFlows = uts.table(
     workosConnectionId: text('workos_connection_id'),
     workosOrganizationId: text('workos_organization_id'),
     appOrganizationId: uuid('app_organization_id'),
+    exchangeAttempts: smallint('exchange_attempts')
+      .notNull()
+      .default(sql`0`),
   },
   table => [
     index('sign_in_flows_expires_idx').using('btree', table.expiresAt),
@@ -1805,6 +1810,7 @@ export const signInSignupJa4 = uts.table(
       .defaultNow(),
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
     boundAt: timestamp('bound_at', { withTimezone: true, mode: 'string' }),
+    consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'string' }),
   },
   table => [
     index('sign_in_signup_ja4_expires_idx').using('btree', table.expiresAt),
@@ -1915,6 +1921,8 @@ export const browserSessions = uts.table(
     ssoConnectionId: text('sso_connection_id'),
     ssoOrganizationId: text('sso_organization_id'),
     selectedSsoActivation: uuid('selected_sso_activation'),
+    /** The step-up purpose the handle's ceremony proved; no authority on its own. */
+    handleStepUpPurpose: text('handle_step_up_purpose'),
   },
   table => [
     index('browser_sessions_account_idx')
@@ -2312,6 +2320,11 @@ export const networkEmailStartAttestations = uts.table(
       withTimezone: true,
       mode: 'string',
     }).notNull(),
+    /** The rolling 24-hour window; NULL with zero attempts means it has not started. */
+    dayStartedAt: timestamp('day_started_at', { withTimezone: true, mode: 'string' }),
+    dayAttempts: smallint('day_attempts')
+      .notNull()
+      .default(sql`0`),
   },
   table => [
     index('network_email_start_attestations_window_idx').using('btree', table.windowStartedAt),
@@ -2342,6 +2355,29 @@ export const emailStartPlayDecodeBudget = uts.table(
     check(
       'email_start_play_decode_budget_decodes_check',
       sql`((decodes >= 1) AND (decodes <= 5000))`
+    ),
+  ]
+);
+
+/**
+ * The daily Play Integrity decodes one account, or the whole code exchange, may spend (migration
+ * `wave2_audit_schema`). `day` is the Pacific day Google's quota resets on.
+ */
+export const playDecodeBudget = uts.table(
+  'play_decode_budget',
+  {
+    scope: text().notNull(),
+    key: text().notNull(),
+    day: date('day', { mode: 'string' }).notNull(),
+    decodes: integer().notNull(),
+  },
+  table => [
+    index('play_decode_budget_day_idx').using('btree', table.day),
+    primaryKey({ columns: [table.scope, table.key, table.day], name: 'play_decode_budget_pkey' }),
+    check('play_decode_budget_decodes_check', sql`(decodes > 0)`),
+    check(
+      'play_decode_budget_key_check',
+      sql`(((scope = 'account'::text) AND ((length(key) >= 1) AND (length(key) <= 255))) OR ((scope = 'project'::text) AND (key = 'exchange'::text)))`
     ),
   ]
 );
@@ -2528,6 +2564,9 @@ export const workflowGrants = uts.table(
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
     sourceBound: boolean('source_bound').notNull().default(false),
     serverMigration: boolean('server_migration').notNull().default(false),
+    /** The WorkOS connection and organization the SSO sign-in behind this grant proved. */
+    ssoConnectionId: text('sso_connection_id'),
+    ssoOrganizationId: text('sso_organization_id'),
   },
   table => [
     index('workflow_grants_account_idx').using('btree', table.accountId),
@@ -2859,6 +2898,20 @@ export const workspaceSidebarGrants = uts.table(
       sql`(((id = ((parent_binding ->> 'grantId'::text))::uuid) AND (authorization_id = ((parent_binding ->> 'authorizationId'::text))::uuid) AND ((account_id)::text = (parent_binding ->> 'ownerId'::text)) AND (NOT (org_id IS DISTINCT FROM ((parent_binding ->> 'organizationId'::text))::uuid))) IS TRUE)`
     ),
     unique('workspace_sidebar_grants_authorization_id_key').on(table.authorizationId),
+  ]
+);
+
+export const workspaceSidebarGrantRevocations = uts.table(
+  'workspace_sidebar_grant_revocations',
+  {
+    id: uuid().primaryKey().notNull(),
+    parentBinding: jsonb('parent_binding').notNull(),
+  },
+  () => [
+    check(
+      'workspace_sidebar_grant_revocations_parent_binding_check',
+      sql`(jsonb_typeof(parent_binding) = 'object'::text)`
+    ),
   ]
 );
 

@@ -561,7 +561,11 @@ describe('TokenLedgerDO', () => {
 
     // A valid admitted event commits with the confirmation.
     expect(
-      await stub.confirmDispatch({ ...base, nowMs: now + 2000, admittedEvent: admittedFor('user-confirm', tokenId, now + 2000) })
+      await stub.confirmDispatch({
+        ...base,
+        nowMs: now + 2000,
+        admittedEvent: admittedFor('user-confirm', tokenId, now + 2000),
+      })
     ).toEqual({ status: 'ok' });
     expect(await admittedRows(tokenId)).toHaveLength(1);
 

@@ -478,10 +478,8 @@ describe('internal-read-proxy data-plane routing', () => {
       ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, config, shard)),
     ];
     for (const source of sources) {
-      const rows = await runInDurableObject(
-        source,
-        (_instance, state) =>
-          state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event').toArray()
+      const rows = await runInDurableObject(source, (_instance, state) =>
+        state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event').toArray()
       );
       for (const row of rows) {
         const event = AuditEventSchema.parse(JSON.parse(row.event));

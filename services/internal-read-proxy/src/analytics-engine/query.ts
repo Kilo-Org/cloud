@@ -106,18 +106,23 @@ async function executeQuery(
     });
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
-      return encodeRouteOutput(mapUpstreamStatus(response.status, response.headers.get('retry-after')));
+      return encodeRouteOutput(
+        mapUpstreamStatus(response.status, response.headers.get('retry-after'))
+      );
     }
     const bounded = await readBoundedResponse(response, MAX_RESPONSE_BYTES, deadlineMs);
     if (signal.aborted || Date.now() >= deadlineMs) return encodeRouteOutput({ status: 'timeout' });
     if (!bounded.ok) {
-      return encodeRouteOutput(bounded.kind === 'unavailable' ? UPSTREAM_UNAVAILABLE : { status: bounded.kind });
+      return encodeRouteOutput(
+        bounded.kind === 'unavailable' ? UPSTREAM_UNAVAILABLE : { status: bounded.kind }
+      );
     }
     const raw: unknown = JSON.parse(decoder.decode(bounded.bytes));
     const parsed = UpstreamResultSchema.safeParse(raw);
     if (!parsed.success) return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
     const { meta, data } = parsed.data;
-    if (new Set(meta.map(column => column.name)).size !== meta.length) return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
+    if (new Set(meta.map(column => column.name)).size !== meta.length)
+      return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
     const catalogColumn = body.query.kind === 'catalog' ? meta[0] : undefined;
     if (body.query.kind === 'catalog' && (meta.length !== 1 || catalogColumn === undefined)) {
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
@@ -130,7 +135,8 @@ async function executeQuery(
     for (const record of data) {
       if (catalogColumn !== undefined && !isAllowedAeDataset(record[catalogColumn.name])) continue;
       if (++visibleRows > maxRows) break;
-      if (!meta.every(column => Object.hasOwn(record, column.name))) return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
+      if (!meta.every(column => Object.hasOwn(record, column.name)))
+        return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
       const row = meta.map(({ name }) => redactAeField(name, record[name]));
       rowBytes += bytesOf(row);
       if (rowBytes > MAX_RESPONSE_BYTES) return encodeRouteOutput({ status: 'response_too_large' });

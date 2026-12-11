@@ -59,9 +59,7 @@ async function mintStsToken(
     : stsServiceTokenFrom(localIssuer, grant);
 }
 
-async function mintUtsStaffToken(
-  session: RequestSessionMintSession | undefined
-): Promise<string> {
+async function mintUtsStaffToken(session: RequestSessionMintSession | undefined): Promise<string> {
   if (!session || session.generation === null || session.reservationLive) {
     throw new InternalReadProxyStepUpRequiredError();
   }

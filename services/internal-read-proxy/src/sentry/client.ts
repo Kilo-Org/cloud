@@ -77,7 +77,10 @@ export async function connectSentry<Payload>(
         signal,
       });
     } catch {
-      return encodeRouteOutput(signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
+      return encodeRouteOutput(
+        signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
+        SENTRY_MAX_BYTES
+      );
     }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
@@ -90,7 +93,10 @@ export async function connectSentry<Payload>(
     const read = await readBoundedResponse(response, SENTRY_MAX_BYTES, startedAt + timeoutMs);
     if (!read.ok) {
       if (read.kind === 'unavailable') {
-        return encodeRouteOutput(signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
+        return encodeRouteOutput(
+          signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
+          SENTRY_MAX_BYTES
+        );
       }
       return encodeRouteOutput({ status: read.kind }, SENTRY_MAX_BYTES);
     }

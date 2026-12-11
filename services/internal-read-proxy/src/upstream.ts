@@ -56,9 +56,7 @@ export async function readRequiredProxySecret(
   env: Env,
   name: InternalReadProxySecretName,
   ctx?: SecretsExecutionContext
-): Promise<
-  { ok: true; value: string } | { ok: false; refusal: InternalReadProxyServiceError }
-> {
+): Promise<{ ok: true; value: string } | { ok: false; refusal: InternalReadProxyServiceError }> {
   let value: string | null;
   try {
     value = await readProxySecret(env, name, ctx);

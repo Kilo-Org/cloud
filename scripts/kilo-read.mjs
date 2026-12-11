@@ -307,9 +307,7 @@ export function writeTabularResult(body, opts, stdout) {
   if (opts.format === 'json') {
     stdout.write(`${JSON.stringify(body, null, 2)}\n`);
   } else if (opts.format === 'csv') {
-    stdout.write(
-      `${formatCsv(body.columns, body.rows, { sanitize: Boolean(stdout.isTTY) })}\n`
-    );
+    stdout.write(`${formatCsv(body.columns, body.rows, { sanitize: Boolean(stdout.isTTY) })}\n`);
   } else {
     stdout.write(`${formatTable(body.columns, body.rows)}\n`);
   }

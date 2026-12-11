@@ -288,8 +288,7 @@ function bundleWith(secret: string | null): BundleResult {
     etag: '"0123456789abcdef"',
     stale: false,
     fetchedAt: new Date().toISOString(),
-    secrets:
-      secret === null ? {} : { IRP_AXIOM_QUERY_TOKEN: { value: secret, version: 1 } },
+    secrets: secret === null ? {} : { IRP_AXIOM_QUERY_TOKEN: { value: secret, version: 1 } },
     missing: secret === null ? ['IRP_AXIOM_QUERY_TOKEN'] : [],
   };
 }
@@ -306,10 +305,16 @@ describe('readRequiredProxySecret', () => {
       },
     });
     expect(
-      await readRequiredProxySecret(withBundle(async () => bundleWith('axiom-secret')), 'IRP_AXIOM_QUERY_TOKEN')
+      await readRequiredProxySecret(
+        withBundle(async () => bundleWith('axiom-secret')),
+        'IRP_AXIOM_QUERY_TOKEN'
+      )
     ).toEqual({ ok: true, value: 'axiom-secret' });
     expect(
-      await readRequiredProxySecret(withBundle(async () => bundleWith(null)), 'IRP_AXIOM_QUERY_TOKEN')
+      await readRequiredProxySecret(
+        withBundle(async () => bundleWith(null)),
+        'IRP_AXIOM_QUERY_TOKEN'
+      )
     ).toEqual({ ok: false, refusal: { status: 'not_configured' } });
     expect(
       await readRequiredProxySecret(
@@ -374,7 +379,13 @@ describe('fetchWebEligibility', () => {
       Response.json({ status: 'eligible', permissionGeneration: 1 })
     );
     expect(
-      await fetchWebEligibility({ ...env, STS: undefined }, config, 'subject-1', waitUntil, webFetch)
+      await fetchWebEligibility(
+        { ...env, STS: undefined },
+        config,
+        'subject-1',
+        waitUntil,
+        webFetch
+      )
     ).toEqual({ ok: false, retryAfterSeconds: 30 });
     const mintTokens = vi.fn(async () => {
       throw new Error('aborted signal must not mint');

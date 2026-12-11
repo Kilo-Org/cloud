@@ -106,10 +106,7 @@ const R2_COMMANDS = {
           throw new Error(`Unknown option for r2 ${operation}: --${flag}`);
         }
       }
-      if (
-        positionals.length !== (operation === 'ls' ? 2 : 3) ||
-        positionals.some(arg => !arg)
-      ) {
+      if (positionals.length !== (operation === 'ls' ? 2 : 3) || positionals.some(arg => !arg)) {
         throw new Error(
           operation === 'ls' ? 'A bucket is required.' : 'A bucket and key are required.'
         );

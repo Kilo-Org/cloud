@@ -7,7 +7,12 @@ import {
   type InternalReadProxyR2Bucket,
   type InternalReadProxyOperation,
 } from '@kilocode/sts-contracts';
-import { encodeRouteOutput, type ProxyRoute, type ProxyRouteDefinition, type RouteResult } from '../routes';
+import {
+  encodeRouteOutput,
+  type ProxyRoute,
+  type ProxyRouteDefinition,
+  type RouteResult,
+} from '../routes';
 import { sha256Hex } from '../token-ledger';
 import { DEFAULT_R2_LIST_LIMIT, MAX_R2_LIST_BYTES, connectR2, type R2Client } from './client';
 

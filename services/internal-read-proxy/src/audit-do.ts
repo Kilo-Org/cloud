@@ -1,7 +1,4 @@
-import {
-  INTERNAL_READ_PROXY_AUDIT_STREAMS,
-  type AuditEvent,
-} from '@kilocode/sts-contracts';
+import { INTERNAL_READ_PROXY_AUDIT_STREAMS, type AuditEvent } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';

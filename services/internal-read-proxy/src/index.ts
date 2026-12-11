@@ -392,11 +392,13 @@ export async function handleRequest(
       // failing ledger does not stop the search, but `not_found` is only certain when none failed.
       const results = await fanOutLedgers(
         targetServices(parsed.data.service),
-        async (
-          service
-        ): Promise<InternalReadProxyManageResult | null> => {
+        async (service): Promise<InternalReadProxyManageResult | null> => {
           try {
-            return await tokenLedgerStub(env, config, service).revoke({ subject, tokenId, service });
+            return await tokenLedgerStub(env, config, service).revoke({
+              subject,
+              tokenId,
+              service,
+            });
           } catch {
             return null;
           }

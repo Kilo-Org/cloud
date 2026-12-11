@@ -620,12 +620,10 @@ describe('R2 read proxy', () => {
     const config = readConfig(env);
     const events: AuditEvent[] = [];
     // Admitted events commit in the ledger outbox.
-    const rows = await runInDurableObject(
-      tokenLedgerStub(env, config, 'r2'),
-      (_instance, state) =>
-        state.storage.sql
-          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
-          .toArray()
+    const rows = await runInDurableObject(tokenLedgerStub(env, config, 'r2'), (_instance, state) =>
+      state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+        .toArray()
     );
     for (const row of rows) {
       const parsed = JSON.parse(row.event) as AuditEvent;

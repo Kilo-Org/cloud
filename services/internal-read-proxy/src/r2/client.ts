@@ -174,7 +174,8 @@ export class R2Client {
         const size = parseByteCount(response.headers.get('content-length'));
         const etag = response.headers.get('etag');
         const uploaded = Date.parse(response.headers.get('last-modified') ?? '');
-        if (!Number.isFinite(size) || !etag || !Number.isFinite(uploaded)) return UPSTREAM_UNAVAILABLE;
+        if (!Number.isFinite(size) || !etag || !Number.isFinite(uploaded))
+          return UPSTREAM_UNAVAILABLE;
         return {
           status: 'ok' as const,
           bucket: body.bucket,

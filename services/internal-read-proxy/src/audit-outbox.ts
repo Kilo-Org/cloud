@@ -40,10 +40,7 @@ export class AuditOutbox {
    * atomically. Throws on an invalid or oversized event.
    */
   appendSync(event: AuditEvent): void {
-    if (
-      !AuditEventSchema.safeParse(event).success ||
-      !isInternalReadProxyAuditEvent(event)
-    ) {
+    if (!AuditEventSchema.safeParse(event).success || !isInternalReadProxyAuditEvent(event)) {
       throw new Error('audit event failed internal-read-proxy stream schema validation');
     }
     if (new TextEncoder().encode(JSON.stringify(event)).byteLength >= 50_000) {

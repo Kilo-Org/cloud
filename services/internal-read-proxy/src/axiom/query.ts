@@ -160,8 +160,10 @@ async function executeAxiomApl({
   if (table === undefined) return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
   const hasSelectedTableProvenance =
     Boolean(datasetNames?.length) || Boolean(table.sources?.length);
-  if (!hasSelectedTableProvenance) return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
-  if (datasetNames?.some(name => !query.datasets.includes(name))) return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+  if (!hasSelectedTableProvenance)
+    return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+  if (datasetNames?.some(name => !query.datasets.includes(name)))
+    return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
   for (const { sources } of tables) {
     if (!sources?.length) continue;
     if (sources.some(({ name }) => !query.datasets.includes(name))) {
@@ -216,7 +218,9 @@ async function executeAxiomApl({
     },
     MAX_RESPONSE_BYTES
   );
-  return Date.now() >= deadlineMs ? encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES) : result;
+  return Date.now() >= deadlineMs
+    ? encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES)
+    : result;
 }
 
 export const axiomAplRoute: ProxyRouteDefinition<'axiom', PreparedRequest> = {

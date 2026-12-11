@@ -411,10 +411,14 @@ test('writeTabularResult writes json, csv, and table with TTY sanitize and a val
     writeTabularResult(body, { format: 'json' }, { write: chunk => json.push(String(chunk)) });
     assert.deepEqual(JSON.parse(json.join('')), body);
     const csv = [];
-    writeTabularResult(body, { format: 'csv' }, {
-      isTTY: true,
-      write: chunk => csv.push(String(chunk)),
-    });
+    writeTabularResult(
+      body,
+      { format: 'csv' },
+      {
+        isTTY: true,
+        write: chunk => csv.push(String(chunk)),
+      }
+    );
     assert.ok(!csv.join('').includes('\u001b'));
     assert.ok(csv.join('').includes('red'));
     const table = [];
@@ -459,10 +463,7 @@ test('login auto-detects the service and warns about a shadowing env var without
       input: `${axiomTok}\n`,
     });
     assert.equal(mismatched.status, 1);
-    assert.match(
-      mismatched.stderr,
-      /holds a "axiom" token, but this command needs a "db" token/
-    );
+    assert.match(mismatched.stderr, /holds a "axiom" token, but this command needs a "db" token/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

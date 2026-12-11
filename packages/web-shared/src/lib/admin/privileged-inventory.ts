@@ -1042,10 +1042,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       },
       { snippet: 'eq(kilocode_users.is_admin,true)', use: 'target_metadata' },
       { snippet: 'isAdmin:user.is_admin', use: 'target_metadata' },
-      {
-        snippet: 'if(!currentUser||isBlockedAccount(currentUser)||!currentUser.is_admin)',
-        use: 'prefilter',
-      },
       { snippet: 'eq(kilocode_users.is_admin,true)', use: 'target_metadata' },
       { snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' },
       { snippet: 'if(!input.isAdmin&&actorId===targetId)', use: 'target_metadata' },

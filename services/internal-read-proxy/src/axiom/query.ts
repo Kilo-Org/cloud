@@ -203,8 +203,7 @@ export const axiomAplRoute: ProxyRouteDefinition<'axiom', PreparedRequest> = {
       requestSha256: await sha256Hex(apl),
       requestLength: apl.length,
       requestPreview: (
-        `datasets=[${query.datasets.join(',')}] ${timeRange}` +
-        redactLiteralPreview(query.preview)
+        `datasets=[${query.datasets.join(',')}] ${timeRange}` + redactLiteralPreview(query.preview)
       ).slice(0, INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS),
       target: query.target,
     };

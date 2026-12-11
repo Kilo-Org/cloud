@@ -2358,6 +2358,24 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       ).toEqual(['web']);
     }
   });
+
+  it('grants internal-read-proxy only its read-only upstream credentials, in production only', () => {
+    const production = policyIndex.get('production', 'internal-read-proxy');
+    expect(production?.identity).toEqual({ kind: 'worker-binding' });
+    expect([...(production?.audiences ?? [])].sort()).toEqual(['web']);
+    expect([...(production?.scopes ?? [])].sort()).toEqual([
+      STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope,
+    ]);
+    expect([...(production?.secrets ?? [])].sort()).toEqual([
+      'IRP_AXIOM_QUERY_TOKEN',
+      'IRP_CF_AE_READ_TOKEN',
+      'IRP_R2_ACCESS_KEY_ID',
+      'IRP_R2_SECRET_ACCESS_KEY',
+      'IRP_SENTRY_READ_TOKEN',
+    ]);
+    expect(production?.dynamic).toEqual([]);
+    expect(policyIndex.get('development', 'internal-read-proxy')).toBeNull();
+  });
 });
 
 describe('AI Attribution admin grants of the shipped web policy', () => {

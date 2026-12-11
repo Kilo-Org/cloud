@@ -1,6 +1,13 @@
 'use client';
 
 import { useState } from 'react';
+import {
+  INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE,
+  INTERNAL_READ_PROXY_SERVICE_LABELS,
+  INTERNAL_READ_PROXY_SERVICES,
+  InternalReadProxyServiceSchema,
+  type InternalReadProxyService,
+} from '@kilocode/sts-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, Check, KeyRound, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -37,6 +44,13 @@ import {
 } from '@/components/ui/table';
 
 type TtlDays = 1 | 7 | 30;
+type RevealedToken = { token: string; service: InternalReadProxyService };
+
+// Token-free quickstart commands: each prompts with no-echo TTY input so the bearer never enters
+// shell history. Every enabled service needs one.
+const CLI_QUICKSTART: Readonly<Record<InternalReadProxyService, string>> = {
+  db: 'node scripts/kilo-read.mjs login --service db && node scripts/kilo-read.mjs sql "SELECT count(*) FROM kilocode_users"',
+};
 
 function formatIso(iso: string | null): string {
   if (iso === null) return 'Never';
@@ -51,7 +65,8 @@ export default function AdminReadProxyPage() {
   const [mintOpen, setMintOpen] = useState(false);
   const [label, setLabel] = useState('');
   const [ttlDays, setTtlDays] = useState<TtlDays>(7);
-  const [revealedToken, setRevealedToken] = useState<string | null>(null);
+  const [service, setService] = useState<InternalReadProxyService>('db');
+  const [revealed, setRevealed] = useState<RevealedToken | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [clipboardError, setClipboardError] = useState<string | null>(null);
@@ -60,25 +75,25 @@ export default function AdminReadProxyPage() {
   const canUse = permissions.isPermissionResolved && permissions.canUseInternalReadProxy;
 
   const { data, isLoading, isSuccess, isError, error, refetch, isFetching } = useQuery({
-    ...trpc.admin.readProxy.listTokens.queryOptions({ service: 'db' }),
+    ...trpc.admin.readProxy.listTokens.queryOptions(),
     enabled: canUse,
     retry: false,
   });
   const invalidate = () => {
     void queryClient.invalidateQueries({
-      queryKey: trpc.admin.readProxy.listTokens.queryKey({ service: 'db' }),
+      queryKey: trpc.admin.readProxy.listTokens.queryKey(),
     });
   };
 
   const mintMutation = useMutation(
     trpc.admin.readProxy.mintToken.mutationOptions({
-      onSuccess: result => {
+      onSuccess: (result, variables) => {
         setMutationStepUpRequired(false);
         invalidate();
         setMintOpen(false);
         setLabel('');
         setTtlDays(7);
-        setRevealedToken(result.token);
+        setRevealed({ token: result.token, service: variables.service ?? 'db' });
         setCopiedToken(false);
         setCopiedCmd(false);
         setClipboardError(null);
@@ -158,10 +173,17 @@ export default function AdminReadProxyPage() {
   const activeTokens = allTokens.filter(
     t => t.revokedAt === null && new Date(t.expiresAt).getTime() > nowMs
   );
-
-  // Token-free quickstart command: prompts with no-echo TTY input so the bearer never enters shell history.
-  const cliSnippet =
-    'node scripts/kilo-read.mjs login --service db && node scripts/kilo-read.mjs sql "SELECT count(*) FROM kilocode_users"';
+  // The cap is per service: a full `db` quota never blocks minting for another service.
+  const activeCountFor = (target: InternalReadProxyService) =>
+    activeTokens.filter(t => t.service === target).length;
+  const selectedAtCap = activeCountFor(service) >= INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE;
+  const everyServiceAtCap = INTERNAL_READ_PROXY_SERVICES.every(
+    target => activeCountFor(target) >= INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE
+  );
+  const mintCountLabel = isSuccess
+    ? `${service} ${activeCountFor(service)}/${INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE}`
+    : '…';
+  const cliSnippet = revealed === null ? '' : CLI_QUICKSTART[revealed.service];
 
   return (
     <div className="p-6 max-w-5xl space-y-6">
@@ -190,10 +212,10 @@ export default function AdminReadProxyPage() {
           <Button
             size="sm"
             onClick={() => setMintOpen(true)}
-            disabled={!isSuccess || isStepUpError || activeTokens.length >= 2}
+            disabled={!isSuccess || isStepUpError || everyServiceAtCap}
           >
             <Plus className="h-4 w-4 mr-2" />
-            Mint Token ({isSuccess ? `${activeTokens.length}/2` : '…'})
+            Mint Token ({mintCountLabel})
           </Button>
         </div>
       </div>
@@ -224,12 +246,11 @@ export default function AdminReadProxyPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">
-            Your Read Proxy Tokens (PostgreSQL Read Replica)
-          </CardTitle>
+          <CardTitle className="text-base">Your Read Proxy Tokens</CardTitle>
           <CardDescription>
-            Up to 2 active tokens per service. Tokens expire automatically and are immediately
-            invalidated on revocation, admin demotion, or account block.
+            Up to {INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE} active tokens per service. Tokens
+            expire automatically and are immediately invalidated on revocation, admin demotion, or
+            account block.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -251,7 +272,7 @@ export default function AdminReadProxyPage() {
           ) : isSuccess && allTokens.length === 0 ? (
             <div className="py-8 text-center space-y-3">
               <p className="text-sm text-muted-foreground">
-                No tokens minted yet. Mint a 7-day read-replica token to start querying via{' '}
+                No tokens minted yet. Mint a 7-day token to start querying via{' '}
                 <code>scripts/kilo-read.mjs</code>.
               </p>
               <Button size="sm" onClick={() => setMintOpen(true)} disabled={isStepUpError}>
@@ -280,7 +301,12 @@ export default function AdminReadProxyPage() {
                     <TableRow key={token.tokenId}>
                       <TableCell className="font-medium">{token.name}</TableCell>
                       <TableCell>
-                        <Badge variant="outline">{token.service}</Badge>
+                        <Badge
+                          variant="outline"
+                          title={INTERNAL_READ_PROXY_SERVICE_LABELS[token.service]}
+                        >
+                          {token.service}
+                        </Badge>
                       </TableCell>
                       <TableCell className="font-mono text-xs">…{token.lastFour}</TableCell>
                       <TableCell>
@@ -300,7 +326,15 @@ export default function AdminReadProxyPage() {
                             variant="destructive"
                             size="sm"
                             disabled={revokeMutation.isPending}
-                            onClick={() => revokeMutation.mutate({ tokenId: token.tokenId })}
+                            onClick={() =>
+                              // A `db` revoke omits `service`, so it stays valid for a Worker
+                              // that predates the optional field during rollout.
+                              revokeMutation.mutate(
+                                token.service === 'db'
+                                  ? { tokenId: token.tokenId }
+                                  : { tokenId: token.tokenId, service: token.service }
+                              )
+                            }
                           >
                             <Trash2 className="h-3.5 w-3.5 mr-1" />
                             Revoke
@@ -327,20 +361,31 @@ export default function AdminReadProxyPage() {
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
               <Label>Service</Label>
-              <Select value="db" disabled>
+              <Select
+                value={service}
+                onValueChange={value => {
+                  const parsed = InternalReadProxyServiceSchema.safeParse(value);
+                  if (parsed.success) setService(parsed.data);
+                }}
+                disabled={INTERNAL_READ_PROXY_SERVICES.length <= 1}
+              >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="db">db — Application Read Replica (PostgreSQL)</SelectItem>
-                  <SelectItem value="axiom" disabled>
-                    axiom — Coming soon
-                  </SelectItem>
-                  <SelectItem value="posthog" disabled>
-                    posthog — Coming soon
-                  </SelectItem>
+                  {INTERNAL_READ_PROXY_SERVICES.map(option => (
+                    <SelectItem key={option} value={option}>
+                      {option} — {INTERNAL_READ_PROXY_SERVICE_LABELS[option]}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
+              {selectedAtCap && (
+                <p className="text-xs text-destructive">
+                  {INTERNAL_READ_PROXY_SERVICE_LABELS[service]} already has{' '}
+                  {INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE} active tokens. Revoke one first.
+                </p>
+              )}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="token-label">Label</Label>
@@ -371,10 +416,10 @@ export default function AdminReadProxyPage() {
               Cancel
             </Button>
             <Button
-              disabled={label.trim().length === 0 || mintMutation.isPending}
+              disabled={label.trim().length === 0 || selectedAtCap || mintMutation.isPending}
               onClick={() =>
                 mintMutation.mutate({
-                  service: 'db',
+                  service,
                   name: label.trim(),
                   ttlDays,
                 })
@@ -387,10 +432,10 @@ export default function AdminReadProxyPage() {
       </Dialog>
 
       <Dialog
-        open={revealedToken !== null}
+        open={revealed !== null}
         onOpenChange={open => {
           if (!open) {
-            setRevealedToken(null);
+            setRevealed(null);
             mintMutation.reset();
           }
         }}
@@ -403,7 +448,7 @@ export default function AdminReadProxyPage() {
               0600) rather than committing it to code or shell history.
             </DialogDescription>
           </DialogHeader>
-          {revealedToken && (
+          {revealed && (
             <div className="space-y-4">
               {clipboardError && (
                 <p className="text-xs text-destructive font-medium">{clipboardError}</p>
@@ -411,11 +456,11 @@ export default function AdminReadProxyPage() {
               <div className="space-y-1.5">
                 <Label>Bearer Token</Label>
                 <div className="flex gap-2">
-                  <Input readOnly value={revealedToken} className="font-mono text-xs" />
+                  <Input readOnly value={revealed.token} className="font-mono text-xs" />
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => void copyToClipboard(revealedToken, 'token')}
+                    onClick={() => void copyToClipboard(revealed.token, 'token')}
                   >
                     {copiedToken ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                   </Button>
@@ -439,7 +484,7 @@ export default function AdminReadProxyPage() {
           <DialogFooter>
             <Button
               onClick={() => {
-                setRevealedToken(null);
+                setRevealed(null);
                 mintMutation.reset();
               }}
             >

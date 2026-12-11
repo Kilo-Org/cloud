@@ -20,16 +20,42 @@ import { pathToFileURL } from 'node:url';
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
 const LOCAL_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
-const SUPPORTED_SERVICES = new Set(['db']);
-const TOKEN_PATTERN = /^kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]{43,}$/;
+// Mirrors `INTERNAL_READ_PROXY_KNOWN_SERVICES` in `packages/sts-contracts`.
+const SUPPORTED_SERVICES = ['db', 'axiom', 'sentry', 'r2', 'analytics-engine'];
+const TOKEN_PATTERN = new RegExp(`^kilo_irp_(${SUPPORTED_SERVICES.join('|')})_[A-Za-z0-9_-]{43}$`);
 
 export function validateService(service) {
-  if (!SUPPORTED_SERVICES.has(service)) {
+  if (!SUPPORTED_SERVICES.includes(service)) {
     throw new Error(
-      `Unsupported service "${service}". Supported services: ${[...SUPPORTED_SERVICES].join(', ')}.`
+      `Unsupported service "${service}". Supported services: ${SUPPORTED_SERVICES.join(', ')}.`
     );
   }
   return service;
+}
+
+/**
+ * The environment variables a service's token is read from, most specific first:
+ * `KILO_READ_<SERVICE>_TOKEN` (`KILO_READ_LOCAL_<SERVICE>_TOKEN` for loopback origins). `db`
+ * predates per-service tokens, so `KILO_READ_TOKEN` / `KILO_READ_LOCAL_TOKEN` still serve it.
+ */
+export function tokenEnvVars(service, scope = 'prod') {
+  const prefix = scope === 'local' ? 'KILO_READ_LOCAL' : 'KILO_READ';
+  const suffix = validateService(service).toUpperCase().replaceAll('-', '_');
+  const vars = [`${prefix}_${suffix}_TOKEN`];
+  if (service === 'db') vars.push(`${prefix}_TOKEN`);
+  return vars;
+}
+
+/** Refuses any token that is not a well-formed `kilo_irp_<service>_` token for `service`. */
+function assertTokenForService(token, service, source) {
+  if (token.startsWith(`kilo_irp_${service}_`) && TOKEN_PATTERN.test(token)) return token;
+  const other = SUPPORTED_SERVICES.find(candidate => token.startsWith(`kilo_irp_${candidate}_`));
+  if (other !== undefined && other !== service) {
+    throw new Error(
+      `${source} holds a "${other}" token, but this command needs a "${service}" token. Run "kilo-read login --service ${service}".`
+    );
+  }
+  throw new Error(`${source} does not hold a valid kilo_irp_${service}_<token> token.`);
 }
 
 export function validateOrigin(rawOrigin) {
@@ -108,9 +134,10 @@ export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = pr
   const { scope } = validateOrigin(origin);
   // Keep production and local loopback environment overrides strictly isolated so an exported
   // production KILO_READ_TOKEN is never sent to a loopback listener.
-  const envVar = scope === 'local' ? 'KILO_READ_LOCAL_TOKEN' : 'KILO_READ_TOKEN';
-  const fromEnv = (env[envVar] || '').trim();
-  if (fromEnv) return fromEnv;
+  for (const envVar of tokenEnvVars(safeService, scope)) {
+    const fromEnv = (env[envVar] || '').trim();
+    if (fromEnv) return assertTokenForService(fromEnv, safeService, envVar);
+  }
   const file = configPath(safeService, scope);
   if (existsSync(file)) {
     const dir = dirname(file);
@@ -120,12 +147,14 @@ export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = pr
     const noFollow = constants.O_NOFOLLOW ?? 0;
     const nonBlock = constants.O_NONBLOCK ?? 0;
     const fd = openSync(file, constants.O_RDONLY | noFollow | nonBlock);
+    let stored;
     try {
       assertPrivateStat(fstatSync(fd), file, { isDir: false });
-      return readFileSync(fd, 'utf8').trim();
+      stored = readFileSync(fd, 'utf8').trim();
     } finally {
       closeSync(fd);
     }
+    return stored ? assertTokenForService(stored, safeService, file) : '';
   }
   return '';
 }
@@ -133,10 +162,7 @@ export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = pr
 export function saveToken(token, { service = 'db', origin = DEFAULT_ORIGIN } = {}) {
   const safeService = validateService(service);
   const { scope } = validateOrigin(origin);
-  const trimmed = token.trim();
-  if (!TOKEN_PATTERN.test(trimmed)) {
-    throw new Error('Invalid token format. Expected kilo_irp_<service>_<token>.');
-  }
+  const trimmed = assertTokenForService(token.trim(), safeService, 'The pasted token');
   const file = configPath(safeService, scope);
   const dir = dirname(file);
   const parent = dirname(dir);
@@ -171,11 +197,19 @@ export function saveToken(token, { service = 'db', origin = DEFAULT_ORIGIN } = {
   renameSync(tmpFile, file);
   return file;
 }
-const ANSI_ESCAPE_RE =
-  /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;
-const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-const FORMULA_TRIGGER_RE = /^[\s\u0000-\u001f]*[=+\-@]/;
-
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+const C0_RANGE = `${String.fromCharCode(0x00)}-${String.fromCharCode(0x1f)}`;
+const C1_RANGE = `${String.fromCharCode(0x7f)}-${String.fromCharCode(0x9f)}`;
+const ANSI_ESCAPE_RE = new RegExp(
+  `${ESC}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|[@-Z\\\\-_])`,
+  'g'
+);
+const CONTROL_CHARS_RE = new RegExp(
+  `[${C0_RANGE}${C1_RANGE}\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]`,
+  'g'
+);
+const FORMULA_TRIGGER_RE = new RegExp(`^[\\s${C0_RANGE}]*[=+\\-@]`);
 export function formatCsvCell(value) {
   if (value === null || value === undefined) return '';
   // Preserve real numeric values (including negative numbers like -42) without formula prefixing.
@@ -229,18 +263,19 @@ export function parseCliArgs(argv) {
   const args = [...argv];
   const command = args.shift();
   const opts = {
-    service: 'db',
+    // Unset unless `--service` is given: `login` defaults to `db`, data commands use their own.
+    service: undefined,
     format: 'table',
     origin: (process.env.KILO_READ_ORIGIN || DEFAULT_ORIGIN).replace(/\/+$/, ''),
     params: [],
     maxRows: undefined,
     timeoutMs: undefined,
     file: undefined,
-    sqlParts: [],
+    positional: [],
   };
   while (args.length > 0) {
     const arg = args.shift();
-    if (arg === '--service') opts.service = args.shift() ?? 'db';
+    if (arg === '--service') opts.service = args.shift();
     else if (arg === '--json') opts.format = 'json';
     else if (arg === '--csv') opts.format = 'csv';
     else if (arg === '--table') opts.format = 'table';
@@ -249,7 +284,7 @@ export function parseCliArgs(argv) {
     else if (arg === '--max-rows') opts.maxRows = Number(args.shift());
     else if (arg === '--timeout-ms') opts.timeoutMs = Number(args.shift());
     else if (arg === '-f' || arg === '--file') opts.file = args.shift();
-    else opts.sqlParts.push(arg);
+    else opts.positional.push(arg);
   }
   return { command, opts };
 }
@@ -311,89 +346,129 @@ async function readHiddenTty(promptText) {
 
 async function runLogin(opts) {
   const { origin } = validateOrigin(opts.origin);
+  const service = validateService(opts.service ?? 'db');
   let token = '';
   if (!process.stdin.isTTY) {
     token = (await readStdin()).trim();
   } else {
-    token = await readHiddenTty(`Paste internal-read-proxy token (${opts.service}, hidden): `);
+    token = await readHiddenTty(`Paste internal-read-proxy token (${service}, hidden): `);
   }
-  const saved = saveToken(token, { service: opts.service, origin });
-  process.stderr.write(`Saved ${opts.service} token for ${origin} to ${saved} (mode 0600).\n`);
+  const saved = saveToken(token, { service, origin });
+  process.stderr.write(`Saved ${service} token for ${origin} to ${saved} (mode 0600).\n`);
 }
 
-async function runQuery(kind, opts, fetchImpl = fetch) {
-  const { origin, scope } = validateOrigin(opts.origin);
-  const token = resolveToken({ service: opts.service, origin });
-  if (!token) {
-    const envVar = scope === 'local' ? 'KILO_READ_LOCAL_TOKEN' : 'KILO_READ_TOKEN';
-    throw new Error(
-      `No token found for service "${opts.service}" at ${origin}. Run "kilo-read login --service ${opts.service}" or set ${envVar}.`
-    );
-  }
-  let sql = opts.sqlParts.join(' ').trim();
+/** The query text from positional arguments, `--file`, or piped stdin. */
+export async function readQueryText(opts, usage) {
+  let text = opts.positional.join(' ').trim();
   if (opts.file) {
-    sql = readFileSync(opts.file, 'utf8').trim();
-  } else if (!sql && !process.stdin.isTTY) {
-    sql = (await readStdin()).trim();
+    text = readFileSync(opts.file, 'utf8').trim();
+  } else if (!text && !process.stdin.isTTY) {
+    text = (await readStdin()).trim();
   }
-  if (!sql) {
-    throw new Error(`SQL query is required. Usage: kilo-read ${kind} "SELECT 1"`);
-  }
+  if (!text) throw new Error(`A query is required. Usage: ${usage}`);
+  return text;
+}
 
-  const path = kind === 'explain' ? '/v1/db/explain' : '/v1/db/query';
-  const payload = {
+/**
+ * Sends authenticated POSTs for one command: the token is the command's own service token, and
+ * every request is bounded by the command's client timeout.
+ */
+function createProxyClient({ origin, token, timeoutMs, fetchImpl }) {
+  return {
+    async post(path, payload) {
+      const res = await fetchImpl(`${origin}${path}`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          'user-agent': 'kilo-read-cli/1.0',
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const body = await res.json().catch(() => ({ status: 'invalid_response' }));
+      if (!res.ok || body.status !== 'ok') {
+        const detail = body.message || body.reason || body.status || `HTTP ${res.status}`;
+        // The detail is server-controlled: strip escapes so it cannot drive the terminal.
+        throw new Error(`Request failed (${res.status}): ${sanitizeTerminalText(String(detail))}`);
+      }
+      return body;
+    },
+  };
+}
+
+// The Worker defaults to a 15s DB timeout (23s hard DB budget) plus admission/feed/eligibility
+// overhead.
+function dbClientTimeoutMs(opts) {
+  return (Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 15_000) + 30_000;
+}
+
+function dbPayload(kind, sql, opts) {
+  return {
     sql,
     ...(opts.params.length > 0 ? { params: opts.params } : {}),
     ...(kind === 'sql' && Number.isFinite(opts.maxRows) ? { maxRows: opts.maxRows } : {}),
     ...(Number.isFinite(opts.timeoutMs) ? { timeoutMs: opts.timeoutMs } : {}),
   };
-
-  // Worker defaults to 15s DB timeout (23s hard DB budget) plus admission/feed/eligibility overhead.
-  const clientTimeoutMs = (Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 15_000) + 30_000;
-  const res = await fetchImpl(`${origin}${path}`, {
-    method: 'POST',
-    redirect: 'error',
-    headers: {
-      authorization: `Bearer ${token}`,
-      'content-type': 'application/json',
-      'user-agent': 'kilo-read-cli/1.0',
-    },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(clientTimeoutMs),
-  });
-  const body = await res.json().catch(() => ({ status: 'invalid_response' }));
-  if (!res.ok || body.status !== 'ok') {
-    const detail = body.message || body.reason || body.status || `HTTP ${res.status}`;
-    throw new Error(`Request failed (${res.status}): ${detail}`);
-  }
-
-  if (kind === 'explain') {
-    process.stdout.write(`${JSON.stringify(body.plan, null, 2)}\n`);
-    return;
-  }
-
-  if (opts.format === 'json') {
-    process.stdout.write(`${JSON.stringify(body, null, 2)}\n`);
-  } else if (opts.format === 'csv') {
-    process.stdout.write(`${formatCsv(body.columns, body.rows)}\n`);
-  } else {
-    process.stdout.write(`${formatTable(body.columns, body.rows)}\n`);
-  }
-  if (body.truncated) {
-    process.stderr.write(`(truncated at ${body.rowCount} rows; ${body.durationMs}ms)\n`);
-  }
 }
 
-export async function main(argv = process.argv.slice(2), fetchImpl = fetch) {
+const DB_COMMANDS = {
+  sql: {
+    service: 'db',
+    usage: [
+      'kilo-read sql "SELECT ..." [--param v ...] [--table|--json|--csv] [--max-rows N] [--timeout-ms N]',
+      'kilo-read sql -f query.sql [--json|--csv]',
+    ],
+    clientTimeoutMs: dbClientTimeoutMs,
+    async run(opts, client, stdout) {
+      const sql = await readQueryText(opts, 'kilo-read sql "SELECT 1"');
+      const body = await client.post('/v1/db/query', dbPayload('sql', sql, opts));
+      if (opts.format === 'json') {
+        stdout.write(`${JSON.stringify(body, null, 2)}\n`);
+      } else if (opts.format === 'csv') {
+        stdout.write(`${formatCsv(body.columns, body.rows)}\n`);
+      } else {
+        stdout.write(`${formatTable(body.columns, body.rows)}\n`);
+      }
+      if (body.truncated) {
+        process.stderr.write(`(truncated at ${body.rowCount} rows; ${body.durationMs}ms)\n`);
+      }
+    },
+  },
+  explain: {
+    service: 'db',
+    usage: ['kilo-read explain "SELECT ..." [--param v ...]'],
+    clientTimeoutMs: dbClientTimeoutMs,
+    async run(opts, client, stdout) {
+      const sql = await readQueryText(opts, 'kilo-read explain "SELECT 1"');
+      const body = await client.post('/v1/db/explain', dbPayload('explain', sql, opts));
+      stdout.write(`${JSON.stringify(body.plan, null, 2)}\n`);
+    },
+  },
+};
+
+/**
+ * Data-plane commands by name. Each names the service whose token it sends, its usage lines, its
+ * client timeout, and `run(opts, client, stdout)`. A service adds its commands in its own module,
+ * `scripts/kilo-read/<service>.mjs`, and spreads them in here with one line.
+ */
+export const COMMANDS = {
+  ...DB_COMMANDS,
+};
+
+export async function main(
+  argv = process.argv.slice(2),
+  fetchImpl = fetch,
+  stdout = process.stdout
+) {
   const { command, opts } = parseCliArgs(argv);
   if (!command || command === '-h' || command === '--help') {
     process.stderr.write(
       [
         'Usage:',
-        '  kilo-read login [--service db]',
-        '  kilo-read sql "SELECT ..." [--param v ...] [--table|--json|--csv] [--max-rows N] [--timeout-ms N]',
-        '  kilo-read sql -f query.sql [--json|--csv]',
-        '  kilo-read explain "SELECT ..." [--param v ...]',
+        `  kilo-read login [--service ${SUPPORTED_SERVICES.join('|')}]`,
+        ...Object.values(COMMANDS).flatMap(entry => entry.usage.map(line => `  ${line}`)),
       ].join('\n') + '\n'
     );
     return;
@@ -402,11 +477,29 @@ export async function main(argv = process.argv.slice(2), fetchImpl = fetch) {
     await runLogin(opts);
     return;
   }
-  if (command === 'sql' || command === 'explain') {
-    await runQuery(command, opts, fetchImpl);
-    return;
+  if (!Object.hasOwn(COMMANDS, command)) {
+    throw new Error(`Unknown command "${command}". Run "kilo-read --help".`);
   }
-  throw new Error(`Unknown command "${command}". Run "kilo-read --help".`);
+  const entry = COMMANDS[command];
+  if (opts.service !== undefined && opts.service !== entry.service) {
+    throw new Error(
+      `"kilo-read ${command}" queries the "${entry.service}" service; drop --service ${opts.service}.`
+    );
+  }
+  const { origin, scope } = validateOrigin(opts.origin);
+  const token = resolveToken({ service: entry.service, origin });
+  if (!token) {
+    throw new Error(
+      `No token found for service "${entry.service}" at ${origin}. Run "kilo-read login --service ${entry.service}" or set ${tokenEnvVars(entry.service, scope)[0]}.`
+    );
+  }
+  const client = createProxyClient({
+    origin,
+    token,
+    timeoutMs: entry.clientTimeoutMs(opts),
+    fetchImpl,
+  });
+  await entry.run(opts, client, stdout);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

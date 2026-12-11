@@ -50,37 +50,23 @@ type ClaudeThinking = {
 };
 
 /**
- * The Claude family details Kilo v2's protocol rules read from the model id. Undefined for ids
- * that name no Claude family, which then keep the protocol's plain rules.
+ * The Claude family details Kilo v2's protocol rules read from the model id. Mirrors the pinned
+ * runtime: the family-first match wins when both patterns match, and the minor is not bounded, so
+ * a release-date suffix such as `-20250514` reads as a large minor version.
  */
 function claudeThinking(modelID: string | null | undefined): ClaudeThinking | undefined {
   if (!modelID) return undefined;
-  // Kilo v2 bounds the minor to two digits and requires a separator after the version, so a
-  // release date such as `claude-sonnet-4-20250514` reads as 4.0, not as minor 20250514.
-  const familyFirst =
-    /(?:(?:claude-)?(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[.-](\d{1,2}))?(?:[.@-]|$))/i.exec(
-      modelID
-    );
-  const versionFirst =
-    /claude-(\d+)(?:[.-](\d{1,2}))?-(opus|sonnet|haiku|fable|mythos)(?:[.@-]|$)/i.exec(modelID);
-  // A version-first id such as `claude-3-7-sonnet-...` also contains a family segment after the
-  // version; prefer the version-first parse, which reads 3.7 instead of the trailing date.
-  const version = versionFirst
-    ? { family: versionFirst[3], major: versionFirst[1], minor: versionFirst[2] }
-    : familyFirst
-      ? { family: familyFirst[1], major: familyFirst[2], minor: familyFirst[3] }
-      : undefined;
-  const family = version?.family?.toLowerCase();
-  // Fable and Mythos cannot turn reasoning off on any version, including versionless aliases
-  // such as `claude-fable-latest` and `claude-mythos-preview`.
-  const always =
-    family === 'fable' || family === 'mythos' || /[/-](fable|mythos)([.-]|$)/i.test(modelID);
-  if (!family && !always) return undefined;
-  const major = Number(version?.major ?? Number.NaN);
-  const minor = Number(version?.minor ?? 0);
+  const familyFirst = /(?:claude-)?(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[.-](\d+))?/i.exec(
+    modelID
+  );
+  const versionFirst = /claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku|fable|mythos)/i.exec(modelID);
+  const family = (familyFirst?.[1] ?? versionFirst?.[3])?.toLowerCase();
+  const major = Number(familyFirst?.[2] ?? versionFirst?.[1]);
+  const minor = Number(familyFirst?.[3] ?? versionFirst?.[2] ?? 0);
   return {
     manual: (major === 3 && minor === 7) || (major === 4 && minor < 6),
-    always,
+    always:
+      family === 'fable' || family === 'mythos' || modelID.toLowerCase().includes('mythos-preview'),
     opus45: family === 'opus' && major === 4 && minor === 5,
   };
 }

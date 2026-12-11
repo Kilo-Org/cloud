@@ -130,7 +130,9 @@ describe('reasoningOptionsToVariantKeys', () => {
     ).toEqual([]);
   });
 
-  it('reads a release-date suffix as the minor version, not as digits', () => {
+  // The pinned Kilo v2 runtime reads the family-first match and leaves the minor unbounded, so a
+  // release date makes that id non-manual and the catalog's effort keys stay.
+  it('keeps the catalog efforts for a dated family-first Claude id', () => {
     expect(
       reasoningOptionsToVariantKeys(
         [{ type: 'effort', values: ['none', 'low', 'medium', 'high'] }],
@@ -138,12 +140,14 @@ describe('reasoningOptionsToVariantKeys', () => {
         'anthropic/claude-sonnet-4-20250514'
       )
     ).toEqual([
+      { key: 'none', effort: 'none' },
+      { key: 'low', effort: 'low' },
+      { key: 'medium', effort: 'medium' },
       { key: 'high', effort: 'high' },
-      { key: 'max', effort: 'max' },
     ]);
   });
 
-  it('prefers a version-first Claude id over a later family segment', () => {
+  it('keeps the catalog efforts for a version-first Claude id with a date suffix', () => {
     expect(
       reasoningOptionsToVariantKeys(
         [{ type: 'effort', values: ['none', 'low', 'medium', 'high'] }],
@@ -151,12 +155,14 @@ describe('reasoningOptionsToVariantKeys', () => {
         'anthropic/claude-3-7-sonnet-20250219'
       )
     ).toEqual([
+      { key: 'none', effort: 'none' },
+      { key: 'low', effort: 'low' },
+      { key: 'medium', effort: 'medium' },
       { key: 'high', effort: 'high' },
-      { key: 'max', effort: 'max' },
     ]);
   });
 
-  it('resolves always-on families without a version', () => {
+  it('treats a versionless mythos preview id as always on', () => {
     expect(
       reasoningOptionsToVariantKeys(
         [{ type: 'toggle' }],
@@ -166,18 +172,24 @@ describe('reasoningOptionsToVariantKeys', () => {
     ).toEqual([]);
     expect(
       reasoningOptionsToVariantKeys(
+        [{ type: 'effort', values: ['none', 'high'] }],
+        'anthropic',
+        'anthropic/claude-mythos-preview'
+      )
+    ).toEqual([{ key: 'high', effort: 'high' }]);
+  });
+
+  it('keeps the toggle for a versionless alias without an always-on family match', () => {
+    expect(
+      reasoningOptionsToVariantKeys(
         [{ type: 'toggle' }],
         'anthropic',
         '~anthropic/claude-fable-latest'
       )
-    ).toEqual([]);
-    expect(
-      reasoningOptionsToVariantKeys(
-        [{ type: 'effort', values: ['none', 'high'] }],
-        'anthropic',
-        'anthropic/claude-fable-latest'
-      )
-    ).toEqual([{ key: 'high', effort: 'high' }]);
+    ).toEqual([
+      { key: 'none', effort: 'none' },
+      { key: 'thinking', effort: 'high' },
+    ]);
   });
 
   it('returns fresh entries on every call', () => {

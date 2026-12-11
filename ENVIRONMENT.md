@@ -190,6 +190,8 @@ accepts the token, `sts` accepts only the token).
 - `PYLON_HOST` - Optional Pylon API host override for local user-deletion cleanup; defaults to `https://api.usepylon.com`. [SERVER]
 - `PYLON_FINAL_EMAIL_AUTHOR_USER_ID` - Optional Pylon staff user id used to match an already-posted deletion reply. [SERVER]
 - `CUSTOMERIO_TRACK_BASE` - Optional Customer.io Track API base override for local user-deletion cleanup; defaults to `https://track.customer.io`. [SERVER]
+- `ITERABLE_API_KEY` - Iterable API key used by user-deletion GDPR forget requests (`POST /api/users/forget`). `[SECRET]`
+- `ITERABLE_API_BASE` - Optional Iterable API origin override for user-deletion GDPR forget requests. Defaults to `https://api.iterable.com` (the US project). Set `https://api.eu.iterable.com` for the EU project. Only these two origins are accepted, on the default HTTPS port. `http://127.0.0.1` or `http://localhost` is accepted outside production for the local deletion-provider mock. [SERVER]
 - `SUBSTACK_PUBLICATION_URL` - Substack publication origin used by user-deletion subscriber cleanup; defaults to `https://blog.kilo.ai`. Must be `blog.kilo.ai` or a `*.substack.com` host. The Substack admin search URL is hardcoded to `https://kilocode.substack.com/publish/subscribers`, not this publication. [SERVER]
 - `SENTRY_ORG` - Sentry organization slug for source map uploads; used in `apps/web/next.config.mjs` and `apps/ai-gateway/next.config.mjs`. `[SECRET]`
 - `SENTRY_PROJECT` - Sentry project slug for source map uploads; used in `apps/web/next.config.mjs` and `apps/ai-gateway/next.config.mjs`. `[SECRET]`

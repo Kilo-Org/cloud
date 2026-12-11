@@ -346,6 +346,7 @@ export const CONTROL_PLANE_ASSISTANT_FAILURE_REASONS = [
   'structured_output',
   'model_catalog_unavailable',
   'chatgpt_usage_limit',
+  'account_quota_exceeded',
   'organization_unavailable',
   'variant_unsupported',
   'unknown',

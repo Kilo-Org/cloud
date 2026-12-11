@@ -226,6 +226,69 @@ describe('ChatGPT usage limit', () => {
   });
 });
 
+describe('confirmed account quota', () => {
+  const ACCOUNT_QUOTA_MESSAGE = 'The usage limit for this account is reached. Try again later';
+
+  it.each([
+    ['the native free-limit type', { type: 'provider.free-limit', message: 'Request failed' }],
+    ['the native budget-limit type', { type: 'provider.budget-limit', message: 'Request failed' }],
+    [
+      'the native model-budget-limit type',
+      { type: 'provider.model-budget-limit', message: 'Request failed' },
+    ],
+    ['the native go-limit type', { type: 'provider.go-limit', message: 'Request failed' }],
+    [
+      'the gateway account-quota marker',
+      {
+        name: 'APIError',
+        data: {
+          statusCode: 429,
+          message:
+            'Free model usage limit reached. Please try again later, or switch to a paid model or your own API key.',
+          responseBody: JSON.stringify({
+            error: 'Rate limit exceeded',
+            error_type: 'rate_limit_exceeded',
+            message:
+              'Free model usage limit reached. Please try again later, or switch to a paid model or your own API key.',
+            account_quota: true,
+          }),
+        },
+      },
+    ],
+  ] as const)('classifies %s as a confirmed account quota', (_label, source) => {
+    const failure = classifyAssistantFailure(source);
+    expect(failure).toEqual({
+      reason: 'account_quota_exceeded',
+      providerOwnership: 'unknown',
+      safeMessage: ACCOUNT_QUOTA_MESSAGE,
+    });
+    const safeError = projectSafeAssistantError(source);
+    expect(safeError).toBe(ACCOUNT_QUOTA_MESSAGE);
+    expect(classifyAssistantFailure(safeError)).toEqual(failure);
+  });
+
+  it.each([
+    ['a bare 429', { name: 'APIError', data: { statusCode: 429 } }],
+    [
+      'a gateway body without the marker',
+      {
+        name: 'APIError',
+        data: {
+          statusCode: 429,
+          responseBody: JSON.stringify({
+            error_type: 'rate_limit_exceeded',
+            account_quota: false,
+          }),
+        },
+      },
+    ],
+  ] as const)('leaves %s unattributed', (_label, source) => {
+    const failure = classifyAssistantFailure(source);
+    expect(failure.reason).toBe('rate_limited');
+    expect(failure.safeMessage).toBe('Assistant request was rate limited');
+  });
+});
+
 describe('Kilo team catalog failures', () => {
   // Fixed Kilo v2 0.0.0-v2-141 catalog texts. They hold no identifiers, but
   // their advice to select another team does not apply to a Cloud Agent session.

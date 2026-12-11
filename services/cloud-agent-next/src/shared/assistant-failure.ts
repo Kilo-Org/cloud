@@ -6,6 +6,18 @@ import type {
 } from '@kilocode/worker-utils/cloud-agent-failure';
 
 export const NATIVE_CHATGPT_USAGE_LIMIT_TYPE = 'provider.chatgpt-limit';
+/**
+ * The native runtime's own tokens for an exhausted allowance. They are explicit
+ * quota evidence from its `QuotaExceeded` branch: a `provider.rate-limit` 429
+ * does not prove a quota. `provider.quota` is absent because it arrives as a
+ * 402 and classifies as insufficient credits.
+ */
+const NATIVE_ACCOUNT_QUOTA_TYPES: ReadonlySet<string> = new Set([
+  'provider.free-limit',
+  'provider.budget-limit',
+  'provider.model-budget-limit',
+  'provider.go-limit',
+]);
 
 const ASSISTANT_FAILURE_MESSAGES = {
   insufficient_credits: 'Assistant request failed: insufficient credits',
@@ -23,6 +35,7 @@ const ASSISTANT_FAILURE_MESSAGES = {
   structured_output: 'The model response did not match the required format',
   model_catalog_unavailable: 'The Kilo model catalog could not be loaded',
   chatgpt_usage_limit: 'The ChatGPT usage limit was reached; check usage in ChatGPT settings',
+  account_quota_exceeded: 'The usage limit for this account is reached. Try again later',
   organization_unavailable: 'The organization for this session is not available to this account',
   variant_unsupported: 'The selected model does not support the selected variant',
   unknown: 'Assistant request failed',
@@ -152,7 +165,8 @@ export function classifyAssistantFailure(
   defaultProviderOwnership: CloudAgentProviderOwnership = 'unknown'
 ): AssistantFailureClassification {
   const message = assistantFailureText(source).toLocaleLowerCase();
-  const gatewayErrorType = readGatewayErrorType(source);
+  const gatewayBody = readGatewayErrorBody(source);
+  const gatewayErrorType = gatewayBody?.errorType;
   const providerOwnership =
     /\[byok\]/i.test(message) || gatewayErrorType === 'byok_error'
       ? 'byok'
@@ -179,7 +193,12 @@ export function classifyAssistantFailure(
   // response body, so its wording can accidentally match a provider-reason
   // pattern (an `upstream_disconnect` body says "gateway timeout"). The
   // structured `error_type` is the origin tag and is read before that text.
+  // Explicit quota evidence is checked first so a generic 429 status cannot
+  // overwrite it.
   const reason =
+    (hasExplicitAccountQuota(source, gatewayBody?.accountQuota === true)
+      ? 'account_quota_exceeded'
+      : undefined) ??
     classifyGatewayOrigin(gatewayErrorType) ??
     (isNativeChatGptUsageLimit ? 'chatgpt_usage_limit' : undefined) ??
     (specificMessageReason ? messageReason : undefined) ??
@@ -395,7 +414,9 @@ function classifyGatewayOrigin(
   }
 }
 
-function readGatewayErrorType(source: unknown): string | undefined {
+function readGatewayErrorBody(
+  source: unknown
+): { errorType: string | undefined; accountQuota: boolean } | undefined {
   if (typeof source !== 'object' || source === null || !('data' in source)) return undefined;
   const data = source.data;
   if (typeof data !== 'object' || data === null || !('responseBody' in data)) return undefined;
@@ -413,9 +434,30 @@ function readGatewayErrorType(source: unknown): string | undefined {
   } catch {
     return undefined;
   }
-  if (typeof parsed !== 'object' || parsed === null || !('error_type' in parsed)) return undefined;
-  const errorType = parsed.error_type;
-  return typeof errorType === 'string' ? errorType : undefined;
+  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  const record = parsed as Record<string, unknown>;
+  return {
+    errorType: typeof record.error_type === 'string' ? record.error_type : undefined,
+    accountQuota: record.account_quota === true,
+  };
+}
+
+/**
+ * Only two bounded producers say a quota is confirmed: the gateway's marker on
+ * its own account-allowance refusal, and the native runtime's quota tokens.
+ * Everything else, including an HTTP 429 from a provider, stays unattributed.
+ */
+function hasExplicitAccountQuota(source: unknown, accountQuotaBodyMarker: boolean): boolean {
+  if (
+    typeof source === 'object' &&
+    source !== null &&
+    'type' in source &&
+    typeof source.type === 'string' &&
+    NATIVE_ACCOUNT_QUOTA_TYPES.has(source.type)
+  ) {
+    return true;
+  }
+  return accountQuotaBodyMarker;
 }
 
 function classifyAssistantFailureText(message: string): CloudAgentAssistantFailureReason {

@@ -53,7 +53,12 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
   // the plan limit as `provider.chatgpt-limit`; the other limit texts arrive with
   // other types or a 200 stream status. The status must not turn it into a
   // provider rate limit that code review retries.
-  if (message.reason === 'chatgpt_usage_limit') {
+  //
+  // A confirmed account quota has the same shape of problem: its only bounded
+  // evidence was the native type, and the status-only second pass below would
+  // read 429 as a generic rate limit. Keeping the canonical message in `data`
+  // lets that pass recover the reason instead of losing it.
+  if (message.reason === 'chatgpt_usage_limit' || message.reason === 'account_quota_exceeded') {
     return {
       name,
       data: { ...data, message: `${byokPrefix}${message.safeMessage}` },

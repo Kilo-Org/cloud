@@ -4836,6 +4836,11 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   // not a rate limit that clears in minutes, so it is kept apart from
   // assistant_rate_limited.
   'assistant_chatgpt_usage_limit',
+  // A confirmed account quota: the gateway or the runtime said the account's
+  // allowance is used up, so this is an expected limit and not an unattributed
+  // rate limit. A bare HTTP 429 is not enough evidence and stays
+  // assistant_rate_limited.
+  'assistant_account_quota_exceeded',
   'assistant_unavailable',
   // `assistant_unavailable` collapsed two different gateway outcomes under one
   // label: a real upstream provider connection failure, and the gateway's own
@@ -4919,6 +4924,11 @@ export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
   // between the variants we offer and the runtime's list, and in the second
   // admission accepted an organization that the runtime cannot use.
   'assistant_chatgpt_usage_limit',
+  // The account reached a confirmed quota, including Kilo's own shared-provider
+  // allowance. That is an expected account limit rather than a platform defect,
+  // so it is excluded from the system-failure rate while the review still counts
+  // as failed. An unattributed 429 is not this reason and stays non-benign.
+  'assistant_account_quota_exceeded',
   // Set only by the stale review reaper, which measures cleanup rather than the
   // fault that stranded the review, so alerting on it would count janitorial work
   // as incidents. Every stranded pending review measured on 2026-08-04 traced to

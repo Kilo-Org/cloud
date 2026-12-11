@@ -69,12 +69,15 @@ export function describeRouteStep(
 const FALLBACK_OFF_DETAIL =
   'Falling back to Kilo credits is off, so the request fails if the routes above cannot serve it.';
 
-/** Whether no route above step `index` serves the request, so a refused Kilo route is where it fails. */
+/**
+ * Whether no route above step `index` serves the request, so a Kilo route that is refused or cannot
+ * serve the API is where it fails.
+ */
 export function failsAtStep(steps: readonly RouteStep[], index: number) {
   const step = steps[index];
   return (
     step?.route === 'kilo' &&
-    step.byokFallback === 'refused' &&
+    (step.byokFallback === 'refused' || !step.servesApiKind) &&
     step.outcome === 'skipped' &&
     !steps.slice(0, index).some(earlier => earlier.outcome === 'used')
   );
@@ -150,6 +153,12 @@ function describeStepReason(
     }
     case 'kilo': {
       const gateway = GATEWAY_NAMES[step.gateway];
+      if (!step.servesApiKind) {
+        return {
+          title: 'Kilo credits not used',
+          detail: `${gateway} does not serve this API, so the request fails if the routes above cannot serve it.`,
+        };
+      }
       switch (step.byokFallback) {
         case 'none':
           return { title: `Kilo via ${gateway}`, detail: 'Paid with Kilo credits.' };

@@ -58,6 +58,7 @@ import {
   createUserVercelAiGatewayProvider,
   VERCEL_AI_GATEWAY,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { KILO_GATEWAY_CHAT_APIS } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import {
   createDirectByokGatewayProvider,
   getDirectByokCatalogModelId,
@@ -1203,8 +1204,9 @@ async function selectProvider(
         );
         return (await takeKey(step.step, planIndex)) ?? (await takeKiloRoute());
       case 'unsupported-api-kind': {
-        // With the setting on, the key's API mismatch is one more reason to take Kilo's route.
-        if (fallback.enabled) break;
+        // With the setting on, the key's API mismatch is one more reason to take Kilo's route, when
+        // Kilo's gateways serve the API; otherwise the key's refusal names the APIs it serves.
+        if (fallback.enabled && KILO_GATEWAY_CHAT_APIS.includes(request.kind)) break;
         recordNoKeyServed();
         const { providerId } = step.step.key;
         const supportedApiKinds = [
@@ -1287,6 +1289,8 @@ export const ByokRoutePreviewStepSchema = z.discriminatedUnion('route', [
      * the request fails instead.
      */
     byokFallback: z.enum(['none', 'allowed', 'refused']),
+    /** False when Kilo's gateways do not serve the request's API, so this route never serves. */
+    servesApiKind: z.boolean(),
   }),
 ]);
 
@@ -1319,9 +1323,11 @@ function isConfiguredKeyStep(step: KeyPlanStep): boolean {
 async function previewStep(
   step: RoutePlanStep,
   requestedModel: string,
+  apiKind: GatewayChatApiKind,
   byokFallback: 'none' | 'allowed' | 'refused',
   keysConfigured: boolean
 ): Promise<ByokRoutePreviewStep[]> {
+  const kiloServesApiKind = KILO_GATEWAY_CHAT_APIS.includes(apiKind);
   switch (step.route) {
     case 'direct-byok':
       return [
@@ -1360,8 +1366,9 @@ async function previewStep(
       return [
         {
           route: 'unsupported-api-kind',
-          // With the fallback allowed, Kilo's route takes the request instead of the API error.
-          outcome: byokFallback === 'allowed' ? 'skipped' : 'used',
+          // With the fallback allowed, Kilo's route takes the request instead of the API error, when
+          // Kilo's gateways serve the API.
+          outcome: byokFallback === 'allowed' && kiloServesApiKind ? 'skipped' : 'used',
           providerId: step.step.key.providerId,
           supportedApiKinds: [...getDirectByokModelChatApis(step.step.provider, step.step.model)],
         },
@@ -1371,8 +1378,12 @@ async function previewStep(
         {
           route: 'kilo',
           // A configured key either serves or fails the request, so Kilo's route never serves.
-          outcome: byokFallback === 'refused' && keysConfigured ? 'skipped' : 'used',
+          outcome:
+            (byokFallback === 'refused' && keysConfigured) || !kiloServesApiKind
+              ? 'skipped'
+              : 'used',
           byokFallback,
+          servesApiKind: kiloServesApiKind,
           // The preview explains the unrestricted route, so no request can carry a spend ceiling here.
           gateway: (await shouldRouteToVercel(
             { requestedModel, boundedSpending: false },
@@ -1433,7 +1444,7 @@ export async function previewByokRouting({
         ? 'allowed'
         : 'refused';
   const steps = await Promise.all(
-    plan.map(step => previewStep(step, requestedModel, byokFallback, keysConfigured))
+    plan.map(step => previewStep(step, requestedModel, apiKind, byokFallback, keysConfigured))
   );
   return { kind: 'routes', steps: markUnreachedSteps(steps.flat()) };
 }

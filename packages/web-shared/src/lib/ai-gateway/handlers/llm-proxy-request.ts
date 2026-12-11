@@ -17,6 +17,7 @@ import {
   type providerPrivacySchema,
 } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import {
+  invalidGenerateContentBodyResponse,
   invalidRequestResponse,
   malformedJsonResponse,
   providerOptionsNotSupportedResponse,
@@ -173,7 +174,7 @@ export function parseLlmProxyRequest(
   }
 
   if (request.kind === 'generate_content' && !isValidGenerateContentBody(request.body)) {
-    return reject(invalidRequestResponse());
+    return reject(invalidGenerateContentBodyResponse());
   }
 
   const requestPrivacy = providerPreferencesSchema.optional().safeParse(request.body.provider);

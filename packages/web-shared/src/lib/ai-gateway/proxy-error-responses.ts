@@ -26,6 +26,15 @@ export function invalidRequestResponse() {
   );
 }
 
+export function invalidGenerateContentBodyResponse() {
+  const message =
+    'A generateContent request needs `contents` as a list of Content objects, and its parts, system instruction, tools and generation config in the shapes Gemini declares.';
+  return NextResponse.json(
+    { error: 'Invalid request', error_type: ProxyErrorType.invalid_request, message },
+    { status: 400 }
+  );
+}
+
 export function malformedJsonResponse(parseError: unknown) {
   const detail = parseError instanceof Error ? parseError.message : String(parseError);
   return NextResponse.json(

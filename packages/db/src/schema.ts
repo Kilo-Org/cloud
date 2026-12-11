@@ -3014,11 +3014,10 @@ export const microdollar_usage = pgTable(
   ]
 );
 
-// Per-day rollup of microdollar_usage.cost, keyed by (kilo_user_id, organization_id,
-// usage_date). Asynchronously maintained through durable per-usage repair work, so
-// it can temporarily lag source usage. Powers the hot 3-month-rolling-sum query in
-// kiloPass.getAverageMonthlyUsageLast3Months without scanning the raw 800M-row
-// microdollar_usage table.
+/**
+ * @deprecated Obsolete daily totals. Use usage_daily and usage_hourly for usage reports.
+ * Retained until older deployments stop writing to the legacy rollup.
+ */
 export const microdollar_usage_daily = pgTable(
   'microdollar_usage_daily',
   {
@@ -3049,9 +3048,10 @@ export const microdollar_usage_daily = pgTable(
 
 export type MicrodollarUsageDaily = typeof microdollar_usage_daily.$inferSelect;
 
-// Durable repair work for asynchronously maintaining microdollar_usage_daily.
-// One row per source usage avoids contending on a shared user/org/day key during
-// source request inserts.
+/**
+ * @deprecated Obsolete repair queue for microdollar_usage_daily. Older deployments still
+ * enqueue repairs inside the usage transaction, so keep this table until those writers drain.
+ */
 export const microdollar_usage_daily_repairs = pgTable(
   'microdollar_usage_daily_repairs',
   {

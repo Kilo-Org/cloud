@@ -92,24 +92,24 @@ export async function handleRuntimeDelegation(
     if (delegationWait !== null) return slowDown('delegation', delegationWait);
     const input = { id, actor: caller.workload, environment: deps.config.environment };
     if (operation === 'revoke') {
-      const personalEntries = runtime === undefined ? [] : await runtime.store.revoke(input);
-      const botRevoked =
-        deps.botRuntime === undefined ? { entries: [] } : await deps.botRuntime.store.revoke(input);
-      if (
-        runtime !== undefined &&
-        personalEntries.length !== 0 &&
-        (await runtime.publish(personalEntries)) !== 'published'
-      ) {
-        return temporarilyUnavailable();
-      }
-      if (
-        deps.botRuntime !== undefined &&
-        (botRevoked === null ||
-          (botRevoked.entries.length !== 0 &&
-            (await deps.botRuntime.publish(botRevoked.entries)) !== 'published'))
-      ) {
-        return temporarilyUnavailable();
-      }
+      const [personalResult, botResult] = await Promise.allSettled([
+        runtime === undefined ? Promise.resolve([]) : runtime.store.revoke(input),
+        deps.botRuntime === undefined
+          ? Promise.resolve({ entries: [] })
+          : deps.botRuntime.store.revoke(input),
+      ]);
+      const personalPublished =
+        personalResult.status === 'fulfilled' &&
+        (runtime === undefined ||
+          personalResult.value.length === 0 ||
+          (await runtime.publish(personalResult.value)) === 'published');
+      const botPublished =
+        botResult.status === 'fulfilled' &&
+        (deps.botRuntime === undefined ||
+          (botResult.value !== null &&
+            (botResult.value.entries.length === 0 ||
+              (await deps.botRuntime.publish(botResult.value.entries)) === 'published')));
+      if (!personalPublished || !botPublished) return temporarilyUnavailable();
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }
     // A lease renews under the Cloud Agent delegation pepper, so renewal needs that runtime.

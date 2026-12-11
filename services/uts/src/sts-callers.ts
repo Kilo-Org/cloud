@@ -82,12 +82,13 @@ const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
 ]);
 const discordStreamScopes = Object.values(DISCORD_RUN_STREAM_PATHS);
 
-/** The sandbox grant and runtime handle route scopes: Cloud Agent only. */
+/** The sandbox grant, runtime handle and PAT lookup route scopes: Cloud Agent only. */
 const SANDBOX_SCOPES: ReadonlySet<string> = new Set([
   UTS_SANDBOX_GRANT_ISSUE_SCOPE,
   UTS_SANDBOX_TOKEN_MINT_SCOPE,
   UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
+  STS_UTS_SANDBOX_PAT_LOOKUP.scope,
 ]);
 
 /** Exact caller and scope checks for restricted internal routes. */
@@ -137,9 +138,6 @@ function internalAdmission(
     return (
       UTS_GRANTS_LIVE_WORKLOADS.some(allowed => allowed === workload) && tokenScope === routeScope
     );
-  }
-  if (routeScope === STS_UTS_SANDBOX_PAT_LOOKUP.scope) {
-    return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
   }
   if (SANDBOX_SCOPES.has(routeScope)) {
     return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
@@ -317,15 +315,14 @@ export function deployedStsCallers(
       }
       return { status: 'verified', workload: result.caller.workload };
     };
+  const serviceTokens = serviceTokenCheck((workload, routeScope, tokenScope) =>
+    internalAdmission(config.environment, workload, routeScope, tokenScope)
+  );
   return {
-    serviceTokens: serviceTokenCheck((workload, routeScope, tokenScope) =>
-      internalAdmission(config.environment, workload, routeScope, tokenScope)
-    ),
+    serviceTokens,
     botTokenCallers: serviceTokenCheck(() => true),
     patLookupCallers: serviceTokenCheck((_, routeScope, tokenScope) => routeScope === tokenScope),
-    sandboxPatLookupCallers: serviceTokenCheck((workload, routeScope, tokenScope) =>
-      internalAdmission(config.environment, workload, routeScope, tokenScope)
-    ),
+    sandboxPatLookupCallers: serviceTokens,
     runtimeDelegationCallers: serviceTokenCheck(
       (workload, scope) =>
         workload === UTS_RUNTIME_DELEGATION_ACTOR &&

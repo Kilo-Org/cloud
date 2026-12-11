@@ -192,6 +192,15 @@ function parseJson(text: string): unknown {
   }
 }
 
+/**
+ * The parsed body of a bounded answer: null when the body is larger than the delegation contract
+ * allows, empty, or not JSON. Callers treat null as the contract's `invalid_response`.
+ */
+export async function readBoundedJson(response: Response): Promise<unknown> {
+  const text = await boundedText(response);
+  return text === null ? null : parseJson(text);
+}
+
 async function boundedText(response: Response): Promise<string | null> {
   const declared = Number(response.headers.get('content-length') ?? '0');
   if (declared > DELEGATION_RESPONSE_MAX_BYTES) {

@@ -237,7 +237,8 @@ function resetRuntime() {
 }
 
 beforeAll(() => {
-  vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+  vi.stubGlobal('fetch', async (input: string | URL, init: RequestInit) => {
+    const url = new URL(input);
     const authorization = new Headers(init.headers).get('authorization');
     const body: unknown = JSON.parse(z.string().parse(init.body));
     if (

@@ -13,7 +13,13 @@ import { z } from 'zod';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import { jsonResponse } from '../responses';
-import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
+import {
+  NO_VERIFIER_RETRY_SECONDS,
+  callerFailure,
+  serviceTokenFailure,
+  type ServiceTokenCheck,
+  type ServiceTokenVerifier,
+} from '../subjects/service-tokens';
 
 /**
  * `POST /internal/grants/live`, scope `uts:grants.live.read`: the positive check that a mobile
@@ -134,9 +140,13 @@ function unavailable(retryAfterSeconds: number): Response {
   });
 }
 
-function refused(workload: string | null): Response {
-  console.warn(JSON.stringify({ event: 'uts.grants_live.workload_refused', workload }));
-  return jsonResponse({ error: 'insufficient_scope' }, 403);
+function refused(
+  check: Extract<ServiceTokenCheck, { status: 'verified' | 'workload_refused' }>
+): Response {
+  console.warn(
+    JSON.stringify({ event: 'uts.grants_live.workload_refused', workload: check.workload })
+  );
+  return callerFailure(check);
 }
 
 /** Answers `POST /internal/grants/live`, or null when `pathname` is another route. */
@@ -153,25 +163,14 @@ export async function handleGrantsLiveRequest(
     request.headers.get('Authorization'),
     UTS_GRANTS_LIVE_SCOPE
   );
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${UTS_GRANTS_LIVE_SCOPE}"`,
-      });
-    case 'unavailable':
-      return unavailable(check.retryAfterSeconds);
-    case 'workload_refused':
-      return refused(check.workload);
-    case 'verified':
-      break;
+  if (check.status !== 'verified' && check.status !== 'workload_refused') {
+    return serviceTokenFailure(check, UTS_GRANTS_LIVE_SCOPE);
   }
-  if (!UTS_GRANTS_LIVE_WORKLOADS.some(workload => workload === check.workload)) {
-    return refused(check.workload);
+  if (
+    check.status !== 'verified' ||
+    !UTS_GRANTS_LIVE_WORKLOADS.some(workload => workload === check.workload)
+  ) {
+    return refused(check);
   }
   if (deps.read === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   const body: unknown = await request.json().catch(() => undefined);

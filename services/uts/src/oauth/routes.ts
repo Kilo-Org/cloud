@@ -27,9 +27,9 @@ import type { HandleWindows } from '../bff/limits';
 import { handleBrowserSessionRequest } from '../bff/routes';
 import { webSessionAccess } from '../bff/store';
 import { handleWebClientToken } from '../bff/token';
+import { shardAccessTokenKeys } from '../account/bearer';
 import type { Env, UtsConfig } from '../env';
 import type { ExchangeService } from '../exchange/endpoint';
-import { isolateSignerKeys, newKeyCopyState, shardSignerKeys } from '../exchange/keys';
 import { newExchangeWindows } from '../exchange/limits';
 import { grantsAccess, identityStoreBinding } from '../grants/binding';
 import type { GrantsAccess } from '../grants/store';
@@ -180,12 +180,11 @@ export type HandoffChoice = (signInPages: AuthorizationHandoff) => Authorization
 /**
  * Per isolate: the client ids whose metadata fetch failed in the last minute and the fetches in
  * flight (src/third-party/clients.ts), the signer keys the broker exchange verifies subject tokens
- * with (src/exchange/keys.ts) and its rate windows (src/exchange/limits.ts).
+ * with (src/account/bearer.ts) and its rate windows (src/exchange/limits.ts).
  */
 const metadataFailures: ThirdPartyClientsDeps['failures'] = new Map();
 const metadataFetches: ThirdPartyClientsDeps['inFlight'] = new Map();
 const metadataBudget = clientMetadataFetchBudget();
-const exchangeKeys = newKeyCopyState();
 const exchangeWindows = newExchangeWindows();
 
 /** Per isolate: the denied-row times of refused token grants (src/oauth/refusals.ts). */
@@ -218,7 +217,7 @@ export function oauthService(
   const liveSso = options.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx);
   // Every authorization decision reads this memo, so a failed read is the answer: no stale
   // authority serves a mint, refresh, exchange, ticket or consent.
-  const sso = memoizeSsoAuthority(liveSso, { staleGraceMs: 0 });
+  const sso = memoizeSsoAuthority(liveSso);
   const freshOrgs = options.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx);
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };
@@ -359,7 +358,7 @@ export function oauthService(
           ? null
           : {
               callers: options.stsCallers,
-              keys: isolateSignerKeys(shardSignerKeys(env, config), exchangeKeys, Date.now),
+              keys: shardAccessTokenKeys(env, config),
               windows: exchangeWindows,
               now: Date.now,
               get work() {

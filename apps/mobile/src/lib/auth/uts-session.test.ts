@@ -3,7 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { setSignOutTeardownActive } from './auth-transition-state';
-import { CLOUD_AGENT_SESSIONS_READ_SCOPE, ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
+import {
+  CLOUD_AGENT_SESSIONS_READ_SCOPE,
+  MOBILE_STARTUP_SCOPES,
+  ORGANIZATIONS_SCOPE,
+  PROFILE_SCOPE,
+} from './uts-config';
 import { MobileUtsError } from './uts-error';
 import type * as protocol from './uts-protocol';
 import {
@@ -60,30 +65,36 @@ const STAGES = {
   production: { webBaseUrl: 'https://app.kilo.ai', issuer: 'https://uts.kiloapps.io' },
 } as const;
 
-function issued(scope: string, environment: keyof typeof STAGES = 'development', org?: string) {
+function issued(
+  scopes: string | readonly string[],
+  environment: keyof typeof STAGES = 'development',
+  org?: string
+) {
   const now = Math.floor(Date.now() / 1000);
-  const claims = {
-    sub: subject.userId,
-    sid: subject.grantId,
-    env: environment,
-    iss: STAGES[environment].issuer,
-    client_id: 'kilo-mobile',
-    aud: 'kilo-api',
-    scope,
-    ...(org === undefined ? {} : { org }),
-    jti: '00000000-0000-4000-8000-000000000002',
-    iat: now,
-    exp: now + 600,
-  };
+  const list = typeof scopes === 'string' ? [scopes] : scopes;
   return {
-    issued_tokens: [
-      {
+    issued_tokens: list.map(scope => {
+      const audience = scope.slice(0, scope.indexOf(':'));
+      const claims = {
+        sub: subject.userId,
+        sid: subject.grantId,
+        env: environment,
+        iss: STAGES[environment].issuer,
+        client_id: 'kilo-mobile',
+        aud: audience,
+        scope,
+        ...(org === undefined ? {} : { org }),
+        jti: '00000000-0000-4000-8000-000000000002',
+        iat: now,
+        exp: now + 600,
+      };
+      return {
         access_token: `header.${btoa(JSON.stringify(claims))}.signature`,
-        audience: 'kilo-api',
+        audience,
         scope,
         expires_in: 600,
-      },
-    ],
+      };
+    }),
   };
 }
 
@@ -103,18 +114,68 @@ beforeEach(() => {
 
 describe('mobile UTS grant ownership', () => {
   it('persists only the private refresh grant and reopens it with scoped DPoP renewal', async () => {
-    deps.requestUtsTokens.mockResolvedValue(issued(PROFILE_SCOPE));
+    deps.requestUtsTokens.mockResolvedValue(issued(MOBILE_STARTUP_SCOPES));
     await persistMobileGrant(newSession(), new AbortController().signal);
     expect([...deps.store.keys()]).toEqual([grantKey]);
     const restored = await restoreMobileGrant(currentAuthEpoch(), () => true);
     expect(restored?.subject).toEqual(subject);
-    const form = new URLSearchParams({
-      scope: PROFILE_SCOPE,
-      resource: 'urn:kilo:service:kilo-api',
-      grant_type: 'refresh_token',
-      refresh_token: refreshToken,
-    });
+    const form = new URLSearchParams({ scope: MOBILE_STARTUP_SCOPES.join(' ') });
+    for (const audience of [
+      'kilo-api',
+      'session-sync',
+      'event-service',
+      'kilo-gateway',
+      'latency-ingest',
+    ]) {
+      form.append('resource', `urn:kilo:service:${audience}`);
+    }
+    form.set('grant_type', 'refresh_token');
+    form.set('refresh_token', refreshToken);
     expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(key, form);
+    expect([...(restored?.tokens.keys() ?? [])]).toEqual([...MOBILE_STARTUP_SCOPES]);
+  });
+
+  it('mints the startup batch in one call and serves it from the cache', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.requestUtsTokens.mockResolvedValue(issued(MOBILE_STARTUP_SCOPES));
+    const epoch = currentAuthEpoch();
+    const restored = await restoreMobileGrant(epoch, () => true);
+    if (restored === null) {
+      throw new Error('restore returned no session');
+    }
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    expect([...restored.tokens.keys()]).toEqual([...MOBILE_STARTUP_SCOPES]);
+    publishMobileGrant(restored, epoch);
+    await expect(mobileAccessToken(ORGANIZATIONS_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to the profile token without retiring the grant', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.requestUtsTokens
+      .mockRejectedValueOnce(new MobileUtsError('invalid_scope'))
+      .mockResolvedValueOnce(issued(PROFILE_SCOPE));
+    const restored = await restoreMobileGrant(currentAuthEpoch(), () => true);
+    expect(restored?.tokens.get(PROFILE_SCOPE)?.value).toEqual(expect.any(String));
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(2);
+    expect(deps.requestUtsTokens.mock.calls[1]?.[1].get('scope')).toBe(PROFILE_SCOPE);
+    // An older grant that cannot mint a newer scope is not an ended session: it stays stored.
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toMatchObject({ kind: 'grant' });
+  });
+
+  it('retires the grant when the batch refresh is refused as invalid_grant', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
+    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).rejects.toMatchObject({
+      code: 'invalid_grant',
+    });
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+      kind: 'revoking',
+      refreshToken,
+    });
   });
 
   it('mints a personal scoped token and never names an organization on refresh', async () => {
@@ -355,15 +416,12 @@ describe('mobile UTS grant ownership', () => {
       const restored = await fresh.restoreMobileGrant(0, () => true);
       expect(restored?.subject).toEqual(subject);
       expect(restored?.tokens.get(PROFILE_SCOPE)?.value).toBe('scoped-token');
-      expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(
-        key,
-        new URLSearchParams({
-          scope: PROFILE_SCOPE,
-          resource: 'urn:kilo:service:kilo-api',
-          grant_type: 'refresh_token',
-          refresh_token: refreshToken,
-        })
-      );
+      expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+      const call = deps.requestUtsTokens.mock.calls[0];
+      expect(call?.[0]).toBe(key);
+      expect(call?.[1].get('scope')).toBe(MOBILE_STARTUP_SCOPES.join(' '));
+      expect(call?.[1].get('grant_type')).toBe('refresh_token');
+      expect(call?.[1].getAll('resource')[0]).toBe('urn:kilo:service:kilo-api');
       vi.doUnmock('./uts-protocol');
       vi.doUnmock('@/lib/config');
       vi.resetModules();

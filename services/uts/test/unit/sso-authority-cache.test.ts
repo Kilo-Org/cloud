@@ -14,8 +14,8 @@ import {
 
 /**
  * The per-isolate SSO authority memo: one answer per organization per minute, an absence per
- * fifteen seconds, and a failed read is the answer unless a hint opted into a stale grace. A
- * gated action must refuse, never fail open.
+ * fifteen seconds, and a failed read is the answer, never a stale one. A gated action must
+ * refuse, never fail open.
  */
 
 const ORGANIZATION = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -52,27 +52,10 @@ describe('memoizeSsoAuthority', () => {
     expect(inner).toHaveBeenCalledTimes(2);
   });
 
-  it('serves a stale answer inside the grace a hint opts into, then refuses', async () => {
+  it('never serves an expired answer on a failed read', async () => {
     let failing = false;
     const inner = vi.fn(async () => (failing ? retry : ok));
-    const sso = memoizeSsoAuthority(inner, { staleGraceMs: 300_000 });
-    expect(await sso(request)).toEqual(ok);
-    failing = true;
-    // Past the 60 second positive TTL, so the read runs again and fails.
-    vi.setSystemTime(Date.now() + 61_000);
-    expect(await sso(request)).toEqual(ok);
-    // Still inside the five minute grace: the last definite answer serves.
-    vi.setSystemTime(Date.now() + 200_000);
-    expect(await sso(request)).toEqual(ok);
-    // Beyond the grace the failed read is the answer: every gated caller refuses.
-    vi.setSystemTime(Date.now() + 300_000);
-    expect(await sso(request)).toEqual(retry);
-  });
-
-  it('never serves an expired answer on a failed read without a stale grace', async () => {
-    let failing = false;
-    const inner = vi.fn(async () => (failing ? retry : ok));
-    // The default is strict: every authorization decision sees the failed read itself.
+    // Every authorization decision sees the failed read itself.
     const sso = memoizeSsoAuthority(inner);
     expect(await sso(request)).toEqual(ok);
     failing = true;
@@ -100,8 +83,8 @@ describe('memoizeSsoAuthority', () => {
     const sso = memoizeSsoAuthority(inner);
     expect(await sso(request)).toEqual(notFound);
     failing = true;
-    // Past the fifteen second absence TTL the read runs again; its failure is the answer. The
-    // stale-absence grace a success gets must never keep gating an organization as absent.
+    // Past the fifteen second absence TTL the read runs again; its failure is the answer. An
+    // absence never keeps gating an organization past its TTL.
     vi.setSystemTime(Date.now() + 16_000);
     expect(await sso(request)).toEqual(retry);
     expect(await sso(request)).toEqual(retry);

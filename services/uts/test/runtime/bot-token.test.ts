@@ -174,6 +174,7 @@ async function workerMint(ports: AuthorityPorts) {
     recordingMailer: null,
     serviceTokens: callers.serviceTokens,
     botTokenCallers: callers.botTokenCallers,
+    runtimeDelegationCallers: callers.runtimeDelegationCallers,
     metadataFetcher: async () => {
       throw new Error('unexpected metadata fetch');
     },
@@ -314,6 +315,7 @@ it('serves CI bot provisioning only at the internal bot route', async () => {
     recordingMailer: null,
     serviceTokens: callers.serviceTokens,
     botTokenCallers: callers.botTokenCallers,
+    runtimeDelegationCallers: callers.runtimeDelegationCallers,
     metadataFetcher: async () => {
       throw new Error('unexpected metadata fetch');
     },
@@ -919,6 +921,7 @@ describe('the bot-token mint', () => {
       recordingMailer: null,
       serviceTokens: callers.serviceTokens,
       botTokenCallers: callers.botTokenCallers,
+      runtimeDelegationCallers: callers.runtimeDelegationCallers,
       metadataFetcher: async () => {
         throw new Error('unexpected metadata fetch');
       },

@@ -11,11 +11,10 @@ import {
   UTS_SECURITY_PRINCIPAL_SCOPE,
   UTS_WORK_GRANT_LINK_PATH,
   UTS_WORK_GRANT_LINK_SCOPE,
-  resourceOriginOf,
 } from '@kilocode/uts-contracts';
-import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { UtsConfig } from '../env';
 import type { BotRuntime, ValidateBotRuntimeLink } from '../exchange/bot-runtime';
+import { postWeb } from '../web-internal';
 import type {
   SecurityPrincipalResolver,
   WorkGrantLinkValidator,
@@ -31,23 +30,14 @@ async function requestWorkGrantWeb(
   path: string,
   scope: string,
   input: unknown
-) {
-  const origin = resourceOriginOf(config.environment, 'kilo-api');
-  if (origin === null || !canMint(binding)) return null;
-  const token = await readStsToken(binding, { audience: 'web', scope }, context);
-  if (token.kind !== 'token') return null;
-  return fetch(new URL(path, origin), {
-    method: 'POST',
-    body: JSON.stringify(input),
-    headers: { authorization: `Bearer ${token.token}`, 'content-type': 'application/json' },
-    redirect: 'manual',
-    signal: AbortSignal.timeout(5_000),
+): Promise<Response | null> {
+  const posted = await postWeb(binding, config, context, {
+    scope,
+    path,
+    body: input,
+    timeoutMs: 5_000,
   });
-}
-function canMint(
-  binding: Partial<PrincipalMintBinding> | undefined
-): binding is PrincipalMintBinding {
-  return typeof binding?.mintTokens === 'function';
+  return posted.status === 'sent' ? posted.response : null;
 }
 
 export function securityPrincipalResolver(

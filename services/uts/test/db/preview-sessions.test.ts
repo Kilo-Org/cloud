@@ -125,7 +125,9 @@ it('inspects without consuming and issues only once', async () => {
       )
     );
   const read = (host: string) =>
-    store.drizzle(db => verifyPreviewSession(db, cookieHash, host, null));
+    store.drizzle(db =>
+      verifyPreviewSession(db, cookieHash, host, null, { accountId: userId, orgId: null })
+    );
   expect(await inspect()).toEqual({ userId });
   expect(await mint(cookieHash, { ...binding, port: 30001 })).toBeNull();
   expect(await inspect()).toEqual({ userId });

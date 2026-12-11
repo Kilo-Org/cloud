@@ -23,7 +23,6 @@ import {
   feedReaderSources,
   resourceOriginOf,
   utsScopeEntry,
-  type FeedReaderBinding,
   type SandboxV1Scope,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -81,22 +80,8 @@ function utsEnvironment(env: Env): UtsEnvironment | null {
 
 const authContext = new AsyncLocalStorage<{ env: Env; ctx?: HonoExecutionContext }>();
 
-function currentFeed(): FeedReaderBinding {
-  const feed = authContext.getStore()?.env.UTS_FEED;
-  if (feed === undefined) throw new Error('UTS feed binding is missing');
-  return feed;
-}
-
-// The verifier can keep its caches, but each RPC uses the current request's binding.
-const requestFeed: FeedReaderBinding = {
-  head: () => currentFeed().head(),
-  list: hash => currentFeed().list(hash),
-  bootstrap: () => currentFeed().bootstrap(),
-  jwks: () => currentFeed().jwks(),
-};
-
 function feedEnv(env: Env): { environment: string | undefined; feed: Env['UTS_FEED'] } {
-  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED && requestFeed };
+  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
 }
 
 function waitFor(ctx: HonoExecutionContext | undefined) {
@@ -133,13 +118,16 @@ const patVerifiers = new Map<UtsEnvironment, PatVerifier>();
 /**
  * The Port B verifier. It is a dedicated `@kilocode/verify` instance with the `uts.pat` lookup
  * port: the actor's PAT is resolved only by `/internal/sandbox-pats/lookup`, authenticated with
- * the Cloud Agent workload's own STS token, and only for the three sandbox capabilities.
+ * the Cloud Agent workload's own STS token, and only for the three sandbox capabilities. The
+ * sources come from the Worker's own feed binding on first use, so the PAT path asks for the
+ * incomplete signers (retryable 503, never an absent key) and shares the isolate trust cache.
  */
-function patVerifierFor(environment: UtsEnvironment): PatVerifier {
+function patVerifierFor(environment: UtsEnvironment, env: Env): PatVerifier {
   const held = patVerifiers.get(environment);
   if (held !== undefined) return held;
   const issuer = UTS_ENDPOINTS[environment].issuer;
-  const sources = feedReaderSources(requestFeed);
+  if (env.UTS_FEED === undefined) throw new Error('UTS feed binding is missing');
+  const sources = feedReaderSources(env.UTS_FEED);
   const lookup: PatLookup = async (hash, signal) => {
     const context = authContext.getStore();
     const caller = await readStsToken(context?.env.STS, STS_UTS_SANDBOX_PAT_LOOKUP, context?.ctx);
@@ -419,10 +407,8 @@ async function verifyInteractive(
     token: workerToken,
     revalidate: async () => {
       if (Math.floor(Date.now() / 1000) >= claims.exp) return false;
-      const again = await authContext
-        .run({ env, ctx }, () =>
-          patVerifierFor(environment).checkUtsTokenRecord(record, { waitUntil, feed: 'refresh' })
-        )
+      const again = await userGateFor(environment)
+        .checkTokenRecord(record, feedEnv(env), waitUntil, 'refresh')
         .catch(() => null);
       return (
         again?.ok === true && (await revalidateOrganization(env, routeId, userId, org, claims))
@@ -458,7 +444,7 @@ async function verifyPat(
       retryAfterSeconds: 2,
     });
   }
-  const verifier = patVerifierFor(environment);
+  const verifier = patVerifierFor(environment, env);
   const waitUntil = waitFor(ctx);
   const scopes = scopesForRoute(routeId);
   let last: VerifyFailure | null = null;
@@ -501,10 +487,8 @@ async function verifyPat(
         token: workerToken,
         revalidate: async () => {
           if (Math.floor(Date.now() / 1000) >= result.pat.expiresAt) return false;
-          const again = await authContext
-            .run({ env, ctx }, () =>
-              verifier.checkUtsPatRecord({ sub: subject, patId }, { waitUntil, feed: 'refresh' })
-            )
+          const again = await verifier
+            .checkUtsPatRecord({ sub: subject, patId }, { waitUntil, feed: 'refresh' })
             .catch(() => null);
           return (
             again?.ok === true && (await revalidateOrganization(env, routeId, subject, requestOrg))
@@ -560,9 +544,7 @@ export async function authenticateV1(
   // `@kilocode/verify` parses the bearer once; the unverified scope only picks the candidate
   // from the route's own list, and the verifier still enforces the exact scope.
   const hint = inspectBearerScope(authorization)?.scopeHint ?? null;
-  return await authContext.run({ env, ctx }, () =>
-    verifyInteractive(env, routeId, token, requestOrg, hint, ctx)
-  );
+  return verifyInteractive(env, routeId, token, requestOrg, hint, ctx);
 }
 
 /** Recheck the verified credential that issued a single-use preview ticket. */
@@ -574,13 +556,22 @@ export async function revalidatePreviewCredential(
 ): Promise<boolean> {
   const environment = utsEnvironment(env);
   if (environment === null || credential.exp <= Math.floor(Date.now() / 1000)) return false;
-  const checked = await authContext.run({ env, ctx }, () => {
-    const verifier = patVerifierFor(environment);
-    const options = { waitUntil: waitFor(ctx), feed: 'refresh' as const };
-    return credential.kind === 'pat'
-      ? verifier.checkUtsPatRecord({ sub: principal.userId, patId: credential.patId }, options)
-      : verifier.checkUtsTokenRecord({ sub: principal.userId, ...credential }, options);
-  });
+  if (env.UTS_FEED === undefined) {
+    throw new V1Failure(503, 'authentication_unavailable', 'Authentication is unavailable');
+  }
+  const waitUntil = waitFor(ctx);
+  const checked =
+    credential.kind === 'pat'
+      ? await patVerifierFor(environment, env).checkUtsPatRecord(
+          { sub: principal.userId, patId: credential.patId },
+          { waitUntil, feed: 'refresh' }
+        )
+      : await userGateFor(environment).checkTokenRecord(
+          { sub: principal.userId, ...credential },
+          feedEnv(env),
+          waitUntil,
+          'refresh'
+        );
   if (!checked.ok && checked.status === 503) {
     throw new V1Failure(503, 'authentication_unavailable', 'Authentication is unavailable');
   }

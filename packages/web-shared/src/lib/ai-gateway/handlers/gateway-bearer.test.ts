@@ -3,6 +3,25 @@ const mockFindUserById = jest.fn();
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: (...args: unknown[]) => mockFindUserById(...args),
 }));
+const mockOrgBotRows = jest.fn();
+const mockOrgBotChain: {
+  from: jest.Mock;
+  innerJoin: jest.Mock;
+  leftJoin: jest.Mock;
+  where: jest.Mock;
+  orderBy: jest.Mock;
+} = {
+  from: jest.fn(() => mockOrgBotChain),
+  innerJoin: jest.fn(() => mockOrgBotChain),
+  leftJoin: jest.fn(() => mockOrgBotChain),
+  where: jest.fn(() => mockOrgBotChain),
+  orderBy: jest.fn(() => ({ limit: jest.fn(async () => mockOrgBotRows()) })),
+};
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/drizzle'),
+  readDb: { select: jest.fn(() => mockOrgBotChain) },
+}));
 
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
   isUserBlacklistedByDomain: jest.fn(async () => false),
@@ -62,6 +81,7 @@ function interactiveBearer(amr: readonly string[] | undefined = undefined): Gate
 
 beforeEach(() => {
   admits.mockReset();
+  mockOrgBotRows.mockReset();
   mockFindUserById.mockReset().mockResolvedValue({
     id: SUBJECT,
     google_user_email: 'gateway-sso@example.test',
@@ -481,5 +501,74 @@ describe('gateway payer pinning', () => {
     const admitted = await getGatewayUserFromAuth(organizationHeaders(), bearer);
     expect(admitted.user?.id).toBe(SUBJECT);
     expect(admitted).toMatchObject({ organizationId: ORG });
+  });
+});
+
+describe('gateway organization bot payer', () => {
+  test('acts as the oldest owner account with its privileges stripped', async () => {
+    mockOrgBotRows.mockResolvedValue([
+      {
+        user: {
+          id: 'owner-1',
+          is_admin: true,
+          is_super_admin: true,
+          can_view_sessions: true,
+          can_manage_credits: true,
+          can_export_api_request_logs: true,
+          can_export_org_usage: true,
+          can_use_internal_read_proxy: true,
+        },
+      },
+    ]);
+
+    const auth = await getGatewayUserFromAuth(new Headers(), {
+      kind: 'uts-org-bot',
+      organizationId: ORG,
+    });
+
+    expect(auth.user?.id).toBe('owner-1');
+    expect(auth.user).toMatchObject({
+      is_admin: false,
+      is_super_admin: false,
+      can_view_sessions: false,
+      can_manage_credits: false,
+      can_export_api_request_logs: false,
+      can_export_org_usage: false,
+      can_use_internal_read_proxy: false,
+    });
+    expect(auth).toMatchObject({ organizationId: ORG, botId: 'organization-bot-key' });
+    expect(mockFindUserById).not.toHaveBeenCalled();
+  });
+
+  test('refuses when the oldest owner has no account row instead of falling through', async () => {
+    mockOrgBotRows.mockResolvedValue([{ user: null }]);
+
+    const auth = await getGatewayUserFromAuth(new Headers(), {
+      kind: 'uts-org-bot',
+      organizationId: ORG,
+    });
+
+    expect(auth.user).toBeNull();
+    expect(auth.authFailedResponse?.status).toBe(401);
+    await expect(auth.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'invalid_token',
+    });
+  });
+
+  test('refuses when the live organization has no owner', async () => {
+    mockOrgBotRows.mockResolvedValue([]);
+
+    const auth = await getGatewayUserFromAuth(new Headers(), {
+      kind: 'uts-org-bot',
+      organizationId: ORG,
+    });
+
+    expect(auth.user).toBeNull();
+    expect(auth.authFailedResponse?.status).toBe(403);
+    await expect(auth.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'access_denied',
+    });
   });
 });

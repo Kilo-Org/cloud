@@ -54,7 +54,13 @@ import {
   runSubjectOperation,
   runWebMirrorImport,
 } from './operations';
-import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from './service-tokens';
+import {
+  NO_VERIFIER_RETRY_SECONDS,
+  callerFailure,
+  serviceTokenFailure,
+  type ServiceTokenCheck,
+  type ServiceTokenVerifier,
+} from './service-tokens';
 
 /**
  * The `/internal/` routes of the mint Worker, for the web app's outbox (README, "Subject
@@ -262,9 +268,14 @@ async function routeResponse(
  * A valid token for the route's scope from a caller that may not call it: a bare 403, since the
  * scope is not what the caller lacks.
  */
-function workloadRefused(scope: string, workload: string | null): Response {
-  console.warn(JSON.stringify({ event: 'uts.internal.workload_refused', scope, workload }));
-  return jsonResponse({ error: 'insufficient_scope' }, 403);
+function workloadRefused(
+  scope: string,
+  check: Extract<ServiceTokenCheck, { status: 'verified' | 'workload_refused' }>
+): Response {
+  console.warn(
+    JSON.stringify({ event: 'uts.internal.workload_refused', scope, workload: check.workload })
+  );
+  return callerFailure(check);
 }
 
 function importCohort(deps: InternalDeps, subjects: SubjectDeps, appUserId: string) {
@@ -294,28 +305,16 @@ export async function handleInternalRequest(
   }
   const scope = scopeOf(route);
   const check = await deps.serviceTokens(request.headers.get('Authorization'), scope);
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${scope}"`,
-      });
-    case 'unavailable':
-      return unavailable(check.retryAfterSeconds);
-    case 'workload_refused':
-      return workloadRefused(scope, check.workload);
-    case 'verified':
-      break;
+  if (check.status !== 'verified' && check.status !== 'workload_refused') {
+    return serviceTokenFailure(check, scope);
   }
   const workloads: readonly string[] = UTS_INTERNAL_WORKLOADS;
-  if (!workloads.includes(check.workload)) return workloadRefused(scope, check.workload);
+  if (check.status !== 'verified' || !workloads.includes(check.workload)) {
+    return workloadRefused(scope, check);
+  }
   const body: unknown = await request.json().catch(() => undefined);
   if (route.kind === 'selected_org_mcp_current') {
-    if (check.workload !== 'web') return workloadRefused(scope, check.workload);
+    if (check.workload !== 'web') return workloadRefused(scope, check);
     const parsed = SelectedOrganizationMcpCurrentRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
     if (deps.selectedOrganizationMcpCurrent === undefined) {
@@ -330,7 +329,7 @@ export async function handleInternalRequest(
     }
   }
   if (route.kind === 'selected_org_mobile_current') {
-    if (check.workload !== 'web') return workloadRefused(scope, check.workload);
+    if (check.workload !== 'web') return workloadRefused(scope, check);
     const parsed = SelectedOrganizationMobileCurrentRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
     if (deps.selectedOrganizationMobileCurrent === undefined)
@@ -378,7 +377,7 @@ export async function handleInternalRequest(
     const importSubjects = deps.importSubjects;
     if (importSubjects == null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
     if (typeof body === 'object' && body !== null && 'mode' in body) {
-      if (check.workload !== 'web') return workloadRefused(scope, check.workload);
+      if (check.workload !== 'web') return workloadRefused(scope, check);
       const writer = deps.bulkRequested ? deps.bulk?.subjects : importSubjects;
       if (!writer) return bulkNotReady();
       const mirror = WebMirrorImportRequestSchema.safeParse(body);

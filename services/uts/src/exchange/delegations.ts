@@ -132,9 +132,9 @@ export function runtimeDelegations(
       }),
     renew: ({ environment, actor, id, pepper, issuedAt, maxLifetimeSeconds }) =>
       withIdentityStore(connectionString, context, async store => {
-        const authority = await authorityOf(
-          await store.drizzle(db => runtimeDelegationBinding(db, id))
-        );
+        const binding = await store.drizzle(db => runtimeDelegationBinding(db, id));
+        if (binding === null) return null;
+        const authority = await authorityOf(binding);
         return store.transaction(async tx => {
           const generation = await lockRuntimePepper(tx, environment);
           if (generation === null) return null;

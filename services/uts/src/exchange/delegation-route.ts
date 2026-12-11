@@ -30,10 +30,9 @@ function slowDown(limit: RuntimeDelegationSlowDown['limit'], wait: number): Resp
 
 type RuntimeDelegationDeps = {
   config: UtsConfig;
-  callers: ServiceTokenVerifier | undefined;
+  callers: ServiceTokenVerifier;
   runtime: ExchangeService['runtime'];
   botRuntime?: BotRuntime;
-  botRenewalEnabled: boolean;
   sign: SignerAccess;
   now: () => number;
   windows: ExchangeWindows;
@@ -53,12 +52,12 @@ export async function handleRuntimeDelegation(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   try {
-    const caller = await deps.callers?.(
+    const caller = await deps.callers(
       request.headers.get('Authorization'),
       UTS_RUNTIME_DELEGATION_STS_SCOPE
     );
-    if (caller?.status === 'unavailable') return temporarilyUnavailable();
-    if (caller?.status !== 'verified' || caller.workload !== UTS_RUNTIME_DELEGATION_ACTOR) {
+    if (caller.status === 'unavailable') return temporarilyUnavailable();
+    if (caller.status !== 'verified' || caller.workload !== UTS_RUNTIME_DELEGATION_ACTOR) {
       return oauthError('invalid_client', 401, undefined, { 'WWW-Authenticate': 'Bearer' });
     }
     const nowMs = deps.now();
@@ -118,7 +117,7 @@ export async function handleRuntimeDelegation(
       maxLifetimeSeconds: UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
     });
     if (authorized === null) {
-      return !deps.botRenewalEnabled || deps.botRuntime === undefined
+      return deps.botRuntime === undefined
         ? oauthError('invalid_grant', 400)
         : await renewBotRuntime(deps.botRuntime, id, pepper, deps.now);
     }

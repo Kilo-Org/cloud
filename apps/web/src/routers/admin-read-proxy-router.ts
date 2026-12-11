@@ -154,7 +154,8 @@ export const adminReadProxyRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['internal_read_proxy.subject.revoked'] } })
     .input(
       z.object({
-        targetUserId: z.string().min(1).max(256),
+        // Must stay <= 200 (stepUpOperationSchema targetId bound) so step-up proofs always bind targetUserId.
+        targetUserId: z.string().min(1).max(200),
         reason: z
           .enum(['admin_demoted', 'permission_revoked', 'account_blocked', 'account_deleted'])
           .default('permission_revoked'),

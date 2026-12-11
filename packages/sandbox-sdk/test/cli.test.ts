@@ -13,6 +13,7 @@ import { connect, connection } from '../src/credentials.js';
 import { sandboxScopes } from '../src/index.js';
 import {
   api,
+  chat,
   chatPath,
   exitFrame,
   fail,
@@ -29,7 +30,8 @@ import {
 
 function cli(
   fetch: typeof globalThis.fetch,
-  env: NodeJS.ProcessEnv = { KILO_SANDBOX_TOKEN: 'fixture' }
+  env: NodeJS.ProcessEnv = { KILO_SANDBOX_TOKEN: 'fixture' },
+  signal = new AbortController().signal
 ) {
   const stdout: string[] = [];
   const stderr: string[] = [];
@@ -39,7 +41,7 @@ function cli(
     run: (args: string[]) =>
       runCli(args, {
         env: { KILO_SANDBOX_URL: api, ...env },
-        signal: new AbortController().signal,
+        signal,
         fetch,
         stdout: value => {
           stdout.push(Buffer.from(value).toString());
@@ -137,6 +139,53 @@ void test('human exec returns 124 for a streamed timeout', async () => {
       : stream([startFrame, { type: 'exit', exitCode: null, signal: 'SIGKILL', timedOut: true }])
   );
   assert.equal(await cli(fetch).run(['exec', 'sandbox-1', '--', 'test']), 124);
+});
+
+void test('chat events exits 130 on caller abort and reports the resume cursor in JSON', async t => {
+  for (const json of [false, true]) {
+    await t.test(json ? 'JSON' : 'human', async () => {
+      const controller = new AbortController();
+      const event = { entityId: 'message-1', type: 'message', timestamp: '1', data: {} };
+      const { fetch } = mock(call => {
+        if (call.url.pathname === chatPath) return Response.json(chat);
+        if (call.url.searchParams.get('cursor') === 'next') {
+          controller.abort();
+          return new Response();
+        }
+        return Response.json({
+          items: [event],
+          cursor: 'next',
+          hasMore: false,
+          chatStatus: 'running',
+        });
+      });
+      const command = cli(fetch, undefined, controller.signal);
+      const args = ['chat', 'events', 'chat-1', '--follow'];
+      if (json) args.push('--json');
+      assert.equal(await command.run(args), 130);
+      if (json) {
+        assert.deepEqual(JSON.parse(command.stdout.join('')), event);
+        const { error } = JSON.parse(command.stderr.join(''));
+        assert.equal(error.code, 'aborted');
+        assert.deepEqual(error.details, { cursor: 'next' });
+      } else {
+        assert.match(command.stdout.join(''), /message-1/);
+        assert.match(command.stderr.join(''), /aborted/);
+      }
+    });
+  }
+});
+
+void test('chat events still exits 1 on a deadline', async () => {
+  const { fetch } = mock(call =>
+    call.url.pathname === chatPath ? Response.json(chat) : new Promise<Response>(() => {})
+  );
+  const command = cli(fetch);
+  assert.equal(
+    await command.run(['chat', 'events', 'chat-1', '--follow', '--timeout-ms', '100', '--json']),
+    1
+  );
+  assert.equal(JSON.parse(command.stderr.join('')).error.code, 'deadline_exceeded');
 });
 
 void test('cleanup commands use the supplied ID even when metadata reads are refused', async t => {

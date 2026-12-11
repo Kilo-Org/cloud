@@ -160,7 +160,8 @@ export async function runCli(argv: string[], io: IO): Promise<number> {
       await io.stderr(`${failure.message}\n`);
     }
     if (failure.code === 'usage_error' || failure.code === 'invalid_option') return 2;
-    if (failure.code === 'canceled') return 130;
+    if (failure.code === 'canceled' || (failure.code === 'aborted' && io.signal.aborted))
+      return 130;
     return 1;
   }
 }

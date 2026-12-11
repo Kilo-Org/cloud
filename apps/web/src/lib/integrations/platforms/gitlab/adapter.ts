@@ -2484,6 +2484,34 @@ export class GitLabProjectAccessTokenRevocationError extends Error {
 }
 
 /**
+ * The `message` field of a GitLab error body, or null when the body carries no
+ * readable message. A body that cannot be read must not change how the refusal
+ * is reported.
+ */
+async function readGitLabErrorResponseMessage(response: Response): Promise<string | null> {
+  try {
+    const body: unknown = await response.json();
+    if (!isJsonObject(body)) return null;
+    const { message } = body;
+    return typeof message === 'string' && message.length > 0 ? message : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * GitLab refuses project access token creation with HTTP 400 and
+ * `User does not have permission to create project access token`. The same
+ * message covers every refusal the ability check makes: a role below
+ * Maintainer, a group plan without project access tokens, and a top-level group
+ * that disables token creation. The status alone cannot tell these from a
+ * validation failure.
+ */
+function isProjectAccessTokenPermissionRefusal(message: string): boolean {
+  return message.toLowerCase().includes('does not have permission to create project access token');
+}
+
+/**
  * Creates a Project Access Token for a GitLab project
  *
  * Project Access Tokens allow bot-like access to a project without using a user's credentials.
@@ -2491,7 +2519,8 @@ export class GitLabProjectAccessTokenRevocationError extends Error {
  *
  * Requirements:
  * - User must have Maintainer+ role on the project
- * - GitLab Free tier or higher (available on all tiers)
+ * - A project in a personal namespace, or a group project whose plan and group settings
+ *   allow project access tokens (GitLab.com requires a paid tier for group projects)
  * - Token expires in max 1 year
  *
  * @param accessToken - OAuth access token (requires Maintainer+ role)
@@ -2502,7 +2531,8 @@ export class GitLabProjectAccessTokenRevocationError extends Error {
  * @param accessLevel - Access level for the token (default: DEVELOPER = 30)
  * @param instanceUrl - GitLab instance URL (defaults to gitlab.com)
  * @throws {GitLabAuthenticationError} When GitLab rejects the credential (HTTP 401)
- * @throws {GitLabProjectAccessTokenPermissionError} When user doesn't have Maintainer+ role (HTTP 403)
+ * @throws {GitLabProjectAccessTokenPermissionError} When GitLab refuses the token
+ *   creation (HTTP 400 or 403)
  *
  * @see https://docs.gitlab.com/ee/api/project_access_tokens.html#create-a-project-access-token
  */
@@ -2538,9 +2568,15 @@ export async function createProjectAccessToken(
   );
 
   if (!response.ok) {
+    // A 400 can carry a permanent permission refusal, so read its message instead of
+    // reporting every 400 as an unexpected failure the caller may retry.
+    const gitlabMessage =
+      response.status === 400 ? await readGitLabErrorResponseMessage(response) : null;
+
     logExceptInTest('[createProjectAccessToken] Failed:', {
       status: response.status,
       projectId,
+      ...(gitlabMessage === null ? {} : { gitlabMessage }),
     });
 
     if (response.status === 401) {
@@ -2563,6 +2599,14 @@ export async function createProjectAccessToken(
     if (response.status === 404) {
       throw new Error(
         `Project ${projectId} not found or Project Access Tokens are disabled for this project.`
+      );
+    }
+
+    if (gitlabMessage !== null && isProjectAccessTokenPermissionRefusal(gitlabMessage)) {
+      throw new GitLabProjectAccessTokenPermissionError(
+        projectId,
+        response.status,
+        `Insufficient permissions to create Project Access Token for project ${projectId}. Requires Maintainer role or higher.`
       );
     }
 

@@ -2482,6 +2482,60 @@ describe('webhook and project access token refusals', () => {
   });
 });
 
+describe('createProjectAccessToken 400 refusals', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockLogExceptInTest.mockReset();
+  });
+
+  it('classifies the GitLab permission refusal as a Maintainer requirement', async () => {
+    mockFetch.mockResolvedValueOnce(
+      Response.json(
+        {
+          message: '400 Bad request - User does not have permission to create project access token',
+        },
+        { status: 400 }
+      )
+    );
+
+    const refusal = await createProjectAccessToken('token', 123, 'Kilo bot', '2027-01-01').catch(
+      (error: unknown) => error
+    );
+
+    expect(refusal).toBeInstanceOf(GitLabProjectAccessTokenPermissionError);
+    expect(refusal).toMatchObject({ statusCode: 400, projectId: 123 });
+    expect((refusal as Error).message).toContain('Requires Maintainer role or higher');
+    expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith('[createProjectAccessToken] Failed:', {
+      status: 400,
+      projectId: 123,
+      gitlabMessage:
+        '400 Bad request - User does not have permission to create project access token',
+    });
+  });
+
+  it('keeps an unrelated GitLab 400 reported as a generic failure', async () => {
+    mockFetch.mockResolvedValueOnce(
+      Response.json({ message: '400 Bad request - scopes is invalid' }, { status: 400 })
+    );
+
+    const refusal = await createProjectAccessToken('token', 123, 'Kilo bot', '2027-01-01').catch(
+      (error: unknown) => error
+    );
+
+    expect(refusal).not.toBeInstanceOf(GitLabProjectAccessTokenPermissionError);
+    expect(refusal).toMatchObject({
+      message: 'GitLab create Project Access Token failed: 400',
+    });
+    expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith('[createProjectAccessToken] Failed:', {
+      status: 400,
+      projectId: 123,
+      gitlabMessage: '400 Bad request - scopes is invalid',
+    });
+  });
+});
+
 describe('validateProjectAccessToken', () => {
   beforeEach(() => {
     mockFetch.mockReset();

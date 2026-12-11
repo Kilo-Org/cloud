@@ -29,10 +29,11 @@ export type Instance = z.infer<typeof instanceSchema>;
 
 // -- Heartbeat session bounds -------------------------------------------------
 
-// The heartbeat session list and every free-form string in one row carry
-// explicit limits, so the work one heartbeat describes is fixed by the
-// contract. Each limit keeps clear margin over the values a supported producer
-// sends in that field.
+// Every free-form string in one heartbeat row carries an explicit limit, so a
+// kept row has a bounded shape; each limit keeps clear margin over the values a
+// supported producer sends in that field. The row count is not a wire limit: a
+// longer list is accepted and the relay keeps at most MAX_HEARTBEAT_SESSIONS
+// rows (see below).
 
 // The live presence bound: the number of rows a heartbeat keeps for ownership,
 // web broadcasts and the socket attachment frame (which holds roughly 270

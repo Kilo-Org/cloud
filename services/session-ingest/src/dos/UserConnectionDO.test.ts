@@ -7540,6 +7540,37 @@ describe('UserConnectionDO', () => {
       ).toHaveLength(1);
     });
 
+    it('keeps the socket past the earlier deadline when an oversized heartbeat is accepted', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const sessions = Array.from({ length: MAX_HEARTBEAT_SESSIONS + 1 }, (_, index) =>
+        makeSession(`ses-over-limit-${index}`)
+      );
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      await flushAsync();
+
+      // The accepted oversized frame moves the deadline 20 s past the first
+      // heartbeat, before the original 30 s deadline.
+      clock.mockReturnValue(now + 20_000);
+      sendHeartbeat(doInstance, cliWs, sessions);
+      await flushAsync();
+      expect(cliWs.close).not.toHaveBeenCalled();
+
+      // The original deadline has passed, but the accepted frame refreshed it.
+      clock.mockReturnValue(now + 31_000);
+      await doInstance.alarm();
+      expect(cliWs.close).not.toHaveBeenCalled();
+
+      // Once the refreshed deadline passes, the normal stale-close applies.
+      clock.mockReturnValue(now + 51_000);
+      await doInstance.alarm();
+      expect(cliWs.close).toHaveBeenCalledWith(4408, 'heartbeat timeout');
+    });
+
     it('keeps a needs-input session beyond the session limit', async () => {
       const { doInstance, mockCtx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');

@@ -61,8 +61,8 @@ For raw HTTP requests, send `POST` with `Authorization: Bearer <token>` and
 
 ## 4. Revoke tokens
 
-Revoke any token (or revoke all tokens) at `https://app.kilo.ai/admin/read-proxy`. Revocation,
-admin demotion, or account block invalidates tokens immediately.
+Revoke any active token from its row at `https://app.kilo.ai/admin/read-proxy`. Revocation, admin
+demotion, or account block invalidates tokens immediately.
 
 ## Source Map
 

@@ -34,8 +34,9 @@ service (see [`README.md`](./README.md)).
 
 ## Common CLI Invocations
 
-Prefer `--json` when parsing results programmatically. Run `node scripts/kilo-read.mjs --help` for
-all flags.
+Prefer `--json` for `sql`, `apl`, `sentry`, and `ae` when parsing output programmatically (`explain`
+and `r2` already print JSON, and `r2` does not accept `--json`). Run `node scripts/kilo-read.mjs --help`
+for all flags.
 
 ```sh
 # Postgres read replica (parameterized queries supported via --param)

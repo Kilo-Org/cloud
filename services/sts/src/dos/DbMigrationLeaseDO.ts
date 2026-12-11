@@ -480,12 +480,15 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
           if (current === undefined || current.dropCause === null) continue;
           const caller = this.#dropCaller(current);
           if (!(await this.#markUnconfirmed(current, caller, now))) continue;
-          console.error('sts: db migration lease drop unconfirmed past 24h window; check pg_roles', {
-            workload: current.workload,
-            target: current.target,
-            leaseId: current.leaseId,
-            roleName: current.roleName,
-          });
+          console.error(
+            'sts: db migration lease drop unconfirmed past 24h window; check pg_roles',
+            {
+              workload: current.workload,
+              target: current.target,
+              leaseId: current.leaseId,
+              roleName: current.roleName,
+            }
+          );
           continue;
         }
       }

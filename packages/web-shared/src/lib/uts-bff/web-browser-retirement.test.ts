@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterEach, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeEach, expect, jest, test } from '@jest/globals';
 import { eq } from 'drizzle-orm';
 import { web_browser_authorities } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -9,13 +9,16 @@ import {
   storeBrowserSessionRetirement,
 } from './web-browser-retirement';
 
-jest.mock('./web-browser-cohort-key', () => ({
-  readBrowserCohortKeyring: async () => ({ active: 'retirement-fixture-key' }),
-}));
-
 const ids: string[] = [];
+const originalCohortKey = process.env.UTS_BROWSER_COHORT_KEY;
+
+beforeEach(() => {
+  process.env.UTS_BROWSER_COHORT_KEY = 'retirement-fixture-key';
+});
 
 afterEach(async () => {
+  if (originalCohortKey === undefined) delete process.env.UTS_BROWSER_COHORT_KEY;
+  else process.env.UTS_BROWSER_COHORT_KEY = originalCohortKey;
   for (const id of ids.splice(0)) {
     await db.delete(web_browser_authorities).where(eq(web_browser_authorities.binding_hash, id));
   }
@@ -48,9 +51,6 @@ test('a malformed receipt is discarded instead of re-leased every run', async ()
 
   expect(endSession).not.toHaveBeenCalled();
   await expect(
-    db
-      .select()
-      .from(web_browser_authorities)
-      .where(eq(web_browser_authorities.binding_hash, id))
+    db.select().from(web_browser_authorities).where(eq(web_browser_authorities.binding_hash, id))
   ).resolves.toEqual([]);
 });

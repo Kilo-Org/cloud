@@ -6,6 +6,8 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { methodFromHeaders } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import {
   adminNetworkRefusal,
   type AdminNetworkRefusal,
@@ -90,6 +92,7 @@ export type StaffRefusal =
   | { kind: 'not_staff' }
   | { kind: 'network'; denial: AdminNetworkRefusal & { clientAddress: string | null } }
   | { kind: 'reauth' }
+  | { kind: 'cross_origin' }
   | { kind: 'step_up'; cause: StepUpRequiredError; message: string };
 
 export type StaffAdmissionResult =
@@ -98,6 +101,28 @@ export type StaffAdmissionResult =
 
 function refused(refusal: StaffRefusal): StaffAdmissionResult {
   return { ok: false, refusal };
+}
+
+/** The HTTP methods that change nothing. */
+const SAFE_HTTP_METHODS: Record<string, true> = { GET: true, HEAD: true, OPTIONS: true };
+
+/**
+ * Whether a staff browser-session request may change state: a safe HTTP method, or a
+ * request the app's own pages sent. `Origin` must name the app origin exactly; a
+ * request without one must carry `Sec-Fetch-Site: same-origin`. A sibling origin
+ * under the same site gets the `SameSite=Lax` cookies on a simple POST (a tRPC
+ * `multipart/form-data` mutation included), so the cookie alone never proves the app sent it.
+ *
+ * A tRPC admission names the procedure type, not the transport, so it reads the HTTP method
+ * `proxy.ts` stamps on every API and admin path; a browser cannot remove that stamp. A null
+ * method is an in-process caller with no HTTP request behind it.
+ */
+function isAppOriginStaffRequest(request: StaffAdmissionRequest): boolean {
+  const method = request.surface === 'trpc' ? methodFromHeaders(request.headers) : request.method;
+  if (method === null || SAFE_HTTP_METHODS[method.toUpperCase()] === true) return true;
+  const origin = request.headers.get('origin');
+  if (origin !== null) return origin === APP_URL;
+  return request.headers.get('sec-fetch-site') === 'same-origin';
 }
 
 /**
@@ -139,6 +164,11 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
       }),
       message: BROWSER_SESSION_REQUIRED_MESSAGE,
     });
+  }
+
+  // Before any proof is read or spent: a mutation another origin sent never holds staff authority.
+  if (!isAppOriginStaffRequest(request)) {
+    return refused({ kind: 'cross_origin' });
   }
 
   const current = request.primaryUser ?? (await findUserById(request.user.id, db));
@@ -270,6 +300,12 @@ export function staffRefusalTrpcError(refusal: StaffRefusal): TRPCError {
         code: 'FORBIDDEN',
         message: 'Reauthentication required',
         cause: new StaffRefusalCause('reauth'),
+      });
+    case 'cross_origin':
+      return new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Cross-origin admin request refused',
+        cause: new StaffRefusalCause('cross_origin'),
       });
     case 'step_up':
       return new TRPCError({ code: 'FORBIDDEN', message: refusal.message, cause: refusal.cause });

@@ -13,6 +13,7 @@ import {
   session_step_up_proofs,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
@@ -29,7 +30,7 @@ afterEach(() => {
   mockHeaders.mockReset();
 });
 
-async function creditOperator() {
+async function creditOperator(origin: string = APP_URL) {
   const operator = await insertTestUser({
     google_user_email: `add-credit-operator-${crypto.randomUUID()}@kilocode.ai`,
     hosted_domain: 'kilocode.ai',
@@ -49,6 +50,7 @@ async function creditOperator() {
     new Headers({
       'x-pathname': route,
       'x-http-method': 'POST',
+      origin,
       cookie: await scopedWebSessionCookie(operator, { webSessionId }),
     })
   );
@@ -124,6 +126,19 @@ describe('POST /admin/api/users/add-credit operation proof', () => {
     expect(await consumedAt(proof.id)).toBeNull();
     expect(await creditRows(other.id)).toHaveLength(0);
     expect(await creditRows(confirmed.id)).toHaveLength(0);
+  });
+
+  it('refuses a mutation from a sibling origin before reading or spending the proof', async () => {
+    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    const { operator, credentialId } = await creditOperator('https://evil.kilo.test');
+    const recipient = await insertTestUser();
+    const proof = await proofFor(operator.id, credentialId, recipient.id);
+
+    const response = await POST(grant(recipient.google_user_email));
+
+    expect(response.status).toBe(403);
+    expect(await consumedAt(proof.id)).toBeNull();
+    expect(await creditRows(recipient.id)).toHaveLength(0);
   });
 
   it('credits the recipient the proof names and spends it', async () => {

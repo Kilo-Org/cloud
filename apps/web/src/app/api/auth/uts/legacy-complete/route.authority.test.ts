@@ -270,6 +270,41 @@ test.each(['BLOCKED', 'SSO-REQUIRED'] as const)(
   }
 );
 
+test('a refusal once the provider is known writes a durable failed sign-in row', async () => {
+  const blocked = {
+    ...account,
+    id: `legacy-blocked-${crypto.randomUUID()}`,
+    blocked_reason: 'Fixture access block',
+  };
+  jest.mocked(readBrowserContinuation).mockResolvedValueOnce({ ...proof, user_id: blocked.id });
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValue(blocked.id);
+  jest.mocked(findUserById).mockResolvedValue(blocked);
+  jest
+    .mocked(recordAuthEvent)
+    .mockImplementation(
+      jest.requireActual<typeof AuthAuditModule>('@/lib/auth/auth-audit').recordAuthEvent
+    );
+
+  const response = await complete();
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: 'BLOCKED' });
+  const rows = await db
+    .select()
+    .from(auth_audit_logs)
+    .where(eq(auth_audit_logs.user_id, blocked.id));
+  expect(rows).toEqual([
+    expect.objectContaining({
+      action: 'auth.sign_in',
+      outcome: 'failure',
+      method: 'apple',
+      failure_reason: 'blocked',
+      user_id: blocked.id,
+    }),
+  ]);
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+});
+
 test('the handler reserves the original stored generation before account effects or publication', async () => {
   const response = await complete();
   expect(response.status).toBe(200);
@@ -642,6 +677,7 @@ test.each([
           expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
           ...init,
         });
+        return true;
       });
     jest
       .mocked(readBrowserContinuation)

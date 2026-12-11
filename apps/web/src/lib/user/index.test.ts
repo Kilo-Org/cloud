@@ -1495,6 +1495,7 @@ describe('User', () => {
             ...emailArgs(email),
             provider: 'google',
             provider_account_id: 'google-email-signup-disabled',
+            hosted_domain: 'example.com',
           },
           undefined,
           false,

@@ -79,7 +79,13 @@ import {
   readBrowserAuthority,
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { contextAuthRefusal, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  adminProcedure,
+  contextAuthRefusal,
+  createCallerFactory,
+  createTRPCContext,
+  createTRPCRouter,
+} from '@kilocode/web-shared/lib/trpc/init';
 import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
 import {
   getBrowserSessionState,
@@ -155,7 +161,7 @@ async function signInThroughUts(user: User, signIn?: FakeSignIn): Promise<string
 }
 
 function requestWith(cookie: string) {
-  mockHeaders.mockResolvedValue(new Headers({ cookie }));
+  mockHeaders.mockResolvedValue(new Headers({ cookie, 'sec-fetch-site': 'same-origin' }));
 }
 
 type SessionCallback = (params: { session: object; token: object }) => Promise<Session>;
@@ -613,6 +619,41 @@ describe('staff authority', () => {
     expect(await result.authFailedResponse?.json()).toMatchObject({
       error: 'Access denied (nonadmin)',
     });
+  });
+
+  test('an admin request asks the issuer, so a session UTS just ended is refused inside the read cache window', async () => {
+    delete process.env.ADMIN_STEP_UP_ENABLED;
+    const admin = await insertTestUser({ is_admin: true });
+    const cookie = await signInThroughUts(admin);
+    requestWith(cookie);
+    expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(admin.id);
+
+    for (const session of uts.sessions.values()) session.ended = true;
+    // An ordinary request may still reuse the shared read inside its window.
+    expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(admin.id);
+
+    const result = await getUserFromAuth({ adminOnly: true });
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(401);
+  });
+
+  test('adminProcedure asks the issuer, so a session UTS just ended is refused on tRPC', async () => {
+    delete process.env.ADMIN_STEP_UP_ENABLED;
+    const admin = await insertTestUser({ is_admin: true });
+    const cookie = await signInThroughUts(admin);
+    requestWith(cookie);
+    const ctx = await createTRPCContext({
+      req: new Request('http://localhost:3000/api/trpc/ping', { headers: { cookie } }),
+    });
+    expect(ctx.credential).toBe('uts_session');
+    const caller = createCallerFactory(
+      createTRPCRouter({ ping: adminProcedure.query(() => 'ok') })
+    )(ctx);
+    await expect(caller.ping()).resolves.toBe('ok');
+
+    for (const session of uts.sessions.values()) session.ended = true;
+
+    await expect(caller.ping()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
   test('step-up accepts only a proof bound to this UTS session', async () => {

@@ -1531,6 +1531,8 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',
   'admin.supportAccess.request': 'organizationId',
   'admin.supportAccess.emergencyIssue': 'organizationId',
+  'codingPlans.adminReplaceInventoryCredential': 'inventoryKeyId',
+  'codingPlans.adminReplaceRevocationCredential': 'inventoryKeyId',
   'organizations.reviewAgent.triggerBitbucketCodeReview': 'organizationId',
   'organizations.sso.addSsoDomain': 'organizationId',
   'organizations.sso.createConfig': 'organizationId',
@@ -1550,6 +1552,44 @@ export function targetIdFieldForAdminProcedure(path: string): string | null {
 }
 
 /**
+ * Admin procedures whose operation is named by the scope the input grants, not by one record
+ * id. The binding id renders that scope canonically, so a proof confirmed for one scope never
+ * covers a request for another. A minted read-proxy token is named by its service (`db` when the
+ * input omits it, as the resolver's schema defaults) and, for R2, by the buckets it may read.
+ */
+type DerivedTarget = { kind: PrivilegedTargetKind; id: (input: unknown) => string | null };
+
+const DERIVED_TARGET_BY_ADMIN_PROCEDURE: Record<string, DerivedTarget> = {
+  'admin.readProxy.mintToken': { kind: 'service', id: readProxyMintScope },
+};
+
+/** `db`, or `r2:<sorted distinct buckets>`; null when the input names no valid scope. */
+function readProxyMintScope(input: unknown): string | null {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
+  const service = 'service' in input && input.service !== undefined ? input.service : 'db';
+  const buckets = 'allowedBuckets' in input ? input.allowedBuckets : undefined;
+  if (typeof service !== 'string' || service.length === 0) return null;
+  if (buckets === undefined) return service;
+  if (!Array.isArray(buckets) || buckets.length === 0) return null;
+  const names: string[] = [];
+  for (const bucket of buckets) {
+    if (typeof bucket !== 'string' || bucket.length === 0) return null;
+    if (!names.includes(bucket)) names.push(bucket);
+  }
+  return `${service}:${names.sort().join(',')}`;
+}
+
+/**
+ * The scope binding of a derived-scope procedure, or null when the procedure binds one input
+ * field instead ({@link targetIdFieldForAdminProcedure}).
+ */
+export function derivedTargetForAdminProcedure(path: string): DerivedTarget | null {
+  return Object.hasOwn(DERIVED_TARGET_BY_ADMIN_PROCEDURE, path)
+    ? (DERIVED_TARGET_BY_ADMIN_PROCEDURE[path] ?? null)
+    : null;
+}
+
+/**
  * The target kind each declared input field names. The binding records the
  * kind of the value it holds, so a field that names an organization is not
  * reported as an account. A note id names a record inside an account, not an
@@ -1561,6 +1601,7 @@ const TARGET_KIND_BY_INPUT_FIELD: Record<string, PrivilegedTargetKind> = {
   kilo_user_id: 'user',
   organizationId: 'organization',
   note_id: 'none',
+  inventoryKeyId: 'none',
   requestId: 'none',
   tokenId: 'none',
   bot: 'none',

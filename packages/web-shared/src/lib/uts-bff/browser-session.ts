@@ -440,9 +440,10 @@ function requestSessionCookies(
   if (decoded.length === 1 && only) return { status: 'one', cookie: only };
   return {
     status: 'invalid',
-    handles: [
-      ...new Set(decoded.flatMap(value => (value === null ? [] : [value.handle]))),
-    ].slice(0, MAX_RETIRED_HANDLES),
+    handles: [...new Set(decoded.flatMap(value => (value === null ? [] : [value.handle])))].slice(
+      0,
+      MAX_RETIRED_HANDLES
+    ),
   };
 }
 

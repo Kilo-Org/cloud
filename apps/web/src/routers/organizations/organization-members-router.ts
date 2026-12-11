@@ -209,6 +209,9 @@ async function requireOwnerAuthority(
   if (!ORGANIZATION_MANAGE_ROLES.some(role => role === organizationAccessRole(ctx, access))) {
     throw ownerRoleDenied();
   }
+  // A support grant stands in as an admin, never an owner: like a member admin, it cannot act
+  // on an owner or an owner invitation.
+  if (targetOwner && access.kind === 'support') throw ownerRoleDenied();
   return { elevated: targetOwner, staffAdmitted: true };
 }
 

@@ -194,9 +194,38 @@ export async function recordAdminActions(
   return writeAdminActions(ctx, entries, undefined, targetIdsResolved);
 }
 
+/**
+ * PostgreSQL refuses U+0000 in `jsonb` and `text`, so one NUL in a staff-typed reason would
+ * fail the insert and leave the action without its durable row. Every stored string drops it.
+ */
+function withoutNul(text: string): string {
+  return text.replaceAll('\u0000', '');
+}
+
+function stripNulDeep(value: unknown): unknown {
+  if (typeof value === 'string') return withoutNul(value);
+  if (Array.isArray(value)) return value.map(stripNulDeep);
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[withoutNul(k)] = stripNulDeep(v);
+    }
+    return out;
+  }
+  return value;
+}
+
 function storedMetadata(entry: AdminActionEntry): Record<string, unknown> | null {
-  if (entry.outcome === 'failure') return { ...entry.metadata, errorCode: entry.errorCode };
-  return entry.metadata ?? null;
+  const metadata =
+    entry.outcome === 'failure'
+      ? { ...entry.metadata, errorCode: entry.errorCode }
+      : (entry.metadata ?? null);
+  if (metadata === null) return null;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(metadata)) {
+    if (v !== undefined) out[withoutNul(k)] = stripNulDeep(v);
+  }
+  return out;
 }
 
 function eventAttribution(ctx: AdminActionContext): AdminActionEventAttribution {
@@ -236,7 +265,7 @@ async function writeAdminActions(
             actor_name: ctx.user.google_user_name,
             target_type: entry.target?.type ?? null,
             target_id: entry.target?.id ?? null,
-            message: entry.message,
+            message: withoutNul(entry.message),
             metadata: storedMetadata(entry),
           }))
         )

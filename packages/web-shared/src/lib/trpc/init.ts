@@ -2,7 +2,10 @@ import 'server-only';
 import { headers } from 'next/headers';
 import type { NextResponse } from 'next/server';
 import { accountBlockedRefusalReason, isSelfCleanupProcedureCall } from '@kilocode/app-shared/auth';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  getUserFromAuth,
+  getUserFromSessionForCredentialIssuance,
+} from '@kilocode/web-shared/lib/user/server';
 import type {
   KiloApiUtsPolicy,
   KiloApiUtsScope,
@@ -41,6 +44,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   actionClassForAdminProcedure,
+  derivedTargetForAdminProcedure,
   markPrivilegedGuard,
   resolvesOwnStepUp,
   targetIdFieldForAdminProcedure,
@@ -908,6 +912,11 @@ function adminProcedureProof(params: {
     target: async () => {
       const unbound: PrivilegedTarget = { kind: params.targetKind, id: null };
       if (!isAdminStepUpEnabled() || !isOperationStepUpClass(params.actionClass)) return unbound;
+      const derived = derivedTargetForAdminProcedure(params.path);
+      if (derived !== null) {
+        const id = derived.id(await params.getRawInput());
+        return id === null ? unbound : { kind: derived.kind, id };
+      }
       const field = targetIdFieldForAdminProcedure(params.path);
       if (field === null) return unbound;
       const id = targetIdFromInput(field, await params.getRawInput());
@@ -976,6 +985,19 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         getRawInput,
         authorize: async current => markStaffSession(current),
       });
+      // The context reused the shared UTS session read, which can trail the issuer by its cache
+      // window. Staff authority asks the issuer again, so a session UTS ended a moment ago never
+      // acts for staff. A context without a cookie has no browser request behind it.
+      if (ctx.user.is_admin && ctx.credential === 'uts_session' && ctx.headersList?.has('cookie')) {
+        const fresh = await getUserFromSessionForCredentialIssuance({
+          requestHeaders: ctx.headersList,
+        });
+        if (fresh.user?.id !== ctx.user.id) {
+          throw (
+            contextAuthRefusal(fresh, ctx.headersList) ?? staffRefusalTrpcError({ kind: 'reauth' })
+          );
+        }
+      }
       const result = await admitStaff({
         user: ctx.user,
         credential: ctx.credential,

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import * as z from 'zod';
 import { SecretFolderSchema, SecretKeySchema } from '@kilocode/sts-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -58,6 +59,41 @@ const STEP_UP_REQUIRED = 'uts_step_up_required';
 function isStepUpRequired(error: unknown): boolean {
   return errorMessage(error) === STEP_UP_REQUIRED;
 }
+
+/**
+ * The approval or rejection this tab started: the nonce the challenge returned and the
+ * decision it was started for. A confirmation return redeems it only for that decision.
+ */
+const PendingConfirmationSchema = z.object({
+  nonce: z.string().min(1),
+  decision: z.enum(['approve', 'reject']),
+});
+
+function pendingConfirmationKey(requestId: string): string {
+  return `secret-crud-nonce:${requestId}`;
+}
+
+function readPendingConfirmation(
+  requestId: string
+): z.infer<typeof PendingConfirmationSchema> | null {
+  const stored = sessionStorage.getItem(pendingConfirmationKey(requestId));
+  if (stored === null) return null;
+  try {
+    const parsed = PendingConfirmationSchema.safeParse(JSON.parse(stored));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Refusals a forged or foreign confirmation code also produces: UTS refuses the code before
+ * STS sees the nonce, so the nonce can still redeem this tab's genuine confirmation.
+ */
+const NONCE_KEEPING_ERRORS: ReadonlySet<string> = new Set([
+  'approval_confirmation_expired',
+  STEP_UP_REQUIRED,
+]);
 
 /** The tab named by `?tab=production`; every other value (or its absence) means DEV. */
 function tabFromSearch(search: string): EnvTab {
@@ -134,16 +170,28 @@ export default function AdminSecretsPage() {
     if (confirmCode === null || requestId === null || decision === null) return;
     returningRef.current = true;
     setTab('production');
-    const nonce = sessionStorage.getItem(`secret-crud-nonce:${requestId}`);
+    const pending = readPendingConfirmation(requestId);
     window.history.replaceState(null, '', window.location.pathname);
-    if (nonce === null) {
+    if (pending === null) {
       toast.error('Approval nonce missing in this browser tab; start the approval again');
       return;
     }
-    sessionStorage.removeItem(`secret-crud-nonce:${requestId}`);
-    const input = { requestId, approvalNonce: nonce, confirmationCode: confirmCode };
-    if (decision === 'approve') approve.mutate(input);
-    else if (decision === 'reject') reject.mutate(input);
+    // A return for a decision this tab did not start never spends or discards its nonce.
+    if (pending.decision !== decision) {
+      toast.error('This confirmation does not match the decision started in this tab');
+      return;
+    }
+    const input = { requestId, approvalNonce: pending.nonce, confirmationCode: confirmCode };
+    // The nonce is removed once it is spent: on success, or on a refusal that ends it.
+    const settle = {
+      onSuccess: () => sessionStorage.removeItem(pendingConfirmationKey(requestId)),
+      onError: (error: unknown) => {
+        if (NONCE_KEEPING_ERRORS.has(errorMessage(error))) return;
+        sessionStorage.removeItem(pendingConfirmationKey(requestId));
+      },
+    };
+    if (pending.decision === 'approve') approve.mutate(input, settle);
+    else reject.mutate(input, settle);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -741,7 +789,10 @@ function ProdTab({
   const approvalChallenge = useMutation(
     trpc.admin.secrets.approvalChallenge.mutationOptions({
       onSuccess: (data, variables) => {
-        sessionStorage.setItem(`secret-crud-nonce:${variables.requestId}`, data.approvalNonce);
+        sessionStorage.setItem(
+          pendingConfirmationKey(variables.requestId),
+          JSON.stringify({ nonce: data.approvalNonce, decision: variables.decision })
+        );
         window.location.assign(data.confirmUrl);
       },
       onError: (error, variables) => {

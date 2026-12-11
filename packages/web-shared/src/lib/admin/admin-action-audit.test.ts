@@ -142,6 +142,30 @@ describe('recordAdminAction', () => {
     ).resolves.toBe(true);
   });
 
+  test('stores a reason carrying a NUL character instead of losing the row', async () => {
+    const ctx = ctxFor();
+
+    await expect(
+      recordAdminAction(ctx, {
+        action: 'user.api_key.reset',
+        target: userActionTarget('target-user'),
+        message: 'Reset API key\u0000',
+        metadata: { reason: 'a\u0000b', nested: { note: '\u0000c' } },
+      })
+    ).resolves.toBe(true);
+
+    const rows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, ctx.user.id));
+    expect(rows).toEqual([
+      expect.objectContaining({
+        message: 'Reset API key',
+        metadata: { reason: 'ab', nested: { note: 'c' } },
+      }),
+    ]);
+  });
+
   test('still emits the log event, flagged unpersisted, when the insert fails', async () => {
     const insert = jest.spyOn(db, 'insert').mockImplementationOnce(() => {
       throw new Error('database unavailable');

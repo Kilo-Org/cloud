@@ -2670,6 +2670,15 @@ export const adminRouter = createTRPCRouter({
           if (changes.can_use_internal_read_proxy === false) {
             await revokeInternalReadProxyAccess(tx, target.id, 'permission_revoked');
           }
+          // An emergency grant is self-issued super-admin authority, so it ends with the role.
+          if (changes.is_super_admin === false) {
+            await revokeOpenSupportGrants(tx, {
+              actorKiloUserId: target.id,
+              reason: 'superadmin access revoked',
+              performedByKiloUserId: actor.id,
+              grantKind: 'emergency',
+            });
+          }
           await revokeStepUpProofs(target.id, 'permission_change', tx);
           await enqueueUserAuthority(
             tx,

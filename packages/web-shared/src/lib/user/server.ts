@@ -1363,6 +1363,8 @@ function staffRefusalAuthFailure(
       return adminNetworkAuthFailure(admin, refusal.denial);
     case 'reauth':
       return authError(401, 'Reauthentication required', admin.user.id);
+    case 'cross_origin':
+      return authError(403, 'Cross-origin request refused', admin.user.id);
     case 'step_up':
       return authError(403, refusal.cause.code, admin.user.id, {
         stepUp: stepUpRefusalPayload(refusal.cause),
@@ -2172,10 +2174,13 @@ async function resolveUserFromAuth(
   }
 
   // Administrative requests start on primary; verified sessions may retry only their account read.
+  // They also ask the issuer for the session instead of reusing a cached read, so a session UTS
+  // ended a moment ago never acts with staff authority.
   const cookieHeader = headersList.get('cookie');
   return resolveUserFromSession(opts, opts.adminOnly ? db : readDb, cookieHeader, {
     discoveryCookieHeader:
       opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined,
+    ...(opts.adminOnly === true && { freshIssuerRead: true as const }),
   });
 }
 

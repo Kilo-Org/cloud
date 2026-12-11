@@ -108,7 +108,7 @@ it('acknowledges a held removal that UTS settled into credential recovery', asyn
       )
     );
   const removal = credentialRemovalAuthorityEvent(
-    { kind: 'passkey', credential_id: 'recovery-fixture' },
+    { kind: 'passkey', credential_id: 'recovery-fixture-passkey-id' },
     actor
   );
   const effect = AuthorityHoldPrepareSchema.parse({

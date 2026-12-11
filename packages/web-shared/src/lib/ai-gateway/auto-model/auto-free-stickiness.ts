@@ -7,10 +7,13 @@ import {
 
 const CACHE = 'auto-free-stickiness';
 
-/** How long a session keeps its kilo-auto/free model after its last successful request. */
+/**
+ * How long a session keeps its kilo-auto/free model after its last 2xx answer. A stream that fails
+ * after its 2xx headers still counts; stickiness is best effort.
+ */
 export const AUTO_FREE_STICKY_TTL_SECONDS = 60 * 60;
 
-/** The session's sticky-model key and the model that served it, remembered once it succeeds. */
+/** The session's sticky-model key and the model that served it, remembered on a 2xx answer. */
 export type AutoFreeStickiness = { key: RedisKey; model: string };
 
 /**

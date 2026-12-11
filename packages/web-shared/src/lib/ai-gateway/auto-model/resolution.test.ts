@@ -826,6 +826,24 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       );
     });
 
+    it('is not sticky for an anonymous caller without an IP', async () => {
+      const result = await resolveAutoModel(freeParams, nullUserPromise, zeroBalancePromise);
+      expect(mockedReadAutoFreeStickyModel).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ kind: 'ok' });
+      expect(result).not.toHaveProperty('autoFreeStickiness');
+    });
+
+    it('routes without stickiness when the caller cannot be loaded', async () => {
+      const result = await resolveAutoModel(
+        freeParams,
+        Promise.reject(new Error('caller lookup failed')),
+        zeroBalancePromise
+      );
+      expect(mockedReadAutoFreeStickyModel).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ kind: 'ok' });
+      expect(result).not.toHaveProperty('autoFreeStickiness');
+    });
+
     it('is not sticky without a session', async () => {
       const result = await resolveAutoModel(
         { ...freeParams, sessionId: null },

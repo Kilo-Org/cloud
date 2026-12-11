@@ -168,7 +168,7 @@ export type ResolveAutoModelResult =
       resolved: ResolvedAutoModel;
       routingTarget?: string;
       routingOutcome?: BuiltInRoutingOutcome;
-      /** Set for a kilo-auto/free request with a session; remembered once the request succeeds. */
+      /** Set for a kilo-auto/free request with a session; remembered on a 2xx answer. */
       autoFreeStickiness?: AutoFreeStickiness;
     }
   | { kind: 'no_free_models_available' }
@@ -346,12 +346,14 @@ export async function resolveAutoModel(
     return await resolveCustomRouterModel(params, parseCustomRouterModelId(model));
   }
   if (model === KILO_AUTO_FREE_MODEL.id) {
-    // Started now so the local replica read overlaps the eligibility checks. Without the caller
-    // there is no key, and the request is routed as usual, just not sticky.
+    // Started now so the local replica read overlaps the eligibility checks. Without a caller
+    // (no user and no IP) there is no key, and the request is routed as usual, just not sticky.
     const stickyPromise = sessionId
       ? userPromise
           .then(async user => {
-            const key = autoFreeStickyKey(sessionId, user?.id ?? `ip:${clientIp}`);
+            const caller = user?.id ?? (clientIp ? `ip:${clientIp}` : null);
+            if (!caller) return null;
+            const key = autoFreeStickyKey(sessionId, caller);
             return { key, model: await readAutoFreeStickyModel(key) };
           })
           .catch(() => null)

@@ -24,7 +24,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import {
   getCachedVercelInferenceProviderIdsForModel,
-  getCachedVercelInferenceRegionsForModel,
+  getCachedVercelLanguageModelEndpointsForModel,
   getVercelLanguageModelIdsFromDatabase,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as MapModelIdToVercelModule from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
@@ -59,7 +59,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   ...jest.requireActual<object>(
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   ),
-  getCachedVercelInferenceRegionsForModel: jest.fn(),
+  getCachedVercelLanguageModelEndpointsForModel: jest.fn(),
   getCachedVercelInferenceProviderIdsForModel: jest.fn(),
   getVercelLanguageModelIdsFromDatabase: jest.fn(),
 }));
@@ -234,14 +234,17 @@ function mockProviderModels(rewrites: Record<string, string | null>, providerId 
 beforeEach(() => {
   jest.mocked(findCustomLlm).mockReset().mockResolvedValue(null);
   jest
-    .mocked(getCachedVercelInferenceRegionsForModel)
+    .mocked(getCachedVercelLanguageModelEndpointsForModel)
     .mockReset()
     .mockImplementation(async vercelModelId => {
       const providers = vercelRegions[vercelModelId];
       return providers
-        ? new Map(
-            Object.entries(providers).map(([providerId, regions]) => [providerId, new Set(regions)])
-          )
+        ? Object.entries(providers).map(([providerId, regions]) => ({
+            providerId,
+            hasNoTraining: true,
+            hasZdr: true,
+            regions: new Set(regions),
+          }))
         : null;
     });
   jest
@@ -285,7 +288,7 @@ describe('gatewaySettingsIneligibleCandidates', () => {
 
     it('looks the model up under its Vercel id', async () => {
       await expect(ineligible(['z-ai/glm-5.2'])).resolves.toEqual([]);
-      expect(getCachedVercelInferenceRegionsForModel).toHaveBeenCalledWith('zai/glm-5.2');
+      expect(getCachedVercelLanguageModelEndpointsForModel).toHaveBeenCalledWith('zai/glm-5.2');
     });
 
     it('denies a custom LLM even when its id is servable in the region', async () => {
@@ -298,7 +301,7 @@ describe('gatewaySettingsIneligibleCandidates', () => {
       await expect(
         ineligible(['kilo-auto/balanced', 'kilo-auto/free', US_ONLY, US_ONLY])
       ).resolves.toEqual([US_ONLY]);
-      expect(getCachedVercelInferenceRegionsForModel).toHaveBeenCalledTimes(1);
+      expect(getCachedVercelLanguageModelEndpointsForModel).toHaveBeenCalledTimes(1);
     });
 
     it('returns nothing for no candidates', async () => {
@@ -670,7 +673,7 @@ describe('gatewaySettingsIneligibleCandidates', () => {
 
     it('keeps a model Vercel serves, whatever regions it can be pinned to', async () => {
       await expect(offIneligible([IN_REGION, US_ONLY, GPT, GPT_US_ONLY])).resolves.toEqual([]);
-      expect(getCachedVercelInferenceRegionsForModel).not.toHaveBeenCalled();
+      expect(getCachedVercelLanguageModelEndpointsForModel).not.toHaveBeenCalled();
     });
 
     it('looks the model up under its Vercel id', async () => {
@@ -685,10 +688,44 @@ describe('gatewaySettingsIneligibleCandidates', () => {
 
     it('does not pin the region of a model, so a model without any pinnable endpoint is kept', async () => {
       jest
-        .mocked(getCachedVercelInferenceRegionsForModel)
-        .mockResolvedValue(new Map([['moonshotai', new Set()]]));
+        .mocked(getCachedVercelLanguageModelEndpointsForModel)
+        .mockResolvedValue([
+          { providerId: 'moonshotai', hasNoTraining: true, hasZdr: true, regions: new Set() },
+        ]);
 
       await expect(offIneligible([US_ONLY])).resolves.toEqual([]);
+    });
+
+    it('denies a model when data_collection is deny and no Vercel endpoint guarantees no training', async () => {
+      jest
+        .mocked(getCachedVercelLanguageModelEndpointsForModel)
+        .mockResolvedValue([
+          { providerId: 'moonshotai', hasNoTraining: false, hasZdr: false, regions: new Set() },
+        ]);
+
+      await expect(
+        offIneligible([US_ONLY], {
+          settings: { data_collection: 'deny' },
+          effectivePrivacy: { data_collection: 'deny' },
+        })
+      ).resolves.toEqual([US_ONLY]);
+    });
+
+    it('propagates request zdr: true to Vercel endpoint checks', async () => {
+      jest
+        .mocked(getCachedVercelLanguageModelEndpointsForModel)
+        .mockImplementation(async vercelModelId =>
+          vercelModelId === US_ONLY
+            ? [{ providerId: 'moonshotai', hasNoTraining: true, hasZdr: false, regions: new Set() }]
+            : [{ providerId: 'moonshotai', hasNoTraining: false, hasZdr: true, regions: new Set() }]
+        );
+
+      await expect(
+        offIneligible([US_ONLY, IN_REGION], {
+          requestProvider: { zdr: true },
+          effectivePrivacy: { zdr: true },
+        })
+      ).resolves.toEqual([US_ONLY]);
     });
 
     describe('under the provider routing settings', () => {

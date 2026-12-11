@@ -422,6 +422,7 @@ export async function createEnvironment(
   const [environment] = await tx
     .insert(cloud_agent_environments)
     .values({
+      ...(input.id === undefined ? {} : { id: input.id }),
       owned_by_user_id: input.owner.type === 'user' ? input.owner.id : null,
       owned_by_organization_id: input.owner.type === 'organization' ? input.owner.id : null,
       created_by_user_id: input.createdByUserId,

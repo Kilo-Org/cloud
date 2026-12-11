@@ -12,7 +12,12 @@ import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import type { ScopeRegistry } from '../scopes/policy';
-import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
+import {
+  NO_VERIFIER_RETRY_SECONDS,
+  callerFailure,
+  serviceTokenFailure,
+  type ServiceTokenVerifier,
+} from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import { type BotTokenPolicy, botTokenLifetimeSeconds } from './policy';
 import type { BotTokenAccess } from './store';
@@ -76,27 +81,14 @@ export async function handleBotTokenRequest(
 
   // 2. The caller.
   const check = await deps.callers(request.headers.get('Authorization'), UTS_BOT_TOKEN_MINT_SCOPE);
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${UTS_BOT_TOKEN_MINT_SCOPE}"`,
-      });
-    case 'unavailable':
-      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-        'Retry-After': String(check.retryAfterSeconds),
-      });
-    case 'workload_refused':
-    case 'verified':
-      break;
+  if (check.status !== 'verified' && check.status !== 'workload_refused') {
+    return serviceTokenFailure(check, UTS_BOT_TOKEN_MINT_SCOPE);
   }
   const workload = check.workload;
   const policies =
-    workload === null ? [] : mint.policies.filter(policy => policy.workload === workload);
+    check.status === 'verified' && workload !== null
+      ? mint.policies.filter(policy => policy.workload === workload)
+      : [];
   if (check.status !== 'verified' || workload === null || policies.length === 0) {
     console.warn(
       JSON.stringify({
@@ -105,7 +97,7 @@ export async function handleBotTokenRequest(
         workload,
       })
     );
-    return jsonResponse({ error: 'insufficient_scope' }, 403);
+    return callerFailure(check);
   }
   if (mint.store === null) {
     return jsonResponse({ error: 'temporarily_unavailable' }, 503, {

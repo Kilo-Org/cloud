@@ -1,0 +1,16 @@
+workload: kwf-drain-webhook
+environments:
+  - production
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-drain-webhook@kilocode.iam.gserviceaccount.com
+  subject: '102699573859352595546'
+secrets:
+  - KWF_DRAIN_WEBHOOK_SECRET
+  - KWF_FORGE_BITBUCKET_TOKENS
+  - KWF_FORGE_GITHUB_APP
+  - KWF_FORGE_GITLAB_TOKEN
+  - KWF_GITHUB_TOKEN
+  - KWF_SLACK_BOT_TOKEN
+scopes:
+  - uts:bot-token.mint

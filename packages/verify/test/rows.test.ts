@@ -15,6 +15,7 @@ import {
   SESSION_SCOPE,
   STS_ISSUER,
   UTS_ISSUER,
+  UTS_REGISTRY,
   bearer,
   createIssuer,
   harness,
@@ -404,12 +405,12 @@ describe('environment: the env claim equals the environment the verifier runs in
   table([
     {
       name: 'an STS token of another environment is refused',
-      token: h => sign(h.sts, stsClaims({ env: 'staging' })),
+      token: h => sign(h.sts, stsClaims({ env: 'development' })),
       expected: invalid('environment'),
     },
     {
       name: 'a UTS token of another environment is refused',
-      token: h => sign(h.uts, utsClaims({ env: 'staging' })),
+      token: h => sign(h.uts, utsClaims({ env: 'development' })),
       route: uts,
       expected: invalid('environment'),
     },
@@ -922,5 +923,29 @@ describe('error responses', () => {
       threw = true;
     }
     expect(threw).toBe(refused);
+  });
+});
+
+describe('UTS trust shared per source triple', () => {
+  it('reads the key set and the feed once for two verifiers built from one triple', async () => {
+    const config = {
+      audience: AUDIENCE,
+      environment: 'production' as const,
+      resourceMetadataUrl: RESOURCE_METADATA,
+      uts: {
+        issuer: UTS_ISSUER,
+        jwks: h.utsJwks.source,
+        scopeRegistry: UTS_REGISTRY,
+        revocation: h.feed.source,
+      },
+    };
+    const first = createVerifier(config);
+    const second = createVerifier(config);
+    const route: Route = { issuer: 'uts', scope: SCOPE };
+    const token = bearer(await sign(h.uts, utsClaims()));
+    expect(await first.verify(token, route, h.ctx)).toMatchObject({ ok: true });
+    expect(await second.verify(token, route, h.ctx)).toMatchObject({ ok: true });
+    expect(h.utsJwks.calls).toBe(1);
+    expect(h.feed.calls).toBe(1);
   });
 });

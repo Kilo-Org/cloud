@@ -1,7 +1,6 @@
 import {
   AudienceSchema,
   MAX_AUDIENCES_PER_MINT,
-  MintResultSchema,
   SERVICE_TOKEN_RENEW_FRACTION,
   ScopeSchema,
   scopeAudience,
@@ -572,22 +571,9 @@ async function mint(transport: MintTransport, request: MintRequest): Promise<Cal
     });
   }
   const answer = 'result' in raw ? raw : { result: raw };
-  // The HTTP transport validates its own body; a binding transport answers raw data, so the
-  // client keeps the contract check here and classifies a mismatch as a broken answer.
-  const parsed = MintResultSchema.safeParse(answer.result);
-  if (!parsed.success) {
-    return all({
-      kind: 'failed',
-      retryAfterMs: 0,
-      cause: new ServiceTokenTransportError(
-        'malformed_response',
-        'STS answered a mint result that does not match the contract',
-        { cause: parsed.error }
-      ),
-      code: 'malformed_response',
-    });
-  }
-  const result = parsed.data;
+  // Transports validate their answer at their own boundary (the HTTP body and status, or the
+  // RPC reply), so the client consumes the validated result without parsing it a second time.
+  const result = answer.result;
   switch (result.status) {
     case 'unavailable':
       return all({

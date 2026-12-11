@@ -56,11 +56,13 @@ export type DeviceAuthPendingLink = {
   needsEmailedCode: boolean;
 };
 
-/** The live pending link a device request carries, for the approval page. */
-export async function getDeviceAuthPendingLink(
-  userCode: string
+/** The live pending link an already-loaded request row carries, without a second request read. */
+export async function getDeviceAuthPendingLinkForRequest(
+  request:
+    | Pick<DeviceAuthRequestRow, 'status' | 'expires_at' | 'pending_link_secret_hash'>
+    | null
+    | undefined
 ): Promise<DeviceAuthPendingLink | null> {
-  const request = await getDeviceAuthRequest(userCode);
   if (
     !request ||
     request.status !== 'pending' ||
@@ -190,9 +192,6 @@ export function generateUserCode(): string {
   // Format as XXXX-XXXX (8 characters total)
   return `${code.slice(0, 4)}-${code.slice(4)}`;
 }
-
-/** @deprecated — ponytail: remove after all shipped clients migrate to userCode/deviceCode split */
-export const generateDeviceCode = generateUserCode;
 
 /**
  * Generate a high-entropy device secret for polling.

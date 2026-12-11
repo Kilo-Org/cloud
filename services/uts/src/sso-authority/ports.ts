@@ -174,15 +174,24 @@ export async function resolveOrgAuthority(
   orgId: string,
   options: OrgAuthorityOptions = {}
 ): Promise<OrgAuthorityAnswer> {
-  const membership = await orgMembershipOf(ports.orgs, accountId, orgId);
+  const requireSsoAuthority = options.requireSsoAuthority === true;
+  // A scope that always carries the organization's WorkOS proof needs the live authority
+  // whatever the membership says, so both reads go out together; the membership answer still
+  // decides first, and a failed authority stays retryable.
+  const [membership, requiredAuthority]: [OrgMembership, OrgAuthority | null] = requireSsoAuthority
+    ? await Promise.all([
+        orgMembershipOf(ports.orgs, accountId, orgId),
+        ssoAuthorityForOrganization(ports.sso, orgId),
+      ])
+    : [await orgMembershipOf(ports.orgs, accountId, orgId), null];
   if (membership.kind === 'unavailable') return { kind: 'unavailable' };
   if (membership.kind === 'absent') return { kind: 'not_member' };
   const { organization } = membership;
   const required = organization.ssoEnforcement === 'required';
-  if (!required && options.requireSsoAuthority !== true) {
+  if (!required && !requireSsoAuthority) {
     return { kind: 'member', organization, sso: { kind: 'not_checked' } };
   }
-  const sso = await ssoAuthorityForOrganization(ports.sso, orgId);
+  const sso = requiredAuthority ?? (await ssoAuthorityForOrganization(ports.sso, orgId));
   // A policy that requires SSO, or a scope that requires its evidence, cannot be decided without
   // a live authority: a failed read is a retryable refusal, never a terminal denial.
   if (sso.kind === 'unavailable') return { kind: 'unavailable' };

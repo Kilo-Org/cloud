@@ -1,0 +1,367 @@
+import { z } from 'zod';
+import {
+  MAX_WORKTREE_CHANGES_FILES,
+  worktreeChangesFileSchema,
+  worktreeChangesRevisionSchema,
+  worktreeChangesScopeSchema,
+} from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
+import {
+  SANDBOX_COMMAND_LIMITS,
+  SANDBOX_FILE_MODE_MAX,
+  sandboxCommandFields,
+} from '../shared/control-plane-protocol.js';
+
+/** The clean public vocabulary of the `/v1` API. No internal provider or harness names leak. */
+export const sandboxProviderSchema = z.enum(['aws-ec2', 'vercel', 'kilo-managed']);
+export const sandboxSizeSchema = z.enum(['small', 'medium', 'large']);
+export const sandboxStatusSchema = z.enum([
+  'starting',
+  'running',
+  'stopping',
+  'stopped',
+  'unreachable',
+  'unknown',
+  'failed',
+  'deleted',
+]);
+
+export const repositorySchema = z
+  .strictObject({
+    platform: z.enum(['github', 'gitlab', 'bitbucket']),
+    fullName: z
+      .string()
+      .min(3)
+      .max(500)
+      .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, 'expected owner/name'),
+    branch: z.string().min(1).max(256).optional(),
+  })
+  .describe('One repository to clone into the workspace');
+
+export const createSandboxSchema = z
+  .strictObject({
+    provider: sandboxProviderSchema.optional(),
+    size: sandboxSizeSchema.optional(),
+    repositories: z.array(repositorySchema).max(1).optional(),
+    environmentId: z.uuid().optional(),
+    profileId: z.uuid().optional(),
+    idleTimeoutSeconds: z.int().min(60).max(1800).optional(),
+    label: z.string().min(1).max(200).optional(),
+  })
+  .describe('Create a blank or repository-backed sandbox');
+
+export const patchSandboxSchema = z
+  .strictObject({
+    label: z.string().min(1).max(200).nullable().optional(),
+    egressMode: z.enum(['allowlist', 'unrestricted']).optional(),
+    egressAllowlist: z.array(z.string().min(1).max(512)).max(100).optional(),
+  })
+  .describe('Update the sandbox label');
+
+const commandSchema = z.strictObject({
+  ...sandboxCommandFields,
+  timeoutSeconds: z
+    .int()
+    .min(1)
+    .max(SANDBOX_COMMAND_LIMITS.timeoutMs / 1000)
+    .optional(),
+});
+
+export const processCreateSchema = commandSchema
+  .extend({ detached: z.boolean().optional() })
+  .describe('Start one durable process');
+
+export const execSchema = commandSchema.describe(
+  'Run a bounded command and return its buffered result'
+);
+
+export const signalSchema = z
+  .strictObject({ signal: z.enum(['TERM', 'KILL', 'INT']) })
+  .describe('Deliver a signal to one process');
+
+export const fileQuerySchema = z
+  .strictObject({
+    path: z.string().min(1).max(1024),
+    /** `create` fails when the file exists; `overwrite` replaces it; `append` appends. */
+    fileMode: z.enum(['create', 'overwrite', 'append']).optional(),
+    mode: z
+      .string()
+      .regex(/^[0-7]{3,4}$/)
+      .refine(
+        value => Number.parseInt(value, 8) <= SANDBOX_FILE_MODE_MAX,
+        'mode must be at most 0777'
+      )
+      .optional(),
+  })
+  .describe('One workspace file path');
+
+export const fileReadQuerySchema = z
+  .strictObject({ path: z.string().min(1).max(1024) })
+  .describe('One workspace file path');
+
+export const fileListQuerySchema = z
+  .strictObject({
+    path: z.string().max(1024).optional(),
+    cursor: z.string().max(512).optional(),
+    limit: z.coerce.number().int().min(1).max(200).optional(),
+  })
+  .describe('One directory listing page');
+
+/**
+ * One changed file at one captured revision. The path, scope and revision mirror the Durable
+ * Object's own query limits, so an input it would reject is a `400` here and never a `500`.
+ */
+export const changesFileQuerySchema = z
+  .strictObject({
+    path: worktreeChangesFileSchema.shape.path,
+    scope: worktreeChangesScopeSchema.optional(),
+    revision: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  })
+  .describe('One changed file at a captured change revision');
+
+/** The identity of one changed file: what a file read must name to select its exact bytes. */
+export const changesFileSchema = z
+  .strictObject({
+    path: worktreeChangesFileSchema.shape.path,
+    scope: worktreeChangesScopeSchema.optional(),
+    revision: worktreeChangesRevisionSchema,
+  })
+  .describe('One changed file and its own captured revision');
+
+export const changesCaptureSchema = z
+  .strictObject({
+    revision: worktreeChangesRevisionSchema,
+    files: z.array(changesFileSchema).max(MAX_WORKTREE_CHANGES_FILES),
+    truncated: z.boolean(),
+  })
+  .describe('The workspace changes at one captured revision');
+
+export const paginationQuerySchema = z
+  .strictObject({
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+    cursor: z.string().min(1).max(512).optional(),
+  })
+  .describe('One page of a list');
+
+export const sandboxListQuerySchema = paginationQuerySchema.extend({
+  cursor: z.uuid().optional(),
+});
+
+/** `GET /v1/chats` returns the newest page; the route does not page, so it takes no cursor. */
+export const chatListQuerySchema = paginationQuerySchema
+  .omit({ cursor: true })
+  .describe('The newest caller-owned chats');
+
+export const processStartSchema = z.strictObject({
+  pid: z.uuid(),
+  status: z.enum(['starting', 'running']),
+  replayed: z.boolean(),
+});
+
+export const processOutputQuerySchema = z.strictObject({
+  from: z.coerce.number().int().nonnegative().default(0),
+});
+
+export const processOutputSchema = z.strictObject({
+  chunks: z.array(
+    z.strictObject({
+      seq: z.number().int().nonnegative(),
+      stream: z.enum(['stdout', 'stderr']),
+      encoding: z.literal('base64'),
+      data: z.string(),
+    })
+  ),
+});
+
+export const auditQuerySchema = z
+  .strictObject({
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+    cursor: z.string().max(512).optional(),
+  })
+  .describe('One audit page');
+
+export const previewSchema = z
+  .strictObject({
+    port: z.int().min(1024).max(65535),
+    path: z
+      .string()
+      .max(1024)
+      .regex(/^\/(?!\/)/, 'expected an absolute path')
+      .optional(),
+    label: z.string().min(1).max(63).optional(),
+  })
+  .describe('Open a browser preview of one listening port');
+
+export const createChatSchema = z
+  .strictObject({
+    prompt: z.string().min(1).max(200_000),
+    agent: z.string().min(1).max(100).optional(),
+    model: z.string().min(1).max(200).optional(),
+    effort: z.string().max(50).optional(),
+    unattendedMode: z.enum(['pause', 'fail']).optional(),
+  })
+  .describe('Create a chat and queue its first turn');
+
+export const sendMessageSchema = z
+  .strictObject({
+    prompt: z.string().min(1).max(200_000),
+    agent: z.string().min(1).max(100).optional(),
+    model: z.string().min(1).max(200).optional(),
+    effort: z.string().max(50).optional(),
+    unattendedMode: z.enum(['pause', 'fail']).optional(),
+  })
+  .describe('Queue one user turn on a chat');
+
+export const replyInteractionSchema = z
+  .strictObject({
+    answers: z
+      .array(z.array(z.string().max(10_000)))
+      .min(1)
+      .max(50),
+  })
+  .describe('Answer one pending question');
+
+export const rejectInteractionSchema = z.strictObject({}).describe('Reject one pending question');
+
+const nullableTime = z.iso.datetime({ offset: true }).nullable();
+
+export const sandboxInfoSchema = z
+  .strictObject({
+    id: z.string().min(1),
+    status: sandboxStatusSchema,
+    provider: sandboxProviderSchema.nullable(),
+    size: sandboxSizeSchema.nullable(),
+    persistence: z.enum(['durable', 'ephemeral']).nullable(),
+    workspaceMode: z.enum(['blank', 'repository', 'environment']).nullable(),
+    repositories: z.array(
+      z.strictObject({ platform: z.string(), fullName: z.string(), branch: z.string().nullable() })
+    ),
+    label: z.string().nullable(),
+    environmentId: z.uuid().nullable(),
+    profileId: z.uuid().nullable(),
+    idleTimeoutSeconds: z.int().nullable(),
+    createdAt: nullableTime,
+    updatedAt: nullableTime,
+    deletionState: z.enum(['active', 'deleting', 'deleted']),
+    errorCode: z.literal('quota_exceeded').nullable(),
+  })
+  .describe('The public sandbox record');
+
+export const sandboxListResponseSchema = z.strictObject({
+  items: z.array(sandboxInfoSchema),
+  nextCursor: z.uuid().nullable(),
+});
+
+export const processInfoSchema = z
+  .strictObject({
+    pid: z.string().min(1),
+    status: z.enum(['starting', 'running', 'exited', 'lost']),
+    exitCode: z.int().nullable(),
+    signal: z.string().nullable(),
+    startedAt: z.int().nullable(),
+    endedAt: z.int().nullable(),
+  })
+  .describe('One durable process');
+
+export const execResultSchema = z
+  .strictObject({
+    pid: z.string().min(1),
+    exitCode: z.int().nullable(),
+    signal: z.string().nullable(),
+    stdout: z.string(),
+    stderr: z.string(),
+    timedOut: z.boolean(),
+    truncated: z.boolean(),
+    outputGaps: z.array(z.strictObject({ fromSeq: z.int(), toSeq: z.int(), reason: z.string() })),
+  })
+  .describe('The buffered result of one command');
+
+export const chatInfoSchema = z
+  .strictObject({
+    id: z.string().min(1),
+    sandboxId: z.string().min(1),
+    kiloSessionId: z.string().min(1),
+    status: z.enum(['idle', 'running', 'needs_input', 'failed']),
+    createdAt: nullableTime,
+  })
+  .describe('The public chat record');
+
+export const workspaceChatListResponseSchema = z.strictObject({
+  items: z.array(
+    z.strictObject({
+      id: z.string(),
+      kiloSessionId: z.string(),
+      status: z.literal('idle'),
+    })
+  ),
+});
+
+export const createChatResponseSchema = z.strictObject({
+  chat: chatInfoSchema,
+  initialTurn: z.strictObject({ messageId: z.string().nullable() }),
+});
+
+export const turnSchema = z
+  .strictObject({
+    messageId: z.string().min(1),
+    status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+    createdAt: z.int(),
+    terminalAt: z.int().nullable(),
+    failure: z.strictObject({ stage: z.string(), code: z.string() }).nullable(),
+    assistant: z.strictObject({ messageId: z.string(), text: z.string().nullable() }).nullable(),
+    chatTotalCostMicrodollars: z.int().nullable(),
+    pendingInteractionsCount: z.int(),
+  })
+  .describe('One turn and its chat-level context');
+
+export const interactionSchema = z
+  .strictObject({
+    id: z.string().min(1),
+    kind: z.enum(['question', 'permission']),
+    createdAt: z.int().nullable(),
+    payload: z.unknown(),
+  })
+  .describe('One pending interaction');
+
+export const interactionsResponse = z
+  .strictObject({ items: z.array(interactionSchema) })
+  .describe('The pending interactions of one chat');
+
+export const errorEnvelopeSchema = z
+  .strictObject({
+    error: z.strictObject({
+      kind: z.string(),
+      code: z.string(),
+      message: z.string(),
+      retryable: z.boolean(),
+      details: z.record(z.string(), z.unknown()).nullable(),
+    }),
+  })
+  .describe('The uniform error envelope');
+
+export const meSchema = z
+  .strictObject({
+    userId: z.string(),
+    organizationId: z.string().nullable(),
+    scope: z.enum([SANDBOX_V1_SCOPES.read, SANDBOX_V1_SCOPES.use, SANDBOX_V1_SCOPES.config]),
+    sandboxApiEnabled: z.boolean(),
+  })
+  .describe('The authenticated caller');
+
+export const optionsSchema = z
+  .strictObject({
+    providers: z.array(
+      z.strictObject({
+        provider: sandboxProviderSchema,
+        persistence: z.enum(['durable', 'ephemeral']),
+        sizes: z.array(sandboxSizeSchema),
+      })
+    ),
+    defaultProvider: sandboxProviderSchema.nullable(),
+    idleTimeoutSeconds: z.strictObject({ min: z.int(), max: z.int(), default: z.int() }),
+  })
+  .describe('What this caller may create');
+
+export type SandboxInfo = z.infer<typeof sandboxInfoSchema>;
+export type ProcessInfo = z.infer<typeof processInfoSchema>;
+export type ChatInfo = z.infer<typeof chatInfoSchema>;

@@ -81,8 +81,7 @@ the Worker checks every request against one origin. The route names its zone:
 without `zone_name` the API can answer "Can't infer zone from route".
 
 There is one Worker, so `pages-dev` is the base configuration and
-`deploy-workers.yml` deploys it as its `production` target. There is no
-`env.staging`, so the staging pipeline skips Pages.
+`deploy-workers.yml` deploys it as its `production` target.
 
 ## Authentication
 
@@ -250,7 +249,7 @@ The Worker's three secrets are read over the `STS` binding; no Worker secret is 
 handoff, the agent-token exchange and organization member search call the web app's pages-auth
 routes with scoped STS tokens (`web:pages-auth.exchange` and
 `web:pages-auth.organization-members.read`), so neither the Worker nor the web app holds a shared
-deployment secret. The web app admits these tokens under either known `PAGES_AUTH_ACCEPT` value.
+deployment secret.
 
 Rotating the session keyring replaces it in `/workloads/pages-dev`. Losing a valid keyring
 signs browser sessions out, and `/health` answers `500 server_misconfigured`

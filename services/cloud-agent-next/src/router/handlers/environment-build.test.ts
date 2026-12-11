@@ -6,11 +6,12 @@ import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type { TRPCContext } from '../../types.js';
 import type * as BalanceValidation from '../../balance-validation.js';
 
-const { access, readReference, getPgDb, balance, getWorkerDb } = vi.hoisted(() => ({
+const { access, readReference, getPgDb, balance, getWorkerDb, collect } = vi.hoisted(() => ({
   access: vi.fn(),
   readReference: vi.fn(),
   getPgDb: vi.fn(),
   balance: vi.fn(),
+  collect: vi.fn(),
   getWorkerDb: vi.fn(() => ({
     select: () => ({
       from: () => ({
@@ -34,6 +35,9 @@ vi.mock('../../balance-validation.js', async importOriginal => ({
 }));
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb }));
 vi.mock('cloudflare:workers', () => ({ DurableObject: class DurableObject {} }));
+vi.mock('../../v1/environment-secret-pins.js', () => ({
+  collectEnvironmentSecretPins: (...args: unknown[]) => collect(...args),
+}));
 
 import { router } from '../auth.js';
 import {
@@ -41,6 +45,7 @@ import {
   cancelEnvironmentBuild,
   getEnvironmentBuildLogs,
   getEnvironmentBuildStatus,
+  getEnvironmentNetworkSecretPins,
 } from './environment-build.js';
 
 const environmentId = '8f1f1c58-6c3f-4a1a-9e64-0d5f1f3c2b11';
@@ -71,6 +76,7 @@ const buildRouter = router({
   cancelEnvironmentBuild,
   getEnvironmentBuildLogs,
   getEnvironmentBuildStatus,
+  getEnvironmentNetworkSecretPins,
 });
 
 function setup(extra: Partial<TRPCContext> = {}) {
@@ -307,5 +313,47 @@ describe('existing customer environment build calls', () => {
     await expect(
       harness.caller.cancelEnvironmentBuild({ environmentId, buildId })
     ).resolves.toEqual({ status: 'canceled' });
+  });
+});
+
+describe('environment network secret pins', () => {
+  it('reads the caller own environment', async () => {
+    collect.mockResolvedValue({ safe: true, parameters: ['/kilo/i/secrets/a'] });
+    readReference.mockResolvedValue({
+      owner: { type: 'user', id: 'customer-user' },
+      configurationRevision: 3,
+    });
+    const harness = setup();
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({ environmentId })
+    ).resolves.toEqual({ safe: true, parameters: ['/kilo/i/secrets/a'] });
+    expect(collect).toHaveBeenCalledWith(
+      harness.context.env,
+      {},
+      { type: 'user', id: 'customer-user' },
+      environmentId
+    );
+  });
+
+  it('refuses another owner environment before the recent-read lookup', async () => {
+    readReference.mockResolvedValue({
+      owner: { type: 'user', id: 'other-user' },
+      configurationRevision: 3,
+    });
+    const harness = setup();
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({ environmentId })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(collect).not.toHaveBeenCalled();
+  });
+
+  it('reports after the environment row is gone', async () => {
+    collect.mockResolvedValue({ safe: false, parameters: [] });
+    readReference.mockResolvedValue(null);
+    const harness = setup();
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({ environmentId })
+    ).resolves.toEqual({ safe: false, parameters: [] });
+    expect(collect).toHaveBeenCalled();
   });
 });

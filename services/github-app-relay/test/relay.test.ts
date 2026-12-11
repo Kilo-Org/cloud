@@ -25,12 +25,12 @@ import { createRelayServer } from '../src/server';
 import { BodyTooLargeError, MAX_STS_MINT_BODY_BYTES } from '../src/sts-github-app';
 
 const PRODUCTION_ISSUER = 'https://sts.test';
-const STAGING_ISSUER = 'https://sts-staging.test';
+const DEVELOPMENT_ISSUER = 'https://sts-development.test';
 const INSTALLATION_TOKEN = ['ghs', 'installationtokenvalue'].join('_');
 
 type Issuer = {
   issuer: string;
-  environment: 'staging' | 'production';
+  environment: 'development' | 'production';
   kid: string;
   key: CryptoKey;
   jwks: JwksSource;
@@ -51,10 +51,10 @@ async function issuer(url: string, environment: Issuer['environment']): Promise<
 }
 
 let production: Issuer;
-let staging: Issuer;
+let development: Issuer;
 beforeAll(async () => {
   production = await issuer(PRODUCTION_ISSUER, 'production');
-  staging = await issuer(STAGING_ISSUER, 'staging');
+  development = await issuer(DEVELOPMENT_ISSUER, 'development');
 });
 
 async function stsToken(from: Issuer, overrides: Record<string, unknown> = {}): Promise<string> {
@@ -98,7 +98,7 @@ function setup(
   const upstream: Upstream[] = [];
   const logs: RelayLog[] = [];
   const relay = createRelay({
-    verifiers: [verifierOf(production), verifierOf(staging)],
+    verifiers: [verifierOf(production), verifierOf(development)],
     fetch: async (url, init) => {
       upstream.push({ url, init });
       return await answer(url, init);
@@ -345,17 +345,17 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       {},
     ],
   ])(
-    'refuses a staging-signed STS token on %s even when staging verifier is configured',
+    'refuses a development-signed STS token on %s even when a development verifier is configured',
     async (_label, method, target, extraHeaders, overrides) => {
       const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
         now: () => STS_NOW,
-        verifiers: [verifierOf(staging), verifierOf(production)],
+        verifiers: [verifierOf(development), verifierOf(production)],
       });
       const response = await relay(
         request(
           target,
           {
-            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(staging)}`,
+            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(development)}`,
             ...extraHeaders,
           },
           { method, ...overrides }
@@ -389,7 +389,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     async (_label, method, target, extraHeaders, overrides) => {
       const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
         now: () => STS_NOW,
-        verifiers: [verifierOf(staging)],
+        verifiers: [verifierOf(development)],
       });
       const response = await relay(
         request(
@@ -435,7 +435,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
   ])('refuses %s without contacting GitHub', async (_label, makeToken, expectedStatus) => {
     const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
       now: () => STS_NOW,
-      verifiers: [verifierOf(production), verifierOf(staging)],
+      verifiers: [verifierOf(production), verifierOf(development)],
     });
     const token = await makeToken();
     const headers: Record<string, string> = { authorization: stsAppAssertion() };

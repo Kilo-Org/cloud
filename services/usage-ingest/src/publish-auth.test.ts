@@ -10,8 +10,7 @@ import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-can
 import { usage } from './usage.test-fixture';
 
 const STS_URL = 'https://sts.kiloapps.io';
-const STAGING_STS_URL = 'https://sts-staging.kiloapps.io';
-const STAGING = { STS_ENVIRONMENT: 'staging', STS_URL: STAGING_STS_URL };
+const DEVELOPMENT = { STS_ENVIRONMENT: 'development', STS_URL: LOCAL_STS_ISSUER };
 const SECRET = 'synthetic-publish-secret';
 
 let signer: TestSigner;
@@ -26,13 +25,13 @@ afterEach(() => {
   resetInternalAuthObservation();
 });
 
-/** Serves the stand-in key set at the production issuer; `keySet: false` answers it with 500. */
+/** Serves the stand-in key set at both issuers; `keySet: false` answers it with 500. */
 function stubKeySet({ keySet = true }: { keySet?: boolean } = {}) {
   const fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = input instanceof Request ? input.url : String(input);
     if (
       keySet &&
-      [STS_URL, STAGING_STS_URL].some(issuer => url === `${issuer}/.well-known/jwks.json`)
+      [STS_URL, LOCAL_STS_ISSUER].some(issuer => url === `${issuer}/.well-known/jwks.json`)
     ) {
       return Response.json(signer.jwks);
     }
@@ -129,27 +128,45 @@ async function expectLegacyRefusal(response: Response, status: 401 | 503) {
 describe('stsVerifyConfig', () => {
   it('accepts a loopback issuer outside production, and refuses it in production', () => {
     const loopback = 'http://127.0.0.1:8825';
-    expect(stsVerifyConfig({ STS_URL: loopback, STS_ENVIRONMENT: 'staging' })).toEqual({
+    expect(stsVerifyConfig({ STS_URL: loopback, STS_ENVIRONMENT: 'development' })).toEqual({
       stsUrl: loopback,
-      environment: 'staging',
+      environment: 'development',
     });
     expect(stsVerifyConfig({ STS_URL: loopback, STS_ENVIRONMENT: 'production' })).toBeNull();
   });
 });
 
-describe('staging legacy mode (default)', () => {
+describe('an unavailable development key set', () => {
+  // Isolated module instance so the verifier starts with an empty key-set cache and its
+  // failure backoff never leaks into the other development tests.
+  it('answers 503 without trying the secret', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    stubKeySet({ keySet: false });
+    vi.resetModules();
+    const { default: isolatedWorker } = await import('./index');
+    const { send, env } = setup({ ...DEVELOPMENT, USAGE_INGEST_PUBLISH_AUTH: 'dual' });
+    const unavailable = await isolatedWorker.fetch(
+      publish(await stsBearer({ iss: LOCAL_STS_ISSUER, env: 'development' })),
+      env
+    );
+    expect(unavailable.status).toBe(503);
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('development legacy mode (default)', () => {
   it('keeps the secret answers and never reaches STS, even for a valid STS token', async () => {
     const fetch = stubKeySet();
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     for (const mode of [undefined, 'legacy']) {
-      const { send, env } = setup({ ...STAGING, USAGE_INGEST_PUBLISH_AUTH: mode });
+      const { send, env } = setup({ ...DEVELOPMENT, USAGE_INGEST_PUBLISH_AUTH: mode });
       expect((await worker.fetch(publish(`Bearer ${SECRET}`), env)).status).toBe(202);
       expect(send).toHaveBeenCalledTimes(1);
       await expectLegacyRefusal(await worker.fetch(publish(await stsBearer()), env), 401);
       await expectLegacyRefusal(await worker.fetch(publish('Bearer wrong'), env), 401);
       await expectLegacyRefusal(await worker.fetch(publish(null), env), 401);
       const unset = setup({
-        ...STAGING,
+        ...DEVELOPMENT,
         USAGE_INGEST_PUBLISH_AUTH: mode,
         USAGE_INGEST_PUBLISH_SECRET: undefined,
       });
@@ -165,24 +182,24 @@ describe('staging legacy mode (default)', () => {
   });
 });
 
-describe('an unknown staging mode', () => {
+describe('an unknown development mode', () => {
   it('refuses every publish with 503, the right secret included', async () => {
-    const { send, env } = setup({ ...STAGING, USAGE_INGEST_PUBLISH_AUTH: 'Dual' });
+    const { send, env } = setup({ ...DEVELOPMENT, USAGE_INGEST_PUBLISH_AUTH: 'Dual' });
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     await expectLegacyRefusal(await worker.fetch(publish(`Bearer ${SECRET}`), env), 503);
     expect(send).not.toHaveBeenCalled();
   });
 });
 
-describe('staging dual mode', () => {
+describe('development dual mode', () => {
   it('reports each accepted request to the item-9 counter (design 9.4)', async () => {
     stubKeySet();
     vi.spyOn(console, 'info').mockImplementation(() => {});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const { env, writeDataPoint } = setup({ ...STAGING, USAGE_INGEST_PUBLISH_AUTH: 'dual' });
+    const { env, writeDataPoint } = setup({ ...DEVELOPMENT, USAGE_INGEST_PUBLISH_AUTH: 'dual' });
 
     expect((await worker.fetch(publish(`Bearer ${SECRET}`), env)).status).toBe(202);
-    const bearer = await stsBearer({ iss: STAGING_STS_URL, env: 'staging' });
+    const bearer = await stsBearer({ iss: LOCAL_STS_ISSUER, env: 'development' });
     expect((await worker.fetch(publish(bearer), env)).status).toBe(202);
 
     const lines = log.mock.calls
@@ -216,9 +233,9 @@ describe('staging dual mode', () => {
   it('accepts the secret and a usage-ingest:usage.publish STS token, and labels each', async () => {
     stubKeySet();
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
-    const { send, env } = setup({ ...STAGING, USAGE_INGEST_PUBLISH_AUTH: 'dual' });
+    const { send, env } = setup({ ...DEVELOPMENT, USAGE_INGEST_PUBLISH_AUTH: 'dual' });
     expect((await worker.fetch(publish(`Bearer ${SECRET}`), env)).status).toBe(202);
-    const bearer = await stsBearer({ iss: STAGING_STS_URL, env: 'staging' });
+    const bearer = await stsBearer({ iss: LOCAL_STS_ISSUER, env: 'development' });
     expect((await worker.fetch(publish(bearer), env)).status).toBe(202);
     expect(send).toHaveBeenCalledTimes(2);
     expect(enqueueStartLines(info)).toEqual([
@@ -229,11 +246,11 @@ describe('staging dual mode', () => {
 
   it('keeps the secret answers for a credential that is not a JWS', async () => {
     const fetch = stubKeySet();
-    const { send, env } = setup({ ...STAGING, USAGE_INGEST_PUBLISH_AUTH: 'dual' });
+    const { send, env } = setup({ ...DEVELOPMENT, USAGE_INGEST_PUBLISH_AUTH: 'dual' });
     await expectLegacyRefusal(await worker.fetch(publish('Bearer wrong'), env), 401);
     await expectLegacyRefusal(await worker.fetch(publish(null), env), 401);
     const unset = setup({
-      ...STAGING,
+      ...DEVELOPMENT,
       USAGE_INGEST_PUBLISH_AUTH: 'dual',
       USAGE_INGEST_PUBLISH_SECRET: undefined,
     });
@@ -271,8 +288,8 @@ describe('production STS mode', () => {
     expect((await refuse(forged)).status).toBe(401);
     const past = Math.floor(Date.now() / 1000) - 3_600;
     expect((await refuse(await stsBearer({ iat: past, exp: past + 300 }))).status).toBe(401);
-    expect((await refuse(await stsBearer({ env: 'staging' }))).status).toBe(401);
-    const otherIssuer = await stsBearer({ iss: 'https://sts-staging.kiloapps.io' });
+    expect((await refuse(await stsBearer({ env: 'development' }))).status).toBe(401);
+    const otherIssuer = await stsBearer({ iss: 'https://sts.example.test' });
     expect((await refuse(otherIssuer)).status).toBe(401);
     expect(send).not.toHaveBeenCalled();
     const logged = warn.mock.calls.map(([line]) => String(line)).join('\n');
@@ -288,19 +305,6 @@ describe('production STS mode', () => {
     const misconfigured = await worker.fetch(publish(await stsBearer()), unconfigured.env);
     expect(misconfigured.status).toBe(500);
     await expect(misconfigured.json()).resolves.toEqual({ error: 'server_misconfigured' });
-
-    stubKeySet({ keySet: false });
-    const staging = setup({
-      USAGE_INGEST_PUBLISH_AUTH: 'dual',
-      STS_URL: LOCAL_STS_ISSUER,
-      STS_ENVIRONMENT: 'staging',
-    });
-    const unavailable = await worker.fetch(
-      publish(await stsBearer({ iss: LOCAL_STS_ISSUER, env: 'staging' })),
-      staging.env
-    );
-    expect(unavailable.status).toBe(503);
-    expect(staging.send).not.toHaveBeenCalled();
     expect(unconfigured.send).not.toHaveBeenCalled();
   });
 
@@ -447,11 +451,11 @@ describe('protected-resource metadata', () => {
   it('stays an ordinary 404 with no I/O by default, unknown mode or invalid environment', async () => {
     const fetch = stubKeySet();
     for (const overrides of [
-      STAGING,
-      { ...STAGING, USAGE_INGEST_PUBLISH_AUTH: 'legacy' },
-      { ...STAGING, USAGE_INGEST_PUBLISH_AUTH: 'Dual' },
+      DEVELOPMENT,
+      { ...DEVELOPMENT, USAGE_INGEST_PUBLISH_AUTH: 'legacy' },
+      { ...DEVELOPMENT, USAGE_INGEST_PUBLISH_AUTH: 'Dual' },
       // `STS_ENVIRONMENT` disagrees with the issuer `STS_URL` names.
-      { USAGE_INGEST_PUBLISH_AUTH: 'dual', STS_ENVIRONMENT: 'staging' },
+      { USAGE_INGEST_PUBLISH_AUTH: 'dual', STS_ENVIRONMENT: 'development' },
       { USAGE_INGEST_PUBLISH_AUTH: 'sts', STS_URL: undefined },
     ]) {
       const { send, env } = setup(overrides);
@@ -466,11 +470,7 @@ describe('protected-resource metadata', () => {
     const fetch = stubKeySet();
     const cases = [
       [{}, 'production', STS_URL],
-      [
-        { USAGE_INGEST_PUBLISH_AUTH: 'sts', STS_URL: STAGING_STS_URL, STS_ENVIRONMENT: 'staging' },
-        'staging',
-        STAGING_STS_URL,
-      ],
+      [{ ...DEVELOPMENT, USAGE_INGEST_PUBLISH_AUTH: 'sts' }, 'development', LOCAL_STS_ISSUER],
     ] as const;
     for (const [overrides, environment, issuer] of cases) {
       const { env } = setup(overrides);
@@ -498,7 +498,7 @@ describe('protected-resource metadata', () => {
     const { env } = setup({
       USAGE_INGEST_PUBLISH_AUTH: 'sts',
       STS_URL: LOCAL_STS_ISSUER,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
     });
     const challenge = (await worker.fetch(publish(`Bearer ${SECRET}`), env)).headers.get(
       'www-authenticate'

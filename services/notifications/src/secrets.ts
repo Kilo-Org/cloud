@@ -8,7 +8,7 @@ import {
 
 /**
  * Every secret Notifications reads, by its manager and STS bundle name (design 4.7), mapped to the
- * Secrets Store binding that staging and local development read instead. STS resolves the two
+ * Secrets Store binding that local development reads instead. STS resolves the two
  * `NOTIFICATIONS_` names from `/workloads/notifications` and `NEXTAUTH_SECRET` from `/shared`.
  */
 const SECRETS_STORE_BINDINGS = {
@@ -18,8 +18,8 @@ const SECRETS_STORE_BINDINGS = {
 } as const;
 
 /**
- * The legacy shared secret the staging profile still verifies, read from its Secrets Store
- * binding. It is not an STS name: production pins `sts-only` on its internal routes
+ * The legacy shared secret a non-production deployment still verifies, read from its Secrets
+ * Store binding. It is not an STS name: production pins `sts-only` on its internal routes
  * (`webReceiverEnv`), so no policy grants it.
  */
 const LEGACY_INTERNAL_API_SECRET = 'INTERNAL_API_SECRET';
@@ -44,9 +44,8 @@ type SecretsStoreBindings = Partial<Record<SecretsStoreBindingName, SecretsStore
 /**
  * `WORKER_ENV` fixes where every read goes. `production` (the deployed Worker) reads the bundle
  * over the `STS` service binding and never falls back to the Secrets Store: a failed bundle read
- * fails the read. `staging` and `development` (local `wrangler dev`, which `.dev.vars` sets) read
- * the Secrets Store bindings; the closed staging environment binds none, so every read there is
- * refused. Any other value, an absent one included, reads neither and refuses.
+ * fails the read. `development` (local `wrangler dev`, which `.dev.vars` sets) reads
+ * the Secrets Store bindings. Any other value, an absent one included, reads neither and refuses.
  */
 export type NotificationsSecretsEnv = SecretsStoreBindings & {
   WORKER_ENV?: string;
@@ -66,8 +65,6 @@ export function secretsSource(
   switch (env.WORKER_ENV) {
     case 'production':
       return 'sts';
-    case 'staging':
-      return 'secrets-store';
     case 'development':
       return env.SECRETS_SOURCE === 'sts' ? 'sts' : 'secrets-store';
     default:
@@ -106,7 +103,7 @@ export async function readNotificationsSecret(
 ): Promise<string> {
   const source = secretsSource(env);
   if (source === undefined) {
-    throw new Error('WORKER_ENV must be "production", "staging" or "development"');
+    throw new Error('WORKER_ENV must be "production" or "development"');
   }
   if (source === 'secrets-store') return readSecretsStoreSecret(env, name);
   if (name === LEGACY_INTERNAL_API_SECRET) {

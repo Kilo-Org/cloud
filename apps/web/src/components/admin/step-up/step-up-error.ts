@@ -117,7 +117,7 @@ export function stepUpDialogDescription(requirement: StepUpRequirement): string 
     case 'BEARER_NOT_ALLOWED':
       return 'API tokens cannot complete MFA. Use the Kilo web console with a browser session.';
     case 'REAUTH_REQUIRED':
-      return 'Sign in again before adding another passkey. Signing out signs you out of every browser.';
+      return 'Sign in again before adding another passkey.';
     case 'STEP_UP_UNAVAILABLE':
       return 'MFA verification could not be checked. Try again in a moment. If it keeps failing, contact support.';
     case 'MFA_EXPIRED':

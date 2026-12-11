@@ -12,8 +12,7 @@ import { UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
  * - the URL is HTTPS on the default port, with a path, without credentials, a query or a
  *   fragment, in its canonical form, and its host is a domain name: never an IP literal, a
  *   single label, `localhost` or a name of a private name space (`.local`, `.internal`,
- *   `.localhost`, `.home.arpa`). Workers cannot open connections into private networks, so a
- *   name that resolves to a private address does not reach one either;
+ *   `.localhost`, `.home.arpa`), or a Kilo-owned zone; deployment also requires public fetches;
  * - no redirect is followed: a 3xx answer refuses the client;
  * - the answer must be `200` (or `304` for a revalidation) with a JSON content type and at most
  *   8 KiB of body, read as a stream that stops at the limit, within 5 seconds in all;
@@ -45,9 +44,11 @@ export const CLIENT_METADATA_FETCH_BUDGET_WINDOW_MS = 60_000;
  * fits now without counting it, so a caller can order its other refusals first; `take` either
  * starts one fetch or names the seconds until the window resets.
  */
+type SpentBudget = { status: 'spent'; retryAfterSeconds: number };
+type BudgetAdmission = { status: 'available' } | SpentBudget;
 export type ClientMetadataFetchBudget = {
-  peek(now: number): { status: 'available' } | { status: 'spent'; retryAfterSeconds: number };
-  take(now: number): { status: 'taken' } | { status: 'spent'; retryAfterSeconds: number };
+  peek(now: number, known: boolean): BudgetAdmission;
+  take(now: number, known: boolean): { status: 'taken' } | SpentBudget;
 };
 
 /** The isolate's budget counter, over `limit` fetches in any `windowMs` milliseconds. */
@@ -55,27 +56,34 @@ export function clientMetadataFetchBudget(
   limit = CLIENT_METADATA_FETCH_BUDGET,
   windowMs = CLIENT_METADATA_FETCH_BUDGET_WINDOW_MS
 ): ClientMetadataFetchBudget {
+  const newClientLimit = limit - Math.floor(limit / 4);
   let windowStart: number | null = null;
   let used = 0;
-  return {
-    peek(now) {
-      if (windowStart === null || now - windowStart >= windowMs) return { status: 'available' };
-      if (used >= limit) {
-        const retryAfterSeconds = Math.ceil((windowStart + windowMs - now) / 1000);
-        return { status: 'spent', retryAfterSeconds: Math.max(1, retryAfterSeconds) };
-      }
+  let usedByNewClients = 0;
+
+  function peek(now: number, known: boolean): BudgetAdmission {
+    if (windowStart === null || now - windowStart >= windowMs) return { status: 'available' };
+    if (used < limit && (known || usedByNewClients < newClientLimit)) {
       return { status: 'available' };
-    },
-    take(now) {
+    }
+    return {
+      status: 'spent',
+      retryAfterSeconds: Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000)),
+    };
+  }
+
+  return {
+    peek,
+    take(now, known) {
+      const admission = peek(now, known);
+      if (admission.status === 'spent') return admission;
       if (windowStart === null || now - windowStart >= windowMs) {
         windowStart = now;
         used = 0;
-      }
-      if (used >= limit) {
-        const retryAfterSeconds = Math.ceil((windowStart + windowMs - now) / 1000);
-        return { status: 'spent', retryAfterSeconds: Math.max(1, retryAfterSeconds) };
+        usedByNewClients = 0;
       }
       used += 1;
+      if (!known) usedByNewClients += 1;
       return { status: 'taken' };
     },
   };
@@ -85,6 +93,7 @@ const MAX_ETAG_LENGTH = 256;
 
 /** Host names of private name spaces, which never name a public client. */
 const PRIVATE_NAME_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa'];
+const KILO_ZONES = ['kiloapps.io', 'kilo.ai', 'kilocode.ai'];
 const IPV4_LITERAL = /^\d{1,3}(\.\d{1,3}){3}$/;
 /** A DNS name of at least two labels, each 1 to 63 letters, digits or hyphens, no edge hyphen. */
 const DOMAIN_NAME =
@@ -114,6 +123,9 @@ export function clientIdUrlProblem(clientId: string): string | null {
   if (!DOMAIN_NAME.test(host)) return 'does not name a domain';
   if (host === 'localhost' || PRIVATE_NAME_SUFFIXES.some(suffix => host.endsWith(suffix))) {
     return 'names a private host';
+  }
+  if (KILO_ZONES.some(zone => host === zone || host.endsWith(`.${zone}`))) {
+    return 'names a Kilo host';
   }
   return null;
 }

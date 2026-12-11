@@ -26,6 +26,8 @@ import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
 import {
   CLIOutboundMessageSchema,
+  MAX_HEARTBEAT_FRAME_SESSIONS,
+  MAX_HEARTBEAT_SESSIONS,
   heartbeatSessionCount,
   type CLIInboundMessage,
   type CLIOutboundMessage,
@@ -215,6 +217,45 @@ function attachmentBytes(value: unknown): number {
 }
 
 /**
+ * Session ids whose row carries needs-input attention: a session in a
+ * needs-input status, or a root row that surfaces a subagent raise.
+ */
+function attentionSessionIds<T extends { id: string; status: string; parentSessionId?: string }>(
+  sessions: readonly T[]
+): Set<string> {
+  const ids = new Set(hoistedChildAttention(sessions).keys());
+  for (const session of sessions) {
+    if (isNeedsInputStatus(session.status)) ids.add(session.id);
+  }
+  return ids;
+}
+
+/**
+ * Keep at most `MAX_HEARTBEAT_SESSIONS` rows, in the CLI's order. Attention
+ * rows are kept first so a pending approval or question survives the cut; the
+ * rest follow in the producer's order, which puts presence-owned attached
+ * sessions ahead of status-only rows on the builds that exceed the bound.
+ */
+function boundHeartbeatSessions<T extends { id: string; status: string; parentSessionId?: string }>(
+  sessions: T[]
+): { sessions: T[]; omitted: number } {
+  if (sessions.length <= MAX_HEARTBEAT_SESSIONS) return { sessions, omitted: 0 };
+  const attentionIds = attentionSessionIds(sessions);
+  const keep = new Set<number>();
+  for (const attentionFirst of [true, false]) {
+    sessions.forEach((session, index) => {
+      if (attentionIds.has(session.id) !== attentionFirst) return;
+      if (keep.size >= MAX_HEARTBEAT_SESSIONS) return;
+      keep.add(index);
+    });
+  }
+  return {
+    sessions: sessions.filter((_session, index) => keep.has(index)),
+    omitted: sessions.length - keep.size,
+  };
+}
+
+/**
  * Keep the session rows that fit the budget, in the CLI's order. Attention
  * rows fit first: a pending approval or question must survive a hibernation
  * wake, including the root row that surfaces a subagent raise. The in-memory
@@ -229,10 +270,7 @@ function fitCliAttachment(
   if (attachmentBytes(attachment) <= budgetBytes) {
     return { attachment, droppedSessions: 0 };
   }
-  const attentionIds = new Set(hoistedChildAttention(attachment.sessions).keys());
-  for (const session of attachment.sessions) {
-    if (isNeedsInputStatus(session.status)) attentionIds.add(session.id);
-  }
+  const attentionIds = attentionSessionIds(attachment.sessions);
   const keep = new Set<number>();
   let bytes = attachmentBytes({ ...attachment, sessions: [] });
   for (const attentionFirst of [true, false]) {
@@ -507,6 +545,8 @@ export class UserConnectionDO extends DurableObject<Env> {
   private sessionOwners = new Map<string, string>();
   // Last reported attachment shape per CLI connection, so a steady trim logs once
   private trimReport = new Map<string, string>();
+  // Last reported heartbeat shape per CLI connection, so a steady cut logs once
+  private heartbeatTrimReport = new Map<string, string>();
   // Commands waiting for a heartbeat to restore the owner of a shed session
   private ownerWaiters = new Map<string, Set<(owned: boolean) => void>>();
   // Which web sockets want events for a session
@@ -932,11 +972,23 @@ export class UserConnectionDO extends DurableObject<Env> {
     raw: string,
     binaryByteCount: number | undefined
   ): Promise<void> {
+    const sessionCount = heartbeatSessionCount(parsed);
+    if (sessionCount !== undefined && sessionCount > MAX_HEARTBEAT_FRAME_SESSIONS) {
+      // Refuse a pathological frame before any per-row validation. The envelope
+      // read is the only work this path does with the frame.
+      console.warn('CLI message parse failed', {
+        role: 'cli',
+        connectionId: attachment.connectionId,
+        byteCount: binaryByteCount ?? new TextEncoder().encode(raw).byteLength,
+        sessionCount,
+        issues: [{ path: ['sessions'], code: 'too_big' }],
+      });
+      return;
+    }
     const result = CLIOutboundMessageSchema.safeParse(parsed);
     if (!result.success) {
       // Report the frame's size beside the byte count so a frame outside the
       // contract is diagnosable from its shape, never from its contents.
-      const sessionCount = heartbeatSessionCount(parsed);
       console.warn('CLI message parse failed', {
         role: 'cli',
         connectionId: attachment.connectionId,
@@ -952,14 +1004,20 @@ export class UserConnectionDO extends DurableObject<Env> {
     const msg = result.data;
 
     switch (msg.type) {
-      case 'heartbeat':
+      case 'heartbeat': {
+        // Rows that cannot hold presence must not take retained slots: a
+        // deleted session, or a row outside the connection's personal lineage.
+        // Deleted ids are an in-memory lookup; the personal lineage read is
+        // bounded by the frame ceiling checked before the parse.
+        const advertised = msg.sessions.filter(session => !this.isSessionDeleted(session.id));
+        let eligible = advertised;
         if (attachment.grant?.personal) {
           const marker = {};
           this.latestPersonalHeartbeat.set(ws, marker);
           if (!(await this.authorizeCliSocket(ws, attachment))) return;
           const personal = await this.readPersonalRelaySessions(
             attachment,
-            msg.sessions.map(s => s.id)
+            advertised.map(s => s.id)
           );
           if (
             !personal ||
@@ -967,19 +1025,25 @@ export class UserConnectionDO extends DurableObject<Env> {
             this.latestPersonalHeartbeat.get(ws) !== marker
           )
             return;
-          const claims = msg.sessions.filter(
-            session =>
-              personal.get(session.id)?.parent === (session.parentSessionId ?? null) &&
-              !this.isSessionDeleted(session.id)
+          const claims = advertised.filter(
+            session => personal.get(session.id)?.parent === (session.parentSessionId ?? null)
           );
           const claimed = new Set(claims.map(session => session.id));
-          msg.sessions = claims.filter(session => {
+          eligible = claims.filter(session => {
             const lineage = personal.get(session.id);
             return lineage && claimed.has(lineage.root);
           });
         } else if (attachment.grant && !(await this.authorizeCliSocket(ws, attachment))) {
           return;
         }
+        // A producer can advertise more rows than the relay holds: the CLI
+        // lists every session a viewer attaches, and builds before the
+        // client-side cap list the whole set. Refusing the frame would also
+        // refuse its liveness, so the CLI would lose presence, reconnect and
+        // resend the same frame. Keep the rows the relay holds and report the
+        // rest; rows cut here are still advertised by the CLI.
+        const bounded = this.limitHeartbeatSessions(attachment.connectionId, eligible);
+        msg.sessions = bounded.sessions;
         this.handleHeartbeat(
           ws,
           attachment,
@@ -987,9 +1051,11 @@ export class UserConnectionDO extends DurableObject<Env> {
           msg.protocolVersion,
           msg.capabilities,
           msg.instance,
-          msg.confirmationId
+          msg.confirmationId,
+          bounded.cutSessionIds
         );
         break;
+      }
       case 'event': {
         const parent = msg.parentSessionId;
         if (attachment.grant && !(await this.authorizeCliSocket(ws, attachment))) return;
@@ -1021,6 +1087,35 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Keep at most `MAX_HEARTBEAT_SESSIONS` rows from the eligible heartbeat and
+   * report the cut once per shape. Rows cut here are still advertised by the
+   * CLI, so the caller must not treat them as gone.
+   */
+  private limitHeartbeatSessions<
+    T extends { id: string; status: string; parentSessionId?: string },
+  >(connectionId: string, sessions: T[]): { sessions: T[]; cutSessionIds: ReadonlySet<string> } {
+    const bounded = boundHeartbeatSessions(sessions);
+    const signature = `${bounded.sessions.length}/${bounded.omitted}`;
+    if (this.heartbeatTrimReport.get(connectionId) !== signature) {
+      this.heartbeatTrimReport.set(connectionId, signature);
+      if (bounded.omitted > 0) {
+        console.warn('Cut an oversized CLI heartbeat to the live presence bound', {
+          connectionId,
+          advertisedSessions: sessions.length,
+          keptSessions: bounded.sessions.length,
+          omittedSessions: bounded.omitted,
+        });
+      }
+    }
+    if (bounded.omitted === 0) return { sessions: bounded.sessions, cutSessionIds: new Set() };
+    const kept = new Set(bounded.sessions.map(session => session.id));
+    return {
+      sessions: bounded.sessions,
+      cutSessionIds: new Set(sessions.filter(session => !kept.has(session.id)).map(s => s.id)),
+    };
+  }
+
   private handleHeartbeat(
     ws: WebSocket,
     attachment: WSAttachment & { role: 'cli' },
@@ -1028,7 +1123,8 @@ export class UserConnectionDO extends DurableObject<Env> {
     protocolVersion: string | undefined,
     capabilities: ConnectionCapabilities | undefined,
     instance: Instance | undefined,
-    confirmationId: string | undefined
+    confirmationId: string | undefined,
+    cutSessionIds: ReadonlySet<string>
   ): void {
     sessions = sessions.filter(session => !this.isSessionDeleted(session.id));
     // Per-session evidence gate: a heartbeat prLink whose URL names a repo other
@@ -1057,18 +1153,22 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     const previousSessions = this.connectionSessions.get(connectionId) ?? [];
     const currentIds = new Set(sessions.map(s => s.id));
-    for (const prev of previousSessions) {
-      if (!currentIds.has(prev.id) && this.sessionOwners.get(prev.id) === connectionId) {
-        this.sessionOwners.delete(prev.id);
-        this.ctx.waitUntil(
-          this.failPendingCommandsForOwnerChange(prev.id, undefined).catch((error: unknown) => {
-            console.error('Failed to persist terminal commands for dropped session', {
-              sessionId: prev.id,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          })
-        );
-      }
+    // Release every owned session the CLI no longer advertises. Rows cut by the
+    // retained-row bound are still advertised, so they keep their owner: a
+    // release would fail their pending commands and falsely complete a forwarded
+    // `exit_cli`.
+    for (const [sessionId, owner] of this.sessionOwners) {
+      if (owner !== connectionId) continue;
+      if (currentIds.has(sessionId) || cutSessionIds.has(sessionId)) continue;
+      this.sessionOwners.delete(sessionId);
+      this.ctx.waitUntil(
+        this.failPendingCommandsForOwnerChange(sessionId, undefined).catch((error: unknown) => {
+          console.error('Failed to persist terminal commands for dropped session', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        })
+      );
     }
 
     this.connectionSessions.set(connectionId, sessions);
@@ -2625,18 +2725,21 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
 
     const sessions = this.connectionSessions.get(connectionId) ?? [];
+    // A row the heartbeat cap cut is still advertised by the CLI, so it is not
+    // in `connectionSessions`; scan the ownership map so its entry is released
+    // with the socket and its attention is deferred with the other owned rows.
     const ownedSessions = new Set<string>();
-    for (const session of sessions) {
-      if (this.sessionOwners.get(session.id) === connectionId) {
-        ownedSessions.add(session.id);
-        this.sessionOwners.delete(session.id);
-      }
+    for (const [sessionId, owner] of this.sessionOwners) {
+      if (owner !== connectionId) continue;
+      ownedSessions.add(sessionId);
+      this.sessionOwners.delete(sessionId);
     }
     this.connectionSessions.delete(connectionId);
     this.connectionProtocolVersion.delete(connectionId);
     this.connectionCapabilities.delete(connectionId);
     this.lastHeartbeatAt.delete(connectionId);
     this.trimReport.delete(connectionId);
+    this.heartbeatTrimReport.delete(connectionId);
 
     console.log('CLI socket disconnected', {
       connectionId,
@@ -3104,7 +3207,20 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
     }
 
-    return this.broadcastWebMessages([msg, ...rootStatusEvents]);
+    // An organization's live state follows the authority of the read it
+    // replaces; a subscription-only viewer socket cannot make that read.
+    const liveStateOrganizationId =
+      parsed.type === 'cloud.wakeup.updated' ||
+      parsed.type === 'cloud.background.activity.changed' ||
+      parsed.type === 'cloud.sandbox.status'
+        ? parsed.data.organizationId
+        : null;
+    return this.broadcastWebMessages(
+      [msg, ...rootStatusEvents],
+      liveStateOrganizationId === null
+        ? undefined
+        : attachment => attachment.replaced !== 'subscription'
+    );
   }
 
   async notifyWorkspaceUpdates(worktreeIds: readonly string[]): Promise<{ delivered: number }> {
@@ -3120,10 +3236,17 @@ export class UserConnectionDO extends DurableObject<Env> {
     );
   }
 
-  private broadcastWebMessages(events: readonly WebInboundMessage[]): { delivered: number } {
+  private broadcastWebMessages(
+    events: readonly WebInboundMessage[],
+    accept?: (attachment: WebAttachment) => boolean
+  ): { delivered: number } {
     let delivered = 0;
     const messages = events.map(message => JSON.stringify(message));
     for (const ws of this.activeWebSockets()) {
+      if (accept !== undefined) {
+        const attachment = ws.deserializeAttachment() as WSAttachment | null;
+        if (attachment?.role !== 'web' || !accept(attachment)) continue;
+      }
       try {
         for (const json of messages) ws.send(json);
         delivered++;

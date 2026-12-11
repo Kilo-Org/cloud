@@ -1232,6 +1232,17 @@ origin-derived default; snapshots use its owner, so capture and restore do not w
   answers `shutdown { reason: 'sandbox_runtime_outdated' }`, and closes 1008, so an old wrapper
   never runs a partially supported workspace. The hello fallback ladder drops `sandboxV1` before
   the older capability sets, so an old Worker still accepts a new wrapper.
+- Diagnostic capability: a wrapper that can report the bounded native subtype of an unattributed
+  assistant failure advertises `assistantOutcomeSubtype: true` in `hello`. The DO echoes it in
+  `welcome`, and the wrapper adds the field to `session.outcome` only after the echo. The Sandbox
+  DO calls `onOutcome` with the merge-base outcome as the first argument and the subtype as the
+  optional second argument. A Session DO from the merge base reads only the first argument and
+  settles; the current Session DO validates the second argument loosely, ignores invalid or
+  missing data, and records the subtype at settlement. The first argument is byte-for-byte the
+  merge-base schema, so a lost subtype can never block settlement. The fallback ladder carries the
+  capability in the full hello only, and its first retry keeps `sandboxV1` and the process
+  inventory: a rollback to an older Worker accepts the wrapper and settles without the diagnostic.
+  The capability never changes a turn's reason, responsibility or report.
 - `sandbox.prepare` carries the workspace id, the reserved `workspace_<uuid>` first-chat identity,
   the directory, `/workspace` alias, mode, spec revision, repositories or snapshot, env, and
   setup/start commands. It carries git credentials only: no Kilo token, because no chat holds
@@ -1509,8 +1520,31 @@ the legacy profile restrictions.
   never read; a compound shell line, trailing command, read-only call, discussion, redirect or
   another project or merge request keeps no signal. A missing signal buys the same single 15-second recovery prompt as
   GitHub, with GitLab wording and no GitHub tool name. A rejected or timed-out submission and an
-  unverified summary warn with stable, countable text and continue ordinary finalization; the command
-  text is never logged or persisted. GitHub behavior and its MCP-based verification are unchanged.
+  unverified summary warn with stable, countable text and the direct-post provider, so the Sandbox DO
+  logs `code_review_gitlab_publication_recovery_warning` or
+  `code_review_bitbucket_publication_recovery_warning` and continues ordinary finalization; the
+  command text is never logged or persisted. GitHub behavior and its MCP-based verification are
+  unchanged.
+- A Bitbucket code review carries its trusted review target in the released credential repository's
+  environment, the same value the provider CLI enforces on every write. Its summary is posted directly
+  with `bb`, so the wrapper's recovery signal is a completed `bash` (v1) or `shell` (v2) tool whose
+  own command is one canonical `bb comments create <pr> --input - < <file>`, or `bb comments update
+  <pr> <comment-id> --input - < <file>`, for the released pull request and the cue's scratch JSON
+  path, exiting 0. Another pull request, a batch create, a here-doc, a pipe, a second command or a
+  nonzero exit keeps no signal. A create counts only when the provider response stores a top-level
+  comment whose body is a Code Review Summary (the heading or the legacy marker, by the rule the
+  provider CLI and the wrapper share in `src/shared/bitbucket-review-summary.ts`), so the same
+  command carrying an inline finding keeps no signal. The web verifier applies an equivalent rule
+  with its own constants, so keep the two in sync. A missing signal buys the same single recovery
+  prompt as GitLab, with Bitbucket wording; the prompt still defers to the skill's head and
+  completeness rules. Any failure that settles the review after that prompt was sent — an assistant
+  or native error, an execution deadline, or a failed completion drain — keeps the review completed,
+  because its own turn already completed. The wrapper applies that at the one place it settles an
+  outcome and completes the review, which the callback then classifies as missing or published. The
+  wrapper emits the warning event; the Sandbox DO logs it as
+  `code_review_bitbucket_publication_recovery_warning` with reason `recovery_failed`. A newer
+  accepted prompt on the same session ends the recovery prompt's ownership, so a failure after it
+  fails the review normally. Failures of the review's own turn are unchanged.
 - Every GitHub code review reports each publication recovery decision from the wrapper as
   `review_publication_result` inside `session.events`. It carries only the signal (`verified`, an
   `error` with one of the publish tool's terminal codes, or `absent`) and the decision (`prompted`
@@ -2852,6 +2886,45 @@ Ingest checks the user and immutable Cloud Agent session owner
 under the row lock, applies the existing `status_transition_id` ordering, and
 broadcasts `session.status.updated` through the existing UserConnectionDO. A browser
 still uses one user-level WebSocket for the whole sidebar, not one per session.
+
+The same user socket carries the open page's live state, through the sibling
+`SESSION_INGEST.publishCloudAgentSessionLiveState` publication and the same
+UserConnectionDO fan-out. Each frame is `{ type: 'system', event, data }` with a
+versioned payload: `cloud.wakeup.updated` only says the wakeup may have changed
+(it is scheduled, cancelled, fired, fails, or is cancelled by rollout or
+teardown), so the browser reads `getWakeup` and the prompt stays there;
+`cloud.background.activity.changed` only says the wrapper's activity inventory may
+have changed, so the browser reads `session.background` then and not once per
+transcript event; `cloud.sandbox.status` carries the sandbox snapshot for a
+personal session, while an organization session's frame is a routing-only read
+trigger carrying `v`, `cloudAgentSessionId`, `worktreeId` and `organizationId`,
+which the matching page resolves through the authorized organization
+`getSandboxStatus` read. The Session DO coalesces activity changes with a
+one-second leading/trailing window on its alarm, so a burst of shell or subagent
+events becomes one publication. Sandbox status is republished from the sandbox
+status stream the Session DO proxies while a chat stream socket is open, and a
+client bootstrap read reopens that proxy if the object was evicted; a closed
+proxy gets one reopen attempt. The proxy
+exists only while an attended workspace socket exists: a chat stream socket or a
+bridged browser terminal socket. With neither, the toolbar badge reads the status
+once on mount, on user-socket reconnect and on window focus, and no proxy is
+opened for an unattended session. Ingest proves on every publication that the
+owner still reaches the exact session and its organization, so a removed
+organization member's still-open socket receives nothing the reads would refuse,
+and an organization frame skips a subscription-only viewer socket whose
+organization reads are restricted. A sandbox frame names the worktree whose
+sandbox it describes, so every chat of that worktree applies or reads the same
+snapshot.
+Wakeup frames are read triggers and carry only the session and its scope: the
+browser cancels any in-flight read of the exact wakeup key and refetches it, so a
+delayed mount or reconnect response cannot restore a cancelled bar. The personal
+and organization roster's session events are read triggers in the same way,
+coalesced to at most one read per key per short window, and never write the cache;
+the UTS-scoped roster keeps its base 10 s `activeSessions.list` poll because a
+tenant CLI claim or release sends no signal on this socket. Sandbox snapshots are applied in observation order, so a late
+publication or a delayed read cannot replace a newer status. Every frame is a
+replacement snapshot or a read trigger, so a reconnecting browser converges with
+one bootstrap read and never duplicates rows.
 
 Kilo v2 has no session-ingest client, so the same publication also carries what that
 client writes for Kilo v1. `lastActivityAt` is the receipt time of the latest event

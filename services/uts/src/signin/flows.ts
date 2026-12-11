@@ -60,6 +60,7 @@ import type {
 import { type LastMethod, lastMethodCookie, lastMethodOf } from './last-method';
 import { sessionCookie, sessionCookieValue } from './session';
 import { signUpCookie } from './signup/cookie';
+import { type SignupJa4BrowserAccess, signupJa4ForProof } from './signup/ja4';
 
 /**
  * The provider, SSO and email sign-in of one environment: its configuration, its statements and
@@ -79,6 +80,7 @@ export type SignInMethods = {
   ssoStartAvailable?: (domain: string) => Promise<boolean>;
   /** The Web create a new account's card calls; absent where the Web API is unreachable. */
   create?: SignInCreator;
+  signupJa4?: SignupJa4BrowserAccess;
   /** The create card's Turnstile check; absent where the mail settings are off. */
   turnstile?: TurnstileCheck;
   /**
@@ -293,6 +295,18 @@ export function flowBinder(request: Request, name: string, allowCliOrgSso = fals
   return cookieHeaderBinder(request.headers.get('Cookie') ?? '', name, allowCliOrgSso);
 }
 
+export async function provedSignupJa4(
+  request: Request,
+  methods: SignInMethods,
+  returnTo: string
+): Promise<string | undefined> {
+  const cookies = request.headers.get('Cookie');
+  if (cookies === null) return undefined;
+  return signupJa4ForProof(methods.signupJa4, methods.config, returnTo, name =>
+    cookieHeaderBinder(cookies, name)
+  );
+}
+
 /**
  * The binder a `Cookie` request header carries for the flow cookie `name`, or null. The callback
  * reads its request through this; `scripts/provider-start.ts` reads the header a browser would
@@ -469,8 +483,10 @@ export function lazyImportRefusal(
     const message =
       'You already have a Kilo account with this email. Sign in with your existing method or with an email link' +
       (address ? ` to ${maskedAddress(address)}.` : '.');
+    // The provider proved this address, so the recovery form opens filled in (still editable);
+    // `mailbox_unverified` never does, because that sign-in did not prove the address.
     return emailRecovery
-      ? emailRecoveryPage(message, back)
+      ? emailRecoveryPage(message, back, address)
       : messagePage('Sign in to Kilo', message, 409, back);
   }
   if (outcome !== 'missing') return refusalPage('link_required', back);
@@ -985,7 +1001,13 @@ export async function finishFlow(
   identityOf: ((secrets: { verifier: string; nonce: string }) => Promise<IdentityResult>) | null
 ): Promise<Response> {
   const cancelled = (back: string | null = appSignInHref(methods.config.environment)) =>
-    cancelledFlowPage(state, 'The single sign-on was not completed.', back);
+    cancelledFlowPage(
+      state,
+      provider === 'workos'
+        ? 'The single sign-on was not completed.'
+        : 'The sign-in was not completed.',
+      back
+    );
   if (state === null || !isRandomCredential(state))
     return identityOf === null
       ? cancelled()
@@ -1029,10 +1051,10 @@ export async function finishFlow(
   // A cancelled callback (no identity) has no stored back target without its flow, so it returns
   // to a fresh sign-in on the app; an expired one gets the cancellation page exactly as before.
   if (flow === null) {
+    // The cancellation page clears the binder cookie itself; wrapping it would clear twice.
+    if (identityOf === null) return await cancelled();
     return withCleared(
-      identityOf === null
-        ? await cancelled()
-        : refusalPage('invalid_state', null, null, appSignInHref(methods.config.environment))
+      refusalPage('invalid_state', null, null, appSignInHref(methods.config.environment))
     );
   }
   // An automatic device renewal is bound in its stored return path (never a browser cookie), and
@@ -1073,7 +1095,9 @@ export async function finishFlow(
   if (identityOf === null)
     return cancelledFlowPage(
       state,
-      'The single sign-on was not completed.',
+      provider === 'workos'
+        ? 'The single sign-on was not completed.'
+        : 'The sign-in was not completed.',
       pageBack(storedReturnTo),
       deviceRecovery
     );
@@ -1186,6 +1210,7 @@ export async function finishFlow(
             profile.clientId.length > 0 &&
             methods.turnstile !== undefined
           ) {
+            const vercelJa4 = await provedSignupJa4(request, methods, storedReturnTo);
             const pending = await methods.store(store =>
               store.beginSignUp({
                 environment: methods.config.environment,
@@ -1201,6 +1226,7 @@ export async function finishFlow(
                 hostedDomain: provider === 'google' ? (profile.hostedDomain ?? null) : null,
                 name: profile.name ?? null,
                 imageUrl: profile.imageUrl ?? null,
+                ...(vercelJa4 === undefined ? {} : { vercelJa4 }),
               })
             );
             return withCleared(signUpRedirect(pending));

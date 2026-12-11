@@ -238,6 +238,11 @@ const productEngineeringItems: MenuItem[] = [
     url: '/admin/secrets',
     icon: () => <KeyRound />,
   },
+  {
+    title: () => 'Read Proxy',
+    url: '/admin/read-proxy',
+    icon: () => <KeyRound />,
+  },
 ];
 
 const analyticsObservabilityItems: MenuItem[] = [
@@ -321,6 +326,7 @@ type AppSidebarViewProps = {
   pathname: string;
   pendingDisputesCount?: number;
   canViewSessions?: boolean;
+  canUseInternalReadProxy?: boolean;
   isSuperadmin?: boolean;
   supportAccessEnabled?: boolean;
 } & React.ComponentProps<typeof Sidebar>;
@@ -330,6 +336,7 @@ export function AppSidebarView({
   pathname,
   pendingDisputesCount = 0,
   canViewSessions = false,
+  canUseInternalReadProxy = false,
   isSuperadmin = false,
   supportAccessEnabled = false,
   ...props
@@ -366,6 +373,7 @@ export function AppSidebarView({
               <SidebarMenu>
                 {section.items
                   .filter(item => item.url !== '/admin/session-traces' || canViewSessions)
+                  .filter(item => item.url !== '/admin/read-proxy' || canUseInternalReadProxy)
                   .filter(item => item.url !== '/admin/action-audit-log' || isSuperadmin)
                   .filter(item => item.url !== '/admin/support-access' || supportAccessEnabled)
                   .map(item => {
@@ -419,7 +427,7 @@ export function AppSidebar({
 >) {
   const pathname = usePathname();
   const trpc = useTRPC();
-  const { canViewSessions, isSuperadmin } = useAdminPermissions();
+  const { canViewSessions, canUseInternalReadProxy, isSuperadmin } = useAdminPermissions();
   const disputesSummaryQuery = useQuery({
     ...trpc.admin.disputes.summary.queryOptions(),
     staleTime: DISPUTES_SUMMARY_STALE_TIME_MS,
@@ -432,6 +440,7 @@ export function AppSidebar({
       pathname={pathname}
       pendingDisputesCount={pendingDisputesCount}
       canViewSessions={canViewSessions}
+      canUseInternalReadProxy={canUseInternalReadProxy}
       isSuperadmin={isSuperadmin}
       supportAccessEnabled={supportAccessEnabled}
     >

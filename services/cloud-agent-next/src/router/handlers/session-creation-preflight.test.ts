@@ -1,5 +1,6 @@
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import { BuiltinAgentSettingsSchema } from '@kilocode/cloud-agent-profile';
+import type * as OrganizationAdmission from '../../session/organization-admission.js';
 import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { TRPCError } from '@trpc/server';
 import jwt from 'jsonwebtoken';
@@ -21,9 +22,11 @@ const {
   assertRepositoryAccessMock,
   assertEnvironmentRepositoriesAccessMock,
   assertOrganizationMembershipMock,
+  assertOrganizationAutomationAdmittedMock,
   parentSpawnContextMock,
   parentMetadataMock,
   balanceMock,
+  recordEnvironmentSecretReadMock,
 } = vi.hoisted(() => ({
   db: { mockedDb: true },
   mergeProfileConfigurationMock: vi.fn(),
@@ -36,9 +39,11 @@ const {
   assertRepositoryAccessMock: vi.fn(),
   assertEnvironmentRepositoriesAccessMock: vi.fn(),
   assertOrganizationMembershipMock: vi.fn(),
+  assertOrganizationAutomationAdmittedMock: vi.fn(),
   parentSpawnContextMock: vi.fn(),
   parentMetadataMock: vi.fn(),
   balanceMock: vi.fn(),
+  recordEnvironmentSecretReadMock: vi.fn(),
 }));
 
 vi.mock('@kilocode/cloud-agent-profile', async importActual => {
@@ -71,6 +76,14 @@ vi.mock('./organization-membership.js', () => ({
   assertOrganizationMembership: assertOrganizationMembershipMock,
 }));
 
+vi.mock('../../session/organization-admission.js', async importActual => {
+  const actual = await importActual<typeof OrganizationAdmission>();
+  return {
+    ...actual,
+    assertOrganizationAutomationAdmitted: assertOrganizationAutomationAdmittedMock,
+  };
+});
+
 // The workspace records its policy from the chat that created it; the fake
 // derives it from that chat's metadata through the production helper.
 vi.mock('../../control-plane/workspace/workspace-stub.js', async () => {
@@ -92,6 +105,9 @@ vi.mock('../../control-plane/workspace/workspace-stub.js', async () => {
   };
 });
 vi.mock('../../balance-validation.js', () => ({ validateBalanceOnly: balanceMock }));
+vi.mock('../../environment-secret-reads.js', () => ({
+  recordEnvironmentSecretRead: recordEnvironmentSecretReadMock,
+}));
 
 import {
   preflightSessionCreation,
@@ -151,6 +167,7 @@ describe('session creation preflight', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
     getBuiltinAgentSettingsMock.mockResolvedValue({});
     getModelContextLimitsMock.mockResolvedValue({});
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
@@ -165,6 +182,57 @@ describe('session creation preflight', () => {
     });
     parentMetadataMock.mockResolvedValue(parentMetadata());
     balanceMock.mockResolvedValue({ success: true });
+  });
+
+  it('checks organization access for an automation caller and not for an interactive create', async () => {
+    const creation = request({
+      options: { kilocodeOrganizationId: 'org-1', createdOnPlatform: 'cloud-agent-web' },
+    });
+
+    await preflightSessionCreation(
+      creation,
+      { ...context, internalServiceWorkload: 'kilo-code-review-worker' },
+      'prepareSession'
+    );
+
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(db, context.userId, 'org-1');
+    expect(assertOrganizationAutomationAdmittedMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        origin: 'code-review',
+        procedure: 'prepareSession',
+      })
+    );
+
+    assertOrganizationAutomationAdmittedMock.mockClear();
+
+    // The web app admits its interactive creates under the `web` STS workload;
+    // that caller keeps its existing path on the same route the organization UI uses.
+    await preflightSessionCreation(
+      creation,
+      { ...context, internalServiceWorkload: 'web' },
+      'prepareSession'
+    );
+
+    expect(assertOrganizationAutomationAdmittedMock).not.toHaveBeenCalled();
+  });
+
+  it('stops an automation create before registration when the organization is access-blocked', async () => {
+    const creation = request({ options: { kilocodeOrganizationId: 'org-1' } });
+    assertOrganizationAutomationAdmittedMock.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Organization trial has expired.' })
+    );
+
+    await expect(
+      preflightSessionCreation(
+        creation,
+        { ...context, internalServiceWorkload: 'cloudflare-webhook-agent-ingest' },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization trial has expired.',
+    });
   });
 
   it('checks current parent authority and billing using trusted runtime credentials, not the scoped bearer', async () => {
@@ -724,6 +792,110 @@ describe('session creation preflight', () => {
       expect(resolved.profile?.resolved?.environmentSetupCommandCount).toBe(1);
       expect(resolved.environment).toEqual(environmentLoad({}, environmentId).reference);
       expect(resolved.environmentSandboxAllocation).toBe('cloudflare-containers-standard-4');
+    });
+
+    it('refuses a start whose AWS reference was cleaned up after it was read', async () => {
+      const awsLayer = {
+        networkSecrets: {
+          TOKEN: {
+            allowedHosts: ['example.com'],
+            locations: ['header'],
+            aws: {
+              installation: '123e4567-e89b-12d3-a456-426614174000',
+              parameter:
+                '/kilo/123e4567-e89b-12d3-a456-426614174000/secrets/123e4567-e89b-12d3-a456-426614174001',
+              version: 1,
+            },
+          },
+        },
+      };
+      loadEnvironmentForSessionMock
+        .mockResolvedValueOnce({
+          status: 'match',
+          environment: environmentLoad(awsLayer, environmentId),
+        })
+        // The cleanup deleted the environment between the first read and the marker commit.
+        .mockResolvedValueOnce({ status: 'requested-not-found' });
+
+      await expect(
+        preflightSessionCreation(
+          request({ repository: githubRepository, options: webOptions }),
+          context,
+          'prepareSession'
+        )
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(recordEnvironmentSecretReadMock).toHaveBeenCalledWith(
+        context.env,
+        { type: 'user', id: 'user-123' },
+        environmentId
+      );
+    });
+
+    it('refuses a start when the AWS protection marker cannot be recorded', async () => {
+      const awsLayer = {
+        networkSecrets: {
+          TOKEN: {
+            allowedHosts: ['example.com'],
+            locations: ['header'],
+            aws: {
+              installation: '123e4567-e89b-12d3-a456-426614174000',
+              parameter:
+                '/kilo/123e4567-e89b-12d3-a456-426614174000/secrets/123e4567-e89b-12d3-a456-426614174001',
+              version: 1,
+            },
+          },
+        },
+      };
+      loadEnvironmentForSessionMock.mockResolvedValueOnce({
+        status: 'match',
+        environment: environmentLoad(awsLayer, environmentId),
+      });
+      recordEnvironmentSecretReadMock.mockRejectedValueOnce(new Error('database unavailable'));
+
+      await expect(
+        preflightSessionCreation(
+          request({ repository: githubRepository, options: webOptions }),
+          context,
+          'prepareSession'
+        )
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(loadEnvironmentForSessionMock).toHaveBeenCalledOnce();
+    });
+
+    it('accepts a start whose AWS reference is unchanged after the marker', async () => {
+      const awsLayer = {
+        networkSecrets: {
+          TOKEN: {
+            allowedHosts: ['example.com'],
+            locations: ['header'],
+            aws: {
+              installation: '123e4567-e89b-12d3-a456-426614174000',
+              parameter:
+                '/kilo/123e4567-e89b-12d3-a456-426614174000/secrets/123e4567-e89b-12d3-a456-426614174001',
+              version: 1,
+            },
+          },
+        },
+      };
+      const load = {
+        status: 'match' as const,
+        environment: environmentLoad(awsLayer, environmentId),
+      };
+      loadEnvironmentForSessionMock.mockResolvedValueOnce(load).mockResolvedValueOnce(load);
+
+      const resolved = await preflightSessionCreation(
+        request({ repository: githubRepository, options: webOptions }),
+        context,
+        'prepareSession'
+      );
+
+      expect(recordEnvironmentSecretReadMock).toHaveBeenCalledWith(
+        context.env,
+        { type: 'user', id: 'user-123' },
+        environmentId
+      );
+      expect(loadEnvironmentForSessionMock).toHaveBeenCalledTimes(2);
+      expect(resolved.environment?.environmentId).toBe(environmentId);
     });
 
     it('carries an explicit zero environment setup boundary', async () => {
@@ -1406,6 +1578,7 @@ describe('user built-in agent overrides', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
     getBuiltinAgentSettingsMock.mockResolvedValue({});
     getModelContextLimitsMock.mockResolvedValue({});
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
@@ -1502,6 +1675,7 @@ describe('user model context limits', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
     getBuiltinAgentSettingsMock.mockResolvedValue({});
     getModelContextLimitsMock.mockResolvedValue({});
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
@@ -1631,6 +1805,7 @@ describe('environment setup sessions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     loadSetupRunForSessionMock.mockResolvedValue(null);
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
@@ -2089,6 +2264,7 @@ describe('scoped child network policy', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
     getBuiltinAgentSettingsMock.mockResolvedValue({});
     getModelContextLimitsMock.mockResolvedValue({});
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });

@@ -1,9 +1,6 @@
 import { after } from 'next/server';
-import {
-  O11Y_API_METRICS_SENDER_AUTH,
-  O11Y_SERVICE_URL,
-  STS_URL,
-} from '@kilocode/web-shared/lib/config.server';
+import { O11Y_SERVICE_URL, STS_URL } from '@kilocode/web-shared/lib/config.server';
+import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
@@ -70,6 +67,22 @@ export function getToolsAvailable(request: GatewayRequest): string[] {
     );
   }
 
+  if (request.kind === 'generate_content') {
+    // One Tool object can declare functions and enable built-in tools, such as `googleSearch` or
+    // `codeExecution`, which are named by their keys.
+    return request.body.tools.flatMap((tool): string[] => {
+      if (!isObjectEntry(tool)) return [];
+      if (Object.keys(tool).length === 0) return ['unknown:unknown'];
+      return Object.keys(tool).flatMap(key =>
+        key === 'functionDeclarations'
+          ? (tool.functionDeclarations ?? []).flatMap(declaration =>
+              isObjectEntry(declaration) ? [labeledTool('function', declaration.name)] : []
+            )
+          : [key]
+      );
+    });
+  }
+
   return request.body.tools.flatMap((tool): string[] => {
     if (!isObjectEntry(tool)) return [];
     if (tool.type === 'function') return [labeledTool('function', tool.function?.name)];
@@ -114,6 +127,25 @@ export function getToolsUsed(request: GatewayRequest): string[] {
     return used;
   }
 
+  if (request.kind === 'generate_content') {
+    const used = new Array<string>();
+    if (!Array.isArray(request.body.contents)) return used;
+    for (const content of request.body.contents) {
+      if (!isObjectEntry(content) || content.role !== 'model' || !Array.isArray(content.parts)) {
+        continue;
+      }
+      for (const part of content.parts) {
+        if (!isObjectEntry(part)) continue;
+        if (isObjectEntry(part.functionCall)) {
+          used.push(labeledTool('function', part.functionCall.name));
+        } else if (isObjectEntry(part.executableCode)) {
+          used.push('codeExecution');
+        }
+      }
+    }
+    return used;
+  }
+
   if (!Array.isArray(request.body.messages)) return [];
 
   const used = new Array<string>();
@@ -146,7 +178,6 @@ export function getToolsUsed(request: GatewayRequest): string[] {
 const apiMetricsSender = (() => {
   const baseUrl = parseInternalServiceUrl(O11Y_SERVICE_URL);
   return resolveApiMetricsSender({
-    auth: O11Y_API_METRICS_SENDER_AUTH,
     url: baseUrl ? new URL('/ingest/api-metrics', baseUrl) : null,
     runtime: process.env,
   });
@@ -229,12 +260,9 @@ async function stsAuthorization(
 ): Promise<{ authorization: string } | null> {
   let read: ApiMetricsTokenRead;
   try {
-    // Loaded only under `sts`, so a `legacy` deployment never evaluates the token client or the
-    // Vercel OIDC exchange.
-    const [{ apiMetricsToken }, { stsIssuerOfDeployment }] = await Promise.all([
-      import('./api-metrics-sts'),
-      import('@kilocode/web-shared/lib/sts-secret-transport'),
-    ]);
+    // Loaded only for an STS send, so a deployment that sends nothing never evaluates the token
+    // client or the Vercel OIDC exchange.
+    const { apiMetricsToken } = await import('./api-metrics-sts');
     // o11y's local origin verifies the issuer this deployment names (`sts-local`'s loopback one on
     // a local run); a deployment that names none mints from its environment's.
     read = await apiMetricsToken(

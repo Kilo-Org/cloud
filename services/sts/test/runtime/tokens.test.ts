@@ -2,8 +2,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { AuditEventSchema } from '@kilocode/sts-contracts';
 import { unstable_startWorker } from 'wrangler';
 import { afterEach, expect, it } from 'vitest';
+import { z } from 'zod';
 
 // Runs STS's token signer and key-set route in local workerd, where each request has its own
 // context and Durable Object storage can persist across a restart of the runtime.
@@ -22,9 +24,21 @@ const CROSS_REQUEST_WARNING = /different request context/;
 let workers: LocalWorker[] = [];
 let directories: string[] = [];
 
-async function start(persist: string | false, logs: string[] = []): Promise<LocalWorker> {
+async function start(
+  persist: string | false,
+  logs: string[] = [],
+  profile: 'development' | 'production' = 'development'
+): Promise<LocalWorker> {
   const worker = await unstable_startWorker({
     config: CONFIG,
+    ...(profile === 'production'
+      ? {
+          bindings: {
+            STS_ENVIRONMENT: { type: 'plain_text', value: 'production' },
+            STS_ISSUER: { type: 'plain_text', value: 'https://sts.kiloapps.io' },
+          },
+        }
+      : {}),
     dev: {
       persist,
       server: { port: 0 },
@@ -117,7 +131,8 @@ it('does not let a bound caller read the mint authority over RPC', async () => {
 
 it('bounds the Vercel provider path at the real token route and fails closed', async () => {
   const logs: string[] = [];
-  const worker = await start(false, logs);
+  // Vercel deployments are served in production only.
+  const worker = await start(false, logs, 'production');
   type MintObservation = {
     status: number;
     retryAfter: string | null;
@@ -206,4 +221,81 @@ it('bounds the Vercel provider path at the real token route and fails closed', a
   expect(signer.elapsedMs).toBeGreaterThanOrEqual(4_900);
   expect(signer.elapsedMs).toBeLessThan(5_500);
   expect(logs.filter(message => CROSS_REQUEST_WARNING.test(message))).toEqual([]);
+}, 60_000);
+
+it('exchanges a Google attestation using the shipped policy, audits it, and fails closed', async () => {
+  const worker = await start(false, [], 'production');
+  const response = await worker.fetch('http://probe.test/gcp-mint');
+  const observation = await response.json();
+  const workload = 'kwf-drain';
+  const audience = 'uts';
+  const scope = 'uts:bot-token.mint';
+  expect(observation).toMatchObject({
+    unavailable: { status: 503, result: 'unavailable', retryAfter: '30', entries: [] },
+    issued: {
+      status: 200,
+      result: 'ok',
+      entries: [
+        {
+          status: 'issued',
+          audience,
+          scope,
+          claims: {
+            iss: 'https://sts.kiloapps.io',
+            client_id: workload,
+            env: 'production',
+            aud: audience,
+            scope,
+          },
+        },
+      ],
+    },
+    expiring: {
+      status: 200,
+      result: 'ok',
+      entries: [{ status: 'denied', audience, scope, reason: 'attestation_expiring' }],
+    },
+    badSignature: { status: 401, result: 'identity_rejected', entries: [] },
+    expiredDuringRead: { status: 401, result: 'identity_rejected', entries: [], bodyRead: true },
+    urls: Array(2).fill('https://www.googleapis.com/oauth2/v3/certs'),
+  });
+  const proof = z
+    .object({
+      issued: z.object({
+        attestationExp: z.number(),
+        entries: z.tuple([
+          z.object({
+            expiresAt: z.number(),
+            jti: z.uuid(),
+            claims: z.object({ exp: z.number(), jti: z.uuid() }),
+          }),
+        ]),
+      }),
+      audit: z.array(AuditEventSchema).length(1),
+    })
+    .parse(observation);
+  const {
+    attestationExp,
+    entries: [issued],
+  } = proof.issued;
+  expect(issued.expiresAt).toBe(attestationExp);
+  expect(issued.claims).toEqual({ exp: attestationExp, jti: issued.jti });
+  expect(proof.audit).toMatchObject([
+    {
+      type: 'ai.kilo.sts.token.issued',
+      data: {
+        actor: { kind: 'workload', id: workload },
+        attributes: {
+          workload,
+          environment: 'production',
+          identity: 'gcp',
+          audiences: [audience],
+          scopes: [scope],
+          jtis: [issued.jti],
+          expiresAt: attestationExp,
+          attestationCapped: true,
+        },
+      },
+    },
+  ]);
 }, 60_000);

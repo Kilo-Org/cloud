@@ -2,7 +2,6 @@ import 'server-only';
 
 import {
   webhook_event_signatures,
-  webhook_events,
   webhook_events_v2,
   type WebhookEventV2,
 } from '@kilocode/db/schema';
@@ -11,7 +10,6 @@ import { z } from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   claimWebhookEventSignature,
-  legacyWebhookEventIdForSignature,
   newWebhookEventRef,
 } from '@/lib/integrations/db/webhook-events';
 import { withWebhookEventPartitions } from '@/lib/integrations/db/webhook-event-partitions';
@@ -47,10 +45,7 @@ type InsertBitbucketWebhookEventInput = {
   identity: BitbucketWebhookIdentity;
 };
 
-/**
- * A Bitbucket delivery's stored event. Rows read from the pre-partitioning
- * `webhook_events` table have the same shape.
- */
+/** A Bitbucket delivery's stored event. */
 export type BitbucketWebhookEvent = WebhookEventV2;
 
 /** Identifies the stored event; created_at selects its partition. */
@@ -83,13 +78,6 @@ function v2EventCondition(event: BitbucketWebhookEventKey) {
   );
 }
 
-// Until the pre-partitioning table ages out, an event accepted before the
-// switch is only stored there. Its id is unique in that table, so created_at
-// is not needed to find it. Remove these fallbacks once that table is dropped.
-function legacyEventCondition(event: BitbucketWebhookEventKey) {
-  return and(eq(webhook_events.id, event.id), eq(webhook_events.platform, 'bitbucket'));
-}
-
 async function loadEvent(
   executor: DrizzleTransaction,
   event: BitbucketWebhookEventKey
@@ -99,13 +87,7 @@ async function loadEvent(
     .from(webhook_events_v2)
     .where(v2EventCondition(event))
     .limit(1);
-  if (current) return current;
-  const [legacy] = await executor
-    .select()
-    .from(webhook_events)
-    .where(legacyEventCondition(event))
-    .limit(1);
-  return legacy ?? null;
+  return current ?? null;
 }
 
 /**
@@ -120,16 +102,6 @@ export async function insertOrLoadBitbucketWebhookEvent(
 
   const event = await withWebhookEventPartitions(db, () =>
     db.transaction(async tx => {
-      const legacyId = await legacyWebhookEventIdForSignature(tx, input.eventSignature);
-      if (legacyId) {
-        const [legacy] = await tx
-          .select()
-          .from(webhook_events)
-          .where(eq(webhook_events.id, legacyId))
-          .limit(1);
-        return legacy ?? null;
-      }
-
       if (await claimWebhookEventSignature(tx, input.eventSignature, ref)) {
         const [inserted] = await tx
           .insert(webhook_events_v2)
@@ -172,16 +144,10 @@ export async function recordBitbucketWebhookFailure(
   safeCode: string
 ): Promise<void> {
   const errors = [{ handler: 'code_review', message: safeCode.slice(0, 64) }];
-  const updated = await db
+  await db
     .update(webhook_events_v2)
     .set({ errors })
-    .where(and(v2EventCondition(event), eq(webhook_events_v2.processed, false)))
-    .returning({ id: webhook_events_v2.id });
-  if (updated.length > 0) return;
-  await db
-    .update(webhook_events)
-    .set({ errors })
-    .where(and(legacyEventCondition(event), eq(webhook_events.processed, false)));
+    .where(and(v2EventCondition(event), eq(webhook_events_v2.processed, false)));
 }
 
 export async function loadBitbucketWebhookEventInTransaction(
@@ -196,23 +162,16 @@ export async function getGreatestProcessedBitbucketObservation(
   organizationId: string,
   identity: BitbucketWebhookIdentity
 ): Promise<string | null> {
-  const matches = (table: typeof webhook_events | typeof webhook_events_v2) => sql`
-    ${table.owned_by_organization_id} = ${organizationId}
-      AND ${table.platform} = 'bitbucket'
-      AND ${table.processed} = true
-      AND ${table.payload}->>'integrationId' = ${identity.integrationId}
-      AND ${table.payload}->>'workspaceUuid' = ${identity.workspaceUuid}
-      AND ${table.payload}->>'repositoryUuid' = ${identity.repositoryUuid}
-      AND ${table.payload}->>'pullRequestNumber' = ${String(identity.pullRequestNumber)}
-  `;
-  // GREATEST ignores NULLs, so either table may have no match.
   const result = await tx.execute<{ updated_on: string | null }>(sql`
-    SELECT GREATEST(
-      (SELECT MAX(${webhook_events_v2.payload}->>'updatedOn') FROM ${webhook_events_v2}
-        WHERE ${matches(webhook_events_v2)}),
-      (SELECT MAX(${webhook_events.payload}->>'updatedOn') FROM ${webhook_events}
-        WHERE ${matches(webhook_events)})
-    ) AS updated_on
+    SELECT MAX(${webhook_events_v2.payload}->>'updatedOn') AS updated_on
+    FROM ${webhook_events_v2}
+    WHERE ${webhook_events_v2.owned_by_organization_id} = ${organizationId}
+      AND ${webhook_events_v2.platform} = 'bitbucket'
+      AND ${webhook_events_v2.processed} = true
+      AND ${webhook_events_v2.payload}->>'integrationId' = ${identity.integrationId}
+      AND ${webhook_events_v2.payload}->>'workspaceUuid' = ${identity.workspaceUuid}
+      AND ${webhook_events_v2.payload}->>'repositoryUuid' = ${identity.repositoryUuid}
+      AND ${webhook_events_v2.payload}->>'pullRequestNumber' = ${String(identity.pullRequestNumber)}
   `);
   return result.rows[0]?.updated_on ?? null;
 }
@@ -234,11 +193,5 @@ export async function completeBitbucketWebhookEventInTransaction(
     .set(completion)
     .where(and(v2EventCondition(event), eq(webhook_events_v2.processed, false)))
     .returning({ id: webhook_events_v2.id });
-  if (completed) return;
-  const [legacyCompleted] = await tx
-    .update(webhook_events)
-    .set(completion)
-    .where(and(legacyEventCondition(event), eq(webhook_events.processed, false)))
-    .returning({ id: webhook_events.id });
-  if (!legacyCompleted) throw new Error('Bitbucket webhook event could not be completed');
+  if (!completed) throw new Error('Bitbucket webhook event could not be completed');
 }

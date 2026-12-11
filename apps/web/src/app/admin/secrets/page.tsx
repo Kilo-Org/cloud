@@ -1,11 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import {
-  BLIND_WRITE_SLOT_TTL_MS,
-  SecretFolderSchema,
-  SecretKeySchema,
-} from '@kilocode/sts-contracts';
+import { SecretFolderSchema, SecretKeySchema } from '@kilocode/sts-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import AdminPage from '@/app/admin/components/AdminPage';
@@ -14,7 +10,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useTRPC } from '@/lib/trpc/utils';
 import { dotenvLine } from '@/lib/admin-secrets/dotenv';
-import { pruneSettledSlots, settledRequestIds } from '@/lib/admin-secrets/open-slots';
 import { formatSecretCrudRefusal, isPublicBrowserKey } from '@/lib/admin-secrets/creation-guidance';
 import {
   hasEdgeWhitespace,
@@ -27,24 +22,17 @@ import {
   type SecretRequestActors,
 } from '@/lib/admin-secrets/request-actors';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
-import { SecretCreationGuidance } from './SecretCreationGuidance';
 import {
-  StepUpSignInAgainButton,
+  SecretCreationAdvisory,
+  SecretCreationAttestations,
+  SecretKeyHints,
+} from './SecretCreationGuidance';
+import {
   reauthRequiredFromSearch,
   scrubbedReauthUrl,
 } from '@/components/admin/step-up/StepUpSignInAgainButton';
-
-const BLIND_WRITE_SLOT_HOURS = BLIND_WRITE_SLOT_TTL_MS / (60 * 60 * 1000);
-
+import { UtsStepUpButton } from '@/components/admin/step-up/UtsStepUpButton';
 type EnvTab = 'dev' | 'production';
-
-/**
- * Open one-shot blind-write slots, keyed by request. Held above the tab switch: the
- * token exists exactly once, so switching tabs or rows must never discard it — entries
- * leave only when the write executes, the slot expires, or a refreshed list shows the
- * request no longer awaiting its write (revoked, expired or settled elsewhere).
- */
-type OpenSlots = Record<string, { slotToken: string; expiresAt: number }>;
 
 const REASON_CODES = [
   'new_integration',
@@ -64,28 +52,44 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Request failed';
 }
 
+const STEP_UP_REQUIRED = 'uts_step_up_required';
+
+function isStepUpRequired(error: unknown): boolean {
+  return errorMessage(error) === STEP_UP_REQUIRED;
+}
+
+/** The tab named by `?tab=production`; every other value (or its absence) means DEV. */
+function tabFromSearch(search: string): EnvTab {
+  return new URLSearchParams(search).get('tab') === 'production' ? 'production' : 'dev';
+}
+
 export default function AdminSecretsPage() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const permissions = useAdminPermissions();
   const isNonSuperadmin = !(permissions.isPermissionResolved && permissions.isSuperadmin);
+  const showAttestation = isNonSuperadmin && !permissions.isLoading;
   const canApprove = permissions.isPermissionResolved && permissions.isSuperadmin;
+  // Start on DEV on both the server and the first client render so hydration
+  // matches; the mount effect below adopts the tab named by the URL.
   const [tab, setTab] = useState<EnvTab>('dev');
-  const [slots, setSlots] = useState<OpenSlots>({});
+  const hydratedRef = useRef(false);
   const [reauthRequired, setReauthRequired] = useState(false);
-  const openSlotEntries = Object.entries(slots).filter(([, slot]) => slot.expiresAt > Date.now());
-
+  const [reauthFromReturn, setReauthFromReturn] = useState(false);
+  const invalidateRequests = () => {
+    void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.listRequests.queryKey() });
+  };
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.devList.queryKey() });
     void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.prodList.queryKey() });
-    void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.listRequests.queryKey() });
+    invalidateRequests();
   };
 
   const approve = useMutation(
     trpc.admin.secrets.approve.mutationOptions({
       onSuccess: () => {
         toast.success('Approval recorded');
-        invalidateAll();
+        invalidateRequests();
       },
       onError: error => {
         const message = errorMessage(error);
@@ -93,8 +97,8 @@ export default function AdminSecretsPage() {
           toast.error('Approval confirmation expired or already used. Start the approval again.');
           return;
         }
-        if (message === 'uts_step_up_required') setReauthRequired(true);
-        toast.error(message);
+        if (isStepUpRequired(error)) setReauthRequired(true);
+        toast.error(formatSecretCrudRefusal(message, ''));
       },
     })
   );
@@ -102,7 +106,7 @@ export default function AdminSecretsPage() {
     trpc.admin.secrets.reject.mutationOptions({
       onSuccess: () => {
         toast.success('Request rejected');
-        invalidateAll();
+        invalidateRequests();
       },
       onError: error => {
         const message = errorMessage(error);
@@ -110,8 +114,8 @@ export default function AdminSecretsPage() {
           toast.error('Rejection confirmation expired or already used. Start the rejection again.');
           return;
         }
-        if (message === 'uts_step_up_required') setReauthRequired(true);
-        toast.error(message);
+        if (isStepUpRequired(error)) setReauthRequired(true);
+        toast.error(formatSecretCrudRefusal(message, ''));
       },
     })
   );
@@ -144,9 +148,9 @@ export default function AdminSecretsPage() {
 
   // The UTS confirmation page returns here with `reauth_required=1` when this
   // browser has no handle-backed UTS session to confirm with: scrub the flag,
-  // land on PRODUCTION, and surface the sign-in-again control at once. Its
-  // sign-out (revoking every browser session) is what lets the following
-  // sign-in run a fresh UTS exchange instead of the live-session shortcut.
+  // land on PRODUCTION, and surface the sign-in-again control at once. Signing
+  // out of this browser is what lets the following sign-in run a fresh UTS
+  // exchange instead of the live-session shortcut.
   useEffect(() => {
     if (!reauthRequiredFromSearch(window.location.search)) return;
     window.history.replaceState(
@@ -156,17 +160,38 @@ export default function AdminSecretsPage() {
     );
     setTab('production');
     setReauthRequired(true);
+    setReauthFromReturn(true);
   }, []);
 
-  // An open blind-write slot exists only in this page's memory: leaving loses it.
+  // Keep the active tab in `?tab=` so a re-authentication round trip (which
+  // returns through the sign-in callback path) lands back on the same tab.
   useEffect(() => {
-    if (openSlotEntries.length === 0) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [openSlotEntries.length]);
+    if (!hydratedRef.current) return;
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (tab === 'production') params.set('tab', 'production');
+    else params.delete('tab');
+    const search = params.toString();
+    const nextUrl = `${window.location.pathname}${search === '' ? '' : `?${search}`}${window.location.hash}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl === currentUrl) return;
+    try {
+      window.history.replaceState(null, '', nextUrl);
+    } catch {
+      // History is unavailable in this DOM. The tab state still works without a synced URL.
+    }
+  }, [tab]);
+
+  // Adopt the tab named by the URL on mount, after the URL-sync effect above
+  // has had its guarded first run, so mounting never overwrites `?tab=production`
+  // before it is read. A confirmation or re-auth return already selected
+  // PRODUCTION in the mount effects above (its URL carries the choice in the
+  // fragment or flag, not `?tab=`), so preserve that selection.
+  useEffect(() => {
+    hydratedRef.current = true;
+    const initialTab = tabFromSearch(window.location.search);
+    setTab(current => (current === 'production' ? current : initialTab));
+  }, []);
 
   return (
     <AdminPage
@@ -178,6 +203,7 @@ export default function AdminSecretsPage() {
     >
       <div className="ph-no-capture flex w-full flex-col gap-y-4" data-ph-no-capture>
         <h2 className="text-2xl font-bold">Secrets</h2>
+        <SecretCreationAdvisory />
         <div
           className={
             tab === 'dev'
@@ -196,13 +222,19 @@ export default function AdminSecretsPage() {
             className="flex flex-col gap-2 rounded-md border border-amber-600 bg-amber-50 px-4 py-3 text-amber-900"
             role="alert"
           >
-            <strong>Sign in again to confirm production secret changes</strong>
+            <strong>Sign in again to continue</strong>
             <p className="text-sm">
-              Your sign-in on the confirmation origin is missing or cannot be used for approvals.
-              Sign out and sign in again through Kilo — this revokes every browser session for your
-              account — then return here and retry the approval.
+              Your current browser session cannot reach the secrets service. Sign out of this
+              browser and sign in to Kilo again with a fresh session — your other browsers stay
+              signed in — then return here and retry.
             </p>
-            <StepUpSignInAgainButton />
+            <UtsStepUpButton
+              forceSignInAgain={reauthFromReturn}
+              verifyHint="Or verify with your passkey directly without signing out:"
+              callbackPath={
+                tab === 'production' ? '/admin/secrets?tab=production' : '/admin/secrets'
+              }
+            />
           </div>
         ) : null}
         <div className="flex gap-2">
@@ -221,33 +253,15 @@ export default function AdminSecretsPage() {
             PRODUCTION
           </Button>
         </div>
-        {openSlotEntries.length > 0 ? (
-          <div
-            className="rounded-md border border-red-600 bg-red-50 px-4 py-3 text-red-900"
-            role="alert"
-          >
-            <strong>Blind-write slot open.</strong>{' '}
-            {openSlotEntries
-              .map(
-                ([requestId, slot]) =>
-                  `Request ${requestId} expires ${new Date(slot.expiresAt).toLocaleTimeString()}`
-              )
-              .join('; ')}
-            . The one-shot token is held only in this page — return to PRODUCTION and submit the
-            value before it expires; it cannot be shown again.{' '}
-            <Button size="sm" variant="outline" onClick={() => setSlots({})}>
-              Discard open slot
-            </Button>
-          </div>
-        ) : null}
         {tab === 'dev' ? (
-          <DevTab onChanged={invalidateAll} isNonSuperadmin={isNonSuperadmin} />
+          <DevTab onChanged={invalidateAll} onReauthRequired={() => setReauthRequired(true)} />
         ) : (
           <ProdTab
             onChanged={invalidateAll}
-            slots={slots}
-            setSlots={setSlots}
+            onRequestsChanged={invalidateRequests}
+            onReauthRequired={() => setReauthRequired(true)}
             isNonSuperadmin={isNonSuperadmin}
+            showAttestation={showAttestation}
             canApprove={canApprove}
           />
         )}
@@ -335,10 +349,10 @@ function SecretValueWhitespaceNotice(props: {
 
 function DevTab({
   onChanged,
-  isNonSuperadmin,
+  onReauthRequired,
 }: {
   onChanged: () => void;
-  isNonSuperadmin: boolean;
+  onReauthRequired: () => void;
 }) {
   const trpc = useTRPC();
   const [folder, setFolder] = useState('/workloads/web');
@@ -350,6 +364,9 @@ function DevTab({
   const [exported, setExported] = useState<string | null>(null);
 
   const list = useQuery(trpc.admin.secrets.devList.queryOptions());
+  useEffect(() => {
+    if (list.isError && isStepUpRequired(list.error)) onReauthRequired();
+  }, [list.isError, list.error, onReauthRequired]);
   const write = useMutation(
     trpc.admin.secrets.devWrite.mutationOptions({
       onSuccess: () => {
@@ -358,7 +375,10 @@ function DevTab({
         setKeepExactWhitespace(false);
         onChanged();
       },
-      onError: error => toast.error(errorMessage(error)),
+      onError: (error, variables) => {
+        if (isStepUpRequired(error)) onReauthRequired();
+        toast.error(formatSecretCrudRefusal(errorMessage(error), variables.folder));
+      },
     })
   );
   useEffect(() => {
@@ -370,13 +390,19 @@ function DevTab({
         toast.success('Dev secret deleted');
         onChanged();
       },
-      onError: error => toast.error(errorMessage(error)),
+      onError: (error, variables) => {
+        if (isStepUpRequired(error)) onReauthRequired();
+        toast.error(formatSecretCrudRefusal(errorMessage(error), variables.folder));
+      },
     })
   );
   const read = useMutation(
     trpc.admin.secrets.devRead.mutationOptions({
       onSuccess: data => setRevealed(data.value),
-      onError: error => toast.error(errorMessage(error)),
+      onError: (error, variables) => {
+        if (isStepUpRequired(error)) onReauthRequired();
+        toast.error(formatSecretCrudRefusal(errorMessage(error), variables.folder));
+      },
     })
   );
 
@@ -394,8 +420,11 @@ function DevTab({
           [...lines, ...skipped.map(k => `# SKIPPED (unrepresentable value): ${k}`)].join('\n')
         );
       },
-      onError: error => {
-        toast.error(`${errorMessage(error)} — request state refreshed; do not retry blindly`);
+      onError: (error, variables) => {
+        if (isStepUpRequired(error)) onReauthRequired();
+        toast.error(
+          `${formatSecretCrudRefusal(errorMessage(error), variables.folder)} — request state refreshed; do not retry blindly`
+        );
         onChanged();
       },
     })
@@ -427,7 +456,13 @@ function DevTab({
           onChange={e => setFolder(e.target.value)}
           placeholder="/workloads/web"
           aria-label="Folder"
+          list="secret-folders-dev"
         />
+        <datalist id="secret-folders-dev">
+          {folders.map(folderName => (
+            <option key={folderName} value={folderName} />
+          ))}
+        </datalist>
         <Input
           value={key}
           onChange={e => setKey(e.target.value)}
@@ -455,9 +490,8 @@ function DevTab({
           Create / update
         </Button>
       </form>
-      {isNonSuperadmin &&
-      (key.trim() === '' || !secrets.some(s => s.folder === folder && s.key === key)) ? (
-        <SecretCreationGuidance keyName={key} requireAttestation={false} />
+      {key.trim() !== '' && !secrets.some(s => s.folder === folder && s.key === key) ? (
+        <SecretKeyHints keyName={key} />
       ) : null}
 
       {list.isLoading ? <p>Loading dev secrets…</p> : null}
@@ -490,6 +524,22 @@ function DevTab({
                     onClick={() => read.mutate({ folder: secret.folder, key: secret.key })}
                   >
                     Reveal
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      // Switching rows must never carry an unsaved value (or its
+                      // whitespace opt-out) from the previous draft to this row.
+                      if (secret.folder !== folder || secret.key !== key) {
+                        setValue('');
+                        setKeepExactWhitespace(false);
+                      }
+                      setFolder(secret.folder);
+                      setKey(secret.key);
+                    }}
+                  >
+                    Edit
                   </Button>
                   <Button
                     size="sm"
@@ -557,15 +607,18 @@ function DevTab({
 
 function ProdTab({
   onChanged,
-  slots,
-  setSlots,
+  onRequestsChanged,
+  onReauthRequired,
   isNonSuperadmin,
+  showAttestation,
   canApprove,
 }: {
   onChanged: () => void;
-  slots: OpenSlots;
-  setSlots: (updater: (previous: OpenSlots) => OpenSlots) => void;
+  /** Submitting a request changes only the request ledger, never production metadata. */
+  onRequestsChanged: () => void;
+  onReauthRequired: () => void;
   isNonSuperadmin: boolean;
+  showAttestation: boolean;
   canApprove: boolean;
 }) {
   const trpc = useTRPC();
@@ -574,22 +627,10 @@ function ProdTab({
   const [operation, setOperation] = useState<'create' | 'update' | 'delete'>('create');
   const [reasonCode, setReasonCode] = useState<(typeof REASON_CODES)[number]>('new_integration');
   const [ticketRef, setTicketRef] = useState('');
-  const [selectedSlot, setSelectedSlot] = useState<{
-    requestId: string;
-    slotToken: string;
-  } | null>(null);
-  const slotRequestId = selectedSlot?.requestId ?? null;
-  const activeSlot = slotRequestId === null ? undefined : slots[slotRequestId];
-  const slotToken =
-    activeSlot !== undefined &&
-    activeSlot.slotToken === selectedSlot?.slotToken &&
-    activeSlot.expiresAt > Date.now()
-      ? activeSlot.slotToken
-      : null;
+  const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
   const [blindValue, setBlindValue] = useState('');
   const [keepExactWhitespace, setKeepExactWhitespace] = useState(false);
   const [ackDuplicate, setAckDuplicate] = useState(false);
-  const [stepUpNeeded, setStepUpNeeded] = useState(false);
   const [extraRequests, setExtraRequests] = useState<
     Array<{ id: string } & Record<string, unknown>>
   >([]);
@@ -602,15 +643,13 @@ function ProdTab({
     false,
   ]);
   const [extraActors, setExtraActors] = useState<SecretRequestActors>({});
-  const draftRef = useRef({ folder, key, operation });
-  draftRef.current = { folder, key, operation };
 
-  // The draft belongs to one target: a new slot (or a different request) starts empty.
+  // The draft belongs to one request: selecting a different request starts empty.
   useEffect(() => {
     setBlindValue('');
     setKeepExactWhitespace(false);
     setAckDuplicate(false);
-  }, [slotRequestId, slotToken]);
+  }, [selectedRequestId]);
   useEffect(() => {
     if (!hasEdgeWhitespace(blindValue) || isWhitespaceOnlySecret(blindValue)) {
       setKeepExactWhitespace(false);
@@ -619,43 +658,55 @@ function ProdTab({
 
   const list = useQuery(trpc.admin.secrets.prodList.queryOptions());
   const requests = useQuery(trpc.admin.secrets.listRequests.queryOptions({}));
-  const onDone = (message: string) => ({
+  useEffect(() => {
+    if (list.isError && isStepUpRequired(list.error)) onReauthRequired();
+  }, [list.isError, list.error, onReauthRequired]);
+  useEffect(() => {
+    if (requests.isError && isStepUpRequired(requests.error)) onReauthRequired();
+  }, [requests.isError, requests.error, onReauthRequired]);
+  const onDone = (message: string, invalidate: () => void = onChanged) => ({
     onSuccess: () => {
       toast.success(message);
       setExtraRequests([]);
       setExtraActors({});
       setNextCursor(undefined);
-      onChanged();
+      invalidate();
     },
     onError: (error: { message: string }) => {
-      if (error.message === 'uts_step_up_required') setStepUpNeeded(true);
-      toast.error(errorMessage(error));
+      if (isStepUpRequired(error)) onReauthRequired();
+      toast.error(formatSecretCrudRefusal(errorMessage(error), ''));
     },
   });
-  const submitDone = onDone('Request submitted (0/1 approval)');
+  const submitDone = onDone('Request submitted (0/1 approval)', onRequestsChanged);
+  const draftTargetRef = useRef({ operation, folder, key });
+  useEffect(() => {
+    draftTargetRef.current = { operation, folder, key };
+  }, [operation, folder, key]);
   const submit = useMutation(
     trpc.admin.secrets.submitRequest.mutationOptions({
       ...submitDone,
       onSuccess: (_data, variables) => {
         submitDone.onSuccess();
-        const draft = draftRef.current;
         if (
-          draft.folder === variables.folder &&
-          draft.key === variables.key &&
-          draft.operation === variables.operation
+          draftTargetRef.current.operation === variables.operation &&
+          draftTargetRef.current.folder === variables.folder &&
+          draftTargetRef.current.key === variables.key
         ) {
           setAttestation([false, false, false]);
         }
       },
       onError: (error, variables) => {
-        if (error.message === 'uts_step_up_required') setStepUpNeeded(true);
+        if (isStepUpRequired(error)) onReauthRequired();
         toast.error(formatSecretCrudRefusal(errorMessage(error), variables.folder));
       },
     })
   );
+  // Attestations belong to the create flow, not to one folder or key value:
+  // typing a folder or key must not wipe them. Reset only on operation change
+  // (and unconditionally on a successful submit, above).
   useEffect(() => {
-    setAttestation([false, false, false]);
-  }, [operation, folder, key]);
+    if (operation !== 'create') setAttestation([false, false, false]);
+  }, [operation]);
   const [debouncedTarget, setDebouncedTarget] = useState<{
     folder: string;
     key: string;
@@ -686,21 +737,19 @@ function ProdTab({
     retry: false,
   });
   useEffect(() => {
-    if (validate.isError && errorMessage(validate.error) === 'uts_step_up_required') {
-      setStepUpNeeded(true);
-    }
-  }, [validate.isError, validate.error]);
-  // While any slot is open, UTS approval navigation would abandon its one-shot token.
-  const hasOpenSlot = Object.values(slots).some(slot => slot.expiresAt > Date.now());
+    if (validate.isError && isStepUpRequired(validate.error)) onReauthRequired();
+  }, [validate.isError, validate.error, onReauthRequired]);
   const approvalChallenge = useMutation(
     trpc.admin.secrets.approvalChallenge.mutationOptions({
       onSuccess: (data, variables) => {
         sessionStorage.setItem(`secret-crud-nonce:${variables.requestId}`, data.approvalNonce);
         window.location.assign(data.confirmUrl);
       },
-      onError: error => {
-        if (errorMessage(error) === 'uts_step_up_required') setStepUpNeeded(true);
-        toast.error(errorMessage(error));
+      onError: (error, variables) => {
+        if (isStepUpRequired(error)) onReauthRequired();
+        const targetFolder =
+          allRequests.find(request => request.id === variables.requestId)?.folder ?? folder;
+        toast.error(formatSecretCrudRefusal(errorMessage(error), targetFolder));
       },
     })
   );
@@ -708,78 +757,68 @@ function ProdTab({
     trpc.admin.secrets.executeDelete.mutationOptions({
       ...onDone('Delete executed'),
       onError: (error, variables) => {
-        if (errorMessage(error) === 'uts_step_up_required') setStepUpNeeded(true);
+        const message = errorMessage(error);
+        if (isStepUpRequired(error)) onReauthRequired();
+        const keepsActive =
+          message === 'uts_step_up_required' ||
+          message === 'not_requester' ||
+          message === 'identity_rejected' ||
+          message === 'invalid_request' ||
+          message === 'approver_revoked' ||
+          message === 'operation_mismatch' ||
+          message === 'incomplete_visibility' ||
+          message === 'axiom_unavailable' ||
+          message === 'historical_index_warming_up' ||
+          message === 'still_referenced_in_policy' ||
+          message === 'imported_by_folder';
         const targetFolder =
           allRequests.find(request => request.id === variables.requestId)?.folder ?? '';
+        const guidance = formatSecretCrudRefusal(message, targetFolder, 'delete');
         toast.error(
-          `${formatSecretCrudRefusal(errorMessage(error), targetFolder)} — request state refreshed; do not retry blindly`
+          keepsActive ? guidance : `${guidance} — request state refreshed; do not retry blindly`
         );
         onChanged();
       },
-    })
-  );
-  const openSlot = useMutation(
-    trpc.admin.secrets.openSlot.mutationOptions({
-      onSuccess: (data, variables) => {
-        const expiresAt =
-          data.request?.slotExpiresAt != null
-            ? new Date(data.request.slotExpiresAt).getTime()
-            : Date.now() + BLIND_WRITE_SLOT_TTL_MS;
-        setSlots(previous => ({
-          ...previous,
-          [variables.requestId]: { slotToken: data.slotToken, expiresAt },
-        }));
-        setSelectedSlot({ requestId: variables.requestId, slotToken: data.slotToken });
-      },
-      onError: error => toast.error(errorMessage(error)),
     })
   );
   const executeWrite = useMutation(
     trpc.admin.secrets.executeWrite.mutationOptions({
       onSuccess: (_data, variables) => {
         toast.success('Blind write executed');
-        setSlots(previous => {
-          if (previous[variables.requestId]?.slotToken !== variables.slotToken) return previous;
-          const next = { ...previous };
-          delete next[variables.requestId];
-          return next;
-        });
-        setSelectedSlot(current =>
-          current !== null &&
-          current.requestId === variables.requestId &&
-          current.slotToken === variables.slotToken
-            ? null
-            : current
-        );
+        setSelectedRequestId(current => (current === variables.requestId ? null : current));
         onChanged();
       },
       onError: (error, variables) => {
         const message = errorMessage(error);
-        // Every failure refreshes the request: only `reference_not_allowed` refuses before the
-        // claim, so every other error burned the slot and must drop its one-shot token.
+        // Pre-claim refusals and `not_requester` leave the approval row unchanged, so keep the
+        // form open (and preserve the typed draft) for retry or re-authentication.
+        if (isStepUpRequired(error)) onReauthRequired();
+        const keepsForm =
+          message === 'reference_not_allowed' ||
+          message === 'slot_invalid' ||
+          message === 'uts_step_up_required' ||
+          message === 'not_requester' ||
+          message === 'identity_rejected' ||
+          message === 'invalid_request' ||
+          message === 'approver_revoked' ||
+          message === 'operation_mismatch';
         onChanged();
-        if (message !== 'reference_not_allowed') {
-          setSlots(previous => {
-            if (previous[variables.requestId]?.slotToken !== variables.slotToken) return previous;
-            const next = { ...previous };
-            delete next[variables.requestId];
-            return next;
-          });
+        if (!keepsForm) {
           // A late error from an older form must not close the form another request opened.
-          setSelectedSlot(current =>
-            current !== null &&
-            current.requestId === variables.requestId &&
-            current.slotToken === variables.slotToken
-              ? null
-              : current
-          );
+          setSelectedRequestId(current => (current === variables.requestId ? null : current));
         }
-        toast.error(`${message} — request state refreshed; do not retry blindly`);
+        const targetFolder =
+          allRequests.find(request => request.id === variables.requestId)?.folder ?? '';
+        const guidance = formatSecretCrudRefusal(message, targetFolder, 'write');
+        toast.error(
+          keepsForm ? guidance : `${guidance} — request state refreshed; do not retry blindly`
+        );
       },
     })
   );
 
   const secrets = list.data?.secrets ?? [];
+  const prodFolders = [...new Set(secrets.map(secret => secret.folder))].sort();
   const allRequests = useMemo(
     () => [
       ...(requests.data?.requests ?? []),
@@ -791,15 +830,6 @@ function ProdTab({
     () => ({ ...extraActors, ...requests.data?.actors }),
     [requests.data?.actors, extraActors]
   );
-  // A revoked, expired or settled request leaves its cached token unspendable: drop it and
-  // close its blind-write form, so `hasOpenSlot` no longer blocks other decisions.
-  useEffect(() => {
-    const settled = settledRequestIds(allRequests);
-    setSlots(previous => pruneSettledSlots(previous, settled));
-    setSelectedSlot(current =>
-      current !== null && settled.has(current.requestId) ? null : current
-    );
-  }, [allRequests, setSlots]);
   const activeHasMore =
     nextCursor === undefined ? (requests.data?.activeHasMore ?? false) : nextCursor !== null;
   const loadMoreActive = async () => {
@@ -817,7 +847,8 @@ function ProdTab({
       setExtraActors(previous => ({ ...previous, ...page.actors }));
       setNextCursor(page.activeHasMore ? page.activeCursor : null);
     } catch (error) {
-      toast.error(errorMessage(error));
+      if (isStepUpRequired(error)) onReauthRequired();
+      toast.error(formatSecretCrudRefusal(errorMessage(error), ''));
     } finally {
       setLoadingMore(false);
     }
@@ -834,10 +865,20 @@ function ProdTab({
       r.status !== 'approved_awaiting_write' &&
       r.status !== 'executing'
   );
+  // STS accepts a blind write only from the request's requester, so the page offers the form to
+  // that staff member alone. An unknown viewer (the list has not loaded) offers nothing.
+  const viewerSub = requests.data?.viewerSub ?? null;
+  const selectedWriteRequest = pending.find(
+    request =>
+      request.id === selectedRequestId &&
+      request.status === 'approved_awaiting_write' &&
+      request.operation !== 'delete' &&
+      request.requesterSub === viewerSub
+  );
 
   return (
     <div className="flex flex-col gap-6">
-      <section>
+      <section className="flex flex-col gap-3">
         <h3 className="font-semibold">Request a production change</h3>
         <form
           className="grid grid-cols-1 gap-2 md:grid-cols-3"
@@ -851,7 +892,13 @@ function ProdTab({
             onChange={e => setFolder(e.target.value)}
             aria-label="Folder"
             placeholder="/workloads/web"
+            list="secret-folders-prod"
           />
+          <datalist id="secret-folders-prod">
+            {prodFolders.map(folderName => (
+              <option key={folderName} value={folderName} />
+            ))}
+          </datalist>
           <Input
             value={key}
             onChange={e => setKey(e.target.value)}
@@ -899,10 +946,9 @@ function ProdTab({
             Submit for super-admin approval
           </Button>
         </form>
-        {operation === 'create' && isNonSuperadmin ? (
-          <SecretCreationGuidance
-            keyName={key}
-            requireAttestation={true}
+        {operation === 'create' ? <SecretKeyHints keyName={key} /> : null}
+        {operation === 'create' && showAttestation ? (
+          <SecretCreationAttestations
             attestation={attestation}
             onAttestationChange={(index, checked) =>
               setAttestation(previous => {
@@ -915,20 +961,14 @@ function ProdTab({
             }
           />
         ) : null}
-        {operation === 'create' && isPublicBrowserKey(key) && !isNonSuperadmin ? (
-          <p role="alert" className="text-red-700">
-            NEXT_PUBLIC_* variables are exposed to every browser visitor, so they are not secrets:
-            put them in Vercel environment variables instead of Infisical.
-          </p>
-        ) : null}
         {validateEnabled ? (
           validate.isLoading || validate.isFetching ? (
             <p>Checking production policy…</p>
           ) : validate.isError ? (
             errorMessage(validate.error) === 'uts_step_up_required' ? (
               <p role="alert" className="text-amber-900">
-                Policy check needs a fresh UTS passkey sign-in — re-authenticate with UTS passkey
-                below, then retry the check.
+                Policy check needs a fresh Kilo sign-in — use the sign-in prompt at the top of this
+                page, then retry the check.
               </p>
             ) : VALIDATE_NON_RETRYABLE_CODES.some(code =>
                 errorMessage(validate.error).includes(code)
@@ -955,21 +995,6 @@ function ProdTab({
         ) : null}
       </section>
 
-      {stepUpNeeded ? (
-        <div
-          className="flex flex-col gap-2 rounded-md border border-amber-600 bg-amber-50 p-3 text-amber-900"
-          role="alert"
-        >
-          <strong>Re-authenticate with UTS Passkey</strong>
-          <p className="text-sm">
-            Approval decisions need a fresh UTS passkey step-up (within 10 minutes). Sign out and
-            sign in again with your passkey; you will return to this page and can retry the
-            approval.
-          </p>
-          <StepUpSignInAgainButton />
-        </div>
-      ) : null}
-
       <section>
         <h3 className="font-semibold">Pending approvals</h3>
         {requests.isLoading ? <p>Loading requests…</p> : null}
@@ -987,7 +1012,6 @@ function ProdTab({
             <span>
               {request.status === 'pending_approvals' ? 0 : Math.min(request.approvals, 1)}/1
               approval · {request.status}
-              {request.slotExpiresAt ? ` · slot until ${request.slotExpiresAt}` : ''}
             </span>
             <span>Requested by {formatSecretActor(request.requesterSub, allActors)}</span>
             {approverSubs(request).length > 0 ? (
@@ -1001,11 +1025,15 @@ function ProdTab({
             <span className="text-xs">
               {request.reasonCode} · {request.ticketRef}
             </span>
-            {request.status === 'pending_approvals' && canApprove ? (
+            {request.status === 'pending_approvals' && request.requesterSub === viewerSub ? (
+              <span className="text-xs text-muted-foreground">Awaiting another super-admin</span>
+            ) : null}
+            {request.status === 'pending_approvals' &&
+            canApprove &&
+            request.requesterSub !== viewerSub ? (
               <>
                 <Button
                   size="sm"
-                  disabled={hasOpenSlot}
                   onClick={() =>
                     approvalChallenge.mutate({
                       requestId: request.id,
@@ -1018,7 +1046,6 @@ function ProdTab({
                 <Button
                   size="sm"
                   variant="destructive"
-                  disabled={hasOpenSlot}
                   onClick={() =>
                     approvalChallenge.mutate({
                       requestId: request.id,
@@ -1028,36 +1055,18 @@ function ProdTab({
                 >
                   Reject
                 </Button>
-                {hasOpenSlot ? (
-                  <span className="text-xs">
-                    Finish or discard your open blind-write slot before confirming another request
-                  </span>
-                ) : null}
               </>
             ) : null}
-            {request.status === 'approved_awaiting_write' && request.operation !== 'delete' ? (
-              slots[request.id] !== undefined && slots[request.id].expiresAt > Date.now() ? (
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    const existing = slots[request.id];
-                    if (existing)
-                      setSelectedSlot({ requestId: request.id, slotToken: existing.slotToken });
-                  }}
-                >
-                  Continue blind write (slot open)
-                </Button>
-              ) : (
-                <Button
-                  size="sm"
-                  disabled={openSlot.isPending}
-                  onClick={() => openSlot.mutate({ requestId: request.id })}
-                >
-                  Open {BLIND_WRITE_SLOT_HOURS}-hour blind-write slot
-                </Button>
-              )
+            {request.status === 'approved_awaiting_write' &&
+            request.operation !== 'delete' &&
+            request.requesterSub === viewerSub ? (
+              <Button size="sm" onClick={() => setSelectedRequestId(request.id)}>
+                Enter secret value
+              </Button>
             ) : null}
-            {request.status === 'approved_awaiting_write' && request.operation === 'delete' ? (
+            {request.status === 'approved_awaiting_write' &&
+            request.operation === 'delete' &&
+            request.requesterSub === viewerSub ? (
               <Button
                 size="sm"
                 variant="destructive"
@@ -1066,11 +1075,12 @@ function ProdTab({
                 Execute delete
               </Button>
             ) : null}
-            {request.status === 'approved_awaiting_write' && canApprove ? (
+            {request.status === 'approved_awaiting_write' &&
+            canApprove &&
+            request.requesterSub !== viewerSub ? (
               <Button
                 size="sm"
                 variant="destructive"
-                disabled={hasOpenSlot}
                 onClick={() =>
                   approvalChallenge.mutate({
                     requestId: request.id,
@@ -1093,7 +1103,7 @@ function ProdTab({
             {loadingMore ? 'Loading…' : 'Load more active requests'}
           </Button>
         ) : null}
-        {slotToken !== null && slotRequestId !== null ? (
+        {selectedWriteRequest !== undefined ? (
           <form
             className="ph-no-capture flex flex-col gap-2 rounded-md border border-red-600 p-3"
             data-ph-no-capture
@@ -1101,8 +1111,7 @@ function ProdTab({
               event.preventDefault();
               const valueToSubmit = resolveSecretValueForSubmit(blindValue, keepExactWhitespace);
               executeWrite.mutate({
-                requestId: slotRequestId,
-                slotToken,
+                requestId: selectedWriteRequest.id,
                 value: valueToSubmit,
                 acknowledgeDuplicateOfShared: ackDuplicate,
               });
@@ -1112,14 +1121,11 @@ function ProdTab({
               Blind write — value is sent once to STS and never stored or shown again.
             </strong>
             <p className="font-mono text-sm">
-              Target:{' '}
-              {pending.find(request => request.id === slotRequestId) !== undefined
-                ? `${pending.find(request => request.id === slotRequestId)?.folder}/${pending.find(request => request.id === slotRequestId)?.key}`
-                : 'unknown'}{' '}
-              · request {slotRequestId}
+              Target: {selectedWriteRequest.folder}/{selectedWriteRequest.key} · request{' '}
+              {selectedWriteRequest.id}
             </p>
             <MaskedSecretTextarea
-              key={`${slotRequestId}:${slotToken}`}
+              key={selectedWriteRequest.id}
               value={blindValue}
               onChange={setBlindValue}
               placeholder="Paste the secret value"
@@ -1164,6 +1170,7 @@ function ProdTab({
                 <th>Key</th>
                 <th>Version</th>
                 <th>Updated</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -1173,6 +1180,30 @@ function ProdTab({
                   <td className="font-mono">{secret.key}</td>
                   <td>{secret.version}</td>
                   <td>{secret.updatedAt ?? '—'}</td>
+                  <td className="flex gap-2 py-1">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setFolder(secret.folder);
+                        setKey(secret.key);
+                        setOperation('update');
+                      }}
+                    >
+                      Request update
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      onClick={() => {
+                        setFolder(secret.folder);
+                        setKey(secret.key);
+                        setOperation('delete');
+                      }}
+                    >
+                      Request delete
+                    </Button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -1202,6 +1233,11 @@ function ProdTab({
               ? ` · Approved by ${approverSubs(request)
                   .map(sub => formatSecretActor(sub, allActors))
                   .join(', ')}`
+              : ''}
+            {request.rejectedBySub !== undefined &&
+            request.rejectedBySub !== null &&
+            request.rejectedBySub.trim() !== ''
+              ? ` · Rejected by ${formatSecretActor(request.rejectedBySub, allActors)}`
               : ''}
           </div>
         ))}

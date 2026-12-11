@@ -20,10 +20,7 @@ describe('utsBrowserSessionEnvironment', () => {
       { UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
       'production',
     ],
-    [
-      { UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' },
-      'staging',
-    ],
+    [{ UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, null],
     [{ UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, null],
     [{ UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'development' }, 'development'],
     [
@@ -43,15 +40,26 @@ describe('utsBrowserSessionEnvironment', () => {
 });
 
 test('switch-off serving is limited to registered deployments without enabling issuance', () => {
-  const staging = {
+  const production = {
     UTS_BROWSER_SESSIONS: 'off',
-    VERCEL_ENV: 'preview',
-    VERCEL_TARGET_ENV: 'staging',
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
   };
-  expect(utsBrowserSessionEnvironment(staging)).toBeNull();
-  expect(utsBrowserSessionServingEnvironment(staging)).toBe('staging');
+  expect(utsBrowserSessionEnvironment(production)).toBeNull();
+  expect(utsBrowserSessionServingEnvironment(production)).toBe('production');
   expect(
-    utsBrowserSessionServingEnvironment({ ...staging, VERCEL_TARGET_ENV: 'preview' })
+    utsBrowserSessionServingEnvironment({
+      UTS_BROWSER_SESSIONS: 'off',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'staging',
+    })
+  ).toBeNull();
+  expect(
+    utsBrowserSessionServingEnvironment({
+      UTS_BROWSER_SESSIONS: 'off',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    })
   ).toBeNull();
 });
 
@@ -61,6 +69,7 @@ describe('hasNextAuthSessionCookie', () => {
     expect(hasNextAuthSessionCookie('__Secure-next-auth.session-token.1=a')).toBe(true);
     expect(hasNextAuthSessionCookie('kilo-web-session=a; next-auth.session-token=b')).toBe(true);
     expect(hasNextAuthSessionCookie('next-auth.session-token-other=a')).toBe(false);
+    expect(hasNextAuthSessionCookie('next-auth.session-token=')).toBe(false);
     expect(hasNextAuthSessionCookie('kilo-web-session=a')).toBe(false);
     expect(hasNextAuthSessionCookie(null)).toBe(false);
   });
@@ -72,7 +81,6 @@ describe('browserSessionCookieNames', () => {
       session: '__Host-kilo-web-session',
       transaction: '__Host-kilo-web-tx',
     });
-    expect(browserSessionCookieNames('staging').session).toBe('__Host-kilo-web-session');
     expect(browserSessionCookieNames('development')).toEqual({
       session: 'kilo-web-session',
       transaction: 'kilo-web-tx',

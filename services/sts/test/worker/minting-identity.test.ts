@@ -35,10 +35,10 @@ describe('minting identity', () => {
     expect(config.minting.login).toEqual({
       issuer: `${config.issuer}/manager-auth`,
       audience: `https://manager.sts-test.invalid/identities/${MINTING_IDENTITY_ID}`,
-      subject: 'sts:staging:minting',
+      subject: 'sts:development:minting',
     });
     expect(config.manager.identityId).toBe('test-identity-id');
-    expect(config.manager.login.subject).toBe('sts:staging:refresher');
+    expect(config.manager.login.subject).toBe('sts:development:refresher');
   });
 
   it('authenticates the /ci/minting read with the minting identity, subject and audience', async () => {
@@ -60,7 +60,7 @@ describe('minting identity', () => {
     await jwtVerify(login.jwt, createLocalJWKSet({ keys }), {
       issuer: `${config.issuer}/manager-auth`,
       audience: `https://manager.sts-test.invalid/identities/${MINTING_IDENTITY_ID}`,
-      subject: 'sts:staging:minting',
+      subject: 'sts:development:minting',
       algorithms: ['ES256'],
     });
   });
@@ -96,7 +96,7 @@ describe('minting identity', () => {
     ]);
     expect(decodeJwt(loginOf(manager, 1).jwt)).toMatchObject({
       aud: 'https://manager.sts-test.invalid/identities/test-identity-id',
-      sub: 'sts:staging:refresher',
+      sub: 'sts:development:refresher',
     });
   });
 

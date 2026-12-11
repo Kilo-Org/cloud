@@ -41,7 +41,7 @@ export function providerSubjectKeys(
 
 /** Whether Google is authoritative for a normalized address with `email_verified` already checked. */
 export function googleEmailIsAuthoritative(email: string, hasHostedDomain: boolean): boolean {
-  return email.endsWith('@gmail.com') || hasHostedDomain;
+  return email.endsWith('@gmail.com') || email.endsWith('@googlemail.com') || hasHostedDomain;
 }
 
 /** Starts a provider sign-in: a redirect to the provider. */

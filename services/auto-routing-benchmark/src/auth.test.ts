@@ -25,7 +25,7 @@ import {
   signToken,
   testSigner,
   type TestSigner,
-} from './test-support/sts-token-fixture';
+} from '@kilocode/sts-contracts/testing';
 
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
@@ -226,13 +226,13 @@ describe('POST /internal/case-admit', () => {
       scopes_supported: Object.values(ROUTE_CONTRACTS).map(contract => contract.scope),
     });
 
-    const staging = makeEnv({ STS_ENVIRONMENT: 'staging', STS_ISSUER: LOCAL_STS_ISSUER });
-    const stagingMetadata = await call(
+    const development = makeEnv({ STS_ENVIRONMENT: 'development', STS_ISSUER: LOCAL_STS_ISSUER });
+    const developmentMetadata = await call(
       workerApp,
       { method: 'GET', path: '/.well-known/oauth-protected-resource' },
-      staging.env
+      development.env
     );
-    await expect(stagingMetadata.json()).resolves.toMatchObject({
+    await expect(developmentMetadata.json()).resolves.toMatchObject({
       resource: 'http://localhost:8814',
       scopes_supported: Object.values(ROUTE_CONTRACTS)
         .map(contract => contract.scope)
@@ -434,8 +434,8 @@ describe('STS token checks', () => {
     ['a wrong audience', () => token('adminWrite', { aud: 'auto-routing' }), 403],
     ['the scope of another route', () => token('adminRead'), 403],
     ['an expired token', () => token('adminWrite', { iat: now - 900, exp: now - 600 }), 401],
-    ['a wrong issuer', () => token('adminWrite', { iss: STS_ISSUERS.staging }), 401],
-    ['another environment', () => token('adminWrite', { env: 'staging' }), 401],
+    ['a wrong issuer', () => token('adminWrite', { iss: 'https://sts.example.test' }), 401],
+    ['another environment', () => token('adminWrite', { env: 'development' }), 401],
     ['a workload outside the route', () => token('adminWrite', {}, 'ai-gateway'), 403],
   ];
 

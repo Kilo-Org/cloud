@@ -61,6 +61,7 @@ import type {
   CompleteFlowResult,
   ProviderIdentity,
   ProviderSignInStore,
+  SignedIn,
 } from '../providers/store';
 import type { OidcSpec } from '../providers/specs';
 import {
@@ -437,8 +438,19 @@ async function settledCode(
     if (outcome.outcome === 'invalid_scope') {
       return refusal('invalid_scope', 'a requested scope needs another role in the organization');
     }
+    if (outcome.outcome === 'rate_limited') {
+      return refusal(
+        'rate_limited',
+        'too many recent authorizations; wait a minute and sign in again',
+        {},
+        { 'Retry-After': '60' }
+      );
+    }
     if (outcome.outcome === 'access_denied') {
       return refusal('invalid_grant', 'the account cannot authorize this organization');
+    }
+    if (outcome.outcome === 'grant_limit') {
+      return refusal('invalid_grant', 'too many grants; disconnect an existing sign-in and retry');
     }
     if (outcome.outcome !== 'issued') {
       return refusal(
@@ -662,10 +674,8 @@ export async function handleNativeEmailStart(
     if (!consumed) {
       return refusal('invalid_grant', 'the challenge is unknown, used or expired');
     }
-    // The network's durable 30 device proofs an hour are counted before Play Integrity (migration
-    // `network_email_start_attestations`): a capped network spends no decode and no message, and
-    // this window is apart from the sends a verified start or the browser sign-in shares. A store
-    // failure here is retryable and left the proof unverified.
+    // Reserve the network's proof allowance before Play Integrity, across all isolates.
+    // Failed proofs spend no email send and a capped network spends no project-wide decode.
     if (attestation.kind === 'verified' && proof !== undefined) {
       let admitted: EmailNetworkStartCount;
       try {
@@ -879,7 +889,7 @@ async function settleIdentity(
     });
     if (result instanceof Response) return result;
     if (result.outcome !== 'signed_in') return flowRefusal(result.outcome);
-    return readSettledSession(deps, sessionTokenHash, result.signedIn.accountId);
+    return settledSessionOf(result.signedIn);
   }
   if (method === 'email_otp') {
     const email = mailAddress(body.email);
@@ -965,7 +975,7 @@ async function settleIdentity(
     });
     if (settled instanceof Response) return settled;
     if (settled.outcome !== 'signed_in') return signInRefusal(settled.outcome);
-    return readSettledSession(deps, sessionTokenHash, settled.signedIn.accountId);
+    return settledSessionOf(settled.signedIn);
   }
   if (method !== 'passkey') return refusal('invalid_request', 'unknown sign-in method');
   const response = AuthenticationResponseSchema.safeParse(body.response);
@@ -992,23 +1002,15 @@ async function settleIdentity(
 }
 
 /**
- * The browser session a settled sign-in started, read by the credential the settlement minted.
- * The pages set that credential as a cookie; the native endpoint keeps it server-side only.
+ * The browser session the settlement inserted, straight from its own result: the code binds to
+ * the session the sign-in statement created, not to a second read that could see a newer one.
  */
-async function readSettledSession(
-  deps: NativeSignInDeps,
-  sessionTokenHash: Uint8Array,
-  accountId: string
-): Promise<SettledSession | Response> {
-  const session = await deps.signIn(store => store.readSession(sessionTokenHash));
-  if (session === null || session.accountId !== accountId) {
-    return refusal('temporarily_unavailable', 'the session could not be read');
-  }
+function settledSessionOf(signedIn: SignedIn): SettledSession {
   return {
-    sessionId: session.sessionId,
-    accountId: session.accountId,
-    authTime: session.authTime,
-    amr: session.amr,
+    sessionId: signedIn.sessionId,
+    accountId: signedIn.accountId,
+    authTime: signedIn.authTime,
+    amr: signedIn.amr,
   };
 }
 

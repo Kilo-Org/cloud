@@ -1,0 +1,12 @@
+workload: kwf-dashboard
+environments:
+  - production
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-dashboard@kilocode.iam.gserviceaccount.com
+  subject: '105620112599043259002'
+secrets:
+  - KWF_GITHUB_TOKEN
+  - KWF_MCP_KEYS
+scopes:
+  - uts:bot-token.mint

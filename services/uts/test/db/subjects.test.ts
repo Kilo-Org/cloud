@@ -8,7 +8,7 @@ import type {
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { liveWebSession } from '../../src/bff/session-queries';
+import { readWebSession } from '../../src/bff/session-queries';
 import { liveBrowserSessionFeedEntriesQuery } from '../../src/bff/session-end';
 import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
@@ -1849,6 +1849,51 @@ describe('uts.apply_subject_operation', () => {
     expect(await accountRow(accountId)).toBeNull();
   });
 
+  it('only publishes live third-party credentials on account deletion', async () => {
+    const accountId = await insertAccount(owner);
+    const { browser, family: live } = await credentials(accountId);
+    const expired = randomUUID();
+    const unredeemed = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.third_party_grant_families (
+         id, account_id, client_id, consent_id, scopes, auth_time, amr, created_at, expires_at
+       )
+       SELECT seed.id, family.account_id, family.client_id, family.consent_id, family.scopes,
+         now() - interval '1 hour', seed.amr, now() - interval '1 hour', now() + interval '89 days'
+       FROM uts.third_party_grant_families AS family
+       CROSS JOIN (VALUES ($2::uuid, '{oauth}'::uts.auth_method[]),
+                          ($3::uuid, '{oauth,device_grant}'::uts.auth_method[])) AS seed(id, amr)
+       WHERE family.id = $1`,
+      [live, expired, unredeemed]
+    );
+    await owner.query(
+      `INSERT INTO uts.device_codes (
+         id, device_code_hash, user_code_hash, client_id, scopes, created_at, expires_at,
+         status, account_id, gate_pass_id, approved_at, auth_time, amr, approval_source
+       )
+       SELECT id, $2, $3, client_id, scopes, now() - interval '11 minutes',
+         now() - interval '1 minute', 'approved', account_id, $4, now() - interval '9 minutes',
+         auth_time, amr, 'typed'
+       FROM uts.third_party_grant_families WHERE id = $1`,
+      [
+        unredeemed,
+        randomBytes(32),
+        randomBytes(32),
+        await insertGatePass(owner, accountId, 'device_approve', browser),
+      ]
+    );
+
+    const deleted = await operation('revoke', accountId, 'account_deleted', 4);
+    if (deleted.outcome !== 'applied') throw new Error(`deletion answered ${deleted.outcome}`);
+    expect(deleted.feedEntries.filter(entry => entry.kind === 'third_party_family')).toEqual([
+      expect.objectContaining({ id: live }),
+    ]);
+    expect(deleted.feedEntries).toContainEqual(
+      expect.objectContaining({ kind: 'subject', id: accountId })
+    );
+    expect(await accountRow(accountId)).toBeNull();
+  });
+
   it('deletes: revokes, lists the subject for 24 hours, flags bot keys, removes the row for good', async () => {
     const accountId = await insertAccount(owner);
     const adminId = await insertAccount(owner);
@@ -2004,7 +2049,7 @@ describe('round-1 review fixes', () => {
   it("refuses a session issued before the account's revoked_before after the feed row expired", async () => {
     const accountId = await insertAccount(owner);
     const reader = new IdentityStore(await db.connect('uts_app_a'));
-    const live = (handle: Buffer) => reader.drizzle(tx => liveWebSession(tx, handle));
+    const live = (handle: Buffer) => reader.drizzle(tx => readWebSession(tx, handle));
     await owner.query(
       "UPDATE uts.accounts SET revoked_before = now() - interval '1 minute' WHERE id = $1",
       [accountId]
@@ -2026,14 +2071,14 @@ describe('round-1 review fixes', () => {
         )
       ).rowCount
     ).toBe(0);
-    expect(await live(oldHandle)).toBeNull();
+    expect(await live(oldHandle)).toEqual({ outcome: 'invalid_session' });
     const newHandle = randomBytes(32);
     const newSession = await insertBrowserSession(owner, accountId);
     await owner.query(
       "UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now() + interval '1 second', handle_auth_time = now(), handle_amr = '{passkey}' WHERE id = $1",
       [newSession, newHandle]
     );
-    expect(await live(newHandle)).not.toBeNull();
+    expect(await live(newHandle)).toMatchObject({ outcome: 'active' });
   });
 
   it('refuses a WorkOS identity outside the SSO tie, without one, or on an inactive connection', async () => {

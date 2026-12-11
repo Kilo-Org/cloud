@@ -155,8 +155,6 @@ async function liveSource(
     eq(grant.requestingWorkload, actor),
     eq(grant.status, 'active')
   );
-  const [candidate] = await tx.select({ orgId: grant.orgId }).from(grant).where(identity);
-  if (candidate === undefined) return null;
 
   const query = tx
     .select({

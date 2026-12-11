@@ -10,13 +10,10 @@ import {
   DB_MIGRATION_LEASE_GRANT,
   GITHUB_APP_TOKEN_GRANT,
   PolicySchema,
-  RegistrationSchema,
   bundleFolder,
   cloudflareDeployGrant,
   effectivePolicy,
-  isRegistrationDocument,
   policyFileProblems,
-  vercelEnvironmentKey,
   type DynamicGrant,
   type Policy,
 } from './schema';
@@ -87,25 +84,19 @@ function dynamicKey(entry: DynamicGrant): string {
 }
 
 /**
- * The loaded policies. The refresher uses the environment-wide view; Vercel staging requests use
- * the narrower view for the verified deployment target. `all` returns the files as written, for
- * identity matching only. A registration is absent from every read except `registered`.
+ * The loaded policies, each environment's view as STS applies it. `all` returns the files as
+ * written, for identity matching only.
  */
 export type PolicyIndex = {
   all(): Policy[];
   forEnvironment(environment: StsEnvironment): Policy[];
   has(workload: string): boolean;
-  get(environment: StsEnvironment, workload: string, vercelTarget?: string): Policy | null;
+  get(environment: StsEnvironment, workload: string): Policy | null;
   snapshot(environment: StsEnvironment): PolicySnapshotEntry[];
   aliasApprovals(environment: StsEnvironment): readonly string[];
   hash(environment: StsEnvironment): Promise<string>;
-  /** Source folder and hash of the secret grants for a workload or one of its Vercel targets. */
-  workloadHash(
-    environment: StsEnvironment,
-    workload: string,
-    vercelTarget?: string
-  ): Promise<string>;
-  registered(): readonly string[];
+  /** Source folder and hash of the secret grants for a workload. */
+  workloadHash(environment: StsEnvironment, workload: string): Promise<string>;
 };
 
 // Bundles sealed before strict interpolation handling, or before an approved alias blocked the
@@ -136,6 +127,8 @@ function canonicalIdentity(policy: Policy): string {
       return 'worker-binding';
     case 'fly-oidc':
       return `fly-oidc|${identity.org}|${identity.orgId}|${identity.app}|${identity.appId}`;
+    case 'gcp-oidc':
+      return `gcp-oidc|${identity.serviceAccountEmail}|${identity.subject}`;
     case 'github-oidc': {
       const overrides =
         identity.jobWorkflowEvents === undefined
@@ -155,7 +148,7 @@ function canonicalIdentity(policy: Policy): string {
       return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${repoContextRef}${callerWorkflowRefs}${overrides}`;
     }
     case 'vercel-oidc':
-      return `vercel-oidc|${identity.teamSlug}|${identity.teamId}|${identity.projectId}|${identity.projectName}|${sortedList(identity.environments.map(vercelEnvironmentKey))}`;
+      return `vercel-oidc|${identity.teamSlug}|${identity.teamId}|${identity.projectId}|${identity.projectName}|${sortedList(identity.environments)}`;
   }
 }
 
@@ -171,6 +164,8 @@ function bindingKeys(policy: Policy): string[] {
       return [];
     case 'fly-oidc':
       return [`fly-oidc|${identity.orgId}|${identity.appId}`];
+    case 'gcp-oidc':
+      return [`gcp-oidc|${identity.subject}`];
     case 'github-oidc':
       return identity.jobWorkflowRefs.map(
         workflow =>
@@ -194,7 +189,6 @@ export function loadPolicies(
   } = {}
 ): PolicyIndex {
   const policies: Policy[] = [];
-  const registered: string[] = [];
   for (const [file, source] of Object.entries(sources)) {
     let document: unknown;
     try {
@@ -202,20 +196,6 @@ export function loadPolicies(
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'unknown parse error';
       throw new Error(`${file} is not valid YAML: ${detail}`);
-    }
-    if (isRegistrationDocument(document)) {
-      const registration = RegistrationSchema.safeParse(document);
-      if (!registration.success) {
-        throw new Error(
-          `${file} does not match the registration schema: ${registration.error.message}`
-        );
-      }
-      const { workload } = registration.data;
-      if (file !== `${workload}.yaml`) {
-        throw new Error(`${file} must be named ${workload}.yaml after its workload`);
-      }
-      registered.push(workload);
-      continue;
     }
     const parsed = PolicySchema.safeParse(document);
     if (!parsed.success) {
@@ -236,7 +216,6 @@ export function loadPolicies(
     policies.push(policy);
   }
   policies.sort((left, right) => left.workload.localeCompare(right.workload));
-  registered.sort((left, right) => left.localeCompare(right));
 
   const workloads = new Set<string>();
   const bindings = new Map<string, string>();
@@ -252,12 +231,6 @@ export function loadPolicies(
       }
       bindings.set(key, policy.workload);
     }
-  }
-  for (const workload of registered) {
-    if (workloads.has(workload)) {
-      throw new Error(`more than one policy file declares workload ${workload}`);
-    }
-    workloads.add(workload);
   }
 
   // Every unexpired deploy token of an environment counts against its share of the account's
@@ -279,12 +252,10 @@ export function loadPolicies(
     }
   }
 
-  // One Cloudflare script tag names one Worker in the one account every environment shares:
-  // two policies mapping the same tag — in any environments — would let either identity mint
-  // a token scoped to that script. The identity Workers' scripts and their exact production
-  // tag values stay exclusive to their dedicated deploy policies, so no other identity (and
-  // no staging policy borrowing a production tag under another name) can mint for sts, uts
-  // or uts-feed.
+  // One Cloudflare script tag names one Worker in the account: two policies mapping the same tag
+  // would let either identity mint a token scoped to that script. The identity Workers' scripts
+  // and their exact production tag values stay exclusive to their dedicated deploy policies, so no
+  // other identity can mint for sts, uts or uts-feed.
   const DEDICATED_SCRIPT_OWNERS: Readonly<Record<string, string>> = {
     sts: 'ci-deploy-sts',
     uts: 'ci-deploy-uts',
@@ -322,42 +293,16 @@ export function loadPolicies(
     }
   }
 
-  const snapshotEntry = (
-    policy: Policy,
-    identity = canonicalIdentity(policy)
-  ): PolicySnapshotEntry => ({
+  const snapshotEntry = (policy: Policy): PolicySnapshotEntry => ({
     workload: policy.workload,
     environments: [...policy.environments].sort(),
-    identity,
+    identity: canonicalIdentity(policy),
     secrets: [...policy.secrets].sort(),
     ...(policy.audiences.length > 0 ? { audiences: [...policy.audiences].sort() } : {}),
     ...(policy.scopes.length > 0 ? { scopes: [...policy.scopes].sort() } : {}),
     ...(policy.dynamic.length > 0 ? { dynamic: policy.dynamic.map(dynamicKey).sort() } : {}),
   });
   const byWorkload = new Map(policies.map(policy => [policy.workload, policy]));
-  const targetPolicies = new Map<string, Policy>();
-  const stagingIdentities = new Map<string, string>();
-  for (const policy of policies) {
-    if (policy.identity.kind !== 'vercel-oidc' || !policy.environments.includes('staging'))
-      continue;
-    const grants = [];
-    for (const key of Object.keys(policy.environmentGrants).sort()) {
-      if (key === 'production') continue;
-      const applied = effectivePolicy(policy, 'staging', key);
-      targetPolicies.set(`${policy.workload}|${key}`, applied);
-      grants.push([
-        key,
-        sortedList(applied.audiences),
-        sortedList(applied.scopes),
-        sortedList(applied.secrets),
-      ]);
-    }
-    // Include the target assignment in the staging hash, even if the union is unchanged.
-    stagingIdentities.set(
-      policy.workload,
-      `${canonicalIdentity(policy)}|target-grants:${JSON.stringify(grants)}`
-    );
-  }
 
   // Each environment's view is built once, on first use, so no request allocates a merged policy.
   type EnvironmentView = {
@@ -376,12 +321,7 @@ export function loadPolicies(
       served,
       servedByWorkload: new Map(served.map(policy => [policy.workload, policy])),
       // Keep the stored snapshot shape readable across STS versions.
-      entries: applied.map(policy =>
-        snapshotEntry(
-          policy,
-          environment === 'staging' ? stagingIdentities.get(policy.workload) : undefined
-        )
-      ),
+      entries: applied.map(snapshotEntry),
     };
     views.set(environment, view);
     return view;
@@ -392,18 +332,8 @@ export function loadPolicies(
     if (view.aliases !== undefined) return view.aliases;
     const aliases: string[] = [];
     for (const policy of view.served) {
-      // The staging union serves the refresher, but grants nothing to a Vercel caller by itself.
-      if (environment === 'staging' && policy.identity.kind === 'vercel-oidc') continue;
       for (const [name, target] of Object.entries(policy.aliases ?? {})) {
         aliases.push(`${environment}:${policy.workload}:${name}->${target}`);
-      }
-    }
-    if (environment === 'staging') {
-      for (const [key, policy] of targetPolicies) {
-        const vercelTarget = key.slice(policy.workload.length + 1);
-        for (const [name, target] of Object.entries(policy.aliases ?? {})) {
-          aliases.push(`${environment}:${policy.workload}:${vercelTarget}:${name}->${target}`);
-        }
       }
     }
     view.aliases = aliases.sort();
@@ -418,14 +348,7 @@ export function loadPolicies(
     all: () => policies,
     forEnvironment: environment => viewOf(environment).served,
     has: workload => byWorkload.has(workload),
-    get: (environment, workload, vercelTarget) => {
-      if (vercelTarget !== undefined) {
-        return environment === 'staging'
-          ? (targetPolicies.get(`${workload}|${vercelTarget}`) ?? null)
-          : null;
-      }
-      return viewOf(environment).servedByWorkload.get(workload) ?? null;
-    },
+    get: (environment, workload) => viewOf(environment).servedByWorkload.get(workload) ?? null,
     snapshot: environment => viewOf(environment).entries,
     aliasApprovals,
     hash: async environment => {
@@ -447,20 +370,12 @@ export function loadPolicies(
       policyHashes.set(environment, hash);
       return hash;
     },
-    workloadHash: async (environment, workload, vercelTarget) => {
-      const key =
-        vercelTarget === undefined
-          ? `${environment}|${workload}`
-          : `${environment}|${workload}|${vercelTarget}`;
+    workloadHash: async (environment, workload) => {
+      const key = `${environment}|${workload}`;
       const cached = workloadHashes.get(key);
       if (cached !== undefined) return cached;
       const policy = byWorkload.get(workload);
-      const applied =
-        vercelTarget === undefined
-          ? policy && effectivePolicy(policy, environment)
-          : environment === 'staging'
-            ? targetPolicies.get(`${workload}|${vercelTarget}`)
-            : undefined;
+      const applied = policy && effectivePolicy(policy, environment);
       const secrets = [...(applied?.secrets ?? [])].sort();
       const hash = await sha256Base64Url(
         JSON.stringify({
@@ -477,6 +392,5 @@ export function loadPolicies(
       workloadHashes.set(key, scopedHash);
       return scopedHash;
     },
-    registered: () => registered,
   };
 }

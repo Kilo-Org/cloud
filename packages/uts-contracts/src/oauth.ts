@@ -3,6 +3,7 @@ import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
 import {
   AUTO_ROUTING_UTS_AUDIENCE,
   KILO_API_AUDIENCE,
+  INTERNAL_READ_PROXY_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
   KILO_MCP_AUDIENCE,
   UTS_ACCOUNT_AUDIENCE,
@@ -52,16 +53,14 @@ export function resourceOfAudience(audience: string): string {
  *   `https://mcp.kiloapps.io/mcp` (RFC 9728 resource of the MCP endpoint), matched exactly like
  *   every other entry, so no other path, prefix or trailing slash of that origin names it.
  *   `pages-dev` is the Pages deployment that authenticates against the production web app.
- * - Staging: the staging web app, the staging AI gateway and the staging issuer only. Another
- *   staging origin joins once a deployment of that Worker on it is confirmed.
  * - Development: loopback only: the local web app on its default port (`PORT` unset), the local
  *   AI gateway on its `dev:start` port (`KILO_PORT_OFFSET` unset), the local issuer, each Worker on
  *   its local development port (Session Ingest uses 8821),
  *   and the local Kilo MCP endpoint `http://localhost:8815/mcp`.
  *
- * The AI gateway (`kilo-gateway`) has one canonical origin per environment, the one its deploy
- * targets and `apps/web/ai-gateway-rewrites.mjs` name: `https://ai-gateway.kilo.ai` and
- * `https://staging-ai-gateway.kilo.ai`. A request that reaches the gateway through a web app
+ * The AI gateway (`kilo-gateway`) has one canonical origin per deployed environment, the one its
+ * deploy targets and `apps/web/ai-gateway-rewrites.mjs` name: `https://ai-gateway.kilo.ai`. A
+ * request that reaches the gateway through a web app
  * rewrite (`/api/gateway`, `/api/openrouter`) or under another host still names this origin: the
  * table is fixed here and never read from a request's `Host`. Its public inference endpoints are
  * resources of their own on that origin, at the fixed paths in `KILO_GATEWAY_ENDPOINT_PATHS`; they
@@ -88,12 +87,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://pages-dev.kiloapps.io': 'pages-dev',
     'https://ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,
     'https://sts.kiloapps.io': 'sts',
-  },
-  staging: {
-    'https://staging-app.kilo.ai': KILO_API_AUDIENCE,
-    'https://staging-ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,
-    [UTS_ENDPOINTS.staging.issuer]: UTS_ACCOUNT_AUDIENCE,
-    'https://sts-staging.kiloapps.io': 'sts',
+    'https://internal-read-proxy.kiloapps.io': INTERNAL_READ_PROXY_AUDIENCE,
   },
   development: {
     'http://localhost:3000': KILO_API_AUDIENCE,
@@ -112,6 +106,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'http://localhost:8794': 'cloud-agent-next',
     'http://localhost:8815/mcp': KILO_MCP_AUDIENCE,
     'http://localhost:8825': 'sts',
+    'http://localhost:8828': INTERNAL_READ_PROXY_AUDIENCE,
   },
 };
 
@@ -203,6 +198,11 @@ export const OAUTH_ERROR_CODES = [
    * while the code lasts.
    */
   'attestation_required',
+  /**
+   * Silent organization token minting (`POST /token` with `org`) requires interactive SSO for the
+   * selected organization because the organization enforces enterprise SSO.
+   */
+  'interaction_required',
 ] as const;
 export type OAuthErrorCode = (typeof OAUTH_ERROR_CODES)[number];
 

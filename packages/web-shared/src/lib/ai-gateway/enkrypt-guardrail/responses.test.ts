@@ -44,6 +44,35 @@ describe('enkryptGuardrailRejectionResponse', () => {
     });
   });
 
+  it('returns a Google error for a block on generate_content', async () => {
+    const response = enkryptGuardrailRejectionResponse('generate_content', block);
+
+    expect(response?.status).toBe(400);
+    expect(response?.headers.get('x-should-retry')).toBe('false');
+    expect(await response?.json()).toEqual({
+      error: { code: 400, message: blockWithRevertGuidance, status: 'INVALID_ARGUMENT' },
+      error_type: 'guardrail_blocked',
+    });
+  });
+
+  it('returns a retryable Google error when failing closed on generate_content', async () => {
+    const response = enkryptGuardrailRejectionResponse('generate_content', {
+      action: 'unavailable',
+      reason: 'transient',
+    });
+
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('retry-after')).toBe('1');
+    expect(await response?.json()).toEqual({
+      error: {
+        code: 503,
+        message: expect.stringContaining('could not check this request'),
+        status: 'UNAVAILABLE',
+      },
+      error_type: 'guardrail_unavailable',
+    });
+  });
+
   it.each([
     [
       'chat_completions',

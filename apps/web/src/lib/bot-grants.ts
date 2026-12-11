@@ -1,8 +1,8 @@
 import 'server-only';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
-  browserSessionSetup,
   decodeBrowserSessionCookie,
+  existingBrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   isBrowserSessionBindingCurrent,
@@ -16,7 +16,7 @@ import {
   UTS_WORK_GRANT_REVOKE_SCOPE,
   type WorkflowGrantRequest,
 } from '@kilocode/uts-contracts';
-import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { matchesUtsEnvironment } from '@kilocode/web-shared/lib/sts-deployment';
 import {
   github_app_installations,
   kilocode_users,
@@ -244,7 +244,7 @@ export async function enrollBotGrant(
   request: Request,
   input: Installation & { providerAccountId: string; providerInstallationId: string }
 ): Promise<'linked' | 'denied' | 'unavailable'> {
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (!setup) return 'unavailable';
   const authority = await readBrowserAuthority(
     request.headers.get('cookie'),
@@ -386,14 +386,7 @@ export async function retireInstallationBotGrants(
 export async function flushPendingBotGrantRevocations(): Promise<void> {
   const environment = utsBrowserSessionServingEnvironment();
   const deployment = await webStsDeployment();
-  if (
-    !environment ||
-    !deployment ||
-    (environment === 'development'
-      ? deployment.issuer !== LOCAL_STS_ISSUER
-      : environment !== deployment.environment)
-  )
-    return;
+  if (!environment || !deployment || !matchesUtsEnvironment(deployment, environment)) return;
   const rows = await db
     .select({
       grant_id: platform_bot_grants.grant_id,

@@ -99,12 +99,12 @@ const SIGN_IN_PATH = `/app-shell/sign-in?${new URLSearchParams({ callbackPath: S
 
 async function signIn(uts: FakeUts, subject: string): Promise<string> {
   const startPath = '/api/auth/uts/start';
-  const binding = await startSignIn(browserRequest(startPath));
-  const bindingCookie = binding.headers.getSetCookie()[0]?.split(';')[0];
+  const started = await startSignIn(browserRequest(startPath));
+  const startCookies = started.headers.getSetCookie().map(header => header.split(';')[0]);
+  const bindingCookie = startCookies.find(pair => pair.includes('kilo-web-binding-'));
+  const transaction = startCookies.find(pair => pair.includes('kilo-web-tx'));
   if (!bindingCookie) throw new Error('Expected browser binding cookie');
-  const started = await startSignIn(browserRequest(startPath, bindingCookie));
   const authorization = new URL(location(started));
-  const transaction = started.headers.getSetCookie()[0]?.split(';')[0];
   const state = authorization.searchParams.get('state');
   const challenge = authorization.searchParams.get('code_challenge');
   const callbackUri = authorization.searchParams.get('redirect_uri');
@@ -164,7 +164,6 @@ async function installIssuer() {
     ...process.env,
     UTS_BROWSER_SESSIONS: 'on',
     UTS_KILO_WEB_CLIENT_KEY: key.privateJwk,
-    APP_SHELL_HANDOFF_ISSUER: 'uts',
   });
   jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);
   return uts;
@@ -255,7 +254,6 @@ describe('app-shell hand-off with scoped sign-in', () => {
       targetPath: '/app-shell/connected-accounts',
     });
     const legacyPath = `/app-shell/handoff?${new URLSearchParams({ token: legacyToken })}`;
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
 
     const unknown = await redeem(browserRequest('/app-shell/handoff?token=unknown', browser));
     expect(location(unknown)).toBe(EXPIRED_PATH);
@@ -326,7 +324,6 @@ describe('app-shell hand-off with scoped sign-in', () => {
 describe('app-shell start from the system browser', () => {
   test('sends a signed-out browser to the shell sign-in page, which returns it to the same start query', async () => {
     const uts = await installIssuer();
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
     const user = await insertTestUser();
     const signInRedirect = new URL(location(await mint(browserRequest(START_PATH))), APP_ORIGIN);
     // The full-web sign-in page drops `/app-shell` callbacks, so the browser
@@ -354,7 +351,6 @@ describe('app-shell start from the system browser', () => {
 
   test('sends the signed-out Custom Tab the app opens to sign in', async () => {
     await installIssuer();
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
     expect(location(await mint(browserRequest(START_PATH, '', CUSTOM_TAB_OPEN)))).toBe(
       SIGN_IN_PATH
     );
@@ -362,7 +358,6 @@ describe('app-shell start from the system browser', () => {
 
   test('a Custom Tab with a live session never mints until the Continue tap', async () => {
     const uts = await installIssuer();
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
     const user = await insertTestUser();
     const browser = await signIn(uts, user.id);
     const continuePath = location(await mint(browserRequest(START_PATH, browser, CUSTOM_TAB_OPEN)));
@@ -379,7 +374,6 @@ describe('app-shell start from the system browser', () => {
 
   test('only the user tap on a page of this origin mints', async () => {
     const uts = await installIssuer();
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
     const user = await insertTestUser();
     const browser = await signIn(uts, user.id);
     const continuePath = '/app-shell/handoff/continue?page=connected-accounts';
@@ -396,7 +390,6 @@ describe('app-shell start from the system browser', () => {
 
   test('a repeated target field is refused', async () => {
     const uts = await installIssuer();
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
     const user = await insertTestUser();
     const browser = await signIn(uts, user.id);
     const repeated = `${START_PATH}&page=github-app`;
@@ -488,7 +481,6 @@ describe('app-shell start when the session check is unavailable', () => {
 
   test('a Custom Tab open offers the same entry again, and the retry mints', async () => {
     const uts = await installIssuer();
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
     const user = await insertTestUser();
     const browser = await signIn(uts, user.id);
     const restore = failSessionReads(uts);
@@ -508,7 +500,6 @@ describe('app-shell start when the session check is unavailable', () => {
 
   test('the Continue tap is retryable too, with the same start URL', async () => {
     const uts = await installIssuer();
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
     const user = await insertTestUser();
     const browser = await signIn(uts, user.id);
     const restore = failSessionReads(uts);

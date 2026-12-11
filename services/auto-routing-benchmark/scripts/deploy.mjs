@@ -263,7 +263,16 @@ function containerInputs() {
   };
 }
 
-async function execute(sql, timeoutMs, signal = abort.signal) {
+function isD1AuthPropagationError(error) {
+  if (!(error instanceof DeploymentError) || error.code !== 'command_failed') return false;
+  const combined = `${error.output?.stdout ?? ''}\n${error.output?.stderr ?? ''}`;
+  return (
+    /Authentication error\s*\[code:\s*10000\]/i.test(combined) ||
+    (/"code"\s*:\s*10000\b/.test(combined) && /Authentication error/i.test(combined))
+  );
+}
+
+async function executeOnce(sql, timeoutMs, signal = abort.signal) {
   const stdout = await runWrangler(
     ['d1', 'execute', 'BENCH_DB', '--remote', '--json', '--command', sql],
     timeoutMs,
@@ -287,6 +296,7 @@ async function deploy() {
   const migrationTimeoutMs = duration('MIGRATION_TIMEOUT', 300_000);
   const deployTimeoutMs = duration('DEPLOY_TIMEOUT', 600_000);
   const rolloutTimeoutMs = duration('ROLLOUT_TIMEOUT', 900_000);
+  const authReadyTimeoutMs = duration('AUTH_READY_TIMEOUT', 60_000);
   const renewalMs = Math.floor(leaseMs / 4);
   const safetyMs = Math.min(1_000, Math.floor(leaseMs / 10));
   if (commandTimeoutMs >= leaseMs / 2 || renewalMs < 1 || safetyMs < 1) {
@@ -294,6 +304,68 @@ async function deploy() {
   }
   const inputs = containerInputs();
   const migrationNames = readdirSync(migrationsDirectory).filter(name => name.endsWith('.sql'));
+  let d1Ready = false;
+  let d1AuthDeadline;
+  const authDeadline = () => (d1AuthDeadline ??= Date.now() + authReadyTimeoutMs);
+  const execute = async (
+    sql,
+    timeoutMs,
+    signal = abort.signal,
+    retryUntil = undefined,
+    hardDeadline = undefined
+  ) => {
+    const effectiveRetryUntil =
+      retryUntil === undefined ? authDeadline() : Math.min(authDeadline(), retryUntil);
+    let retryAttempt = 0;
+    let lastAuthError;
+    while (true) {
+      let attemptTimeoutMs = timeoutMs;
+      if (hardDeadline !== undefined) {
+        attemptTimeoutMs = Math.min(attemptTimeoutMs, hardDeadline - Date.now());
+      }
+      if (retryAttempt > 0) {
+        attemptTimeoutMs = Math.min(attemptTimeoutMs, effectiveRetryUntil - Date.now());
+      }
+      if (attemptTimeoutMs <= 0) {
+        throw lastAuthError ?? new DeploymentError('command_timeout');
+      }
+      try {
+        const rows = await executeOnce(sql, attemptTimeoutMs, signal);
+        d1Ready = true;
+        return rows;
+      } catch (error) {
+        const remainingRetryMs = effectiveRetryUntil - Date.now();
+        if (
+          retryAttempt > 0 &&
+          lastAuthError !== undefined &&
+          error instanceof DeploymentError &&
+          error.code === 'command_timeout' &&
+          remainingRetryMs <= 0
+        ) {
+          throw lastAuthError;
+        }
+        if (
+          d1Ready ||
+          signal.aborted ||
+          !isD1AuthPropagationError(error) ||
+          remainingRetryMs <= 0
+        ) {
+          throw error;
+        }
+        lastAuthError = error;
+        retryAttempt += 1;
+        const waitMs = Math.min(pollMs, 2_000, remainingRetryMs);
+        report('d1_auth_retry', { waitMs });
+        await sleep(waitMs, undefined, { signal });
+        if (
+          Date.now() >= effectiveRetryUntil ||
+          (hardDeadline !== undefined && Date.now() >= hardDeadline)
+        ) {
+          throw error;
+        }
+      }
+    }
+  };
   let attempted = false;
   let deployed = false;
   let intentSet = false;
@@ -306,7 +378,7 @@ async function deploy() {
     if (!intentSet) return;
     intentSet = false;
     try {
-      await execute(
+      await executeOnce(
         `UPDATE scheduler_dispatch_lock SET token = NULL, lease_until = 0
         WHERE id = ${DEPLOY_INTENT_ID} AND token = ${sqlString(intentToken)}`,
         commandTimeoutMs,
@@ -376,7 +448,13 @@ async function deploy() {
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) throw new DeploymentError(reason);
     try {
-      return await execute(sql, Math.min(commandTimeoutMs, remainingMs));
+      return await execute(
+        sql,
+        Math.min(commandTimeoutMs, remainingMs),
+        abort.signal,
+        deadline,
+        deadline
+      );
     } catch (error) {
       if (
         error instanceof DeploymentError &&
@@ -596,6 +674,7 @@ async function deploy() {
     } catch (error) {
       if (abort.signal.aborted || !(error instanceof DeploymentError)) throw error;
       if (error.code === 'lock_timeout') throw error;
+      if (isD1AuthPropagationError(error) && Date.now() >= lockDeadline) throw error;
       report('deploy_intent_failed', { reason: error.code });
     }
     while (true) {
@@ -720,7 +799,7 @@ async function deploy() {
     if (attempted && pauseToken === undefined) {
       phase = 'release';
       try {
-        const rows = await execute(
+        const rows = await executeOnce(
           `UPDATE scheduler_dispatch_lock SET token = NULL, lease_until = 0
           WHERE id = 1 AND token = '${token}' RETURNING id`,
           commandTimeoutMs,

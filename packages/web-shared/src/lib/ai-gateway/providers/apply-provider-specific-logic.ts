@@ -1,10 +1,7 @@
 import * as z from 'zod';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import {
-  type GatewayResponsesRequest,
-  type OpenRouterChatCompletionRequest,
   type GatewayRequest,
-  type GatewayMessagesRequest,
   type OpenRouterProviderConfig,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
@@ -109,10 +106,7 @@ export function applyPreferredProvider(
   preferredProviderOrderConfig: PreferredProviderOrderConfig,
   byokOnlyProvidersConfig: ByokOnlyProvidersConfig,
   requestedModel: string,
-  requestToMutate:
-    | OpenRouterChatCompletionRequest
-    | GatewayResponsesRequest
-    | GatewayMessagesRequest,
+  requestToMutate: GatewayRequest['body'],
   isNonTrialEnterprise: boolean
 ) {
   const preferredProviderOrder = resolvePreferredProviderOrder(
@@ -181,6 +175,7 @@ export function removeUnsupportedRequestServiceTier(
   requestToMutate: GatewayRequest
 ) {
   const reason = isAutoSmallFreeModel(requestedModel) ? 'auto small free model' : null;
+  if (requestToMutate.kind === 'generate_content') return;
   const serviceTier = requestToMutate.body.service_tier;
   if (!reason || serviceTier === undefined) {
     return;

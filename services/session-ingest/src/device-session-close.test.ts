@@ -14,7 +14,7 @@ const issuer = LOCAL_STS_ISSUER;
 const origin = 'http://localhost:8821';
 const bindings = {
   WORKER_ENV: 'development',
-  STS_ENVIRONMENT: 'staging',
+  STS_ENVIRONMENT: 'development',
   STS_ISSUER: issuer,
   USER_SESSION_DO: {
     idFromName: (name: string) => name,
@@ -31,7 +31,7 @@ const productionBindings = {
 import { app } from './app';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 vi.mock('./dos/UserConnectionDO', () => ({ getUserConnectionDO: vi.fn() }));
-import { serviceClaims, signToken, testSigner } from './sts-token.test-fixture';
+import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 const call = (request: Request) => app.fetch(request, bindings);
 const stub = { closeDeviceSockets, closeAllSockets };
 vi.mocked(getUserConnectionDO).mockReturnValue(stub as never);
@@ -58,7 +58,7 @@ afterEach(() => {
 const credential = async (
   requestedScope = scope as string,
   workload = 'web',
-  deployment = { issuer, environment: 'staging' }
+  deployment = { issuer, environment: 'development' }
 ) => ({
   Authorization:
     'Bearer ' +

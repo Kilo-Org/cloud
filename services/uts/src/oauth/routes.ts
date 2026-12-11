@@ -78,6 +78,7 @@ import { handleProviderRequest } from '../signin/providers/routes';
 import { providerSignInAccess } from '../signin/providers/store';
 import { signInScript } from '../signin/script';
 import { handleSsoRequest } from '../signin/sso/routes';
+import { signupJa4Access } from '../signin/signup/ja4';
 import { handleSignUpRequest } from '../signin/signup/routes';
 import { signInAccess } from '../signin/store';
 import { SIGNIN_STYLE_PATH, signInStyle } from '../signin/style';
@@ -177,12 +178,11 @@ const handleWindows: HandleWindows = new Map();
 export type HandoffChoice = (signInPages: AuthorizationHandoff) => AuthorizationHandoff;
 
 /**
- * Per isolate: the client ids whose metadata fetch failed in the last minute and the fetches in
- * flight (src/third-party/clients.ts), the signer keys the broker exchange verifies subject tokens
- * with (src/exchange/keys.ts) and its rate windows (src/exchange/limits.ts).
+ * Per isolate: the client ids whose metadata fetch failed in the last minute
+ * (src/third-party/clients.ts), the signer keys the broker exchange verifies subject tokens with
+ * (src/exchange/keys.ts) and its rate windows (src/exchange/limits.ts).
  */
 const metadataFailures: ThirdPartyClientsDeps['failures'] = new Map();
-const metadataFetches: ThirdPartyClientsDeps['inFlight'] = new Map();
 const metadataBudget = clientMetadataFetchBudget();
 const exchangeKeys = newKeyCopyState();
 const exchangeWindows = newExchangeWindows();
@@ -217,7 +217,7 @@ export function oauthService(
   const liveSso = options.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx);
   // Every authorization decision reads this memo, so a failed read is the answer: no stale
   // authority serves a mint, refresh, exchange, ticket or consent.
-  const sso = memoizeSsoAuthority(liveSso, { staleGraceMs: 0 });
+  const sso = memoizeSsoAuthority(liveSso);
   const freshOrgs = options.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx);
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };
@@ -230,6 +230,7 @@ export function oauthService(
     freshSso: liveSso,
     orgs: freshOrgs,
   });
+  const signupJa4 = signupJa4Access(binding.connectionString, ctx);
   const handoff = options.authorizationHandoff;
   const publish = feedPublisher(env, config, ctx);
   const buildSecretDeps = async (): Promise<SecretDeps> => {
@@ -246,6 +247,7 @@ export function oauthService(
         config,
         settings,
         store: methodStore,
+        signupJa4,
         resolve,
         create,
         // A live read, bounded to one authority call and no database connection: the device
@@ -346,7 +348,6 @@ export function oauthService(
         fetcher: options.metadataFetcher,
         now: Date.now,
         failures: metadataFailures,
-        inFlight: metadataFetches,
         budget: metadataBudget,
         fetchRetryAfter: address => anonymousWriteRetryAfter(address, 'client_metadata_fetch'),
       }),

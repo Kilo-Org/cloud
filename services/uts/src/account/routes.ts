@@ -22,6 +22,11 @@ import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { credentialScopeCheck } from '../scopes/policy';
+import {
+  admitsSandboxV1Issuance,
+  isSandboxV1CredentialScope,
+  NO_SANDBOX_V1_CALLERS,
+} from '../scopes/sandbox-v1';
 import { type AccessTokenKeys, type AccountCaller, checkAccountBearer } from './bearer';
 import {
   accountError,
@@ -135,8 +140,12 @@ async function readJson<Schema extends z.ZodType>(
     : invalid('the body does not match the request schema');
 }
 
-function scopeRefusal(scope: string, orgId: string | null): Response | null {
-  const check = credentialScopeCheck(scope, orgId);
+function scopeRefusal(
+  scope: string,
+  orgId: string | null,
+  kind: 'pat' | 'bot_key'
+): Response | null {
+  const check = credentialScopeCheck(scope, orgId, kind);
   switch (check.status) {
     case 'allowed':
       return null;
@@ -148,6 +157,8 @@ function scopeRefusal(scope: string, orgId: string | null): Response | null {
         400,
         'this scope cannot be held by a long-lived credential'
       );
+    case 'not_bot_key_eligible':
+      return accountError('invalid_scope', 400, 'an organization bot key cannot hold this scope');
     case 'org_required':
       return accountError(
         'invalid_request',
@@ -201,8 +212,26 @@ async function createPat(request: Request, caller: AccountCaller, deps: AccountD
   if (orgId !== caller.orgId) {
     return accountError('org_mismatch', 403, 'the token is bound to another organization');
   }
-  const refusal = scopeRefusal(scope, orgId);
+  const refusal = scopeRefusal(scope, orgId, 'pat');
   if (refusal !== null) return refusal;
+  // The `/v1` sandbox credentials are handed out only to a caller the rollout names, so a direct
+  // UTS or CLI mint cannot open sandbox compute before the Worker serves it.
+  if (
+    isSandboxV1CredentialScope(scope) &&
+    !admitsSandboxV1Issuance(
+      deps.config.sandboxV1EnabledIds ?? NO_SANDBOX_V1_CALLERS,
+      caller.accountId,
+      orgId
+    )
+  ) {
+    console.error(
+      JSON.stringify({
+        event: 'uts.account.sandbox_pat_refused',
+        reason: 'sandbox_v1_not_enabled',
+      })
+    );
+    return accountError('access_denied', 403, 'the sandbox API is not enabled for this account');
+  }
   const credential = await newCredential('pat');
   const result = await deps.account(store =>
     store.createPat({
@@ -260,7 +289,7 @@ async function createBotKey(
   const body = await readJson(request, CreateBotKeyRequestSchema);
   if (body.status === 'invalid') return body.response;
   const { name, scope } = body.value;
-  const refusal = scopeRefusal(scope, orgId);
+  const refusal = scopeRefusal(scope, orgId, 'bot_key');
   if (refusal !== null) return refusal;
   const credential = await newCredential('bot_key');
   const result = await deps.account(store =>

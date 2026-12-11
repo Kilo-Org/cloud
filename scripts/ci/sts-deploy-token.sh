@@ -8,8 +8,7 @@
 #   sts-deploy-token.sh revoke <id>   revokes the token with that id
 #
 # STS_ENVIRONMENT names the STS that holds the job's policy: `production`
-# (https://sts.kiloapps.io) or `staging` (https://sts-staging.kiloapps.io). It is both the OIDC
-# audience and the host every request goes to.
+# (https://sts.kiloapps.io). It is both the OIDC audience and the host every request goes to.
 #
 # Each call exchanges a fresh GitHub OIDC token (the job needs `permissions: id-token: write`).
 # STS_DEPLOY_SCRIPT names the one Worker this job deploys; the mint body then carries
@@ -18,9 +17,12 @@
 # requires it: without it the mint answers `denied` `script_not_allowed` and makes no token. A job
 # of a dedicated policy that maps no tags (o11y's `ci-deploy-o11y`) leaves it unset.
 # By default mint is one attempt, except that a rate-limited refusal (the hourly run-attempt cap)
-# with a retry time of at most 300 s is waited out once and retried once. The runtime publisher
-# uses STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT=1 to wait for a confirmed active-slot refusal to
-# clear. Needs bash, curl and jq.
+# with a retry time of at most 300 s (or STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS, 0..420 s, on
+# jobs with explicit headroom) is waited out once and retried once. Ambiguous 503 unavailable mint
+# answers are never retried because a creation may have reached Cloudflare. Revoke retries a
+# transient 503 unavailable refusal (at most 60 s) up to twice because revoke is idempotent. The
+# runtime publisher uses STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT=1 to wait for a confirmed
+# active-slot refusal to clear. Needs bash, curl and jq.
 #
 # Requests go over HTTPS. Only local tests can point STS and Cloudflare at the same HTTP stub;
 # the script refuses test mode inside GitHub Actions. The OIDC audience never changes.
@@ -28,15 +30,14 @@ set -euo pipefail
 
 case ${STS_ENVIRONMENT:-} in
   production) readonly AUDIENCE=https://sts.kiloapps.io ;;
-  staging) readonly AUDIENCE=https://sts-staging.kiloapps.io ;;
   *)
-    printf '::error::STS_ENVIRONMENT must be production or staging\n'
+    printf '::error::STS_ENVIRONMENT must be production\n'
     exit 1
     ;;
 esac
 readonly MINT_PATH=/v1/ci/cloudflare-deploy-token
 readonly REVOKE_PATH=/v1/ci/cloudflare-deploy-token/revoke
-# Both Kilo STS environments mint in this account (services/sts/wrangler.jsonc).
+# Kilo STS mints in this Cloudflare account (services/sts/wrangler.jsonc).
 readonly VERIFY_PATH=/accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/verify
 # Cloudflare's token id, for bash. The jq patterns end in \z: their $ also matches before a
 # final newline.
@@ -48,8 +49,11 @@ readonly ACTIVE_SLOT_WAIT_SECONDS=600
 readonly ACTIVE_SLOT_POLL_SECONDS=30
 # The hourly run-attempt cap frees a slot when enough earlier creations leave the trailing hour.
 # A refusal within this retry time is waited out once; STS's own answer stays the source of truth.
-readonly RATE_LIMIT_RETRY_AFTER_SECONDS=300
+readonly MAX_RATE_LIMIT_RETRY_AFTER_SECONDS=420
 readonly RATE_LIMIT_RETRY_MARGIN_SECONDS=5
+readonly UNAVAILABLE_RETRY_AFTER_SECONDS=60
+readonly UNAVAILABLE_RETRY_MARGIN_SECONDS=2
+readonly UNAVAILABLE_REVOKE_MAX_RETRIES=2
 readonly OIDC_TIMEOUT_SECONDS=30
 readonly STS_POST_TIMEOUT_SECONDS=60
 readonly MINT_ATTEMPT_SECONDS=$((OIDC_TIMEOUT_SECONDS + STS_POST_TIMEOUT_SECONDS))
@@ -62,6 +66,16 @@ fail() {
 usage() {
   fail "Usage: sts-deploy-token.sh mint | revoke <token id>"
 }
+
+if [[ -n ${STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS+x} ]]; then
+  if [[ ! $STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS =~ ^(0|[1-9][0-9]{0,2})$ ]] ||
+    (( STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS > MAX_RATE_LIMIT_RETRY_AFTER_SECONDS )); then
+    fail "STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS must be an integer in 0..$MAX_RATE_LIMIT_RETRY_AFTER_SECONDS"
+  fi
+  readonly RATE_LIMIT_RETRY_AFTER_SECONDS=$STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS
+else
+  readonly RATE_LIMIT_RETRY_AFTER_SECONDS=300
+fi
 
 if [[ ${STS_DEPLOY_TOKEN_TEST:-} == 1 ]]; then
   [[ ${GITHUB_ACTIONS:-} != true ]] || fail "STS_DEPLOY_TOKEN_TEST is for local tests only"
@@ -197,6 +211,14 @@ mint_with_active_slot_wait() {
   done
 }
 
+is_retryable_unavailable() {
+  [[ $HTTP_STATUS == 503 ]] && jq -e --argjson limit "$UNAVAILABLE_RETRY_AFTER_SECONDS" '
+    type == "object" and .status == "unavailable"
+    and .tokenId == null and .token == null
+    and (.retryAfterSeconds | type == "number" and . > 0 and floor == . and . <= $limit)
+  ' <<<"$BODY" >/dev/null
+}
+
 # A rate-limited refusal names when enough earlier run attempts leave the trailing hour. Waits that
 # time out once, with a margin, then mints once more through the normal path: a second refusal is
 # final. Longer retry times and every other refusal fail at once, unchanged.
@@ -247,7 +269,19 @@ mint() {
 revoke() {
   local token_id=$1
   [[ $token_id =~ $TOKEN_ID_PATTERN ]] || fail "Not a deploy token id; nothing was sent"
-  sts_post "$REVOKE_PATH" "{\"tokenId\":\"$token_id\"}"
+  local attempt=0 wait_seconds
+  while true; do
+    sts_post "$REVOKE_PATH" "{\"tokenId\":\"$token_id\"}"
+    if ! is_retryable_unavailable || (( attempt >= UNAVAILABLE_REVOKE_MAX_RETRIES )); then
+      break
+    fi
+    attempt=$((attempt + 1))
+    wait_seconds=$(printf '%s' "$BODY" |
+      jq -r --argjson margin "$UNAVAILABLE_RETRY_MARGIN_SECONDS" '.retryAfterSeconds + $margin')
+    printf 'STS deploy token revoke is unavailable; waiting %s s, then retrying (%s/%s)\n' \
+      "$wait_seconds" "$attempt" "$UNAVAILABLE_REVOKE_MAX_RETRIES"
+    sleep "$wait_seconds"
+  done
   if [[ $HTTP_STATUS != 200 ]] || ! printf '%s' "$BODY" | jq -e --arg id "$token_id" \
     '.status == "revoked" and .tokenId == $id' >/dev/null 2>&1; then
     refuse "STS did not revoke deploy token $token_id"

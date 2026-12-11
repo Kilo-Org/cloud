@@ -40,7 +40,7 @@ const misnamedEnv: Env = {
   UTS_MANAGER_AUTH_DO: {
     jurisdiction: () => misnamedEnv.UTS_MANAGER_AUTH_DO,
     getByName: (_name: string, options?: DurableObjectNamespaceGetDurableObjectOptions) =>
-      env.UTS_MANAGER_AUTH_DO.getByName('staging:manager-auth', options),
+      env.UTS_MANAGER_AUTH_DO.getByName('production:manager-auth', options),
   } as unknown as Env['UTS_MANAGER_AUTH_DO'],
 };
 
@@ -230,7 +230,6 @@ describe('manager config', () => {
         audience: 'https://eu.infisical.com/identities/35559137-4dbb-466e-9673-1d9ecd3d3ec5',
       },
     });
-    expect(MANAGER_IDENTITIES.staging.identityId).toBe('49efdbc2-f186-4ae0-ba06-941d4b311b21');
     expect(managerConfig({ ...config, managerBaseUrl: null })).toBeNull();
   });
 });

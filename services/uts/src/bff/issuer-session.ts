@@ -12,6 +12,34 @@ import { byteaParameter } from './session-queries';
  */
 export type SelectedOrganizationSession = { organizationId: string; requireSso: boolean };
 
+/**
+ * Renews a live session the reader has not seen for five minutes. The predicates keep a session
+ * revived only while it is still active and unexpired, so a concurrent revocation is never
+ * overwritten by a renewal read before it.
+ */
+export async function touchLiveSession(
+  tx: UtsDb,
+  session: { id: string; refresh: boolean }
+): Promise<void> {
+  if (!session.refresh) return;
+  const b = browserSessions;
+  await tx
+    .update(b)
+    .set({
+      lastSeenAt: sql`now()`,
+      idleExpiresAt: sql`least(${b.expiresAt}, now() + interval '14 days')`,
+    })
+    .where(
+      and(
+        eq(b.id, session.id),
+        eq(b.status, 'active'),
+        gt(b.expiresAt, sql`now()`),
+        gt(b.idleExpiresAt, sql`now()`),
+        lt(b.lastSeenAt, sql`now() - interval '5 minutes'`)
+      )
+    );
+}
+
 export async function readIssuerBrowserSession(
   tx: UtsDb,
   tokenHash: Uint8Array,
@@ -57,6 +85,7 @@ export async function readIssuerBrowserSession(
     .select({
       sessionId: browserSessions.id,
       accountId: browserSessions.accountId,
+      primaryEmail: accounts.primaryEmail,
       authTime: browserSessions.authTime,
       amr: browserSessions.amr,
       ssoConnectionId: browserSessions.ssoConnectionId,
@@ -68,20 +97,7 @@ export async function readIssuerBrowserSession(
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
     .where(and(match, eq(accounts.status, 'active')));
   if (!live) return null;
-  if (live.refresh) {
-    await tx
-      .update(browserSessions)
-      .set({
-        lastSeenAt: sql`now()`,
-        idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + interval '14 days')`,
-      })
-      .where(
-        and(
-          eq(browserSessions.id, live.sessionId),
-          lt(browserSessions.lastSeenAt, sql`now() - interval '5 minutes'`)
-        )
-      );
-  }
+  await touchLiveSession(tx, { id: live.sessionId, refresh: live.refresh });
   const authTime = new Date(live.authTime);
   if (selected !== undefined) {
     const requirement = selectedOrgSsoRequirement(authority);
@@ -102,6 +118,7 @@ export async function readIssuerBrowserSession(
   return {
     sessionId: live.sessionId,
     accountId: live.accountId,
+    primaryEmail: live.primaryEmail,
     authTime,
     amr: live.amr,
     hasHandle: live.hasHandle,

@@ -19,6 +19,7 @@ import {
   UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_DEVICE_REVOKE_PATH,
+  UTS_DEVICE_LIST_PATH,
   UTS_RESOURCE_ORIGINS,
   UTS_TICKET_LIFETIME_SECONDS,
   UtsScopeSchema,
@@ -53,7 +54,7 @@ import type { HandleInput } from './store';
 
 /**
  * The browser-session API of the web BFF (design 5.3, 5.5): `read`, `token`, `end` and `end-all`
- * under `/account/browser-sessions/`, and `/account/devices/revoke`. Each is a form POST with the
+ * under `/account/browser-sessions/`, and `/account/devices/{list,revoke}`. Each is a form POST with the
  * `kilo-web` client assertion for its exact URL and the session handle, and runs one SQL statement,
  * which also records the assertion's `jti`. A handle is counted against its per-isolate allowance
  * before the statement (src/bff/limits.ts). The revoking calls answer 200 only once a feed object
@@ -69,6 +70,7 @@ const BROWSER_SESSION_PATHS = [
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_DEVICE_REVOKE_PATH,
+  UTS_DEVICE_LIST_PATH,
 ] as const;
 type BrowserSessionPath = (typeof BROWSER_SESSION_PATHS)[number];
 
@@ -410,6 +412,11 @@ async function serve(
       );
       if (result.outcome !== 'ended') return refusal(result.outcome);
       return await afterPublish(deps, result.feedEntries, { status: 'ended' });
+    }
+    case UTS_DEVICE_LIST_PATH: {
+      const result = await deps.sessions(sessions => sessions.listDevices(input));
+      if (result.outcome !== 'listed') return refusal(result.outcome);
+      return jsonResponse({ devices: result.devices }, 200);
     }
   }
 }

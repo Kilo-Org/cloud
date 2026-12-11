@@ -46,6 +46,8 @@ const request: RequestLogDetails['request'] = {
 };
 
 const directByokDetails: RequestLogDetails = {
+  upstream_id: 'msg_bdrk_01HKb7Wq4vR2nLx9sT3eYfPz',
+  gateway_region: 'fra1',
   request,
   metadata: {
     status: 'available',
@@ -188,6 +190,8 @@ const directByokDetails: RequestLogDetails = {
 };
 
 const promotionalModelDetails: RequestLogDetails = {
+  upstream_id: null,
+  gateway_region: null,
   request: {
     ...request,
     model: 'acme/coder-free',
@@ -221,6 +225,8 @@ const promotionalModelDetails: RequestLogDetails = {
 };
 
 const kiloGatewayDetails: RequestLogDetails = {
+  upstream_id: null,
+  gateway_region: 'sfo1',
   request: {
     ...request,
     requested_model: 'kilo-auto/efficient',
@@ -263,6 +269,8 @@ const kiloGatewayDetails: RequestLogDetails = {
 };
 
 const autoRoutingBenchmarkDetails: RequestLogDetails = {
+  upstream_id: null,
+  gateway_region: null,
   request: {
     ...request,
     model: 'google/gemini-4-hydrogen',
@@ -305,6 +313,8 @@ const autoRoutingBenchmarkDetails: RequestLogDetails = {
 };
 
 const chatGptTurnedOffDetails: RequestLogDetails = {
+  upstream_id: null,
+  gateway_region: null,
   request: {
     ...request,
     model: 'gpt-5.2',
@@ -351,6 +361,8 @@ const chatGptTurnedOffDetails: RequestLogDetails = {
 };
 
 const byokFailoverDetails: RequestLogDetails = {
+  upstream_id: null,
+  gateway_region: null,
   request: {
     ...request,
     model: 'openai/gpt-5.2',
@@ -438,6 +450,8 @@ const byokFailoverDetails: RequestLogDetails = {
 };
 
 const kiloCreditsFallbackDetails: RequestLogDetails = {
+  upstream_id: null,
+  gateway_region: null,
   request: {
     ...request,
     model: 'gpt-5.2',
@@ -490,6 +504,8 @@ const kiloCreditsFallbackDetails: RequestLogDetails = {
 };
 
 const kiloCreditsFallbackAutoModelDetails: RequestLogDetails = {
+  upstream_id: null,
+  gateway_region: null,
   request: {
     ...request,
     model: 'gpt-5.2',
@@ -544,6 +560,8 @@ const kiloCreditsFallbackAutoModelDetails: RequestLogDetails = {
 };
 
 const kiloCreditsFallbackRefusedDetails: RequestLogDetails = {
+  upstream_id: null,
+  gateway_region: null,
   request: {
     ...request,
     model: 'openai/gpt-5.2',
@@ -583,6 +601,8 @@ const kiloCreditsFallbackRefusedDetails: RequestLogDetails = {
 };
 
 const kiloCreditsUpstreamFallbackDetails: RequestLogDetails = {
+  upstream_id: null,
+  gateway_region: null,
   request: {
     ...request,
     model: 'openai/gpt-5.2',
@@ -713,6 +733,8 @@ const enkryptBlockedRouting: Routing = {
 };
 
 const enkryptBlockedDetails: RequestLogDetails = {
+  upstream_id: null,
+  gateway_region: null,
   request: {
     ...request,
     model: 'anthropic/claude-haiku-5.5',
@@ -1117,6 +1139,8 @@ export const EnkryptBlockStoppedScan: Story = {
 };
 
 const enkryptFailedOpenDetails: RequestLogDetails = {
+  upstream_id: null,
+  gateway_region: null,
   request: { ...enkryptBlockedDetails.request, status_code: 200, finish_reason: 'stop' },
   metadata: {
     status: 'available',

@@ -41,7 +41,7 @@ import type { SignerAccess } from './token/mint';
  * Wrangler command but `dev`, so no deploy or version upload can bundle it, and `test/repo` fails
  * any other config that runs it. Each part also
  * stays off unless `UTS_ENVIRONMENT` is `development`, and a token minted here names the
- * development issuer, which no staging or production verifier accepts.
+ * development issuer, which no production verifier accepts.
  *
  * * `POST /__dev/sign` signs a caller-supplied claim set through the signer the grant picks.
  * * `POST /__dev/feed/stop` makes one feed object fail every call for a number of seconds

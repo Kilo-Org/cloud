@@ -157,9 +157,9 @@ test('both workflows run on main of the canonical repository with read-only perm
   );
 });
 
-test('watches the STS script names that services/sts/wrangler.jsonc deploys', () => {
+test('watches the live production STS script and the retired sts-staging name', () => {
   assert.match(stsConfig, /^ {2}"name": "sts",$/m);
-  assert.match(stsConfig, /"name": "sts-staging",/);
+  assert.doesNotMatch(stsConfig, /"name": "sts-staging",/);
   assert.deepEqual(STS_SCRIPTS, { production: 'sts', staging: 'sts-staging' });
 });
 

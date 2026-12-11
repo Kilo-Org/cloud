@@ -3,6 +3,7 @@ import {
   SESSION_INGEST_RUNTIME_PARENT_KINDS,
   SessionIngestRootSessionIdSchema,
   UtsEnvironmentSchema,
+  UTS_SIGNUP_JA4_DIGEST_RE,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { FeedEntriesSchema } from '../revocation/entries';
@@ -212,7 +213,7 @@ export const RefreshGrantRowSchema = z.strictObject({
   /** The app grant a widget grant was exchanged from (migration 0024); null for any other grant. */
   parent_grant_id: uuid.nullable(),
   /** The environment a widget grant's audit rows name (migration 0024); null for any other grant. */
-  audit_environment: z.enum(['development', 'staging', 'production']).nullable(),
+  audit_environment: UtsEnvironmentSchema.nullable(),
   /** The widget grant's issuer revision, allocated at insert (migration 0041). */
   widget_revision: z.bigint().nullable(),
   selected_sso_connection: z.string().nullable(),
@@ -414,6 +415,17 @@ export const SignInFlowRowSchema = z.strictObject({
   app_organization_id: uuid.nullable(),
 });
 
+const signupJa4Digest = z.string().regex(UTS_SIGNUP_JA4_DIGEST_RE);
+
+const SignInSignupJa4RowSchema = z.strictObject({
+  tx_hash: sha256,
+  ja4: signupJa4Digest,
+  binder_hash: sha256.nullable(),
+  created_at: timestamp,
+  expires_at: timestamp,
+  bound_at: timestamp.nullable(),
+});
+
 export const SignInPendingSignUpRowSchema = z.strictObject({
   id: uuid,
   admission_id: uuid,
@@ -432,6 +444,7 @@ export const SignInPendingSignUpRowSchema = z.strictObject({
   created_at: timestamp,
   expires_at: timestamp,
   consumed_at: timestamp.nullable(),
+  vercel_ja4: signupJa4Digest.nullable(),
 });
 
 export const AccountUserCodeFailureRowSchema = z.strictObject({
@@ -826,6 +839,7 @@ export const IDENTITY_STORE_TABLES = {
   }),
   webauthn_challenges: WebauthnChallengeRowSchema,
   sign_in_flows: SignInFlowRowSchema,
+  sign_in_signup_ja4: SignInSignupJa4RowSchema,
   sign_in_pending_signups: SignInPendingSignUpRowSchema,
   account_user_code_failures: AccountUserCodeFailureRowSchema,
   network_user_code_failures: NetworkUserCodeFailureRowSchema,
@@ -931,7 +945,7 @@ export const IDENTITY_STORE_TABLES = {
     operation_id: uuid,
   }),
   web_authority_readiness: z.strictObject({
-    environment: z.enum(['development', 'staging', 'production']),
+    environment: UtsEnvironmentSchema,
     fresh_until: timestamp,
     generation: z.bigint(),
   }),

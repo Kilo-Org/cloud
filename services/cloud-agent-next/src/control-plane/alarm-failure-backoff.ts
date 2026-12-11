@@ -35,6 +35,7 @@ export const SESSION_ALARM_OBLIGATIONS = {
   messageBackstops: 'message-backstops',
   transportRecovery: 'transport-recovery',
   cloudWakeups: 'cloud-wakeups',
+  backgroundActivity: 'background-activity',
   pruneEvents: 'prune-events',
 } as const;
 

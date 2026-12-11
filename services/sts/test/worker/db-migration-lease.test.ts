@@ -56,13 +56,13 @@ const authority: MintAuthority = {
   policies: loadPolicies({
     'ci-db-migrate-app-test.yaml': `
 workload: ci-db-migrate-app-test
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/cloud
   repositoryId: '1145038391'
   repositoryOwnerId: '201822503'
-  environment: staging
+  environment: development
   refs: [refs/heads/main]
   jobWorkflowRefs: [${TEST_APP_WF}]
   events: [workflow_dispatch]
@@ -76,7 +76,7 @@ dynamic:
 `,
     'ci-db-migrate-uts-test.yaml': `
 workload: ci-db-migrate-uts-test
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/cloud
@@ -96,13 +96,13 @@ dynamic:
 `,
     'ci-no-db-lease.yaml': `
 workload: ci-no-db-lease
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/cloud
   repositoryId: '1145038391'
   repositoryOwnerId: '201822503'
-  environment: staging
+  environment: development
   refs: [refs/heads/main]
   jobWorkflowRefs: [${OTHER_WF}]
   events: [push]
@@ -110,13 +110,13 @@ secrets: []
 `,
     'ci-prod-operator-read-test.yaml': `
 workload: ci-prod-operator-read-test
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/cloud
   repositoryId: '1145038391'
   repositoryOwnerId: '201822503'
-  environment: staging-operator-scripts-read
+  environment: development-operator-scripts-read
   refs: [refs/heads/main]
   jobWorkflowRefs: [${OPERATOR_WF}]
   events: [workflow_dispatch]
@@ -132,13 +132,13 @@ dynamic:
 `,
     'ci-prod-operator-write-test.yaml': `
 workload: ci-prod-operator-write-test
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/cloud
   repositoryId: '1145038391'
   repositoryOwnerId: '201822503'
-  environment: staging-operator-scripts-write
+  environment: development-operator-scripts-write
   refs: [refs/heads/main]
   jobWorkflowRefs: [${OPERATOR_WF}]
   events: [workflow_dispatch]
@@ -154,13 +154,13 @@ dynamic:
 `,
     'ci-prod-operator-clamp-test.yaml': `
 workload: ci-prod-operator-clamp-test
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/cloud
   repositoryId: '1145038391'
   repositoryOwnerId: '201822503'
-  environment: staging-operator-scripts-clamp
+  environment: development-operator-scripts-clamp
   refs: [refs/heads/main]
   jobWorkflowRefs: [${OPERATOR_WF}]
   events: [workflow_dispatch]
@@ -178,7 +178,7 @@ dynamic:
 };
 
 function makeClaims(overrides: Record<string, string> = {}): Record<string, string> {
-  const environment = overrides.environment ?? 'staging';
+  const environment = overrides.environment ?? 'development';
   return {
     sub: `repo:Kilo-Org@201822503/cloud@1145038391:environment:${environment}`,
     repository: 'Kilo-Org/cloud',
@@ -384,13 +384,13 @@ describe('db-migration-lease policy validation', () => {
       loadPolicies({
         'ci-bad-ref.yaml': `
 workload: ci-bad-ref
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/cloud
   repositoryId: '1145038391'
   repositoryOwnerId: '201822503'
-  environment: staging
+  environment: development
   refs: [refs/heads/feature]
   jobWorkflowRefs: [${WORKFLOWS}/deploy-workers.yml@refs/heads/feature]
   events: [workflow_dispatch]
@@ -483,7 +483,7 @@ secrets: [${DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET}]
           events: ['workflow_dispatch'],
         },
       });
-      expect(policyIndex.get('staging', workload)).toBeNull();
+      expect(policyIndex.get('development', workload)).toBeNull();
     }
   });
 
@@ -677,7 +677,7 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
 
   it('issues a read-only operator lease with a bounded statement timeout and revokes it', async () => {
     const claims = makeClaims({
-      environment: 'staging-operator-scripts-read',
+      environment: 'development-operator-scripts-read',
       job_workflow_ref: OPERATOR_WF,
       workflow_ref: OPERATOR_WF,
     });
@@ -736,7 +736,7 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
 
   it('issues a DML operator lease and clamps the requested timeout to the policy maximum', async () => {
     const writeClaims = makeClaims({
-      environment: 'staging-operator-scripts-write',
+      environment: 'development-operator-scripts-write',
       job_workflow_ref: OPERATOR_WF,
       workflow_ref: OPERATOR_WF,
     });
@@ -753,7 +753,7 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     expect(fakePg.created[0]).toMatchObject({ target: 'app-dml', statementTimeoutMs: 900000 });
 
     const clampClaims = makeClaims({
-      environment: 'staging-operator-scripts-clamp',
+      environment: 'development-operator-scripts-clamp',
       job_workflow_ref: OPERATOR_WF,
       workflow_ref: OPERATOR_WF,
       run_id: '123450',
@@ -776,7 +776,7 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
       STS_DB_MIGRATION_LEASE_HTTP_PATH,
       { target: 'app-readonly' },
       makeClaims({
-        environment: 'staging-operator-scripts-clamp',
+        environment: 'development-operator-scripts-clamp',
         job_workflow_ref: OPERATOR_WF,
         workflow_ref: OPERATOR_WF,
         run_id: '123451',
@@ -805,7 +805,7 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
         STS_DB_MIGRATION_LEASE_HTTP_PATH,
         { target: 'app-readonly', statementTimeoutMs },
         makeClaims({
-          environment: 'staging-operator-scripts-read',
+          environment: 'development-operator-scripts-read',
           job_workflow_ref: OPERATOR_WF,
           workflow_ref: OPERATOR_WF,
         })

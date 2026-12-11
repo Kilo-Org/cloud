@@ -149,7 +149,6 @@ function exchange(
     redirect?: string;
     challenge?: string;
     recovery?: WebCodeInput['recovery'];
-    inspect?: true;
   } = {}
 ) {
   return sessions.exchangeCode({
@@ -163,7 +162,6 @@ function exchange(
     scopes: null,
     resources: null,
     ...(overrides.recovery === undefined ? {} : { recovery: overrides.recovery }),
-    ...(overrides.inspect === undefined ? {} : { inspect: overrides.inspect }),
   });
 }
 
@@ -491,25 +489,6 @@ async function grantStatus(grantId: string): Promise<string> {
 }
 
 describe('kilo-web code exchange', () => {
-  it('inspects a code without consuming it or rotating an active handle', async () => {
-    const prior = await webSession();
-    const code = await issueWebCode(prior.accountId, prior.sessionId);
-    const replacement = token();
-    expect(await exchange(code, replacement, { inspect: true, challenge: token() })).toEqual({
-      outcome: 'invalid_grant',
-    });
-    expect(await exchange(code, replacement, { inspect: true })).toEqual({
-      outcome: 'inspected',
-      subject: prior.accountId,
-    });
-    expect(await sessions.read(handleInput(prior.handle))).toMatchObject({ outcome: 'active' });
-    expect(await sessions.read(handleInput(replacement))).toMatchObject({
-      outcome: 'invalid_session',
-    });
-    expect(await exchange(code, replacement)).toMatchObject({ outcome: 'issued' });
-    expect(await sessions.read(handleInput(replacement))).toMatchObject({ outcome: 'active' });
-  });
-
   it('audits the scope lifetime separately from the cap on a code exchange near expiry', async () => {
     const accountId = await insertAccount(owner);
     const sessionId = await insertBrowserSession(owner, accountId);
@@ -1781,6 +1760,122 @@ describe('end, end-all and device revoke', () => {
     expect(repeat.feedEntries.map(entry => entry.id).sort()).toEqual(
       [app.grantId, widgetId].sort()
     );
+  });
+
+  it('lists only active root device grants of the caller, and omits revoked, expired, child and foreign grants', async () => {
+    const { accountId, handle } = await webSession();
+    const cli = await firstPartyGrant(accountId, 'desktop');
+    const mobile = await firstPartyGrant(accountId, 'mobile');
+    const revokedGrant = await firstPartyGrant(accountId, 'desktop');
+    const expiredGrant = await firstPartyGrant(accountId, 'desktop');
+    const foreign = await firstPartyGrant(await insertAccount(owner), 'desktop');
+    await owner.query(
+      `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out'
+       WHERE id = $1`,
+      [revokedGrant.grantId]
+    );
+    await owner.query(
+      `UPDATE uts.refresh_grants SET idle_expires_at = now() - interval '1 second' WHERE id = $1`,
+      [expiredGrant.grantId]
+    );
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (account_id, device_session_id, client_id, client_class,
+         token_hash, dpop_jkt, allowed_scopes, idle_expires_at, expires_at, parent_grant_id,
+         audit_environment)
+       VALUES ($1, $2, 'kilo-mobile', 'mobile', $3, $4, '{kilo-api:home-widget.use}',
+         now() + interval '1 day', now() + interval '1 day', $5, 'development')`,
+      [accountId, mobile.deviceSessionId, randomBytes(32), randomBytes(32), mobile.grantId]
+    );
+
+    const firstInput = handleInput(handle);
+    const listed = await sessions.listDevices(firstInput);
+    if (listed.outcome !== 'listed') throw new Error(`answered ${listed.outcome}`);
+    expect(listed.devices.map(d => d.sid).sort()).toEqual([cli.grantId, mobile.grantId].sort());
+    for (const device of listed.devices) {
+      expect(device.device_label.length).toBeGreaterThan(0);
+      expect(device.platform.length).toBeGreaterThan(0);
+      expect(device.org).toBeNull();
+      expect(device.expires_at).toBeGreaterThan(device.last_used_at);
+    }
+    // signed_in_at reflects device_sessions.created_at rather than an older inherited auth_time.
+    await owner.query(
+      `UPDATE uts.device_sessions SET auth_time = created_at - interval '5 days' WHERE id = $1`,
+      [cli.deviceSessionId]
+    );
+    const dated = await sessions.listDevices(handleInput(handle));
+    if (dated.outcome !== 'listed') throw new Error(`answered ${dated.outcome}`);
+    const cliRow = dated.devices.find(d => d.sid === cli.grantId);
+    const {
+      rows: [dsTimes],
+    } = await owner.query<{ created_sec: number; auth_sec: number }>(
+      `SELECT floor(extract(epoch from created_at))::int AS created_sec,
+              floor(extract(epoch from auth_time))::int AS auth_sec
+       FROM uts.device_sessions WHERE id = $1`,
+      [cli.deviceSessionId]
+    );
+    expect(cliRow?.signed_in_at).toBe(dsTimes.created_sec);
+    expect(cliRow?.signed_in_at).not.toBe(dsTimes.auth_sec);
+
+    // A revoked device session whose root grant row is still marked active is omitted as dead.
+    const deadDeviceSession = await firstPartyGrant(accountId, 'desktop');
+    await owner.query(
+      `UPDATE uts.device_sessions
+       SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = $1`,
+      [deadDeviceSession.deviceSessionId]
+    );
+    const withoutDeadDevice = await sessions.listDevices(handleInput(handle));
+    if (withoutDeadDevice.outcome !== 'listed')
+      throw new Error(`answered ${withoutDeadDevice.outcome}`);
+    expect(withoutDeadDevice.devices.map(d => d.sid).sort()).toEqual(
+      [cli.grantId, mobile.grantId].sort()
+    );
+
+    // Replayed assertion jti is refused.
+    expect(await sessions.listDevices(firstInput)).toEqual({ outcome: 'assertion_replay' });
+
+    // A prepared authority hold masks the active account as retryable temporarily_unavailable for both list and revoke.
+    const held = await prepareCredentialRemoval(accountId);
+    expect(await sessions.listDevices(handleInput(handle))).toEqual({
+      outcome: 'temporarily_unavailable',
+    });
+    expect(await sessions.revokeDevice({ ...handleInput(handle), sid: cli.grantId })).toEqual({
+      outcome: 'temporarily_unavailable',
+    });
+    await abortCredentialRemoval(accountId, held);
+
+    // A subject revocation feed row rejects an active browser session handle.
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+       VALUES ('subject', $1, now(), now() + interval '20 minutes')`,
+      [accountId]
+    );
+    expect(await sessions.listDevices(handleInput(handle))).toEqual({ outcome: 'invalid_session' });
+    await owner.query(`DELETE FROM uts.revocations WHERE kind = 'subject' AND subject_id = $1`, [
+      accountId,
+    ]);
+
+    // Revoking a listed grant omits it from the next list without affecting siblings or foreign grants.
+    expect(await sessions.revokeDevice({ ...handleInput(handle), sid: cli.grantId })).toMatchObject(
+      { outcome: 'ended' }
+    );
+    const afterRevoke = await sessions.listDevices(handleInput(handle));
+    if (afterRevoke.outcome !== 'listed') throw new Error(`answered ${afterRevoke.outcome}`);
+    expect(afterRevoke.devices.map(d => d.sid)).toEqual([mobile.grantId]);
+    expect(await grantStatus(foreign.grantId)).toBe('active');
+
+    // An ended browser session refuses to list devices.
+    await sessions.end(handleInput(handle));
+    expect(await sessions.listDevices(handleInput(handle))).toEqual({ outcome: 'invalid_session' });
+
+    // The durable accounts.revoked_before cutoff rejects an active row even with no feed row present.
+    const fenced = await webSession();
+    await owner.query(`UPDATE uts.accounts SET revoked_before = now() WHERE id = $1`, [
+      fenced.accountId,
+    ]);
+    expect(await sessions.listDevices(handleInput(fenced.handle))).toEqual({
+      outcome: 'invalid_session',
+    });
   });
 
   it('keeps an ended session ended and its handle fixed', async () => {

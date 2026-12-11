@@ -25,7 +25,11 @@ import { authMiddleware, type AuthContext } from '../auth';
 import { POST_AS_USER_STS } from '../auth-internal';
 import { KiloChatService } from '../index';
 import { bootstrapConversationForTest, unwrap } from './helpers';
-import { serviceClaims, signToken as signAccessToken, testSigner } from './sts-token-fixture';
+import {
+  serviceClaims,
+  signToken as signAccessToken,
+  testSigner,
+} from '@kilocode/sts-contracts/testing';
 
 type MockEnv = {
   STS: Env['STS'];
@@ -452,7 +456,7 @@ describe('UTS bearer on the chat routes', () => {
     ['a delegated actor', { act: { sub: 'sandbox-1' } }, 403],
     ['an unregistered scope of this audience', { scope: 'kilo-chat:badges.read' }, 403],
     ['a combined scope', { scope: `${CHAT} kilo-chat:badges.read` }, 401],
-    ['the wrong environment', { env: 'staging' }, 401],
+    ['the wrong environment', { env: 'production' }, 401],
     ['an expired token', { iat: 1, exp: 2 }, 401],
     ['the mobile client', { client_id: 'kilo-mobile' }, 403],
     ['no session', { sid: undefined }, 401],
@@ -513,7 +517,7 @@ describe('UTS bearer on the chat routes', () => {
         ...POST_AS_USER_STS,
         issuer: LOCAL_STS_ISSUER,
         workload: 'web',
-        environment: 'staging',
+        environment: 'development',
       })
     );
     const token = await signAccessToken(await testSigner(), claims);

@@ -159,41 +159,6 @@ export async function refreshThirdParty(
   input: ThirdPartyRefreshInput,
   authority: OrgAuthorityAnswer | null
 ): Promise<ThirdPartyRefreshResult> {
-  const [selected] = await tx
-    .select({
-      id: thirdPartyGrantFamilies.id,
-      accountId: thirdPartyGrantFamilies.accountId,
-      orgId: thirdPartyGrantFamilies.orgId,
-    })
-    .from(thirdPartyRefreshTokens)
-    .innerJoin(
-      thirdPartyGrantFamilies,
-      eq(thirdPartyGrantFamilies.id, thirdPartyRefreshTokens.familyId)
-    )
-    .where(
-      and(
-        sql`${thirdPartyRefreshTokens.tokenHash} = ${input.tokenHash}`,
-        eq(thirdPartyGrantFamilies.clientId, input.clientId),
-        sql`${thirdPartyGrantFamilies.scopes} = ARRAY[${KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE}]::text[]`
-      )
-    )
-    .for('update');
-  if (selected) {
-    if (input.selectedMcpEnabled !== true) return { outcome: 'invalid_scope', feedEntries: [] };
-    if (
-      !(await selectedOrgMcpGrantIsCurrent(
-        tx,
-        authority,
-        selected.accountId,
-        selected.id,
-        input.clientId,
-        selected.orgId
-      ))
-    ) {
-      return { outcome: 'invalid_grant', feedEntries: [] };
-    }
-  }
-
   const grant = await readThirdPartyRefresh(tx, input.tokenHash, true);
   const refreshRef = base64url(input.tokenHash.subarray(0, 6));
   if (!grant) {
@@ -216,6 +181,28 @@ export async function refreshThirdParty(
       },
     });
     return { outcome: 'reuse_detected', feedEntries: await feedEntriesOfTransaction(tx) };
+  }
+  // The organization-pending MCP grant keeps its own checks before the generic liveness answer:
+  // a grant the caller did not enable, or whose selected organization changed, keeps its exact
+  // refusal even when the family has also ended.
+  if (
+    grant.clientId === input.clientId &&
+    grant.scopes.length === 1 &&
+    grant.scopes[0] === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+  ) {
+    if (input.selectedMcpEnabled !== true) return { outcome: 'invalid_scope', feedEntries: [] };
+    if (
+      !(await selectedOrgMcpGrantIsCurrent(
+        tx,
+        authority,
+        grant.accountId,
+        grant.id,
+        input.clientId,
+        grant.orgId
+      ))
+    ) {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    }
   }
   if (!grant.live || grant.clientId !== input.clientId)
     return { outcome: 'invalid_grant', feedEntries: [] };

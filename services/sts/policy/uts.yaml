@@ -1,12 +1,11 @@
-# The UTS mint Worker (services/uts/wrangler.jsonc: `uts`, and `uts-staging` in env.staging, each
-# binding STS as caller `uts`). Its sign-in, device grant, mail and attestation readers live in
+# The UTS mint Worker (services/uts/wrangler.jsonc: `uts`, binding STS as caller `uts`). Its
+# sign-in, device grant, mail and attestation readers live in
 # /workloads/uts (services/uts/src/secrets.ts); in production the five names that duplicate a Web
 # credential alias the one canonical /shared row instead of holding a second copy. The login
 # rotation job has its own policy; its credentials are never part of this bundle. The local config
 # binds no deployed STS.
 workload: uts
 environments:
-  - staging
   - production
 identity:
   kind: worker-binding
@@ -28,17 +27,7 @@ secrets:
   - ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY
   - CLIENT_GEO_HASH_KEY
 environmentGrants:
-  staging:
-    audiences:
-      - web
-    scopes:
-      - web:uts-sign-in.resolve
-      - web:uts-sign-in.create
-      - web:uts-sso.resolve
-      - web:uts-orgs.list
   production:
-    audiences:
-      - web
     scopes:
       - web:security-analysis.principal.resolve
       - web:work-grant-link.validate

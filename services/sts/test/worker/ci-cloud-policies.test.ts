@@ -17,7 +17,7 @@ const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';
 const MAIN = 'refs/heads/main';
 const CARVE_OUT_EVENTS = ['workflow_run', 'schedule', 'workflow_dispatch'];
 
-type StsEnvironment = 'production' | 'staging';
+type StsEnvironment = 'production' | 'development';
 
 type Expected = {
   workload: string;
@@ -543,7 +543,7 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
         throw new Error(`${expected.workload} is not served in ${expected.stsEnvironment}`);
       }
       expect(policy.identity.environment).toBe(expected.environment);
-      for (const other of ['production', 'staging'] as const) {
+      for (const other of ['production', 'development'] as const) {
         if (other !== expected.stsEnvironment) {
           expect(policyIndex.get(other, expected.workload)).toBeNull();
         }
@@ -809,7 +809,7 @@ ${overrides.extra ?? ''}`;
       ['another repository id', { repositoryId: '1395255492' }],
       ['no GitHub environment', { environment: null }],
       ['no secret', { secrets: '[]' }],
-      ['a token grant', { extra: "audiences: [web]\nscopes: ['web:sts.canary']" }],
+      ['a token grant', { extra: "scopes: ['web:sts.canary']" }],
       ['another repository owner id', { repositoryOwnerId: '1' }],
       [
         'an environment grant',

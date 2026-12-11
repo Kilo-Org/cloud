@@ -538,6 +538,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     now: number;
     limit: number;
     activeCursor?: string;
+    includeRejectedBy?: boolean;
   }): Promise<
     | {
         requests: SecretChangeRequestView[];
@@ -629,7 +630,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     return {
       requests: [...byId.values()]
         .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
-        .map(toView),
+        .map(row => toView(row, { includeRejectedBy: params.includeRejectedBy === true })),
       activeHasMore,
       activeCursor:
         activeHasMore && lastActive !== undefined
@@ -656,6 +657,10 @@ export class SecretCrudDO extends DurableObject<Env> {
     }
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
+    // A requester can never approve or reject their own request (matching `applyApproval`
+    // and `applyReject`), so refuse before issuing a passkey challenge that is doomed
+    // to fail at decision time.
+    if (row.requesterSub === params.approverSub) return { ok: false, reason: 'self_approval' };
     // A pending request takes either decision. An approved request awaiting its write can
     // still be rejected, which revokes the approval and releases the per-key lock.
     if (
@@ -813,6 +818,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     nonceHash: string;
     staffJti: string;
     now: number;
+    includeRejectedBy?: boolean;
   }): Promise<CrudDoResult> {
     if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
     // A removed super-admin cannot reject through a stale HTTP isolate's cached allowlist.
@@ -835,7 +841,10 @@ export class SecretCrudDO extends DurableObject<Env> {
         this.#save(result.row);
       }
     );
-    return { ok: true, request: toView(result.row) };
+    return {
+      ok: true,
+      request: toView(result.row, { includeRejectedBy: params.includeRejectedBy === true }),
+    };
   }
 
   async openSlot(params: {
@@ -865,7 +874,7 @@ export class SecretCrudDO extends DurableObject<Env> {
   async consumeSlot(params: {
     requestId: string;
     requesterSub: string;
-    slotTokenHash: string;
+    slotTokenHash?: string;
     protocolVersion?: 2;
     now: number;
   }): Promise<CrudDoResult> {

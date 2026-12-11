@@ -84,6 +84,12 @@ export async function answerWithAdmission(params: {
    */
   resolvedPayer?: ResolvedPayer;
   reply: ControlPlaneAnswerReply;
+  /**
+   * Runs only when the reply would become a new billable turn. A surface uses it to require the
+   * compute entitlement a billed turn needs, while a live answer stays available after the
+   * entitlement ends because it queues nothing.
+   */
+  beforeContinuation?: () => Promise<void>;
   deps?: AnswerAdmissionDeps;
 }): Promise<AnswerAdmissionOutcome> {
   const dispatch = await getSandboxSessionStub(
@@ -96,6 +102,7 @@ export async function answerWithAdmission(params: {
   if (dispatch === 'invalid') return { outcome: 'invalid' };
   if (dispatch === 'not_connected') return { outcome: 'not_pending' };
   if (dispatch.result === 'queue-full') return { outcome: 'queue-full' };
+  await params.beforeContinuation?.();
   const { authToken, utsWriteBearer, resolvedPayer, personalRuntimeControl } = params;
   if (personalRuntimeControl) {
     const balance = await validatePersonalRuntimeControlBalance(params.env, personalRuntimeControl);

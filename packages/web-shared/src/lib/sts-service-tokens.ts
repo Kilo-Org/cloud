@@ -6,9 +6,10 @@ import {
   type ServiceTokenRequest,
   type ServiceTokens,
 } from '@kilocode/service-token-client';
-import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { deploymentStsIdentity } from './sts-deployment-identity';
+import { localStsIssuerOf } from './sts-deployment';
 
 /**
  * The STS service tokens `apps/web` and `apps/ai-gateway` present to other Kilo services. One token
@@ -64,7 +65,7 @@ export function stsServiceTokenFrom(issuer: string, request: ServiceTokenRequest
  * (`sts-local-identity.ts`), so no other loopback port is a usable issuer.
  */
 export function localStsIssuer(): string | null {
-  return STS_URL === LOCAL_STS_ISSUER ? LOCAL_STS_ISSUER : null;
+  return localStsIssuerOf(STS_URL);
 }
 
 /** A `development` STS read without the loopback issuer its receiver verifies: never production. */
@@ -118,7 +119,7 @@ export async function stsServiceTokenWithin(
   options: StsServiceTokenWithinOptions = {}
 ): Promise<string> {
   const issuer =
-    issuerOrEnvironment === 'production' || issuerOrEnvironment === 'staging'
+    issuerOrEnvironment === 'production' || issuerOrEnvironment === 'development'
       ? STS_ISSUERS[issuerOrEnvironment]
       : issuerOrEnvironment;
   const { timeoutMs, signal } = options;

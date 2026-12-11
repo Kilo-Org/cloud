@@ -76,6 +76,11 @@ const AUTOMATIC_RETRY_TERMINAL_REASON_LIST = [
   'wrapper_failed',
   'delivery_failed',
   'session_import_failed',
+  // A hard-expired trial is an account state that can be restored without a code
+  // change. The recovery sweep reads the current entitlement before it restarts,
+  // so a review that failed for this cause is retried only once the organization
+  // can run again; a restart while it is still blocked spends no attempt.
+  'organization_unavailable',
   // An upstream refusal is incident-scoped: the same request has a real chance
   // of finishing once the incident clears. The reason covers a managed and an
   // unattributed refusal alike, and the attempt cap bounds how many runs a

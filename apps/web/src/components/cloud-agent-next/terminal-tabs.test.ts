@@ -168,6 +168,7 @@ jest.mock('./use-preview', () => ({
 jest.mock('./CloudAgentProvider', () => ({
   useManager: () => mockManager,
   useCloudAgent: () => ({}),
+  useUserWebConnection: () => null,
 }));
 jest.mock('./useWorktreeReview', () => ({
   useWorktreeReview: ({ onAccepted }: Parameters<typeof useWorktreeReview>[0]) => {

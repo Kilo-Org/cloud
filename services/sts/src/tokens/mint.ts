@@ -37,7 +37,6 @@ export type MintCaller = {
   workload: string;
   /** `worker-binding`, or the provider the token came from. */
   identity: string;
-  vercelTarget?: string;
   /** The attestation's `exp` in seconds; null for a worker binding, which has none. */
   attestationExp: number | null;
   /** Stable claims for a denial row (the provider, never the token). */
@@ -92,7 +91,7 @@ export async function serveMint(
   );
   if (oversized) return { status: 'invalid_request' };
 
-  const policy = authority.policies.get(config.environment, caller.workload, caller.vercelTarget);
+  const policy = authority.policies.get(config.environment, caller.workload);
   const expiring =
     caller.attestationExp !== null &&
     caller.attestationExp - Math.floor(Date.now() / 1000) < MIN_TOKEN_LIFETIME_SECONDS;

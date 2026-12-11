@@ -1,22 +1,26 @@
 import { type StsEnvironment, type WorkloadName } from '@kilocode/sts-contracts';
 import {
+  base64url,
   createRemoteJWKSet,
   customFetch,
   decodeJwt,
   errors,
   jwtVerify,
   type JWTPayload,
-  type RemoteJWKSet,
+  type JWTVerifyGetKey,
 } from 'jose';
 import { z } from 'zod';
-import { PROVIDER_FETCH_TIMEOUT_MS } from '../constants';
+import {
+  GCP_OIDC_ISSUER,
+  GCP_OIDC_JWKS_URL,
+  GCP_OIDC_MAX_LIFETIME_SECONDS,
+  PROVIDER_FETCH_TIMEOUT_MS,
+} from '../constants';
 import {
   JobWorkflowRefSchema,
   VERCEL_ISSUER_PREFIX,
   githubLegacySubject,
   githubSubject,
-  vercelEnvironmentKey,
-  vercelStsEnvironments,
   type GithubIdentity,
   type Policy,
   type PolicyIdentity,
@@ -28,7 +32,66 @@ const DiscoverySchema = z.object({
   jwks_uri: z.url(),
 });
 
-export type IdentityProvider = 'fly' | 'github' | 'vercel';
+const RsaPublicParameterSchema = z.string().regex(/^[A-Za-z0-9_-]+$/);
+
+const RSA_MIN_MODULUS_BYTES = 256;
+
+function hasUsableRsaModulus(n: string): boolean {
+  let modulus: Uint8Array;
+  try {
+    modulus = base64url.decode(n);
+  } catch {
+    return false;
+  }
+  // Ignore leading zeroes; exactly 256 bytes need the high bit for a 2048-bit modulus.
+  let significantBytes = modulus.length;
+  for (const byte of modulus) {
+    if (byte !== 0) {
+      return (
+        significantBytes > RSA_MIN_MODULUS_BYTES ||
+        (significantBytes === RSA_MIN_MODULUS_BYTES && byte >= 128)
+      );
+    }
+    significantBytes -= 1;
+  }
+  return false;
+}
+
+// Check every RSA entry before JOSE caches the response or looks up a caller's kid.
+const GoogleJwksSchema = z.object({
+  keys: z
+    .array(
+      z.object({
+        kty: z.literal('RSA'),
+        kid: z.string().min(1),
+        n: RsaPublicParameterSchema,
+        e: RsaPublicParameterSchema,
+        alg: z.string().min(1).optional(),
+        use: z.literal('sig').optional(),
+        key_ops: z.tuple([z.literal('verify')]).optional(),
+        ext: z.literal(true).optional(),
+        d: z.never().optional(),
+        p: z.never().optional(),
+        q: z.never().optional(),
+        dp: z.never().optional(),
+        dq: z.never().optional(),
+        qi: z.never().optional(),
+        oth: z.never().optional(),
+      })
+    )
+    .min(1)
+    .refine(keys => {
+      const kids = new Set<string>();
+      for (const { alg, kid, n } of keys) {
+        if (alg !== undefined && !ALGORITHMS.includes(alg)) continue;
+        if (kids.has(kid) || !hasUsableRsaModulus(n)) return false;
+        kids.add(kid);
+      }
+      return kids.size > 0;
+    }, 'Expected usable RSA signing keys with unique key IDs'),
+});
+
+export type IdentityProvider = 'fly' | 'github' | 'vercel' | 'gcp';
 export type DeniedReason = 'identity_rejected' | 'unknown_workload' | 'environment_mismatch';
 
 /**
@@ -47,8 +110,6 @@ export type VerifyOutcome =
       status: 'verified';
       workload: WorkloadName;
       provider: IdentityProvider;
-      /** Verified deployment target for a Vercel caller on staging STS. */
-      vercelTarget?: string;
       /** The provider token's own `exp` and `iat`, in seconds; a minted token never outlives it. */
       attestationExp: number;
       attestationIat: number;
@@ -65,13 +126,13 @@ const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const ALGORITHMS = ['RS256'];
 const CLOCK_TOLERANCE_SECONDS = 60;
 
-/**
- * Whether an attestation's `exp` has reached the clock tolerance `jwtVerify` allows: `jose` refuses
- * a claim when `exp <= now - tolerance`, so `now === exp + tolerance` is already expired. A route
- * that rechecks a verified token after an await refuses exactly when a new verification would fail.
- */
-export function attestationExpired(attestationExp: number, nowSeconds: number): boolean {
-  return nowSeconds >= attestationExp + CLOCK_TOLERANCE_SECONDS;
+/** Google requires `exp > now`; the other providers keep the verifier's clock tolerance. */
+export function attestationExpired(
+  provider: IdentityProvider,
+  attestationExp: number,
+  nowSeconds: number
+): boolean {
+  return nowSeconds >= attestationExp + (provider === 'gcp' ? 0 : CLOCK_TOLERANCE_SECONDS);
 }
 /** A Fly org slug or a Vercel team slug; Vercel's team id issuer form (`team_...`) is refused. */
 const ISSUER_SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -91,10 +152,14 @@ class ProviderUnavailableError extends Error {
   }
 }
 
-function providerJsonResponse(text: string): Response {
+function providerJsonResponse(text: string, schema?: z.ZodType): Response {
+  let body: unknown;
   try {
-    JSON.parse(text);
+    body = JSON.parse(text);
   } catch {
+    throw new ProviderUnavailableError();
+  }
+  if (schema !== undefined && !schema.safeParse(body).success) {
     throw new ProviderUnavailableError();
   }
   return new Response(text, { status: 200, headers: { 'content-type': 'application/json' } });
@@ -108,6 +173,8 @@ function issuerFor(identity: PolicyIdentity): string | null {
       return `${FLY_ISSUER_PREFIX}${identity.org}`;
     case 'github-oidc':
       return GITHUB_ISSUER;
+    case 'gcp-oidc':
+      return GCP_OIDC_ISSUER;
     case 'vercel-oidc':
       return `${VERCEL_ISSUER_PREFIX}${identity.teamSlug}`;
   }
@@ -142,7 +209,7 @@ function githubRun(payload: JWTPayload, jobWorkflowRef: string): GithubRun | nul
 }
 
 function isKnownProviderIssuer(issuer: string): boolean {
-  if (issuer === GITHUB_ISSUER) return true;
+  if (issuer === GITHUB_ISSUER || issuer === GCP_OIDC_ISSUER) return true;
   if (issuer.startsWith(VERCEL_ISSUER_PREFIX)) {
     return ISSUER_SLUG.test(issuer.slice(VERCEL_ISSUER_PREFIX.length));
   }
@@ -154,6 +221,7 @@ function isKnownProviderIssuer(issuer: string): boolean {
 /** Only called for an issuer some policy names, so anything else is a Fly org issuer. */
 function providerFor(issuer: string): IdentityProvider {
   if (issuer === GITHUB_ISSUER) return 'github';
+  if (issuer === GCP_OIDC_ISSUER) return 'gcp';
   return issuer.startsWith(VERCEL_ISSUER_PREFIX) ? 'vercel' : 'fly';
 }
 
@@ -173,6 +241,7 @@ const STABLE_CLAIMS: Record<IdentityProvider, readonly string[]> = {
   // Ids only: team and project names can be renamed and never authorize. `user_id` names the
   // person whose `vercel env pull` or `vercel dev` token was refused.
   vercel: ['owner_id', 'project_id', 'environment', 'custom_environment_id', 'user_id'],
+  gcp: [],
 };
 
 /** GitHub's default subject: a repository, then the job's environment, its ref, or a pull request. */
@@ -218,6 +287,8 @@ function providerId(provider: IdentityProvider, claims: Record<string, string>):
       return `fly:${claims.org_id ?? 'unknown'}/${claims.app_id ?? 'unknown'}`;
     case 'vercel':
       return `vercel:${claims.owner_id ?? 'unknown'}/${claims.project_id ?? 'unknown'}`;
+    case 'gcp':
+      return 'gcp';
   }
 }
 
@@ -235,21 +306,16 @@ function isConsistentVercelToken(payload: JWTPayload, teamSlug: string): boolean
 }
 
 /**
- * The policy entry a Vercel token's environment matches. A custom environment matches only by its
- * stable `custom_environment_id`, never by its slug.
+ * True when a Vercel token's environment is one the policy lists. A custom environment's token
+ * (one carrying `custom_environment_id`) never matches.
  */
-function listedVercelEnvironment(
+function isListedVercelEnvironment(
   payload: JWTPayload,
   listed: readonly VercelEnvironment[]
-): VercelEnvironment | null {
-  if (payload.custom_environment_id !== undefined) {
-    const id = claim(payload, 'custom_environment_id');
-    return (
-      listed.find(entry => typeof entry !== 'string' && entry.customEnvironmentId === id) ?? null
-    );
-  }
+): boolean {
+  if (payload.custom_environment_id !== undefined) return false;
   const environment = claim(payload, 'environment');
-  return listed.find(entry => entry === environment) ?? null;
+  return listed.some(entry => entry === environment);
 }
 
 /**
@@ -319,7 +385,7 @@ function isDependencyFailure(error: unknown): boolean {
  * needs a reload fetch for itself rather than share a pending fetch.
  */
 export class IdentityVerifier {
-  private readonly jwks = new Map<string, RemoteJWKSet>();
+  private readonly jwks = new Map<string, JWTVerifyGetKey>();
 
   constructor(
     private readonly options: {
@@ -331,7 +397,11 @@ export class IdentityVerifier {
     }
   ) {}
 
-  private async flyGithubFetch(url: string, init?: RequestInit): Promise<Response> {
+  private async providerFetch(
+    url: string,
+    init?: RequestInit,
+    schema?: z.ZodType
+  ): Promise<Response> {
     const timeout = AbortSignal.timeout(PROVIDER_FETCH_TIMEOUT_MS);
     const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
     let response: Response;
@@ -353,7 +423,7 @@ export class IdentityVerifier {
       // A body-stream failure after 200 headers is a provider fault, not a caller rejection.
       throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
     }
-    return providerJsonResponse(text);
+    return providerJsonResponse(text, schema);
   }
 
   private async vercelJwksResponse(url: string, init: RequestInit): Promise<Response> {
@@ -415,25 +485,52 @@ export class IdentityVerifier {
   }
 
   private async discoverJwks(issuer: string): Promise<string> {
-    const response = await this.flyGithubFetch(`${issuer}/.well-known/openid-configuration`);
+    const response = await this.providerFetch(`${issuer}/.well-known/openid-configuration`);
     const document = DiscoverySchema.safeParse(await response.json());
     if (!document.success || document.data.issuer !== issuer) throw new ProviderUnavailableError();
     return document.data.jwks_uri;
   }
 
-  private async jwksFor(issuer: string, provider: IdentityProvider): Promise<RemoteJWKSet> {
+  private async jwksFor(issuer: string, provider: IdentityProvider): Promise<JWTVerifyGetKey> {
     const existing = this.jwks.get(issuer);
     if (existing) return existing;
 
-    // The issuer already exactly matched policy. Vercel documents a team issuer's JWKS at this
-    // fixed HTTPS path; JOSE fetches it without following redirects. https://vercel.com/docs/oidc/api
+    // Vercel and Google use pinned key endpoints. JOSE's fetch does not follow redirects.
     const vercel = provider === 'vercel';
-    const url = vercel ? `${issuer}/.well-known/jwks` : await this.discoverJwks(issuer);
-    const created = createRemoteJWKSet(new URL(url), {
+    const url =
+      provider === 'gcp'
+        ? GCP_OIDC_JWKS_URL
+        : vercel
+          ? `${issuer}/.well-known/jwks`
+          : await this.discoverJwks(issuer);
+    const remote = createRemoteJWKSet(new URL(url), {
       timeoutDuration: PROVIDER_FETCH_TIMEOUT_MS,
       [customFetch]: (url, init) =>
-        vercel ? this.vercelJwksFetch(url, init) : this.flyGithubFetch(url, init),
+        vercel
+          ? this.vercelJwksFetch(url, init)
+          : this.providerFetch(url, init, provider === 'gcp' ? GoogleJwksSchema : undefined),
     });
+    // Only the resolver (not signature verification) sees key-import failures from the JWKS.
+    const created: JWTVerifyGetKey =
+      provider === 'gcp'
+        ? async (header, token) => {
+            try {
+              return await remote(header, token);
+            } catch (error) {
+              if (
+                error instanceof ProviderUnavailableError ||
+                error instanceof errors.JWKSTimeout ||
+                error instanceof errors.JWKSNoMatchingKey ||
+                error instanceof errors.JWKSMultipleMatchingKeys
+              ) {
+                throw error;
+              }
+              // Do not keep a downloaded set with an unusable matching key.
+              if (this.jwks.get(issuer) === created) this.jwks.delete(issuer);
+              throw new ProviderUnavailableError();
+            }
+          }
+        : remote;
     this.jwks.set(issuer, created);
     return created;
   }
@@ -466,7 +563,7 @@ export class IdentityVerifier {
       stage = 'jwks';
       const result = await jwtVerify(token, jwks, {
         issuer,
-        audience: this.options.audience,
+        ...(provider === 'gcp' ? {} : { audience: this.options.audience }),
         algorithms: ALGORITHMS,
         clockTolerance: CLOCK_TOLERANCE_SECONDS,
       });
@@ -492,22 +589,28 @@ export class IdentityVerifier {
     if (exp === undefined || iat === undefined) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    if (iat > Math.floor(Date.now() / 1000) + CLOCK_TOLERANCE_SECONDS) {
+    const now = Math.floor(Date.now() / 1000);
+    if (iat > now + CLOCK_TOLERANCE_SECONDS) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    // An exchanged Vercel token carries exactly one audience; anything else (the team-wide default
-    // `https://vercel.com/<team>`, or a list naming STS among others) did not come from the exchange.
-    if (provider === 'vercel' && payload.aud !== this.options.audience) {
+    // Both profiles bind to this STS issuer as a single string, not an audience list.
+    if ((provider === 'vercel' || provider === 'gcp') && payload.aud !== this.options.audience) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    const verified = (
-      workload: WorkloadName,
-      vercelTarget?: string
-    ): Extract<VerifyOutcome, { status: 'verified' }> => ({
+    if (
+      provider === 'gcp' &&
+      (!Number.isInteger(iat) ||
+        !Number.isInteger(exp) ||
+        attestationExpired(provider, exp, now) ||
+        exp <= iat ||
+        exp - iat > GCP_OIDC_MAX_LIFETIME_SECONDS)
+    ) {
+      return { status: 'denied', reason: 'identity_rejected' };
+    }
+    const verified = (workload: WorkloadName): Extract<VerifyOutcome, { status: 'verified' }> => ({
       status: 'verified',
       workload,
       provider,
-      ...(vercelTarget === undefined ? {} : { vercelTarget }),
       attestationExp: exp,
       attestationIat: iat,
       run: null,
@@ -540,6 +643,21 @@ export class IdentityVerifier {
           if (claim(payload, 'app_id') !== identity.appId) continue;
           if (claim(payload, 'org_name') !== identity.org) continue;
           if (claim(payload, 'app_name') !== identity.app) continue;
+          if (!policy.environments.includes(this.options.environment)) {
+            mismatchedWorkload = policy.workload;
+            continue;
+          }
+          return verified(policy.workload);
+        }
+        case 'gcp-oidc': {
+          if (payload.sub !== identity.subject) continue;
+          if (
+            payload.azp !== identity.subject ||
+            payload.email_verified !== true ||
+            payload.email !== identity.serviceAccountEmail
+          ) {
+            return rejected(policy.workload, 'identity_rejected');
+          }
           if (!policy.environments.includes(this.options.environment)) {
             mismatchedWorkload = policy.workload;
             continue;
@@ -610,20 +728,14 @@ export class IdentityVerifier {
           if (!isConsistentVercelToken(payload, identity.teamSlug)) {
             return rejected(policy.workload, 'identity_rejected');
           }
-          const source = listedVercelEnvironment(payload, identity.environments);
-          if (source === null) return rejected(policy.workload, 'identity_rejected');
-          if (
-            !policy.environments.includes(this.options.environment) ||
-            !vercelStsEnvironments(source).includes(this.options.environment)
-          ) {
+          if (!isListedVercelEnvironment(payload, identity.environments)) {
+            return rejected(policy.workload, 'identity_rejected');
+          }
+          if (!policy.environments.includes(this.options.environment)) {
             mismatchedWorkload = policy.workload;
             continue;
           }
-          if (this.options.environment === 'production') return verified(policy.workload);
-          const target = vercelEnvironmentKey(source);
-          return policy.environmentGrants[target] === undefined
-            ? rejected(policy.workload, 'identity_rejected')
-            : verified(policy.workload, target);
+          return verified(policy.workload);
         }
         case 'worker-binding':
           continue;

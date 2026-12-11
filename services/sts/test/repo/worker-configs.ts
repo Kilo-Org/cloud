@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { EnvVarsSchema } from '../../src/env';
 import type { Policy } from '../../src/policy/schema';
 import externalWorkloads from './external-workloads.json';
+import { localWorkloads } from '../../../../dev/local/auth/local-workloads';
 
 /**
  * Every deployed name of the STS Worker and the STS environment it serves. A consumer's top-level
@@ -14,17 +15,12 @@ import externalWorkloads from './external-workloads.json';
 export const STS_DEPLOYMENTS: ReadonlyMap<string, StsEnvironment> = new Map<string, StsEnvironment>(
   [
     ['sts', 'production'],
-    ['sts-staging', 'staging'],
-    ['sts-local', 'staging'],
+    ['sts-local', 'development'],
   ]
 );
 
 /** Every deployed name of the audit relay. No other Worker binds it. */
-export const AUDIT_RELAY_DEPLOYMENTS: readonly string[] = [
-  'audit-relay',
-  'audit-relay-staging',
-  'audit-relay-local',
-];
+export const AUDIT_RELAY_DEPLOYMENTS: readonly string[] = ['audit-relay', 'audit-relay-local'];
 
 /** [deployed Worker name, resource]: one right on an audit queue or archive bucket. */
 type Grant = readonly [worker: string, resource: string];
@@ -36,15 +32,16 @@ type Grant = readonly [worker: string, resource: string];
  */
 export const AUDIT_QUEUE_PRODUCERS: readonly Grant[] = [
   ['sts', 'kilo-audit'],
-  ['sts-staging', 'kilo-audit-staging'],
   ['sts-local', 'kilo-audit-local'],
   // services/sts/wrangler.test.jsonc, which only the Workers test pool runs.
   ['sts-test', 'kilo-audit-local'],
   ['uts', 'kilo-audit-uts'],
-  ['uts-staging', 'kilo-audit-uts-staging'],
   ['uts-local', 'kilo-audit-uts-local'],
   // services/uts/wrangler.test.jsonc, which only the Workers test pool runs.
   ['uts-test', 'kilo-audit-uts-local'],
+  ['internal-read-proxy', 'kilo-audit-internal-read-proxy'],
+  ['internal-read-proxy-local', 'kilo-audit-internal-read-proxy-local'],
+  ['internal-read-proxy-test', 'kilo-audit-internal-read-proxy-local'],
 ];
 
 /**
@@ -56,23 +53,23 @@ export const AUDIT_QUEUE_CONSUMERS: readonly Grant[] = [
   ['audit-relay', 'kilo-audit-dlq'],
   ['audit-relay', 'kilo-audit-uts'],
   ['audit-relay', 'kilo-audit-uts-dlq'],
-  ['audit-relay-staging', 'kilo-audit-staging'],
-  ['audit-relay-staging', 'kilo-audit-staging-dlq'],
-  ['audit-relay-staging', 'kilo-audit-uts-staging'],
-  ['audit-relay-staging', 'kilo-audit-uts-staging-dlq'],
+  ['audit-relay', 'kilo-audit-internal-read-proxy'],
+  ['audit-relay', 'kilo-audit-internal-read-proxy-dlq'],
   ['audit-relay-local', 'kilo-audit-local'],
   ['audit-relay-local', 'kilo-audit-local-dlq'],
   ['audit-relay-local', 'kilo-audit-uts-local'],
   ['audit-relay-local', 'kilo-audit-uts-local-dlq'],
+  ['audit-relay-local', 'kilo-audit-internal-read-proxy-local'],
+  ['audit-relay-local', 'kilo-audit-internal-read-proxy-local-dlq'],
 ];
 
 export const AUDIT_QUEUE_DEAD_LETTERS: readonly Grant[] = [
   ['audit-relay', 'kilo-audit-dlq'],
   ['audit-relay', 'kilo-audit-uts-dlq'],
-  ['audit-relay-staging', 'kilo-audit-staging-dlq'],
-  ['audit-relay-staging', 'kilo-audit-uts-staging-dlq'],
+  ['audit-relay', 'kilo-audit-internal-read-proxy-dlq'],
   ['audit-relay-local', 'kilo-audit-local-dlq'],
   ['audit-relay-local', 'kilo-audit-uts-local-dlq'],
+  ['audit-relay-local', 'kilo-audit-internal-read-proxy-local-dlq'],
 ];
 
 // No UTS sender is enrolled yet. The only producer binding is the authenticated relay's Web ingress.
@@ -99,7 +96,6 @@ const C4_CONSUMERS = [...C4_PRIMARY_CONSUMERS, ...C4_DEAD_LETTERS];
  */
 export const AUDIT_ARCHIVE_BUCKETS: readonly Grant[] = [
   ['audit-relay', 'kilo-audit-archive'],
-  ['audit-relay-staging', 'kilo-audit-archive-staging'],
   ['audit-relay-local', 'kilo-audit-archive-local'],
   // services/audit-relay/wrangler.test.jsonc, which only the Workers test pool runs.
   ['audit-relay-test', 'kilo-audit-archive-test'],
@@ -110,17 +106,12 @@ export const AUDIT_ARCHIVE_BUCKETS: readonly Grant[] = [
  * different, default-jurisdiction bucket that has none of the lock rules. The local and test
  * buckets are simulated and have no jurisdiction.
  */
-export const EU_ARCHIVE_BUCKETS: readonly string[] = [
-  'kilo-audit-archive',
-  'kilo-audit-archive-staging',
-];
+export const EU_ARCHIVE_BUCKETS: readonly string[] = ['kilo-audit-archive'];
 
 /** Hostnames the STS and relay configs serve, with the config (by top-level name) that owns each. */
 const INTERNAL_HOSTS: ReadonlyMap<string, string> = new Map([
   ['sts.kiloapps.io', 'sts'],
-  ['sts-staging.kiloapps.io', 'sts'],
   ['audit-relay.kiloapps.io', 'audit-relay'],
-  ['audit-relay-staging.kiloapps.io', 'audit-relay'],
 ]);
 
 /**
@@ -136,10 +127,11 @@ const DEPLOYMENT_OWNERS: ReadonlyMap<string, string> = new Map<string, string>([
   // configs may deploy as them (services/uts/test/repo pins the rest of the UTS names):
   // services/uts/wrangler.dev.jsonc is the `uts-local` config.
   ['uts', 'uts'],
-  ['uts-staging', 'uts'],
-  ['uts-login-rotation', 'uts'],
   ['uts-local', 'uts-local'],
   ['uts-test', 'uts-test'],
+  ['internal-read-proxy', 'internal-read-proxy'],
+  ['internal-read-proxy-local', 'internal-read-proxy'],
+  ['internal-read-proxy-test', 'internal-read-proxy-test'],
 ]);
 
 /**
@@ -837,11 +829,6 @@ function serviceBindingCallerProblems(
   return problems;
 }
 
-function stsCallerFor(owner: string | undefined, bindingName: string): string | undefined {
-  if (owner === 'uts' && bindingName === 'STS_ROTATION') return 'uts-login-rotation';
-  return owner === 'uts-login-rotation' ? undefined : owner;
-}
-
 function stsBindingProblems(
   caller: string | undefined,
   block: Block,
@@ -853,7 +840,12 @@ function stsBindingProblems(
     return [`${where} binds ${binding.service}; a preview runs unreviewed code and binds no STS`];
   }
   const problems: string[] = [];
-  const expected = block.env === null ? 'sts' : `sts-${block.env}`;
+  // Cloud Agent's dev block runs against the local issuer and its separate policy.
+  const localCloudAgent =
+    caller === 'cloud-agent-next' &&
+    block.env === 'dev' &&
+    block.bindings.vars?.STS_ISSUER === LOCAL_STS_ISSUER;
+  const expected = localCloudAgent ? 'sts-local' : block.env === null ? 'sts' : `sts-${block.env}`;
   if (binding.entrypoint !== STS_ENTRYPOINT) {
     problems.push(
       `${where} binds ${binding.service} at entrypoint ${binding.entrypoint ?? '(default)'}; only ${STS_ENTRYPOINT} is public`
@@ -876,23 +868,26 @@ function stsBindingProblems(
     problems.push(`${block.where}: a config with no top-level name binds STS`);
     return problems;
   }
-  const expectedCaller = stsCallerFor(caller, binding.binding);
-  if (expectedCaller === undefined) {
-    problems.push(`${where}: ${caller} is a reserved STS caller, not a Worker name`);
-    return problems;
-  }
-  if (binding.props?.caller !== expectedCaller) {
+  if (binding.props?.caller !== caller) {
     problems.push(
-      `${where} sets props.caller ${JSON.stringify(binding.props?.caller)}; expected the ${expectedCaller === caller ? 'top-level name ' : 'dedicated caller '}${expectedCaller}`
+      `${where} sets props.caller ${JSON.stringify(binding.props?.caller)}; expected the top-level name ${caller}`
     );
   }
-  const policy = workerBindingPolicies.get(expectedCaller);
+  const policy = workerBindingPolicies.get(caller);
   const served = STS_DEPLOYMENTS.get(binding.service);
-  if (policy === undefined) {
-    problems.push(`${block.where}: caller ${expectedCaller} has no worker-binding policy`);
-  } else if (served !== undefined && !policy.environments.includes(served)) {
+  if (localCloudAgent) {
+    if (!localWorkloads['cloud-agent-next']?.scopes.includes('uts:sandbox-pats.lookup')) {
+      problems.push(`${where}: the local policy must allow sandbox PAT lookup`);
+    }
+  } else if (policy === undefined) {
+    problems.push(`${block.where}: caller ${caller} has no worker-binding policy`);
+  } else if (
+    served !== undefined &&
+    served !== 'development' &&
+    !policy.environments.includes(served)
+  ) {
     problems.push(
-      `${block.where}: policy ${expectedCaller} does not list ${served}, which ${binding.service} serves`
+      `${block.where}: policy ${caller} does not list ${served}, which ${binding.service} serves`
     );
   }
   return problems;
@@ -900,7 +895,7 @@ function stsBindingProblems(
 
 /** The account's one Secrets Store; production and non-production secrets share it by suffix. */
 const PRODUCTION_SECRETS_STORE = '342a86d9e3a94da698e82d0c6e2a36f0';
-const NON_PRODUCTION_SECRET = /_(DEV|DEVELOPMENT|LOCAL|STAGING|TEST)$/;
+const NON_PRODUCTION_SECRET = /_(DEV|DEVELOPMENT|LOCAL|TEST)$/;
 
 /**
  * Settings that keep a secret-holding Worker's material out of places STS does not control: the
@@ -930,7 +925,7 @@ function secretHolderProblems(
         !NON_PRODUCTION_SECRET.test(secret.secret_name)
       ) {
         problems.push(
-          `${block.where}: ${secret.binding} reads ${secret.secret_name} from the production Secrets Store; a non-production block reads only a _DEV, _DEVELOPMENT, _LOCAL, _STAGING or _TEST secret there`
+          `${block.where}: ${secret.binding} reads ${secret.secret_name} from the production Secrets Store; a non-production block reads only a _DEV, _DEVELOPMENT, _LOCAL or _TEST secret there`
         );
       }
     }
@@ -940,9 +935,9 @@ function secretHolderProblems(
       problems.push(
         `${block.where} inherits the production crons ${JSON.stringify(productionCrons)}; set triggers.crons to []`
       );
-    } else if (block.env !== 'staging' && crons.length > 0) {
+    } else if (crons.length > 0) {
       problems.push(
-        `${block.where} sets triggers.crons ${JSON.stringify(crons)}; only staging may run schedules outside production, so set []`
+        `${block.where} sets triggers.crons ${JSON.stringify(crons)}; only production may run schedules, so set []`
       );
     }
   }
@@ -1017,6 +1012,17 @@ function auditQueueProblems(block: Block): string[] {
           `${block.where} dead-letters ${queue} into ${deadLetter}`
         )
       );
+    }
+    if (
+      queue.startsWith('kilo-audit-internal-read-proxy') ||
+      deadLetter?.startsWith('kilo-audit-internal-read-proxy')
+    ) {
+      const expectedDlq = queue.endsWith('-dlq') ? undefined : `${queue}-dlq`;
+      if (!queue.startsWith('kilo-audit-internal-read-proxy') || deadLetter !== expectedDlq) {
+        problems.push(
+          `${block.where}: ${queue} must use only its own internal-read-proxy dead-letter queue`
+        );
+      }
     }
   }
   return problems;
@@ -1332,7 +1338,7 @@ export function workerBindingPolicyProblems(
           (block.bindings.services ?? []).some(
             binding =>
               isStsName(binding.service) &&
-              stsCallerFor(worker.config.name, binding.binding) === workload &&
+              worker.config.name === workload &&
               binding.props?.caller === workload
           )
       )

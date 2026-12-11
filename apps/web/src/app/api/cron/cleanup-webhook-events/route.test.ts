@@ -4,7 +4,10 @@ beforeEach(() => {
   process.env.CRON_SECRET = 'cron-secret';
 });
 
-jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+const mockCaptureException = jest.fn();
+jest.mock('@sentry/nextjs', () => ({
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+}));
 
 jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   createScheduledJobRun: jest.fn(() => ({ runId: 'run-id' })),
@@ -16,7 +19,7 @@ jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   emitScheduledJobEvent: jest.fn(),
 }));
 
-import { webhook_event_signatures, webhook_events } from '@kilocode/db/schema';
+import { webhook_event_signatures } from '@kilocode/db/schema';
 import { sql } from 'drizzle-orm';
 import {
   provisionWebhookEventPartitions,
@@ -24,12 +27,9 @@ import {
 } from '@/lib/integrations/db/webhook-event-partitions';
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { emitScheduledJobEvent } from '@kilocode/worker-utils/scheduled-job-observability';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { GET, maxDuration } from './route';
 
 const mockEmitScheduledJobEvent = jest.mocked(emitScheduledJobEvent);
-const BATCH_SIZE = 2_500;
-const MAX_BATCHES_PER_RUN = 2;
 
 function daysAgo(days: number): string {
   return new Date(Date.now() - days * 24 * 60 * 60 * 1_000).toISOString();
@@ -58,92 +58,16 @@ describe('GET /api/cron/cleanup-webhook-events', () => {
     expect(mockEmitScheduledJobEvent).not.toHaveBeenCalled();
   });
 
-  it('reports zero deletions when no events have expired', async () => {
+  it('reports a successful run when no partition or signature has expired', async () => {
     const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
     const body = await response.json();
 
     expect(response.status).toBe(200);
-    expect(body.deletedCount).toBe(0);
-    expect(body.hasMore).toBe(false);
+    expect(body.partitionErrors).toEqual([]);
+    expect(body.signaturesDeleted).toBe(0);
     expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ deleted_webhook_events_count: 0, has_more: false })
+      expect.objectContaining({ outcome: 'succeeded', deleted_signature_count: 0 })
     );
-  });
-
-  it('deletes expired events and preserves recent events', async () => {
-    const user = await insertTestUser();
-    await db.insert(webhook_events).values(
-      [31, 29].map((age, index) => ({
-        owned_by_user_id: user.id,
-        platform: 'github',
-        event_type: 'push',
-        payload: {},
-        headers: {},
-        event_signature: `cleanup-event-${index}`,
-        created_at: daysAgo(age),
-      }))
-    );
-
-    const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
-    const body = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(body.deletedCount).toBe(1);
-    expect(body.batchSize).toBe(BATCH_SIZE);
-    expect(body.hasMore).toBe(false);
-    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ deleted_webhook_events_count: 1, has_more: false })
-    );
-    const remaining = await db.select().from(webhook_events);
-    expect(remaining.map(event => event.event_signature)).toEqual(['cleanup-event-1']);
-  });
-
-  it('drains a second batch when the first reports more expired events', async () => {
-    const user = await insertTestUser();
-    await db.insert(webhook_events).values(
-      Array.from({ length: BATCH_SIZE + 1 }, (_, index) => ({
-        owned_by_user_id: user.id,
-        platform: 'github',
-        event_type: 'push',
-        payload: {},
-        headers: {},
-        event_signature: `cleanup-batch-${index}`,
-        created_at: daysAgo(31),
-      }))
-    );
-
-    const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
-    const body = await response.json();
-
-    expect(body.deletedCount).toBe(BATCH_SIZE + 1);
-    expect(body.batchesRun).toBe(2);
-    expect(body.hasMore).toBe(false);
-    const remaining = await db.select({ id: webhook_events.id }).from(webhook_events);
-    expect(remaining).toHaveLength(0);
-  });
-
-  it('caps deletion at MAX_BATCHES_PER_RUN batches and reports remaining expired events', async () => {
-    const user = await insertTestUser();
-    await db.insert(webhook_events).values(
-      Array.from({ length: BATCH_SIZE * MAX_BATCHES_PER_RUN + 1 }, (_, index) => ({
-        owned_by_user_id: user.id,
-        platform: 'github',
-        event_type: 'push',
-        payload: {},
-        headers: {},
-        event_signature: `cleanup-max-${index}`,
-        created_at: daysAgo(31),
-      }))
-    );
-
-    const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
-    const body = await response.json();
-
-    expect(body.deletedCount).toBe(BATCH_SIZE * MAX_BATCHES_PER_RUN);
-    expect(body.batchesRun).toBe(MAX_BATCHES_PER_RUN);
-    expect(body.hasMore).toBe(true);
-    const remaining = await db.select({ id: webhook_events.id }).from(webhook_events);
-    expect(remaining).toHaveLength(1);
   });
 
   it('keeps the partitioned table writable, drops expired partitions and prunes signatures', async () => {
@@ -203,21 +127,28 @@ describe('GET /api/cron/cleanup-webhook-events', () => {
     }
   });
 
-  it('reports database failures without treating them as successful cleanup', async () => {
-    const select = jest.spyOn(db, 'select').mockImplementationOnce(() => {
-      throw new Error('database unavailable');
-    });
+  it('fails the run when a maintenance step throws', async () => {
+    await db.execute(
+      sql`ALTER TABLE webhook_event_signatures RENAME TO webhook_event_signatures_moved`
+    );
 
     try {
-      await expect(GET(makeRequest({ authorization: 'Bearer cron-secret' }))).rejects.toThrow(
-        'database unavailable'
+      const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+      const body = await response.json();
+
+      expect(response.status).toBe(500);
+      expect(body.partitionErrors).toEqual([expect.stringContaining('prune all')]);
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ tags: expect.objectContaining({ step: 'prune' }) })
       );
-      expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith({
-        outcome: 'failed',
-        exception_name: 'Error',
-      });
+      expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ outcome: 'failed' })
+      );
     } finally {
-      select.mockRestore();
+      await db.execute(
+        sql`ALTER TABLE webhook_event_signatures_moved RENAME TO webhook_event_signatures`
+      );
     }
   });
 });

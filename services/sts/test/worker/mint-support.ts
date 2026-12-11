@@ -31,9 +31,7 @@ import {
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
   STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
-  STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK,
   STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
-  STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
@@ -86,11 +84,10 @@ export const authority: MintAuthority = {
     {
       'probe.yaml': `
 workload: probe
-environments: [staging]
+environments: [development]
 identity:
   kind: worker-binding
 secrets: []
-audiences: [${audiences.slice(0, 8).join(', ')}]
 scopes: [${audiences
         .slice(0, 8)
         .map(audience => `'${audience}:read'`)
@@ -98,7 +95,7 @@ scopes: [${audiences
 `,
       'fly-minter.yaml': `
 workload: fly-minter
-environments: [staging]
+environments: [development]
 identity:
   kind: fly-oidc
   org: acme
@@ -106,7 +103,6 @@ identity:
   app: fly-minter
   appId: '2222'
 secrets: []
-audiences: [aud-1]
 scopes: ['aud-1:read']
 `,
       'fly-prod.yaml': `
@@ -119,27 +115,22 @@ identity:
   app: fly-prod
   appId: '3333'
 secrets: []
-audiences: [aud-1]
 scopes: ['aud-1:read']
 `,
       'vercel-web.yaml': `
 workload: vercel-web
-environments: [staging]
+environments: [production]
 identity:
   kind: vercel-oidc
   teamSlug: acme
   teamId: team_Acme1
   projectId: prj_Web1
   projectName: acme-web
-  environments: [preview, { customEnvironmentId: env_Staging1 }]
+  environments: [production]
 secrets: []
 environmentGrants:
-  preview:
-    audiences: [aud-2]
+  production:
     scopes: ['aud-2:read']
-  custom:env_Staging1:
-    audiences: [aud-1]
-    scopes: ['aud-1:read']
 `,
     },
     { scopeRegistry: scopes }
@@ -269,8 +260,6 @@ const SENDERS = [
   [STS_WEB_CODE_REVIEW_AGENT_CALLBACK, 'cloud-agent-next'],
   [{ audience: 'web', scope: 'web:cloud-agent-automation.authorize' }, 'cloud-agent-next'],
   [STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK, 'cloud-agent-next'],
-  [STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK, 'cloud-agent-next'],
-  [STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK, 'cloud-agent-next'],
   [STS_WEB_CODE_REVIEW_STATUS_CALLBACK, 'kilo-code-review-worker'],
   [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, 'web'],
   [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, 'kilo-code-review-worker'],

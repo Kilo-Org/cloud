@@ -34,7 +34,13 @@ const CODE_ERROR_ID = 'sign-in-method-change-code-error';
 /** The page error code shown when the change fails for a reason this dialog does not explain. */
 const FALLBACK_PAGE_ERROR = 'LINKING-FAILED';
 
-type CodeStepErrorKind = 'invalid' | 'locked' | 'cooldown' | 'send_failed';
+/**
+ * Thrown by `onVerified` when confirmation failed transiently (e.g. a network
+ * drop) and the dialog must stay open with the current emailed code intact.
+ */
+export class SignInMethodCodeStepError extends Error {}
+
+type CodeStepErrorKind = 'invalid' | 'locked' | 'cooldown' | 'send_failed' | 'transport';
 
 type CodeStepError = {
   kind: CodeStepErrorKind;
@@ -197,6 +203,10 @@ export function SignInMethodCodeDialog({
       onChallengeChange(null);
       onOpenChange(false);
     } catch (error) {
+      if (error instanceof SignInMethodCodeStepError) {
+        setCodeError({ kind: 'transport', message: error.message });
+        return;
+      }
       const pageError = signInMethodChangeError(error);
       const stepError = codeStepError(pageError);
       if (stepError) {

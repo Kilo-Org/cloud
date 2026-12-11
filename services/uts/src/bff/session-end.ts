@@ -8,19 +8,14 @@ import {
   revocations,
   workflowGrants,
 } from '../db/schema';
-import { endGrant } from '../grants/end';
+import { type FeedMode, endGrant } from '../grants/end';
 import { StoredFeedEntrySchema } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 import { handleAccountId } from '../sso-authority/prefetch';
 import { lockSubject } from '../subjects/authority-locks';
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
-import {
-  acceptClientAssertion,
-  byteaParameter,
-  liveWebSession,
-  webSessionState,
-} from './session-queries';
+import { acceptClientAssertion, byteaParameter, webSessionState } from './session-queries';
 import type { DeviceRevokeResult, EndAllResult, EndResult, HandleInput } from './store';
 
 const endedAt = {
@@ -193,10 +188,17 @@ export async function revokeWebDevice(
   input: HandleInput & { sid: string }
 ): Promise<DeviceRevokeResult> {
   const { environment, sid, assertion } = input;
+  const accountId = await handleAccountId(tx, input.handleHash);
+  if (accountId !== null) await lockSubject(tx, accountId);
+  const state =
+    accountId === null ? undefined : await webSessionState(tx, input.handleHash, 'update');
+  if (state && state.session.accountId === accountId && state.sessionLive && state.accountHeld)
+    return { outcome: 'temporarily_unavailable' };
   if (!(await acceptClientAssertion(tx, assertion.jkt, assertion.jti, assertion.expiresAt)))
     return { outcome: 'assertion_replay' };
-  const caller = await liveWebSession(tx, input.handleHash);
-  if (!caller) return { outcome: 'invalid_session' };
+  if (!state || state.session.accountId !== accountId || !state.sessionLive || !state.accountActive)
+    return { outcome: 'invalid_session' };
+  const caller = state.session;
   const grants = await tx
     .select({ id: refreshGrants.id })
     .from(refreshGrants)
@@ -270,13 +272,18 @@ export async function revokeWebDevice(
   return { outcome: 'ended', feedEntries };
 }
 
-export async function endBrowserSessionsOf(tx: UtsDb, subject: string, reason: RevokeReason) {
+export async function endBrowserSessionsOf(
+  tx: UtsDb,
+  subject: string,
+  reason: RevokeReason,
+  feedMode: FeedMode
+) {
   const rows = await tx
     .update(browserSessions)
     .set({ ...endedAt, revokeReason: reason })
     .where(and(eq(browserSessions.accountId, subject), eq(browserSessions.status, 'active')))
     .returning({ id: browserSessions.id });
-  return rows.length + (await endSubjectSessionGrants(tx, subject, reason, true));
+  return rows.length + (await endSubjectSessionGrants(tx, subject, reason, true, feedMode));
 }
 
 /** A canonical lowercase or uppercase UUID text, so the guarded cast can never fail. */
@@ -337,9 +344,10 @@ export async function endDeviceGrantsOf(
   tx: UtsDb,
   subject: string,
   reason: RevokeReason,
+  feedMode: FeedMode,
   codeScope: 'first_party' | 'all' = 'first_party'
 ) {
-  const deviceGrants = await endSubjectSessionGrants(tx, subject, reason, false);
+  const deviceGrants = await endSubjectSessionGrants(tx, subject, reason, false, feedMode);
   const { rowCount } = await tx
     .update(deviceCodes)
     .set({
@@ -367,7 +375,8 @@ async function endSubjectSessionGrants(
   tx: UtsDb,
   subject: string,
   reason: RevokeReason,
-  browser: boolean
+  browser: boolean,
+  feedMode: FeedMode
 ) {
   const rows = await tx
     .select({ id: refreshGrants.id })
@@ -381,7 +390,7 @@ async function endSubjectSessionGrants(
     );
   let ended = 0;
   for (const { id } of rows) {
-    if ((await endGrant(tx, 'first_party', id, reason)) !== null) ended++;
+    if ((await endGrant(tx, 'first_party', id, reason, feedMode)) !== null) ended++;
   }
   return ended;
 }

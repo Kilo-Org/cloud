@@ -2,14 +2,14 @@ import 'server-only';
 import { after, NextResponse } from 'next/server';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
-import { organization_memberships, organizations } from '@kilocode/db/schema';
+import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { ORGANIZATION_BOT_ID } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import {
-  admitsInteractiveOrganizationCredential,
   findEffectiveOrganizationSsoStatus,
+  readInteractiveOrganizationAccess,
 } from '@kilocode/worker-utils/organization-sso';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { ipAddress } from '@vercel/functions';
@@ -27,6 +27,7 @@ import {
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { validateGatewayBotLink, type GatewayBotLink } from './gateway-bot-link';
 import type { GatewayInteractiveSso } from './gateway-interactive-sso';
+import type { GatewayInternalBotBearer } from './gateway-uts-access';
 import type { GatewayUtsBearerContext } from './gateway-uts-verifier';
 
 const LEGACY_AUTH = { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE };
@@ -67,8 +68,7 @@ export type GatewayBearer =
       organizationId: string | null;
       interactiveSso?: GatewayInteractiveSso;
     }
-  | { kind: 'uts-watch'; subject: string; organizationId: string }
-  | { kind: 'uts-ci-bot'; subject: string; organizationId: string }
+  | GatewayInternalBotBearer
   | ({ kind: 'uts-bot' } & GatewayBotLink)
   | {
       kind: 'uts-bot-runtime';
@@ -78,7 +78,6 @@ export type GatewayBearer =
       target: string;
       purpose?: 'slack-bot' | 'github-bot' | 'discord-bot';
     }
-  | { kind: 'uts-benchmark'; subject: string; organizationId: string }
   | { kind: 'refused'; auth: RefusedAuth };
 
 const LEGACY = { kind: 'legacy' } as const;
@@ -138,7 +137,7 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat' | 'bot-chat' | 'responses' | 'other-chat'
+  route?: 'ci-chat' | 'bot-chat' | 'responses' | 'other-chat' | 'system-one'
 ): GatewayBearer | Promise<GatewayBearer> {
   const authorization = headers.get('authorization');
   if (authorization === null) return LEGACY;
@@ -152,10 +151,12 @@ export function resolveGatewayBearer(
     route && {
       requestedOrganizationId: requestedOrganizationId(headers),
       allowBot: route === 'bot-chat',
-      allowBotRuntime: true,
+      allowBotRuntime: route !== 'system-one',
       allowCi: route === 'ci-chat' || route === 'bot-chat',
-      // The per-job CI bot grant serves every inference route (chat, messages, responses).
-      allowCiBot: true,
+      // The per-job CI bot grant serves chat, messages and responses.
+      allowCiBot: route !== 'system-one',
+      allowBenchmarkBot: route !== 'system-one',
+      allowInternalBot: true,
       proof: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
       bearer: token,
       watch: route === 'ci-chat' || route === 'responses',
@@ -181,20 +182,29 @@ const CI_BOT_REFUSAL = { error: 'insufficient_scope', reason: 'ci_bot_account' }
 const BENCHMARK_BOT_REFUSAL = { error: 'access_denied', reason: 'benchmark_account' } as const;
 const WATCH_BOT_REFUSAL = { error: 'access_denied', reason: 'bot_account' } as const;
 
+function stripGatewayAccountPrivileges<T extends typeof kilocode_users.$inferSelect>(user: T): T {
+  return {
+    ...user,
+    is_admin: false,
+    is_super_admin: false,
+    can_view_sessions: false,
+    can_manage_credits: false,
+    can_export_api_request_logs: false,
+    can_use_internal_read_proxy: false,
+  };
+}
+
 async function getGatewayUtsAccount(
   subject: string,
   organizationId: string | undefined,
   botRefusal?: { error: string; reason: string },
-  organizationService = false,
   interactiveSso?: GatewayInteractiveSso
 ) {
   try {
     const user = await findUserById(subject, readDb);
     if (!user) return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
     if (botRefusal && !user.is_bot) return refuse({ status: 403, ...botRefusal });
-    // An organization bot key acts as the organization. The owner row pays, but the owner's own
-    // domain and block state are personal facts and never decide the key's request.
-    if (!organizationService && (await isUserBlacklistedByDomain(user, readDb))) {
+    if (await isUserBlacklistedByDomain(user, readDb)) {
       return refuse({
         status: 403,
         error: 'access_denied',
@@ -202,7 +212,7 @@ async function getGatewayUtsAccount(
         message: 'Access denied (R0)',
       });
     }
-    if (!organizationService && isBlockedAccount(user)) {
+    if (isBlockedAccount(user)) {
       return refuse({
         status: 403,
         error: 'access_denied',
@@ -214,39 +224,32 @@ async function getGatewayUtsAccount(
       if (!ORGANIZATION_ID.safeParse(organizationId).success) {
         return refuse({ status: 400, error: 'invalid_request', reason: 'invalid_organization' });
       }
-      if (
-        !(await hasEffectiveOrganizationAccess(readDb, { kiloUserId: subject, organizationId }))
-      ) {
-        return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
-      }
-      // An interactive user token answers to the organization's live SSO policy: its `amr` must
-      // record an SSO sign-in. A token that binds an organization also proves it signed for that
-      // payer (or, under an inherited policy, for the parent the policy comes from). A personal
-      // token binds none, so only its own sign-in method stands as proof. A workload or bot token
-      // carries no `interactiveSso` and keeps its grant-based admission.
-      if (
-        interactiveSso !== undefined &&
-        !(await admitsInteractiveOrganizationCredential(readDb, {
+      if (interactiveSso !== undefined) {
+        // One read resolves membership and the organization's live SSO policy. A non-member
+        // answers before any domain-authority read; a required policy then decides the token.
+        const access = await readInteractiveOrganizationAccess(readDb, {
+          kiloUserId: subject,
           organizationId,
           amr: interactiveSso.amr,
           tokenOrganizationId: interactiveSso.tokenOrganizationId,
           ...(interactiveSso.ssoOrganizationId !== undefined && {
             ssoOrganizationId: interactiveSso.ssoOrganizationId,
           }),
-        }))
+        });
+        if (access === 'not_member') {
+          return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
+        }
+        if (access === 'sso_required') {
+          return refuse({ status: 403, error: 'access_denied', reason: 'sso_required' });
+        }
+      } else if (
+        !(await hasEffectiveOrganizationAccess(readDb, { kiloUserId: subject, organizationId }))
       ) {
-        return refuse({ status: 403, error: 'access_denied', reason: 'sso_required' });
+        return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
       }
     }
     return {
-      user: {
-        ...user,
-        is_admin: false,
-        is_super_admin: false,
-        can_view_sessions: false,
-        can_manage_credits: false,
-        can_export_api_request_logs: false,
-      },
+      user: stripGatewayAccountPrivileges(user),
       authFailedResponse: null,
       organizationId,
       userBearerFamily: 'uts' as const,
@@ -266,13 +269,19 @@ async function getGatewayUtsAccount(
  * gateway authorization reads a member row for the organization's balance and limits: its first
  * owner is that row. The key never grants the owner's admin rights, and the caller is marked as an
  * organization bot so the account cap keys on it.
+ *
+ * One query reads the oldest direct owner of the live organization and left-joins its account:
+ * the owner is a direct member by construction, so no second membership read decides this. The
+ * left join keeps the missing-account refusal: an oldest owner with no account row refuses
+ * instead of falling through to the next owner.
  */
 async function getGatewayUtsOrganizationBot(organizationId: string) {
   try {
-    const [owner] = await readDb
-      .select({ userId: organization_memberships.kilo_user_id })
+    const [row] = await readDb
+      .select({ user: kilocode_users })
       .from(organization_memberships)
       .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+      .leftJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
       .where(
         and(
           eq(organization_memberships.organization_id, organizationId),
@@ -282,15 +291,23 @@ async function getGatewayUtsOrganizationBot(organizationId: string) {
       )
       .orderBy(asc(organization_memberships.created_at))
       .limit(1);
-    if (!owner) {
+    if (!row) {
       return refuse({
         status: 403,
         error: 'access_denied',
         reason: 'organization_bot_unavailable',
       });
     }
-    const auth = await getGatewayUtsAccount(owner.userId, organizationId, undefined, true);
-    return auth.user === null ? auth : { ...auth, botId: ORGANIZATION_BOT_ID };
+    if (!row.user) {
+      return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
+    }
+    return {
+      user: stripGatewayAccountPrivileges(row.user),
+      authFailedResponse: null,
+      organizationId,
+      userBearerFamily: 'uts' as const,
+      botId: ORGANIZATION_BOT_ID,
+    };
   } catch {
     return refuse({
       status: 503,
@@ -306,7 +323,7 @@ async function authorizePresentedBearer(
   headers: Headers
 ) {
   if (bearer.kind === 'refused') return bearer.auth;
-  if (bearer.kind === 'uts-watch') {
+  if (bearer.kind === 'uts-watch' || bearer.kind === 'uts-internal-bot') {
     return getGatewayUtsAccount(bearer.subject, bearer.organizationId, WATCH_BOT_REFUSAL);
   }
   if (bearer.kind === 'uts-ci-bot') {
@@ -384,7 +401,6 @@ async function authorizePresentedBearer(
       bearer.subject,
       organizationId,
       undefined,
-      false,
       bearer.interactiveSso === undefined
         ? undefined
         : { ...bearer.interactiveSso, tokenOrganizationId: organizationId ?? null }
@@ -423,7 +439,6 @@ async function authorizePresentedBearer(
       bearer.subject,
       bound ?? requested,
       undefined,
-      false,
       bearer.interactiveSso === undefined
         ? undefined
         : {

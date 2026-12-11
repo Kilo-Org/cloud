@@ -1,5 +1,5 @@
 import { utsScopeEntry } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
 import {
@@ -11,6 +11,8 @@ import {
   stepUps,
   thirdPartyClients,
 } from '../../db/schema';
+import { touchLiveSession } from '../../bff/issuer-session';
+import { codeIssuanceAllowed, grantIssuanceAllowed } from '../../grants/limits';
 import { grantAuthority } from '../../grants/refresh-queries';
 import { createThirdPartyFamily } from '../../grants/third-party-family';
 import { identifyClient } from '../../oauth/clients';
@@ -125,8 +127,8 @@ async function approvalContext(
 
 /**
  * The live session of `/device`'s entry page, with what a sign-in start from it needs before a
- * code is entered: the address whose domain SSO signs in, and, for a stale SSO session only, the
- * passkey and step-up state. An ordinary entry page costs the session read alone.
+ * code is entered: the address whose domain SSO signs in, and its approval state (passkey and
+ * fresh step-up), so a session that cannot approve is routed to sign-in before any code is typed.
  */
 export async function readDeviceEntrySession(
   tx: UtsDb,
@@ -138,20 +140,8 @@ export async function readDeviceEntrySession(
   if (live.email === null) throw new Error('live browser session has no account email');
   // The entry page is activity: renew a session the issuer has not seen for 5 minutes, exactly as
   // the sign-in hand-off does (src/bff/issuer-session.ts), so a device flow keeps it alive.
-  if (live.refresh) {
-    const b = browserSessions;
-    await tx
-      .update(b)
-      .set({
-        lastSeenAt: sql`now()`,
-        idleExpiresAt: sql`least(${b.expiresAt}, now() + interval '14 days')`,
-      })
-      .where(and(eq(b.id, live.id), lt(b.lastSeenAt, sql`now() - interval '5 minutes'`)));
-  }
-  // Only a stale SSO session can start SSO from the entry page, so only it reads the approval
-  // state: an ordinary page costs the session read alone.
-  const approval =
-    !live.recent && live.ssoConnectionId !== null ? await approvalContext(tx, live, rpId) : null;
+  await touchLiveSession(tx, live);
+  const approval = await approvalContext(tx, live, rpId);
   return {
     accountId: live.accountId,
     sessionId: live.id,
@@ -365,6 +355,9 @@ export async function decideDeviceCode(
     );
     return 'gate_required';
   }
+  if (!thirdParty && !(await codeIssuanceAllowed(tx, accountId, code.clientId))) {
+    return 'rate_limited';
+  }
   let consent: GrantConsentResult | undefined;
   let selectedSso: { connection: string; organization: string; activation: string } | null = null;
   if (thirdParty && input.thirdParty !== undefined) {
@@ -388,6 +381,7 @@ export async function decideDeviceCode(
     ) {
       return 'client_denied';
     }
+    if (!(await codeIssuanceAllowed(tx, accountId, code.clientId))) return 'rate_limited';
     if (
       ticked.length !== code.scopes.length ||
       !code.scopes.every(scope => ticked.includes(scope))
@@ -417,6 +411,7 @@ export async function decideDeviceCode(
         return 'org_denied';
       }
     }
+    if (!(await grantIssuanceAllowed(tx, accountId, code.clientId))) return 'grant_limit';
     // The device approval proved the organization above (its required SSO proof and the
     // redemption's own re-check), so the grant carries that decision.
     consent = await grantConsent(
@@ -473,6 +468,8 @@ export async function decideDeviceCode(
       }
     }
   }
+  if (!thirdParty && !(await grantIssuanceAllowed(tx, accountId, code.clientId)))
+    return 'grant_limit';
 
   const g = gatePasses;
   const {
@@ -511,6 +508,7 @@ export async function decideDeviceCode(
     // re-check the same organization, whichever scope the device requested.
     const ssoProof = consent.selectedSso ?? selectedSso;
     await createThirdPartyFamily(tx, {
+      refreshable: true,
       id: code.id,
       accountId,
       clientId: code.clientId,

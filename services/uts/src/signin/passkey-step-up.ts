@@ -54,21 +54,57 @@ export function stepUpReturnUrl(
  * session has the columns the mint reads. The recovery is the Web admin page's re-auth
  * flow, which mints a fresh handle, never a UTS-only sign-in.
  */
-function recoveryHref(deps: SignInDeps): string {
+const REAUTH_AWARE_ADMIN_PATHS = new Set(['/admin/secrets', '/admin/read-proxy']);
+
+function returnPathname(returnTo: string): string | null {
+  try {
+    return new URL(returnTo, 'https://example.invalid').pathname;
+  } catch {
+    return null;
+  }
+}
+
+function recoveryAdminPath(returnTo: string): string {
+  const pathname = returnPathname(returnTo);
+  if (pathname !== null && REAUTH_AWARE_ADMIN_PATHS.has(pathname)) return pathname;
+  return '/admin/secrets';
+}
+
+function recoveryHref(deps: SignInDeps, returnTo: string): string {
   const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
-  const recovery = '/admin/secrets?reauth_required=1';
+  const recovery = `${recoveryAdminPath(returnTo)}?reauth_required=1`;
   return origin === null ? recovery : `${origin}${recovery}`;
 }
 
-function recoveryPage(deps: SignInDeps): Response {
+function signInCallbackPath(returnTo: string): string {
+  try {
+    const parsed = new URL(returnTo, 'https://example.invalid');
+    if (parsed.pathname.startsWith('/admin/')) {
+      return `${parsed.pathname}${parsed.search}`;
+    }
+  } catch {
+    // Fall through to the default secrets callback path.
+  }
+  return '/admin/secrets';
+}
+
+function recoveryPage(deps: SignInDeps, returnTo: string): Response {
   const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
-  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}`;
+  const pathname = returnPathname(returnTo);
+  const callbackPath = signInCallbackPath(returnTo);
+  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}`;
   const signInHref = origin === null ? signIn : `${origin}${signIn}`;
+  const pageLabel =
+    pathname === '/admin/read-proxy'
+      ? 'admin read-proxy'
+      : pathname === '/admin/secrets'
+        ? 'admin secrets'
+        : 'admin re-authentication';
   return page(
     'Verify your identity',
     'message',
-    `<p>Return to the admin secrets page and sign in again through Kilo, then retry this action.</p>
-<p><a class="button" href="${escapeHtml(recoveryHref(deps))}">Return to the admin secrets page</a></p>
+    `<p>Return to the ${pageLabel} page and sign in again through Kilo, then retry this action.</p>
+<p><a class="button" href="${escapeHtml(recoveryHref(deps, returnTo))}">Return to the ${pageLabel} page</a></p>
 <p><a href="${escapeHtml(signInHref)}">If you are signed out of Kilo, sign in here first</a></p>`,
     200
   );
@@ -100,18 +136,18 @@ export async function handlePasskeyStepUpPage(
       `${UTS_PASSKEY_STEP_UP_PATH}?${retryQuery.toString()}`
     );
   }
-  if (session === null || session.hasHandle !== true) return recoveryPage(deps);
+  if (session === null || session.hasHandle !== true) return recoveryPage(deps, returnTo);
   if (
     expectedSessionId !== null &&
     (!SESSION_ID.test(expectedSessionId) ||
       expectedSessionId.toLowerCase() !== session.sessionId.toLowerCase())
   ) {
-    return recoveryPage(deps);
+    return recoveryPage(deps, returnTo);
   }
   return passkeyStepUpPage(
     returnTo,
     deps.config.relyingParty.rpId,
-    recoveryHref(deps),
+    recoveryHref(deps, returnTo),
     session.sessionId
   );
 }

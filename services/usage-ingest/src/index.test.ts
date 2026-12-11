@@ -11,7 +11,7 @@ const queueResult: SendResult = {
 function setup() {
   const send = vi.fn<Env['USAGE_INGEST_QUEUE']['send']>().mockResolvedValue(queueResult);
   const env: Env = {
-    STS_ENVIRONMENT: 'staging',
+    STS_ENVIRONMENT: 'development',
     USAGE_INGEST_PUBLISH_SECRET: 'synthetic-local-secret',
     USAGE_INGEST_QUEUE: { send, sendBatch: vi.fn(), metrics: vi.fn() },
     USAGE_INGEST_DLQ: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
@@ -71,13 +71,14 @@ describe('usage publisher', () => {
         has_middle_out_transform: true,
         upstream_id: 'chatcmpl-legacy',
         moderation_latency: 12.5,
+        message_id: 'gen-legacy',
       },
     });
     expect((await worker.fetch(request(body), env)).status).toBe(202);
     expect(send.mock.calls[0][0]).toMatchObject({
       core: { cache_discount: null, abuse_classification: 0 },
       metadata: {
-        message_id: usage.metadata.message_id,
+        message_id: '<missing>',
         http_x_vercel_ip_latitude: null,
         http_x_vercel_ip_longitude: null,
         has_middle_out_transform: null,

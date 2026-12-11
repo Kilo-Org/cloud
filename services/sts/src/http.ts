@@ -454,7 +454,6 @@ async function tokenRequest(
           channel: 'http',
           workload: caller.workload,
           identity: caller.provider,
-          ...(caller.vercelTarget === undefined ? {} : { vercelTarget: caller.vercelTarget }),
           attestationExp: caller.attestationExp,
           claims: caller.claims,
         },
@@ -503,11 +502,7 @@ async function bundleRequest(
       if (hop !== null) waitUntil(hop);
     },
     serve: (caller: VerifiedHttpCaller, body: BundleRequest) =>
-      serveBundle(env, config, caller.workload, body, {
-        channel: 'http',
-        run: caller.run,
-        vercelTarget: caller.vercelTarget,
-      }),
+      serveBundle(env, config, caller.workload, body, { channel: 'http', run: caller.run }),
     respond: bundleRouteResponse,
   });
 }
@@ -555,7 +550,6 @@ type VerifiedHttpCaller = {
   workload: string;
   provider: IdentityProvider;
   run: GithubRun | null;
-  vercelTarget?: string;
   attestationExp: number;
   claims: Record<string, string>;
 };
@@ -656,7 +650,6 @@ async function oidcRoute<Body, Result>(
     workload: outcome.workload,
     provider: outcome.provider,
     run: outcome.run,
-    ...(outcome.vercelTarget === undefined ? {} : { vercelTarget: outcome.vercelTarget }),
     attestationExp: outcome.attestationExp,
     claims: { provider: outcome.provider },
   };
@@ -675,9 +668,8 @@ async function oidcRoute<Body, Result>(
       ? jsonResponse({ status: 'invalid_request' }, 413, 'no-store')
       : route.tooLargeResponse();
   }
-  // The attestation may have aged out while the body arrived (a slow upload): recheck with the
-  // verifier's clock tolerance before a CI credential starts its own request clock.
-  if (attestationExpired(caller.attestationExp, Math.floor(Date.now() / 1000))) {
+  // The attestation can age out during the upload. Apply its provider's expiry rule again.
+  if (attestationExpired(caller.provider, caller.attestationExp, Math.floor(Date.now() / 1000))) {
     console.warn(`sts: ${route.route} request refused: attestation expired during the read`, {
       stage: 'attestation',
       outcome: 'expired',

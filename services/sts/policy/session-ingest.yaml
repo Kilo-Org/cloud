@@ -4,8 +4,7 @@
 # `CLOUD_AGENT_NEXT` Worker binding (SESSION_INGEST_CALLER_ACCEPT=binding-only, #13983), so no
 # route reads INTERNAL_API_SECRET there. Local `pnpm dev` reads it from the loopback broker; a
 # rollback that re-admits the shared key must restore this grant first, because the Worker reads
-# the secret from STS only and the retained Secrets Store binding is no runtime fallback. The
-# staging block binds no STS.
+# the secret from STS only and the retained Secrets Store binding is no runtime fallback.
 workload: session-ingest
 environments:
   - production
@@ -18,8 +17,6 @@ secrets:
 # user rename reaches the hosted summary through the same broker. The Cloud Agent control plane
 # remains the only workload that precreates or advances a hosted session. A public hosted share
 # reads the effective title from the same summary index.
-audiences:
-  - session-sync
 scopes:
   - session-sync:hosted-lifecycle.write
   - session-sync:summaries.read

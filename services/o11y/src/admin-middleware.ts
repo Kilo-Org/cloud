@@ -47,15 +47,9 @@ const ADMIN_ROUTE_LABELS: Readonly<Record<AdminRoute, string>> = {
 };
 
 /**
- * The retired shared-secret header. The routes admit only STS, but naming it here lets the
- * receiver refuse a request that carries both credentials instead of deciding it by the weaker one.
- */
-const RETIRED_ADMIN_HEADER = 'X-O11Y-ADMIN-TOKEN';
-
-/**
  * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
- * challenge's metadata URL. Fixed here, never read from the request. o11y has no isolated staging
- * deployment, so staging names the local Worker, on loopback.
+ * challenge's metadata URL. Fixed here, never read from the request. o11y deploys only to
+ * production, so development names the local Worker, on loopback.
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://o11y.kiloapps.io',
@@ -69,7 +63,6 @@ function receiverRoute(route: AdminRoute): InternalRouteContract {
     label: ADMIN_ROUTE_LABELS[route],
     scope: ADMIN_ROUTES[route].scope,
     workloads: ADMIN_ROUTES[route].workloads,
-    legacyHeader: RETIRED_ADMIN_HEADER,
   };
 }
 

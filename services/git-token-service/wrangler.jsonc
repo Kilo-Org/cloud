@@ -98,8 +98,8 @@
         // A named environment does not inherit the production var; this public identifier only
         // needs to be defined so a local refresh does not fail closed.
         "BITBUCKET_CLIENT_ID": "local-bitbucket-client-id",
-        "GITHUB_APP_SLUG": "kiloconnect-development",
-        "GITHUB_APP_BOT_USER_ID": "242397087",
+        "GITHUB_APP_SLUG": "kilo-code-local-dev",
+        "GITHUB_APP_BOT_USER_ID": "367816113",
         "GITHUB_LITE_APP_SLUG": "",
         "GITHUB_LITE_APP_BOT_USER_ID": "",
       },

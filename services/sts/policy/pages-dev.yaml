@@ -1,5 +1,5 @@
 # The pages-dev Worker (services/pages/wrangler.jsonc), the Pages app built from nteract/nteract.
-# Production only: one deployment, and no staging STS serves it. NOTEBOOK_CLOUD_APP_SESSION_KEYS and
+# Production only: one deployment. NOTEBOOK_CLOUD_APP_SESSION_KEYS and
 # the two Slack keys resolve from /workloads/pages-dev.
 workload: pages-dev
 environments:
@@ -12,8 +12,6 @@ secrets:
   - PAGES_SLACK_SIGNING_SECRET
 # The Worker exchanges a sign-in code and searches organization members at the web app's
 # pages-auth routes with its own scoped STS token (U1), not a shared deployment secret.
-audiences:
-  - web
 scopes:
   - web:pages-auth.exchange
   - web:pages-auth.organization-members.read

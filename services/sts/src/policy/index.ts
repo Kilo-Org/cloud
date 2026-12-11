@@ -1,4 +1,3 @@
-import aiGatewaySecureProxyPolicy from '../../policy/ai-gateway-secure-proxy.yaml';
 import aiGatewayPolicy from '../../policy/ai-gateway.yaml';
 import auditRelayPolicy from '../../policy/audit-relay.yaml';
 import autoRoutingBenchmarkPolicy from '../../policy/auto-routing-benchmark.yaml';
@@ -61,6 +60,7 @@ import cloudflareWebhookAgentIngestPolicy from '../../policy/cloudflare-webhook-
 import containerUsageMeterPolicy from '../../policy/container-usage-meter.yaml';
 import eventServicePolicy from '../../policy/event-service.yaml';
 import gitTokenServicePolicy from '../../policy/git-token-service.yaml';
+import internalReadProxyPolicy from '../../policy/internal-read-proxy.yaml';
 import kiloAiAttributionPolicy from '../../policy/kilo-ai-attribution.yaml';
 import kiloChatPolicy from '../../policy/kilo-chat.yaml';
 import kiloCodeReviewWorkerPolicy from '../../policy/kilo-code-review-worker.yaml';
@@ -69,6 +69,20 @@ import kiloOpsPolicy from '../../policy/kilo-ops.yaml';
 import kiloclawBillingPolicy from '../../policy/kiloclaw-billing.yaml';
 import kiloclawInboundEmailPolicy from '../../policy/kiloclaw-inbound-email.yaml';
 import kilocodeLandingPolicy from '../../policy/kilocode-landing.yaml';
+import kwfDashboardPolicy from '../../policy/kwf-dashboard.yaml';
+import kwfDrainPolicy from '../../policy/kwf-drain.yaml';
+import kwfDrainWebhookAuditPolicy from '../../policy/kwf-drain-webhook-audit.yaml';
+import kwfDrainWebhookIngressPolicy from '../../policy/kwf-drain-webhook-ingress.yaml';
+import kwfDrainWebhookPolicy from '../../policy/kwf-drain-webhook.yaml';
+import kwfDrainWorkPolicy from '../../policy/kwf-drain-work.yaml';
+import kwfForgeRelayPolicy from '../../policy/kwf-forge-relay.yaml';
+import kwfJanitorExploitPolicy from '../../policy/kwf-janitor-exploit.yaml';
+import kwfJanitorParityPolicy from '../../policy/kwf-janitor-parity.yaml';
+import kwfJanitorPolicy from '../../policy/kwf-janitor.yaml';
+import kwfJanitorSentryPolicy from '../../policy/kwf-janitor-sentry.yaml';
+import kwfPlannerTaskPolicy from '../../policy/kwf-planner-task.yaml';
+import kwfReviewPolicy from '../../policy/kwf-review.yaml';
+import kwfReviewWorkPolicy from '../../policy/kwf-review-work.yaml';
 import latencyIngestPolicy from '../../policy/latency-ingest.yaml';
 import communityContributionsDashboardPolicy from '../../policy/community-contributions-dashboard.yaml';
 import modelsHealthCheckPolicy from '../../policy/models-health-check.yaml';
@@ -81,15 +95,12 @@ import sessionIngestPolicy from '../../policy/session-ingest.yaml';
 import sessionSyncPolicy from '../../policy/session-sync.yaml';
 import usageIngestPolicy from '../../policy/usage-ingest.yaml';
 import userDataExportPolicy from '../../policy/user-data-export.yaml';
-import utsLoginRotationPolicy from '../../policy/uts-login-rotation.yaml';
 import utsPolicy from '../../policy/uts.yaml';
 import webPolicy from '../../policy/web.yaml';
 import { loadPolicies, type PolicyIndex } from './load';
-import type { PolicyFile } from './registry';
 
-const sources: Record<PolicyFile, string> = {
+export const POLICY_SOURCES: Record<string, string> = {
   'ai-gateway.yaml': aiGatewayPolicy,
-  'ai-gateway-secure-proxy.yaml': aiGatewaySecureProxyPolicy,
   'audit-relay.yaml': auditRelayPolicy,
   'auto-routing.yaml': autoRoutingPolicy,
   'auto-routing-benchmark.yaml': autoRoutingBenchmarkPolicy,
@@ -141,6 +152,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilocode-scan-notify.yaml': ciKilocodeScanNotifyPolicy,
   'ci-uts-migrate.yaml': ciUtsMigratePolicy,
   'cloud-agent-next.yaml': cloudAgentNextPolicy,
+  'internal-read-proxy.yaml': internalReadProxyPolicy,
   'cloudflare-gmail-push.yaml': cloudflareGmailPushPolicy,
   'cloudflare-scim-sync.yaml': cloudflareScimSyncPolicy,
   'cloudflare-security-sync.yaml': cloudflareSecuritySyncPolicy,
@@ -156,6 +168,20 @@ const sources: Record<PolicyFile, string> = {
   'kiloclaw-billing.yaml': kiloclawBillingPolicy,
   'kiloclaw-inbound-email.yaml': kiloclawInboundEmailPolicy,
   'kilocode-landing.yaml': kilocodeLandingPolicy,
+  'kwf-dashboard.yaml': kwfDashboardPolicy,
+  'kwf-drain.yaml': kwfDrainPolicy,
+  'kwf-drain-webhook.yaml': kwfDrainWebhookPolicy,
+  'kwf-drain-webhook-audit.yaml': kwfDrainWebhookAuditPolicy,
+  'kwf-drain-webhook-ingress.yaml': kwfDrainWebhookIngressPolicy,
+  'kwf-drain-work.yaml': kwfDrainWorkPolicy,
+  'kwf-forge-relay.yaml': kwfForgeRelayPolicy,
+  'kwf-janitor.yaml': kwfJanitorPolicy,
+  'kwf-janitor-exploit.yaml': kwfJanitorExploitPolicy,
+  'kwf-janitor-parity.yaml': kwfJanitorParityPolicy,
+  'kwf-janitor-sentry.yaml': kwfJanitorSentryPolicy,
+  'kwf-planner-task.yaml': kwfPlannerTaskPolicy,
+  'kwf-review.yaml': kwfReviewPolicy,
+  'kwf-review-work.yaml': kwfReviewWorkPolicy,
   'latency-ingest.yaml': latencyIngestPolicy,
   'ci-db-migrate-app.yaml': ciDbMigrateAppPolicy,
   'ci-prod-operator-read.yaml': ciProdOperatorReadPolicy,
@@ -171,33 +197,31 @@ const sources: Record<PolicyFile, string> = {
   'session-sync.yaml': sessionSyncPolicy,
   'usage-ingest.yaml': usageIngestPolicy,
   'user-data-export.yaml': userDataExportPolicy,
-  'uts-login-rotation.yaml': utsLoginRotationPolicy,
   'uts.yaml': utsPolicy,
   'web.yaml': webPolicy,
 };
+export const POLICY_FILES = Object.keys(POLICY_SOURCES);
 
 let loaded: PolicyIndex | null = null;
 
 function load(): PolicyIndex {
-  loaded ??= loadPolicies(sources);
+  loaded ??= loadPolicies(POLICY_SOURCES);
   return loaded;
 }
 
 /**
  * Parsed and validated on first use, once per isolate, so a route that reads no policy (the key
- * sets) never parses YAML. An invalid policy or registration file fails every call that reads
- * one; the deploy refuses such a file before upload (`predeploy` in package.json runs
- * test/repo/policy-files.test.ts). A registration adds nothing STS serves (see `PolicyIndex`).
+ * sets) never parses YAML. An invalid policy file fails every call that reads one; the deploy
+ * refuses such a file before upload (`predeploy` in package.json runs
+ * test/repo/policy-files.test.ts).
  */
 export const policyIndex: PolicyIndex = {
   all: () => load().all(),
   forEnvironment: environment => load().forEnvironment(environment),
   has: workload => load().has(workload),
-  get: (environment, workload, vercelTarget) => load().get(environment, workload, vercelTarget),
+  get: (environment, workload) => load().get(environment, workload),
   snapshot: environment => load().snapshot(environment),
   aliasApprovals: environment => load().aliasApprovals(environment),
   hash: environment => load().hash(environment),
-  workloadHash: (environment, workload, vercelTarget) =>
-    load().workloadHash(environment, workload, vercelTarget),
-  registered: () => load().registered(),
+  workloadHash: (environment, workload) => load().workloadHash(environment, workload),
 };

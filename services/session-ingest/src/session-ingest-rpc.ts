@@ -1,3 +1,4 @@
+import { firstWorktreeSessionId } from './services/worktree-allocation';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { cloudAgentBindingCaller } from './cloud-agent-caller-auth';
@@ -34,11 +35,17 @@ import {
   parentOrganizationMembershipsTable,
   personalOrInheritedOrganizationCondition,
 } from '@kilocode/worker-utils';
-import { queryAccessibleKiloSession } from '@kilocode/worker-utils/cloud-agent-session-access';
+import {
+  queryAccessibleCloudAgentSession,
+  queryAccessibleKiloSession,
+} from '@kilocode/worker-utils/cloud-agent-session-access';
 import {
   createSessionForCloudAgentSchema,
   publishCloudAgentSessionStatusSchema,
   type PublishCloudAgentSessionStatusParams,
+  publishCloudAgentSessionLiveStateSchema,
+  type PublishCloudAgentSessionLiveStateParams,
+  MAX_CLOUD_AGENT_LIVE_STATE_BYTES,
   recordCloudAgentSessionHarnessSchema,
   type RecordCloudAgentSessionHarnessParams,
   cloudAgentWorktreeIdSchema,
@@ -119,6 +126,8 @@ import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { isValidGitUrl, normalizeGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils';
 import { app } from './app';
 import { mapSessionEventRow, notifyUserSessionEvent } from './session-events';
+import { getUserConnectionDO } from './dos/UserConnectionDO';
+import type { SessionEventPayload } from './types/user-connection-protocol';
 import { cloneSessionIntoDestination } from './clone/session-clone';
 import {
   readCommittedSessionRetirement,
@@ -599,7 +608,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     }
 
     const hasMeaningfulChange = existingRow
-      ? existingRow.cloud_agent_session_scope_id !== parsed.cloudAgentSessionId ||
+      ? existingRow.cloud_agent_session_scope_id !== persistedRow?.cloud_agent_session_id ||
         (inputGitUrl !== undefined && existingRow.git_url == null)
       : true;
 
@@ -630,7 +639,13 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       );
     }
 
-    return { status: 'ready', clone: { sessionId: parsed.sessionId, copiedItemCount } };
+    return {
+      status: 'ready',
+      clone: { sessionId: parsed.sessionId, copiedItemCount },
+      ...(parsed.preferWorkspaceAnchor !== undefined && persistedRow?.cloud_agent_session_id
+        ? { cloudAgentSessionId: persistedRow.cloud_agent_session_id }
+        : {}),
+    };
   }
 
   /**
@@ -672,15 +687,45 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       if (!(await canCreateCliSessionForUser(tx, parsed.kiloUserId))) {
         throw new Error(USER_SESSION_ADMISSION_ERROR);
       }
-      await registerCloudAgentWorktree(tx, parsed);
+      const workspace = await registerCloudAgentWorktree(tx, parsed);
+      let cloudAgentSessionId = parsed.cloudAgentSessionId;
+      if (
+        workspace?.version === 2 &&
+        parsed.cloudAgentWorktreeId !== undefined &&
+        parsed.preferWorkspaceAnchor !== undefined
+      ) {
+        const [owned] = await tx
+          .select({ cloudId: cli_sessions_v2.cloud_agent_session_id })
+          .from(cli_sessions_v2)
+          .where(
+            and(
+              eq(cli_sessions_v2.cloud_agent_worktree_id, parsed.cloudAgentWorktreeId),
+              eq(cli_sessions_v2.session_id, parsed.sessionId),
+              eq(cli_sessions_v2.kilo_user_id, parsed.kiloUserId)
+            )
+          )
+          .limit(1);
+        if (owned?.cloudId) {
+          cloudAgentSessionId = owned.cloudId;
+        } else if (parsed.preferWorkspaceAnchor) {
+          const [sibling] = await tx
+            .select({ sessionId: cli_sessions_v2.session_id })
+            .from(cli_sessions_v2)
+            .where(eq(cli_sessions_v2.cloud_agent_worktree_id, parsed.cloudAgentWorktreeId))
+            .limit(1);
+          if (sibling === undefined) {
+            cloudAgentSessionId = firstWorktreeSessionId(parsed.cloudAgentWorktreeId);
+          }
+        }
+      }
 
       const [created] = await tx
         .insert(cli_sessions_v2)
         .values({
           session_id: parsed.sessionId,
           kilo_user_id: parsed.kiloUserId,
-          cloud_agent_session_id: parsed.cloudAgentSessionId,
-          cloud_agent_session_scope_id: parsed.cloudAgentSessionId,
+          cloud_agent_session_id: cloudAgentSessionId,
+          cloud_agent_session_scope_id: cloudAgentSessionId,
           cloud_agent_worktree_id: parsed.cloudAgentWorktreeId ?? null,
           organization_id: parsed.organizationId ?? null,
           profile_id: parsed.profileId ?? null,
@@ -711,7 +756,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
               )
             );
         }
-        await appendCloudAgentWorktreeSession(tx, parsed);
+        await appendCloudAgentWorktreeSession(tx, { ...parsed, cloudAgentSessionId });
         return { existingRow: undefined, persistedRow: created };
       }
 
@@ -726,7 +771,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         )
         .limit(1)
         .for('update');
-      if (!existing || destinationIdentityConflicts(existing, parsed)) {
+      if (!existing || destinationIdentityConflicts(existing, { ...parsed, cloudAgentSessionId })) {
         throw new Error(CLOUD_AGENT_ROOT_SESSION_IDENTITY_CONFLICT_ERROR);
       }
 
@@ -743,7 +788,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       const [updated] = await tx
         .update(cli_sessions_v2)
         .set({
-          cloud_agent_session_scope_id: parsed.cloudAgentSessionId,
+          cloud_agent_session_scope_id: cloudAgentSessionId,
           ...(repositoryHealed ? { git_url: inputGitUrl } : {}),
         })
         .where(
@@ -754,7 +799,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         )
         .returning();
       // The replay names the same immutable session, so the membership entry stays as created.
-      await appendCloudAgentWorktreeSession(tx, parsed);
+      await appendCloudAgentWorktreeSession(tx, { ...parsed, cloudAgentSessionId });
       return { existingRow: existing, persistedRow: updated };
     });
   }
@@ -846,6 +891,121 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
           )
         )
       );
+  }
+
+  /**
+   * One live-state publication for the owning user's browser sockets. The
+   * Session DO owns the state; this worker validates the frame, proves the
+   * owner still reaches the exact session and its organization, bounds the
+   * frame and fans it out to that owner only.
+   *
+   * The read the frame replaces (`getWakeup`, `getBackgroundActivity`,
+   * `getSandboxStatus`) enforces the same access, so a removed organization
+   * member whose browser socket is still open must not receive payloads the
+   * reads would refuse.
+   */
+  async publishCloudAgentSessionLiveState(
+    params: PublishCloudAgentSessionLiveStateParams
+  ): Promise<void> {
+    this.#authorize();
+    const input = publishCloudAgentSessionLiveStateSchema.parse(params);
+    const update = input.update;
+    const bytes = new TextEncoder().encode(JSON.stringify(update)).byteLength;
+    if (bytes > MAX_CLOUD_AGENT_LIVE_STATE_BYTES) {
+      console.warn('Dropped oversized cloud agent live-state publication', {
+        event: 'cloud_agent_live_state_push',
+        kind: update.kind,
+        outcome: 'too_large',
+        bytes,
+      });
+      return;
+    }
+    const accessible = await queryAccessibleCloudAgentSession(
+      getWorkerDb(this.env.HYPERDRIVE.connectionString),
+      { kiloUserId: input.kiloUserId, cloudAgentSessionId: update.cloudAgentSessionId }
+    );
+    if (accessible === null) {
+      console.warn('Refused cloud agent live-state publication', {
+        event: 'cloud_agent_live_state_push',
+        kind: update.kind,
+        outcome: 'refused',
+        bytes,
+      });
+      return;
+    }
+    const event: SessionEventPayload =
+      update.kind === 'wakeup'
+        ? {
+            type: 'cloud.wakeup.updated',
+            data: {
+              v: 1,
+              cloudAgentSessionId: update.cloudAgentSessionId,
+              organizationId: accessible.organizationId,
+            },
+          }
+        : update.kind === 'background-activity'
+          ? {
+              type: 'cloud.background.activity.changed',
+              data: {
+                v: 1,
+                cloudAgentSessionId: update.cloudAgentSessionId,
+                organizationId: accessible.organizationId,
+              },
+            }
+          : accessible.organizationId === null
+            ? {
+                type: 'cloud.sandbox.status',
+                data: {
+                  v: 1,
+                  cloudAgentSessionId: update.cloudAgentSessionId,
+                  worktreeId: update.worktreeId,
+                  organizationId: null,
+                  sandbox: update.sandbox,
+                },
+              }
+            : {
+                // An organization frame is a read trigger: the account-wide
+                // socket delivers it to every non-subscription socket of the
+                // owner, but only the authorized organization read proves the
+                // shared worktree. Routing fields let a matching page read.
+                type: 'cloud.sandbox.status',
+                data: {
+                  v: 1,
+                  cloudAgentSessionId: update.cloudAgentSessionId,
+                  worktreeId: update.worktreeId,
+                  organizationId: accessible.organizationId,
+                },
+              };
+    // A live-state publication is a replacement snapshot or a read trigger, so
+    // a failed fan-out is recoverable by the caller's next publication and the
+    // browser's connect/reconnect read. It must not fail the producer.
+    const delivery = getUserConnectionDO(this.env, { kiloUserId: input.kiloUserId })
+      .notifySessionEvent(event)
+      .then(result => {
+        console.log('Cloud agent live-state publication delivered', {
+          event: 'cloud_agent_live_state_push',
+          kind: update.kind,
+          outcome: 'delivered',
+          delivered: result.delivered,
+          bytes,
+        });
+      })
+      .catch(error => {
+        console.warn('Cloud agent live-state publication failed', {
+          event: 'cloud_agent_live_state_push',
+          kind: update.kind,
+          outcome: 'failed',
+          bytes,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    this.ctx.waitUntil(delivery);
+    console.log('Cloud agent live-state publication queued', {
+      event: 'cloud_agent_live_state_push',
+      kind: update.kind,
+      outcome: 'queued',
+      bytes,
+    });
   }
 
   async recordCloudAgentSessionHarness(
@@ -1231,6 +1391,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         organizationId: cli_sessions_v2.organization_id,
         name: cloud_agent_worktrees.name,
         gitUrl: canonicalGitUrl,
+        workspaceVersion: cloud_agent_worktrees.version,
         worktreeGitBranch: cloud_agent_worktrees.git_branch,
         rootSessionGitBranch: sql<
           string | null
@@ -1275,7 +1436,8 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         cloud_agent_worktrees.git_branch,
         cloud_agent_worktrees.created_at,
         cloud_agent_worktrees.updated_at,
-        cloud_agent_worktrees.deletion_started_at
+        cloud_agent_worktrees.deletion_started_at,
+        cloud_agent_worktrees.version
       )
       .having(having)
       .orderBy(desc(workspaceUpdatedAt), desc(cli_sessions_v2.cloud_agent_worktree_id))
@@ -1315,6 +1477,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
           created: databaseTimestampToMilliseconds(row.createdAt),
           updated: databaseTimestampToMilliseconds(row.updatedAt),
           lastActivity: databaseTimestampToMilliseconds(row.lastActivityAt),
+          ...(row.workspaceVersion === 2 ? { sandboxV1: true as const } : {}),
           ...sessionPage,
         },
       };
@@ -1398,6 +1561,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
           created: databaseTimestampToMilliseconds(row.createdAt),
           updated: databaseTimestampToMilliseconds(row.updatedAt),
           lastActivity: databaseTimestampToMilliseconds(row.updatedAt),
+          sandboxV1: true,
           sessions: [],
           nextSessionCursor: null,
         },

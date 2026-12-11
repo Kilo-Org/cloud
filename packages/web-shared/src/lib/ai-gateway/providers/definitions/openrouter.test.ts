@@ -37,6 +37,11 @@ describe('createUserOpenRouterProvider', () => {
 });
 
 describe('OPENROUTER', () => {
+  test('does not serve generateContent', () => {
+    expect(OPENROUTER.supportedChatApis).toEqual(['chat_completions', 'responses', 'messages']);
+    expect(createUserOpenRouterProvider('key').supportedChatApis).not.toContain('generate_content');
+  });
+
   test('reads the current key without putting its bytes on the routing definition', async () => {
     jest.replaceProperty(process, 'env', { ...process.env, OPENROUTER_API_KEY: ' first-key ' });
     await expect(resolveProviderApiKey(OPENROUTER.apiKey)).resolves.toBe(' first-key ');

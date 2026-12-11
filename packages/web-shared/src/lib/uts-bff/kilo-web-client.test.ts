@@ -3,6 +3,7 @@ import {
   BFF_PERSONAL_RESOURCE_SCOPES,
   KILO_CHAT_USE_SCOPE,
   UTS_PATS_MANAGE_SCOPE,
+  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import {
   createKiloWebClient,
@@ -24,7 +25,7 @@ async function signingKey() {
   return { status: 'ready' as const, key: { kid: 'test-kid', privateKey } };
 }
 
-function clientWith(environment: 'production' | 'development' | 'staging', fetchImpl: jest.Mock) {
+function clientWith(environment: UtsEnvironment, fetchImpl: jest.Mock) {
   return createKiloWebClient({
     environment,
     issuer: PRODUCTION_ISSUER,
@@ -166,6 +167,7 @@ it('opts in when touching a session and accepts a response from the previous iss
         token_type: 'Bearer',
         expires_in: 600,
         scope: 'uts:browser-session.read',
+        session_deadline: 2_000_000_000,
       },
       { headers: { 'Cache-Control': 'no-store' } }
     );
@@ -190,9 +192,9 @@ it('names the local Kilo Chat origin in development', async () => {
   expect(sent?.get('resource')).toBe('http://localhost:8808');
 });
 
-it.each(['production', 'staging'] as const)('refuses Native Remote minting in %s', async env => {
+it('refuses Native Remote minting in production', async () => {
   const fetchImpl = jest.fn();
-  const outcome = await clientWith(env, fetchImpl).mintAccountToken(HANDLE, {
+  const outcome = await clientWith('production', fetchImpl).mintAccountToken(HANDLE, {
     scope: 'session-sync:grants.exchange',
   });
   expect(outcome).toMatchObject({ kind: 'failed', error: 'invalid_target' });
@@ -226,15 +228,6 @@ it('keeps account credentials on the issuer resource', async () => {
     scope: UTS_PATS_MANAGE_SCOPE,
   });
   expect(sent?.get('resource')).toBe(PRODUCTION_ISSUER);
-});
-
-it('refuses the chat target where the environment table names no Kilo Chat origin', async () => {
-  const fetchImpl = jest.fn();
-  const outcome = await clientWith('staging', fetchImpl).mintAccountToken(HANDLE, {
-    scope: KILO_CHAT_USE_SCOPE,
-  });
-  expect(outcome).toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
-  expect(fetchImpl).not.toHaveBeenCalled();
 });
 
 it('mints the Event subscription scope for the canonical Event Service resource', async () => {
@@ -288,14 +281,6 @@ describe.each([
       clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
     ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
   });
-
-  it('refuses before calling the issuer where no resource is registered', async () => {
-    const fetchImpl = jest.fn();
-    await expect(
-      clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
-    ).resolves.toMatchObject({ kind: 'failed', error: 'invalid_target' });
-    expect(fetchImpl).not.toHaveBeenCalled();
-  });
 });
 
 it.each([
@@ -318,21 +303,6 @@ it.each([
   });
   expect(fetchImpl).toHaveBeenCalledTimes(1);
 });
-
-it.each([USER_DATA_EXPORT_DOWNLOAD_SCOPE, USER_DATA_EXPORT_DISPATCH_SCOPE])(
-  'refuses %s where the origin is not registered',
-  async scope => {
-    const fetchImpl = jest.fn();
-    await expect(
-      clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
-    ).resolves.toMatchObject({
-      kind: 'failed',
-      reason: 'refused',
-      error: 'invalid_target',
-    });
-    expect(fetchImpl).not.toHaveBeenCalled();
-  }
-);
 
 it.each([
   ['production', 'https://cloud-agent-next.kilosessions.ai', 'cloud-agent-next:sessions.read'],
@@ -369,18 +339,6 @@ it.each([
     });
   }
 );
-
-it.each([
-  'cloud-agent-next:sessions.read',
-  'cloud-agent-next:worktrees.delete-sole-session',
-  'cloud-agent-next:environment-build.read',
-] as const)('does not mint %s without a canonical Cloud Agent resource', async scope => {
-  const fetchImpl = jest.fn();
-  await expect(
-    clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
-  ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
-  expect(fetchImpl).not.toHaveBeenCalled();
-});
 
 it.each(['pages-dev:tools.use', 'uts:security.read', 'session-ingest:sessions.write'])(
   'refuses %s, which is not an account-mint scope, before calling the issuer',
@@ -436,7 +394,7 @@ it('asks for the session deadline and parses it', async () => {
   expect(sent[1]?.get('include_session_deadline')).toBe('true');
 });
 
-it('reports a mint without a session deadline as null', async () => {
+it('accepts a mint from an issuer rolled back before it sends the session deadline', async () => {
   const fetchImpl = jest.fn(async () =>
     Response.json(
       {
@@ -452,7 +410,10 @@ it('reports a mint without a session deadline as null', async () => {
     clientWith('production', fetchImpl).mintAccountTokenWithDeadline(HANDLE, {
       scope: KILO_CHAT_USE_SCOPE,
     })
-  ).resolves.toEqual({ kind: 'ok', value: { token: 'minted-token', sessionDeadline: null } });
+  ).resolves.toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: null },
+  });
 });
 
 it.each([
@@ -622,6 +583,72 @@ describe('readSession refusals', () => {
       reason: 'malformed_response',
       error: null,
       httpStatus: 200,
+    });
+  });
+});
+
+describe('device grant endpoints', () => {
+  it('lists devices with a 256 KiB cap (accepting 100 UTF-8 max-label grants and refusing >256 KiB)', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const makeDevice = (index: number) => ({
+      sid: `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+      client_id: 'kilo-cli',
+      device_label: `端末-${'あ'.repeat(118)}-${String(index).padStart(3, '0')}`,
+      platform: 'darwin',
+      org: null,
+      signed_in_at: now - 3600,
+      last_used_at: now - 60,
+      expires_at: now + 86_400,
+    });
+    const devices = Array.from({ length: 100 }, (_, i) => makeDevice(i));
+    const okBody = JSON.stringify({ devices });
+    expect(Buffer.byteLength(okBody, 'utf8')).toBeGreaterThan(50 * 1024);
+    expect(Buffer.byteLength(okBody, 'utf8')).toBeLessThan(256 * 1024);
+
+    const okFetch = jest.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      expect(init?.body).toBeInstanceOf(URLSearchParams);
+      const form = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
+      expect(form.get('session_handle')).toBe(HANDLE);
+      expect(form.get('client_assertion')).toBeTruthy();
+      return new Response(okBody, {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      });
+    });
+    const ok = await clientWith('production', okFetch).listDevices(HANDLE);
+    expect(ok).toEqual({ kind: 'ok', value: devices });
+
+    const tooBig = `${okBody.slice(0, -1)}${' '.repeat(257 * 1024)}}`;
+    expect(Buffer.byteLength(tooBig, 'utf8')).toBeGreaterThan(256 * 1024);
+    const bigFetch = jest.fn(
+      async () =>
+        new Response(tooBig, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+        })
+    );
+    await expect(clientWith('production', bigFetch).listDevices(HANDLE)).resolves.toEqual({
+      kind: 'failed',
+      reason: 'malformed_response',
+      error: null,
+      httpStatus: 200,
+    });
+  });
+
+  it('revokes one device grant by sid', async () => {
+    const sid = '22222222-2222-4222-8222-222222222222';
+    const fetchImpl = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const target = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+      expect(target).toContain('/account/devices/revoke');
+      expect(init?.body).toBeInstanceOf(URLSearchParams);
+      const form = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
+      expect(form.get('session_handle')).toBe(HANDLE);
+      expect(form.get('sid')).toBe(sid);
+      return Response.json({ status: 'ended' }, { headers: { 'Cache-Control': 'no-store' } });
+    });
+    await expect(clientWith('production', fetchImpl).revokeDevice(HANDLE, sid)).resolves.toEqual({
+      kind: 'ok',
+      value: null,
     });
   });
 });

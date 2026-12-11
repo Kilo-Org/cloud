@@ -1,4 +1,5 @@
 import {
+  KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_GRANT_TYPES,
   UTS_MAX_TOKENS_PER_CALL,
@@ -144,11 +145,16 @@ const GRANT_ERRORS = {
   invalid_scope:
     'the scopes are not all granted, a scope needs another role in the organization, or there are more than 8',
   invalid_target: 'each resource must name a Kilo service that a requested scope belongs to',
+  access_denied: 'too many grants; disconnect an existing sign-in and retry',
+  interaction_required: 'organization_sso_required',
+  invalid_request: 'org may only be requested by kilo-cli with an account-scoped refresh grant',
 } as const;
 
 /** The outcomes a grant statement refuses. */
 type GrantErrorOutcome =
-  | keyof typeof GRANT_ERRORS
+  | Exclude<keyof typeof GRANT_ERRORS, 'access_denied'>
+  | 'grant_limit'
+  | 'org_denied'
   | 'dpop_mismatch'
   | 'reuse_detected'
   | 'dpop_replay';
@@ -158,6 +164,7 @@ type GrantErrorCode = keyof typeof GRANT_ERRORS;
 
 /** The OAuth error the client sees for an outcome other than a refused proof. */
 function grantErrorCode(outcome: Exclude<GrantErrorOutcome, 'dpop_replay'>): GrantErrorCode {
+  if (outcome === 'grant_limit' || outcome === 'org_denied') return 'access_denied';
   return outcome === 'dpop_mismatch' || outcome === 'reuse_detected' ? 'invalid_grant' : outcome;
 }
 
@@ -173,6 +180,13 @@ function refusalError(outcome: GrantErrorOutcome): GrantErrorCode | 'invalid_dpo
  */
 export function grantError(outcome: GrantErrorOutcome): Response {
   if (outcome === 'dpop_replay') return replayedDpopProof();
+  if (outcome === 'org_denied') {
+    return oauthError(
+      'access_denied',
+      400,
+      'the account is not a member of the selected organization'
+    );
+  }
   const error = grantErrorCode(outcome);
   return oauthError(error, 400, GRANT_ERRORS[error]);
 }
@@ -206,7 +220,11 @@ function logGrantRefusal(grantType: string, client: MintClient, outcome: GrantEr
 }
 
 /** A refusal before the grant statement runs (a malformed code or token): logged, not audited. */
-function refuseGrant(grantType: string, client: MintClient, outcome: GrantErrorOutcome): Response {
+export function refuseGrant(
+  grantType: string,
+  client: MintClient,
+  outcome: GrantErrorOutcome
+): Response {
   logGrantRefusal(grantType, client, outcome);
   return grantError(outcome);
 }
@@ -215,7 +233,7 @@ function refuseGrant(grantType: string, client: MintClient, outcome: GrantErrorO
  * A refusal of a stored grant: logged, and audited in the background unless its statement already
  * wrote the denial. The 400 answer never waits on the audit store.
  */
-function refuseStoredGrant(
+export function refuseStoredGrant(
   deps: Pick<TokenDeps, 'config' | 'refusals'>,
   grantType: string,
   client: MintClient,
@@ -591,6 +609,26 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
   const selection = tokenSelection(params, deps, client);
   if (selection instanceof Response) return selection;
 
+  const orgParam = params.one('org');
+  if (orgParam.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'org repeats');
+  }
+  let requestedOrgId: string | null = null;
+  if (orgParam.status === 'present') {
+    if (identity.kind !== 'first_party' || identity.client.clientId !== KILO_CLI_CLIENT_ID) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'org may only be requested by kilo-cli on refresh_token'
+      );
+    }
+    const parsedOrg = z.uuid().safeParse(orgParam.value);
+    if (!parsedOrg.success) {
+      return oauthError('invalid_request', 400, 'org must be a UUID');
+    }
+    requestedOrgId = parsedOrg.data.toLowerCase();
+  }
+
   if (identity.kind === 'first_party') {
     const grantId = grantIdOfFirstPartyRefreshToken(token);
     if (grantId === null) return refuseGrant('refresh_token', client, 'invalid_grant');
@@ -603,6 +641,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
         grantId,
         clientId: identity.client.clientId,
         proof,
+        ...(requestedOrgId !== null ? { requestedOrgId } : {}),
         ...selection,
       })
     );

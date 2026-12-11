@@ -1,6 +1,7 @@
 import {
   AuditBatchTooLargeError,
   AuditEventInvalidError,
+  AuditEventSchema,
   OCSF_API_ACTIVITY,
   assertRelayable,
   encodeAuditBatch,
@@ -138,5 +139,15 @@ describe('STS token audit events', () => {
       data: { ...event.data, attributes: { ...event.data.attributes, tokens: { jti: 'x' } } },
     } as unknown as AuditEvent;
     await expect(assertRelayable(STREAM, nested)).rejects.toBeInstanceOf(AuditEventInvalidError);
+  });
+
+  it('accept a development source and refuse the retired staging source', () => {
+    const event = issued();
+    expect(AuditEventSchema.safeParse({ ...event, source: 'kilo:sts:development' }).success).toBe(
+      true
+    );
+    expect(AuditEventSchema.safeParse({ ...event, source: 'kilo:sts:staging' }).success).toBe(
+      false
+    );
   });
 });

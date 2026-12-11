@@ -7,7 +7,7 @@ import {
   parseInternalServiceEndpoint,
   parseInternalServiceUrl,
 } from '@kilocode/web-shared/lib/internal-service-url';
-import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-secret-transport';
+import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 const scope = STS_WEB_BOT_LINK_VALIDATE;
@@ -25,12 +25,10 @@ export type GatewayBotLink = {
  * The Web origin whose bot-link decision Gateway trusts, pinned per deployment so
  * `APP_URL_OVERRIDE` cannot redirect validation to an arbitrary HTTPS origin that
  * answers `{valid:true}`. Only a confirmed production deployment validates against
- * production Web: a preview mints a staging token, so sending it to `app.kilo.ai` would be
- * a staging credential at the production origin. A loopback `APP_URL` serves only outside a
+ * production Web: a preview must never send its token to `app.kilo.ai`. A loopback `APP_URL` serves only outside a
  * deployed environment (local development and tests).
  */
 function validatorBase(): string | null {
-  if (process.env.VERCEL_TARGET_ENV === 'staging') return 'https://staging-app.kilo.ai';
   if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
     return 'https://app.kilo.ai';
   }

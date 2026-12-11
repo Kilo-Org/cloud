@@ -37,6 +37,7 @@ import {
   type SecretCrudRefusalReason,
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
+import type { z } from 'zod';
 import type { SecretCrudDO } from '../dos/SecretCrudDO';
 import type { ManagerConfig } from '../env';
 import type { InfisicalClient } from '../infisical/client';
@@ -137,6 +138,8 @@ export type SecretCrudDeps = {
   axiomRelayScript?: string | null;
   /** This STS deployment's environment, for the audit-stream watermark's producer source. */
   stsEnvironment: string;
+  /** Opt-in from the HTTP header: include `rejectedBySub` in list/reject views. Absent keeps legacy views. */
+  includeRejectedBy?: boolean;
   now?: () => number;
 };
 
@@ -241,100 +244,147 @@ function randomToken(): string {
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
-/** The audit name a denied record gives the route it refused. */
-const ATTEMPTED_ACTIONS: Record<SecretCrudPath, string> = {
-  [STS_SECRET_CRUD_LIST_METADATA_PATH]: 'list_metadata',
-  [STS_SECRET_CRUD_VALIDATE_CREATE_PATH]: 'validate_create',
-  [STS_SECRET_CRUD_SUBMIT_REQUEST_PATH]: 'submit_request',
-  [STS_SECRET_CRUD_LIST_REQUESTS_PATH]: 'list_requests',
-  [STS_SECRET_CRUD_APPROVE_PATH]: 'approve',
-  [STS_SECRET_CRUD_REJECT_PATH]: 'reject',
-  [STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH]: 'approval_challenge',
-  [STS_SECRET_CRUD_OPEN_SLOT_PATH]: 'open_slot',
-  [STS_SECRET_CRUD_EXECUTE_WRITE_PATH]: 'execute_write',
-  [STS_SECRET_CRUD_EXECUTE_DELETE_PATH]: 'execute_delete',
-  [STS_SECRET_CRUD_DEV_LIST_PATH]: 'dev_list',
-  [STS_SECRET_CRUD_DEV_READ_PATH]: 'dev_read',
-  [STS_SECRET_CRUD_DEV_WRITE_PATH]: 'dev_write',
-  [STS_SECRET_CRUD_DEV_DELETE_PATH]: 'dev_delete',
-  [STS_SECRET_CRUD_DEV_EXPORT_PATH]: 'dev_export',
+/**
+ * The one path-keyed route descriptor table: audit naming, target environment,
+ * serve-audited/failed actions and the route's own body schema live together, so a
+ * request body is parsed exactly once (see `parseRouteBody`) and every later reader
+ * (routing, then audit) shares that single validated result.
+ */
+type RouteDescriptor = {
+  attemptedAction: string;
+  targetEnvironment: 'dev' | 'production';
+  auditedAction?: SecretCrudAuditRecord['action'];
+  failedAction?: SecretCrudAuditRecord['action'];
+  schema: { safeParse: (body: unknown) => { success: boolean; data?: unknown } };
 };
 
-/** The audit action name a refusal of `path` records (shared with the HTTP boundary). */
+const ROUTE_DESCRIPTORS = {
+  [STS_SECRET_CRUD_LIST_METADATA_PATH]: {
+    attemptedAction: 'list_metadata',
+    targetEnvironment: 'production',
+    auditedAction: 'metadata_listed',
+    schema: SecretCrudListMetadataRequestSchema,
+  },
+  [STS_SECRET_CRUD_VALIDATE_CREATE_PATH]: {
+    attemptedAction: 'validate_create',
+    targetEnvironment: 'production',
+    schema: SecretCrudValidateCreateRequestSchema,
+  },
+  [STS_SECRET_CRUD_SUBMIT_REQUEST_PATH]: {
+    attemptedAction: 'submit_request',
+    targetEnvironment: 'production',
+    schema: SecretCrudSubmitRequestSchema,
+  },
+  [STS_SECRET_CRUD_LIST_REQUESTS_PATH]: {
+    attemptedAction: 'list_requests',
+    targetEnvironment: 'production',
+    schema: SecretCrudListRequestsRequestSchema,
+  },
+  [STS_SECRET_CRUD_APPROVE_PATH]: {
+    attemptedAction: 'approve',
+    targetEnvironment: 'production',
+    schema: SecretCrudApproveRequestSchema,
+  },
+  [STS_SECRET_CRUD_REJECT_PATH]: {
+    attemptedAction: 'reject',
+    targetEnvironment: 'production',
+    schema: SecretCrudRejectRequestSchema,
+  },
+  [STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH]: {
+    attemptedAction: 'approval_challenge',
+    targetEnvironment: 'production',
+    schema: SecretCrudApprovalChallengeRequestSchema,
+  },
+  [STS_SECRET_CRUD_OPEN_SLOT_PATH]: {
+    attemptedAction: 'open_slot',
+    targetEnvironment: 'production',
+    schema: SecretCrudOpenSlotRequestSchema,
+  },
+  [STS_SECRET_CRUD_EXECUTE_WRITE_PATH]: {
+    attemptedAction: 'execute_write',
+    targetEnvironment: 'production',
+    schema: SecretCrudExecuteWriteRequestSchema,
+  },
+  [STS_SECRET_CRUD_EXECUTE_DELETE_PATH]: {
+    attemptedAction: 'execute_delete',
+    targetEnvironment: 'production',
+    schema: SecretCrudExecuteDeleteRequestSchema,
+  },
+  [STS_SECRET_CRUD_DEV_LIST_PATH]: {
+    attemptedAction: 'dev_list',
+    targetEnvironment: 'dev',
+    auditedAction: 'dev_list',
+    schema: SecretCrudDevListRequestSchema,
+  },
+  [STS_SECRET_CRUD_DEV_READ_PATH]: {
+    attemptedAction: 'dev_read',
+    targetEnvironment: 'dev',
+    auditedAction: 'dev_read',
+    schema: SecretCrudDevReadRequestSchema,
+  },
+  [STS_SECRET_CRUD_DEV_WRITE_PATH]: {
+    attemptedAction: 'dev_write',
+    targetEnvironment: 'dev',
+    auditedAction: 'dev_write',
+    failedAction: 'dev_write_failed',
+    schema: SecretCrudDevWriteRequestSchema,
+  },
+  [STS_SECRET_CRUD_DEV_DELETE_PATH]: {
+    attemptedAction: 'dev_delete',
+    targetEnvironment: 'dev',
+    auditedAction: 'dev_delete',
+    failedAction: 'dev_delete_failed',
+    schema: SecretCrudDevDeleteRequestSchema,
+  },
+  [STS_SECRET_CRUD_DEV_EXPORT_PATH]: {
+    attemptedAction: 'dev_export',
+    targetEnvironment: 'dev',
+    auditedAction: 'dev_export',
+    schema: SecretCrudDevExportRequestSchema,
+  },
+} as const satisfies Record<SecretCrudPath, RouteDescriptor>;
+
+/** The audit name a denied record gives the route it refused (shared with the HTTP boundary). */
 export function secretCrudAttemptedAction(path: SecretCrudPath): string {
-  return ATTEMPTED_ACTIONS[path];
+  return ROUTE_DESCRIPTORS[path].attemptedAction;
 }
 
 /** The Infisical environment a route targets: dev routes audit as `dev`, the rest production. */
 export function secretCrudTargetEnvironment(path: SecretCrudPath): 'dev' | 'production' {
-  return path === STS_SECRET_CRUD_DEV_LIST_PATH ||
-    path === STS_SECRET_CRUD_DEV_READ_PATH ||
-    path === STS_SECRET_CRUD_DEV_WRITE_PATH ||
-    path === STS_SECRET_CRUD_DEV_DELETE_PATH ||
-    path === STS_SECRET_CRUD_DEV_EXPORT_PATH
-    ? 'dev'
-    : 'production';
+  return ROUTE_DESCRIPTORS[path].targetEnvironment;
 }
 
-/** Dev and metadata routes audit every outcome here; production transitions audit in the DO. */
-const SERVE_AUDITED_ACTIONS = new Map<SecretCrudPath, SecretCrudAuditRecord['action']>([
-  [STS_SECRET_CRUD_DEV_READ_PATH, 'dev_read'],
-  [STS_SECRET_CRUD_DEV_EXPORT_PATH, 'dev_export'],
-  [STS_SECRET_CRUD_DEV_WRITE_PATH, 'dev_write'],
-  [STS_SECRET_CRUD_DEV_DELETE_PATH, 'dev_delete'],
-  [STS_SECRET_CRUD_DEV_LIST_PATH, 'dev_list'],
-  [STS_SECRET_CRUD_LIST_METADATA_PATH, 'metadata_listed'],
-]);
+/** One request body parsed by its own route schema, keyed by the path that parsed it. */
+type ParsedRouteBody = {
+  [P in SecretCrudPath]: {
+    path: P;
+    result:
+      | { success: true; data: z.infer<(typeof ROUTE_DESCRIPTORS)[P]['schema']> }
+      | { success: false };
+  };
+}[SecretCrudPath];
+
+/**
+ * Parses `body` once with the route's own schema. Routing and audit thread this one
+ * result through, so neither reparses: audit reads only this validated data — never
+ * unvalidated input and never a secret value, which no audit field names.
+ */
+function parseRouteBody<P extends SecretCrudPath>(
+  path: P,
+  body: unknown
+): Extract<ParsedRouteBody, { path: P }> {
+  const parsed = ROUTE_DESCRIPTORS[path].schema.safeParse(body);
+  const result = parsed.success
+    ? { success: true as const, data: parsed.data }
+    : { success: false as const };
+  return { path, result } as Extract<ParsedRouteBody, { path: P }>;
+}
 
 /** One allowlisted string field of a schema-validated body; secret values are never read here. */
 function bodyField(body: unknown, name: string): string | undefined {
   if (typeof body !== 'object' || body === null) return undefined;
   const value = (body as Record<string, unknown>)[name];
   return typeof value === 'string' ? value : undefined;
-}
-
-/**
- * The route's own schema applied to `body` for audit metadata: only a body the route
- * itself accepts may name folders, keys, request ids or ticket refs into the audit
- * stream. A malformed body yields null, so its refusal record carries the actor, the
- * attempted action and `invalid_request` alone — never an echo of unvalidated input.
- */
-function validatedBody(path: SecretCrudPath, body: unknown): unknown {
-  const parsed = ((): { success: boolean; data?: unknown } => {
-    switch (path) {
-      case STS_SECRET_CRUD_LIST_METADATA_PATH:
-        return SecretCrudListMetadataRequestSchema.safeParse(body);
-      case STS_SECRET_CRUD_VALIDATE_CREATE_PATH:
-        return SecretCrudValidateCreateRequestSchema.safeParse(body);
-      case STS_SECRET_CRUD_SUBMIT_REQUEST_PATH:
-        return SecretCrudSubmitRequestSchema.safeParse(body);
-      case STS_SECRET_CRUD_LIST_REQUESTS_PATH:
-        return SecretCrudListRequestsRequestSchema.safeParse(body);
-      case STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH:
-        return SecretCrudApprovalChallengeRequestSchema.safeParse(body);
-      case STS_SECRET_CRUD_APPROVE_PATH:
-        return SecretCrudApproveRequestSchema.safeParse(body);
-      case STS_SECRET_CRUD_REJECT_PATH:
-        return SecretCrudRejectRequestSchema.safeParse(body);
-      case STS_SECRET_CRUD_OPEN_SLOT_PATH:
-        return SecretCrudOpenSlotRequestSchema.safeParse(body);
-      case STS_SECRET_CRUD_EXECUTE_WRITE_PATH:
-        return SecretCrudExecuteWriteRequestSchema.safeParse(body);
-      case STS_SECRET_CRUD_EXECUTE_DELETE_PATH:
-        return SecretCrudExecuteDeleteRequestSchema.safeParse(body);
-      case STS_SECRET_CRUD_DEV_LIST_PATH:
-        return SecretCrudDevListRequestSchema.safeParse(body);
-      case STS_SECRET_CRUD_DEV_READ_PATH:
-        return SecretCrudDevReadRequestSchema.safeParse(body);
-      case STS_SECRET_CRUD_DEV_WRITE_PATH:
-        return SecretCrudDevWriteRequestSchema.safeParse(body);
-      case STS_SECRET_CRUD_DEV_DELETE_PATH:
-        return SecretCrudDevDeleteRequestSchema.safeParse(body);
-      case STS_SECRET_CRUD_DEV_EXPORT_PATH:
-        return SecretCrudDevExportRequestSchema.safeParse(body);
-    }
-  })();
-  return parsed.success ? parsed.data : null;
 }
 
 type ServeAuditContext = { devAttempted: boolean; ledger: SecretCrudLedger };
@@ -349,7 +399,7 @@ type ServeAuditContext = { devAttempted: boolean; ledger: SecretCrudLedger };
  */
 async function auditServeOutcome(
   path: SecretCrudPath,
-  body: unknown,
+  validated: unknown,
   staff: StaffIdentity,
   deps: SecretCrudDeps,
   result: SecretCrudResult,
@@ -359,18 +409,15 @@ async function auditServeOutcome(
   // stale isolate reached a frozen ledger and the ledger returned `not_configured`, audit
   // the refusal so the freeze leaves a durable denial trail.
   if (result.status === 'not_configured' && (deps.crud === null || deps.client === null)) return;
-  const auditedAction = SERVE_AUDITED_ACTIONS.get(path);
+  const descriptor: RouteDescriptor = ROUTE_DESCRIPTORS[path];
+  const auditedAction = descriptor.auditedAction;
   const authorizationDenied =
     result.status === 'not_configured' ||
     (result.status === 'refused' && result.reason === 'not_staff');
   // A dev mutation that was attempted settles as its failure action, not a plain denied.
   const failedAction =
     auditCtx.devAttempted && result.status !== 'ok' && !authorizationDenied
-      ? path === STS_SECRET_CRUD_DEV_WRITE_PATH
-        ? 'dev_write_failed'
-        : path === STS_SECRET_CRUD_DEV_DELETE_PATH
-          ? 'dev_delete_failed'
-          : undefined
+      ? descriptor.failedAction
       : undefined;
   const base: SecretCrudAuditRecord = {
     action: failedAction ?? auditedAction ?? 'denied',
@@ -383,10 +430,9 @@ async function auditServeOutcome(
           : result.status === 'refused' || result.status === 'not_configured'
             ? 'denied'
             : 'failure',
-    attemptedAction: ATTEMPTED_ACTIONS[path],
-    targetEnvironment: secretCrudTargetEnvironment(path),
+    attemptedAction: descriptor.attemptedAction,
+    targetEnvironment: descriptor.targetEnvironment,
   };
-  const validated = validatedBody(path, body);
   const pick = (
     name: 'requestId' | 'folder' | 'key' | 'operation' | 'reasonCode' | 'ticketRef'
   ) => {
@@ -447,22 +493,25 @@ export async function serveSecretCrud(
   staff: StaffIdentity,
   deps: SecretCrudDeps
 ): Promise<SecretCrudResult> {
+  // The one parse: routing and both audit passes below share this validated result.
+  const parsedBody = parseRouteBody(path, body);
+  const validated = parsedBody.result.success ? parsedBody.result.data : null;
   const auditCtx: ServeAuditContext = { devAttempted: false, ledger: deps.ledger };
-  const result = await serveSecretCrudRoutes(path, body, staff, deps, auditCtx);
-  const auditRefusal = await auditServeOutcome(path, body, staff, deps, result, auditCtx);
+  const result = await serveSecretCrudRoutes(parsedBody, staff, deps, auditCtx);
+  const auditRefusal = await auditServeOutcome(path, validated, staff, deps, result, auditCtx);
   if (auditRefusal === undefined) return result;
   const denied = refused(auditRefusal.reason);
-  await auditServeOutcome(path, body, staff, deps, denied, auditCtx);
+  await auditServeOutcome(path, validated, staff, deps, denied, auditCtx);
   return denied;
 }
 
 async function serveSecretCrudRoutes(
-  path: SecretCrudPath,
-  body: unknown,
+  parsedBody: ParsedRouteBody,
   staff: StaffIdentity,
   deps: SecretCrudDeps,
   auditCtx: ServeAuditContext
 ): Promise<SecretCrudResult> {
+  const path = parsedBody.path;
   if (deps.crud === null || deps.client === null) return { status: 'not_configured' };
   // Entitlement rests on STS's own allowlists, never on the caller's staff admission: an
   // ordinary customer UTS session must fail here even through a compromised BFF.
@@ -485,9 +534,9 @@ async function serveSecretCrudRoutes(
   const prodSlug = deps.crud.environmentSlug;
   const client = deps.client;
 
-  switch (path) {
+  switch (parsedBody.path) {
     case STS_SECRET_CRUD_LIST_METADATA_PATH: {
-      if (!SecretCrudListMetadataRequestSchema.safeParse(body).success) return INVALID;
+      if (!parsedBody.result.success) return INVALID;
       const auth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
       if (!auth.ok) return refused(auth.reason);
       const read = await client.listMetadataForCrud(prodSlug);
@@ -496,8 +545,8 @@ async function serveSecretCrudRoutes(
     }
 
     case STS_SECRET_CRUD_VALIDATE_CREATE_PATH: {
-      const parsed = SecretCrudValidateCreateRequestSchema.safeParse(body);
-      if (!parsed.success) return INVALID;
+      if (!parsedBody.result.success) return INVALID;
+      const parsed = parsedBody.result;
       const auth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
       if (!auth.ok) return refused(auth.reason);
       const gate = gateForOperation(
@@ -510,8 +559,8 @@ async function serveSecretCrudRoutes(
     }
 
     case STS_SECRET_CRUD_SUBMIT_REQUEST_PATH: {
-      const parsed = SecretCrudSubmitRequestSchema.safeParse(body);
-      if (!parsed.success) return INVALID;
+      if (!parsedBody.result.success) return INVALID;
+      const parsed = parsedBody.result;
       const gate = gateForOperation(
         deps.policies,
         parsed.data.operation,
@@ -536,8 +585,8 @@ async function serveSecretCrudRoutes(
     }
 
     case STS_SECRET_CRUD_LIST_REQUESTS_PATH: {
-      const parsed = SecretCrudListRequestsRequestSchema.safeParse(body);
-      if (!parsed.success) return INVALID;
+      if (!parsedBody.result.success) return INVALID;
+      const parsed = parsedBody.result;
       const listed = await deps.ledger.list({
         staffSub: staff.sub,
         now: now(),
@@ -545,6 +594,7 @@ async function serveSecretCrudRoutes(
         ...(parsed.data.activeCursor === undefined
           ? {}
           : { activeCursor: parsed.data.activeCursor }),
+        ...(deps.includeRejectedBy === true ? { includeRejectedBy: true } : {}),
       });
       if ('reason' in listed) return refused(listed.reason);
       return {
@@ -556,8 +606,8 @@ async function serveSecretCrudRoutes(
     }
 
     case STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH: {
-      const parsed = SecretCrudApprovalChallengeRequestSchema.safeParse(body);
-      if (!parsed.success) return INVALID;
+      if (!parsedBody.result.success) return INVALID;
+      const parsed = parsedBody.result;
       // Issuing a five-minute single-use nonce mutates no secret and records no approval,
       // so only the super-admin allowlist gates it. Freshness is enforced on approve and
       // reject, after the browser reaches the UTS confirmation page and runs its live
@@ -578,12 +628,8 @@ async function serveSecretCrudRoutes(
 
     case STS_SECRET_CRUD_APPROVE_PATH:
     case STS_SECRET_CRUD_REJECT_PATH: {
-      const schema =
-        path === STS_SECRET_CRUD_APPROVE_PATH
-          ? SecretCrudApproveRequestSchema
-          : SecretCrudRejectRequestSchema;
-      const parsed = schema.safeParse(body);
-      if (!parsed.success) return INVALID;
+      if (!parsedBody.result.success) return INVALID;
+      const parsed = parsedBody.result;
       const expectedAction =
         path === STS_SECRET_CRUD_APPROVE_PATH ? 'secret_crud_approve' : 'secret_crud_reject';
       if (
@@ -606,7 +652,10 @@ async function serveSecretCrudRoutes(
       const result =
         path === STS_SECRET_CRUD_APPROVE_PATH
           ? await deps.ledger.approve(decision)
-          : await deps.ledger.reject(decision);
+          : await deps.ledger.reject({
+              ...decision,
+              ...(deps.includeRejectedBy === true ? { includeRejectedBy: true } : {}),
+            });
       if (!result.ok) return refused(result.reason);
       return {
         status: 'ok',
@@ -616,8 +665,8 @@ async function serveSecretCrudRoutes(
     }
 
     case STS_SECRET_CRUD_OPEN_SLOT_PATH: {
-      const parsed = SecretCrudOpenSlotRequestSchema.safeParse(body);
-      if (!parsed.success) return INVALID;
+      if (!parsedBody.result.success) return INVALID;
+      const parsed = parsedBody.result;
       const slotToken = randomToken();
       const result = await deps.ledger.openSlot({
         requestId: parsed.data.requestId,
@@ -631,31 +680,29 @@ async function serveSecretCrudRoutes(
     }
 
     case STS_SECRET_CRUD_EXECUTE_WRITE_PATH: {
-      const parsed = SecretCrudExecuteWriteRequestSchema.safeParse(body);
-      if (!parsed.success) return INVALID;
-      const target = await deps.ledger.target({
-        requestId: parsed.data.requestId,
-        staffSub: staff.sub,
-        now: now(),
-      });
-      if (target === null) return refused('not_found');
-      if ('reason' in target) return refused(target.reason);
-      if (target.operation === 'delete') return refused('operation_mismatch');
+      if (!parsedBody.result.success) return INVALID;
+      const parsed = parsedBody.result;
       // CRUD writes are literals only: a reference value is refused before the slot is
       // claimed, so this route can never create a cross-key dependency (and a refused
-      // syntax check never burns the slot).
+      // syntax check never burns the slot or a direct claim).
       if (parsed.data.value.includes('${')) return refused('reference_not_allowed');
-      // Authorize and reserve FIRST: requester identity, approval state and the slot token
-      // are all validated by the atomic claim before any production value is compared, so
-      // this route can never serve as an unapproved value-equality oracle.
+      // Authorize and reserve FIRST: requester identity, approval state and (for legacy
+      // slot clients) the slot token are all validated by the atomic claim before any
+      // production value is compared, so this route can never serve as an unapproved
+      // value-equality oracle. The claim returns the approved target, so no separate
+      // preview read is needed; not_found/not_staff/operation_mismatch/not_requester
+      // surface from the claim itself.
       const consumed = await deps.ledger.consumeSlot({
         requestId: parsed.data.requestId,
         requesterSub: staff.sub,
         protocolVersion: 2,
-        slotTokenHash: await sha256Hex(parsed.data.slotToken),
+        ...(parsed.data.slotToken === undefined
+          ? {}
+          : { slotTokenHash: await sha256Hex(parsed.data.slotToken) }),
         now: now(),
       });
       if (!consumed.ok) return refused(consumed.reason);
+      const target = consumed.request;
       // The slot is non-renewable: every post-claim refusal settles the request as failed,
       // so one approval can never be reused to probe /shared equality more than once.
       const settlement = {
@@ -741,8 +788,8 @@ async function serveSecretCrudRoutes(
     }
 
     case STS_SECRET_CRUD_EXECUTE_DELETE_PATH: {
-      const parsed = SecretCrudExecuteDeleteRequestSchema.safeParse(body);
-      if (!parsed.success) return INVALID;
+      if (!parsedBody.result.success) return INVALID;
+      const parsed = parsedBody.result;
       // One deadline and one settlement boundary for the whole gate: claim, scan,
       // Axiom, every local tail and the DELETE all run inside both.
       const deadlineMs = now() + DELETE_GATE_DEADLINE_MS;
@@ -975,7 +1022,7 @@ async function serveSecretCrudRoutes(
     }
 
     case STS_SECRET_CRUD_DEV_LIST_PATH: {
-      if (!SecretCrudDevListRequestSchema.safeParse(body).success) return INVALID;
+      if (!parsedBody.result.success) return INVALID;
       const auth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
       if (!auth.ok) return refused(auth.reason);
       const read = await client.listMetadataForCrud(DEV_ENVIRONMENT_SLUG);
@@ -984,8 +1031,8 @@ async function serveSecretCrudRoutes(
     }
 
     case STS_SECRET_CRUD_DEV_READ_PATH: {
-      const parsed = SecretCrudDevReadRequestSchema.safeParse(body);
-      if (!parsed.success) return INVALID;
+      if (!parsedBody.result.success) return INVALID;
+      const parsed = parsedBody.result;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
       const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
       if (!devAuth.ok) return refused(devAuth.reason);
@@ -999,8 +1046,8 @@ async function serveSecretCrudRoutes(
     }
 
     case STS_SECRET_CRUD_DEV_EXPORT_PATH: {
-      const parsed = SecretCrudDevExportRequestSchema.safeParse(body);
-      if (!parsed.success) return INVALID;
+      if (!parsedBody.result.success) return INVALID;
+      const parsed = parsedBody.result;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
       const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
       if (!devAuth.ok) return refused(devAuth.reason);
@@ -1016,8 +1063,8 @@ async function serveSecretCrudRoutes(
     }
 
     case STS_SECRET_CRUD_DEV_WRITE_PATH: {
-      const parsed = SecretCrudDevWriteRequestSchema.safeParse(body);
-      if (!parsed.success) return INVALID;
+      if (!parsedBody.result.success) return INVALID;
+      const parsed = parsedBody.result;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
       // Dev values are literals: CRUD never creates a new Infisical reference.
       if (parsed.data.value.includes('${')) return refused('reference_not_allowed');
@@ -1030,7 +1077,7 @@ async function serveSecretCrudRoutes(
           action: 'dev_write_attempted',
           actorSub: staff.sub,
           outcome: 'success',
-          attemptedAction: ATTEMPTED_ACTIONS[path],
+          attemptedAction: secretCrudAttemptedAction(path),
           targetEnvironment: DEV_ENVIRONMENT_SLUG,
           folder: parsed.data.folder,
           key: parsed.data.key,
@@ -1054,8 +1101,8 @@ async function serveSecretCrudRoutes(
     }
 
     case STS_SECRET_CRUD_DEV_DELETE_PATH: {
-      const parsed = SecretCrudDevDeleteRequestSchema.safeParse(body);
-      if (!parsed.success) return INVALID;
+      if (!parsedBody.result.success) return INVALID;
+      const parsed = parsedBody.result;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
       const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
       if (!devAuth.ok) return refused(devAuth.reason);
@@ -1064,7 +1111,7 @@ async function serveSecretCrudRoutes(
           action: 'dev_delete_attempted',
           actorSub: staff.sub,
           outcome: 'success',
-          attemptedAction: ATTEMPTED_ACTIONS[path],
+          attemptedAction: secretCrudAttemptedAction(path),
           targetEnvironment: DEV_ENVIRONMENT_SLUG,
           folder: parsed.data.folder,
           key: parsed.data.key,

@@ -18,7 +18,6 @@ import {
 } from '@kilocode/notifications';
 import { eq, sql } from 'drizzle-orm';
 
-import { skipProviderPush } from '../lib/push-gate';
 import { isPushSinkEnabled } from '../lib/push-sink';
 import type { ExpoPushMessage, SendResult, TicketTokenPair } from '../lib/expo-push';
 import { sendPushNotifications } from '../lib/expo-push';
@@ -28,7 +27,6 @@ import { deliverableRows, utsGrantLiveness } from '../lib/delivery-grants';
 import {
   foldPendingGlanceableRefreshDeadline,
   flushDueGlanceableRefreshesSafely,
-  reclaimUndeliverableGlanceableRefreshesSafely,
   refreshGlanceableSnapshot,
 } from '../lib/glanceable-refresh';
 import { expoPushExtrasForPushData } from '../lib/push-message-extras';
@@ -41,17 +39,9 @@ type ReceiptCheckMessage = { ticketTokenPairs: TicketTokenPair[] };
 
 // `pending` means badge mutation happened before an Expo attempt and must not
 // repeat. `accepted` means Expo accepted at least one push and only post-send
-// bookkeeping may be retried. Terminal stages make later attempts duplicates;
-// `push_disabled` records a dispatch the staging push gate stopped before Expo.
+// bookkeeping may be retried. Terminal stages make later attempts duplicates.
 type TerminalIdemRecord = {
-  stage:
-    | 'pending'
-    | 'delivered'
-    | 'suppressed'
-    | 'suppressed_rate_limit'
-    | 'no_tokens'
-    | 'push_disabled'
-    | 'failed';
+  stage: 'pending' | 'delivered' | 'suppressed' | 'suppressed_rate_limit' | 'no_tokens' | 'failed';
   ts: number;
 };
 
@@ -316,10 +306,6 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     organizationId: string | null;
     approvalChanged?: boolean;
   }): Promise<void> {
-    // Staging push gate: a refresh exists only to reach devices, so a gated
-    // deployment writes no refresh state and reads no snapshot, database row
-    // or credential. The adapter gates below stay as a second line.
-    if (skipProviderPush(this.env, 'glanceable_refresh')) return;
     await this.withLegacyAdmission(
       async () => {
         await this.ensureMigratedFromLegacy(params.userId);
@@ -380,27 +366,11 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
       existing?.stage === 'suppressed' ||
       existing?.stage === 'suppressed_rate_limit' ||
       existing?.stage === 'no_tokens' ||
-      existing?.stage === 'push_disabled' ||
       existing?.stage === 'failed'
     ) {
       return { kind: 'duplicate' };
     }
     const isRetry = existing?.stage === 'pending';
-
-    // Staging push gate (`lib/push-gate.ts`), before presence, the rate limit
-    // and any database client: a gated deployment calls no presence service,
-    // reads no token and never reaches the local sink or Expo. An optional
-    // badge still applies exactly once, as below. Recorded as `push_disabled`
-    // and terminal like `no_tokens`, the outcome it reports, so a replay
-    // answers `duplicate`; never `failed`, so no caller retries it, and never
-    // `delivered`.
-    if (skipProviderPush(this.env, 'expo_push')) {
-      if (input.badge && !isRetry) await this.applyBadgeOnce(idemKey, input.badge);
-      const ts = Date.now();
-      await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'push_disabled', ts });
-      await this.ensureCleanupAlarm(ts);
-      return { kind: 'no_tokens' };
-    }
 
     // 2. Presence
     if (input.presenceContext) {
@@ -836,13 +806,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     record: AcceptedDeliveryIdemRecord,
     db?: ReturnType<typeof getWorkerDb>
   ): Promise<string | null> {
-    // An acceptance recorded before the staging push gate closed settles from
-    // Durable Object storage alone: its stale-token cleanup and receipt check
-    // would reach the database, the queue and then Expo, so neither runs and
-    // no database client is created. The open path resolves the client where
-    // the former default argument did, before the `try`.
-    const gated = skipProviderPush(this.env, 'accepted_bookkeeping');
-    const workerDb = gated ? null : (db ?? getWorkerDb(this.env.HYPERDRIVE.connectionString));
+    const workerDb = db ?? getWorkerDb(this.env.HYPERDRIVE.connectionString);
     try {
       if (workerDb !== null) {
         if (record.staleTokens.length > 0) {
@@ -989,19 +953,10 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     // safely: a failure inside it must not skip the idem/rate-limit GC below,
     // which is storage reclamation. The fold re-reads the pending deadlines, so
     // a failed flush still reschedules the trailing delivery.
-    //
-    // Under the staging push gate nothing is flushed and no due time re-arms
-    // the alarm: a record still worth delivering stays for the push path once
-    // the gate reopens, an expired one is reclaimed, and the alarm comes back
-    // once, at the earliest remaining expiry. A gated refresh writes no new
-    // record, so there is nothing to fold in again at the end.
-    const glanceableGated = skipProviderPush(this.env, 'glanceable_refresh');
-    const glanceableAlarmAt = glanceableGated
-      ? await reclaimUndeliverableGlanceableRefreshesSafely(this.ctx.storage)
-      : await flushDueGlanceableRefreshesSafely(
-          this.ctx.storage,
-          glanceableDeliveryDeps(this.env, this.ctx)
-        );
+    const glanceableAlarmAt = await flushDueGlanceableRefreshesSafely(
+      this.ctx.storage,
+      glanceableDeliveryDeps(this.env, this.ctx)
+    );
     let nextAlarmAt: number | undefined;
     const requestAlarmAtOrBefore = (deadline: number) => {
       if (nextAlarmAt === undefined || deadline < nextAlarmAt) {
@@ -1061,9 +1016,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     // A deferral can land during the awaits above. Fold the pending deadline in
     // again rather than trusting the flush's earlier capture, so the final
     // setAlarm cannot overwrite it and delay the trailing delivery.
-    const alarmAt = glanceableGated
-      ? nextAlarmAt
-      : await foldPendingGlanceableRefreshDeadline(this.ctx.storage, nextAlarmAt);
+    const alarmAt = await foldPendingGlanceableRefreshDeadline(this.ctx.storage, nextAlarmAt);
     if (alarmAt !== undefined) {
       await this.ctx.storage.setAlarm(alarmAt);
       return;
@@ -1316,8 +1269,8 @@ export class NotificationChannelSqlDO extends NotificationChannelDO {
     if (this.migrated) return;
     const legacy = this.env.LEGACY_NOTIFICATION_CHANNEL_DO;
     if (!legacy) {
-      // No legacy channel is bound (the unit tests, and the closed staging
-      // environment), so there is nothing to copy.
+      // No legacy channel is bound (the unit tests), so there is nothing to
+      // copy.
       this.migrated = true;
       return;
     }

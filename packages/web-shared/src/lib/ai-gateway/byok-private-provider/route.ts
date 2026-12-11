@@ -13,7 +13,10 @@ import {
   getAwsBedrockResponseTransforms,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/bedrock';
 import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/api-path';
-import type { ProviderResponseTransforms } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type {
+  GatewayChatApiKind,
+  ProviderResponseTransforms,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 
 /**
  * How requests reach the upstream.
@@ -35,10 +38,15 @@ export type ByokPrivateModelRoute = {
   /** The API root; the saved credentials are sent to its origin. */
   baseUrl: string;
   requestFormat: ByokPrivateRequestFormat;
-  apiKinds: CustomLlmApiKind[];
+  apiKinds: GatewayChatApiKind[];
   /** The API clients use. */
   clientApiKind: CustomLlmApiKind;
   upstreamModelId: string;
+  /**
+   * Where Gemini `generateContent` requests go, when the model is served over it: the API root,
+   * and the model's resource path under it.
+   */
+  generateContent: { baseUrl: string; model: string } | null;
   responseTransforms: ProviderResponseTransforms | null;
   sendPromptCacheKey: boolean;
   /** Chat Completions requests send `max_completion_tokens` instead of `max_tokens`. */
@@ -62,6 +70,7 @@ type RouteConnection = Pick<
   | 'apiKinds'
   | 'clientApiKind'
   | 'upstreamModelId'
+  | 'generateContent'
   | 'responseTransforms'
   | 'sendPromptCacheKey'
   | 'renameMaxTokens'
@@ -85,6 +94,11 @@ export function toGcpVertexOpenApiModelId(modelId: string) {
   return modelId.includes('/') ? modelId : `google/${modelId}`;
 }
 
+/** The resource path of a Gemini model under a Vertex AI location, for `generateContent`. */
+export function getGcpVertexGeminiModelPath(modelId: string) {
+  return `publishers/google/models/${modelId.startsWith('google/') ? modelId.slice('google/'.length) : modelId}`;
+}
+
 function toResponseTransforms(
   format: ByokPrivateProviderReasoningFormat
 ): ProviderResponseTransforms | null {
@@ -102,6 +116,7 @@ function getRouteConnection(
     renameMaxTokens: false,
     dropsReasoning: false,
     upstreamModelId: model.internal_id,
+    generateContent: null,
   });
   switch (definition.type) {
     case 'standard': {
@@ -122,6 +137,7 @@ function getRouteConnection(
         sendPromptCacheKey: definition.send_prompt_cache_key,
         renameMaxTokens: definition.send_max_completion_tokens,
         dropsReasoning: skipsReasoning,
+        generateContent: null,
       };
     }
     case 'bedrock': {
@@ -142,9 +158,15 @@ function getRouteConnection(
         case 'gemini':
           return {
             ...fixed('chat_completions'),
+            // Gemini's own API, for clients that speak it; Kilo clients use Chat Completions.
+            apiKinds: ['chat_completions', 'generate_content'],
             baseUrl: openApi,
             requestFormat: 'standard',
             upstreamModelId: toGcpVertexOpenApiModelId(model.internal_id),
+            generateContent: {
+              baseUrl: getVertexLocationBaseUrl(project, location),
+              model: getGcpVertexGeminiModelPath(model.internal_id),
+            },
             responseTransforms: ReasoningDetailsTransform.GeminiThought,
           };
         case 'other':
@@ -223,7 +245,14 @@ export function getByokPrivateProviderBaseUrls(
 /** The API roots `definition`'s models send requests to, a subset of `getByokPrivateProviderBaseUrls`. */
 export function getByokPrivateModelBaseUrls(definition: ByokPrivateProviderDefinition): string[] {
   return [
-    ...new Set(definition.models.map(model => getRouteConnection(definition, model).baseUrl)),
+    ...new Set(
+      definition.models.flatMap(model => {
+        const route = getRouteConnection(definition, model);
+        return route.generateContent
+          ? [route.baseUrl, route.generateContent.baseUrl]
+          : [route.baseUrl];
+      })
+    ),
   ];
 }
 

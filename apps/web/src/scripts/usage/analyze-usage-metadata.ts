@@ -54,11 +54,6 @@ export async function run() {
   const metadataStats = await db.execute(sql`
     SELECT
       COUNT(*)::float as total_rows,
-      -- String columns
-      AVG(LENGTH(message_id))::float as message_id_avg_len,
-      MIN(LENGTH(message_id))::float as message_id_min_len,
-      MAX(LENGTH(message_id))::float as message_id_max_len,
-      
       -- FK null percentages
       (COUNT(*) FILTER (WHERE http_user_agent_id IS NULL) * 100.0 / COUNT(*))::float as http_user_agent_id_null_pct,
       (COUNT(*) FILTER (WHERE http_ip_id IS NULL) * 100.0 / COUNT(*))::float as http_ip_id_null_pct,

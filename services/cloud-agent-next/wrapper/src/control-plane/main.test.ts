@@ -62,6 +62,8 @@ function createFakeConnection(): {
       snapshot: () => ({ phase: 'idle', attempt: 0, outboxBytes: 0 }),
       supportsTransferGrants: () => false,
       supportsSandboxV1: () => false,
+      supportsAssistantOutcomeSubtype: () => false,
+      supportsGitFailureEvidence: () => false,
       start: () => {
         started += 1;
       },

@@ -10,9 +10,6 @@ identity:
 secrets:
   - CALLBACK_TOKEN_SECRET
   - NEXTAUTH_SECRET
-audiences:
-  - cloud-agent-next
-  - uts
 scopes:
   - cloud-agent-next:session.prepare
   - cloud-agent-next:balance.bypass

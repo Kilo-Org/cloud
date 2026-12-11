@@ -11,8 +11,6 @@ import {
   createStsSecretReader,
   createVercelStsSecretReader,
   resetStsSecretClientsForTest,
-  stsEnvironmentOfDeployment,
-  stsIssuerOfDeployment,
 } from './sts-secret-transport';
 
 // The shipped wiring end to end in one process: `installStsSecretRead` loads the
@@ -87,63 +85,6 @@ afterEach(() => {
   global.fetch = realFetch;
   process.env = originalEnv;
   globalThis.__kilocodeServerSecretRead = undefined;
-});
-
-describe('stsEnvironmentOfDeployment', () => {
-  it.each([
-    ['production', 'production', 'production'],
-    ['preview', 'staging', 'staging'],
-    ['preview', 'preview', 'staging'],
-    [undefined, undefined, 'staging'],
-  ] as const)('maps VERCEL_ENV=%s VERCEL_TARGET_ENV=%s to %s', (environment, target, expected) => {
-    expect(stsEnvironmentOfDeployment({ VERCEL_ENV: environment, VERCEL_TARGET_ENV: target })).toBe(
-      expected
-    );
-  });
-
-  it.each([
-    ['production', 'staging'],
-    ['production', undefined],
-    ['preview', 'production'],
-    ['preview', 'qa'],
-    ['preview', undefined],
-    ['development', 'development'],
-    [undefined, 'production'],
-  ])('refuses VERCEL_ENV=%s VERCEL_TARGET_ENV=%s', (environment, target) => {
-    expect(() =>
-      stsEnvironmentOfDeployment({ VERCEL_ENV: environment, VERCEL_TARGET_ENV: target })
-    ).toThrow('This deployment environment has no STS environment');
-  });
-});
-
-describe('stsIssuerOfDeployment', () => {
-  const labels = (environment?: string, target?: string) => ({
-    VERCEL_ENV: environment,
-    VERCEL_TARGET_ENV: target,
-  });
-
-  it.each([
-    ['production', labels('production', 'production'), STS_ISSUERS.production],
-    ['staging', labels('preview', 'staging'), STS_ISSUERS.staging],
-    ['a local run naming staging STS', labels(), STS_ISSUERS.staging],
-    ['a local run naming the sts-local issuer', labels(), LOCAL_STS_ISSUER],
-  ] as const)('accepts %s', (_case, runtime, stsUrl) => {
-    expect(stsIssuerOfDeployment(runtime, stsUrl)).toBe(stsUrl);
-  });
-
-  it.each([
-    [
-      'production naming the sts-local issuer',
-      labels('production', 'production'),
-      LOCAL_STS_ISSUER,
-    ],
-    ['staging naming the sts-local issuer', labels('preview', 'staging'), LOCAL_STS_ISSUER],
-    ['a local run naming production STS', labels(), STS_ISSUERS.production],
-    ['a deployment naming no issuer', labels('production', 'production'), ''],
-    ['a local run naming no issuer', labels(), ''],
-  ] as const)('refuses %s', (_case, runtime, stsUrl) => {
-    expect(stsIssuerOfDeployment(runtime, stsUrl)).toBeNull();
-  });
 });
 
 describe('createStsSecretReader', () => {
@@ -395,11 +336,8 @@ describe('createStsSecretReader', () => {
   );
 
   it.each([
-    ['staging with production STS', 'staging', STS_ISSUERS.production],
-    ['production with staging STS', 'production', STS_ISSUERS.staging],
-    ['a preview with production STS', 'preview', STS_ISSUERS.production],
+    ['production with a foreign STS issuer', 'production', 'https://sts.example.test'],
     ['production naming the loopback issuer', 'production', LOCAL_STS_ISSUER],
-    ['staging naming the loopback issuer', 'staging', LOCAL_STS_ISSUER],
   ])('refuses %s before building a client', async (_case, target, stsUrl) => {
     const createSecrets = jest.fn(fakeSecrets);
     const read = createStsSecretReader({
@@ -417,52 +355,56 @@ describe('createStsSecretReader', () => {
     expect(createSecrets).not.toHaveBeenCalled();
   });
 
-  it('refuses a local run naming another environment STS before building a client', async () => {
-    const createSecrets = jest.fn(fakeSecrets);
-    const read = createStsSecretReader({
-      runtime: {},
-      stsUrl: STS_ISSUERS.production,
-      createSecrets,
-      waitUntil: () => undefined,
-    });
-    await expect(read('INTERNAL_API_SECRET')).rejects.toThrow(
-      'STS_URL is not the STS issuer of this deployment environment'
-    );
-    expect(createSecrets).not.toHaveBeenCalled();
-  });
-
-  it('builds one client for the staging issuer and reads through it', async () => {
-    const secrets = fakeSecrets();
-    const createSecrets = jest.fn(() => secrets);
-    const keepAlive = () => undefined;
-    const read = createStsSecretReader({
-      runtime: { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' },
-      stsUrl: STS_ISSUERS.staging,
-      createSecrets,
-      waitUntil: keepAlive,
-    });
-    await expect(read('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
-    await expect(read('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
-    expect(createSecrets).toHaveBeenCalledTimes(1);
-    expect(createSecrets).toHaveBeenCalledWith(STS_ISSUERS.staging);
-    expect(secrets.get).toHaveBeenCalledWith('INTERNAL_API_SECRET', { waitUntil: keepAlive });
-  });
-
   it.each([
-    ['a local run naming staging STS', STS_ISSUERS.staging],
-    ['a local run naming the sts-local issuer', LOCAL_STS_ISSUER],
-  ])('builds one client for the issuer %s names', async (_case, stsUrl) => {
+    ['staging', STS_ISSUERS.production],
+    ['preview', STS_ISSUERS.production],
+    ['staging', LOCAL_STS_ISSUER],
+  ])(
+    'refuses %s deployment without an STS environment before building a client',
+    async (target, stsUrl) => {
+      const createSecrets = jest.fn(fakeSecrets);
+      const read = createStsSecretReader({
+        runtime: { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: target },
+        stsUrl,
+        createSecrets,
+        waitUntil: () => undefined,
+      });
+      await expect(read('INTERNAL_API_SECRET')).rejects.toThrow(
+        'STS_URL is not the STS issuer of this deployment environment'
+      );
+      expect(createSecrets).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([STS_ISSUERS.production, 'https://sts.example.test'])(
+    'refuses a local run naming %s before building a client',
+    async stsUrl => {
+      const createSecrets = jest.fn(fakeSecrets);
+      const read = createStsSecretReader({
+        runtime: {},
+        stsUrl,
+        createSecrets,
+        waitUntil: () => undefined,
+      });
+      await expect(read('INTERNAL_API_SECRET')).rejects.toThrow(
+        'STS_URL is not the STS issuer of this deployment environment'
+      );
+      expect(createSecrets).not.toHaveBeenCalled();
+    }
+  );
+
+  it('builds one client for the loopback issuer outside Vercel', async () => {
     const secrets = fakeSecrets();
     const createSecrets = jest.fn(() => secrets);
     const read = createStsSecretReader({
       runtime: {},
-      stsUrl,
+      stsUrl: LOCAL_STS_ISSUER,
       createSecrets,
       waitUntil: () => undefined,
     });
     await expect(read('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
     expect(createSecrets).toHaveBeenCalledTimes(1);
-    expect(createSecrets).toHaveBeenCalledWith(stsUrl);
+    expect(createSecrets).toHaveBeenCalledWith(LOCAL_STS_ISSUER);
   });
 });
 

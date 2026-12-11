@@ -13,7 +13,12 @@ import {
 import { z } from 'zod';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
 import { jsonResponse } from '../responses';
-import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
+import {
+  NO_VERIFIER_RETRY_SECONDS,
+  callerFailure,
+  serviceTokenFailure,
+  type ServiceTokenVerifier,
+} from '../subjects/service-tokens';
 import {
   type AccountCanary,
   accountCanaryAdmits,
@@ -118,10 +123,6 @@ function unavailable(retryAfterSeconds: number): Response {
   });
 }
 
-function refused(): Response {
-  return jsonResponse({ error: 'insufficient_scope' }, 403);
-}
-
 /** Answers `POST /internal/accounts/check`, or null when `pathname` is another route. */
 export async function handleAccountCheckRequest(
   request: Request,
@@ -138,31 +139,17 @@ export async function handleAccountCheckRequest(
     request.headers.get('Authorization'),
     UTS_ACCOUNT_CHECK_SCOPE
   );
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${UTS_ACCOUNT_CHECK_SCOPE}"`,
-      });
-    case 'unavailable':
-      return unavailable(check.retryAfterSeconds);
-    case 'workload_refused':
-      console.warn(
-        JSON.stringify({ event: 'uts.account_check.workload_refused', workload: check.workload })
-      );
-      return refused();
-    case 'verified':
-      break;
+  if (check.status !== 'verified' && check.status !== 'workload_refused') {
+    return serviceTokenFailure(check, UTS_ACCOUNT_CHECK_SCOPE);
   }
-  if (!UTS_INTERNAL_WORKLOADS.some(workload => workload === check.workload)) {
+  if (
+    check.status !== 'verified' ||
+    !UTS_INTERNAL_WORKLOADS.some(workload => workload === check.workload)
+  ) {
     console.warn(
       JSON.stringify({ event: 'uts.account_check.workload_refused', workload: check.workload })
     );
-    return refused();
+    return callerFailure(check);
   }
   if (reservation) {
     const readReservation = deps.emailReserved;

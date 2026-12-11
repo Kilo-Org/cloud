@@ -1,4 +1,4 @@
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES, KWF_USAGE_GRANT } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { and, asc, eq, exists, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
@@ -118,6 +118,15 @@ export type {
 // ---------------------------------------------------------------------------
 // Authorization
 // ---------------------------------------------------------------------------
+
+const botSelfUsageInput = z.object({
+  organizationId: z.uuid(),
+  viewAs: z.literal('self'),
+  organizationIds: z.undefined().optional(),
+  personalScope: z.literal('personal-only').optional(),
+  userIds: z.undefined().optional(),
+  excludedUserIds: z.undefined().optional(),
+});
 
 /** True when the filters target one or more organizations (vs personal usage). */
 function isOrgScope(filters: UsageAnalyticsFilters): boolean {
@@ -817,6 +826,22 @@ export const usageAnalyticsRouter = createTRPCRouter({
     }),
 
   getTable: baseProcedure
+    .use(async ({ ctx, getRawInput, next }) => {
+      // Check the explicit selectors before the normal schema supplies defaults.
+      if (ctx.userBearerClientId === KWF_USAGE_GRANT.workload) {
+        const parsed = botSelfUsageInput.safeParse(await getRawInput());
+        if (
+          !parsed.success ||
+          parsed.data.organizationId.toLowerCase() !== ctx.signedOrganizationId
+        ) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Internal bot usage must be self only',
+          });
+        }
+      }
+      return next();
+    })
     .input(TableInputSchema)
     .output(TableOutputSchema)
     .query(async ({ input, ctx }) => {

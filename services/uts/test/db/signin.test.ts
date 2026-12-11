@@ -13,6 +13,7 @@ import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { clientNetwork } from '../../src/signin/rate-store';
 import {
   type DeviceExchangeInput,
+  type DeviceExchangeResult,
   type NetworkContext,
   type SignInStore,
   type RegistrationInput,
@@ -175,7 +176,8 @@ async function storedPasskey(accountId: string, count = 0, sessionId?: string) {
 
 async function challenge(
   ceremony: 'registration' | 'sign_in' | 'step_up',
-  sessionHash: Buffer | null = null
+  sessionHash: Buffer | null = null,
+  expectedSessionId?: string
 ) {
   const value = token();
   const result = await signIn.createChallenge({
@@ -184,6 +186,7 @@ async function challenge(
     rpId: RP_ID,
     sessionTokenHash: sessionHash,
     newUserHandle: ceremony === 'registration' ? randomBytes(32) : null,
+    ...(expectedSessionId === undefined ? {} : { expectedSessionId }),
   });
   return { hash: sha256(value), result };
 }
@@ -550,12 +553,24 @@ describe('passkey registration', () => {
     expect(await signIn.registerPasskey(input)).toMatchObject({ outcome: 'registered' });
   });
 
-  it('needs a session, and a tier A pass of that session that it consumes', async () => {
+  it('needs a session, and refuses a challenge without its tier A pass so no credential is orphaned', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
     expect((await challenge('registration', randomBytes(32))).result).toEqual({
       outcome: 'no_session',
     });
+    // No open passkey_add pass for this session: no challenge is issued at all, so the browser
+    // can never create a credential the register statement would refuse.
+    expect((await challenge('registration', session.hash)).result).toEqual({
+      outcome: 'gate_required',
+    });
+    // A pass of another session of the account does not count.
+    await insertGatePass(owner, accountId, 'passkey_add');
+    expect((await challenge('registration', session.hash)).result).toEqual({
+      outcome: 'gate_required',
+    });
+
+    const passId = await insertGatePass(owner, accountId, 'passkey_add', session.id);
     const { hash, result } = await challenge('registration', session.hash);
     if (result.outcome !== 'created' || result.registration === null) {
       throw new Error('expected a registration challenge');
@@ -578,15 +593,6 @@ describe('passkey registration', () => {
         backedUp: true,
         name: 'Work laptop',
       });
-    expect(await register(hash)).toEqual({ outcome: 'gate_required' });
-    expect(await register(hash)).toEqual({ outcome: 'gate_required' });
-    expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.gate.refused']);
-
-    // A pass of another session of the account does not count.
-    await insertGatePass(owner, accountId, 'passkey_add');
-    expect(await register(hash)).toEqual({ outcome: 'gate_required' });
-
-    const passId = await insertGatePass(owner, accountId, 'passkey_add', session.id);
     const registered = await register(hash);
     expect(registered.outcome).toBe('registered');
     if (registered.outcome !== 'registered') throw new Error('expected a passkey');
@@ -616,17 +622,17 @@ describe('passkey registration', () => {
       },
     ]);
     const rows = await auditRows(accountId);
-    expect(rows.map(row => row.type)).toEqual([
-      'ai.kilo.uts.gate.refused',
-      'ai.kilo.uts.passkey.registered',
-    ]);
-    expect(rows[1].event.data.attributes).toMatchObject({
+    // The challenge-time gate refusals write no audit row; only the registration does.
+    expect(rows.map(row => row.type)).toEqual(['ai.kilo.uts.passkey.registered']);
+    expect(rows[0].event.data.attributes).toMatchObject({
       passkeyId: registered.passkeyId,
       gatePassId: passId,
       rpId: RP_ID,
     });
 
-    // The next registration reuses the account's user handle and excludes the passkey.
+    // The next registration reuses the account's user handle and excludes the passkey. Its
+    // challenge needs a fresh pass of this session, consumed by the first registration.
+    await insertGatePass(owner, accountId, 'passkey_add', session.id);
     const next = await challenge('registration', session.hash);
     if (next.result.outcome !== 'created' || next.result.registration === null) {
       throw new Error('expected a registration challenge');
@@ -639,7 +645,6 @@ describe('passkey registration', () => {
     expect(
       next.result.passkeys.map(item => Buffer.from(item.credentialId).equals(credentialId))
     ).toEqual([true]);
-    await insertGatePass(owner, accountId, 'passkey_add', session.id);
     expect(await register(next.hash)).toEqual({ outcome: 'already_registered' });
   });
 
@@ -697,12 +702,30 @@ describe('passkey step-up', () => {
         sessionTokenHash: other.hash,
       })
     ).toEqual({ outcome: 'unknown_challenge' });
+    // The page's named session is compared on the challenge's own live read, before it is
+    // stored or consumed.
+    expect((await challenge('step_up', session.hash, session.id)).result).toMatchObject({
+      outcome: 'created',
+    });
+    expect((await challenge('step_up', session.hash, other.id)).result).toEqual({
+      outcome: 'session_mismatch',
+    });
     expect(
       await signIn.readAssertion({
         ceremony: 'step_up',
         challengeHash: hash,
         credentialId: passkey.credentialId,
         sessionTokenHash: session.hash,
+        expectedSessionId: other.id,
+      })
+    ).toEqual({ outcome: 'session_mismatch' });
+    expect(
+      await signIn.readAssertion({
+        ceremony: 'step_up',
+        challengeHash: hash,
+        credentialId: passkey.credentialId,
+        sessionTokenHash: session.hash,
+        expectedSessionId: session.id,
       })
     ).toMatchObject({ outcome: 'ok', passkeyId: passkey.id });
 
@@ -723,6 +746,67 @@ describe('passkey step-up', () => {
     );
     expect(stored.rows).toEqual([{ lifetime: 600, purpose: 'gate' }]);
     expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.step_up.completed']);
+  });
+
+  it('answers session_mismatch for an ended session the page named, and renews only on a match', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId, 30);
+    const passkey = await storedPasskey(accountId, 1);
+    const { hash } = await challenge('step_up', session.hash);
+    const seenAge = async (sessionId: string) => {
+      const stored = await owner.query<{ age: number }>(
+        `SELECT extract(epoch FROM now() - last_seen_at)::int AS age
+         FROM uts.browser_sessions WHERE id = $1`,
+        [sessionId]
+      );
+      return stored.rows[0].age;
+    };
+    // The session ends and is stale enough that a renewal would move its last sighting.
+    await owner.query(
+      `UPDATE uts.browser_sessions SET last_seen_at = now() - interval '6 minutes',
+              idle_expires_at = now() + interval '13 days',
+              status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out' WHERE id = $1`,
+      [session.id]
+    );
+    expect((await challenge('step_up', session.hash, session.id)).result).toEqual({
+      outcome: 'session_mismatch',
+    });
+    expect(
+      await signIn.readAssertion({
+        ceremony: 'step_up',
+        challengeHash: hash,
+        credentialId: passkey.credentialId,
+        sessionTokenHash: session.hash,
+        expectedSessionId: session.id,
+      })
+    ).toEqual({ outcome: 'session_mismatch' });
+    expect(await seenAge(session.id)).toBeGreaterThan(300);
+
+    // A live session the page did not name is a mismatch too, and stays untouched.
+    const other = await browserSession(accountId);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET last_seen_at = now() - interval '6 minutes',
+              idle_expires_at = now() + interval '13 days' WHERE id = $1`,
+      [other.id]
+    );
+    expect((await challenge('step_up', other.hash, session.id)).result).toEqual({
+      outcome: 'session_mismatch',
+    });
+    expect(
+      await signIn.readAssertion({
+        ceremony: 'step_up',
+        challengeHash: hash,
+        credentialId: passkey.credentialId,
+        sessionTokenHash: other.hash,
+        expectedSessionId: session.id,
+      })
+    ).toEqual({ outcome: 'session_mismatch' });
+    expect(await seenAge(other.id)).toBeGreaterThan(300);
+    // Naming that live session itself matches, issues the challenge, and renews it.
+    expect((await challenge('step_up', other.hash, other.id)).result).toMatchObject({
+      outcome: 'created',
+    });
+    expect(await seenAge(other.id)).toBeLessThan(60);
   });
 
   it('folds the completed step-up into an SSO session handle as a fresh passkey proof', async () => {
@@ -1027,6 +1111,48 @@ describe('device grant', () => {
     ).toEqual({ outcome: 'user_code_taken' });
   });
 
+  it('refuses approval at the grant limit and keeps the code pending for a retry', async () => {
+    const accountId = await insertAccount(owner);
+    const existing = await firstPartyGrant(accountId);
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (
+         account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+         allowed_scopes, idle_expires_at, expires_at
+       )
+       SELECT account_id, device_session_id, client_id, client_class,
+              sha256(uuid_send(gen_random_uuid())), dpop_jkt, allowed_scopes,
+              idle_expires_at, expires_at
+       FROM uts.refresh_grants CROSS JOIN generate_series(1, 29)
+       WHERE id = $1`,
+      [existing.grantId]
+    );
+    const session = await browserSession(accountId);
+    const { userCodeHash, deviceCodeId } = await deviceCode();
+    const decide = () =>
+      signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      });
+    expect(await decide()).toBe('grant_limit');
+    const pending = await owner.query<{ status: string; gate_pass_id: string | null }>(
+      'SELECT status, gate_pass_id FROM uts.device_codes WHERE id = $1',
+      [deviceCodeId]
+    );
+    expect(pending.rows).toEqual([{ status: 'pending', gate_pass_id: null }]);
+    await owner.query(
+      `UPDATE uts.refresh_grants
+       SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = $1`,
+      [existing.grantId]
+    );
+    expect(await decide()).toBe('approved');
+  });
+
   it('shows a pending code only to a live session, and allows an account 10 wrong codes per hour over all its sessions', async () => {
     const accountId = await insertAccount(owner);
     const {
@@ -1128,19 +1254,20 @@ describe('device grant', () => {
     const stale = await browserSession(accountId, 30);
     const passkey = await storedPasskey(accountId);
     expect(await signIn.readDeviceEntrySession(randomBytes(32), RP_ID)).toBeNull();
-    // A recent session, and a non-SSO one, read no passkey and no step-up at all.
+    // Every live session now reads its approval state: a passkey for this relying party exists
+    // (stored above), and no fresh gate step-up was completed for either session.
     expect(await signIn.readDeviceEntrySession(fresh.hash, RP_ID)).toEqual({
       accountId,
       sessionId: fresh.id,
       accountEmail: account.primary_email,
       recent: true,
       sso: false,
-      approval: null,
+      approval: { hasPasskey: true, hasFreshStepUp: false },
     });
     expect(await signIn.readDeviceEntrySession(stale.hash, RP_ID)).toMatchObject({
       recent: false,
       sso: false,
-      approval: null,
+      approval: { hasPasskey: true, hasFreshStepUp: false },
     });
     // The SSO shape requires the session's amr to name SSO with its connection.
     await owner.query(
@@ -1167,7 +1294,7 @@ describe('device grant', () => {
       approval: { hasPasskey: true, hasFreshStepUp: true },
     });
     expect(await signIn.readDeviceEntrySession(fresh.hash, RP_ID)).toMatchObject({
-      approval: null,
+      approval: { hasPasskey: true, hasFreshStepUp: false },
     });
     // A revoked session reads nothing, as the code page's own lookup does.
     await owner.query(
@@ -1755,6 +1882,46 @@ describe('device grant', () => {
       'expired_token'
     );
     expect((await signIn.exchangeDeviceCode(exchangeInput(token()))).outcome).toBe('invalid_grant');
+  });
+
+  it('does not consume a first-party device code that expires during redemption', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+
+    const { rows } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    let redeem: Promise<DeviceExchangeResult> | undefined;
+    await owner.query('BEGIN');
+    try {
+      await owner.query('SELECT id FROM uts.device_codes WHERE id = $1 FOR UPDATE', [deviceCodeId]);
+      redeem = signIn.exchangeDeviceCode(exchangeInput(code));
+      await waitForLockWaiters(owner, rows[0].pid, 1);
+      await owner.query(
+        'UPDATE uts.device_codes SET expires_at = clock_timestamp() WHERE id = $1',
+        [deviceCodeId]
+      );
+      await owner.query('COMMIT');
+    } catch (error) {
+      await owner.query('ROLLBACK');
+      await redeem?.catch(() => undefined);
+      throw error;
+    }
+
+    await expect(redeem).resolves.toMatchObject({ outcome: 'expired_token' });
+    expect(
+      (await owner.query('SELECT status FROM uts.device_codes WHERE id = $1', [deviceCodeId])).rows
+    ).toEqual([{ status: 'approved' }]);
   });
 });
 

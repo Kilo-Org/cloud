@@ -1,4 +1,5 @@
 import { SignJWT, decodeJwt, generateKeyPair } from 'jose';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_GRANT_TYPES,
@@ -30,16 +31,13 @@ const binding = {
 const issuer = 'http://localhost:8800';
 const gateway = 'http://localhost:3010';
 const completions = `${gateway}/api/openrouter/chat/completions`;
-const sts = 'http://localhost:8790';
 const localCaller = 'fixture-caller';
 let now: number;
 
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     NODE_ENV: 'development',
-    STS_URL: sts,
-    SLACK_BOT_INFERENCE_TOKEN_ISSUER: 'uts',
-    GITHUB_BOT_INFERENCE_TOKEN_ISSUER: 'uts',
+    STS_URL: LOCAL_STS_ISSUER,
   });
   jest.clearAllMocks();
   now = 1_800_000_000_000;

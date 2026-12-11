@@ -180,7 +180,7 @@ describe('stsCallerToken', () => {
   test.each([
     ['unset', ''],
     ['production STS', STS_ISSUERS.production],
-    ['staging STS', STS_ISSUERS.staging],
+    ['foreign STS', 'https://sts.example.test'],
   ])('development refuses the %s STS_URL and never mints', async (_name, stsUrl) => {
     const { stsCallerToken } = await freshWithStsUrl(stsUrl);
     await expect(stsCallerToken('development', STS_O11Y_API_METRICS_WRITE)).rejects.toMatchObject({
@@ -215,6 +215,14 @@ describe('stsCallerToken', () => {
 });
 
 describe('stsServiceTokenWithin', () => {
+  test('development mints from the canonical loopback issuer', async () => {
+    const { stsServiceTokenWithin } = await freshModule();
+    await expect(stsServiceTokenWithin('development', STS_O11Y_API_METRICS_WRITE)).resolves.toBe(
+      'held-token-1'
+    );
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_STS_ISSUER}/v1/token`);
+  });
+
   test('a held token resolves inside a deadline without waiting for a mint', async () => {
     const { stsServiceTokenIfHeldFrom, stsServiceTokenWithin } = await freshModule();
     await stsServiceTokenIfHeldFrom(STS_ISSUERS.production, STS_O11Y_API_METRICS_WRITE);

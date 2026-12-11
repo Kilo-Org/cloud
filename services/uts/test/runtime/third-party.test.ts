@@ -60,6 +60,7 @@ const CONSENT_ID = '7d0a4c2e-5b6f-4e1a-9c3d-2f8e1b7a6c50';
 const session: BrowserSession = {
   sessionId: '0b8e6f2a-3c4d-4e5f-8a9b-1c2d3e4f5a6b',
   accountId: 'third-party/runtime-user',
+  primaryEmail: 'person@example.test',
   authTime: new Date(Date.now() - 60_000),
   amr: ['passkey'],
 };
@@ -98,6 +99,9 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
       implementation.exactConsentedOrganizations
     ),
     hasFreshGateStepUp: recorded('hasFreshGateStepUp', calls, implementation.hasFreshGateStepUp),
+    // A stale page reads whether a step-up can run at all; default to a passkey existing, as
+    // the pre-existing stale tests assume, and let the no-passkey test override it.
+    hasPasskey: recorded('hasPasskey', calls, implementation.hasPasskey ?? (async () => true)),
     grantConsent: recorded('grantConsent', calls, implementation.grantConsent),
     listConsents: recorded('listConsents', calls, implementation.listConsents),
     withdrawConsent: recorded('withdrawConsent', calls, implementation.withdrawConsent),
@@ -141,7 +145,6 @@ function resolverDeps(
     fetcher,
     now,
     failures: new Map(),
-    inFlight: new Map(),
     fetchRetryAfter,
     budget,
   };
@@ -296,6 +299,67 @@ describe('the third-party client resolver', () => {
     expect(fetches).toBe(3);
   });
 
+  it('records one consecutive failure for concurrent fetches from the same retry window', async () => {
+    let now = 1_000_000;
+    let failing = true;
+    let fetches = 0;
+    const store = fakeStore({
+      readClient: async () => null,
+      saveClient: async () => activeClient(true),
+    });
+    const deps = resolverDeps(
+      store.access,
+      async () => {
+        fetches += 1;
+        return failing
+          ? new Response('', { status: 503 })
+          : Response.json(metadataDocument, { headers: { 'Cache-Control': 'max-age=600' } });
+      },
+      () => now
+    );
+    const resolve = thirdPartyClients(deps);
+    const results = await Promise.all(Array.from({ length: 7 }, () => resolve(CLIENT_ID, ADDRESS)));
+    expect(results.every(result => result.kind === 'unavailable')).toBe(true);
+    // Seven overlapping failures are one failure window, not seven compounding pauses.
+    expect(deps.failures.get(CLIENT_ID)?.consecutive).toBe(1);
+    expect(deps.failures.get(CLIENT_ID)?.until).toBe(now + FAILED_FETCH_PAUSE_MS);
+    failing = false;
+    now += FAILED_FETCH_PAUSE_MS;
+    expect((await resolve(CLIENT_ID, ADDRESS)).kind).toBe('client');
+    expect(deps.failures.get(CLIENT_ID)).toBeUndefined();
+    expect(fetches).toBe(8);
+  });
+
+  it('keeps each concurrent caller’s own outcome while sharing the retry cooldown', async () => {
+    const now = 1_000_000;
+    const first = Promise.withResolvers<Response>();
+    const second = Promise.withResolvers<Response>();
+    let calls = 0;
+    const store = fakeStore({
+      readClient: async () => null,
+      saveClient: async () => activeClient(true),
+    });
+    const deps = resolverDeps(
+      store.access,
+      async () => {
+        calls += 1;
+        return calls === 1 ? first.promise : second.promise;
+      },
+      () => now
+    );
+    const resolve = thirdPartyClients(deps);
+    const p1 = resolve(CLIENT_ID, ADDRESS);
+    const p2 = resolve(CLIENT_ID, ADDRESS);
+    first.resolve(new Response('', { status: 404 }));
+    expect(await p1).toMatchObject({ kind: 'refused' });
+    second.resolve(new Response('', { status: 503 }));
+    expect(await p2).toEqual({
+      kind: 'unavailable',
+      retryAfterSeconds: Math.ceil(FAILED_FETCH_PAUSE_MS / 1000),
+    });
+    expect(deps.failures.get(CLIENT_ID)?.consecutive).toBe(1);
+  });
+
   it("stops every fetch once the isolate's outbound budget is spent, whatever the address", async () => {
     let fetches = 0;
     const store = fakeStore({
@@ -320,6 +384,47 @@ describe('the third-party client resolver', () => {
     const other = await resolve('https://other.example.com/oauth/client.json', '198.51.100.99');
     expect(other).toEqual({ kind: 'rate_limited', retryAfterSeconds: 60 });
     expect(fetches).toBe(1);
+  });
+
+  it('reserves revalidation capacity but never serves expired metadata when capped', async () => {
+    const newIds = ['one', 'two', 'three'].map(host => `https://${host}.example.com/client.json`);
+    const newClient = 'https://four.example.com/client.json';
+    const recentlyStale = activeClient(false);
+    const store = fakeStore({
+      readClient: async id => {
+        if (id === CLIENT_ID || id.includes('standby.')) return recentlyStale;
+        if (id.includes('blocked.')) return { status: 'blocked' };
+        return null;
+      },
+      extendClient: async () => activeClient(true),
+    });
+    const fetched: string[] = [];
+    const resolve = thirdPartyClients(
+      resolverDeps(
+        store.access,
+        async url => {
+          fetched.push(url);
+          return new Response(null, { status: url === CLIENT_ID ? 304 : 404 });
+        },
+        undefined,
+        undefined,
+        clientMetadataFetchBudget(4)
+      )
+    );
+    for (const id of newIds) {
+      expect((await resolve(id, ADDRESS)).kind).toBe('refused');
+    }
+    expect((await resolve(newClient, ADDRESS)).kind).toBe('rate_limited');
+    expect((await resolve(CLIENT_ID, ADDRESS)).kind).toBe('client');
+    expect(await resolve('https://standby.example.com/client.json', ADDRESS)).toEqual({
+      kind: 'rate_limited',
+      retryAfterSeconds: 60,
+    });
+    expect(await resolve('https://blocked.example.com/client.json', ADDRESS)).toEqual({
+      kind: 'refused',
+      reason: 'blocked',
+    });
+    expect(fetched).toEqual([...newIds, CLIENT_ID]);
   });
 
   it('a spent shared budget refuses before counting against the requesting network', async () => {
@@ -348,7 +453,29 @@ describe('the third-party client resolver', () => {
     expect(asked).toEqual([ADDRESS]);
   });
 
-  it('runs one fetch for concurrent requests of one client id', async () => {
+  it('does not fetch when the budget refuses its final reservation', async () => {
+    const now = () => 1_000_000;
+    const budget = clientMetadataFetchBudget(1);
+    const store = fakeStore({ readClient: async () => null });
+    const resolve = thirdPartyClients(
+      resolverDeps(
+        store.access,
+        unusedFetch,
+        now,
+        () => {
+          budget.take(now(), false);
+          return null;
+        },
+        budget
+      )
+    );
+    expect(await resolve(CLIENT_ID, ADDRESS)).toEqual({
+      kind: 'rate_limited',
+      retryAfterSeconds: 60,
+    });
+  });
+
+  it('starts one fetch per concurrent request, sharing no promise across requests', async () => {
     let fetches = 0;
     const { promise: gate, resolve: release } = Promise.withResolvers<void>();
     const store = fakeStore({
@@ -367,7 +494,8 @@ describe('the third-party client resolver', () => {
     release();
     const outcomes: ClientResolution[] = await results;
     expect(outcomes.map(outcome => outcome.kind)).toEqual(['client', 'client']);
-    expect(fetches).toBe(1);
+    // The resolver holds no request's promise: each request fetches for itself.
+    expect(fetches).toBe(2);
   });
 
   it('answers unavailable when the store fails', async () => {
@@ -588,6 +716,12 @@ it('allows device authorization only for declared clients when enabled and discl
       sign: async () => ({ status: 'unavailable' }),
       scopes: testScopes,
       publish: recordingPublisher().publish,
+      refusals: {
+        write: async () => undefined,
+        background: () => undefined,
+        windows: new Map(),
+        now: Date.now,
+      },
     },
     signIn.deps.signIn,
     deps.thirdParty.clients
@@ -605,6 +739,12 @@ it('allows device authorization only for declared clients when enabled and discl
       sign: signerAccess(env, config),
       scopes: testScopes,
       publish: recordingPublisher().publish,
+      refusals: {
+        write: async () => undefined,
+        background: () => undefined,
+        windows: new Map(),
+        now: Date.now,
+      },
     },
     signIn.deps.signIn,
     deps.thirdParty.clients
@@ -978,10 +1118,34 @@ describe('the consent screen', () => {
     );
     // The step-up is pre-armed, but the user still ticks the box before the one click.
     expect(html).toContain(`name="consent" value="${KILO_MCP_CATALOG_READ_SCOPE}" required`);
-    expect(store.calls.at(-1)).toEqual({
+    expect(store.calls.slice(-2).map(call => call.method)).toEqual([
+      'hasFreshGateStepUp',
+      'hasPasskey',
+    ]);
+    expect(store.calls.at(-2)).toEqual({
       method: 'hasFreshGateStepUp',
       input: [session.accountId, session.sessionId],
     });
+  });
+
+  it('offers a same-tab fresh sign-in instead of Allow with passkey when the account has none', async () => {
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => false,
+      hasPasskey: async () => false,
+    });
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const result = await step(store.access, NOW)(new Request(authorizeUrl), pending, stale);
+    if (result.status !== 'interaction') throw new Error('expected the consent page');
+    const html = await result.response.text();
+    expect(html).toContain('Signed in as <strong>person@example.test</strong>');
+    expect(html).toContain('id="consent-sign-in-again"');
+    expect(html).toContain('>Sign in again to allow</a>');
+    expect(html).toContain('choose_method=1');
+    expect(html).toContain('id="consent-allow" hidden>');
+    expect(html).not.toContain('Allow with passkey');
+    expect(html).not.toContain('private window');
+    expect(store.calls.map(call => call.method)).toContain('hasPasskey');
   });
 
   it('leaves a stale sign-in alone when its session already passed a gate step-up', async () => {
@@ -1107,6 +1271,7 @@ describe('the consent screen', () => {
       'findConsent',
       'consentOrganizations',
       'hasFreshGateStepUp',
+      'hasPasskey',
       'exactConsentedOrganizations',
     ]);
     expect(store.calls.at(-1)).toEqual({

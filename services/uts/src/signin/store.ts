@@ -64,6 +64,8 @@ export type AuthMethod = (typeof AUTH_METHODS)[number];
 export type BrowserSession = {
   sessionId: string;
   accountId: string;
+  /** The account's primary email, joined from `accounts` by the issuer session read. */
+  primaryEmail?: string;
   authTime: Date;
   amr: AuthMethod[];
   /** Whether the session carries a BFF handle (only handle-backed sessions can redeem codes). */
@@ -77,8 +79,18 @@ export type CliOrgPreflight =
   | { kind: 'anonymous' }
   | { kind: 'not_member' }
   | { kind: 'invalid_sso' }
-  | { kind: 'eligible'; session: BrowserSession; hasSelectedProof: boolean }
-  | { kind: 'needs_sso'; session: BrowserSession; activation: string };
+  | {
+      kind: 'eligible';
+      session: BrowserSession;
+      hasSelectedProof: boolean;
+      organizationName?: string | null;
+    }
+  | {
+      kind: 'needs_sso';
+      session: BrowserSession;
+      activation: string;
+      organizationName?: string | null;
+    };
 
 /** Where a request came from, for a browser session's row (design 8.2 network fields). */
 export type NetworkContext = {
@@ -102,6 +114,8 @@ export type ChallengeInput = {
   sessionTokenHash: Uint8Array | null;
   /** A registration's user handle when the account has no passkey yet. */
   newUserHandle: Uint8Array | null;
+  /** The session the page was rendered for, checked against the live session it reads. */
+  expectedSessionId?: string;
 };
 
 export type ChallengeResult =
@@ -116,13 +130,22 @@ export type ChallengeResult =
   // so a device page can offer the sign-in that would; `email` stays in the Worker (the 409 never
   // carries it) and only lets the options route check whether that domain can start SSO.
   | { outcome: 'no_passkey'; recent: boolean; sso: boolean; email: string | null }
-  | { outcome: 'no_session' | 'limit_reached' | 'account_managed_by_web' };
+  | {
+      outcome:
+        | 'no_session'
+        | 'limit_reached'
+        | 'account_managed_by_web'
+        | 'gate_required'
+        | 'session_mismatch';
+    };
 
 export type AssertionInput = {
   ceremony: 'sign_in' | 'step_up';
   challengeHash: Uint8Array;
   credentialId: Uint8Array;
   sessionTokenHash: Uint8Array | null;
+  /** The session the page was rendered for, checked against the live session it reads. */
+  expectedSessionId?: string;
 };
 
 export type StoredPasskey = {
@@ -136,7 +159,7 @@ export type StoredPasskey = {
 
 export type AssertionRead =
   | ({ outcome: 'ok' } & StoredPasskey)
-  | { outcome: 'unknown_challenge' | 'unknown_passkey' };
+  | { outcome: 'unknown_challenge' | 'unknown_passkey' | 'session_mismatch' };
 
 /** The counter move of a verified assertion. */
 export type PasskeyUse = {
@@ -273,9 +296,9 @@ export type DeviceEntrySession = {
   /** Whether the session signed in through an SSO connection. */
   sso: boolean;
   /**
-   * The approval state of a stale SSO session: read only for one, which is the only session the
-   * entry page can start SSO for, so an ordinary entry page reads no passkey and no step-up.
-   * Null for every other session.
+   * The approval state of the session: its passkey for the relying party and its fresh gate
+   * step-up. Read whenever a session is present, so the entry page can route a session that
+   * cannot approve before the user types a code.
    */
   approval: { hasPasskey: boolean; hasFreshStepUp: boolean } | null;
 };
@@ -315,6 +338,8 @@ export type DeviceDecision =
   | 'no_session'
   | 'unknown_code'
   | 'too_many_attempts'
+  | 'rate_limited'
+  | 'grant_limit'
   | 'consent_required'
   | 'org_denied'
   | 'client_denied'
@@ -359,12 +384,14 @@ export type DeviceExchangeResult =
         | 'authorization_pending'
         | 'slow_down'
         | 'access_denied'
+        | 'grant_limit'
         | 'expired_token'
         | 'invalid_grant'
         | 'invalid_scope'
         | 'invalid_target'
         | 'dpop_replay';
       feedEntries: FeedEntry[];
+      deniedAudited?: true;
     };
 
 export type SignInStore = {
@@ -391,10 +418,8 @@ export type SignInStore = {
    */
   countEmailNetworkStart(clientIp: string | null): Promise<EmailNetworkStartCount>;
   /**
-   * Counts one device-proof attempt of the unauthenticated native email start's network; refused
-   * once the network attempted 30 this hour already (migration
-   * `network_email_start_attestations`). Its own window, so a failed proof never spends a send a
-   * verified start or the browser sign-in shares.
+   * Reserves one of a network's six native email device proofs per hour. Its own window, so a failed
+   * proof never spends a send that a verified start or the browser sign-in shares.
    */
   countEmailStartAttestationAttempt(clientIp: string | null): Promise<EmailNetworkStartCount>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;
@@ -505,7 +530,9 @@ export function identityStoreSignIn(
         if (session === null) return { kind: 'anonymous' };
         const cli = selectedCliOrgAuthority(authority);
         if (cli.kind === 'not_member' || cli.kind === 'invalid_sso') return { kind: cli.kind };
-        if (cli.kind === 'open') return { kind: 'eligible', session, hasSelectedProof: false };
+        const organizationName = authority?.kind === 'member' ? authority.organization.name : null;
+        if (cli.kind === 'open')
+          return { kind: 'eligible', session, hasSelectedProof: false, organizationName };
         const proof = await selectedOrgSsoFromBrowser(
           tx,
           authority,
@@ -517,11 +544,12 @@ export function identityStoreSignIn(
         return proof !== null &&
           proof.connection === cli.connection &&
           proof.organization === cli.organization
-          ? { kind: 'eligible', session, hasSelectedProof: true }
+          ? { kind: 'eligible', session, hasSelectedProof: true, organizationName }
           : {
               kind: 'needs_sso',
               session,
               activation: proof?.activation ?? localSsoActivation(session.sessionId, orgId),
+              organizationName,
             };
       });
     },

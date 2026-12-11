@@ -36,7 +36,7 @@ import {
 } from '../instance-url';
 import { resolveGitLabCommitStatusRef } from '../commit-status-ref';
 import { z } from 'zod';
-import { resolveMergeRequestCheckoutRef } from './merge-request-checkout-ref';
+import { resolveMergeRequestHeadRef } from './merge-request-checkout-ref';
 import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-exclusions';
 import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
@@ -49,6 +49,11 @@ import {
   getValidGitLabProjectAccessToken,
 } from '@/lib/integrations/gitlab-service';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import {
+  logAutomatedReviewAdmissionSkipped,
+  readAutomatedReviewAdmission,
+} from '@/lib/code-reviews/core/organization-admission';
+import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { GitLabCredentialActor } from '../credential-broker-client';
 
 const SUPERSEDED_BY_NEW_PUSH_REASON = 'Superseded by new push';
@@ -374,7 +379,7 @@ export async function handleMergeRequestCodeReview(
       }
     );
 
-    const { checkoutRef } = resolveMergeRequestCheckoutRef(payload);
+    const { headRef } = resolveMergeRequestHeadRef(payload);
 
     // Skip merge commits on update (e.g. merging base branch into feature branch).
     // Runs before cancellation so that an in-flight review at an earlier SHA is preserved:
@@ -412,7 +417,7 @@ export async function handleMergeRequestCodeReview(
         integrationId: integration.id,
         projectId: project.id,
         newHeadSha: headSha,
-        checkoutRef,
+        headRef,
         reviewScope,
         gitLabLegacyReview,
         credentialActor,
@@ -494,6 +499,28 @@ export async function handleMergeRequestCodeReview(
       );
     }
 
+    // An access-blocked organization cannot run a new review's session, so this
+    // delivery stops before a review row or commit status exists. It runs after
+    // the merge-head migration, superseded cancellation, provider status
+    // cleanup and the duplicate-head check above, so existing maintenance is
+    // kept and an already-reviewed head is not counted as an entitlement skip.
+    // The next merge-request event re-evaluates the current plan state.
+    const admission = await readAutomatedReviewAdmission(owner, 'gitlab');
+    if (admission === 'access_blocked') {
+      logAutomatedReviewAdmissionSkipped('gitlab');
+      return NextResponse.json(
+        { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
+        { status: 200 }
+      );
+    }
+    if (admission === 'check_failed') {
+      // The lookup error can carry the organization id, so the response is generic.
+      return NextResponse.json(
+        { message: 'Could not check code review admission' },
+        { status: 503 }
+      );
+    }
+
     if (
       await findActiveProviderPublishingReview({
         platformIntegrationId: integration.id,
@@ -520,7 +547,7 @@ export async function handleMergeRequestCodeReview(
       prTitle: mr.title,
       prAuthor: payload.user.username,
       baseRef: mr.target_branch,
-      headRef: checkoutRef,
+      headRef,
       headSha,
       platform: PLATFORM.GITLAB,
       platformProjectId: project.id,
@@ -573,7 +600,7 @@ export async function handleMergeRequestCodeReview(
             mergeRequestIid: mr.iid,
             sha: headSha,
             instanceUrl,
-            fallbackRef: checkoutRef,
+            fallbackRef: headRef,
           });
           await setCommitStatus(
             pratToken,
@@ -810,7 +837,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
   integrationId: string;
   projectId: number;
   newHeadSha: string;
-  checkoutRef: string;
+  headRef: string;
   reviewScope: ReviewScope;
   gitLabLegacyReview: GitLabLegacyReviewIdentity;
   credentialActor: GitLabCredentialActor;
@@ -898,7 +925,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
         mergeRequestIid: args.reviewScope.prNumber,
         sha: args.newHeadSha,
         instanceUrl,
-        fallbackRef: args.checkoutRef,
+        fallbackRef: args.headRef,
       });
       await setCommitStatus(
         pratToken,

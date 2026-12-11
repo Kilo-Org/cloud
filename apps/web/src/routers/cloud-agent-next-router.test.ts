@@ -3,6 +3,8 @@ import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import jwt from 'jsonwebtoken';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
+import { CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE } from '@kilocode/web-shared/lib/trpc/cloud-agent-self-target';
+import { CLOUD_AGENT_SELF_TARGET_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import {
   cli_sessions_v2,
   cloud_agent_pending_uploads,
@@ -41,6 +43,7 @@ import {
 import type { GetSandboxSelectionOptionsInput } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
+import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import type { verifyUserOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import type * as StreamTicketModule from '@/lib/cloud-agent/stream-ticket';
@@ -461,8 +464,6 @@ describe('cloudAgentNextRouter.interruptSession', () => {
       },
     ],
   ])('keeps %s on its current server arm with browser issuance on', async (_, auth) => {
-    const before = process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
-    process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = 'uts';
     const sessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
     const reply = { success: true, message: 'Interrupted', processesFound: false };
     mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValueOnce({
@@ -470,16 +471,10 @@ describe('cloudAgentNextRouter.interruptSession', () => {
     });
     mockInterruptSession.mockResolvedValueOnce(reply);
     const count = mockInterruptSession.mock.calls.length;
-    try {
-      const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User, ...auth });
-      await expect(caller.interruptSession({ sessionId })).resolves.toEqual(reply);
-      expect(mockInterruptSession).toHaveBeenCalledTimes(count + 1);
-      expect(mockInterruptSession).toHaveBeenLastCalledWith(sessionId);
-    } finally {
-      if (before === undefined)
-        delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
-      else process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = before;
-    }
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User, ...auth });
+    await expect(caller.interruptSession({ sessionId })).resolves.toEqual(reply);
+    expect(mockInterruptSession).toHaveBeenCalledTimes(count + 1);
+    expect(mockInterruptSession).toHaveBeenLastCalledWith(sessionId);
   });
 });
 
@@ -653,6 +648,36 @@ describe('cloudAgentNextRouter session read failures', () => {
     });
   }
 
+  /** The Worker's deliberate refusal of a management target that is its own workspace. */
+  function selfTargetWorkerError() {
+    const message = 'Cloud Agent target cannot be the parent session';
+    return new TRPCClientError(message, {
+      result: {
+        error: {
+          code: TRPC_ERROR_CODES_BY_KEY.FORBIDDEN,
+          message,
+          data: {
+            code: 'FORBIDDEN',
+            httpStatus: 403,
+            error: CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
+            retryable: false,
+            clientError: {
+              code: CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
+              message,
+              retryable: false,
+            },
+          },
+        },
+      },
+    });
+  }
+
+  function countedSelfTargetLines(log: jest.SpiedFunction<typeof console.log>): string[] {
+    return log.mock.calls
+      .map(([line]) => String(line))
+      .filter(line => line.includes('cloud_agent_self_target_refused'));
+  }
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockVerifyUserOwnsSessionV2ByCloudAgentId
@@ -710,6 +735,86 @@ describe('cloudAgentNextRouter session read failures', () => {
 
   it('keeps an unclassified Worker failure an internal error', async () => {
     mockGetSession.mockRejectedValueOnce(workerTrpcError('INTERNAL_SERVER_ERROR', 500, true));
+
+    await expect(createCaller({ user }).getSession({ cloudAgentSessionId })).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+  });
+
+  it('answers the deliberate self-target refusal as a client error and counts it once', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    mockGetSession.mockRejectedValueOnce(selfTargetWorkerError());
+
+    await expect(createCaller({ user }).getSession({ cloudAgentSessionId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE,
+    });
+
+    const counted = countedSelfTargetLines(log);
+    expect(counted).toHaveLength(1);
+    expect(JSON.parse(counted[0])).toEqual({
+      type: 'cloud_agent_self_target_refused',
+      path: 'getSession',
+    });
+    log.mockRestore();
+  });
+
+  it('answers the self-target refusal on the session details HTTP read as 403', async () => {
+    const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    mockGetSession.mockRejectedValueOnce(selfTargetWorkerError());
+    const url = new URL('http://localhost/api/trpc/getSession');
+    url.searchParams.set('input', JSON.stringify({ cloudAgentSessionId }));
+
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request(url),
+      router: cloudAgentNextRouter,
+      createContext: async () => ({ user }),
+    });
+    const body = (await response.json()) as { error: { message: string; data: { code: string } } };
+
+    expect(response.status).toBe(403);
+    expect(body.error.message).toBe(CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE);
+    expect(body.error.data.code).toBe('FORBIDDEN');
+    const counted = countedSelfTargetLines(log);
+    expect(counted).toHaveLength(1);
+    expect(JSON.parse(counted[0])).toEqual({
+      type: 'cloud_agent_self_target_refused',
+      path: 'getSession',
+    });
+    log.mockRestore();
+  });
+
+  it('answers the self-target refusal on the transcript HTTP read as 403', async () => {
+    const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    mockGetSessionMessagesPage.mockRejectedValueOnce(selfTargetWorkerError());
+    const url = new URL('http://localhost/api/trpc/getSessionMessagesPage');
+    url.searchParams.set('input', JSON.stringify({ sessionId: cloudAgentSessionId }));
+
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request(url),
+      router: cloudAgentNextRouter,
+      createContext: async () => ({ user }),
+    });
+    const body = (await response.json()) as { error: { message: string; data: { code: string } } };
+
+    expect(response.status).toBe(403);
+    expect(body.error.message).toBe(CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE);
+    expect(body.error.data.code).toBe('FORBIDDEN');
+    const counted = countedSelfTargetLines(log);
+    expect(counted).toHaveLength(1);
+    expect(JSON.parse(counted[0])).toEqual({
+      type: 'cloud_agent_self_target_refused',
+      path: 'getSessionMessagesPage',
+    });
+    log.mockRestore();
+  });
+
+  it('keeps a genuine cross-session refusal an internal error', async () => {
+    mockGetSession.mockRejectedValueOnce(workerTrpcError('FORBIDDEN', 403, false));
 
     await expect(createCaller({ user }).getSession({ cloudAgentSessionId })).rejects.toMatchObject({
       code: 'INTERNAL_SERVER_ERROR',

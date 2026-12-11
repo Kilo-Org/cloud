@@ -15,8 +15,16 @@ import {
   type ProviderSignInStore,
   identityStoreProviderSignIn,
 } from '../../src/signin/providers/store';
+import {
+  bindSignupJa4,
+  bindSignupJa4Cookie,
+  readSignupJa4,
+  registerSignupJa4,
+  signupJa4HashOfReturn,
+} from '../../src/signin/signup/ja4';
 import { handleSignUpRequest } from '../../src/signin/signup/routes';
 import { completeSignUp } from '../../src/signin/signup/store';
+import { randomCredential } from '../../src/token/credentials';
 import { signInInput } from '../secrets-support';
 import { TestDatabase, insertAccount, sqlStateOf } from './harness';
 import { AuthorityFixture } from './sso-stub';
@@ -71,7 +79,7 @@ async function waitUntilBlocked(pid: number): Promise<void> {
   );
 }
 
-async function oauthPending(subject: string, email: string) {
+async function oauthPending(subject: string, email: string, vercelJa4?: string) {
   const started = await store.beginSignUp({
     environment,
     provider: 'google',
@@ -85,6 +93,7 @@ async function oauthPending(subject: string, email: string) {
     hostedDomain: 'example.test',
     name: 'New Person',
     imageUrl: 'https://example.test/avatar.png',
+    ...(vercelJa4 === undefined ? {} : { vercelJa4 }),
   });
   return { ...started, cookieHash: sha256(started.secret) };
 }
@@ -132,6 +141,114 @@ function completion(id: string, cookieHash: Uint8Array, accountId: string): Comp
   };
 }
 
+describe('Web sign-up JA4 storage', () => {
+  it('keeps the first fingerprint and expiry when registration is retried', async () => {
+    const txHash = randomBytes(32);
+    const identity = new IdentityStore(app);
+    const registered = () =>
+      owner.query(
+        `SELECT ja4, created_at::text, expires_at::text,
+                expires_at - created_at = interval '10 minutes' AS ten_minutes
+         FROM uts.sign_in_signup_ja4 WHERE tx_hash = $1`,
+        [txHash]
+      );
+    await identity.transaction(tx => registerSignupJa4(tx, txHash, 'first_digest'));
+    const first = await registered();
+    expect(first.rows).toEqual([
+      expect.objectContaining({ ja4: 'first_digest', ten_minutes: true }),
+    ]);
+    await identity.transaction(tx => registerSignupJa4(tx, txHash, 'different_digest'));
+    expect((await registered()).rows).toEqual(first.rows);
+  });
+
+  it('binds only one browser under concurrency, reads without consuming, and excludes expired rows', async () => {
+    const txHash = randomBytes(32);
+    const digest = 'browser_digest';
+    const binderA = randomBytes(32);
+    const binderB = randomBytes(32);
+    const identity = new IdentityStore(app);
+    await identity.transaction(tx => registerSignupJa4(tx, txHash, digest));
+    const read = (hash: Uint8Array, binder: Uint8Array) =>
+      identity.drizzle(db => readSignupJa4(db, hash, binder));
+    expect(await read(txHash, binderA)).toBeUndefined();
+    expect(
+      await sqlStateOf(() =>
+        app.query('UPDATE uts.sign_in_signup_ja4 SET bound_at = now() WHERE tx_hash = $1', [txHash])
+      )
+    ).toBe('23514');
+
+    const other = await db.connect('uts_app_b');
+    let browserA: boolean;
+    try {
+      const [a, b] = await Promise.all([
+        identity.transaction(tx => bindSignupJa4(tx, txHash, binderA)),
+        new IdentityStore(other).transaction(tx => bindSignupJa4(tx, txHash, binderB)),
+      ]);
+      browserA = a;
+      expect(a).not.toBe(b);
+    } finally {
+      await other.end();
+    }
+    const winner = browserA ? binderA : binderB;
+    const loser = browserA ? binderB : binderA;
+    expect(await read(txHash, winner)).toBe(digest);
+    expect(await read(txHash, winner)).toBe(digest);
+    expect(await read(txHash, loser)).toBeUndefined();
+    expect(await read(randomBytes(32), winner)).toBeUndefined();
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          'UPDATE uts.sign_in_signup_ja4 SET binder_hash = $2, bound_at = now() WHERE tx_hash = $1',
+          [txHash, loser]
+        )
+      )
+    ).toBe('23514');
+
+    await owner.query(
+      `UPDATE uts.sign_in_signup_ja4
+       SET created_at = now() - interval '11 minutes', expires_at = now() - interval '1 minute'
+       WHERE tx_hash = $1`,
+      [txHash]
+    );
+    expect(await read(txHash, winner)).toBeUndefined();
+    await owner.query(
+      'UPDATE uts.sign_in_signup_ja4 SET binder_hash = NULL, bound_at = NULL WHERE tx_hash = $1',
+      [txHash]
+    );
+    expect(await identity.transaction(tx => bindSignupJa4(tx, txHash, winner))).toBe(false);
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          'UPDATE uts.sign_in_signup_ja4 SET binder_hash = $2, bound_at = now() WHERE tx_hash = $1',
+          [txHash, winner]
+        )
+      )
+    ).toBe('23514');
+  });
+
+  it('refuses binding an unbound row once its 60-second bind window has elapsed', async () => {
+    const txHash = randomBytes(32);
+    const binder = randomBytes(32);
+    const identity = new IdentityStore(app);
+    await identity.transaction(tx => registerSignupJa4(tx, txHash, 'stale_bind_digest'));
+    await owner.query(
+      `UPDATE uts.sign_in_signup_ja4
+       SET created_at = now() - interval '61 seconds', expires_at = now() + interval '5 minutes'
+       WHERE tx_hash = $1`,
+      [txHash]
+    );
+    expect(await identity.transaction(tx => bindSignupJa4(tx, txHash, binder))).toBe(false);
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          'UPDATE uts.sign_in_signup_ja4 SET binder_hash = $2, bound_at = now() WHERE tx_hash = $1',
+          [txHash, binder]
+        )
+      )
+    ).toBe('23514');
+  });
+});
+
 describe('pending sign-ups', () => {
   it('stores one proven identity and reads it only with the binder hash', async () => {
     const email = address();
@@ -163,6 +280,16 @@ describe('pending sign-ups', () => {
       [id]
     );
     expect(stored.rows[0].cookie_hash.equals(Buffer.from(secret))).toBe(false);
+  });
+
+  it('snapshots only a valid Vercel fingerprint in the pending row', async () => {
+    const { id, cookieHash } = await oauthPending(randomUUID(), address(), 'registered_digest');
+    expect(await store.readSignUp(id, cookieHash)).toMatchObject({
+      vercelJa4: 'registered_digest',
+    });
+    await expect(oauthPending(randomUUID(), address(), 'Invalid digest!')).rejects.toMatchObject({
+      sqlState: '23514',
+    });
   });
 
   it('signs the method in once and refuses a second completion', async () => {
@@ -341,7 +468,14 @@ describe('pending sign-ups', () => {
   it('lets the app change only consumed_at, never the identity or the binder', async () => {
     const email = address();
     const { id } = await oauthPending(randomUUID(), email);
-    for (const column of ['email', 'cookie_hash', 'admission_id', 'return_to', 'subject']) {
+    for (const column of [
+      'email',
+      'cookie_hash',
+      'admission_id',
+      'return_to',
+      'subject',
+      'vercel_ja4',
+    ]) {
       expect(
         await sqlStateOf(() =>
           app.query(`UPDATE uts.sign_in_pending_signups SET ${column} = ${column} WHERE false`)
@@ -382,6 +516,31 @@ function signUpBinder(response: Response): { id: string; cookie: string } {
   return { id, cookie };
 }
 
+const VERCEL_JA4 = 'vercel_digest';
+const ja4Store = {
+  bind: (txHash: Uint8Array, binderHash: Uint8Array) =>
+    new IdentityStore(app).transaction(tx => bindSignupJa4(tx, txHash, binderHash)),
+  read: (txHash: Uint8Array, binderHash: Uint8Array) =>
+    new IdentityStore(app).drizzle(db => readSignupJa4(db, txHash, binderHash)),
+};
+
+async function signupSignal() {
+  const returnTo = `/authorize?${new URLSearchParams({
+    client_id: 'kilo-web',
+    redirect_uri: 'http://localhost:3000/api/auth/uts/callback',
+    state: randomCredential(),
+    code_challenge: randomCredential(),
+    code_challenge_method: 'S256',
+  }).toString()}`;
+  const hash = signupJa4HashOfReturn(ROUTE_CONFIG, returnTo);
+  if (hash === null) throw new Error('test URL did not identify a Web sign-up');
+  const txHash = await hash;
+  await new IdentityStore(app).transaction(tx => registerSignupJa4(tx, txHash, VERCEL_JA4));
+  const cookie = (await bindSignupJa4Cookie(ja4Store, ROUTE_CONFIG, returnTo))?.split(';')[0];
+  if (cookie === undefined) throw new Error('test browser did not bind the JA4 signal');
+  return { returnTo, cookie };
+}
+
 /**
  * The real routes against the real Postgres store: the start stores the code and link, the
  * redemption issues the create card's row and binder, and the card's own completion signs the
@@ -410,6 +569,7 @@ describe('email sign-up routes over the real store', () => {
         work(identityStoreProviderSignIn(new IdentityStore(app), authorityFixture.sso)),
       email,
       resolve: async () => ({ outcome: 'missing' as const }),
+      signupJa4: ja4Store,
       create: async input => {
         if (input.provider !== 'email') return { outcome: 'invalid_email' as const };
         created = await accountWithMethod('email', input.email, input.email);
@@ -419,14 +579,19 @@ describe('email sign-up routes over the real store', () => {
     return { methods, mail, account: () => created };
   }
 
-  async function start(methods: SignInMethods, mail: SignInEmail[], email: string) {
+  async function start(
+    methods: SignInMethods,
+    mail: SignInEmail[],
+    email: string,
+    returnTo: string
+  ) {
     const response = await handleEmailRequest(
       new Request(`${ISSUER}/signin/email/start`, {
         method: 'POST',
         headers: FORM,
         body: new URLSearchParams({
           email,
-          return_to: '/authorize?client_id=kilo-web',
+          return_to: returnTo,
         }).toString(),
       }),
       '/signin/email/start',
@@ -475,13 +640,18 @@ describe('email sign-up routes over the real store', () => {
   it('redeems the real email code, signs the card in and refuses the spent code', async () => {
     const { methods, mail, account } = routes();
     const email = address();
-    const started = await start(methods, mail, email);
+    const signal = await signupSignal();
+    const started = await start(methods, mail, email, signal.returnTo);
     if (started.message.code === null) throw new Error('the start sent no code');
     const redeemed = await handleEmailRequest(
       new Request(`${ISSUER}${UTS_EMAIL_CODE_PATH}`, {
         method: 'POST',
-        headers: { ...FORM, 'CF-Connecting-IP': '203.0.113.51' },
-        body: new URLSearchParams({ email, code: started.message.code }).toString(),
+        headers: { ...FORM, 'CF-Connecting-IP': '203.0.113.51', Cookie: signal.cookie },
+        body: new URLSearchParams({
+          email,
+          code: started.message.code,
+          return_to: '/authorize?client_id=kilo-mobile',
+        }).toString(),
       }),
       UTS_EMAIL_CODE_PATH,
       methods
@@ -489,6 +659,9 @@ describe('email sign-up routes over the real store', () => {
     if (redeemed === null) throw new Error('the code route refused the request');
     expect(redeemed.status).toBe(303);
     const { id, cookie } = signUpBinder(redeemed);
+    expect(await store.readSignUp(id, sha256(cookie.split('=')[1]))).toMatchObject({
+      vercelJa4: VERCEL_JA4,
+    });
     await confirm(methods, id, cookie);
     const accountId = account();
     if (accountId === undefined) throw new Error('the card created no account');
@@ -506,42 +679,55 @@ describe('email sign-up routes over the real store', () => {
     expect(await replay?.text()).toContain('No code is waiting for this address.');
   });
 
-  it('redeems the real email link, signs the card in and refuses the spent link', async () => {
-    const { methods, mail, account } = routes();
-    const email = address();
-    const started = await start(methods, mail, email);
-    const token = started.message.link.split('#t=')[1];
-    if (token === undefined) throw new Error('the start sent no link token');
-    const redeemed = await handleEmailRequest(
-      new Request(`${ISSUER}${UTS_EMAIL_LINK_PATH}`, {
-        method: 'POST',
-        headers: { ...FORM, 'CF-Connecting-IP': '203.0.113.51' },
-        body: new URLSearchParams({
-          step: 'confirm',
-          token,
-          other_browser: 'confirmed',
-        }).toString(),
-      }),
-      UTS_EMAIL_LINK_PATH,
-      methods
-    );
-    if (redeemed === null) throw new Error('the link route refused the request');
-    expect(redeemed.status).toBe(303);
-    const { id, cookie } = signUpBinder(redeemed);
-    await confirm(methods, id, cookie);
-    const accountId = account();
-    if (accountId === undefined) throw new Error('the card created no account');
-    expect(await sessions(accountId)).toEqual([{ amr: ['email_link'] }]);
-    const replay = await handleEmailRequest(
-      new Request(`${ISSUER}${UTS_EMAIL_LINK_PATH}`, {
-        method: 'POST',
-        headers: FORM,
-        body: new URLSearchParams({ step: 'confirm', token }).toString(),
-      }),
-      UTS_EMAIL_LINK_PATH,
-      methods
-    );
-    expect(replay?.status).toBe(400);
-    expect(await replay?.text()).toContain('This sign-in link expired or was already used.');
-  });
+  it.each([true, false])(
+    'redeems the real email link with JA4 only in the bound browser (%s)',
+    async sameBrowser => {
+      const { methods, mail, account } = routes();
+      const email = address();
+      const signal = await signupSignal();
+      const started = await start(methods, mail, email, signal.returnTo);
+      const token = started.message.link.split('#t=')[1];
+      if (token === undefined) throw new Error('the start sent no link token');
+      const redeemed = await handleEmailRequest(
+        new Request(`${ISSUER}${UTS_EMAIL_LINK_PATH}`, {
+          method: 'POST',
+          headers: {
+            ...FORM,
+            'CF-Connecting-IP': '203.0.113.51',
+            ...(sameBrowser
+              ? { Cookie: [started.cookie, signal.cookie].filter(Boolean).join('; ') }
+              : {}),
+          },
+          body: new URLSearchParams({
+            step: 'confirm',
+            token,
+            other_browser: 'confirmed',
+          }).toString(),
+        }),
+        UTS_EMAIL_LINK_PATH,
+        methods
+      );
+      if (redeemed === null) throw new Error('the link route refused the request');
+      expect(redeemed.status).toBe(303);
+      const { id, cookie } = signUpBinder(redeemed);
+      expect(await store.readSignUp(id, sha256(cookie.split('=')[1]))).toMatchObject({
+        vercelJa4: sameBrowser ? VERCEL_JA4 : null,
+      });
+      await confirm(methods, id, cookie);
+      const accountId = account();
+      if (accountId === undefined) throw new Error('the card created no account');
+      expect(await sessions(accountId)).toEqual([{ amr: ['email_link'] }]);
+      const replay = await handleEmailRequest(
+        new Request(`${ISSUER}${UTS_EMAIL_LINK_PATH}`, {
+          method: 'POST',
+          headers: FORM,
+          body: new URLSearchParams({ step: 'confirm', token }).toString(),
+        }),
+        UTS_EMAIL_LINK_PATH,
+        methods
+      );
+      expect(replay?.status).toBe(400);
+      expect(await replay?.text()).toContain('This sign-in link expired or was already used.');
+    }
+  );
 });

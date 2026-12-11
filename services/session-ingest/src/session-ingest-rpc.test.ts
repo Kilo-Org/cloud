@@ -48,6 +48,11 @@ vi.mock('./session-events', () => ({
   mapSessionEventRow: vi.fn(row => ({ id: row.session_id, updatedAt: row.updated_at })),
   notifyUserSessionEvent: vi.fn(),
 }));
+vi.mock('./dos/UserConnectionDO', () => ({ getUserConnectionDO: vi.fn() }));
+vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, queryAccessibleCloudAgentSession: vi.fn() };
+});
 
 vi.mock('./services/user-session-admission', () => ({
   canCreateCliSessionForUser: vi.fn(),
@@ -128,6 +133,8 @@ import { notifyUserSessionEvent } from './session-events';
 import { canCreateCliSessionForUser } from './services/user-session-admission';
 import { applyMetadataChanges } from './ingest/metadata';
 import { commitPersonalSessionErase } from './services/personal-session-tree';
+import { getUserConnectionDO } from './dos/UserConnectionDO';
+import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 
 describe('publishCloudAgentSessionStatus', () => {
   const input = {
@@ -195,6 +202,201 @@ describe('publishCloudAgentSessionStatus', () => {
   });
 });
 
+describe('publishCloudAgentSessionLiveState', () => {
+  const kiloUserId = 'user-1';
+  const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+  const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+  const env = { HYPERDRIVE: { connectionString: 'postgres://unused' } };
+  const notifySessionEvent = vi.fn(async (_event: unknown) => ({ delivered: 2 }));
+  const access = vi.mocked(queryAccessibleCloudAgentSession);
+
+  beforeEach(() => {
+    vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionEvent } as never);
+    access.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: null,
+    });
+  });
+
+  it.each([
+    [{ kind: 'wakeup', cloudAgentSessionId }, 'cloud.wakeup.updated'],
+    [{ kind: 'background-activity', cloudAgentSessionId }, 'cloud.background.activity.changed'],
+    [
+      {
+        kind: 'sandbox-status',
+        cloudAgentSessionId,
+        worktreeId: null,
+        sandbox: { status: 'active' },
+      },
+      'cloud.sandbox.status',
+    ],
+  ])('fans out a %j publication as a system event', async (update, event) => {
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    await rpc.publishCloudAgentSessionLiveState({ kiloUserId, update } as never);
+
+    expect(getUserConnectionDO).toHaveBeenCalledWith(env, { kiloUserId });
+    expect(notifySessionEvent).toHaveBeenCalledTimes(1);
+    expect(notifySessionEvent.mock.calls[0]?.[0]).toMatchObject({
+      type: event,
+      data: { v: 1, cloudAgentSessionId, organizationId: null },
+    });
+    expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the sandbox snapshot on a personal frame', async () => {
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    await rpc.publishCloudAgentSessionLiveState({
+      kiloUserId,
+      update: {
+        kind: 'sandbox-status',
+        cloudAgentSessionId,
+        worktreeId: 'worktree-1',
+        sandbox: { status: 'active', observedAt: 2 },
+      },
+    });
+
+    expect(notifySessionEvent.mock.calls[0]?.[0]).toEqual({
+      type: 'cloud.sandbox.status',
+      data: {
+        v: 1,
+        cloudAgentSessionId,
+        worktreeId: 'worktree-1',
+        organizationId: null,
+        sandbox: { status: 'active', observedAt: 2 },
+      },
+    });
+  });
+
+  it('publishes an organization sandbox frame as routing fields without the snapshot', async () => {
+    access.mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org-1',
+    });
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    await rpc.publishCloudAgentSessionLiveState({
+      kiloUserId,
+      update: {
+        kind: 'sandbox-status',
+        cloudAgentSessionId,
+        worktreeId: 'worktree-1',
+        sandbox: { status: 'active', observedAt: 2 },
+      },
+    });
+
+    const event = notifySessionEvent.mock.calls[0]?.[0] as {
+      type: string;
+      data: Record<string, unknown>;
+    };
+    expect(event.type).toBe('cloud.sandbox.status');
+    expect(event.data).toEqual({
+      v: 1,
+      cloudAgentSessionId,
+      worktreeId: 'worktree-1',
+      organizationId: 'org-1',
+    });
+    expect('sandbox' in event.data).toBe(false);
+  });
+
+  it('rejects a wakeup update that still carries a prompt', async () => {
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    await expect(
+      rpc.publishCloudAgentSessionLiveState({
+        kiloUserId,
+        update: {
+          kind: 'wakeup',
+          cloudAgentSessionId,
+          wakeup: { prompt: 'continue the turn' },
+        },
+      } as never)
+    ).rejects.toThrow();
+    expect(notifySessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('logs queued and delivered outcomes with the fan-out count', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const rpc = new SessionIngestRPC(ctx, env as never);
+      await rpc.publishCloudAgentSessionLiveState({
+        kiloUserId,
+        update: { kind: 'background-activity', cloudAgentSessionId },
+      });
+      await Promise.resolve();
+
+      expect(log).toHaveBeenCalledWith(
+        'Cloud agent live-state publication queued',
+        expect.objectContaining({ outcome: 'queued', kind: 'background-activity' })
+      );
+      expect(log).toHaveBeenCalledWith(
+        'Cloud agent live-state publication delivered',
+        expect.objectContaining({ outcome: 'delivered', delivered: 2 })
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('carries the session organization so restricted sockets can be filtered', async () => {
+    access.mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org-1',
+    });
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    await rpc.publishCloudAgentSessionLiveState({
+      kiloUserId,
+      update: { kind: 'background-activity', cloudAgentSessionId },
+    });
+
+    expect(notifySessionEvent.mock.calls[0]?.[0]).toMatchObject({
+      type: 'cloud.background.activity.changed',
+      data: { v: 1, cloudAgentSessionId, organizationId: 'org-1' },
+    });
+  });
+
+  it('refuses a session the user can no longer reach', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      access.mockResolvedValueOnce(null);
+      const rpc = new SessionIngestRPC(ctx, env as never);
+      await rpc.publishCloudAgentSessionLiveState({
+        kiloUserId,
+        update: { kind: 'wakeup', cloudAgentSessionId },
+      });
+
+      expect(notifySessionEvent).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        'Refused cloud agent live-state publication',
+        expect.objectContaining({ event: 'cloud_agent_live_state_push', outcome: 'refused' })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('drops a publication larger than the frame bound', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const rpc = new SessionIngestRPC(ctx, env as never);
+      await rpc.publishCloudAgentSessionLiveState({
+        kiloUserId,
+        update: {
+          kind: 'sandbox-status',
+          cloudAgentSessionId,
+          worktreeId: null,
+          sandbox: { blob: 'x'.repeat(40_000) },
+        },
+      });
+
+      expect(notifySessionEvent).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        'Dropped oversized cloud agent live-state publication',
+        expect.objectContaining({ event: 'cloud_agent_live_state_push', outcome: 'too_large' })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
 describe('SessionIngestRPC caller authorization', () => {
   const methods = Object.getOwnPropertyNames(SessionIngestRPC.prototype).filter(
     (name): name is keyof SessionIngestRpcMethods => name !== 'constructor' && name !== 'fetch'
@@ -207,7 +409,7 @@ describe('SessionIngestRPC caller authorization', () => {
         { props } as ExecutionContext,
         { SESSION_INGEST_RPC_CALLER_ACCEPT: 'binding-only' } as never
       );
-      expect(methods).toHaveLength(31);
+      expect(methods).toHaveLength(32);
       for (const method of methods) {
         await expect(Reflect.apply(rpc[method], rpc, [{}])).rejects.toThrow(
           'Session Ingest RPC caller refused'

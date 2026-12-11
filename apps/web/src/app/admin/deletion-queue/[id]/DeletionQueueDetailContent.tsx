@@ -631,6 +631,7 @@ const PROGRESS_GROUPS = [
       UserDeletionStepKey.UsagePromptPrefixes,
       UserDeletionStepKey.Posthog,
       UserDeletionStepKey.Substack,
+      UserDeletionStepKey.Iterable,
     ],
   },
   {

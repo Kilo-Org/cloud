@@ -62,7 +62,10 @@ export type KeySetFailure =
 export type KeySetRead =
   | {
       status: 'ok';
+      /** The serialized set `http.ts` serves at `jwks_uri`; exact bytes, so a hash never shifts. */
       body: string;
+      /** The same set as the object it was serialized from; no re-parse for RPC and bootstrap. */
+      jwks: Record<string, unknown>;
       ageMs: number;
       oldestAgeMs: number;
       /** When the oldest keys were read, epoch ms: cache residence cannot make it younger. */
@@ -76,6 +79,7 @@ type HeldSigner = { keys: UtsPublicJwk[]; readAt: number };
 /** The key set of every signer and both feed objects held under 24 hours, serialized per change. */
 type ServedSet = {
   body: string;
+  jwks: Record<string, unknown>;
   oldestReadAt: number;
   newestReadAt: number;
   incompleteSigners: number[];
@@ -213,8 +217,10 @@ function servedSet(
     isLive(entry) && !incomplete.has(index) ? [] : [index]
   );
   const live = [...signers, ...feeds];
+  const jwks = { keys: live.flatMap(entry => entry.keys) } satisfies UtsJwks;
   return {
-    body: JSON.stringify({ keys: live.flatMap(entry => entry.keys) } satisfies UtsJwks),
+    body: JSON.stringify(jwks),
+    jwks,
     oldestReadAt: Math.min(...live.map(entry => entry.readAt)),
     newestReadAt: Math.max(...signers.map(entry => entry.readAt)),
     incompleteSigners,
@@ -357,6 +363,7 @@ function okRead(set: ServedSet, now: number): KeySetRead {
   return {
     status: 'ok',
     body: set.body,
+    jwks: set.jwks,
     ageMs: Math.max(0, now - set.newestReadAt),
     oldestAgeMs: Math.max(0, now - set.oldestReadAt),
     oldestReadAt: set.oldestReadAt,

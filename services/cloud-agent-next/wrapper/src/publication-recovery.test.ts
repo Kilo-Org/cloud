@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import {
+  classifyBitbucketPublicationToolPart,
   classifyGitLabPublicationToolPart,
   classifyPublicationToolPart,
   decidePublicationRecovery,
@@ -14,7 +15,11 @@ const TARGET = {
   mergeRequestIid: 7,
 };
 
-function shellTool(command: string | undefined, exit: number | undefined): ActivityTool {
+function shellTool(
+  command: string | undefined,
+  exit: number | undefined,
+  output?: string
+): ActivityTool {
   return {
     callId: 'call_1',
     name: 'bash',
@@ -22,6 +27,7 @@ function shellTool(command: string | undefined, exit: number | undefined): Activ
     interactive: false,
     ...(command === undefined ? {} : { command }),
     ...(exit === undefined ? {} : { exit }),
+    ...(output === undefined ? {} : { output }),
   };
 }
 
@@ -164,6 +170,143 @@ describe('GitLab publication classification', () => {
   });
 });
 
+describe('Bitbucket publication classification', () => {
+  const SCRATCH = '/tmp/bb-00000000-0000-4000-8000-000000000001/input.json';
+  const TARGET = {
+    pullRequestId: 42,
+    expectedHeadSha: 'a'.repeat(40),
+  };
+  const SUMMARY_RESPONSE = JSON.stringify({
+    id: 501,
+    content: { raw: '## Code Review Summary\n\n**Status:** No Issues Found' },
+    user: { kind: 'workspace_access_token' },
+  });
+  const INLINE_RESPONSE = JSON.stringify({
+    id: 502,
+    content: { raw: '**WARNING:** Changed line' },
+    inline: { path: 'src/widget.ts', to: 42 },
+    user: { kind: 'workspace_access_token' },
+  });
+
+  it('accepts the cue create and update commands', () => {
+    expect(
+      classifyBitbucketPublicationToolPart(
+        shellTool(`bb comments create 42 --input - < ${SCRATCH}`, 0, SUMMARY_RESPONSE),
+        TARGET
+      )
+    ).toEqual({ kind: 'verified-bitbucket' });
+    expect(
+      classifyBitbucketPublicationToolPart(
+        shellTool(`bb comments update 42 99 --input - < ${SCRATCH}`, 0, SUMMARY_RESPONSE),
+        TARGET
+      )
+    ).toEqual({ kind: 'verified-bitbucket' });
+  });
+
+  it('accepts the v2 native shell name and surrounding whitespace', () => {
+    expect(
+      classifyBitbucketPublicationToolPart(
+        {
+          ...shellTool(`  bb   comments create 42 --input -  <  ${SCRATCH}  `, 0, SUMMARY_RESPONSE),
+          name: 'shell',
+        },
+        TARGET
+      )
+    ).toEqual({ kind: 'verified-bitbucket' });
+  });
+
+  it('ignores a create whose provider response is an inline finding', () => {
+    expect(
+      classifyBitbucketPublicationToolPart(
+        shellTool(`bb comments create 42 --input - < ${SCRATCH}`, 0, INLINE_RESPONSE),
+        TARGET
+      )
+    ).toBeNull();
+  });
+
+  it('accepts a create whose response carries the legacy summary marker', () => {
+    const legacy = JSON.stringify({
+      id: 506,
+      content: { raw: 'Older review summary\n<!-- kilo-review:bitbucket:pr:42 -->' },
+      user: { kind: 'workspace_access_token' },
+    });
+    expect(
+      classifyBitbucketPublicationToolPart(
+        shellTool(`bb comments create 42 --input - < ${SCRATCH}`, 0, legacy),
+        TARGET
+      )
+    ).toEqual({ kind: 'verified-bitbucket' });
+  });
+
+  it.each([
+    ['no output', undefined],
+    ['unparseable output', 'not json'],
+    [
+      'a reply',
+      JSON.stringify({ id: 503, parent: { id: 1 }, content: { raw: '## Code Review Summary' } }),
+    ],
+    [
+      'a top-level body without the summary heading',
+      JSON.stringify({ id: 504, content: { raw: 'A note about the pull request' } }),
+    ],
+    ['a response with no body', JSON.stringify({ id: 505, content: {} })],
+  ])('ignores a create with %s', (_label, output) => {
+    expect(
+      classifyBitbucketPublicationToolPart(
+        shellTool(`bb comments create 42 --input - < ${SCRATCH}`, 0, output),
+        TARGET
+      )
+    ).toBeNull();
+  });
+
+  it.each([
+    ['another pull request', `bb comments create 43 --input - < ${SCRATCH}`],
+    ['an inline finding batch', `bb comments create-batch 42 --input - < ${SCRATCH}`],
+    ['a missing redirect', 'bb comments create 42 --input -'],
+    ['a here-doc instead of the cue path', 'bb comments create 42 --input - << EOF'],
+    ['a scratch path outside the cue', 'bb comments create 42 --input - < /tmp/input.json'],
+    ['a chained command', `bb comments create 42 --input - < ${SCRATCH} && echo done`],
+    ['a pipe', `bb comments create 42 --input - < ${SCRATCH} | tee /tmp/x`],
+    ['a second command line', `bb comments create 42 --input - < ${SCRATCH}\necho done`],
+    [
+      'the command text inside a here-doc payload',
+      `cat << 'EOF'\nbb comments create 42 --input - < ${SCRATCH}\nEOF`,
+    ],
+    ['a comment id with no positive integer', `bb comments update 42 0 --input - < ${SCRATCH}`],
+  ])('ignores %s', (_label, command) => {
+    expect(
+      classifyBitbucketPublicationToolPart(shellTool(command, 0, SUMMARY_RESPONSE), TARGET)
+    ).toBeNull();
+  });
+
+  it.each([
+    ['a nonzero exit', 1],
+    ['no exit', undefined],
+  ])('ignores %s', (_label, exit) => {
+    expect(
+      classifyBitbucketPublicationToolPart(
+        shellTool(`bb comments create 42 --input - < ${SCRATCH}`, exit, SUMMARY_RESPONSE),
+        TARGET
+      )
+    ).toBeNull();
+  });
+
+  it('ignores a completed tool with no command', () => {
+    expect(classifyBitbucketPublicationToolPart(shellTool(undefined, 0), TARGET)).toBeNull();
+  });
+
+  it('never reads a Bitbucket signal from the GitHub publication tool', () => {
+    const githubTool: ActivityTool = {
+      callId: 'call_mcp',
+      name: 'code_review_publish_review_summary',
+      status: 'completed',
+      interactive: false,
+      output: '{"verified":true,"commentId":99}',
+    };
+    expect(classifyBitbucketPublicationToolPart(githubTool, TARGET)).toBeNull();
+  });
+});
+
 describe('provider-neutral recovery decision', () => {
   it('seals on a verified GitLab result and on an exhausted budget', () => {
     expect(
@@ -202,6 +345,9 @@ describe('publication signal telemetry class', () => {
       signal: 'verified',
     });
     expect(publicationSignalClass({ kind: 'verified-gitlab' }, false, false)).toEqual({
+      signal: 'verified',
+    });
+    expect(publicationSignalClass({ kind: 'verified-bitbucket' }, false, false)).toEqual({
       signal: 'verified',
     });
   });

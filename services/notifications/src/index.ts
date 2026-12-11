@@ -38,9 +38,6 @@ import {
   internalDispatchRequestSchema,
   markBadgeReadInputSchema,
   refreshGlanceableSessionsInputSchema,
-  sendAgentSessionNotificationInputSchema,
-  sendCloudAgentSessionNotificationInputSchema,
-  sendSessionReadyNotificationInputSchema,
   type RefreshGlanceableSessionsParams,
   type ClearBadgeBucketForUserInput,
   type ClearBadgeBucketForUserOutput,
@@ -71,7 +68,6 @@ import {
   NOTIFICATION_HISTORY_PRUNE_CRON,
   pruneNotificationHistory,
 } from './lib/notification-history-prune';
-import { skipProviderPush } from './lib/push-gate';
 import { queue } from './queue-consumer';
 import {
   logCredentialRefused,
@@ -116,7 +112,6 @@ const ALLOWED_ORIGINS = ['https://kilo.ai', 'https://app.kilo.ai', 'http://local
 // also compile this Worker with their own ambient Env, without the overlay.
 type NotificationsReceiverEnv = Env &
   InternalReceiverEnv & {
-    LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT?: string;
     INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding;
   };
 
@@ -181,7 +176,7 @@ async function hasValidInternalSecret(
     secret: 'INTERNAL_API_SECRET',
     source: secretsSourceLabel(c.env),
   } as const;
-  // A deployment that binds no internal secret (the closed staging environment)
+  // A deployment that binds no internal secret (a local run without the binding)
   // has no caller to authorize: refuse it as unauthorized, not as a failed read.
   if (labels.source === 'secrets-store' && c.env.INTERNAL_API_SECRET === undefined) {
     logSecretUnavailable({ ...labels, reason: 'binding_missing' });
@@ -241,9 +236,8 @@ const WEB_ROUTES = {
  * The AI gateway's organization low-balance push (`dispatchLowBalancePush` in
  * `packages/web-shared/src/lib/notifications-worker-client.ts`): the same
  * `/internal/v1/dispatch` path and request shape the web app sends every kind on, but a
- * different registered scope and caller. It is an STS-only contract, enabled only by the exact
- * value `LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT=sts-only`, and it admits `kind: 'low_balance'`
- * only: the Gateway holds no shared secret for this route.
+ * different registered scope and caller. It admits `kind: 'low_balance'` only: the Gateway
+ * holds no shared secret for this route.
  */
 const LOW_BALANCE_DISPATCH_ROUTE = {
   label: 'low_balance_dispatch',
@@ -268,22 +262,13 @@ const internalReceiver = createInternalServiceReceiver({
   routes: WEB_INTERNAL_ROUTES,
 });
 
-// Only the exact Gateway setting enables its contract, and the contract itself is STS-only: no
-// selector can admit the shared secret on this route. The Web mode still governs requests
-// without that scope hint, including legacy dispatch and all glanceable refreshes.
-function gatewayReceiverEnv(env: NotificationsReceiverEnv): InternalReceiverEnv | null {
-  if (env.LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT !== 'sts-only') return null;
-  return {
-    WORKER_ENV: env.WORKER_ENV,
-    STS_ENVIRONMENT: env.STS_ENVIRONMENT,
-    STS_ISSUER: env.STS_ISSUER,
-    STS_RESOURCE_ORIGIN: env.STS_RESOURCE_ORIGIN,
-  };
-}
+// The Gateway contract is always enabled and STS-only: no selector can admit the shared secret
+// on this route. The Web mode still governs requests without that scope hint, including legacy
+// dispatch and all glanceable refreshes.
 
 /**
  * True when the Web routes admit STS. The receiver's production predicate pins a deployed Worker
- * to `sts-only` whatever the switch says; staging keeps the shared-secret profile behind it.
+ * to `sts-only` whatever the switch says; local development keeps the shared-secret profile.
  */
 function webStsAdmitted(env: NotificationsReceiverEnv): boolean {
   return (
@@ -323,18 +308,13 @@ async function internalAdmission(
 }
 
 app.get(internalReceiver.metadataPath, c => {
-  const gatewayEnv = gatewayReceiverEnv(c.env);
-  if (gatewayEnv === null) {
-    return internalReceiver.protectedResourceMetadata(c.env) ?? c.notFound();
-  }
   const scopes = new Set<string>();
   if (webStsAdmitted(c.env)) {
     for (const route of WEB_INTERNAL_ROUTES) scopes.add(route.scope);
   }
   scopes.add(LOW_BALANCE_DISPATCH_ROUTE.scope);
   return (
-    internalReceiver.stsProtectedResourceMetadata(gatewayEnv, { scopes: [...scopes] }) ??
-    c.notFound()
+    internalReceiver.stsProtectedResourceMetadata(c.env, { scopes: [...scopes] }) ?? c.notFound()
   );
 });
 
@@ -342,20 +322,16 @@ app.get(internalReceiver.metadataPath, c => {
 // security-finding). Intentionally outside `/v1/*` so user-JWT auth
 // middleware does not apply.
 app.post('/internal/v1/dispatch', async c => {
-  const gatewayEnv = gatewayReceiverEnv(c.env);
-  const inspection =
-    gatewayEnv === null ? null : inspectBearerScope(c.req.header('authorization') ?? null);
+  const inspection = inspectBearerScope(c.req.header('authorization') ?? null);
   // The scope hint only selects the verifier; admitSts still checks the exact scope and the
   // exact `ai-gateway` workload.
   const gatewayInspection =
-    gatewayEnv !== null && inspection?.scopeHint === LOW_BALANCE_DISPATCH_ROUTE.scope
-      ? inspection
-      : null;
+    inspection?.scopeHint === LOW_BALANCE_DISPATCH_ROUTE.scope ? inspection : null;
   let gatewayWorkload: string | undefined;
   // The Gateway contract is admitSts only: the legacy shared secret is never read on this path.
   const refusal =
-    gatewayEnv !== null && gatewayInspection !== null
-      ? await internalReceiver.admitSts(c.req.raw, gatewayEnv, LOW_BALANCE_DISPATCH_ROUTE, {
+    gatewayInspection !== null
+      ? await internalReceiver.admitSts(c.req.raw, c.env, LOW_BALANCE_DISPATCH_ROUTE, {
           waitUntil: promise => c.executionCtx.waitUntil(promise),
           bearerInspection: gatewayInspection,
           onStsVerified: workload => {
@@ -389,9 +365,9 @@ app.post('/internal/v1/dispatch', async c => {
     // challenge names that scope. A Web edge that admits no STS token gets no scope hint.
     const scope = webStsAdmitted(c.env) ? WEB_ROUTES.dispatch.scope : undefined;
     const resourceMetadata =
-      gatewayEnv?.STS_RESOURCE_ORIGIN === undefined
+      c.env.STS_RESOURCE_ORIGIN === undefined
         ? undefined
-        : `${gatewayEnv.STS_RESOURCE_ORIGIN}${internalReceiver.metadataPath}`;
+        : `${c.env.STS_RESOURCE_ORIGIN}${internalReceiver.metadataPath}`;
     return c.json(
       scope === undefined
         ? { error: 'insufficient_scope' }
@@ -417,17 +393,10 @@ app.post('/internal/v1/dispatch', async c => {
     );
   }
 
-  // Staging push gate (`lib/push-gate.ts`): no database client and no
-  // preference read. Each recipient still takes the shared dedupe and result
-  // mapping through its user DO, whose own gate records the refusal and
-  // answers `no_tokens`; a missing row means default preferences, which let
-  // every kind reach it.
-  const db = skipProviderPush(c.env, 'push_entrypoint')
-    ? null
-    : getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await dispatchInternalPushCore(parsed.data, {
     getRecipientDOStub: (userId: string) => getNotificationChannelStub(c.env, userId),
-    readPreferences: async userId => (db === null ? null : readPreferencesRow(db, userId)),
+    readPreferences: async userId => readPreferencesRow(db, userId),
   });
   const failedRecipients = result.perRecipient.filter(r => r.outcome === 'failed').length;
   if (failedRecipients > 0) {
@@ -507,9 +476,6 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async sendCloudAgentSessionNotification(
     params: SendCloudAgentSessionNotificationParams
   ): Promise<SendCloudAgentSessionNotificationResult> {
-    if (refusedByPushGate(this.env, sendCloudAgentSessionNotificationInputSchema, params)) {
-      return { dispatched: false };
-    }
     return dispatchCloudAgentSessionPush(params, this.cloudAgentSessionPushDeps());
   }
 
@@ -517,8 +483,6 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async refreshGlanceableSessions(params: RefreshGlanceableSessionsParams): Promise<void> {
     const { userId, cliSessionIds, approvalChangedSessionIds, cardFollowSessionIds } =
       refreshGlanceableSessionsInputSchema.parse(params);
-    // Staging push gate: no session or token read and no DO refresh.
-    if (skipProviderPush(this.env, 'glanceable_refresh')) return;
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     // A caller that only refreshes the session card names the sessions whose
     // new content must reach a card. One indexed read decides whether any of
@@ -609,15 +573,10 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async sendAgentSessionNotification(
     params: SendAgentSessionNotificationParams
   ): Promise<SendAgentSessionNotificationResult> {
-    let result: SendAgentSessionNotificationResult;
-    if (refusedByPushGate(this.env, sendAgentSessionNotificationInputSchema, params)) {
-      result = { dispatched: false, reason: 'no_tokens' };
-    } else {
-      result = await dispatchAgentSessionNotificationPush(
-        params,
-        this.agentSessionNotificationPushDeps()
-      );
-    }
+    const result = await dispatchAgentSessionNotificationPush(
+      params,
+      this.agentSessionNotificationPushDeps()
+    );
     // Deterministic outcome observer (§4.15). Identifiers and outcome only;
     // never the user-supplied message content.
     console.log({
@@ -681,9 +640,6 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async sendSessionReadyNotification(
     params: SendSessionReadyNotificationParams
   ): Promise<SendSessionReadyNotificationResult> {
-    if (refusedByPushGate(this.env, sendSessionReadyNotificationInputSchema, params)) {
-      return { dispatched: false };
-    }
     return dispatchSessionReadyPush(params, this.cloudAgentSessionPushDeps());
   }
 
@@ -765,19 +721,4 @@ async function readPreferencesRow(
     .limit(1);
   if (!row) return null;
   return row;
-}
-
-/**
- * Staging push gate for a push-only RPC (`lib/push-gate.ts`), checked before
- * the RPC's first database read. Input is still validated, so a malformed call
- * throws whether or not the gate is closed. A refused RPC reports no delivery.
- */
-function refusedByPushGate(
-  env: Env,
-  inputSchema: { parse(value: unknown): unknown },
-  params: unknown
-): boolean {
-  if (!skipProviderPush(env, 'push_entrypoint')) return false;
-  inputSchema.parse(params);
-  return true;
 }

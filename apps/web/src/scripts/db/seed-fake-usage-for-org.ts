@@ -1,5 +1,4 @@
 import { strict as assert } from 'node:assert';
-import { randomUUID } from 'node:crypto';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { localDb } from '@/scripts/lib/local-database';
 import {
@@ -45,7 +44,6 @@ function generateRandomUsage(
   const totalCost = inputCost + outputCost;
 
   const id = createUsageId();
-  const messageId = randomUUID();
 
   const core: CoreUsage = {
     id,
@@ -69,7 +67,6 @@ function generateRandomUsage(
   // In production, processUsage.ts uses CTEs to populate the lookup tables
   const metadata: typeof microdollar_usage_metadata.$inferInsert = {
     id,
-    message_id: messageId,
     system_prompt_length: randomInt(100, 1000),
     max_tokens: randomInt(1000, 4000),
   };

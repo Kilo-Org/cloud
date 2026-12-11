@@ -11,9 +11,11 @@ import {
   BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
   type BrowserSessionTicket,
+  type DeviceGrant,
+  DeviceListSchema,
+  DeviceRevokeSchema,
   SessionHandleSchema,
   UTS_AUTHORIZE_PATH,
-  UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   type BrowserInheritedMembership,
@@ -29,6 +31,8 @@ import {
   UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
+  UTS_DEVICE_LIST_PATH,
+  UTS_DEVICE_REVOKE_PATH,
   UTS_TOKEN_PATH,
   type UtsEnvironment,
   audienceOfScope,
@@ -55,6 +59,8 @@ import {
 
 /** A UTS answer is a few short members around at most 8 access tokens of about 1 KB. */
 const MAX_RESPONSE_BYTES = 16 * 1024;
+/** Up to 100 active device grants with multi-byte UTF-8 labels/ids fit well within 256 KiB. */
+const DEVICE_LIST_MAX_RESPONSE_BYTES = 256 * 1024;
 /** One call: the key read, signing, the request and the body. */
 const CALL_BUDGET_MS = 8_000;
 /** How far this server's clock may disagree with UTS's. */
@@ -195,6 +201,8 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   // Staff secret CRUD: forwarded to STS, which verifies the staff member itself (Step 14).
   'sts:secret-crud',
   'sts:secret-crud.approve',
+  // Self-serve internal read-proxy token management: issuer-enforced passkey step-up.
+  'internal-read-proxy:staff.manage',
 ]);
 
 /**
@@ -226,11 +234,6 @@ export type KiloWebClient = {
     codeChallenge: string;
     freshAfterMs: number;
   }): Promise<KiloWebOutcome<string>>;
-  inspectCode(input: {
-    code: string;
-    codeVerifier: string;
-    redirectUri: string;
-  }): Promise<KiloWebOutcome<{ subject: string }>>;
   exchangeCode(input: {
     code: string;
     codeVerifier: string;
@@ -245,7 +248,8 @@ export type KiloWebClient = {
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
   /**
    * The same mint, with the browser session deadline (Unix seconds) the issuer capped the
-   * access token at. `null` when the issuer does not send it yet.
+   * access token at, or null when an issuer rolled back before it sent one. A missing deadline is
+   * not malformed: a deployment mid-rollback still answers this call.
    */
   mintAccountTokenWithDeadline(
     handle: string,
@@ -274,9 +278,19 @@ export type KiloWebClient = {
    * unmarked `ended: 0`, which does not confirm that the others ended.
    */
   endAllSessions(handle: string): Promise<KiloWebOutcome<{ ended: number; replayed?: boolean }>>;
+  /** Lists the caller's active first-party device grants (most recently used first). */
+  listDevices(handle: string): Promise<KiloWebOutcome<DeviceGrant[]>>;
+  /** Ends one first-party device grant or device session of the subject. Safe to repeat. */
+  revokeDevice(handle: string, sid: string): Promise<KiloWebOutcome<null>>;
 };
 
-const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
+/**
+ * The `token` answer. `session_deadline` stays optional for deploy skew: an issuer rolled back
+ * before it sent the deadline ignores `include_session_deadline` and answers without it.
+ */
+const BrowserMintResponseSchema = BrowserSessionTokenSchema.extend({
+  session_deadline: z.number().int().positive().optional(),
+});
 
 /**
  * The order of a session's times, and its liveness by this server's clock. `auth_time` may be
@@ -372,7 +386,8 @@ export function createKiloWebClient(config: {
     fields: Record<string, string> | URLSearchParams,
     parser: z.ZodType<T> | ResponseParser<T>,
     recovery?: BrowserRecoveryBinding,
-    outerSignal?: AbortSignal
+    outerSignal?: AbortSignal,
+    maxResponseBytes = MAX_RESPONSE_BYTES
   ): Promise<KiloWebOutcome<T>> {
     // One budget covers the key read, signing, the request and the body. A caller's remaining
     // budget tightens it.
@@ -448,7 +463,7 @@ export function createKiloWebClient(config: {
             httpStatus: response.status,
           };
         }
-        const body = await readBounded(response, MAX_RESPONSE_BYTES);
+        const body = await readBounded(response, maxResponseBytes);
         if (body === null) {
           return {
             kind: 'failed',
@@ -600,18 +615,6 @@ export function createKiloWebClient(config: {
       }
     },
 
-    inspectCode: ({ code, codeVerifier, redirectUri }) =>
-      call(
-        UTS_TOKEN_PATH,
-        {
-          grant_type: UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
-          code,
-          redirect_uri: redirectUri,
-          code_verifier: codeVerifier,
-        },
-        z.object({ subject: z.string().min(1).max(255) })
-      ),
-
     async exchangeCode({ code, codeVerifier, redirectUri, recovery }) {
       const answer = await call(
         UTS_TOKEN_PATH,
@@ -724,5 +727,28 @@ export function createKiloWebClient(config: {
           return { success: true, data: { ended: parsed.data.ended, replayed } };
         })
       ),
+
+    listDevices: handle =>
+      onHandle(handle, async () => {
+        const answer = await call(
+          UTS_DEVICE_LIST_PATH,
+          { session_handle: handle },
+          DeviceListSchema,
+          undefined,
+          undefined,
+          DEVICE_LIST_MAX_RESPONSE_BYTES
+        );
+        return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.devices } : answer;
+      }),
+
+    revokeDevice: (handle, sid) =>
+      onHandle(handle, async () => {
+        const answer = await call(
+          UTS_DEVICE_REVOKE_PATH,
+          { session_handle: handle, sid },
+          DeviceRevokeSchema
+        );
+        return answer.kind === 'ok' ? { kind: 'ok', value: null } : answer;
+      }),
   };
 }

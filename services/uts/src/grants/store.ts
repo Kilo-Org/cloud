@@ -64,7 +64,14 @@ export type IssueCodeInput = {
  */
 export type IssueCodeResult =
   | { outcome: 'issued'; orgRole: UtsOrgRole | null }
-  | { outcome: 'access_denied' | 'consent_required' | 'invalid_scope' };
+  | {
+      outcome:
+        | 'access_denied'
+        | 'consent_required'
+        | 'grant_limit'
+        | 'invalid_scope'
+        | 'rate_limited';
+    };
 
 /** `scopes` and `resources` null mean "not named in the request". */
 type TokenSelection = { scopes: readonly string[] | null; resources: readonly string[] | null };
@@ -94,6 +101,11 @@ export type FirstPartyRefreshInput = TokenSelection & {
   grantId: string;
   clientId: string;
   proof: DpopProof;
+  /**
+   * Optional organization ID for a `kilo-cli` silent org-scoped token mint from a primary
+   * (account-scoped) refresh grant. Null or omitted mints under the grant's own binding.
+   */
+  requestedOrgId?: string | null;
 };
 
 export type ThirdPartyRefreshInput = TokenSelection & {
@@ -145,14 +157,22 @@ type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';
 export type ExchangeResult =
   | ({ outcome: 'issued'; refreshExpiresAt: Date | null } & Minted)
   | {
-      outcome: SelectionFailure | 'dpop_replay';
+      outcome: SelectionFailure | 'dpop_replay' | 'grant_limit';
       feedEntries: FeedEntry[];
       /** The statement already wrote a denied audit row for this refusal (a reused code). */
       deniedAudited?: true;
     };
 export type FirstPartyRefreshResult =
   | ({ outcome: 'issued' } & Minted)
-  | { outcome: SelectionFailure | 'dpop_mismatch' | 'dpop_replay' }
+  | {
+      outcome:
+        | SelectionFailure
+        | 'dpop_mismatch'
+        | 'dpop_replay'
+        | 'org_denied'
+        | 'interaction_required'
+        | 'invalid_request';
+    }
   /**
    * A prepared authority hold masks the account temporarily: the same grant works once it clears,
    * so the endpoint answers a retryable 503 and the client keeps its credentials.
@@ -297,10 +317,19 @@ export function identityStoreGrants(store: IdentityStore, ports: AuthorityPorts)
       return store.transaction(tx => exchangeCode(tx, input, authority));
     },
     async refreshFirstParty(input) {
-      const authority = await authorityOf(
-        await store.drizzle(db => grantBindingByToken(db, input.tokenHash))
+      const requestedOrgId = input.requestedOrgId?.toLowerCase() ?? null;
+      const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
+      // For a silent org mint from a primary (personal) grant, read the requested organization's
+      // live membership and SSO policy before opening the transaction.
+      const authority =
+        binding !== null && binding.orgId === null && requestedOrgId !== null
+          ? await resolveOrgAuthorityOrNull(ports, binding.accountId, requestedOrgId, {
+              requireSsoAuthority: false,
+            })
+          : await authorityOf(binding);
+      return store.transaction(tx =>
+        refreshFirstParty(tx, { ...input, requestedOrgId }, authority)
       );
-      return store.transaction(tx => refreshFirstParty(tx, input, authority));
     },
     async refreshThirdParty(input) {
       const authority = await authorityOf(

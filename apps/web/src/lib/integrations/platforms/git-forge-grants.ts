@@ -1,7 +1,6 @@
 import 'server-only';
 
 import { decodeJwt } from 'jose';
-import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   KILO_WEB_CLIENT_ID,
@@ -22,8 +21,9 @@ import {
 } from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { matchesUtsEnvironment } from '@kilocode/web-shared/lib/sts-deployment';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
@@ -108,7 +108,7 @@ export async function createGitForgeGrant(
   userId: string,
   request: { scopes: string[]; org?: string }
 ): Promise<GitForgeGrantCreation> {
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (!setup) return { kind: 'unavailable' };
   if (headers.has('authorization')) return { kind: 'denied' };
   const selected = await readBrowserAuthority(
@@ -272,12 +272,7 @@ export async function gitForgeUtsConnection() {
   const environment = utsBrowserSessionServingEnvironment();
   if (environment === null) return null;
   const deployment = await webStsDeployment();
-  if (
-    deployment === null ||
-    (environment === 'development'
-      ? deployment.issuer !== LOCAL_STS_ISSUER
-      : deployment.environment !== environment)
-  ) {
+  if (deployment === null || !matchesUtsEnvironment(deployment, environment)) {
     return null;
   }
   return { environment, issuer: UTS_ENDPOINTS[environment].issuer, sts: deployment.issuer };

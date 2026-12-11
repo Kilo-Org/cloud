@@ -135,6 +135,8 @@ export type EnvironmentIdentityColumns = {
 };
 
 type EnvironmentCreateInputBase = {
+  /** A caller that must make a retry recoverable preallocates the stored id. */
+  id?: string;
   owner: EnvironmentOwner;
   createdByUserId: string;
   name: string;

@@ -124,7 +124,7 @@ async function scopedPasskeyRequest(
     });
   try {
     if (mode === 'refuse') return refuse('browser_session_refused');
-    const setup = bff.browserSessionSetup(undefined, undefined, 'existing');
+    const setup = bff.existingBrowserSessionSetup();
     if (setup === null) return refuse('browser_session_unavailable');
     const fetchSite = request.headers.get('sec-fetch-site');
     if (

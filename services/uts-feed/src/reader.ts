@@ -32,7 +32,7 @@ export async function readerJwks(
   }
   return {
     status: 'ok',
-    jwks: z.record(z.string(), z.unknown()).parse(JSON.parse(read.body)),
+    jwks: read.jwks,
     keyAges: {
       newest: Math.floor(read.ageMs / 1000),
       oldest: Math.floor(read.oldestAgeMs / 1000),
@@ -71,8 +71,9 @@ const VERIFIER_ONLY_METHODS: Record<string, true> = {
 const VERIFIER_ONLY_CALLERS: Record<string, true> = {
   'kilo-ai-attribution': true,
   sts: true,
-  'sts-staging': true,
   'sts-local': true,
+  'internal-read-proxy': true,
+  'internal-read-proxy-local': true,
 };
 const PRODUCTION_VERIFIER_ONLY_CALLERS: Record<string, true> = {
   'kilo-ai-attribution': true,
@@ -109,10 +110,14 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     }
     const { caller } = props.data;
     if (Object.hasOwn(VERIFIER_ONLY_CALLERS, caller)) {
-      const allowed =
-        (this.env.UTS_ENVIRONMENT !== 'production' ||
-          Object.hasOwn(PRODUCTION_VERIFIER_ONLY_CALLERS, caller)) &&
-        Object.hasOwn(VERIFIER_ONLY_METHODS, method);
+      const envMatch =
+        caller === 'internal-read-proxy'
+          ? this.env.UTS_ENVIRONMENT === 'production'
+          : caller === 'internal-read-proxy-local'
+            ? this.env.UTS_ENVIRONMENT === 'development'
+            : this.env.UTS_ENVIRONMENT !== 'production' ||
+              Object.hasOwn(PRODUCTION_VERIFIER_ONLY_CALLERS, caller);
+      const allowed = envMatch && Object.hasOwn(VERIFIER_ONLY_METHODS, method);
       if (allowed) return true;
       console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method, caller }));
       return false;

@@ -1,4 +1,8 @@
-import { STS_GITHUB_APP_RELAY, TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
+import {
+  STS_GITHUB_APP_RELAY,
+  TOKEN_CLOCK_SKEW_SECONDS,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 
 /** Refresher cadence: one read of each manager folder every four minutes (design 4.4). */
 export const REFRESH_INTERVAL_MS = 4 * 60 * 1000;
@@ -55,6 +59,11 @@ export const BUNDLE_OBJECT_DEADLINE_MS = 20_000;
 
 /** Bound on one provider discovery or key-set fetch while verifying a workload token. */
 export const PROVIDER_FETCH_TIMEOUT_MS = 5_000;
+
+/** Google service-account ID tokens use one fixed issuer and key set. */
+export const GCP_OIDC_ISSUER = 'https://accounts.google.com';
+export const GCP_OIDC_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
+export const GCP_OIDC_MAX_LIFETIME_SECONDS = 3600;
 
 /** A policy change after a deploy refreshes this soon, so new grants arrive without waiting. */
 export const POLICY_CHANGE_REFRESH_DELAY_MS = 5_000;
@@ -269,16 +278,6 @@ export const GITHUB_APP_TOKEN_ROW_RETENTION_MS = 60 * 60 * 1000;
 /** GitHub's expiry may lead the requested one-hour cap by this much (clock skew). */
 export const GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_MS = 2 * 60 * 1000;
 
-/**
- * Staging and production STS mint in one Cloudflare account (the single `account_id` in
- * `wrangler.jsonc`), so a token a staging policy grants can overwrite production Workers for its
- * hour. While this holds, the loader admits a `cloudflare-deploy` grant only on a GitHub identity
- * that accepts `refs/heads/main` alone, in every environment: the production gate is then `main`
- * whichever environment's policy minted the token. A separate Cloudflare account for staging (an
- * open owner decision, design Q65) would let this be false and relax the rule for staging.
- */
-export const CLOUDFLARE_ACCOUNT_SHARED_ACROSS_ENVIRONMENTS = true;
-
 /** A Cloudflare permission group a deploy grant may list, and the resource it applies to. */
 export type CloudflareDeployGroupPin = { id: string; scope: 'account' | 'zone' };
 
@@ -296,7 +295,7 @@ export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID = '28f4b596e7d643029c52498
  *   on a zone; for Kilo-Org/cloud's deploys also Queues, D1, R2 Storage, Vectorize Write and
  *   Workers AI Read and Write on the account).
  * - `allowedZones`: per STS environment, the only zones a grant of that environment may list.
- *   `kiloapps.io` is shared; the remaining zones are in production only.
+ *   A local run lists none.
  * - `scriptsWriteGroupId`: the account-wide `Workers Scripts Write` group. A scoped mint omits
  *   this group and uses `perWorkerScriptsGroup` on the selected script tags instead.
  * - `perWorkerScriptsGroup`: Cloudflare's `Individual Workers Editor` group, whose resource is
@@ -308,7 +307,7 @@ export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID = '28f4b596e7d643029c52498
 export type CloudflareDeployPins = {
   forbiddenGroupIds: readonly string[];
   allowedGroups: readonly CloudflareDeployGroupPin[];
-  allowedZones: Readonly<Record<'staging' | 'production', readonly string[]>>;
+  allowedZones: Readonly<Record<StsEnvironment, readonly string[]>>;
   scriptsWriteGroupId: string;
   perWorkerScriptsGroup: { id: string; name: string };
 };
@@ -347,7 +346,7 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     { id: 'bacc64e0f6c34fc0883a1223f938a104', scope: 'account' }, // Workers AI Write
   ],
   allowedZones: {
-    staging: ['9f7103cbcadbe93a052c120f231e8507'], // kiloapps.io
+    development: [],
     production: [
       '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
       '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai (cloud-agent-next's zone route; Igor, 2026-11-27)
@@ -396,6 +395,18 @@ export const DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES = 1024;
  * each.
  */
 export const DEPLOY_TOKEN_MINT_BUDGET_MS = 30_000;
+
+/**
+ * At most one server-side retry inside `DeployTokenDO.mint` when Cloudflare answers 5xx to token
+ * creation: the failed slot stays recorded as `outcomeUnknown` (counted against limits and swept),
+ * and the retry runs in a fresh slot only if limits and remaining mint budget reserve enough time
+ * for one Cloudflare create call (assuming a warm credential cache; `#create` re-checks `deadline`
+ * after `#credential.get()` and releases the slot without calling Cloudflare if an uncached
+ * credential refresh exhausts the budget).
+ */
+export const DEPLOY_TOKEN_CREATE_MAX_RETRIES = 1;
+export const DEPLOY_TOKEN_CREATE_RETRY_DELAY_MS = 500;
+export const DEPLOY_TOKEN_CREATE_RETRY_MIN_BUDGET_MS = CLOUDFLARE_FETCH_TIMEOUT_MS + 2_000;
 
 /** STS stops waiting for the deploy-token object after this long, past the object's own budget. */
 export const DEPLOY_TOKEN_OBJECT_DEADLINE_MS = 35_000;

@@ -460,6 +460,11 @@ function syncCommandTerminalState(result: Awaited<ReturnType<typeof syncOwner>>)
   if (result.commandResultCode === 'GITHUB_TOKEN_UNAVAILABLE') {
     return { status: 'failed', resultCode: 'GITHUB_TOKEN_UNAVAILABLE' };
   }
+  // The token service denied the association without saying why; do not send the owner to a
+  // reauthorization flow that may not help. The web falls back to neutral failure copy.
+  if (result.commandResultCode === 'GITHUB_TOKEN_DENIED') {
+    return { status: 'failed', resultCode: 'GITHUB_TOKEN_DENIED' };
+  }
   if (result.commandResultCode === 'REPOSITORY_UNAVAILABLE' || result.staleRepos.length > 0) {
     return { status: 'failed', resultCode: 'REPOSITORY_UNAVAILABLE' };
   }

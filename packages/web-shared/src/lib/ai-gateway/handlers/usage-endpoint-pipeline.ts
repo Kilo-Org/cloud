@@ -2,6 +2,7 @@ import {
   isOrganizationBot,
   organizationBotUsageUserId,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { NextResponse, type NextRequest, type NextResponse as NextResponseType } from 'next/server';
 import { setTag, startInactiveSpan, type Span } from '@sentry/nextjs';
 import type { User } from '@kilocode/db/schema';
@@ -81,6 +82,7 @@ import {
   responseUsageContext,
   rewriteModelResponse_UsageEndpoint,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.usageEndpoints';
+import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { fetchUpstream } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 
@@ -114,6 +116,8 @@ type UsageEndpointUpstreamBodyInput<Body> = {
 type UsageEndpointUpstreamResponse = {
   response: Response;
   usageContext: MicrodollarUsageContext;
+  /** The `microdollar_usage.id` the request records, which the response reports as its id. */
+  usageId: string;
   requestSpan: Span;
   provider: Provider;
   userByok: BYOKResult[] | null;
@@ -321,8 +325,12 @@ export async function handleUsageEndpointRequest<Body>(
         })
       : anonymousBouncerRequest({ ip: bouncerIp, ja4Digest });
 
+  // The one usage row of this request: a request that never reaches accounting returns before
+  // `accountAndRespond`, and the accounting writes a single row for its context.
+  const usageId = createUsageId();
   const usageContext: MicrodollarUsageContext = {
     ...usageBase.context,
+    usageId,
     api_kind: endpoint.apiKind,
     provider: provider.type,
     requested_model: requestedModelLowerCased,
@@ -486,6 +494,7 @@ export async function handleUsageEndpointRequest<Body>(
   return await endpoint.accountAndRespond({
     response,
     usageContext,
+    usageId,
     requestSpan,
     provider,
     userByok,
@@ -507,7 +516,9 @@ export async function accountAndRewriteUsageResponse(
     usageContext: MicrodollarUsageContext,
     requestSpan: Span,
     provider: Provider
-  ) => { statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider'> | null> }
+  ) => {
+    statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider' | 'messageId'> | null>;
+  }
 ): Promise<NextResponseType<unknown>> {
   const { response, usageContext, provider, userByok } = upstream;
   // Reading the body is side-effectful, so accounting reads a clone.
@@ -516,6 +527,11 @@ export async function accountAndRewriteUsageResponse(
     usageContext,
     upstream.requestSpan,
     provider
+  );
+  const responseIds = archivedResponseIds(
+    upstream.usageId,
+    upstream.vercelRequestId,
+    accounting.statsPromise.then(stats => stats?.messageId)
   );
   emitApiMetricsForResponse(
     upstream.metricsParams,
@@ -529,12 +545,14 @@ export async function accountAndRewriteUsageResponse(
     request: null,
     response,
     userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
+    responseIds,
   });
   if (readableError) return readableError;
 
   return await rewriteModelResponse_UsageEndpoint({
     response,
     usageContext: responseUsageContext(usageContext),
+    responseIds,
     vercelRequestId: upstream.vercelRequestId,
   });
 }

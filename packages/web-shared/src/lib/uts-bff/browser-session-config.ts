@@ -9,14 +9,13 @@ import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-b
  * sessions, and whether the request carries their cookie, without loading the UTS client.
  *
  * `UTS_BROWSER_SESSIONS=on` selects UTS browser sign-in, and only in the deployments UTS registers a
- * `kilo-web` callback for: Vercel production, the `staging` custom environment, and a process
- * outside Vercel (local development and tests: `VERCEL` unset, and `VERCEL_ENV` and
- * `VERCEL_TARGET_ENV` each unset or `development`, the value the tracked `apps/web/.env.test`
- * carries; `adminNetworkDecision` reads it the same way). A deployment is `production` or
- * `preview`, so a Vercel build with a missing variable never gets cookies without the `__Host-`
- * prefix. Any other value, and every other deployment (a preview), keeps the NextAuth sign-in and
- * session exactly as before. The UTS issuer reads the same switch name for its `kilo-web`
- * authorization. Scoped read and end still use their registered deployment.
+ * `kilo-web` callback for: Vercel production and a process outside Vercel (local development and
+ * tests: `VERCEL` unset, and `VERCEL_ENV` and `VERCEL_TARGET_ENV` each unset or `development`, the
+ * value the tracked `apps/web/.env.test` carries; `adminNetworkDecision` reads it the same way). A
+ * deployment is `production` or `preview`, so a Vercel build with a missing variable never gets
+ * cookies without the `__Host-` prefix. Any other value, and every other deployment (a preview),
+ * keeps the NextAuth sign-in and session exactly as before. The UTS issuer reads the same switch
+ * name for its `kilo-web` authorization. Scoped read and end still use their registered deployment.
  */
 export function utsBrowserSessionEnvironment(
   runtime: Readonly<Record<string, string | undefined>> = process.env
@@ -31,7 +30,6 @@ export function utsBrowserSessionServingEnvironment(
 ): UtsEnvironment | null {
   const { VERCEL: vercel, VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
   if (environment === 'production' && target === 'production') return 'production';
-  if (environment === 'preview' && target === 'staging') return 'staging';
   const local = (value: string | undefined) => value === undefined || value === 'development';
   if (vercel === undefined && local(environment) && local(target)) return 'development';
   return null;
@@ -84,6 +82,26 @@ export function sessionCheckResponseHeaders(errors: readonly TRPCError[]): Recor
 export type BrowserSessionCookieNames = { session: string; transaction: string };
 
 /**
+ * The scoped UTS session facts a request's auth read already resolved: the opaque handle, its hard
+ * expiry in Unix seconds, the authority generation it was read from, and whether that generation
+ * still holds a live reservation (a mutation in flight). This module defines it so the auth
+ * boundary, the tRPC context and the BFF share one shape without loading the UTS client.
+ */
+export type RequestSessionMintSession = {
+  handle: string;
+  /** Unix seconds: the hard expiry of the session the handle names. */
+  expiresAt: number;
+  generation: string | null;
+  reservationLive: boolean;
+  /**
+   * The WorkOS identity the live session signed through, when its `amr` records an SSO
+   * sign-in. Resolved with the session, so a mint for an organization-bound target never
+   * re-reads the issuer to learn it.
+   */
+  sso: { connection: string; organization: string | null } | null;
+};
+
+/**
  * Over HTTPS both cookies carry the `__Host-` prefix, so the browser accepts them only Secure, on
  * `Path=/`, without `Domain`, from a secure origin: a sibling subdomain or a plain-HTTP response
  * cannot plant or overwrite them. Local development runs on plain-HTTP localhost.
@@ -108,7 +126,11 @@ export function hasNextAuthSessionCookie(header: string | null): boolean {
   if (header === null) return false;
   return header.split(';').some(pair => {
     const separator = pair.indexOf('=');
-    return separator !== -1 && NEXTAUTH_SESSION_COOKIE.test(pair.slice(0, separator).trim());
+    return (
+      separator !== -1 &&
+      pair.slice(separator + 1).trim() !== '' &&
+      NEXTAUTH_SESSION_COOKIE.test(pair.slice(0, separator).trim())
+    );
   });
 }
 
@@ -139,10 +161,21 @@ export function hasUtsSessionCookie(header: string | null): boolean {
 }
 
 /** The generation-addressed authority cookie the callback publishes beside the session cookie. */
-const SCOPED_AUTHORITY_COOKIE_PREFIX = 'kilo-web-authority-';
+export const SCOPED_AUTHORITY_COOKIE_PREFIX = 'kilo-web-authority-';
+
+const SCOPED_AUTHORITY_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-authority-/i;
 
 function cookieNamePrefix(environment: UtsEnvironment): string {
   return `${environment === 'development' ? '' : '__Host-'}${SCOPED_AUTHORITY_COOKIE_PREFIX}`;
+}
+
+/**
+ * Whether the request carries any scoped authority cookie, whichever deployment serves it. The
+ * authority reader uses this before it knows which environment's setup applies; the serving
+ * check below narrows it to this deployment's exact name.
+ */
+export function hasScopedBrowserAuthorityCookie(header: string | null): boolean {
+  return header !== null && SCOPED_AUTHORITY_MARKER.test(header);
 }
 
 /**

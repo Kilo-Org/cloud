@@ -28,6 +28,7 @@ import {
   type JwksSource,
   type RevocationFeedSource,
 } from '@kilocode/verify';
+import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { SignJWT, base64url, exportJWK, generateKeyPair, type JWK } from 'jose';
 import { SecretsBroker } from '../../src/broker';
 import { FolderCopySchema } from '../../src/bundle/resolve';
@@ -35,6 +36,7 @@ import { SecretCrudDO, type CrudDoResult } from '../../src/dos/SecretCrudDO';
 import { getSecretCrudStub } from '../../src/dos/stubs';
 import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
 import { loadPolicies } from '../../src/policy/load';
+import type { TokenJwk } from '../../src/tokens/key-ring';
 import { handleSecretCrudRequest } from '../../src/secret-crud/http';
 import {
   axiomMaxSeqApl,
@@ -223,7 +225,7 @@ describe('secret-crud production gates', () => {
     expect(referencedByInfisicalValue(dotCi, '/ci/ci-release', 'CI_KEY', 'production')).toBe(true);
     // Another environment's grammar names a different environment's secret, not this one.
     expect(
-      referencedByInfisicalValue(dotWorkloads, '/workloads/fly-app', 'APP_SECRET', 'staging')
+      referencedByInfisicalValue(dotWorkloads, '/workloads/fly-app', 'APP_SECRET', 'development')
     ).toBe(false);
   });
 
@@ -819,24 +821,26 @@ describe('axiom delete gate', () => {
     expect(prod).toContain(`tostring(named) == 'ref:/shared/SHARED_KEY'`);
     expect(prod).not.toContain(`contains '"SHARED_KEY:'`);
 
-    const staging = deleteGateApl('/shared', 'SHARED_KEY', 'staging');
-    expect(staging).toContain(`['kilo-audit-staging']`);
-    expect(staging).toContain(`source == 'kilo:sts:staging'`);
-    expect(relaySignalsApl('staging')).toContain(`ScriptName == 'audit-relay-staging'`);
+    const development = deleteGateApl('/shared', 'SHARED_KEY', 'development');
+    expect(development).toContain(`['kilo-audit-development']`);
+    expect(development).toContain(`source == 'kilo:sts:development'`);
+    expect(relaySignalsApl('development')).toContain(`ScriptName == 'audit-relay-development'`);
     expect(relaySignalsApl('production')).toContain(`ScriptName == 'audit-relay'`);
-    expect(relaySweepApl('staging')).toContain(`ScriptName == 'audit-relay-staging'`);
-    expect(watermarkApl('staging')).toContain(`['kilo-audit-staging']`);
-    expect(axiomMaxSeqApl('staging')).toContain(`['kilo-audit-staging']`);
+    expect(relaySweepApl('development')).toContain(`ScriptName == 'audit-relay-development'`);
+    expect(watermarkApl('development')).toContain(`['kilo-audit-development']`);
+    expect(axiomMaxSeqApl('development')).toContain(`['kilo-audit-development']`);
 
     // An explicit override (local/test deployments) wins over the derived names, so a
-    // local staging-named run never queries the hosted staging dataset or script.
-    expect(deleteGateApl('/shared', 'SHARED_KEY', 'staging', 'kilo-audit-local')).toContain(
+    // local run never queries a derived dataset or script.
+    expect(deleteGateApl('/shared', 'SHARED_KEY', 'development', 'kilo-audit-local')).toContain(
       `['kilo-audit-local']`
     );
-    expect(relaySignalsApl('staging', 'audit-relay-local')).toContain(
+    expect(relaySignalsApl('development', 'audit-relay-local')).toContain(
       `ScriptName == 'audit-relay-local'`
     );
-    expect(relaySweepApl('staging', 'audit-relay-local')).not.toContain('audit-relay-staging');
+    expect(relaySweepApl('development', 'audit-relay-local')).not.toContain(
+      'audit-relay-development'
+    );
   });
 
   it('scopes an own-folder delete gate to the owning workload, never for /shared', () => {
@@ -1455,7 +1459,8 @@ describe('secret-crud serve flow', () => {
     );
     if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('open slot failed');
 
-    // A value duplicating /shared is refused before the slot is claimed.
+    // A value duplicating /shared is refused after the slot is claimed, and that claim is
+    // burned: the refusal settles the request as failed.
     await expect(
       serveSecretCrud(
         STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
@@ -1532,6 +1537,212 @@ describe('secret-crud serve flow', () => {
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'request_not_awaiting_write' });
+  });
+
+  it('executes a direct blind write with no slot token and settles it executed', async () => {
+    const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
+    const d = deps(entries);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#201',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('direct submit failed');
+    }
+    const requestId = submitted.request.id;
+    await approveVia(d, 'admin-1', requestId);
+
+    // No openSlot and no slot token: the atomic claim in consumeSlot is the whole
+    // authorization and reservation, exactly like the delete claim.
+    const written = await serveSecretCrud(
+      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+      {
+        requestId,
+        value: 'direct-blind-value',
+        acknowledgeDuplicateOfShared: false,
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (written.status !== 'ok') throw new Error(`direct write failed: ${JSON.stringify(written)}`);
+    expect(written.request?.status).toBe('executed');
+    expect(written.version).toBe(9);
+    expect(written.duplicateOfShared).toBe(false);
+    expect(entries.some(e => e.name === 'APP_SECRET' && e.value === 'direct-blind-value')).toBe(
+      true
+    );
+  });
+
+  it('refuses a direct blind write from anyone but the requester without burning the approval', async () => {
+    const d = deps([entry('/shared', 'SHARED_KEY', 'shared-value')]);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#202',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('mismatch submit failed');
+    }
+    const requestId = submitted.request.id;
+    await approveVia(d, 'admin-1', requestId);
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        {
+          requestId,
+          value: 'requester-value',
+          acknowledgeDuplicateOfShared: false,
+        },
+        staff('requester-delete'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'not_requester' });
+    // The refused claim reserved nothing: the rightful requester still writes directly.
+    const written = await serveSecretCrud(
+      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+      {
+        requestId,
+        value: 'requester-value',
+        acknowledgeDuplicateOfShared: false,
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (written.status !== 'ok') throw new Error(`retry write failed: ${JSON.stringify(written)}`);
+    expect(written.request?.status).toBe('executed');
+  });
+
+  it('refuses a second direct blind write on the same approval', async () => {
+    const d = deps([]);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#203',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('single-use submit failed');
+    }
+    const requestId = submitted.request.id;
+    await approveVia(d, 'admin-1', requestId);
+    if (d.client === null) throw new Error('client required');
+    const client = d.client;
+    let infisicalWrites = 0;
+    d.client = {
+      ...client,
+      writeSecretForCrud: async params => {
+        infisicalWrites += 1;
+        return client.writeSecretForCrud(params);
+      },
+    };
+
+    const first = await serveSecretCrud(
+      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+      {
+        requestId,
+        value: 'first-direct-value',
+        acknowledgeDuplicateOfShared: false,
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (first.status !== 'ok')
+      throw new Error(`first direct write failed: ${JSON.stringify(first)}`);
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        {
+          requestId,
+          value: 'second-direct-value',
+          acknowledgeDuplicateOfShared: false,
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'request_not_awaiting_write' });
+    expect(infisicalWrites).toBe(1);
+  });
+
+  it('refuses a reference value before the direct claim, so a literal retry still executes', async () => {
+    const d = deps([]);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#204',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('reference submit failed');
+    }
+    const requestId = submitted.request.id;
+    await approveVia(d, 'admin-1', requestId);
+
+    // The syntax gate runs before the claim: the approval is not reserved or burned.
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        {
+          requestId,
+          value: 'literal-${SHARED_KEY}',
+          acknowledgeDuplicateOfShared: false,
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'reference_not_allowed' });
+    await expect(
+      getSecretCrudStub(env, config).target({
+        requestId,
+        staffSub: 'requester-serve',
+        now: Date.now(),
+      })
+    ).resolves.toMatchObject({ status: 'approved_awaiting_write' });
+
+    const written = await serveSecretCrud(
+      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+      {
+        requestId,
+        value: 'literal-after-refusal',
+        acknowledgeDuplicateOfShared: false,
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (written.status !== 'ok')
+      throw new Error(`literal retry failed: ${JSON.stringify(written)}`);
+    expect(written.request?.status).toBe('executed');
   });
 
   it('a lost markExecuted reply keeps executed and never settles it as failed', async () => {
@@ -2324,9 +2535,14 @@ describe('secret-crud serve flow', () => {
         },
         d
       );
-    // The requester can never revoke their own approved request.
+    // The requester can never even obtain a revoke challenge for their own approved request.
     await expect(
-      reject('requester-serve', await rejectChallenge('requester-serve'))
+      serveSecretCrud(
+        STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+        { requestId, decision: 'reject' },
+        staff('requester-serve'),
+        d
+      )
     ).resolves.toEqual({ status: 'refused', reason: 'self_approval' });
     const nonce = await rejectChallenge('admin-2');
     // UTS confirms the canonical revocation read back from the ledger.
@@ -2359,6 +2575,172 @@ describe('secret-crud serve flow', () => {
         d
       )
     ).resolves.toMatchObject({ status: 'ok', request: { status: 'pending_approvals' } });
+  });
+
+  it('omits rejectedBySub from reject and list views without the opt-in header (legacy strict-object compatibility)', async () => {
+    const d = deps([]);
+    const submit = async (ticketRef: string): Promise<string> => {
+      const submitted = await serveSecretCrud(
+        STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+        {
+          environment: 'production',
+          operation: 'update',
+          folder: '/workloads/fly-app',
+          key: 'APP_SECRET',
+          reasonCode: 'key_rotation',
+          ticketRef,
+        },
+        staff('requester-serve'),
+        d
+      );
+      if (submitted.status !== 'ok' || submitted.request === undefined) {
+        throw new Error(`submit failed: ${JSON.stringify(submitted)}`);
+      }
+      return submitted.request.id;
+    };
+    const rejectVia = async (sub: string, requestId: string) => {
+      const challenge = await serveSecretCrud(
+        STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+        { requestId, decision: 'reject' },
+        staff(sub),
+        d
+      );
+      if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
+        throw new Error(`reject challenge refused: ${JSON.stringify(challenge)}`);
+      }
+      const nonce = challenge.approvalNonce;
+      return serveSecretCrud(
+        STS_SECRET_CRUD_REJECT_PATH,
+        { requestId, approvalNonce: nonce },
+        {
+          ...staff(sub, 'sts:secret-crud.approve'),
+          decisionBinding: { action: 'secret_crud_reject', request_id: requestId, nonce },
+        },
+        d
+      );
+    };
+    const listRequests = async () => {
+      const listed = await serveSecretCrud(
+        STS_SECRET_CRUD_LIST_REQUESTS_PATH,
+        {},
+        staff('requester-serve'),
+        d
+      );
+      if (listed.status !== 'ok') throw new Error(`list failed: ${JSON.stringify(listed)}`);
+      return listed.requests ?? [];
+    };
+
+    const pendingId = await submit('PR#20001');
+    const rejected = await rejectVia('admin-2', pendingId);
+    if (rejected.status !== 'ok' || rejected.request === undefined) {
+      throw new Error(`reject failed: ${JSON.stringify(rejected)}`);
+    }
+    expect(rejected.request.status).toBe('rejected');
+    expect('rejectedBySub' in rejected.request).toBe(false);
+
+    const approvedId = await submit('PR#20002');
+    await approveVia(d, 'admin-1', approvedId);
+    const revoked = await rejectVia('admin-2', approvedId);
+    if (revoked.status !== 'ok' || revoked.request === undefined) {
+      throw new Error(`revoke failed: ${JSON.stringify(revoked)}`);
+    }
+    expect(revoked.request.status).toBe('rejected');
+    expect(revoked.request.approver1Sub).toBe('admin-1');
+    expect('rejectedBySub' in revoked.request).toBe(false);
+
+    const listed = await listRequests();
+    for (const id of [pendingId, approvedId]) {
+      const row = listed.find(request => request.id === id);
+      if (row === undefined) throw new Error(`request ${id} missing from list`);
+      expect('rejectedBySub' in row).toBe(false);
+    }
+  });
+
+  it('includes rejectedBySub in reject and list views with the opt-in header', async () => {
+    const d = deps([]);
+    d.includeRejectedBy = true;
+    const submit = async (ticketRef: string): Promise<string> => {
+      const submitted = await serveSecretCrud(
+        STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+        {
+          environment: 'production',
+          operation: 'update',
+          folder: '/workloads/fly-app',
+          key: 'APP_SECRET',
+          reasonCode: 'key_rotation',
+          ticketRef,
+        },
+        staff('requester-serve'),
+        d
+      );
+      if (submitted.status !== 'ok' || submitted.request === undefined) {
+        throw new Error(`submit failed: ${JSON.stringify(submitted)}`);
+      }
+      return submitted.request.id;
+    };
+    const rejectVia = async (sub: string, requestId: string) => {
+      const challenge = await serveSecretCrud(
+        STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+        { requestId, decision: 'reject' },
+        staff(sub),
+        d
+      );
+      if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
+        throw new Error(`reject challenge refused: ${JSON.stringify(challenge)}`);
+      }
+      const nonce = challenge.approvalNonce;
+      return serveSecretCrud(
+        STS_SECRET_CRUD_REJECT_PATH,
+        { requestId, approvalNonce: nonce },
+        {
+          ...staff(sub, 'sts:secret-crud.approve'),
+          decisionBinding: { action: 'secret_crud_reject', request_id: requestId, nonce },
+        },
+        d
+      );
+    };
+    const listRequests = async () => {
+      const listed = await serveSecretCrud(
+        STS_SECRET_CRUD_LIST_REQUESTS_PATH,
+        {},
+        staff('requester-serve'),
+        d
+      );
+      if (listed.status !== 'ok') throw new Error(`list failed: ${JSON.stringify(listed)}`);
+      return listed.requests ?? [];
+    };
+
+    const pendingId = await submit('PR#20011');
+    const pendingRow = (await listRequests()).find(request => request.id === pendingId);
+    if (pendingRow === undefined) throw new Error('pending request missing from list');
+    expect('rejectedBySub' in pendingRow).toBe(true);
+    expect(pendingRow.rejectedBySub).toBeNull();
+
+    const rejected = await rejectVia('admin-2', pendingId);
+    if (rejected.status !== 'ok' || rejected.request === undefined) {
+      throw new Error(`reject failed: ${JSON.stringify(rejected)}`);
+    }
+    expect('rejectedBySub' in rejected.request).toBe(true);
+    expect(rejected.request.rejectedBySub).toBe('admin-2');
+
+    const approvedId = await submit('PR#20012');
+    await approveVia(d, 'admin-1', approvedId);
+    const revoked = await rejectVia('admin-2', approvedId);
+    if (revoked.status !== 'ok' || revoked.request === undefined) {
+      throw new Error(`revoke failed: ${JSON.stringify(revoked)}`);
+    }
+    expect(revoked.request.approver1Sub).toBe('admin-1');
+    expect('rejectedBySub' in revoked.request).toBe(true);
+    expect(revoked.request.rejectedBySub).toBe('admin-2');
+
+    const listed = await listRequests();
+    const listedRejected = listed.find(request => request.id === pendingId);
+    const listedRevoked = listed.find(request => request.id === approvedId);
+    if (listedRejected === undefined || listedRevoked === undefined) {
+      throw new Error('rejected or revoked request missing from list');
+    }
+    expect(listedRejected.rejectedBySub).toBe('admin-2');
+    expect(listedRevoked.rejectedBySub).toBe('admin-2');
   });
 
   it('list fails a stuck execution 15 minutes after its claim, long before its slot ends', async () => {
@@ -2665,6 +3047,175 @@ describe('secret-crud serve flow', () => {
     expect(reads).toBe(0);
   });
 
+  it('HTTP list omits rejectedBySub without the opt-in header and includes it with the header', async () => {
+    const d = deps([]);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#20021',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error(`submit failed: ${JSON.stringify(submitted)}`);
+    }
+    const requestId = submitted.request.id;
+    const challenge = await serveSecretCrud(
+      STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+      { requestId, decision: 'reject' },
+      staff('admin-2'),
+      d
+    );
+    if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
+      throw new Error(`reject challenge refused: ${JSON.stringify(challenge)}`);
+    }
+    const nonce = challenge.approvalNonce;
+    const rejected = await serveSecretCrud(
+      STS_SECRET_CRUD_REJECT_PATH,
+      { requestId, approvalNonce: nonce },
+      {
+        ...staff('admin-2', 'sts:secret-crud.approve'),
+        decisionBinding: { action: 'secret_crud_reject', request_id: requestId, nonce },
+      },
+      d
+    );
+    if (rejected.status !== 'ok') throw new Error(`reject failed: ${JSON.stringify(rejected)}`);
+
+    type TestSigner = { kid: string; privateKey: CryptoKey; jwk: JWK };
+    async function makeSigner(kid: string): Promise<TestSigner> {
+      const { publicKey, privateKey } = await generateKeyPair('Ed25519', { extractable: true });
+      const jwk = { ...(await exportJWK(publicKey)), kid, alg: ACCESS_TOKEN_ALGORITHM, use: 'sig' };
+      return { kid, privateKey, jwk };
+    }
+    async function signToken(signer: TestSigner, claims: Record<string, unknown>): Promise<string> {
+      return new SignJWT(claims)
+        .setProtectedHeader({
+          alg: ACCESS_TOKEN_ALGORITHM,
+          typ: ACCESS_TOKEN_TYPE,
+          kid: signer.kid,
+        })
+        .sign(signer.privateKey);
+    }
+    const workloadSigner = await makeSigner('sts-http-workload-1');
+    const utsTokenSigner = await makeSigner(`${UTS_TOKEN_KID_PREFIX}http-1`);
+    const utsFeedSigner = await makeSigner(`${UTS_FEED_KID_PREFIX}http-1`);
+    if (workloadSigner.jwk.x === undefined) throw new Error('workload key has no x');
+    const workloadJwk: TokenJwk = {
+      kty: 'OKP',
+      crv: 'Ed25519',
+      x: workloadSigner.jwk.x,
+      kid: workloadSigner.kid,
+      alg: ACCESS_TOKEN_ALGORITHM,
+      use: 'sig',
+    };
+    const listBytes = new TextEncoder().encode(
+      JSON.stringify({
+        revoked_before: {},
+        revoked_sids: [],
+        revoked_kids: [],
+        revoked_pat_ids: [],
+        blocked_accounts: [],
+      })
+    );
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const listHash = base64url.encode(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', listBytes))
+    );
+    const head = await new SignJWT({ iat: nowSeconds, list_hash: listHash })
+      .setProtectedHeader({
+        alg: ACCESS_TOKEN_ALGORITHM,
+        typ: FEED_HEAD_TYPE,
+        kid: utsFeedSigner.kid,
+      })
+      .sign(utsFeedSigner.privateKey);
+    const utsKeys = { keys: [utsTokenSigner.jwk, utsFeedSigner.jwk] };
+    const feed = {
+      head: async () => ({ status: 'ok', head }),
+      list: async () => ({ status: 'ok', list: listBytes }),
+      bootstrap: async () => ({
+        status: 'ok',
+        jwks: utsKeys,
+        keyAges: { newest: 0, oldest: 0 },
+        head,
+        list: listBytes,
+      }),
+      jwks: async () => ({
+        status: 'ok',
+        jwks: utsKeys,
+        keyAges: { newest: 0, oldest: 0 },
+      }),
+    };
+    const workloadToken = await signToken(workloadSigner, {
+      iss: config.issuer,
+      aud: STS_SECRET_CRUD.audience,
+      sub: 'service:web',
+      client_id: 'web',
+      req: 'web',
+      scope: STS_SECRET_CRUD.scope,
+      env: config.environment,
+      iat: nowSeconds,
+      exp: nowSeconds + 120,
+      jti: 'http-workload-1',
+    });
+    const staffToken = await signToken(utsTokenSigner, {
+      iss: UTS_ENDPOINTS[config.environment].issuer,
+      aud: STS_SECRET_CRUD.audience,
+      sub: 'requester-serve',
+      client_id: 'kilo-web',
+      scope: STS_SECRET_CRUD.scope,
+      sid: 'http-session-1',
+      jti: 'http-staff-1',
+      iat: nowSeconds,
+      exp: nowSeconds + 300,
+      env: config.environment,
+      auth_time: nowSeconds - 60,
+      amr: ['passkey'],
+    });
+    const callList = (extraHeaders: Record<string, string>) =>
+      handleSecretCrudRequest({
+        request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_REQUESTS_PATH}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${workloadToken}`,
+            'x-uts-staff-authorization': `Bearer ${staffToken}`,
+            ...extraHeaders,
+          },
+          body: JSON.stringify({}),
+        }),
+        env: { ...env, UTS_FEED: feed },
+        config,
+        policies: policiesIndex,
+        loadTokenJwks: async () => [workloadJwk],
+        readBody: async () => ({ status: 'ok', text: '{}' }),
+        waitUntil: () => undefined,
+      });
+    const listedRow = async (extraHeaders: Record<string, string>) => {
+      const response = await callList(extraHeaders);
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as {
+        status: string;
+        requests?: Array<Record<string, unknown>>;
+      };
+      expect(body.status).toBe('ok');
+      const row = body.requests?.find(request => request.id === requestId);
+      if (row === undefined) throw new Error('rejected request missing from HTTP list');
+      return row;
+    };
+
+    const withoutHeader = await listedRow({});
+    expect('rejectedBySub' in withoutHeader).toBe(false);
+    const withHeader = await listedRow({ 'x-sts-secret-crud-include-rejected-by': '1' });
+    expect('rejectedBySub' in withHeader).toBe(true);
+    expect(withHeader.rejectedBySub).toBe('admin-2');
+  });
+
   it('never compares values before the slot claim (no equality oracle)', async () => {
     const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
     const d = deps(entries);
@@ -2953,6 +3504,38 @@ describe('secret-crud serve flow', () => {
         now: Date.now(),
       })
     ).resolves.toEqual({ ok: false, reason: 'not_super_admin' });
+  });
+
+  it('the ledger refuses a self-approval challenge before issuing it', async () => {
+    const stub = getSecretCrudStub(env, config);
+    const now = Date.now();
+    const submitted = await stub.submit({
+      id: crypto.randomUUID(),
+      operation: 'update',
+      folder: '/workloads/fly-app',
+      key: 'SELF_APPROVAL_KEY',
+      reasonCode: 'key_rotation',
+      ticketRef: 'PR#1',
+      requesterSub: 'admin-1',
+      now,
+    });
+    if (!submitted.ok) throw new Error('submit failed');
+    const requestId = submitted.request.id;
+    for (const decision of ['approve', 'reject'] as const) {
+      await expect(
+        stub.issueChallenge({
+          requestId,
+          approverSub: 'admin-1',
+          decision,
+          nonceHash: 'self-approval-nonce',
+          now,
+        })
+      ).resolves.toEqual({ ok: false, reason: 'self_approval' });
+    }
+    // No challenge row was stored for the doomed ceremony.
+    await expect(
+      stub.challengeView({ requestId, nonceHash: 'self-approval-nonce', now })
+    ).resolves.toBeNull();
   });
 
   it('the ledger refuses every mutation while CRUD is disabled, ignoring any caller allowlist', async () => {

@@ -146,7 +146,6 @@ export const UTS_FIRST_PARTY_CLIENTS: readonly UtsFirstPartyClient[] = [
     tokenEndpointAuthMethod: 'private_key_jwt',
     redirectUris: {
       production: kiloWebRedirectUris('production'),
-      staging: kiloWebRedirectUris('staging'),
       development: kiloWebRedirectUris('development'),
     },
   },

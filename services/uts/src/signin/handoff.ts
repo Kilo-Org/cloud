@@ -18,7 +18,7 @@ import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
 import { sha256 } from '../token/credentials';
 import type { SignInDeps } from './deps';
 import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoContinuation } from './cli-org-continuation';
-import { beginConnectionFlow, returnPathOf, signInChoices } from './flows';
+import { beginConnectionFlow, cookieHeaderBinder, returnPathOf, signInChoices } from './flows';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
 import {
@@ -34,6 +34,7 @@ import type { SsoConfig } from './providers/config';
 import type { SsoConnectionCard } from './providers/flow-store';
 import { authorizationFormBinding, idpConfirmationBinding, isSameOriginPost } from './requests';
 import { sessionCookieValue } from './session';
+import { bindSignupJa4Cookie } from './signup/ja4';
 import type { BrowserSession } from './store';
 
 /** The browser session the request's cookie names, or null. */
@@ -236,12 +237,22 @@ async function cliOrgHandoff(
         status: 'interaction',
         response:
           preflight.kind === 'needs_sso'
-            ? cliOrgSsoPage(orgId, binding, pending.redirectUri)
-            : confirmAppPage(pending.client.name, pending.redirectUri, pending.scopes, {
-                organizationId: orgId,
-                binding,
-                allowDenial: true,
-              }),
+            ? cliOrgSsoPage(orgId, binding, pending.redirectUri, preflight.organizationName)
+            : confirmAppPage(
+                pending.client.name,
+                pending.redirectUri,
+                pending.scopes,
+                {
+                  organizationId: orgId,
+                  binding,
+                  allowDenial: true,
+                  organizationName: preflight.organizationName,
+                },
+                undefined,
+                undefined,
+                undefined,
+                preflight.organizationName
+              ),
       };
     }
     const body = await readBoundedText(request.body, 256);
@@ -257,7 +268,12 @@ async function cliOrgHandoff(
       return preflight.kind === 'needs_sso'
         ? {
             status: 'interaction',
-            response: cliOrgSsoPage(orgId, binding, pending.redirectUri),
+            response: cliOrgSsoPage(
+              orgId,
+              binding,
+              pending.redirectUri,
+              preflight.organizationName
+            ),
           }
         : refused;
     }
@@ -307,6 +323,32 @@ async function cliOrgHandoff(
           : 'server_error',
     };
   }
+}
+
+async function signInInteraction(
+  request: Request,
+  pending: PendingAuthorization,
+  deps: SignInDeps,
+  returnTo: string,
+  response: Response
+): Promise<HandoffResult> {
+  const store = deps.methods.signupJa4;
+  if (
+    request.method === 'GET' &&
+    pending.client.kind === 'confidential_web' &&
+    store !== undefined &&
+    anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'signup_ja4_bind') === null
+  ) {
+    const cookies = request.headers.get('Cookie');
+    const cookie = await bindSignupJa4Cookie(
+      store,
+      deps.config,
+      returnTo,
+      cookies === null ? undefined : name => cookieHeaderBinder(cookies, name)
+    );
+    if (cookie !== undefined) response.headers.append('Set-Cookie', cookie);
+  }
+  return { status: 'interaction', response };
 }
 
 /**
@@ -499,7 +541,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         if (returnTo !== requested)
           return tooLongSignInRequest(appSignInHref(deps.config.environment));
         const response = await idpResponse(request, deps, ssoOn, choice, returnTo, session);
-        if (response !== null) return { status: 'interaction', response };
+        if (response !== null) return signInInteraction(request, pending, deps, returnTo, response);
       }
       // The ordinary page's own return target is this request without the connection hint, the
       // explicit choice or the consumed sign-in hint, so completing a sign-in lands on a request
@@ -525,7 +567,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         signUpMode ? 'signup' : undefined,
         hintedReturnTo
       );
-      return { status: 'interaction', response: signInPage(choices) };
+      return signInInteraction(request, pending, deps, returnTo, signInPage(choices));
     }
     if (pending.client.kind === 'third_party') {
       return consent === null ? { status: 'denied' } : await consent(request, pending, session);
@@ -555,11 +597,14 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           pending.scopes,
           selected,
           confirmation,
-          approval.orgId ?? undefined
+          approval.orgId ?? undefined,
+          session.primaryEmail ?? null,
+          null,
+          true
         ),
       };
     }
-    const body = await readBoundedText(request.body, 128);
+    const body = await readBoundedText(request.body, 256);
     const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
     if (values.length !== 1 || values[0] !== confirmation) {
       if (selected !== undefined) return { status: 'denied' };
@@ -574,10 +619,16 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           pending.scopes,
           undefined,
           confirmation,
-          approval.orgId ?? undefined
+          approval.orgId ?? undefined,
+          session.primaryEmail ?? null,
+          null,
+          true
         ),
       };
     }
+    const decisions = body === null ? [] : new URLSearchParams(body).getAll('decision');
+    if (decisions.length === 1 && decisions[0] === 'deny') return { status: 'denied' };
+    if (decisions.length !== 0) return { status: 'denied' };
     return { status: 'approved', approval };
   };
 }

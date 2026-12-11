@@ -17,17 +17,22 @@ import {
   hasNextAuthSessionCookie,
   hasUtsBrowserCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { isSameOriginNavigation } from '@/lib/auth/same-origin';
+import {
+  isSameOriginNavigation,
+  isTrustedFirstPartyDocumentNavigation,
+} from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
   browserReservationIsLive,
-  createBrowserBinding,
+  createBrowserBindingWithAuthority,
   isBrowserStartRecovery,
   readBrowserAuthority,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
+  type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 
 const START_PATH = '/api/auth/uts/start';
 
@@ -145,7 +150,11 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (reauth.length > 0) {
       return startFromAppRefused(setup.appOrigin);
     }
-    return continuePage(setup, request.nextUrl.searchParams);
+    // A user-activated top-level document navigation from a trusted first-party
+    // Kilo origin starts directly; every other arrival keeps the Continue page.
+    if (!isTrustedFirstPartyDocumentNavigation(request)) {
+      return continuePage(setup, request.nextUrl.searchParams);
+    }
   }
   return startSignIn(request, setup);
 }
@@ -245,9 +254,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
     }
     // Computed once, before any early answer, so a stray authority cookie whose binding is
     // gone is expired on every response, not only when a new binding is minted.
-    if (isAppOriginRequest(setup, request, new URL(request.url))) {
-      expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
-    }
+    expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
     if (
       reauth.length > 0 &&
       (reauth.length !== 1 ||
@@ -272,14 +279,27 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
     const recover =
       selected.kind === 'recoverable' ||
       (selected.kind === 'ended' && isBrowserStartRecovery(selected.authority));
+    // An unbound browser mints its binding row and cookie here and starts the flow in the same
+    // request: the admitted arrival already carries the app origin, so no second hop is needed.
+    let authority: BrowserAuthority | undefined;
     if (selected.kind === 'unbound') {
-      return succeed(`${setup.appOrigin}${START_PATH}${request.nextUrl.search}`, [
-        ...expiryCookies,
-        await createBrowserBinding(secure),
-      ]);
+      const created = await createBrowserBindingWithAuthority(secure);
+      authority = created.authority;
+      expiryCookies = [...expiryCookies, created.cookie];
+    } else if (selected.kind !== 'unavailable') {
+      authority = selected.authority;
     }
-    const authority = selected.kind === 'unavailable' ? undefined : selected.authority;
     const missingCredential = selected.kind === 'missing_credential';
+    // A trusted same-site GET admitted for recovery cannot submit as the app origin, so
+    // it continues through the same-origin POST form instead of failing unavailable.
+    if (
+      recover &&
+      !isPost &&
+      isTrustedFirstPartyDocumentNavigation(request) &&
+      !isAppOriginSubmission(setup, request)
+    ) {
+      return continuePage(setup, params);
+    }
     if (
       authority !== undefined &&
       (recover
@@ -294,7 +314,6 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
               setup,
               returnTo.length === 1 ? returnTo[0] : null,
               hint,
-              null,
               mode
             );
       if (pending === null) {
@@ -310,38 +329,36 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           },
         });
       }
-      const state = new URL(pending.location).searchParams.get('state');
-      if (state !== null) {
-        if (recover) {
-          const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure, state);
-          if (recovered === undefined) {
-            return browserSessionResponse({
-              status: 503,
-              html: {
-                title: 'Sign-in could not start',
-                message: 'This browser could not start sign-in yet.',
-                tone: 'warning',
-                primaryAction: tryAgainAction,
-                ...tryAgainForm,
-                secondaryAction: { label: 'Return to Kilo', href: '/' },
-                appOrigin: setup.appOrigin,
-              },
-            });
-          }
-          expiryCookies = recovered.setCookies;
-        } else {
-          await storeBrowserContinuation(
-            state,
-            authority,
-            {
-              kind: 'uts_start',
-              ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
+      const state = pending.state;
+      if (recover) {
+        const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure, state);
+        if (recovered === undefined) {
+          return browserSessionResponse({
+            status: 503,
+            html: {
+              title: 'Sign-in could not start',
+              message: 'This browser could not start sign-in yet.',
+              tone: 'warning',
+              primaryAction: tryAgainAction,
+              ...tryAgainForm,
+              secondaryAction: { label: 'Return to Kilo', href: '/' },
+              appOrigin: setup.appOrigin,
             },
-            600
-          );
+          });
         }
-        started = pending;
+        expiryCookies = recovered.setCookies;
+      } else {
+        await storeBrowserContinuation(
+          state,
+          authority,
+          {
+            kind: 'uts_start',
+            ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
+          },
+          600
+        );
       }
+      started = pending;
     }
   } catch {
     // A callback must not exchange a code without a saved original generation.
@@ -361,5 +378,8 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       },
     });
   }
+  // The one admitted redirect to UTS (the recovery branch included, its location unchanged):
+  // register this request's JA4 for its transaction, fail-open, before the handoff or 303.
+  await registerSignupJa4(request, started.location, setup);
   return succeed(started.location, [started.setCookie, ...expiryCookies]);
 }

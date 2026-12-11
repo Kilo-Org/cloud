@@ -7,8 +7,7 @@ always processes queued events through the existing Frankfurt writer. Only a
 matching recorded/duplicate writer response permits ACK; invalid events and
 missing writer configuration retry and can exhaust into the DLQ.
 
-The gateway selects queued accounting for staging (`VERCEL_TARGET_ENV=staging`
-and `VERCEL_ENV` not `production`) or for production (`VERCEL_ENV=production` and
+The gateway selects queued accounting for production (`VERCEL_ENV=production` and
 `VERCEL_TARGET_ENV=production`).
 There is no per-region or exposure selector; every production function region
 that runs the gateway queues. Deployments whose labels match neither branch keep
@@ -27,11 +26,11 @@ web-shared or database modules in its bundle.
 
 Send an STS service token
 ([STS service tokens for publish and write](#sts-service-tokens-for-publish-and-write));
-production accepts only that token. In staging, `USAGE_INGEST_PUBLISH_AUTH` selects
-the credential, and absent or `legacy` keeps the shared Bearer secret.
-Authentication runs before body reads. Missing or invalid production tokens receive a 401
-with an STS challenge. Staging legacy mode returns 503 for a missing configured secret
-or 401 for a missing or wrong presented secret. Invalid JSON/schema returns 400, requests
+production accepts only that token. In local development (`STS_ENVIRONMENT=development`),
+`USAGE_INGEST_PUBLISH_AUTH` selects the credential, and absent or `legacy` keeps the shared
+Bearer secret. Authentication runs before body reads. Missing or invalid production tokens
+receive a 401 with an STS challenge. Development legacy mode returns 503 for a missing configured
+secret or 401 for a missing or wrong presented secret. Invalid JSON/schema returns 400, requests
 or serialized events over 120,000 bytes return 413, and enqueue failure returns a generic 503.
 Unrelated paths return 404; other methods on `/usage` return 405.
 
@@ -64,24 +63,19 @@ fields, but Exa log values never include the user, organization, path, cost, fea
 |---|---|---|---|
 | Production (top-level config) | `usage-ingest` | `usage-ingest-processing-eu` | `usage-ingest-processing-dlq-eu` |
 | Production stall hedge | `usage-ingest` | `usage-ingest-processing` | `usage-ingest-processing-dlq` |
-| Staging (`env.staging`) | `usage-ingest-staging` | `usage-ingest-processing-staging-eu` | `usage-ingest-processing-dlq-staging-eu` |
-| Staging stall hedge | `usage-ingest-staging` | `usage-ingest-processing-staging` | `usage-ingest-processing-dlq-staging` |
 | Production Enkrypt and Exa fallback | `usage-ingest` | `usage-ingest-enkrypt-eu` | `usage-ingest-enkrypt-dlq-eu` |
-| Staging Enkrypt and Exa fallback | `usage-ingest-staging` | `usage-ingest-enkrypt-staging-eu` | `usage-ingest-enkrypt-dlq-staging-eu` |
 
-Each environment publishes LLM usage to its EU pair and runs three consumers: the main
+Production publishes LLM usage to its EU pair and runs three consumers: the main
 EU queue, the global [stall hedge](#stall-hedge-to-the-global-queue) queue (the old
 global pair, cap 25) and the
 [dedicated tagged queue](#dedicated-tagged-queue-enkrypt-and-exa-fallback). The main EU
-consumer allows up to 450 writer calls in production (batch 6, parallelism 2, cap 225)
-and 400 in staging (batch 2, parallelism 2, cap 200). With the hedge and tagged
-consumers the combined ceilings are 525 and 435; see [Queue policy](#queue-policy).
+consumer allows up to 450 writer calls (batch 6, parallelism 2, cap 225). With the hedge and
+tagged consumers the combined ceiling is 525; see [Queue policy](#queue-policy).
 See [EU preparation and cutover](eu-queues.md).
 
 ## Processing
 
-Production writes to `https://app.kilo.ai/api/internal/usage/record`; staging uses
-`https://staging-app.kilo.ai/api/internal/usage/record`. Both use direct HTTP and
+Production writes to `https://app.kilo.ai/api/internal/usage/record` over direct HTTP with
 `USAGE_INGEST_PARALLELISM=2`: at most two concurrent writes per invocation. Absent
 or unrecognized parallelism uses one slot; there is no receipt fallback.
 Every slot settles before the invocation returns or rejects. Only the successful
@@ -155,9 +149,7 @@ phase duration, or treat timestamps from different hosts as exact.
 Shared direct and
 HTTP-writer persistence attempts emit `usage_record_completion` logs with
 outcome, duration, event age, execution region and finite caller context. See the
-completion sampling policy below and the
-[staging load-test comparison guide](load-test.md) for field definitions, toggle
-settings, comparable aggregates and read-only database snapshots.
+completion sampling policy below for field definitions.
 
 | Processing configuration | Value |
 |---|---|
@@ -174,8 +166,8 @@ it as a Worker secret; store the bypass as a Worker secret when the target needs
 
 The writer token needs the `STS` service binding and an STS policy grant for the
 `usage-ingest` workload; there is no separate writer secret. Configure the bypass
-with `wrangler secret put USAGE_WRITER_PROTECTION_BYPASS` (add `--env staging` for
-staging), or use the service's ignored `.dev.vars` locally. A missing URL or token
+with `wrangler secret put USAGE_WRITER_PROTECTION_BYPASS`, or use the service's ignored
+`.dev.vars` locally. A missing URL or token
 retries instead of discarding usage.
 
 The shared helper makes one attempt with a 160-second timeout. HTTP 200
@@ -274,11 +266,9 @@ classifier and benchmark grader, omit the marker. After internal API authenticat
 the writer route accepts only `queue` or `region_handoff`; missing
 or other values map to `unknown` without logging the raw header. This is caller-supplied diagnostic
 context, not an authorization or accounting input. Unclassified clients remain accepted.
-The staging Vercel queue prototype is retired and new gateway builds no longer
-publish to it. The retired `queue_vercel` marker is treated as `unknown`, including bypassing queue
-admission like other unclassified callers. Deploy this cleanup only after the old
-staging queue has no retained work and supported rollback builds no longer contain
-the Vercel prototype consumer. Do not roll back to that consumer after this cleanup.
+The Vercel queue prototype is retired and gateway builds no longer publish to it. The retired
+`queue_vercel` marker is treated as `unknown`, including bypassing queue admission like other
+unclassified callers.
 `execution_region` identifies the persistence function's region when available:
 SFO HTTP handoffs record `fra1`; a local fallback in SFO records `sfo1`.
 Missing or unrecognized `VERCEL_REGION` values are reported as `unknown`.
@@ -354,7 +344,7 @@ and includes redelivery delay. These fields do not classify replay origin. Use
 first-delivery consumer samples for queue latency objectives; even those may carry
 historical events, so event age is a freshness signal.
 
-Completion logs use application sampling: staging records 100%; production
+Completion logs use application sampling: production
 `recorded` and `duplicate` outcomes log at 100% by default. Set the
 server-only `USAGE_RECORD_COMPLETION_SAMPLE_RATE` to a probability from `0` to `1`
 and redeploy to change production success sampling (`0.01` for 1%, `0.1` for 10%, `1` for 100%,
@@ -362,8 +352,7 @@ and redeploy to change production success sampling (`0.01` for 1%, `0.1` for 10%
 values fall back to `1`. Set it consistently on the gateway and HTTP writer
 apps for comparable samples. `not_recorded` and `error` outcomes always log.
 Every emitted completion includes its actual `sample_rate`.
-`VERCEL_ENV=production` takes precedence over a conflicting
-staging target. Otherwise `VERCEL_TARGET_ENV=staging` or a nonproduction
+`VERCEL_ENV=production` takes precedence over a conflicting target. Otherwise a nonproduction
 `VERCEL_ENV` keeps full logging, even with `NODE_ENV=production`. Without that
 deployment metadata, `NODE_ENV=production` uses production sampling; local/test
 defaults keep full logging. Existing consumer outcome/retry logs remain
@@ -376,7 +365,7 @@ exact distinct-event completeness. Success latency samples are uniform within
 each outcome/path/region; keep them separate from the slow-biased phase series.
 
 Worker logs are available in Cloudflare through `observability.enabled`. Workers
-Logpush is on in both environments, so every publish and consume invocation of
+Logpush is on, so every publish and consume invocation of
 this billing hot path reaches Axiom (about 14 million publish invocations a day
 at the Nov 12 rate below); the service configures no OpenTelemetry export
 destination. The STS canary's Axiom signal still comes from the web side
@@ -389,7 +378,7 @@ fields, not metric labels. Logs can be dropped, and are not durable accounting:
 reconcile against persisted usage rows when exact completeness matters.
 
 [Workers traces](https://developers.cloudflare.com/workers/observability/traces/)
-are off in both environments (`observability.traces`, inherited by `env.staging`).
+are off (`observability.traces`).
 The Worker used to persist a 5% head sample; the repo rule for Workers that bind
 STS (`services/sts/test/repo/worker-configs.test.ts`: a trace records outbound
 URLs) keeps them off since the STS canary binding was added, so there are no
@@ -397,22 +386,22 @@ fetch, queue or `queue_send` spans and writer timing comes only from the logs ab
 
 ## Queue policy
 
-EU consumers use batch size 6 in production and 2 in staging, with at most
+EU consumers use batch size 6, with at most
 two writer slots per invocation. Global hedge and dedicated tagged (Enkrypt and Exa fallback) consumers use
 batch size 1 and can use only one slot:
 
 | Consumer setting | Value | Purpose |
 |---|---|---|
-| `max_batch_size` | EU: `6` in production, `2` in staging; global hedge and Enkrypt: `1` in both | Maximum messages delivered per invocation. |
+| `max_batch_size` | EU: `6`; global hedge and Enkrypt: `1` | Maximum messages delivered per invocation. |
 | `max_batch_timeout` | `0` seconds | No intentional wait to fill a batch. |
-| `max_concurrency` | `225` in production, `200` in staging; tagged: `50` in production, `10` in staging | Parallelism 2 allows at most `225 × 2 = 450` concurrent queue writer calls in production and `200 × 2 = 400` in staging. The [stall hedge](#stall-hedge-to-the-global-queue) consumer has cap `25` and adds `25 × 1 = 25`, for bounds of `475` / `425`. The [tagged consumer](#enkrypt-usage-queue) adds `50 × 1 = 50` in production and `10 × 1 = 10` in staging, for combined bounds of `525` / `435`. These are configured ceilings on concurrent writer HTTP calls, not observed occupancy, throughput, database connections or database capacity. |
+| `max_concurrency` | `225`; tagged: `50` | Parallelism 2 allows at most `225 × 2 = 450` concurrent queue writer calls. The [stall hedge](#stall-hedge-to-the-global-queue) consumer has cap `25` and adds `25 × 1 = 25`, for a bound of `475`. The [tagged consumer](#enkrypt-usage-queue) adds `50 × 1 = 50`, for a combined bound of `525`. These are configured ceilings on concurrent writer HTTP calls, not observed occupancy, throughput, database connections or database capacity. |
 | `max_retries` | `20` | Initial delivery plus up to twenty retries, shared across failure classes. |
 | `retry_delay` | `60` seconds | Fallback for implicit/unexpected failures; handled failures use per-message jitter below. |
-| `dead_letter_queue` | Environment-specific name above | Retain exhausted failures separately from the source queue. |
+| `dead_letter_queue` | Name in the table above | Retain exhausted failures separately from the source queue. |
 
 The production main EU cap `225` began as a single-knob trial from the previous
 `200` and is the committed setting. That change kept batch size 6, fill timeout 0,
-parallelism 2, retries, staging settings and the writer pool/admission limits.
+parallelism 2, retries and the writer pool/admission limits.
 `225 × 2 = 450` is a configured main EU writer HTTP call ceiling versus `400`; it is
 not 450 database connections, guaranteed active consumers, observed occupancy or
 measured throughput. Merging it did not itself start a hosted trial or support a
@@ -548,8 +537,8 @@ awaited post-commit work, and is released on success, duplicate, `not_recorded`,
 or an exception. Rejection never acknowledges the usage or triggers direct
 accounting fallback: the existing Cloudflare consumer individually retries failed
 messages using the native policy above, ACKs successful siblings, and rejects
-the invocation after all siblings settle. The staging Vercel consumer throws rather than returning an ACKable
-success. Direct gateway writes, region handoff, and missing/unknown source callers
+the invocation after all siblings settle. Direct gateway writes, region handoff, and
+missing/unknown source callers
 retain their existing behavior.
 
 The two connections of nominal headroom are a starting local policy, **not
@@ -616,12 +605,11 @@ do not establish hosted throughput, spare capacity, or latency improvements.
 
 ### Experiment control and verification
 
-Each environment consumes three queues. Only the main EU queue uses batches above 1:
+Production consumes three queues. Only the main EU queue uses batches above 1:
 
 | Environment | Main EU consumer | Main EU writer calls | Global hedge consumer | Tagged consumer | Combined writer calls |
 |---|---|---:|---|---|---:|
 | Production | `usage-ingest-processing-eu`, batch 6, parallelism 2, cap 225 | 450 | `usage-ingest-processing`, batch 1, cap 25 | `usage-ingest-enkrypt-eu`, batch 1, cap 50 | 525 |
-| Staging | `usage-ingest-processing-staging-eu`, batch 2, parallelism 2, cap 200 | 400 | `usage-ingest-processing-staging`, batch 1, cap 25 | `usage-ingest-enkrypt-staging-eu`, batch 1, cap 10 | 435 |
 
 These are configured ceilings on concurrent writer HTTP calls. They are not observed
 occupancy, throughput, database connections or database capacity.
@@ -631,18 +619,18 @@ EU cutover. They are history for these active queues, not a step for changing th
 consumer settings. Queue switches and consumer removal keep their own procedures in
 [EU preparation and cutover](eu-queues.md) and [Removal](#removal).
 
-`USAGE_INGEST_PARALLELISM` is the simple serial/parallel experiment control. It is
-set per environment, but only the main EU consumer can use a second slot; the
-batch-1 hedge and tagged consumers already process one message per invocation:
+`USAGE_INGEST_PARALLELISM` is the simple serial/parallel experiment control. Only the main EU
+consumer can use a second slot; the batch-1 hedge and tagged consumers already process one
+message per invocation:
 
-| Staging setting | Main EU processing per invocation | Main EU writer calls at cap 200 | Combined with hedge and tagged |
+| Setting | Main EU processing per invocation | Main EU writer calls at cap 225 | Combined with hedge and tagged |
 |---|---|---:|---:|
-| `2` (committed) | Up to two messages concurrently | `400` | `435` |
-| `1` (or absent/unrecognized) | One message at a time | `200` | `235` |
+| `2` (committed) | Up to two messages concurrently | `450` | `525` |
+| `1` (or absent/unrecognized) | One message at a time | `225` | `300` |
 
-Set the Worker variable to `1` in staging deployment configuration to compare
+Set the Worker variable to `1` in the deployment configuration to compare
 serial processing. This **does not restore batch size 1**: each delivered main EU
-batch can still contain two messages, now processed serially. Batch size and invocation
+batch can still contain several messages, now processed serially. Batch size and invocation
 cap are separate Wrangler deployment settings. Changes to either the Worker
 variable or the batch/cap configuration require a Worker redeploy to apply;
 this is not a live per-request switch. No additional experiment framework or
@@ -651,9 +639,7 @@ request-controlled switch is introduced.
 With timeout zero, actual batches may still contain one message. A full production
 batch shares two writer slots among six messages; later messages can wait inside the
 invocation. Increasing batch size is a scheduling hypothesis; local tests do not establish
-batch fill or delivery-tail improvement. The staging 400-writer main EU setting is
-a doubled upper bound versus the prior batch-1/cap-200 configuration, not a
-guarantee of throughput. Compare measured batch sizes, handler entry times, full
+batch fill or delivery-tail improvement. Compare measured batch sizes, handler entry times, full
 writer-call duration, accounting age, backlog/retries/DLQ and writer/DB pressure
 before attributing any hosted latency effect.
 
@@ -661,8 +647,8 @@ Historical: the first test sequence was diagnostics → EU → batching, when ea
 environment had one consumer. Its direction to keep one consumer per environment
 predates the global hedge and dedicated tagged consumers and no longer applies; do
 not detach either of them to restore it. For the main EU lane, keep parallelism 2,
-production cap 225 and staging cap 200. Do not reconnect a legacy consumer to the
-main EU queue or split its cap. Staging-host middleware remains deferred.
+production cap 225. Do not reconnect a legacy consumer to the
+main EU queue or split its cap.
 
 For a full configuration rollback of the main EU lane, restore absent parallelism
 (or `1`), batch 1, timeout 0 and the pre-trial cap 200 on that main EU queue only.
@@ -734,7 +720,7 @@ other. Tests in this service fail if either name drifts from its consumer's
 `dead_letter_queue` in `wrangler.jsonc`. On an EU/global routing rollback, change the shared
 DLQ in both places; the tagged pair stays in EU, so `ENKRYPT_DEAD_LETTER_QUEUE_NAME` stays
 unchanged. The hedge
-queue's global DLQ, `usage-ingest-processing-dlq`, and staging's DLQs are not
+queue's global DLQ, `usage-ingest-processing-dlq`, is not
 watched while the hedge is an experiment.
 
 It alerts when the backlog rises above the lowest backlog seen since the last
@@ -799,21 +785,21 @@ queue and the destination's DLQ.
 
 usage-ingest and the web app are the STS pilot pair (decision D6c in the secrets and tokens
 design, section 4.4 "When STS is down"): each mints a service token for the other and verifies
-the other's token, every 5 minutes, in production and staging. It is a synthetic check on real
+the other's token, every 5 minutes, in production. It is a synthetic check on real
 deployments; no usage publish or consume code, queue or credential takes part in it.
 
-One run (`scheduled`, cron `*/5 * * * *` at the top level and in `env.staging`):
+One run (`scheduled`, cron `*/5 * * * *`):
 
-1. Skipped entirely unless `STS_CANARY_ENABLED` is exactly `"true"` (on in both environments;
-   set any other value to stop it).
+1. Skipped entirely unless `STS_CANARY_ENABLED` is exactly `"true"` (on in production; set any
+   other value to stop it).
 2. Gets a `web:sts.canary` token from `@kilocode/service-token-client` over the `STS` service
-   binding (`SecretsBroker`, `props.caller: "usage-ingest"`; `sts` in production, `sts-staging` in
-   staging). The token lives 300 s and renews at 240 s, so a warm isolate mints at most about once
+   binding (`SecretsBroker`, `props.caller: "usage-ingest"`, service `sts`). The token lives
+   300 s and renews at 240 s, so a warm isolate mints at most about once
    per run.
 3. Posts to `WEB_STS_CANARY_URL` with `Authorization: Bearer <token>` and `x-sts-canary-run:
    <run id>`; it adds `x-vercel-protection-bypass` whenever the optional
-   `USAGE_WRITER_PROTECTION_BYPASS` secret is set, which only staging needs (production must leave
-   it unset). The web route verifies the token (`web:sts.canary`),
+   `USAGE_WRITER_PROTECTION_BYPASS` secret is set (production must leave it unset). The web
+   route verifies the token (`web:sts.canary`),
    mints `usage-ingest:sts.canary` with its Vercel identity, calls `POST /sts-canary/verify` here
    (expect 204), presents the `web` token it received (expect 403 `insufficient_scope`), the same
    claims signed by a key STS never held (expect 401) and, when the deployment holds one, an
@@ -858,12 +844,12 @@ run and the runtime test's stand-in). Each
 outcome logs `sts_canary_verify_accepted` or `sts_canary_verify_refused` (status, error, reason,
 the run id), never the token. The route works whether or not the flag is on.
 
-| Var | Production | Staging |
-|---|---|---|
-| `STS_CANARY_ENABLED` | `"true"` | `"true"` |
-| `STS_URL` | `https://sts.kiloapps.io` | `https://sts-staging.kiloapps.io` |
-| `STS_ENVIRONMENT` | `"production"` | `"staging"` |
-| `WEB_STS_CANARY_URL` | `https://app.kilo.ai/api/internal/sts-canary` | `https://staging-app.kilo.ai/api/internal/sts-canary` |
+| Var | Production |
+|---|---|
+| `STS_CANARY_ENABLED` | `"true"` |
+| `STS_URL` | `https://sts.kiloapps.io` |
+| `STS_ENVIRONMENT` | `"production"` |
+| `WEB_STS_CANARY_URL` | `https://app.kilo.ai/api/internal/sts-canary` |
 
 Binding STS turns `observability.traces` off in every block (see [Observability](#observability));
 Workers Logs stay on and carry the `scheduled_job.completed` and `sts_canary_verify_*` lines.
@@ -877,9 +863,9 @@ token). The route writes it only after it verified the caller's `web:sts.canary`
 traffic never produces it. A request the route refuses logs `event` `sts_canary_refused` (`run`,
 `status`, `error`, `reason`) instead, for diagnosis only: anyone can call the route, so no monitor
 reads it. The Vercel log drain carries both to the Axiom dataset `vercel` (`vercel.projectName`
-`kilocode-app`, `request.path` `/api/internal/sts-canary`, `request.host` `app.kilo.ai` or
-`staging-app.kilo.ai`; the line is in `message`). Page with two Axiom threshold monitors per
-environment on `sts_canary` lines, notifying the existing alert route:
+`kilocode-app`, `request.path` `/api/internal/sts-canary`, `request.host` `app.kilo.ai`; the line
+is in `message`). Page with two Axiom threshold monitors on `sts_canary` lines, notifying the
+existing alert route:
 
 - no line with `outcome` `succeeded` in 15 minutes;
 - any line with `outcome` `failed` in 15 minutes.
@@ -907,7 +893,7 @@ on, whichever instance serves it. It reports `skipped` only while no held token 
 deployment's first two runs, runs less than about 360 s apart (manual runs), or after runs
 stopped for longer than 15 minutes. A read or write that fails or takes more than 2 s fails the
 check, and so does a Vercel runtime without `VERCEL_DEPLOYMENT_ID`; a failed presentation is
-reported even when the write after it fails too. A third monitor per environment tracks that the
+reported even when the write after it fails too. A third monitor tracks that the
 check still runs, and alerts the same route without paging: no `sts_canary` line whose
 `negatives.expired.result` is `ok` in 24 hours.
 
@@ -916,14 +902,13 @@ functions in Frankfurt only (a Vercel project setting; the repository pins no re
 region would keep its own entry, so each region's check would need two runs on that region first.
 
 The entry holds live tokens for up to their 300 s. Each is a `usage-ingest:sts.canary` token,
-which only the verify route above accepts, and only to answer 204. Staging is a custom
-environment, which may share the preview Runtime Cache partition, so code of a preview deployment
-could read staging's entry, or plant one; a planted entry fails the genuineness check, and the
-key's environment and deployment id keep deployments from overwriting each other.
+which only the verify route above accepts, and only to answer 204. A planted entry fails the
+genuineness check, and the key's environment and deployment id keep deployments from overwriting
+each other.
 
-The route sees STS's refusal, not the audit row STS writes after its answer. A fourth monitor per
-environment tracks that the row lands, and alerts the same route without paging when this query
-over `kilo-audit` (staging `kilo-audit-staging`) counts 0 in 1 hour (the audit relay retries a
+The route sees STS's refusal, not the audit row STS writes after its answer. A fourth monitor
+tracks that the row lands, and alerts the same route without paging when this query
+over `kilo-audit` counts 0 in 1 hour (the audit relay retries a
 message for up to 24 minutes, so a shorter window would alert on a slow relay):
 
 ```kusto
@@ -943,7 +928,7 @@ services/sts README, "Alerts on token denials").
 
 A token lives 300 s and renews at 240 s, and a held token stops being served 30 s before `exp`,
 so with a run every 300 s each side mints once per run, warm or cold; the web route's denied mint
-reaches STS every run. Per run and environment:
+reaches STS every run. Per run:
 
 | Item | Per run | Per day (288 runs) |
 |---|---|---|
@@ -956,12 +941,6 @@ reaches STS every run. Per run and environment:
 | Vercel token exchanges | at most 1; 0 while the Runtime Cache holds the exchanged token (until 60 s before its `exp`, which is the base token's). When STS refuses (`identity_rejected`) a token the instance took from the cache, the client drops it and exchanges once more, with one more mint, in the same attempt. When STS refuses that fresh token too, the client writes a refusal marker for the deployment and audience that lives 60 s (`DENIED_RECHECK_MS`): until it expires no instance of the deployment drops a cached token or exchanges, each answers from its denied state. A deployment STS keeps refusing (a `web.yaml` naming the wrong project or environment) so costs at most 1 exchange per 60 s per audience and region, however many instances it runs; 17 such deployments spend about 17 of the project's roughly 100 exchanges a minute, a limit previews share with production, where without the marker each could spend about 6 | at most 288; in practice one per base-token renewal or new deployment |
 | Vercel Runtime Cache | at most 1 read and 1 write for the held tokens of the expired-token check (the write is skipped when nothing changed), each bounded by 2 s. For the exchange: 0 reads on an instance memory hit, 1 on a cache hit, 4 reads and 1 write on a miss (5 reads and 2 writes for the exchanger), 1 write or up to 2 reads and 1 delete per refusal. The denied mint shares the instance's identity source and starts after the run's own mint, so its identity token is normally an instance memory hit and adds no exchange or cache operation; only when the run's own exchange failed does the probe try one more exchange, so a run makes at most 2 | at most 576 for the held tokens, plus at most about 1,700 for the exchange |
 | Log lines | usage-ingest (Workers Logs only): 1 `scheduled_job.completed`, 3 or 4 `sts_canary_verify_*`; web (Vercel drain to Axiom): 1 `sts_canary` | about 1,400 in Workers Logs and 288 Axiom rows |
-
-Both environments together double each daily figure, except the Vercel rows: the web app's
-staging is a custom environment, whose client keeps the exchanged token in instance memory only
-(it may share the preview Runtime Cache partition). Staging therefore makes no Runtime Cache
-operation for the exchange, only the held-token read and write, and one Vercel exchange per web
-instance per base-token renewal.
 
 The client's cost on a real caller does not grow with its request rate. A request that finds a
 usable token reads an in-memory entry and makes no network call. Each caller instance makes one
@@ -979,17 +958,16 @@ the Runtime Cache, and one cache read per new instance; in a custom environment,
 instance, audience and base-token renewal, with no cache read. A deployment STS refuses adds at
 most one exchange per minute per audience and region, through the refusal marker.
 
-Staging shares the project's Vercel exchange budget, about 100 exchanges per minute, with
-production (proof run 3: the budget is per project or team, not per deployment). Because a
-custom environment exchanges once per instance, custom-environment use must stay well below 100
-exchanging instances per minute; before any staging hot path adopts the client, either that
-holds or encrypted shared entries (design 4.4) come first.
+Production shares the project's Vercel exchange budget, about 100 exchanges per minute (proof
+run 3: the budget is per project or team, not per deployment). Because a custom environment
+exchanges once per instance, custom-environment use must stay well below 100 exchanging
+instances per minute.
 
 ## STS service tokens for publish and write
 
 Design section 6.5 replaces `USAGE_INGEST_PUBLISH_SECRET` and `USAGE_WRITER_SECRET` with STS
 service tokens. The production publish receiver accepts only the STS token; the queue writer uses
-only STS in production and staging. The scopes come from `@kilocode/sts-contracts`; the canary scopes are
+only STS. The scopes come from `@kilocode/sts-contracts`; the canary scopes are
 not reused.
 
 | Leg | Caller (STS workload) | Receiver | Scope (audience) |
@@ -1005,7 +983,7 @@ any other workload gets 403 `{"error":"insufficient_scope","scope":"..."}` with 
 `insufficient_scope` challenge naming the scope and its `resource_metadata`, before the body is
 read.
 
-### Staging `USAGE_INGEST_PUBLISH_AUTH` (receiver)
+### Development `USAGE_INGEST_PUBLISH_AUTH` (receiver)
 
 - Absent or `legacy`: only the publish secret. STS is never called, and the
   `usage_ingest_enqueue_start` line keeps its shape.
@@ -1016,9 +994,8 @@ read.
 - `sts`: only an STS token. The secret gets the verifier's 401.
 - Any other value: 503 for every publish, logged as `usage_ingest_publish_auth_misconfigured`.
 
-The selector is only read in staging. Production always requires STS and serves
-protected-resource metadata when the issuer configuration is valid. The named staging
-configuration leaves the selector absent and keeps `legacy`.
+The selector is only read under `STS_ENVIRONMENT=development` (the local run). Production always
+requires STS and serves protected-resource metadata when the issuer configuration is valid.
 
 Under `dual` and `sts` the `usage_ingest_enqueue_start` line adds `auth` (`legacy` or `sts`) and,
 for STS, `auth_caller` (the workload). That counts the publishes the secret still
@@ -1029,7 +1006,8 @@ token gets 503 (`usage_ingest_publish_auth_sts_unconfigured`).
 
 The publish routes have their own verifier per isolate, keyed only by the verified issuer and
 environment. Its challenges name a fixed origin per environment
-(`USAGE_INGEST_RESOURCE_ORIGINS` in `src/sts.ts`: each script's `workers.dev` address), never the
+(`USAGE_INGEST_RESOURCE_ORIGINS` in `src/sts.ts`: production's `workers.dev` address, the local
+run's `http://localhost:8787`), never the
 request's host. The STS canary keeps its
 own verifier and token client. A legacy publish does no STS work. A warm STS publish verifies
 from the held key set, with no network call; the verifier fetches the key set once per 5
@@ -1066,23 +1044,22 @@ Use organic traffic for production checks rather than publishing test usage.
 ## Deploy
 
 The `detect-changes` job of `.github/workflows/deploy-workers.yml` discovers
-this service for production and staging deployments. Each deploy workflow calls
+this service for production deployments. Each deploy workflow calls
 that workflow once for detection, as soon as it holds the baseline, and a second
 time to deploy the matrix the detection call returns. Production's scheduled
 workflow can deploy merged changes automatically; deployment authorization and all
 [production prerequisites](eu-queues.md#production-merge-gate)
 must be satisfied before merge. There is no guaranteed manual deployment window.
 To deploy it individually when separately authorized, dispatch that
-workflow with `worker: services/usage-ingest` and `target_environment: production`
-or `staging`.
+workflow with `worker: services/usage-ingest` and `target_environment: production`.
 
-Normal production and staging CI prepare their selected EU queues before Worker upload.
+Normal production CI prepares its selected EU queues before Worker upload.
 It reads queue names from `wrangler.jsonc`, creates missing resources with
 explicit `jurisdiction: "eu"`, and verifies/reuses existing EU resources. It keeps
 the selected DLQ at maximum message retention ([Retention](#retention)).
 Unknown jurisdiction or lookup/API errors stop deployment. Both consumer upload
-attempts disable Wrangler's global auto-provisioning for EU selections. Staging
-continues direct HTTP to its writer; production also uses its direct Frankfurt writer. The preparation step also detaches the obsolete
+attempts disable Wrangler's global auto-provisioning for EU selections. Production uses its
+direct Frankfurt writer. The preparation step also detaches the obsolete
 environment consumer before Wrangler attaches the selected source; it preserves both queue pairs.
 See [deployment-driven cutover and routing rollback](eu-queues.md).
 Production uses its EU pair with batch6/parallelism2/cap225 and the existing retry policy.
@@ -1100,23 +1077,16 @@ To deploy directly from the repository root with Wrangler authenticated to the
 account in `wrangler.jsonc`:
 
 ```bash
-# Staging: use the same preparation entrypoint as CI, then existing deploy commands.
-pnpm --filter cloudflare-usage-ingest queues:prepare
-pnpm --filter cloudflare-usage-ingest exec wrangler deploy --env staging --experimental-provision=false
-
-# Production: same preparation entrypoint with explicit environment.
-pnpm --filter cloudflare-usage-ingest exec node scripts/provision-queues.mjs production
+# Production: prepare EU queues with explicit environment, then deploy.
+pnpm --filter cloudflare-usage-ingest queues:prepare:production
 pnpm --filter cloudflare-usage-ingest exec wrangler deploy --experimental-provision=false
 ```
 
-Production and staging enable their public `workers.dev` URLs. After an authorized
-deployment, append `/usage` to the hostname shown for `usage-ingest` or
-`usage-ingest-staging` and configure that environment's gateway `USAGE_INGEST_URL`.
-`POST /usage` requires `Authorization: Bearer <USAGE_INGEST_PUBLISH_SECRET>`; configure
-the same dedicated publisher secret in the Worker and gateway. Set the gateway URL
-and secret before gateway startup; redeploy the gateway after changing either.
-Provision and verify the Worker-side publisher secret before enabling staging
-or production traffic; a missing Worker secret returns 503.
+Production enables its public `workers.dev` URL. After an authorized
+deployment, append `/usage` to the hostname shown for `usage-ingest`
+and configure the gateway `USAGE_INGEST_URL`.
+`POST /usage` requires `Authorization: Bearer <USAGE_INGEST_PUBLISH_SECRET>` in non-STS local mode;
+production requires STS.
 The HTTP address alone selects no traffic: production selection requires both
 production environment labels, in any function region the
 gateway runs. There is no per-region, per-payer or exposure control.
@@ -1160,7 +1130,6 @@ Enkrypt because they predate Exa fallback joining the queue; they also carry Exa
 | Environment | Source | DLQ |
 |---|---|---|
 | Production | `usage-ingest-enkrypt-eu` | `usage-ingest-enkrypt-dlq-eu` |
-| Staging | `usage-ingest-enkrypt-staging-eu` | `usage-ingest-enkrypt-dlq-staging-eu` |
 
 The pair, its consumer and its DLQ alert are provisioned and attached on every deployment.
 Authentication, validation, the envelopes, usage IDs and every
@@ -1188,14 +1157,14 @@ two-write budget on its own two-connection pool, leaving all eight LLM admission
 ten-connection LLM pool available per writer runtime), and tagged writes still touch the same
 organization rows as other usage.
 
-Consumer settings: batch `1`, timeout `0`, cap `50` in production and `10` in staging, retries
+Consumer settings: batch `1`, timeout `0`, cap `50`, retries
 `20`, `retry_delay` `60`, its own DLQ. The cap is one ceiling shared by Enkrypt and Exa fallback.
 These are configured ceilings, not measured database capacity:
 
 - Batch 1 means one tagged write per invocation, so an overload failure covers exactly one
   message, and `USAGE_INGEST_PARALLELISM` has no effect.
-- The cap bounds this consumer's concurrent tagged writer calls at 50 in production and 10 in
-  staging, across Enkrypt and Exa fallback together. It is not a fleet-wide tagged limit: while
+- The cap bounds this consumer's concurrent tagged writer calls at 50, across Enkrypt and Exa
+  fallback together. It is not a fleet-wide tagged limit: while
   legacy tagged messages drain, the shared
   consumer (up to 450 writer calls, shared with LLM) can process tagged messages at the same
   time. Writer admission still bounds tagged writes independently: a call beyond a writer
@@ -1218,13 +1187,13 @@ always publish to the
 dedicated tagged queue; the `USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED` variable is removed
 from `wrangler.jsonc` and the Worker never reads a value with that name, so no value of it
 changes routing. Until that deployment lands, deployed Workers still read the committed value
-(`"true"` in both environments, so tagged routing stays on the dedicated queue); a deployed
+(`"true"`, so tagged routing stays on the dedicated queue); a deployed
 Worker with the selector not `"true"` would still publish tagged usage to the shared queue,
 exactly as before this change. Both consumers stay attached throughout. `src/queue-budget.test.ts`
-pins the variable's absence from both environments. A leftover
+pins the variable's absence. A leftover
 Worker **secret** with that name from the earlier runbook is inert and is not required; check
-`wrangler versions secret list` and `wrangler versions secret list --latest-version` (`--env
-staging` for staging) and delete it for hygiene with
+`wrangler versions secret list` and `wrangler versions secret list --latest-version` and delete
+it for hygiene with
 `wrangler secret delete USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED`, not because routing depends
 on it. Do not register the name as a required secret.
 
@@ -1234,23 +1203,22 @@ drain. Moving tagged traffic back to the shared queue is not a configuration cha
 
 To confirm a deployment is live, check that the version created by that deployment is the
 one serving 100% of traffic on the Worker's **Deployments** page, or with
-`wrangler deployments status` (`--env staging` for staging).
+`wrangler deployments status`.
 
 ### Deployment verification
 
 Preparation provisions and attaches the dedicated pair beside the shared and hedge pairs on
-every deployment. After each environment's deployment, read back, read-only: both dedicated
+every deployment. After the deployment, read back, read-only: both dedicated
 queues exist with jurisdiction `eu`; the DLQ has no consumer and `message_retention_period`
 `1209600`; the dedicated source is not paused, keeps at least `345600` seconds, and has exactly
-one consumer, the `usage-ingest` (or `usage-ingest-staging`) Worker, with the settings above; the
+one consumer, the `usage-ingest` Worker, with the settings above; the
 shared and hedge consumers are unchanged. Preparation stops before any write if an existing
 member fails those checks or the source's `delivery_paused` value is explicitly `true` or
 malformed; an omitted `delivery_paused` response or explicit `false` is accepted, which is
 API-shape compatibility, not proof of active delivery.
 
-Verify processing in each environment: `usage_ingest_processing` lines with `usage_kind`
-`enkrypt_usage` or `exa_usage` show `queue: "usage-ingest-enkrypt-staging-eu"` in staging and
-`queue: "usage-ingest-enkrypt-eu"` in production, with `queue_action: "ack"`.
+Verify processing: `usage_ingest_processing` lines with `usage_kind` `enkrypt_usage` or
+`exa_usage` show `queue: "usage-ingest-enkrypt-eu"`, with `queue_action: "ack"`.
 
 Instances that started before the retirement deployment can still publish to the shared queue
 while traffic turns over; both consumers process them. Tagged messages on the shared queue keep
@@ -1298,8 +1266,7 @@ the queue, and whether an existing attachment survives is not relied on. Remove 
 after the dedicated source shows a zero backlog and no retries remain, in a later change, and
 never delete the queues.
 
-The dedicated source has no backlog alert in this change; only its DLQ is watched. Staging DLQs
-are not watched, as for the shared queue.
+The dedicated source has no backlog alert in this change; only its DLQ is watched.
 
 ## Exa usage rollout
 
@@ -1366,7 +1333,6 @@ pnpm --filter cloudflare-usage-ingest lint
 pnpm --filter cloudflare-usage-ingest test:queues
 pnpm --filter cloudflare-usage-ingest test
 pnpm --filter cloudflare-usage-ingest exec wrangler deploy --dry-run
-pnpm --filter cloudflare-usage-ingest exec wrangler deploy --dry-run --env staging --experimental-provision=false
 ```
 
 The dry runs build and show bindings without creating queues or deploying a Worker.
@@ -1374,8 +1340,8 @@ The dry runs build and show bindings without creating queues or deploying a Work
 For local HTTP testing, put a synthetic `USAGE_INGEST_PUBLISH_SECRET` in this
 service's ignored `.dev.vars`, then run `pnpm --filter cloudflare-usage-ingest dev`.
 The queue is simulated locally and delivered to the shipped `queue()` handler in
-the same Worker. Runtime tests cover HTTP publishing, missing-configuration retries, and processing
-in both environments.
+the same Worker. Runtime tests cover HTTP publishing, missing-configuration retries, and
+processing.
 
 ## Direct usage writer
 
@@ -1385,17 +1351,8 @@ retains the internal key, optional Vercel protection bypass, stable usage identi
 Direct writer transport and completion diagnostics remain in place; the native retry policy is described above.
 
 The retired Frankfurt relay source, service binding, diagnostics and deployment
-step have been removed. The existing private `usage-writer-relay-staging` Worker
-may remain deployed and unused. Deleting that live resource is optional later
-administrative cleanup, separate from this change.
-
-Both manual and changed-worker deployment paths keep the existing EU queue
-preparation before consumer upload. When the current workflow selects an older
-staging source that still requires `USAGE_WRITER_RELAY`, it fails before queue
-preparation or upload. To deploy such a source, use its historical workflow with
-relay support or choose a direct-writer revision; this workflow provides no relay
-fallback. Reverting this cleanup restores the optional relay implementation and
-workflow support, but does not itself rebind the relay in staging.
+step have been removed. The current workflow provides no relay fallback: a source that still
+requires `USAGE_WRITER_RELAY` fails before queue preparation or upload.
 
 Local workerd/Queue/loopback HTTP tests cover direct publishing and consumption,
 writer credentials and stable identity, ACK after writer completion, duplicate
@@ -1457,8 +1414,7 @@ unchanged. Authentication, body reads and schema and size checks run first, as b
 | `USAGE_INGEST_HEDGE_DELAY_MS` | Whole milliseconds, clamped to 250–10000 | `1000` when missing or not a whole number |
 | `USAGE_INGEST_HEDGE_PERCENT` | Whole number 0–100; only read when the mode is `on` | `100` when missing or invalid |
 
-Production config sets `on`, delay 1000 and percent 100. Staging sets `on`, delay
-1000 and percent 100.
+Production config sets `on`, delay 1000 and percent 100.
 
 - `off`, or an event that is not eligible: the single-queue path and its logs, unchanged.
 - An event is eligible when the value (0–15) of the last hex digit of its usage ID is
@@ -1489,7 +1445,7 @@ never change the response.
 
 ### Queues, consumer and data location
 
-The hedge target is the old global (non-EU) pair of each environment. EU
+The hedge target is the old global (non-EU) pair. EU
 jurisdiction was a latency experiment, not a residency requirement, so hedged copies
 stored outside the EU jurisdiction are accepted. Cloudflare requires a DLQ to share
 its source queue's [jurisdiction](https://developers.cloudflare.com/queues/configuration/data-location/#dead-letter-queues),
@@ -1497,17 +1453,16 @@ so the hedge consumer dead-letters into the global DLQ, which queue preparation 
 at maximum [retention](#retention). Dead-letter alerting must cover
 `usage-ingest-processing-dlq` as well as the EU DLQ.
 
-The hedge consumer stays attached whatever the mode, with production and
-staging batch 1, timeout 0, 20 retries, retry delay 60 and `max_concurrency` 25. The
+The hedge consumer stays attached whatever the mode, with batch 1, timeout 0, 20 retries,
+retry delay 60 and `max_concurrency` 25. The
 consumer handler is queue-agnostic and logs `batch.queue`. So:
 
 - Turning the hedge off stops new hedge sends; copies already in the hedge queue keep
   draining.
 - Turning it on needs nothing else.
 - Capacity: the hedge consumer adds up to 25 invocations × one message = 25 writer
-  calls, so the shared plus hedge subtotal is 475 instead of 450 in production (425
-  instead of 400 in staging) while hedged copies are being consumed. With the dedicated
-  tagged consumer, the full configured ceiling is 525 in production and 435 in staging;
+  calls, so the shared plus hedge subtotal is 475 instead of 450 while hedged copies are
+  being consumed. With the dedicated tagged consumer, the full configured ceiling is 525;
   see [Queue policy](#queue-policy). Writer admission is unchanged.
 
 A hedged event can be accepted by both queues. Duplicate deliveries of one LLM usage
@@ -1520,9 +1475,8 @@ completions rise by roughly the hedged share.
 ### Global single-message batch experiment
 
 Historical: this experiment moved the global hedge consumers to
-`max_batch_size: 1`: production `usage-ingest-processing` from 6, staging
-`usage-ingest-processing-staging` from 2. It did not change the main EU batches (6 in
-production, 2 in staging). The dedicated tagged consumers also use batch 1, set
+`max_batch_size: 1`: production `usage-ingest-processing` from 6. It did not change the main
+EU batch of 6. The dedicated tagged consumers also use batch 1, set
 separately. All caps, fill timeouts,
 retry settings, source parallelism, hedge selection/delay, logs and traces stay fixed.
 
@@ -1531,13 +1485,12 @@ Shorter batches may allow faster scaling decisions; this is a hypothesis, not a
 proven cold-start fix or production benefit, and lower lag is not guaranteed.
 Each global invocation can use only one processing slot despite parallelism 2.
 At the configured cap of 25 invocations, the maximum messages held in delivered
-hedge batches falls from 150 to 25 in production (25 × batch 6→1), and from 50
-to 25 in staging (25 × batch 2→1). These are bounds, not observed occupancy.
+hedge batches falls from 150 to 25 (25 × batch 6→1). These are bounds, not observed occupancy.
 This can reduce throughput, increase invocation cost and increase retry pressure.
 It does not force a warm Worker or provide minimum concurrency.
 
 For a separately authorized rollout, first retain a baseline and then verify the
-executing deployment and actual consumer settings in each environment. Compare
+executing deployment and actual consumer settings. Compare
 matched traffic, stall windows and mature completion cutoffs before/after: LLM
 completion-age tails (including fast requests that never hedge; at percent 100 there
 is no simultaneous control arm, see [Measuring](#measuring)), global handler-entry age, native consumer concurrency, backlog/lag,
@@ -1547,7 +1500,7 @@ Treat sustained global hedge queue depth or oldest-message age growth under
 matched traffic, or failure to drain after a stall, as a rollback trigger; assess
 it alongside writer rejection/retry pressure and assigned completion-age tails.
 No new telemetry is needed. Roll back in a future small PR by restoring only the
-production global batch 1→6 (staging global 1→2 to restore its baseline), leaving
+production global batch 1→6, leaving
 EU and the hedge protocol/settings intact; verify readback and recovery afterward.
 
 ### Flipping the toggle
@@ -1676,7 +1629,7 @@ itself perform a deployment or a production experiment. Existing
 `retry_delay_seconds`, `admission_reason` and `delivery_attempts` identify affected
 retries without adding all-request events. Keep publisher timeouts at 20/5/40/4,
 batch6/parallelism2/cap225 in production, admission wait250ms, writer pool, shared
-limits, source retention and DLQ policy fixed. Staging keeps its existing capacity.
+limits, source retention and DLQ policy fixed.
 The LLM direct lane remains parked.
 
 Before measurement, choose matched accepted-volume and usage-kind/producer-region

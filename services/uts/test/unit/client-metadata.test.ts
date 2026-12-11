@@ -43,6 +43,7 @@ describe('client id URL guard', () => {
   it('accepts an HTTPS URL with a path on a public domain name', () => {
     expect(clientIdUrlProblem(CLIENT_ID)).toBeNull();
     expect(clientIdUrlProblem('https://mcp.example.org/.well-known/client')).toBeNull();
+    expect(clientIdUrlProblem('https://kilo.ai.example.net/client.json')).toBeNull();
   });
 
   it.each([
@@ -65,6 +66,12 @@ describe('client id URL guard', () => {
     ['https://db.internal/client.json', 'names a private host'],
     ['https://app.localhost/client.json', 'names a private host'],
     ['https://router.home.arpa/client.json', 'names a private host'],
+    ['https://kiloapps.io/client.json', 'names a Kilo host'],
+    ['https://uts.kiloapps.io/client.json', 'names a Kilo host'],
+    ['https://kilo.ai/client.json', 'names a Kilo host'],
+    ['https://app.kilo.ai/client.json', 'names a Kilo host'],
+    ['https://kilocode.ai/client.json', 'names a Kilo host'],
+    ['https://app.kilocode.ai/client.json', 'names a Kilo host'],
     ['not a url', 'not a URL'],
     [`https://client.example.com/${'a'.repeat(2048)}`, 'too long'],
   ])('refuses %s: %s', (clientId, problem) => {
@@ -247,22 +254,22 @@ describe('metadata fetch', () => {
 describe('the isolate fetch budget', () => {
   it('takes every fetch of a window up to its limit, then names the wait to the reset', () => {
     const budget = clientMetadataFetchBudget(2, 60_000);
-    expect(budget.take(1_000)).toEqual({ status: 'taken' });
-    expect(budget.take(1_001)).toEqual({ status: 'taken' });
-    expect(budget.take(1_002)).toEqual({ status: 'spent', retryAfterSeconds: 60 });
-    expect(budget.take(60_998)).toEqual({ status: 'spent', retryAfterSeconds: 1 });
-    expect(budget.take(61_000)).toEqual({ status: 'taken' });
-    expect(budget.take(61_001)).toEqual({ status: 'taken' });
-    expect(budget.take(61_002)).toEqual({ status: 'spent', retryAfterSeconds: 60 });
+    expect(budget.take(1_000, false)).toEqual({ status: 'taken' });
+    expect(budget.take(1_001, false)).toEqual({ status: 'taken' });
+    expect(budget.take(1_002, false)).toEqual({ status: 'spent', retryAfterSeconds: 60 });
+    expect(budget.take(60_998, false)).toEqual({ status: 'spent', retryAfterSeconds: 1 });
+    expect(budget.take(61_000, false)).toEqual({ status: 'taken' });
+    expect(budget.take(61_001, false)).toEqual({ status: 'taken' });
+    expect(budget.take(61_002, false)).toEqual({ status: 'spent', retryAfterSeconds: 60 });
   });
 
   it('peeks without counting, so a refused peek leaves every take of the window', () => {
     const budget = clientMetadataFetchBudget(1, 60_000);
-    expect(budget.peek(1_000)).toEqual({ status: 'available' });
-    expect(budget.peek(1_001)).toEqual({ status: 'available' });
-    expect(budget.take(1_002)).toEqual({ status: 'taken' });
-    expect(budget.peek(1_003)).toEqual({ status: 'spent', retryAfterSeconds: 60 });
-    expect(budget.peek(61_002)).toEqual({ status: 'available' });
-    expect(budget.take(61_002)).toEqual({ status: 'taken' });
+    expect(budget.peek(1_000, false)).toEqual({ status: 'available' });
+    expect(budget.peek(1_001, false)).toEqual({ status: 'available' });
+    expect(budget.take(1_002, false)).toEqual({ status: 'taken' });
+    expect(budget.peek(1_003, false)).toEqual({ status: 'spent', retryAfterSeconds: 60 });
+    expect(budget.peek(61_002, false)).toEqual({ status: 'available' });
+    expect(budget.take(61_002, false)).toEqual({ status: 'taken' });
   });
 });

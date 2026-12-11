@@ -2,7 +2,8 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import { hasUtsBrowserCookie } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { utsStartPath } from '@/lib/auth/uts-start-path';
@@ -52,8 +53,8 @@ function signUpRetryPath(params: NextAppSearchParams): string {
  * `/api/auth/uts/start` for a PKCE authorization flow; otherwise the NextAuth form stays. A browser
  * bound to the UTS family renders the UTS entry, and a live session redirects into the app (no
  * cookie is changed by this GET; the next sign-in rotates the dead handle and retires it on
- * publication). An arrival from another site gets an app-origin Continue action. A UTS error is
- * shown with a retry.
+ * publication). Every other arrival redirects straight to the start route, which owns the single
+ * Continue page an untrusted cross-site arrival needs. A UTS error is shown with a retry.
  * `?signup=true` hands a fresh request to the account-creation entry, so an explicit sign-up
  * reaches the same UTS create flow as `/users/sign_up` and keeps the NextAuth create form as the
  * fallback. An error bounce keeps the specific error guidance and offers the sign-up again.
@@ -67,10 +68,10 @@ export default async function SignInPage({
   const localSignOut = params[SIGN_OUT_SCOPE_PARAM] === LOCAL_SIGN_OUT_SCOPE;
   const headersList = await headers();
   const cookieHeader = headersList.get('cookie');
-  const entry = await utsSignInEntry(cookieHeader, params.uts === '1');
+  const surface = servesUtsBrowserSignIn();
   if (params.signup === 'true') {
     // The rollback surface keeps NextAuth's own create form and inline error recovery.
-    if (entry.surface === 'nextauth') return NextAuthSignInPage({ searchParams });
+    if (!surface) return NextAuthSignInPage({ searchParams });
     if (params.error === undefined) return SignUpPage({ searchParams });
     const error = typeof params.error === 'string' ? params.error : 'SIGN-IN-UNFINISHED';
     const stepUpMethods = params[SIGNUP_STEP_UP_METHODS_PARAM];
@@ -94,7 +95,7 @@ export default async function SignInPage({
       </AuthPageLayout>
     );
   }
-  if (entry.surface === 'nextauth') {
+  if (!surface) {
     const nextAuthPage = await NextAuthSignInPage({ searchParams });
     // The rollback surface renders NextAuth's own form; the notice sits above it, outside its
     // layout, so the form itself is unchanged.
@@ -108,11 +109,12 @@ export default async function SignInPage({
     );
   }
 
-  // The family binding chooses the UTS surface; only the live read may redirect a signed-in
-  // browser into the app. A bound but dead handle renders the UTS entry below: the next sign-in
-  // rotates it, and the previous handle is retired by the authority publication on success. No
-  // GET clears a cookie. An explicit reauth or the `?uts=1` opt-in skips the redirect.
-  if (entry.alreadySignedIn && params.reauth === undefined && params.uts !== '1') {
+  // Only a browser that carries a UTS cookie can name a session, so only it pays for the read.
+  // A live session returns to the app; an explicit reauth or the `?uts=1` opt-in skips the
+  // redirect. A bound but dead handle renders the UTS entry below: the next sign-in rotates it,
+  // and the previous handle is retired by the authority publication on success. No GET clears a
+  // cookie.
+  if (hasUtsBrowserCookie(cookieHeader) && params.reauth === undefined && params.uts !== '1') {
     const state = await getBrowserSessionState();
     if (state.status === 'signed_in') redirect(getSignInCallbackUrl(params));
   }
@@ -226,29 +228,6 @@ export default async function SignInPage({
     );
   }
 
-  // The start route admits only app-origin, direct and same-origin submissions. A cross-site
-  // navigation keeps its `Sec-Fetch-Site` through the redirect to the start route, so an arrival
-  // from another site starts from this page's own Continue link instead.
-  const fetchSite = headersList.get('sec-fetch-site');
-  if (fetchSite !== null && fetchSite !== 'same-origin' && fetchSite !== 'none') {
-    return (
-      <AuthPageLayout>
-        <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">
-          {localSignOut && <LocalSignOutNotice />}
-          <h1 className="text-foreground mb-2 text-3xl font-bold tracking-tight">
-            Sign in to Kilo.
-          </h1>
-          <p className="text-muted-foreground mb-6 text-sm">Finish signing in from this page.</p>
-          <Button asChild>
-            <Link href={startPath}>Continue to Kilo</Link>
-          </Button>
-        </div>
-      </AuthPageLayout>
-    );
-  }
-
-  // A browser-local sign-out has no session to redirect: it shows what was not confirmed, then
-  // starts the fresh sign-in from this page's own Continue action.
   if (localSignOut) {
     return (
       <AuthPageLayout>
@@ -258,9 +237,14 @@ export default async function SignInPage({
             Sign in to Kilo.
           </h1>
           <p className="text-muted-foreground mb-6 text-sm">Continue to sign in again.</p>
-          <Button asChild>
-            <Link href={startPath}>Continue to Kilo</Link>
-          </Button>
+          <div className="flex flex-col items-center gap-3">
+            <Button asChild>
+              <Link href={startPath}>Continue to Kilo</Link>
+            </Button>
+            <Link className="underline" href="/">
+              Return to Kilo
+            </Link>
+          </div>
         </div>
       </AuthPageLayout>
     );

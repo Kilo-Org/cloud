@@ -1,5 +1,4 @@
 import {
-  AudienceSchema,
   CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS,
   CLOUDFLARE_DEPLOY_MIN_TTL_SECONDS,
   CloudflareDeployScriptSchema,
@@ -15,6 +14,7 @@ import {
   STS_SCOPE_REGISTRY,
   ScopeSchema,
   SecretNameSchema,
+  STS_ENVIRONMENTS,
   StsEnvironmentSchema,
   WorkloadNameSchema,
   isDbOperatorLeaseTarget,
@@ -25,7 +25,6 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
-  CLOUDFLARE_ACCOUNT_SHARED_ACROSS_ENVIRONMENTS,
   CLOUDFLARE_DEPLOY_PINS,
   CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
   type CloudflareDeployPins,
@@ -237,16 +236,11 @@ export function bundleFolder(policy: Policy): { root: '/ci' | '/workloads'; path
 }
 
 /**
- * The Vercel environments a policy may list. `development` is not one: its tokens come from a
- * person's `vercel env pull` or `vercel dev`, not from a deployment. Any other `environment` claim
- * is a custom environment's slug, listed by its id.
+ * The Vercel environment a policy may list: production only. `development` tokens come from a
+ * person's `vercel env pull` or `vercel dev`, not from a deployment, and any pull request builds a
+ * preview deployment, so neither binds an identity.
  */
-const VERCEL_STANDARD_ENVIRONMENTS = ['production', 'preview'] as const;
-
-const VercelEnvironmentSchema = z.union([
-  z.enum(VERCEL_STANDARD_ENVIRONMENTS),
-  z.strictObject({ customEnvironmentId: StableIdSchema }),
-]);
+const VercelEnvironmentSchema = z.literal('production');
 
 export type VercelEnvironment = z.infer<typeof VercelEnvironmentSchema>;
 
@@ -256,8 +250,8 @@ export const VERCEL_ISSUER_PREFIX = 'https://oidc.vercel.com/';
  * Vercel function tokens after the custom-audience exchange (https://vercel.com/docs/oidc/reference).
  * The issuer is the team slug form `https://oidc.vercel.com/<teamSlug>`, the form the proof run
  * recorded on exchanged function tokens; the team id form is refused. The stable `owner_id`,
- * `project_id` and `environment` (or `custom_environment_id`) claims bind the identity;
- * `projectName` is for people reading the policy and never authorizes.
+ * `project_id` and `environment` claims bind the identity; `projectName` is for people reading the
+ * policy and never authorizes.
  */
 export const VercelIdentitySchema = z.strictObject({
   kind: z.literal('vercel-oidc'),
@@ -265,25 +259,25 @@ export const VercelIdentitySchema = z.strictObject({
   teamId: z.string().regex(/^team_[A-Za-z0-9]{1,64}$/),
   projectId: z.string().regex(/^prj_[A-Za-z0-9]{1,64}$/),
   projectName: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,99}$/),
-  environments: z.array(VercelEnvironmentSchema).min(1).max(32),
+  environments: z.tuple([VercelEnvironmentSchema]),
 });
 
-/** Selects the STS instance, not the grants a Vercel deployment may use. */
-export function vercelStsEnvironments(environment: VercelEnvironment): readonly StsEnvironment[] {
-  return environment === 'production' ? ['production'] : ['staging'];
-}
-
-export function vercelEnvironmentKey(environment: VercelEnvironment): string {
-  return typeof environment === 'string'
-    ? environment
-    : `custom:${environment.customEnvironmentId}`;
-}
+const GcpIdentitySchema = z.strictObject({
+  kind: z.literal('gcp-oidc'),
+  serviceAccountEmail: z
+    .email()
+    .max(254)
+    .regex(/^[a-z0-9._-]+@[a-z0-9.-]+\.gserviceaccount\.com$/),
+  // IAM uniqueIds exceed the integer precision of YAML numbers. Require canonical decimal text.
+  subject: z.string().regex(/^[1-9][0-9]{0,31}$/),
+});
 
 export const PolicyIdentitySchema = z.discriminatedUnion('kind', [
   WorkerBindingIdentitySchema,
   FlyIdentitySchema,
   GithubIdentitySchema,
   VercelIdentitySchema,
+  GcpIdentitySchema,
 ]);
 
 function hasDuplicates(values: readonly string[]): boolean {
@@ -738,121 +732,73 @@ export function dbMigrationLeaseGrant(policy: Policy): DbMigrationLeaseGrant | u
 
 export type SecretAliases = Readonly<Record<string, string>>;
 
-/** Grants for one STS environment or one non-production Vercel target. */
-const EnvironmentGrantsSchema = z.strictObject({
-  audiences: z.array(AudienceSchema.max(63)).max(64).default([]),
-  scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-  secrets: z.array(SecretNameSchema).max(256).default([]),
-  /**
-   * Dynamic grants for this exact environment or Vercel target. Only an installation-token grant
-   * may sit here: the deploy-token capacity check reads the base policy, and a Vercel deployment
-   * holds no deploy or migration grant.
-   */
-  dynamic: z
-    .array(GithubAppTokenGrantSchema)
-    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
-    .default([]),
-  aliases: z.record(SecretNameSchema, SecretNameSchema).optional(),
-});
+/** The audiences a scope list grants: each scope's audience, once, in first-use order. */
+function audiencesOf(scopes: readonly string[]): string[] {
+  return [...new Set(scopes.map(scopeAudience))];
+}
 
-export const PolicySchema = z.strictObject({
-  workload: WorkloadNameSchema,
-  environments: z.array(StsEnvironmentSchema).min(1).max(2),
-  identity: PolicyIdentitySchema,
-  secrets: z.array(SecretNameSchema).max(256),
-  localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
-  /** Services this workload may mint a token for; empty mints nothing (default deny). */
-  audiences: z.array(AudienceSchema.max(63)).max(64).default([]),
-  /** Scopes it may hold, each from `STS_SCOPE_REGISTRY` and under one of `audiences`. */
-  scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-  /** CI deploy and migration-lease grants it may request, one entry per grant; empty requests none. */
-  dynamic: z
-    .array(DynamicGrantSchema)
-    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
-    .default([]),
-  environmentGrants: z
-    .partialRecord(
-      z.string().regex(/^(?:production|staging|preview|custom:[A-Za-z0-9_-]{1,64})$/),
-      EnvironmentGrantsSchema
-    )
-    .default({}),
-});
+/** Grants for one STS environment. */
+const EnvironmentGrantsSchema = z
+  .strictObject({
+    scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
+    secrets: z.array(SecretNameSchema).max(256).default([]),
+    /**
+     * Dynamic grants for this exact environment. Only an installation-token grant may sit here:
+     * the deploy-token capacity check reads the base policy.
+     */
+    dynamic: z
+      .array(GithubAppTokenGrantSchema)
+      .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
+      .default([]),
+    aliases: z.record(SecretNameSchema, SecretNameSchema).optional(),
+  })
+  .transform(grants => ({
+    audiences: audiencesOf(grants.scopes),
+    scopes: grants.scopes,
+    secrets: grants.secrets,
+    dynamic: grants.dynamic,
+    aliases: grants.aliases,
+  }));
+
+export const PolicySchema = z
+  .strictObject({
+    workload: WorkloadNameSchema,
+    environments: z.array(StsEnvironmentSchema).min(1).max(2),
+    identity: PolicyIdentitySchema,
+    secrets: z.array(SecretNameSchema).max(256),
+    localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
+    /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
+    scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
+    /** CI deploy and migration-lease grants it may request, one entry per grant; empty requests none. */
+    dynamic: z
+      .array(DynamicGrantSchema)
+      .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
+      .default([]),
+    environmentGrants: z.partialRecord(StsEnvironmentSchema, EnvironmentGrantsSchema).default({}),
+  })
+  .transform(policy => ({
+    workload: policy.workload,
+    environments: policy.environments,
+    identity: policy.identity,
+    secrets: policy.secrets,
+    localOnlySecrets: policy.localOnlySecrets,
+    audiences: audiencesOf(policy.scopes),
+    scopes: policy.scopes,
+    dynamic: policy.dynamic,
+    environmentGrants: policy.environmentGrants,
+  }));
 
 export type Policy = z.infer<typeof PolicySchema> & { aliases?: SecretAliases };
 export type PolicyIdentity = z.infer<typeof PolicyIdentitySchema>;
 
-/**
- * A workload name reserved for a later policy: no environment, identity or grant, so STS serves,
- * admits, bundles, audits and hashes nothing for it, exactly as for a name with no file. The
- * workload's own change replaces `registered` and the empty `secrets` with a policy, which then
- * passes every policy and binding check.
- */
-export const RegistrationSchema = z.strictObject({
-  workload: WorkloadNameSchema,
-  registered: z.literal(true),
-  secrets: z.tuple([]),
-});
-
-/** A file that sets `registered` at all is read as a registration, never as a policy. */
-export function isRegistrationDocument(document: unknown): boolean {
-  return typeof document === 'object' && document !== null && Object.hasOwn(document, 'registered');
-}
-
-/** With no Vercel target, staging's refresher and snapshot see the union of its target grants. */
-export function effectivePolicy(
-  policy: Policy,
-  environment: StsEnvironment,
-  vercelTarget?: string
-): Policy {
+/** The policy as STS applies it in one environment: the base grants plus that environment's. */
+export function effectivePolicy(policy: Policy, environment: StsEnvironment): Policy {
   const { environmentGrants } = policy;
-  if (
-    environment === 'staging' &&
-    policy.identity.kind === 'vercel-oidc' &&
-    policy.environments.includes(environment)
-  ) {
-    if (vercelTarget !== undefined) {
-      const grant = environmentGrants[vercelTarget];
-      return {
-        ...policy,
-        audiences: grant?.audiences ?? [],
-        scopes: grant?.scopes ?? [],
-        secrets: grant?.secrets ?? [],
-        dynamic: grant?.dynamic ?? [],
-        localOnlySecrets: policy.localOnlySecrets?.filter(name => grant?.secrets.includes(name)),
-        ...(grant?.aliases === undefined ? {} : { aliases: grant.aliases }),
-        environmentGrants: {},
-      };
-    }
-    const grants = Object.entries(environmentGrants).flatMap(([key, grant]) =>
-      key !== 'production' && grant !== undefined ? [grant] : []
-    );
-    const aliases = Object.fromEntries(
-      grants.flatMap(grant => Object.entries(grant.aliases ?? {}))
-    );
-    // Two targets may list the same grant; the union holds it once.
-    const dynamic = [
-      ...new Map(
-        grants.flatMap(grant => grant.dynamic).map(entry => [JSON.stringify(entry), entry])
-      ).values(),
-    ];
-    return {
-      ...policy,
-      audiences: [...new Set(grants.flatMap(grant => grant.audiences))],
-      scopes: [...new Set(grants.flatMap(grant => grant.scopes))],
-      secrets: [...new Set(grants.flatMap(grant => grant.secrets))],
-      dynamic,
-      localOnlySecrets: policy.localOnlySecrets?.filter(name =>
-        grants.some(grant => grant.secrets.includes(name))
-      ),
-      ...(Object.keys(aliases).length === 0 ? {} : { aliases }),
-      environmentGrants: {},
-    };
-  }
   if (Object.keys(environmentGrants).length === 0) return policy;
   const extra = environmentGrants[environment];
   return {
     ...policy,
-    audiences: [...policy.audiences, ...(extra?.audiences ?? [])],
+    audiences: [...new Set([...policy.audiences, ...(extra?.audiences ?? [])])],
     scopes: [...policy.scopes, ...(extra?.scopes ?? [])],
     secrets: [...policy.secrets, ...(extra?.secrets ?? [])],
     dynamic: [...policy.dynamic, ...(extra?.dynamic ?? [])],
@@ -1204,11 +1150,9 @@ function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant):
 }
 
 /**
- * A Cloudflare deploy-token grant serves only a GitHub job bound to a protected GitHub environment.
- * While staging and production share one Cloudflare account
- * (`CLOUDFLARE_ACCOUNT_SHARED_ACROSS_ENVIRONMENTS`), a staging token reaches production Workers, so
- * every such grant, in every environment, accepts `refs/heads/main` alone. Every group must be one
- * of `pins.allowedGroups` with the same scope, and none may administer tokens or members, by its
+ * A Cloudflare deploy-token grant serves only a GitHub job bound to a protected GitHub environment
+ * that runs on `refs/heads/main` alone: a deploy token reaches production Workers. Every group must
+ * be one of `pins.allowedGroups` with the same scope, and none may administer tokens or members, by its
  * declared name or by an id in `pins.forbiddenGroupIds`. Every zone must be in
  * `pins.allowedZones` of every environment the policy grants; every zone-scoped group needs a zone,
  * and every zone a zone-scoped group.
@@ -1228,12 +1172,9 @@ function cloudflareDeployProblems(
         `a github-oidc policy with dynamic ${CLOUDFLARE_DEPLOY_GRANT} must bind identity.environment`
       );
     }
-    if (
-      CLOUDFLARE_ACCOUNT_SHARED_ACROSS_ENVIRONMENTS &&
-      identity.refs.some(ref => ref !== GITHUB_PRODUCTION_REF)
-    ) {
+    if (identity.refs.some(ref => ref !== GITHUB_PRODUCTION_REF)) {
       problems.push(
-        `a github-oidc policy with dynamic ${CLOUDFLARE_DEPLOY_GRANT} accepts only ${GITHUB_PRODUCTION_REF}: staging and production share one Cloudflare account`
+        `a github-oidc policy with dynamic ${CLOUDFLARE_DEPLOY_GRANT} accepts only ${GITHUB_PRODUCTION_REF}`
       );
     }
   }
@@ -1369,13 +1310,13 @@ function cloudflareDeployProblems(
 }
 
 /**
- * Token grants: every scope registered and under a listed audience, every audience used. A
- * reserved scope (`STS_RESERVED_SCOPES`, today the canary's denied probe) and its audience are
- * refused whatever the registry says, so STS denies every request for one.
+ * Token grants: every scope registered. Audiences derive from the scopes at parse time, so no
+ * scope can sit outside a listed audience and no audience can lack a scope. A reserved scope
+ * (`STS_RESERVED_SCOPES`, today the canary's denied probe) and its audience are refused whatever
+ * the registry says, so STS denies every request for one.
  */
 function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
   const problems: string[] = [];
-  if (hasDuplicates(policy.audiences)) problems.push('audiences contains a duplicate');
   if (hasDuplicates(policy.scopes)) problems.push('scopes contains a duplicate');
   for (const scope of policy.scopes) {
     const audience = scopeAudience(scope);
@@ -1385,11 +1326,6 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
     if (!isRegisteredStsScope(audience, scope, registry)) {
       problems.push(`scope ${scope} is not in STS_SCOPE_REGISTRY`);
     }
-    if (!policy.audiences.includes(audience)) {
-      problems.push(
-        `scope ${scope} belongs to audience ${audience}, which audiences does not list`
-      );
-    }
   }
   for (const audience of policy.audiences) {
     if (STS_RESERVED_SCOPES.some(scope => scopeAudience(scope) === audience)) {
@@ -1397,9 +1333,6 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
     }
     if (audience === policy.workload) {
       problems.push(`audience ${audience} is the workload itself`);
-    }
-    if (!policy.scopes.some(scope => scopeAudience(scope) === audience)) {
-      problems.push(`audience ${audience} has no scope`);
     }
   }
   return problems;
@@ -1593,45 +1526,22 @@ export function policyFileProblems(
   pins: CloudflareDeployPins = CLOUDFLARE_DEPLOY_PINS
 ): string[] {
   const problems = appliedPolicyProblems(policy, registry, pins);
-  const vercelTargets =
-    policy.identity.kind === 'vercel-oidc'
-      ? policy.identity.environments.map(vercelEnvironmentKey)
-      : null;
-  const stagingAliases = new Map<string, string>();
-  if (vercelTargets !== null) {
-    // Any pull request builds a preview deployment, so its identity must never hold an
-    // installation token: only the production target grants one.
+  if (policy.identity.kind === 'vercel-oidc') {
+    // A Vercel installation token sits in environmentGrants.production, never in the base grants
+    // a local run would also serve.
     if (policy.dynamic.some(entry => entry.grant === GITHUB_APP_TOKEN_GRANT)) {
       problems.push(
         `a vercel-oidc policy grants dynamic ${GITHUB_APP_TOKEN_GRANT} only in environmentGrants.production`
       );
     }
-    for (const [key, grants] of Object.entries(policy.environmentGrants)) {
-      if (
-        key !== 'production' &&
-        grants !== undefined &&
-        grants.dynamic.some(entry => entry.grant === GITHUB_APP_TOKEN_GRANT)
-      ) {
-        problems.push(
-          `environmentGrants.${key}: a vercel-oidc policy grants dynamic ${GITHUB_APP_TOKEN_GRANT} only in production`
-        );
-      }
-    }
   }
-  for (const [key, grants] of Object.entries(policy.environmentGrants)) {
+  for (const environment of STS_ENVIRONMENTS) {
+    const grants = policy.environmentGrants[environment];
     if (grants === undefined) continue;
-    if (key === 'staging' && vercelTargets !== null) {
-      problems.push('Vercel staging grants must name an exact deployment target');
-      continue;
-    }
-    const target = key !== 'production' && key !== 'staging' ? key : undefined;
-    const environment = key === 'production' ? 'production' : 'staging';
-    if (target !== undefined && !vercelTargets?.includes(target)) {
-      problems.push(`environmentGrants.${key} does not name a listed Vercel target`);
-      continue;
-    }
     if (!policy.environments.includes(environment)) {
-      problems.push(`environmentGrants.${key} names an environment the policy does not list`);
+      problems.push(
+        `environmentGrants.${environment} names an environment the policy does not list`
+      );
     }
     if (
       grants.audiences.length +
@@ -1641,23 +1551,14 @@ export function policyFileProblems(
         0 &&
       Object.keys(grants.aliases ?? {}).length === 0
     ) {
-      problems.push(`environmentGrants.${key} grants nothing`);
-    }
-    if (target !== undefined) {
-      for (const [name, destination] of Object.entries(grants.aliases ?? {})) {
-        const other = stagingAliases.get(name);
-        if (other !== undefined && other !== destination) {
-          problems.push(`Vercel staging targets disagree on alias ${name}`);
-        }
-        stagingAliases.set(name, destination);
-      }
+      problems.push(`environmentGrants.${environment} grants nothing`);
     }
     for (const problem of appliedPolicyProblems(
-      effectivePolicy(policy, environment, target),
+      effectivePolicy(policy, environment),
       registry,
       pins
     )) {
-      if (!problems.includes(problem)) problems.push(`${key}: ${problem}`);
+      if (!problems.includes(problem)) problems.push(`${environment}: ${problem}`);
     }
   }
   return problems;
@@ -1710,24 +1611,11 @@ function appliedPolicyProblems(
     // `/workloads` while its workload keeps its name.
     problems.push(`only a github-oidc workload is named ${GITHUB_WORKLOAD_PREFIX}<job>`);
   }
-  if (policy.identity.kind === 'vercel-oidc') {
-    const sources = policy.identity.environments;
-    if (hasDuplicates(sources.map(vercelEnvironmentKey))) {
-      problems.push('identity.environments contains a duplicate');
-    }
-    for (const source of sources) {
-      const readable = vercelStsEnvironments(source);
-      if (!readable.some(target => policy.environments.includes(target))) {
-        problems.push(
-          `Vercel environment ${vercelEnvironmentKey(source)} may only read ${readable.join(' or ')}, which the policy does not grant`
-        );
-      }
-    }
-    for (const target of policy.environments) {
-      if (!sources.some(source => vercelStsEnvironments(source).includes(target))) {
-        problems.push(`no listed Vercel environment may read ${target}`);
-      }
-    }
+  if (
+    policy.identity.kind === 'vercel-oidc' &&
+    (policy.environments.length !== 1 || policy.environments[0] !== 'production')
+  ) {
+    problems.push('a vercel-oidc policy is served in production only');
   }
   return problems;
 }

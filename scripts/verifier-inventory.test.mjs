@@ -174,6 +174,11 @@ const SURFACES = [
     evidence: [['services/user-data-export/src/index.ts', 'helper-call']],
   },
   {
+    entry: 'services/internal-read-proxy',
+    dir: 'services/internal-read-proxy',
+    evidence: [['services/internal-read-proxy/src/auth.ts', 'verify-library']],
+  },
+  {
     entry: 'services/usage-ingest',
     dir: 'services/usage-ingest',
     evidence: [['services/usage-ingest/src/publish-auth.ts', 'primitive']],
@@ -316,10 +321,6 @@ const EXCEPTIONS = {
     reason: `${sharedWeb}: the extracted production-only STS route verifier shared by the Auto Routing and Benchmark gateway routes`,
     signals: { 'verify-library': 1 },
     pins: ['export function productionStsRoute(', "'@kilocode/verify'"],
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-usage-receipts.ts': {
-    reason: sharedWeb,
-    signals: { primitive: 1 },
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/bot-catalog-auth.ts': {
     reason: `${sharedWeb}: admits the exact bots at their respective catalog scopes`,
@@ -632,11 +633,17 @@ const EXCEPTIONS = {
       "{ name: 'ECDSA', hash: 'SHA-256' }, key, raw, nonce",
     ],
   },
+  'services/uts/src/signin/device/continuation.ts': {
+    reason:
+      'UTS, the issuer: verifies the HMAC-SHA-256 tag on its own HttpOnly typed device continuation cookie so a typed code stays bound to one account and pending row across SSO; not a Kilo API credential accepted by a phase 4 verifier',
+    signals: { primitive: 1 },
+    pins: ['timingSafeEqual(actual, Buffer.from(expected))'],
+  },
   'services/uts/src/signin/device/verification.ts': {
     reason:
       'UTS, the issuer: the device approval page compares a session-bound page binding MAC it minted itself to hold the user code to one device code; not a Kilo API credential accepted by a phase 4 verifier',
     signals: { primitive: 1 },
-    pins: ['timingSafeEqual(encoder.encode(consent.binding), encoder.encode(expected))'],
+    pins: ['timingSafeEqual(actualBytes, expectedBytes)'],
   },
   'services/uts-feed/src/https-auth.ts': {
     reason:

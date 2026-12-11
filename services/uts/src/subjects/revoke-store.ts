@@ -23,7 +23,7 @@ import {
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../db/schema';
-import { endGrant } from '../grants/end';
+import { type FeedMode, endGrant } from '../grants/end';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
@@ -209,7 +209,8 @@ export async function revokeEverything(
   subject: string,
   reason: Reason,
   keepMinutes: number,
-  context: { environment: string; auditPats?: boolean; botKeyReason?: string }
+  context: { environment: string; auditPats?: boolean; botKeyReason?: string },
+  feedMode: FeedMode = 'credential'
 ) {
   const r = revocations;
   const {
@@ -227,8 +228,8 @@ export async function revokeEverything(
     .update(accounts)
     .set({ revokedBefore: cutoff, updatedAt: now })
     .where(eq(accounts.id, subject));
-  const browserSessions = await endBrowserSessionsOf(tx, subject, reason);
-  const devices = await endDeviceGrantsOf(tx, subject, reason, 'all');
+  const browserSessions = await endBrowserSessionsOf(tx, subject, reason, feedMode);
+  const devices = await endDeviceGrantsOf(tx, subject, reason, feedMode, 'all');
   const f = thirdPartyGrantFamilies;
   const families = await tx
     .select({ id: f.id })
@@ -236,7 +237,7 @@ export async function revokeEverything(
     .where(and(eq(f.accountId, subject), eq(f.status, 'active')));
   let thirdPartyFamilies = 0;
   for (const { id } of families)
-    if ((await endGrant(tx, 'third_party', id, reason)) !== null) thirdPartyFamilies++;
+    if ((await endGrant(tx, 'third_party', id, reason, feedMode)) !== null) thirdPartyFamilies++;
   const { environment, auditPats, botKeyReason = reason } = context;
   const pats = await revokePats(tx, subject, reason, auditPats ? environment : undefined);
   const flaggedBotKeys = await flagBotKeys(tx, subject, environment, botKeyReason);
@@ -249,10 +250,14 @@ export async function revokeEverything(
   const c = authorizationCodes;
   const removed = await tx.delete(c).where(and(eq(c.accountId, subject), eq(c.status, 'issued')));
   const consent = thirdPartyConsents;
-  const consents = await tx
-    .update(consent)
-    .set({ status: 'revoked', revokedAt: now })
-    .where(and(eq(consent.accountId, subject), eq(consent.status, 'active')));
+  const activeConsents = and(eq(consent.accountId, subject), eq(consent.status, 'active'));
+  // Erasure cascades to consents. Updating them first queues a deferred check whose family
+  // lookup needs columns the restricted mirror role cannot read.
+  const consents =
+    reason === 'account_deleted'
+      ? await tx.$count(consent, activeConsents)
+      : (await tx.update(consent).set({ status: 'revoked', revokedAt: now }).where(activeConsents))
+          .rowCount;
   return {
     browserSessions,
     ...devices,
@@ -262,7 +267,7 @@ export async function revokeEverything(
     ciTrustPolicies: policies,
     sandboxGrants: sandboxes.rowCount,
     authorizationCodes: removed.rowCount,
-    consents: consents.rowCount,
+    consents,
   };
 }
 
@@ -272,9 +277,14 @@ export async function revokeForMirrorNarrowing(
   input: Omit<OperationInput, 'operation' | 'reason'>
 ) {
   const operation = { ...input, operation: 'revoke', reason: 'account_recovery' } as const;
-  const counts = await revokeEverything(tx, input.subject, operation.reason, 70, {
-    environment: input.environment,
-  });
+  const counts = await revokeEverything(
+    tx,
+    input.subject,
+    operation.reason,
+    70,
+    { environment: input.environment },
+    'conservative'
+  );
   await audit(tx, operation, 'subject.revoked', 3001, 99, counts);
   const entries = await feedEntriesOfTransaction(tx);
   await recordOperation(
@@ -301,7 +311,8 @@ export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
 async function applyUnheld(
   tx: UtsDb,
   input: OperationInput,
-  operationId: string
+  operationId: string,
+  feedMode: FeedMode
 ): Promise<OperationRow> {
   const { operation, subject, reason, sourceVersion } = input;
   const dbOperation = operationNames[operation];
@@ -416,10 +427,14 @@ async function applyUnheld(
               ? 'account_deleted'
               : 'account_recovery';
         const keep = deleting ? 1440 : 70;
-        counts = await revokeEverything(tx, subject, revokeReason, keep, {
-          environment: input.environment,
-          botKeyReason: reason,
-        });
+        counts = await revokeEverything(
+          tx,
+          subject,
+          revokeReason,
+          keep,
+          { environment: input.environment, botKeyReason: reason },
+          feedMode
+        );
         if (block)
           await tx
             .update(a)
@@ -440,7 +455,7 @@ async function applyUnheld(
         reason === 'apple_consent_revoked'
           ? reason
           : 'staff_signout';
-      const count = await endBrowserSessionsOf(tx, subject, browserReason);
+      const count = await endBrowserSessionsOf(tx, subject, browserReason, feedMode);
       counts = { browserSessions: count };
       changed = count > 0;
       break;
@@ -449,7 +464,7 @@ async function applyUnheld(
       event = 'device_sessions.ended';
       classUid = 3002;
       activityId = 2;
-      const ended = await endDeviceGrantsOf(tx, subject, 'apple_consent_revoked');
+      const ended = await endDeviceGrantsOf(tx, subject, 'apple_consent_revoked', feedMode);
       counts = ended;
       changed = ended.deviceGrants > 0 || ended.deviceCodes > 0;
       break;
@@ -495,7 +510,8 @@ async function applyUnheld(
 
 export async function applySubjectOperation(
   tx: UtsDb,
-  input: OperationInput
+  input: OperationInput,
+  feedMode: FeedMode = 'credential'
 ): Promise<OperationRow> {
   if (!reasonAllowed(input.operation, input.reason)) rejectAuthorityEffect('22023');
   const { subject, workload, operation, reason, actor, sourceVersion } = input;
@@ -517,7 +533,7 @@ export async function applySubjectOperation(
         }
       : { outcome: effect.outcome, feedEntries: effect.feedEntries };
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
-  const result = await applyUnheld(tx, { ...input, operationId }, operationId);
+  const result = await applyUnheld(tx, { ...input, operationId }, operationId, feedMode);
   if (effect.kind === 'held') {
     const feedEntries: FeedEntry[] = 'feedEntries' in result ? result.feedEntries : [];
     await settleAuthorityEffect(tx, {

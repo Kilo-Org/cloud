@@ -18,19 +18,30 @@ const MAX_CACHE_ENTRIES = 1024;
 type Entry = { response: UtsSsoResolveResponse; at: number };
 
 /**
- * `staleGraceMs` is how long a failed read may serve the last definite answer past its TTL. It
- * defaults to zero, because every authorization decision refuses on an outage; only a
- * non-authorizing UI hint may ask for a positive grace.
- */
-export type SsoAuthorityCacheOptions = { staleGraceMs?: number };
-
-/**
  * Per isolate. The SSO authority of an organization changes rarely, and a cold login or a grant
  * binding asks for it on the same organization repeatedly, so one answer serves every request
- * until it expires; a failed read falls back to the last good answer inside the grace window.
+ * until it expires; a failed read is the caller's answer, never a stale one.
  */
 const entries = new Map<string, Entry>();
-const inFlight = new Map<string, Promise<UtsSsoResolveResponse>>();
+
+/**
+ * The newest read started per key, as plain data only: a read that finishes after a newer read
+ * for the same key started must not overwrite the newer answer, because requests in one isolate
+ * run concurrently and can complete out of order.
+ */
+const ssoGenerations = new Map<string, number>();
+let ssoSeq = 0;
+
+/** Records `gen` as the newest read for `key`, keeping the generation store bounded. */
+function claimGeneration(generations: Map<string, number>, key: string, gen: number): void {
+  generations.delete(key);
+  generations.set(key, gen);
+  while (generations.size > MAX_CACHE_ENTRIES * 2) {
+    const oldest = generations.keys().next();
+    if (oldest.done === true) return;
+    generations.delete(oldest.value);
+  }
+}
 
 /** The cache key of a request: its kind and the one value the answer depends on. */
 function keyOf(request: UtsSsoResolveRequest): string {
@@ -44,20 +55,11 @@ function keyOf(request: UtsSsoResolveRequest): string {
   }
 }
 
-/**
- * How long one answer stays worth keeping. An absence is only a hint that the next request asks
- * again; only a definite success outlives its TTL, so a caller that opted into a stale grace can
- * still fall back to it.
- */
-function retentionOf(response: UtsSsoResolveResponse, staleGraceMs: number): number {
-  if (response.outcome === 'ok') return Math.max(POSITIVE_TTL_MS, staleGraceMs);
-  return response.outcome === 'not_found' ? ABSENT_TTL_MS : POSITIVE_TTL_MS;
-}
-
-/** Forgets every answer past its retention, then the oldest while the cache is over its cap. */
-function prune(now: number, staleGraceMs: number): void {
+/** Forgets every answer past its TTL, then the oldest while the cache is over its cap. */
+function prune(now: number): void {
   for (const [key, entry] of entries) {
-    if (now - entry.at >= retentionOf(entry.response, staleGraceMs)) entries.delete(key);
+    const ttl = entry.response.outcome === 'not_found' ? ABSENT_TTL_MS : POSITIVE_TTL_MS;
+    if (now - entry.at >= ttl) entries.delete(key);
   }
   while (entries.size > MAX_CACHE_ENTRIES) {
     const oldest = entries.keys().next();
@@ -66,37 +68,27 @@ function prune(now: number, staleGraceMs: number): void {
   }
 }
 
-/** Stores one definite answer as the newest entry, moving a refreshed key to the back. */
-function remember(
-  key: string,
-  response: UtsSsoResolveResponse,
-  now: number,
-  staleGraceMs: number
-): void {
+/** Stores one answer as the newest entry, moving a refreshed key to the back. */
+function remember(key: string, response: UtsSsoResolveResponse, now: number): void {
   entries.delete(key);
   entries.set(key, { response, at: now });
-  prune(now, staleGraceMs);
+  prune(now);
 }
 
 /** Empties the cache; only a test needs it, because the store lives for the isolate. */
 export function resetSsoAuthorityCache(): void {
   entries.clear();
-  inFlight.clear();
+  ssoGenerations.clear();
 }
 
 /**
  * Memoizes the authority port: one Web answer per organization per minute, one absence per
- * fifteen seconds, and one call at a time per key. A failed read is the caller's answer unless
- * this cache was built with a stale grace, which only a non-authorizing hint may choose. A
- * failure with no usable earlier answer returns `unavailable`, so every caller refuses instead of
- * failing open. An expired absence is never extended: a `retry` after one is the caller's answer,
- * never the stale `not_found`.
+ * fifteen seconds. A failed read is the caller's answer: it is never cached, so every caller
+ * refuses instead of failing open. An expired absence is never extended: a `retry` after one is
+ * the caller's answer, never the stale `not_found`. The cache holds plain data only, never a
+ * promise a request would have to wait on: a Worker isolates requests from each other.
  */
-export function memoizeSsoAuthority(
-  inner: SsoAuthority,
-  options: SsoAuthorityCacheOptions = {}
-): SsoAuthority {
-  const staleGraceMs = Math.max(0, options.staleGraceMs ?? 0);
+export function memoizeSsoAuthority(inner: SsoAuthority): SsoAuthority {
   return async request => {
     const key = keyOf(request);
     const now = Date.now();
@@ -105,31 +97,12 @@ export function memoizeSsoAuthority(
       const ttl = entry.response.outcome === 'not_found' ? ABSENT_TTL_MS : POSITIVE_TTL_MS;
       if (now - entry.at < ttl) return entry.response;
     }
-    const pending = inFlight.get(key);
-    if (pending !== undefined) return await pending;
-    const call = (async (): Promise<UtsSsoResolveResponse> => {
-      const response = await inner(request);
-      if (response.outcome !== 'retry') {
-        remember(key, response, Date.now(), staleGraceMs);
-        return response;
-      }
-      const previous = entries.get(key);
-      if (
-        staleGraceMs > 0 &&
-        previous !== undefined &&
-        previous.response.outcome === 'ok' &&
-        Date.now() - previous.at < staleGraceMs
-      ) {
-        return previous.response;
-      }
-      return response;
-    })();
-    inFlight.set(key, call);
-    try {
-      return await call;
-    } finally {
-      inFlight.delete(key);
-    }
+    const gen = ++ssoSeq;
+    claimGeneration(ssoGenerations, key, gen);
+    const response = await inner(request);
+    if (ssoGenerations.get(key) !== gen) return response;
+    if (response.outcome !== 'retry') remember(key, response, Date.now());
+    return response;
   };
 }
 
@@ -148,7 +121,10 @@ type OrgsEntry = { response: UtsOrgsListResponse; at: number };
  * a minute.
  */
 const orgEntries = new Map<string, OrgsEntry>();
-const orgsInFlight = new Map<string, Promise<UtsOrgsListResponse>>();
+
+/** The newest read started per key; see `ssoGenerations`. */
+const orgGenerations = new Map<string, number>();
+let orgSeq = 0;
 
 /** Forgets every answer past its retention, then the oldest while the cache is over its cap. */
 function pruneOrgs(now: number): void {
@@ -165,14 +141,16 @@ function pruneOrgs(now: number): void {
 /** Empties the membership cache; only a test needs it, because the store lives for the isolate. */
 export function resetOrgsDirectoryCache(): void {
   orgEntries.clear();
-  orgsInFlight.clear();
+  orgGenerations.clear();
 }
 
 /**
  * Memoizes the organization port for the single-organization checks only: one Web answer per
- * account and organization for thirty seconds, one call at a time per key. Nothing else is kept:
- * an empty list or a `not_found` is asked again on the next request, so a newly added member works
- * at once, and a failed read is answered at once, never with a stale membership or role.
+ * account and organization for thirty seconds. Nothing else is kept: an empty list or a
+ * `not_found` is asked again on the next request, so a newly added member works at once, and a
+ * failed read is answered at once, never with a stale membership or role. The cache holds plain
+ * data only, never a promise a request would have to wait on: a Worker isolates requests from
+ * each other.
  */
 export function memoizeOrgsDirectory(inner: OrgsDirectory): OrgsDirectory {
   return async request => {
@@ -182,22 +160,17 @@ export function memoizeOrgsDirectory(inner: OrgsDirectory): OrgsDirectory {
     const now = Date.now();
     const entry = orgEntries.get(key);
     if (entry !== undefined && now - entry.at < ORGS_TTL_MS) return entry.response;
-    const pending = orgsInFlight.get(key);
-    if (pending !== undefined) return await pending;
-    const call = (async (): Promise<UtsOrgsListResponse> => {
-      const response = await inner(request);
-      if (response.outcome === 'ok' && response.organizations.length === 1) {
-        orgEntries.delete(key);
-        orgEntries.set(key, { response, at: Date.now() });
-        pruneOrgs(Date.now());
-      }
-      return response;
-    })();
-    orgsInFlight.set(key, call);
-    try {
-      return await call;
-    } finally {
-      orgsInFlight.delete(key);
+    const gen = ++orgSeq;
+    claimGeneration(orgGenerations, key, gen);
+    const response = await inner(request);
+    if (orgGenerations.get(key) !== gen) return response;
+    if (response.outcome === 'ok' && response.organizations.length > 0) {
+      orgEntries.delete(key);
+      orgEntries.set(key, { response, at: Date.now() });
+      pruneOrgs(Date.now());
+    } else if (response.outcome === 'ok') {
+      orgEntries.delete(key);
     }
+    return response;
   };
 }

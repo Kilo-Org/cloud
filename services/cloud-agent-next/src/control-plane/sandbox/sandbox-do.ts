@@ -137,6 +137,7 @@ import {
   codeReviewPublicationResultSchema,
   gitLabReviewRecoveryWarningSchema,
   nativeBillingStopRequestSchema,
+  reviewPublicationRecoveryProviderSchema,
   type NativeBillingStopRequest,
 } from '../../shared/control-plane-protocol.js';
 import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
@@ -242,6 +243,7 @@ import {
 } from './network-secret-snapshot.js';
 import {
   networkSecretEnvironment,
+  networkSecretGrantsSchema,
   networkSecretInfrastructureUrls,
   type NetworkSecretGrant,
 } from '../../network-secrets/grants.js';
@@ -419,6 +421,7 @@ import {
   type ControlPlaneFailureReason,
   type ControlPlaneKiloRequestInput,
   type ControlPlaneOutcome,
+  type ControlPlaneOutcomeDiagnostic,
   type ControlPlaneRequestError,
   type ControlPlaneRouteSpec,
   type ControlPlaneSandboxRequestFrame,
@@ -505,7 +508,11 @@ import {
   type RoutePreparationProgress,
   type RouteRecord,
 } from './routes.js';
-import { allocation as allocationTable, routes as routesTable } from './sqlite-schema.js';
+import {
+  allocation as allocationTable,
+  networkSecretSnapshots,
+  routes as routesTable,
+} from './sqlite-schema.js';
 import {
   credentialRenewalDueAt,
   nextCredentialRenewalAt,
@@ -619,6 +626,7 @@ import {
   workspacePrepareDeadlineAt,
   workspaceSpecSnapshotOwner,
   workspaceSpecPayloadSchema,
+  patchWorkspaceLabel,
   type WorkspaceSpecPayload,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
@@ -656,6 +664,7 @@ import {
 import { serveHistoryPage, serveRecentHistory, type HistoryPageSession } from './history-pages.js';
 import { createWorkspaceHistoryReader, readWorkspaceHistorySessions } from './workspace-history.js';
 import { getPgDb } from '../../db/pg.js';
+import { V1Failure } from '../../v1/errors.js';
 import { serveTransferGrant } from './transfer-grants.js';
 import type {
   GetWorktreeChangesOutput,
@@ -705,6 +714,18 @@ const CREDENTIAL_HASH_KEY = 'wrapper_credential_hash';
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
 const OWNER_KEY = 'control_plane_owner';
 /** Durable workspace Stop epoch/at, shared by every route on this sandbox. */
+const COMPUTE_ADMISSION_CHECK_KEY = 'workspace_compute_admission_check';
+const COMPUTE_ADMISSION_INTERVAL_MS = 60_000;
+const COMPUTE_ADMISSION_TIMEOUT_MS = 3_000;
+const COMPUTE_ADMISSION_RETRY_MS = 5_000;
+const COMPUTE_ADMISSION_RETRY_WINDOW_MS = 20_000;
+const WORKSPACE_PROVIDER_LEASE_KEY = 'workspace_provider_lease';
+
+type WorkspaceProviderLease = {
+  allocationId: string;
+  expiresAt?: number;
+  retryUntil?: number;
+};
 const WORKSPACE_STOP_KEY = 'control_plane_workspace_stop';
 const WORKSPACE_RECONNECT_RETRY_KEY = 'control_plane_workspace_reconnect_retry';
 type WorkspaceReconnectRetry = {
@@ -986,7 +1007,15 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
     stopEpoch: number;
   }): Promise<void>;
   onEvents(notification: ControlPlaneEventsNotification): Promise<void>;
-  onOutcome(outcome: ControlPlaneOutcome): Promise<void>;
+  /**
+   * Settles one outcome. The first argument is the merge-base outcome shape,
+   * byte-for-byte; the optional second argument carries the bounded native
+   * subtype and is ignored by a Session DO from the merge base.
+   */
+  onOutcome(
+    outcome: ControlPlaneOutcome,
+    diagnostic?: ControlPlaneOutcomeDiagnostic
+  ): Promise<void>;
   /** False when the session no longer reads the worktree, so it is not notified again. */
   onWorktreeChangesReady(notification: WorktreeChangesReady): Promise<boolean>;
   onWorkspaceArtifactsChanged(notification: WorkspaceArtifactsChanged): Promise<void>;
@@ -1419,7 +1448,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.prototype.listWorkspaceArtifacts,
       this.prototype.getWorkspaceArtifact,
       this.prototype.previewTarget,
-      this.prototype.getAcceptedHandleIssuerLocator
+      this.prototype.getAcceptedHandleIssuerLocator,
+      this.prototype.workspaceNetworkSecretPins
     );
     /* oxlint-enable typescript/unbound-method */
   }
@@ -1495,6 +1525,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     cloneAuthorizedUntil: number;
   } | null = null;
   private workspaceStopFlight: Promise<boolean> | null = null;
+  private workspaceLeaseFlight: {
+    allocationId: string;
+    renew: boolean;
+    promise: Promise<void>;
+  } | null = null;
   private workspaceDeletionFlight: Promise<'complete' | 'pending'> | null = null;
   /** Output collected for the in-flight `exec` calls, keyed by process id. */
   private readonly sandboxExecOutput = new Map<
@@ -1650,6 +1685,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.enqueue(async () => {
       const state = await this.readAllocation();
       if (this.requiresSandboxV1()) {
+        await this.assertV1ComputeAdmission();
         const workspace = this.requireLiveWorkspace();
         if (
           state.kind === 'stopped' &&
@@ -1667,9 +1703,36 @@ export class SandboxControlV2 extends DurableObject<Env> {
           workspaceOwned ? safeGitRepositoryUrl(workspace?.prepareSpecJson) : undefined,
           workspaceOwned ? (this.workspaceNetworkSecretAuthority()?.grants ?? []) : []
         );
+        const provider = this.createProviderAdapter(pin);
+        // The native meter can reuse this admitted start when the provider creates the container.
+        if (workspaceOwned && provider.admitStart !== undefined) {
+          try {
+            await withTimeout(
+              provider.admitStart(pin.billing ?? undefined),
+              5_000,
+              'Container billing admission timed out'
+            );
+          } catch (error) {
+            if (getContainerCapacityFailureReason(error) === 'container_limit_reached') {
+              throw new V1Failure(
+                403,
+                'quota_exceeded',
+                'The account holds the maximum active containers'
+              );
+            }
+            throw new V1Failure(
+              503,
+              'compute_admission_unavailable',
+              'Compute admission is unavailable',
+              {
+                retryable: true,
+              }
+            );
+          }
+        }
         await this.writeProviderPin(pin);
         this.providerPin = pin;
-        this.provider = this.createProviderAdapter(pin);
+        this.provider = provider;
       }
       await this.applyEvent({
         type: 'ensure',
@@ -2858,6 +2921,34 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   /**
+   * The SSM parameters this workspace's stored network-secret grants pin, and the
+   * environment its spec names. Environment cleanup reads this before it deletes a
+   * parameter, so a live workspace keeps its AWS secrets resolvable.
+   */
+  async workspaceNetworkSecretPins(): Promise<{
+    environmentId: string | null;
+    parameters: string[];
+  }> {
+    await this.initialized;
+    const workspace = this.workspaceSpec();
+    const environmentId = workspace?.spec.environmentId ?? null;
+    const parameters = new Set<string>();
+    for (const row of this.db
+      .select({ secrets: networkSecretSnapshots.secrets })
+      .from(networkSecretSnapshots)
+      .all()) {
+      try {
+        for (const grant of networkSecretGrantsSchema.parse(JSON.parse(row.secrets))) {
+          if ('aws' in grant) parameters.add(grant.aws.parameter);
+        }
+      } catch {
+        // A malformed snapshot cannot name a parameter; it keeps no value resolvable.
+      }
+    }
+    return { environmentId, parameters: [...parameters] };
+  }
+
+  /**
    * Session DO -> Sandbox DO (spec §10). Forwards one worktree-change request
    * to the wrapper and returns its result.
    */
@@ -2973,20 +3064,35 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   async previewTarget(scope: PreviewSandboxScope): Promise<PreviewTargetResult> {
     await this.initialized;
-    if (
-      (await this.requireOwner()) !== scope.ownerId ||
-      !hasPreviewWorkspaceBinding(await listRoutes(this.db), scope)
-    ) {
+    if ((await this.requireOwner()) !== scope.ownerId) return { status: 'not_running' };
+    const workspace = this.workspaceSpec();
+    const workspaceOwned = workspace !== null && isSandboxV1Workspace(workspace);
+    if (workspaceOwned) {
+      if (
+        workspace.workspaceId !== scope.scopeId ||
+        workspace.spec.owner.userId !== scope.ownerId ||
+        workspace.spec.owner.orgId !== scope.organizationId ||
+        workspace.desiredState !== 'ready' ||
+        !(await this.v1ComputeAdmitted())
+      )
+        return { status: 'not_running' };
+    } else if (!hasPreviewWorkspaceBinding(await listRoutes(this.db), scope)) {
       return { status: 'not_running' };
     }
     const allocation = await this.readAllocation();
-    return resolvePreviewTarget({
+    if (workspaceOwned && (allocation.kind !== 'connected' || allocation.allocationId === null)) {
+      return { status: 'not_running' };
+    }
+    const target = resolvePreviewTarget({
       allocationKind: allocation.kind,
       allocationId: allocation.allocationId,
       providerRef: allocation.providerRef,
       provider: this.currentProvider(),
       logicalSandboxId: this.sandboxId,
     });
+    return workspaceOwned && target.status === 'ok' && allocation.allocationId !== null
+      ? { ...target, allocationGeneration: allocation.allocationId }
+      : target;
   }
 
   /**
@@ -4707,6 +4813,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
           return previous;
         }
         if (previous.kind === 'connected') {
+          if (event.at >= this.workspaceAdmissionCheckAt()) {
+            this.ctx.storage.kv.put(
+              COMPUTE_ADMISSION_CHECK_KEY,
+              event.at + COMPUTE_ADMISSION_RETRY_MS
+            );
+            if (this.workspaceStopFlight === null)
+              this.ctx.waitUntil(this.recheckWorkspaceLease(previous));
+          }
           if (this.workspaceIdleDue(previous, event.at))
             this.ctx.waitUntil(this.startWorkspaceStop(true));
           // Keep heartbeat liveness checks. The workspace owns idle release.
@@ -4745,6 +4859,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
     }
     const { state, effects, stopReason, routeFailure } = reduceAllocation(previous, event, timers);
+    if (this.requiresSandboxV1() && previous.kind === 'stopped' && state.kind === 'creating') {
+      this.ctx.storage.kv.put(
+        COMPUTE_ADMISSION_CHECK_KEY,
+        event.at + COMPUTE_ADMISSION_INTERVAL_MS
+      );
+    }
     if (state.kind !== 'connected' || state.connectionId !== previous.connectionId)
       this.workspaceSnapshotCapturePending?.abort();
     if (
@@ -4977,46 +5097,48 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (state.kind !== 'connected' || workspace.desiredState !== 'ready' || prepared === null)
         return { state: 'unknown', stopEpoch: stop.epoch, stopAt: stop.at };
       const endpoint = (url: string) => url.replace(/\.git$/, '');
-      const repositoriesMatch =
-        JSON.stringify(workspaceGitUrls(spec).map(endpoint)) ===
-          JSON.stringify(workspaceGitUrls(prepared).map(endpoint)) &&
-        JSON.stringify(
-          spec.roots?.map(root => [root.directory, root.repoFullName, root.branch]) ?? []
-        ) ===
+      const preparedRepositories = workspaceGitUrls(prepared).map(endpoint);
+      const sourceRepository = source.repository;
+      const sourceUrl =
+        sourceRepository?.type === 'github'
+          ? `https://github.com/${sourceRepository.repo}`
+          : sourceRepository?.url;
+      const mismatchedFields = Object.entries({
+        workspaceId: source.workspaceId !== workspace.workspaceId,
+        scopeId: source.scopeId !== workspace.workspaceId,
+        userId: source.userId !== workspace.spec.owner.userId,
+        orgId: (source.orgId ?? null) !== workspace.spec.owner.orgId,
+        directory: spec.directory !== workspace.spec.directory,
+        profileId: (intent?.profileId ?? null) !== workspace.spec.profileId,
+        environmentId: (environment?.environmentId ?? null) !== workspace.spec.environmentId,
+        environment:
+          JSON.stringify(environment ?? null) !== JSON.stringify(workspace.spec.environment),
+        repositories:
+          JSON.stringify(workspaceGitUrls(spec).map(endpoint)) !==
+          JSON.stringify(preparedRepositories),
+        roots:
+          JSON.stringify(
+            spec.roots?.map(root => [root.directory, root.repoFullName, root.branch]) ?? []
+          ) !==
           JSON.stringify(
             prepared.roots?.map(root => [root.directory, root.repoFullName, root.branch]) ?? []
-          ) &&
-        (prepared.branch === undefined || spec.branch === prepared.branch);
-      if (
-        source.workspaceId !== workspace.workspaceId ||
-        source.scopeId !== workspace.workspaceId ||
-        source.userId !== workspace.spec.owner.userId ||
-        (source.orgId ?? null) !== workspace.spec.owner.orgId ||
-        spec.directory !== workspace.spec.directory ||
-        (intent?.profileId ?? null) !== workspace.spec.profileId ||
-        (environment?.environmentId ?? null) !== workspace.spec.environmentId ||
-        JSON.stringify(environment ?? null) !== JSON.stringify(workspace.spec.environment) ||
-        !repositoriesMatch
-      ) {
+          ),
+        branch: prepared.branch !== undefined && spec.branch !== prepared.branch,
+        sourceRepository:
+          sourceUrl !== undefined && !preparedRepositories.includes(endpoint(sourceUrl)),
+      }).flatMap(([field, mismatches]) => (mismatches ? [field] : []));
+      if (mismatchedFields.length > 0) {
         logControlDiagnostic(
           'sandbox_v1_chat_pin_conflict',
           {
             sandboxId: this.sandboxId,
             workspaceId: workspace.workspaceId,
             sessionId: spec.sessionId,
+            mismatchedFields: mismatchedFields.join(':'),
           },
           'warn'
         );
         return { state: 'failed', attemptId: spec.attemptId, reason: 'invalid_configuration' };
-      }
-      const sourceRepository = source.repository;
-      if (sourceRepository !== undefined) {
-        const sourceUrl =
-          sourceRepository.type === 'github'
-            ? `https://github.com/${sourceRepository.repo}`
-            : sourceRepository.url;
-        if (!workspaceGitUrls(prepared).map(endpoint).includes(endpoint(sourceUrl)))
-          return { state: 'failed', attemptId: spec.attemptId, reason: 'invalid_configuration' };
       }
       // The workspace already owns the checkout and ran setup. Session prepare
       // opens the chat runtime on that checkout.
@@ -5504,10 +5626,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ): Promise<ControlPlaneDeliverResult> {
     if (!this.workspaceMutable() || this.workspaceStopFlight !== null) return 'not_ready';
     const state = await this.readAllocation();
-    let route = await readRoute(this.db, payload.sessionId);
-    if (state.kind !== 'connected' || route === null || route.state !== 'ready') {
-      return 'not_ready';
+    if (state.kind !== 'connected') return 'not_ready';
+    if (this.requiresSandboxV1()) {
+      const admission = await this.v1ComputeAdmission();
+      if (!admission.ok) return admission.retryable ? 'not_ready' : 'compute_not_entitled';
     }
+    let route = await readRoute(this.db, payload.sessionId);
+    if (route === null || route.state !== 'ready') return 'not_ready';
     if (payload.allocationId !== undefined && payload.allocationId !== state.allocationId) {
       return 'not_ready';
     }
@@ -5653,12 +5778,24 @@ export class SandboxControlV2 extends DurableObject<Env> {
     pruneCredentialRenewalRetries(retries, routes);
     const threshold = this.sandboxTimers().credentialGrantReissueBelowMs;
     const expiredScopes = new Set<string>();
+    let admission: Awaited<ReturnType<typeof this.v1ComputeAdmission>> | undefined;
     for (const listed of routes) {
       const dueAt = credentialRenewalDueAt(listed, threshold, retries);
       if (dueAt === null || dueAt > Date.now()) continue;
       const route = await readRoute(this.db, listed.sessionId);
       if (route?.state !== 'ready' || route.grant === null) continue;
-      const { scopeId } = route.grant;
+      const { scopeId, expiresAt } = route.grant;
+      if (this.requiresSandboxV1()) {
+        admission ??= await this.v1ComputeAdmission();
+        if (!admission.ok) {
+          if (admission.retryable && Date.now() < expiresAt) {
+            retries.set(scopeId, Date.now() + this.sandboxTimers().credentialGrantRenewalRetryMs);
+          } else {
+            await this.failUnrenewableRoute(route.sessionId, state);
+          }
+          continue;
+        }
+      }
       if (expiredScopes.has(scopeId) && Date.now() >= route.grant.expiresAt) {
         await this.failUnrenewableRoute(route.sessionId, state);
       } else if ((await this.renewRouteGrant(route, state)).kind === 'failed') {
@@ -6172,7 +6309,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private async dispatchToWrapper(
-    frame: ControlPlaneWrapperFrame
+    frame: ControlPlaneWrapperFrame,
+    expectedAllocationId?: string
   ): Promise<ControlPlaneDispatchResult> {
     if (
       !this.workspaceMutable() ||
@@ -6180,6 +6318,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     )
       return 'not_connected';
     const state = await this.readAllocation();
+    if (expectedAllocationId !== undefined && state.allocationId !== expectedAllocationId)
+      return 'not_connected';
     const socket = this.boundWrapperSocket(state);
     if (socket === null) return 'not_connected';
     this.fenceWorkspaceSnapshot(
@@ -6392,12 +6532,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
         event.properties.gitLabReviewRecoveryWarning
       );
       if (reason.success) {
+        const provider = reviewPublicationRecoveryProviderSchema.safeParse(
+          event.properties.reviewPublicationRecoveryProvider
+        );
         logger
           .withFields({
-            event: 'code_review_gitlab_publication_recovery_warning',
+            event: `code_review_${provider.success ? provider.data : 'gitlab'}_publication_recovery_warning`,
             reason: reason.data,
           })
-          .warn('GitLab review publication recovery warning');
+          .warn('Review publication recovery warning');
       }
     }
     const events = frame.events.filter(event => {
@@ -7707,7 +7850,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (peer === null) throw new Error('Notification peer unavailable');
     // A transcript batch carries the delivery identity its dispatcher pinned on
     // the first send, so a retry is deduplicated by the Session DO receipt.
-    await withCallScope({ deadlineAt, signal }, () => {
+    await withCallScope({ deadlineAt, signal }, async () => {
       const target =
         this.sessionPeerFor(ownerId, sessionId, {
           retry: stubRetryForDeadline(deadlineAt),
@@ -7717,8 +7860,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
           return target.onEvents(notification.payload);
         case 'route':
           return target.onRoute(notification.payload);
-        case 'outcome':
-          return target.onOutcome(notification.payload);
+        case 'outcome': {
+          // The first RPC argument is the merge-base outcome, byte-for-byte.
+          // The bounded subtype travels as the optional second argument, which
+          // a Session DO from the merge base ignores.
+          const { assistantUnknownSubtype, ...outcome } = notification.payload;
+          return assistantUnknownSubtype === undefined
+            ? target.onOutcome(outcome)
+            : target.onOutcome(outcome, { assistantUnknownSubtype });
+        }
         case 'workspace_stopped':
           return target.onWorkspaceStopped(notification.payload);
         case 'worktree_changes':
@@ -7862,6 +8012,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         const startupCommand = await startupCommandFor(createDeadline);
         const launchEnv = await this.wrapperLaunchEnv(credential, allocationId, pin.provider);
         if (pin.billing) await assertContainerAccountAvailable(this.env, pin.billing);
+        await this.assertV1ComputeAdmission();
         const retainedWorkspace = this.provider.retainedWorkspace;
         let restoringRetainedDisk = false;
         if (retainedWorkspace && this.retainedWorkspaceDeletion()) {
@@ -8165,6 +8316,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
         }
         if (isContainersLaunchInterrupted(error)) {
           logControlDiagnostic('launch_interrupted', { sandboxId: this.sandboxId, allocationId });
+          return;
+        }
+        if (error instanceof V1Failure && error.code === 'compute_not_entitled') {
+          await this.failCreationRoutes(allocationId, false, 'billing_blocked');
           return;
         }
         if (error instanceof ProviderSnapshotCreationError) {
@@ -9514,11 +9669,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
       (allocationId !== undefined && state.allocationId !== allocationId)
     )
       return;
+    if (this.requiresSandboxV1()) {
+      const lease = this.ctx.storage.kv.get<WorkspaceProviderLease>(WORKSPACE_PROVIDER_LEASE_KEY);
+      if (
+        lease?.allocationId === state.allocationId &&
+        lease.retryUntil !== undefined &&
+        Date.now() < this.workspaceAdmissionCheckAt()
+      )
+        return;
+      await this.recheckWorkspaceLease(state, true);
+      return;
+    }
+    const current = await this.readAllocation();
+    if (current.kind !== 'connected' || current.allocationId !== state.allocationId) return;
     const provider = this.provider;
     const ref = state.providerRef;
-    const leaseMs = this.requiresSandboxV1()
-      ? this.workspaceLeaseMs()
-      : this.sandboxTimers().providerLeaseMs;
+    const leaseMs = this.sandboxTimers().providerLeaseMs;
     // The connected wrapper proves the sandbox alive. A provider that cannot
     // apply the renewal on this object instance reports it instead of failing;
     // providers without that path renew strictly.
@@ -9759,6 +9925,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
       ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
       ...(frame.sandboxV1 ? { sandboxV1: true } : {}),
+      ...(frame.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
+      ...(frame.gitFailureEvidence ? { gitFailureEvidence: true } : {}),
     });
     if (frame.processes !== undefined) {
       const reconciliation = reconcileSandboxProcesses(
@@ -10190,7 +10358,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 ? 'commit_read_timeout'
                 : 'workspace_snapshot_start_failed',
               current,
-              frame.reviewCheckout
+              frame.reviewCheckout,
+              undefined,
+              {
+                ...(frame.step === undefined ? {} : { step: frame.step }),
+                ...(frame.gitFailure === undefined ? {} : { gitFailure: frame.gitFailure }),
+              }
             );
             return;
           }
@@ -10202,7 +10375,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
           frame.subtype,
           current,
           frame.reviewCheckout,
-          frame.remoteBranchRefCount
+          frame.remoteBranchRefCount,
+          {
+            ...(frame.step === undefined ? {} : { step: frame.step }),
+            ...(frame.gitFailure === undefined ? {} : { gitFailure: frame.gitFailure }),
+          }
         );
         return;
       case 'session.events':
@@ -10477,6 +10654,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const state = await this.readAllocation();
     if (state.kind !== 'creating' || state.allocationId !== allocationId) return;
     if (!retryable) {
+      if (reason === 'container_limit_reached' && this.requiresSandboxV1()) {
+        markWorkspacePrepareFailed(this.db, { error: 'quota_exceeded' });
+      }
       await clearNativeBillingAdmissionDeadline(this.ctx.storage);
       const pin = this.providerPin;
       const customerFailure: CustomerBillingFailure | undefined =
@@ -10902,8 +11082,39 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.armAlarm(await this.readAllocation());
   }
 
+  async queueV1ReplayArtifactExpiry(input: {
+    worktreeId: string;
+    rowId: string;
+    claimToken: string;
+    expiresAt: number;
+  }): Promise<string> {
+    await this.initialized;
+    return this.enqueue(async () => {
+      const workspace = this.requireLiveWorkspace();
+      if (
+        !isSandboxV1Workspace(workspace) ||
+        workspace.workspaceId !== input.worktreeId ||
+        !z.uuid().safeParse(input.rowId).success ||
+        !z.uuid().safeParse(input.claimToken).success ||
+        !Number.isFinite(input.expiresAt)
+      ) {
+        throw new Error('Invalid sandbox replay artifact');
+      }
+      const key = `v1-idempotency/${input.worktreeId}/${input.rowId}/${input.claimToken}.json`;
+      this.workspaceArtifacts.queueReplayArtifact(key, input.expiresAt);
+      await this.scheduleWorkspaceArtifactOrphanSweepIfNeeded();
+      return key;
+    });
+  }
+
   private async clearWorkspaceArtifactsForDeletion(): Promise<void> {
-    if (this.workspaceSpec()?.desiredState === 'deleted') deleteSandboxProcesses(this.db);
+    const workspace = this.workspaceSpec();
+    if (workspace?.desiredState === 'deleted') {
+      deleteSandboxProcesses(this.db);
+      if (isSandboxV1Workspace(workspace)) {
+        this.workspaceArtifacts.expireReplayArtifacts(`v1-idempotency/${workspace.workspaceId}/`);
+      }
+    }
     this.workspaceArtifacts.clear();
     await this.scheduleWorkspaceArtifactOrphanSweep();
   }
@@ -10952,7 +11163,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
           : state.lastActivityAt + idleMs > Date.now()
             ? state.lastActivityAt + idleMs
             : Date.now() + ALARM_FAILURE_BACKOFF_MS;
-      const next = Math.min(heartbeatAt, idleAt);
+      // Wrapper heartbeats can keep postponing the liveness deadline.
+      const next = Math.min(heartbeatAt, idleAt, this.workspaceAdmissionCheckAt());
       return Number.isFinite(next) ? next : null;
     }
     const at = nextAllocationAlarmAt(state, { ...this.sandboxTimers(), idleMs });
@@ -11221,7 +11433,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     contract: 'sandbox_v1' | 'legacy_chat_workspace';
     origin: string | null;
     spec: WorkspaceSpecPayload;
-  }): Promise<{ specRevision: number }> {
+  }): Promise<{ specRevision: number; spec: WorkspaceSpecPayload }> {
     await this.initialized;
     const parsed = workspaceSpecPayloadSchema.parse(input.spec);
     await this.initializeOwner(parsed.owner.userId);
@@ -11249,7 +11461,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           mode: record.spec.mode,
           specRevision: record.specRevision,
         });
-        return { specRevision: record.specRevision };
+        return { specRevision: record.specRevision, spec: record.spec };
       } catch (error) {
         if (error instanceof WorkspaceSpecConflictError) {
           logControlDiagnostic(
@@ -11707,13 +11919,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
       } catch (error) {
         if (this.workspacePrepareFlight?.generation === generation)
           this.workspacePrepareFlight = null;
-        await this.enqueue(async () =>
+        await this.enqueue(async () => {
           failWorkspacePrepare(this.db, {
             attempt,
             allocationGeneration: generation,
-            error: 'provider_admission_failed',
-          })
-        );
+            error: error instanceof V1Failure ? error.code : 'provider_admission_failed',
+          });
+          await this.armAlarm(await this.readAllocation());
+        });
         throw error;
       }
     }
@@ -12028,18 +12241,72 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.applyEvent({ type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' });
   }
 
+  private async quiesceWorkspaceLeaseStop(allocationId: string): Promise<void> {
+    const signalled = await this.enqueue(async () => {
+      const state = await this.readAllocation();
+      if (state.kind !== 'connected' || state.allocationId !== allocationId) return false;
+      const socket = this.boundWrapperSocket(state);
+      if (socket === null) return false;
+      const processes = liveSandboxProcesses(this.db).filter(
+        process =>
+          process.allocationGeneration === null || process.allocationGeneration === allocationId
+      );
+      for (const process of processes) {
+        this.trySendFrame(socket, {
+          type: 'sandbox.process.signal',
+          requestId: crypto.randomUUID(),
+          processId: process.pid,
+          signal: 'KILL',
+        });
+      }
+      const disk = readWorkspaceSnapshotAllocation(this.db);
+      if (disk?.allocationId === allocationId && disk.idleConnectionId === state.connectionId)
+        return processes.length > 0;
+      const routes = liveWorkspaceRoutes(await listRoutes(this.db));
+      for (const route of routes) {
+        await this.dispatchToWrapper(
+          { type: 'session.abort', sessionId: route.sessionId },
+          allocationId
+        );
+      }
+      return processes.length > 0 || routes.length > 0;
+    });
+    if (!signalled) return;
+
+    // Allow the wrapper to quiesce chats and processes and report an idle heartbeat.
+    // Leave the rest of the lease margin for the disk-verified stop.
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const state = await this.readAllocation();
+      if (state.kind !== 'connected' || state.allocationId !== allocationId) return;
+      const disk = readWorkspaceSnapshotAllocation(this.db);
+      if (
+        liveSandboxProcesses(this.db).length === 0 &&
+        (!this.workspaceComputeIsDurable() ||
+          (disk?.allocationId === allocationId && disk.idleConnectionId === state.connectionId))
+      )
+        return;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
+
   /** The stop fence covers capture, its confirmation and the stopping transition. */
   private async captureAndStopWorkspace(
     idle: boolean,
-    expiredReconnect?: AllocationState
+    expiredReconnect?: AllocationState,
+    leaseStopAllocationId?: string
   ): Promise<boolean | 'retry-verification'> {
+    if (leaseStopAllocationId !== undefined)
+      await this.quiesceWorkspaceLeaseStop(leaseStopAllocationId);
     const admission = await this.enqueue(async () => {
       const state = await this.readAllocation();
       const workspace = this.workspaceSpec();
       if (
         !workspace ||
         workspace.desiredState === 'deleted' ||
-        (expiredReconnect !== undefined && !this.sameDisconnectedWorkspace(state, expiredReconnect))
+        (expiredReconnect !== undefined &&
+          !this.sameDisconnectedWorkspace(state, expiredReconnect)) ||
+        (leaseStopAllocationId !== undefined && state.allocationId !== leaseStopAllocationId)
       )
         return { kind: 'refused' as const };
       if (state.unconfirmedProviderRef !== null) {
@@ -12300,9 +12567,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
-  private startWorkspaceStop(idle: boolean, expiredReconnect?: AllocationState): Promise<boolean> {
+  private startWorkspaceStop(
+    idle: boolean,
+    expiredReconnect?: AllocationState,
+    leaseStopAllocationId?: string
+  ): Promise<boolean> {
     if (this.workspaceStopFlight !== null) return this.workspaceStopFlight;
-    const flight = this.captureAndStopWorkspace(idle, expiredReconnect)
+    const flight = this.captureAndStopWorkspace(idle, expiredReconnect, leaseStopAllocationId)
       .catch(error => {
         logControlDiagnostic(
           'sandbox_v1_stop_capture_failed',
@@ -12543,7 +12814,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async signalWorkspaceProcess(input: {
     processId: string;
     signal: 'TERM' | 'KILL' | 'INT';
-  }): Promise<{ ok: boolean; error?: ControlPlaneRequestError }> {
+  }): Promise<{
+    ok: boolean;
+    error?: ControlPlaneRequestError;
+    deferred?: { operationId: string; generation: string };
+  }> {
     await this.initialized;
     const expected = await this.readAllocation();
     return this.enqueue(async () => {
@@ -12603,7 +12878,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ? { ok: true }
         : {
             ok: false,
-            error: { code: 'not_ready', message: 'The signal was not delivered', retryable: true },
+            deferred: { operationId: requestId, generation: state.allocationId },
           };
     });
   }
@@ -12858,7 +13133,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return files.readFile(path);
   }
 
-  async writeWorkspaceFile(path: string, content: Uint8Array, mode?: number) {
+  async writeWorkspaceFile(
+    path: string,
+    content: Uint8Array,
+    mode?: number,
+    fileMode?: 'create' | 'append'
+  ) {
     if (!this.workspaceMutable()) return this.fileRefusal('workspace_deleted');
     const files = await this.sandboxFiles();
     if (files === null)
@@ -12866,7 +13146,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ok: false as const,
         error: { code: 'not_ready', message: 'Sandbox not ready', retryable: true },
       };
-    return files.writeFile(path, content, mode);
+    return files.writeFile(path, content, mode, fileMode);
   }
 
   async listWorkspaceFiles(path: string, cursor?: string, limit?: number) {
@@ -13058,8 +13338,40 @@ export class SandboxControlV2 extends DurableObject<Env> {
         },
       };
     }
-    const result = await this.prepareWorkspaceSandbox({ ...input, spec: parsed });
-    return { generation: result.generation, preparing: true };
+    try {
+      const result = await this.prepareWorkspaceSandbox({ ...input, spec: parsed });
+      return { generation: result.generation, preparing: true };
+    } catch (error) {
+      if (!(error instanceof V1Failure)) throw error;
+      return {
+        generation: '',
+        preparing: false,
+        error: {
+          code: error.code,
+          message: error.message,
+          retryable: error.options.retryable ?? false,
+        },
+      };
+    }
+  }
+
+  async prepareV1WorkspaceSandbox(input: {
+    spec: SandboxPrepareSpec;
+    credentials?: SandboxPrepareCredentials;
+  }): Promise<{ error?: ControlPlaneRequestError }> {
+    try {
+      await this.prepareWorkspaceSandbox(input);
+      return {};
+    } catch (error) {
+      if (!(error instanceof V1Failure)) throw error;
+      return {
+        error: {
+          code: error.code,
+          message: error.message,
+          retryable: error.options.retryable ?? false,
+        },
+      };
+    }
   }
 
   private async workspaceDiskCanRestore(workspace: WorkspaceSpecRecord): Promise<boolean> {
@@ -13176,6 +13488,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return flight;
   }
 
+  async getV1WorkspaceSummary() {
+    const snapshot = await this.getStatusSnapshot(null);
+    return { workspace: this.workspaceSpec(), status: snapshot.status };
+  }
+
+  async patchV1WorkspaceSpec(label: string | null): Promise<boolean> {
+    await this.initialized;
+    return this.enqueue(async () => this.workspaceMutable() && patchWorkspaceLabel(this.db, label));
+  }
+
   /** Passive status for a workspace that may have no chat route. */
   async getWorkspaceSandboxStatus(): Promise<{
     runtime: WorkspaceRuntimeStatus;
@@ -13198,6 +13520,200 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private requiresSandboxV1(): boolean {
     const workspace = this.workspaceSpec();
     return workspace !== null && isSandboxV1Workspace(workspace);
+  }
+
+  /**
+   * The authoritative compute-admission recheck inside the DO. It reads the persisted placement
+   * and payer and re-proves the rollout, the live account and the entitlement immediately before
+   * physical compute is created, resumed or its grants renewed, so a queued send, an alarm flush
+   * or a paid-to-free downgrade cannot start compute the API would refuse.
+   */
+  private async v1ComputeAdmission() {
+    const workspace = this.workspaceSpec();
+    if (workspace === null || !isSandboxV1Workspace(workspace)) return { ok: true } as const;
+    const { admitWorkspaceCompute } = await import('../../v1/admission.js');
+    const result = await admitWorkspaceCompute({
+      env: this.env,
+      owner: { userId: workspace.spec.owner.userId, orgId: workspace.spec.owner.orgId },
+      providerBinding: workspace.spec.providerBinding,
+      allocation: workspace.spec.allocation,
+    });
+    if (!result.ok) {
+      logControlDiagnostic(
+        'sandbox_v1_compute_refused',
+        { sandboxId: this.sandboxId, reason: result.reason },
+        'warn'
+      );
+    }
+    return result;
+  }
+
+  private async v1ComputeAdmitted(): Promise<boolean> {
+    return (await this.v1ComputeAdmission()).ok;
+  }
+
+  private workspaceAdmissionCheckAt(): number {
+    const scheduled = this.ctx.storage.kv.get<number>(COMPUTE_ADMISSION_CHECK_KEY);
+    if (scheduled !== undefined) return scheduled;
+    const next = Date.now() + COMPUTE_ADMISSION_INTERVAL_MS;
+    this.ctx.storage.kv.put(COMPUTE_ADMISSION_CHECK_KEY, next);
+    return next;
+  }
+
+  private recheckWorkspaceLease(state: AllocationState, renew = false): Promise<void> {
+    if (
+      state.allocationId === null ||
+      state.providerRef === null ||
+      this.workspaceStopFlight !== null
+    )
+      return Promise.resolve();
+    const { allocationId, providerRef } = state;
+    const inFlight = this.workspaceLeaseFlight;
+    if (inFlight?.allocationId === allocationId) {
+      inFlight.renew ||= renew;
+      return inFlight.promise;
+    }
+    const flight = {
+      allocationId,
+      renew,
+      promise: Promise.resolve().then(async () => {
+        try {
+          await this.checkWorkspaceLease(flight, providerRef);
+        } catch (error) {
+          logControlDiagnostic(
+            'lease_renewal_failed',
+            {
+              allocationId,
+              reason: 'admission_check_failed',
+              errorName: error instanceof Error ? error.name : 'unknown',
+            },
+            'warn'
+          );
+        } finally {
+          if (this.workspaceLeaseFlight === flight) this.workspaceLeaseFlight = null;
+        }
+      }),
+    };
+    this.workspaceLeaseFlight = flight;
+    return flight.promise;
+  }
+
+  private async checkWorkspaceLease(
+    request: { allocationId: string; renew: boolean },
+    providerRef: string
+  ): Promise<void> {
+    const { allocationId } = request;
+    const startedAt = Date.now();
+    const persisted = this.ctx.storage.kv.get<WorkspaceProviderLease>(WORKSPACE_PROVIDER_LEASE_KEY);
+    const lease = persisted?.allocationId === allocationId ? persisted : { allocationId };
+    // Keep time for the normal disk capture and stop after the last confirmed lease.
+    const stopBy =
+      lease.expiresAt === undefined ? Infinity : lease.expiresAt - DEADLINE_MS.idleStopLeaseMargin;
+    const admission = await withTimeout(
+      this.v1ComputeAdmission(),
+      COMPUTE_ADMISSION_TIMEOUT_MS,
+      'Compute admission timed out'
+    ).catch(() => {
+      logControlDiagnostic(
+        'sandbox_v1_compute_refused',
+        { reason: 'entitlement_check_unavailable' },
+        'warn'
+      );
+      return { ok: false, retryable: true } as const;
+    });
+    let expiresAt = lease.expiresAt;
+    let unavailable = !admission.ok && admission.retryable === true;
+    const current = await this.readAllocation();
+    if (
+      current.kind !== 'connected' ||
+      current.allocationId !== allocationId ||
+      current.providerRef !== providerRef ||
+      this.workspaceStopFlight !== null
+    )
+      return;
+    if (
+      admission.ok &&
+      (request.renew ||
+        expiresAt === undefined ||
+        lease.retryUntil !== undefined ||
+        stopBy <= startedAt + COMPUTE_ADMISSION_INTERVAL_MS)
+    ) {
+      const leaseMs = this.workspaceLeaseMs();
+      const renewalStartedAt = Date.now();
+      const renewed = await withTimeout(
+        this.provider.ensureLeaseAtLeast(providerRef, leaseMs),
+        COMPUTE_ADMISSION_TIMEOUT_MS,
+        'Sandbox lease renewal timed out'
+      ).then(
+        () => true,
+        () => false
+      );
+      if (renewed) {
+        expiresAt = Math.max(expiresAt ?? 0, renewalStartedAt + leaseMs);
+      } else {
+        unavailable = true;
+        logControlDiagnostic(
+          'lease_renewal_failed',
+          { allocationId, reason: 'provider_unavailable' },
+          'warn'
+        );
+      }
+    }
+    await this.enqueue(async () => {
+      const latest = await this.readAllocation();
+      if (
+        latest.kind !== 'connected' ||
+        latest.allocationId !== allocationId ||
+        latest.providerRef !== providerRef ||
+        !this.workspaceMutable()
+      )
+        return;
+      const now = Date.now();
+      const retryUntil = unavailable
+        ? (lease.retryUntil ?? Math.min(startedAt + COMPUTE_ADMISSION_RETRY_WINDOW_MS, stopBy))
+        : undefined;
+      this.ctx.storage.kv.put<WorkspaceProviderLease>(WORKSPACE_PROVIDER_LEASE_KEY, {
+        allocationId,
+        expiresAt,
+        retryUntil,
+      });
+      const stop =
+        (!admission.ok && !admission.retryable) || (retryUntil !== undefined && now >= retryUntil);
+      const checkAt = stop
+        ? now + COMPUTE_ADMISSION_RETRY_MS
+        : retryUntil === undefined
+          ? Math.min(
+              now + COMPUTE_ADMISSION_INTERVAL_MS,
+              (expiresAt ?? Infinity) - DEADLINE_MS.idleStopLeaseMargin
+            )
+          : Math.min(now + COMPUTE_ADMISSION_RETRY_MS, retryUntil);
+      this.ctx.storage.kv.put(COMPUTE_ADMISSION_CHECK_KEY, checkAt);
+      if (stop) {
+        logControlDiagnostic('sandbox_v1_compute_stop_requested', {
+          allocationId,
+          reason: retryUntil === undefined ? 'entitlement_denied' : 'lease_retry_exhausted',
+        });
+        this.ctx.waitUntil(this.startWorkspaceStop(false, undefined, allocationId));
+      }
+      await this.armAlarm(latest);
+    });
+  }
+
+  private async assertV1ComputeAdmission(): Promise<void> {
+    const admission = await this.v1ComputeAdmission();
+    if (admission.ok) return;
+    if (admission.retryable)
+      throw new V1Failure(
+        503,
+        'compute_admission_unavailable',
+        'Compute admission is unavailable',
+        { retryable: true }
+      );
+    throw new V1Failure(
+      403,
+      'compute_not_entitled',
+      'The workspace is not entitled to sandbox compute'
+    );
   }
 
   /**

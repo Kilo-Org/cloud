@@ -23,10 +23,10 @@ export function stsStandInToken(audience: string, scope: string): string {
  * `SecretsBroker` issues `stsStandInToken(audience, scope)`, which the queue writer's own STS token
  * client accepts as its mint.
  */
-export function stsStandIn(env?: string) {
+export function stsStandIn() {
   return {
     config: {
-      name: env === 'staging' ? 'sts-staging' : 'sts',
+      name: 'sts',
       main: fileURLToPath(new URL('./sts-stand-in.runtime-fixture.ts', import.meta.url).href),
       compatibility_date: '2026-09-18',
       vars: { STAND_IN_TOKEN: STS_STAND_IN_TOKEN },

@@ -1,11 +1,10 @@
-# The cloudflare-scim-sync Worker (services/scim-sync/wrangler.jsonc). Production only:
-# `env.staging` (cloudflare-scim-sync-staging) binds no STS and reads the `_STAGING` store names.
+# The cloudflare-scim-sync Worker (services/scim-sync/wrangler.jsonc). Production only.
 # It applies directory changes over the web app's /api/internal/scim/* routes with a web:scim.sync
 # token over its `STS` SecretsBroker binding (WEB_INTERNAL_AUTH=sts). WORKOS_API_KEY resolves from
 # /workloads/cloudflare-scim-sync and is local-only because this Worker holds a distinct WorkOS API
 # key and must never read the shared Web/UTS /shared/WORKOS_API_KEY. The public WORKOS_CLIENT_ID
-# reads from `vars`. It reads no other runtime secret (the legacy internal secret stays a
-# staging/local binding).
+# reads from `vars`. It reads no other runtime secret (the legacy internal secret stays a local
+# binding).
 workload: cloudflare-scim-sync
 environments:
   - production
@@ -14,7 +13,5 @@ identity:
 secrets:
   - WORKOS_API_KEY
 localOnlySecrets: [WORKOS_API_KEY]
-audiences:
-  - web
 scopes:
   - web:scim.sync

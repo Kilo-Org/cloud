@@ -1,6 +1,5 @@
 import 'server-only';
 import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { pagesAuthAcceptMode } from './pages-auth-accept';
 
 /**
  * Where a Pages deployment receives the browser back, on its own site. The
@@ -36,7 +35,7 @@ export function pagesAuthDeployment(audience: string): PagesAuthDeployment | nul
 
 /** Whether `audience` names a Pages deployment people may sign in to. */
 export function isPagesAuthAudience(audience: string): boolean {
-  return pagesAuthDeployment(audience) !== null && pagesAuthAcceptMode() !== null;
+  return pagesAuthDeployment(audience) !== null;
 }
 
 /**
@@ -48,7 +47,7 @@ export function pagesAuthCallbackUrl(
   params: { code: string; state: string }
 ): string | null {
   const deployment = pagesAuthDeployment(audience);
-  if (!deployment || pagesAuthAcceptMode() === null) return null;
+  if (!deployment) return null;
   const url = new URL(PAGES_AUTH_CALLBACK_PATH, deployment.baseUrl);
   url.search = new URLSearchParams(params).toString();
   return url.toString();

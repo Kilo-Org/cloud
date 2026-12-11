@@ -19,6 +19,7 @@ import type { SignInEnv } from './signin/providers/config';
 import type { SecretsEnv } from './secrets';
 import type { SecretCrudChallengeBinding } from './signin/secret-crud-confirm';
 import type { PrincipalMintBinding } from './workflow-grants/security-principal';
+import { readSandboxV1Allowlist, type SandboxV1Allowlist } from './scopes/sandbox-v1';
 
 const HostSchema = z
   .string()
@@ -34,12 +35,12 @@ const OriginSchema = z.string().refine(value => {
 }, 'an origin');
 
 /**
- * Production and staging keep every UTS Durable Object in the `eu` jurisdiction (design 5.7).
+ * Production keeps every UTS Durable Object in the `eu` jurisdiction (design 5.7).
  * workerd enforces no residency, so `wrangler dev` and the test pool run unscoped.
  *
  * `PAT_LOOKUP_CONNECTIONS` is the connection limit of the environment's PAT lookup Hyperdrive
  * config, as a decimal string; the per-isolate PAT lookup cap derives from it
- * (`patLookupsInFlight`). Staging and production must set it; development may leave it out.
+ * (`patLookupsInFlight`). Production must set it; development may leave it out.
  */
 const EnvVarsSchema = z
   .object({
@@ -107,10 +108,19 @@ const EnvVarsSchema = z
       .regex(/^[1-9][0-9]{0,7}$/, 'a period from 1 second')
       .transform(seconds => Number(seconds) * 1000)
       .optional(),
+    /**
+     * Who may mint a `/v1` Sandbox API personal access token, comma separated: account ids,
+     * organization ids, or `*`. Absent or empty keeps the `/v1` sandbox credentials off, so no
+     * direct UTS or CLI mint can hand out sandbox access before the Worker serves it.
+     */
+    SANDBOX_V1_ENABLED_IDS: z
+      .string()
+      .transform(value => value.trim())
+      .optional(),
   })
   .refine(
     vars => (vars.UTS_ENVIRONMENT === 'development') === (vars.DO_JURISDICTION === 'none'),
-    'production and staging pin Durable Objects to the eu jurisdiction; only development runs unscoped'
+    'production pins Durable Objects to the eu jurisdiction; only development runs unscoped'
   )
   .refine(
     vars =>
@@ -119,7 +129,7 @@ const EnvVarsSchema = z
   )
   .refine(
     vars => vars.UTS_ENVIRONMENT === 'development' || vars.PAT_LOOKUP_CONNECTIONS !== undefined,
-    'production and staging set PAT_LOOKUP_CONNECTIONS, the PAT lookup config connection limit'
+    'production sets PAT_LOOKUP_CONNECTIONS, the PAT lookup config connection limit'
   )
   .refine(
     vars =>
@@ -131,7 +141,7 @@ const EnvVarsSchema = z
   )
   .refine(
     vars => vars.UTS_ENVIRONMENT === 'development' || vars.MANAGER_BASE_URL === undefined,
-    'only development names its manager; staging and production use Infisical Cloud'
+    'only development names its manager; production uses Infisical Cloud'
   )
   .refine(
     vars =>
@@ -149,7 +159,7 @@ export const MAX_PAT_LOOKUPS_IN_FLIGHT = 100;
 
 /**
  * The WebAuthn relying party of the sign-in pages (design 5.14). `rpId` is the host whose passkeys
- * users hold: the app host in production, the issuer host in staging and development; `origins` are
+ * users hold: the app host in production, the issuer host in development; `origins` are
  * the pages that run the ceremonies, the issuer origin in a deployed environment, which the
  * production app host lists as a WebAuthn related origin.
  */
@@ -189,6 +199,8 @@ export type UtsConfig = {
    * the deploy order cannot hand an older verifier a claim it refuses.
    */
   emitSsoOrgClaim?: true;
+  /** Who may mint a `/v1` sandbox PAT; absent or empty admits nobody. */
+  sandboxV1EnabledIds?: SandboxV1Allowlist;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -208,7 +220,7 @@ export type Env = {
   DO_JURISDICTION: string;
   /** Exact browser-owned callbacks from the installed local proof extensions. */
   UTS_EXTENSION_REDIRECT_URIS?: string;
-  /** Required in staging and production (`EnvVarsSchema`). */
+  /** Required in production (`EnvVarsSchema`). */
   PAT_LOOKUP_CONNECTIONS?: string;
   UTS_SIGNER_DO: DurableObjectNamespace<UtsSignerDO>;
   UTS_KEY_SET_DO: DurableObjectNamespace<UtsKeySetDO>;
@@ -315,7 +327,6 @@ export type Env = {
  */
 export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
   production: 'uts-feed',
-  staging: 'uts-feed-staging',
   development: 'uts-feed-local',
 };
 
@@ -352,6 +363,7 @@ export function readConfig(env: Env): UtsConfig {
       : { accountImportCanaryId: vars.UTS_ACCOUNT_IMPORT_CANARY_ID }),
     staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),
     ...(vars.UTS_EMIT_SSO_ORG_CLAIM === 'on' ? { emitSsoOrgClaim: true as const } : {}),
+    sandboxV1EnabledIds: readSandboxV1Allowlist(vars.SANDBOX_V1_ENABLED_IDS),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

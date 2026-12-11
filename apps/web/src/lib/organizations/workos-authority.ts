@@ -78,30 +78,19 @@ function verifiedDomainsOf(organization: {
     .map(item => item.domain.toLowerCase());
 }
 
-export async function lookupSso(appOrganizationId: string): Promise<WorkosAuthority | null> {
-  const organization = await workosOrganization(appOrganizationId);
-  if (!organization) return null;
-  const workos = await getWorkOsClient();
-  const { connectionIds } = await activeWorkosConnections(workos, organization.id);
-  return {
-    id: organization.id,
-    connectionIds,
-    verifiedDomains: verifiedDomainsOf(organization),
-  };
-}
+/** A provider organization's authority read, without its mapping or absence. */
+type WorkosAuthorityRead =
+  | { status: 'ok'; authority: WorkosAuthority }
+  | { status: 'too_many_connections' };
 
 /**
- * The authority a cold sign-in must see, read page by page: a provider organization can hold more
- * connections than one page serves while only a few are active, so refusing a second page would
- * leave that sign-in unanswered. The read stops as soon as the active set is past
- * `maxActiveConnections`, because the answer could not carry it.
+ * The authority of one provider organization already read: its active connections page by page
+ * (stopping past `maxActiveConnections` when a caller sets one) and its verified domains.
  */
-export async function lookupLiveSso(
-  appOrganizationId: string,
-  maxActiveConnections: number
-): Promise<LiveWorkosAuthority> {
-  const organization = await workosOrganization(appOrganizationId);
-  if (!organization) return { status: 'not_found' };
+async function readWorkosAuthority(
+  organization: { id: string; domains?: readonly { state: string; domain: string }[] },
+  maxActiveConnections?: number
+): Promise<WorkosAuthorityRead> {
   const workos = await getWorkOsClient();
   const { connectionIds, exceeded } = await activeWorkosConnections(
     workos,
@@ -117,6 +106,28 @@ export async function lookupLiveSso(
       verifiedDomains: verifiedDomainsOf(organization),
     },
   };
+}
+
+export async function lookupSso(appOrganizationId: string): Promise<WorkosAuthority | null> {
+  const organization = await workosOrganization(appOrganizationId);
+  if (!organization) return null;
+  const live = await readWorkosAuthority(organization);
+  return live.status === 'ok' ? live.authority : null;
+}
+
+/**
+ * The authority a cold sign-in must see, read page by page: a provider organization can hold more
+ * connections than one page serves while only a few are active, so refusing a second page would
+ * leave that sign-in unanswered. The read stops as soon as the active set is past
+ * `maxActiveConnections`, because the answer could not carry it.
+ */
+export async function lookupLiveSso(
+  appOrganizationId: string,
+  maxActiveConnections: number
+): Promise<LiveWorkosAuthority> {
+  const organization = await workosOrganization(appOrganizationId);
+  if (!organization) return { status: 'not_found' };
+  return readWorkosAuthority(organization, maxActiveConnections);
 }
 
 /**

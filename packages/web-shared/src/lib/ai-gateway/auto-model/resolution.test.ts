@@ -51,6 +51,7 @@ import type { CustomRouterResolution } from './custom-router';
 import type * as CustomRouters from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 
 const { resolveAutoModel, applyResolvedAutoModel, applyResolvedModel } =
   jest.requireActual<typeof AutoModelResolution>('./resolution');
@@ -653,6 +654,49 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
 
     expect(result).toEqual({ kind: 'auto_routing_unavailable' });
   });
+
+  it('returns auto_routing_unavailable when frontierDecision throws', async () => {
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FRONTIER_MODEL.id,
+        apiKind: 'chat_completions',
+        frontierDecision: async () => {
+          throw new Error('upstream failure');
+        },
+      },
+      nullUserPromise,
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({ kind: 'auto_routing_unavailable' });
+  });
+
+  it.each([
+    ['efficient', KILO_AUTO_EFFICIENT_MODEL.id],
+    ['frontier', KILO_AUTO_FRONTIER_MODEL.id],
+  ] as const)(
+    'rethrows OrganizationFeaturesUnavailableError for %s so resolveModel answers 503',
+    async (tier, modelId) => {
+      const failing = async () => {
+        throw new OrganizationFeaturesUnavailableError();
+      };
+      await expect(
+        resolveAutoModel(
+          {
+            ...baseParams,
+            model: modelId,
+            apiKind: 'chat_completions',
+            ...(tier === 'efficient'
+              ? { efficientDecision: failing }
+              : { frontierDecision: failing }),
+          },
+          nullUserPromise,
+          zeroBalancePromise
+        )
+      ).rejects.toBeInstanceOf(OrganizationFeaturesUnavailableError);
+    }
+  );
 
   it('keeps efficient routing independent of a supplied frontier decision', async () => {
     const frontierDecision = jest.fn(async () => sampleDecision);
@@ -1425,5 +1469,26 @@ describe('applyResolvedAutoModel', () => {
       reasoning_effort: 'high',
     });
     expect(request.body).not.toHaveProperty('reasoning');
+  });
+});
+
+describe('applyResolvedModel for generate_content', () => {
+  function request(): Extract<GatewayRequest, { kind: 'generate_content' }> {
+    return { kind: 'generate_content', body: { model: 'kilo-auto/frontier', contents: [] } };
+  }
+
+  it.each([
+    [{ enabled: false }, { thinkingBudget: 0 }],
+    [{ effort: 'none' as const }, { thinkingBudget: 0 }],
+    [{ effort: 'low' as const }, { includeThoughts: true, thinkingLevel: 'LOW' }],
+    [{ effort: 'xhigh' as const }, { includeThoughts: true, thinkingLevel: 'HIGH' }],
+    [{ effort: 'max' as const }, { includeThoughts: true, thinkingLevel: 'HIGH' }],
+  ])('maps reasoning %j to the thinking config %j', (reasoning, thinkingConfig) => {
+    const gatewayRequest = request();
+    applyResolvedModel(gatewayRequest, { model: 'google/gemini-4-argon', reasoning });
+    expect(gatewayRequest.body).toMatchObject({
+      model: 'google/gemini-4-argon',
+      generationConfig: { thinkingConfig },
+    });
   });
 });

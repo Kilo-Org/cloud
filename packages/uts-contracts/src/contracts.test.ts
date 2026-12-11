@@ -13,6 +13,7 @@ import {
   UTS_JWKS_MAX_AGE_SECONDS,
   UTS_JWKS_OLDEST_AGE_HEADER,
   UTS_JWKS_STALE_IF_ERROR_SECONDS,
+  UtsEnvironmentSchema,
 } from './environment';
 import {
   feedKid,
@@ -113,6 +114,12 @@ import {
 } from './scopes';
 import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
 import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
+import {
+  DeviceGrantSchema,
+  DeviceListSchema,
+  UTS_DEVICE_LIST_MAX,
+  UTS_DEVICE_LIST_PATH,
+} from './browser-sessions';
 
 const THUMBPRINT = 'A'.repeat(43);
 
@@ -171,11 +178,6 @@ describe('UTS endpoints', () => {
         feedOrigin: 'https://uts-feed.kiloapps.io',
         jwksUri: 'https://uts-feed.kiloapps.io/.well-known/jwks.json',
       },
-      staging: {
-        issuer: 'https://uts-staging.kiloapps.io',
-        feedOrigin: 'https://uts-feed-staging.kiloapps.io',
-        jwksUri: 'https://uts-feed-staging.kiloapps.io/.well-known/jwks.json',
-      },
       development: {
         issuer: 'http://localhost:8800',
         feedOrigin: 'http://localhost:8801',
@@ -189,20 +191,58 @@ describe('UTS endpoints', () => {
     expect(UTS_JWKS_STALE_IF_ERROR_SECONDS).toBe(86400);
     expect(UTS_JWKS_OLDEST_AGE_HEADER).toBe('Kilo-Key-Set-Oldest-Age');
   });
+
+  it('rejects the removed staging environment', () => {
+    expect(UtsEnvironmentSchema.safeParse('staging').success).toBe(false);
+  });
+});
+
+describe('the device list contract', () => {
+  const device = {
+    sid: '4f1c3a52-8f0e-4d7e-9c4b-2a1e6b5d7c90',
+    client_id: 'kilo-cli',
+    device_label: 'MacBook Pro',
+    platform: 'darwin',
+    org: null,
+    signed_in_at: 1_700_000_000,
+    last_used_at: 1_700_100_000,
+    expires_at: 1_701_000_000,
+  };
+
+  it('fixes the path and bound, and accepts a personal and an organization device', () => {
+    expect(UTS_DEVICE_LIST_PATH).toBe('/account/devices/list');
+    expect(UTS_DEVICE_LIST_MAX).toBe(100);
+    expect(DeviceListSchema.parse({ devices: [] })).toEqual({ devices: [] });
+    expect(DeviceGrantSchema.parse(device)).toEqual(device);
+    expect(
+      DeviceGrantSchema.parse({ ...device, org: '4f1c3a52-8f0e-4d7e-9c4b-2a1e6b5d7c91' }).org
+    ).toBe('4f1c3a52-8f0e-4d7e-9c4b-2a1e6b5d7c91');
+  });
+
+  it('refuses more than the bound, an uppercase sid, extra members and empty labels', () => {
+    expect(
+      DeviceListSchema.safeParse({ devices: Array(UTS_DEVICE_LIST_MAX + 1).fill(device) }).success
+    ).toBe(false);
+    expect(DeviceGrantSchema.safeParse({ ...device, sid: device.sid.toUpperCase() }).success).toBe(
+      false
+    );
+    expect(DeviceGrantSchema.safeParse({ ...device, extra: 1 }).success).toBe(false);
+    expect(DeviceGrantSchema.safeParse({ ...device, device_label: '' }).success).toBe(false);
+    expect(DeviceGrantSchema.safeParse({ ...device, signed_in_at: 0 }).success).toBe(false);
+  });
 });
 
 describe('the AI gateway resource', () => {
   it('has one fixed origin per environment for kilo-gateway', () => {
     const origins = {
       production: 'https://ai-gateway.kilo.ai',
-      staging: 'https://staging-ai-gateway.kilo.ai',
       development: 'http://localhost:3010',
     } as const;
-    for (const environment of ['production', 'staging', 'development'] as const) {
+    for (const environment of ['production', 'development'] as const) {
       expect(resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE)).toBe(origins[environment]);
       expect(audienceOfResource(origins[environment], environment)).toBe('kilo-gateway');
       expect(audienceOfResource('urn:kilo:service:kilo-gateway', environment)).toBe('kilo-gateway');
-      for (const other of ['production', 'staging', 'development'] as const) {
+      for (const other of ['production', 'development'] as const) {
         if (other !== environment) {
           expect(audienceOfResource(origins[other], environment)).toBeNull();
         }
@@ -213,7 +253,6 @@ describe('the AI gateway resource', () => {
 
   it.each([
     ['production', 'https://ai-gateway.kilo.ai'],
-    ['staging', 'https://staging-ai-gateway.kilo.ai'],
     ['development', 'http://localhost:3010'],
   ] as const)(
     'names each public inference endpoint of %s as its own exact resource',
@@ -242,10 +281,10 @@ describe('the AI gateway resource', () => {
 
   it('accepts an endpoint resource only in the environment that serves its origin', () => {
     const path = KILO_GATEWAY_ENDPOINT_PATHS[0];
-    expect(audienceOfResource(`https://ai-gateway.kilo.ai${path}`, 'staging')).toBeNull();
-    expect(
-      audienceOfResource(`https://staging-ai-gateway.kilo.ai${path}`, 'production')
-    ).toBeNull();
+    expect(audienceOfResource(`https://ai-gateway.kilo.ai${path}`, 'development')).toBeNull();
+    expect(audienceOfResource(`https://ai-gateway.kilo.ai${path}`, 'production')).toBe(
+      'kilo-gateway'
+    );
     expect(audienceOfResource(`http://localhost:3010${path}`, 'development')).toBe('kilo-gateway');
     expect(audienceOfResource(`http://localhost:3010${path}`, 'production')).toBeNull();
   });
@@ -561,6 +600,29 @@ describe('revocation feed shapes', () => {
     }
   });
 
+  it('disposes a result its schema refuses exactly once', async () => {
+    const dispose: unknown = Reflect.get(Symbol, 'dispose');
+    if (typeof dispose !== 'symbol') throw new Error('this runtime has no Symbol.dispose');
+    let disposed = 0;
+    // An ok arm whose `head` is not a string answers, then fails the schema after the call.
+    const result = Object.defineProperty({ status: 'ok', head: 7 }, dispose, {
+      value: () => {
+        disposed++;
+      },
+    });
+    const binding: FeedReaderBinding = {
+      head: async () => result,
+      list: async () => ({ status: 'not_found' }),
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    };
+    await expect(
+      feedReaderSources(binding).feed.head(new AbortController().signal)
+    ).rejects.toThrow();
+    await Promise.resolve();
+    expect(disposed).toBe(1);
+  });
+
   it('asks the FeedReader for the incomplete signers and keeps what it answers', async () => {
     const requests: unknown[] = [];
     const binding: FeedReaderBinding = {
@@ -802,7 +864,6 @@ describe('revocation feed shapes', () => {
     expect(UTS_FEED_READ_SCOPE).toBe('uts-feed:revocation.read');
     expect(UTS_FEED_HTTPS_WORKLOADS).toEqual({
       production: ['web', 'ai-gateway'],
-      staging: ['web', 'ai-gateway'],
       development: ['web', 'ai-gateway'],
     });
     expect(UTS_FEED_HEAD_AGE_HEADER).toBe('Kilo-Feed-Head-Age');

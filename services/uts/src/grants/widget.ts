@@ -54,7 +54,7 @@ export async function exchangeWidget(
   )
     return { outcome: located.orgId === null ? 'org_denied' : 'invalid_grant' };
   await lockAccount(tx, located.accountId, 'key share');
-  const parent = await readFirstPartyRefresh(tx, input.parentTokenHash, true);
+  const parent = await readFirstPartyRefresh(tx, input.parentTokenHash, 'update');
   if (
     !parent ||
     !parent.grantLive ||

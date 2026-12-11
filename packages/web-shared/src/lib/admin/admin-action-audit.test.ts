@@ -921,6 +921,13 @@ describe('admin actions feed', () => {
     expect(feed).toHaveLength(1);
     expect(feed[0]).toMatchObject({
       event: 'admin_action_feed',
+      actor: {
+        id: ctx.user.id,
+        email: ctx.user.google_user_email,
+        tier: 'platform_admin',
+        authVia: 'session',
+        tokenSource: null,
+      },
       action: 'user.api_key.reset',
       outcome: 'allowed',
       networkDecision: 'allowed',
@@ -932,6 +939,24 @@ describe('admin actions feed', () => {
     const posted = JSON.stringify(feed[0]);
     expect(posted).not.toContain('customer@example.com');
     expect(posted).not.toContain('not for the channel');
+  });
+
+  test('redacts the actor email in the feed for UTS canary routes', async () => {
+    const ctx = ctxFor({ trpcPath: 'admin.utsAccount.importAccount' });
+
+    await recordAdminAction(
+      ctx,
+      {
+        action: 'user.uts_account.import',
+        target: userActionTarget(targetId),
+        message: 'Imported UTS canary account',
+      },
+      true
+    );
+
+    expect(feed).toHaveLength(1);
+    expect(feed[0]?.actor).toMatchObject({ id: ctx.user.id, email: '[redacted]' });
+    expect(JSON.stringify(feed[0])).not.toContain(ctx.user.google_user_email);
   });
 
   test('posts a denied payload for a failed mutation', async () => {

@@ -35,7 +35,7 @@ import {
 const readWorkerConfig = (root: string, path: string) =>
   parseWorkerConfig(path, experimental_readRawConfig({ config: join(root, path) }).rawConfig);
 
-const ALL_ENVIRONMENTS = ['staging', 'production'];
+const ALL_ENVIRONMENTS = ['development', 'production'];
 const PATH = 'services/consumer/wrangler.jsonc';
 
 const shippedPolicies = () =>
@@ -59,14 +59,9 @@ const stsFixture = () =>
     vars: { STS_ENVIRONMENT: 'production' },
     queues: { producers: [{ binding: 'AUDIT_QUEUE', queue: 'kilo-audit' }] },
     env: {
-      staging: {
-        name: 'sts-staging',
-        vars: { STS_ENVIRONMENT: 'staging' },
-        queues: { producers: [{ binding: 'AUDIT_QUEUE', queue: 'kilo-audit-staging' }] },
-      },
       local: {
         name: 'sts-local',
-        vars: { STS_ENVIRONMENT: 'staging' },
+        vars: { STS_ENVIRONMENT: 'development' },
         queues: { producers: [{ binding: 'AUDIT_QUEUE', queue: 'kilo-audit-local' }] },
       },
     },
@@ -158,12 +153,11 @@ describe('repository Worker configs', () => {
     expect(stsVarProblems(repoConfigs())).toEqual([]);
   });
 
-  it('routes production STS GitHub App calls through the GitHub relay and keeps staging/local direct', () => {
+  it('routes production STS GitHub App calls through the GitHub relay and keeps local direct', () => {
     const sts = repoConfigs().find(candidate => candidate.path === 'services/sts/wrangler.jsonc');
     expect(sts?.config.vars?.GITHUB_APP_RELAY_URL).toBe(
       'https://github-app-relay.kiloapps.io/sts-github-app'
     );
-    expect(sts?.config.env?.staging?.vars?.GITHUB_APP_RELAY_URL).toBe('');
     expect(sts?.config.env?.local?.vars?.GITHUB_APP_RELAY_URL).toBe('');
   });
 
@@ -229,7 +223,7 @@ describe('logpush rule', () => {
       parseWorkerConfig('services/a/wrangler.jsonc', {
         name: 'a',
         logpush: true,
-        env: { staging: {}, dev: { logpush: true } },
+        env: { qa: {}, dev: { logpush: true } },
       }),
       parseWorkerConfig('services/a/worker/wrangler.jsonc', { name: 'a-worker', logpush: false }),
       parseWorkerConfig('services/b/wrangler.jsonc', {
@@ -238,7 +232,7 @@ describe('logpush rule', () => {
       }),
     ];
     expect(configs.flatMap(logpushProblems)).toEqual([
-      'services/a/wrangler.jsonc env.staging logpush: missing, must be true',
+      'services/a/wrangler.jsonc env.qa logpush: missing, must be true',
       'services/a/worker/wrangler.jsonc top level logpush: false, must be true',
       'services/b/wrangler.jsonc top level logpush: missing, must be true',
       'services/b/wrangler.jsonc env.local logpush: "true", must be true',
@@ -247,9 +241,9 @@ describe('logpush rule', () => {
 
   it('waives only the top level of the exact Pages path', () => {
     const off = (path: string) =>
-      logpushProblems(parseWorkerConfig(path, { name: 'probe', env: { staging: {} } }));
+      logpushProblems(parseWorkerConfig(path, { name: 'probe', env: { qa: {} } }));
     expect(off('services/pages/wrangler.jsonc')).toEqual([
-      'services/pages/wrangler.jsonc env.staging logpush: missing, must be true',
+      'services/pages/wrangler.jsonc env.qa logpush: missing, must be true',
     ]);
     for (const path of [
       'services/pages-output/wrangler.jsonc',
@@ -262,7 +256,7 @@ describe('logpush rule', () => {
     ]) {
       expect(off(path), path).toEqual([
         `${path} top level logpush: missing, must be true`,
-        `${path} env.staging logpush: missing, must be true`,
+        `${path} env.qa logpush: missing, must be true`,
       ]);
     }
   });
@@ -341,14 +335,14 @@ describe('reading a Worker config', () => {
           'props = { caller = "consumer" }',
           '[observability.traces]',
           'enabled = false',
-          '[[env.staging.durable_objects.bindings]]',
+          '[[env.local.durable_objects.bindings]]',
           'name = "SIGNER"',
           'class_name = "SignerDO"',
-          'script_name = "sts-staging"',
+          'script_name = "sts-local"',
         ].join('\n')
       );
       expect(problemsOf(readWorkerConfig(dir, 'wrangler.toml'))).toEqual([
-        'wrangler.toml (env.staging): SIGNER binds Durable Object class SignerDO of sts-staging; its Durable Objects are internal',
+        'wrangler.toml (env.local): SIGNER binds Durable Object class SignerDO of sts-local; its Durable Objects are internal',
       ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -472,27 +466,27 @@ describe('Worker-to-Worker caller props', () => {
     );
   });
 
-  it('resolves deployed receiver suffixes and refuses a staging alias', () => {
+  it('resolves deployed receiver suffixes and refuses another environment alias', () => {
     const ingest = parseWorkerConfig('services/session-ingest/wrangler.jsonc', {
       name: 'session-ingest',
-      env: { staging: { name: 'session-ingest-staging' } },
+      env: { qa: { name: 'session-ingest-qa' } },
     });
-    const staging = {
+    const qa = {
       ...session,
-      binding: 'SESSION_INGEST_STAGING',
-      service: 'session-ingest-staging',
+      binding: 'SESSION_INGEST_QA',
+      service: 'session-ingest-qa',
     };
     expect(problemsOf(agent(), ingest)).toEqual([]);
-    expect(problemsOf(agent([admission, security, session, staging]), ingest)).toEqual(
+    expect(problemsOf(agent([admission, security, session, qa]), ingest)).toEqual(
       expect.arrayContaining([
-        'services/cloud-agent-next/wrangler.jsonc (top level): SESSION_INGEST_STAGING: caller props may bind only session-ingest, not session-ingest-staging',
+        'services/cloud-agent-next/wrangler.jsonc (top level): SESSION_INGEST_QA: caller props may bind only session-ingest, not session-ingest-qa',
         'services/cloud-agent-next/wrangler.jsonc (top level): SESSION_INGEST must bind session-ingest as cloud-agent-next',
       ])
     );
     expect(
-      problemsOf(consumer({ services: [{ ...staging, props: { caller: 'consumer' } }] }), ingest)
+      problemsOf(consumer({ services: [{ ...qa, props: { caller: 'consumer' } }] }), ingest)
     ).toContain(
-      `${PATH} (top level): SESSION_INGEST_STAGING: caller props may bind only session-ingest, not session-ingest-staging`
+      `${PATH} (top level): SESSION_INGEST_QA: caller props may bind only session-ingest, not session-ingest-qa`
     );
   });
 
@@ -523,7 +517,6 @@ describe('worker config rules', () => {
       services: [stsBinding('sts')],
       durable_objects: { bindings: [{ name: 'OWN', class_name: 'OwnDO' }] },
       env: {
-        staging: { services: [stsBinding('sts-staging')] },
         local: { name: 'consumer-local', services: [stsBinding('sts-local')] },
         preview: { name: 'consumer-preview', services: [] },
       },
@@ -532,15 +525,7 @@ describe('worker config rules', () => {
   });
 
   it('refuses a Durable Object binding into any STS, UTS or audit-relay deployment', () => {
-    const internal = [
-      'sts',
-      'sts-staging',
-      'sts-local',
-      'uts',
-      'uts-staging',
-      'uts-feed',
-      ...AUDIT_RELAY_DEPLOYMENTS,
-    ];
+    const internal = ['sts', 'sts-local', 'uts', 'uts-feed', ...AUDIT_RELAY_DEPLOYMENTS];
     const config = consumer({
       durable_objects: {
         bindings: internal.map(script => ({
@@ -580,11 +565,11 @@ describe('worker config rules', () => {
 
   it('refuses an STS block whose vars readConfig would refuse or whose issuer differs', () => {
     const vars = {
-      STS_ENVIRONMENT: 'staging',
-      STS_ISSUER: 'https://sts-staging.kiloapps.io',
+      STS_ENVIRONMENT: 'production',
+      STS_ISSUER: 'https://sts.kiloapps.io',
       MANAGER_BASE_URL: 'https://eu.infisical.com',
       MANAGER_PROJECT_ID: 'project',
-      MANAGER_ENVIRONMENT_SLUG: 'staging',
+      MANAGER_ENVIRONMENT_SLUG: 'production',
       MANAGER_IDENTITY_ID: 'identity',
       MINTING_MANAGER_IDENTITY_ID: 'minting-identity',
       DO_JURISDICTION: 'eu',
@@ -624,12 +609,12 @@ describe('worker config rules', () => {
         expect.stringContaining('vars do not pass EnvVarsSchema'),
       ]);
     }
-    expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'https://sts.kiloapps.io' })])).toEqual([
-      'services/sts/wrangler.jsonc (top level): STS_ISSUER is https://sts.kiloapps.io, expected https://sts-staging.kiloapps.io',
+    expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'https://sts.example.test' })])).toEqual([
+      'services/sts/wrangler.jsonc (top level): STS_ISSUER is https://sts.example.test, expected https://sts.kiloapps.io',
     ]);
     // Only the local block names the loopback issuer; a deployed block never does.
     expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'http://localhost:8825' })])).toEqual([
-      'services/sts/wrangler.jsonc (top level): STS_ISSUER is http://localhost:8825, expected https://sts-staging.kiloapps.io',
+      'services/sts/wrangler.jsonc (top level): STS_ISSUER is http://localhost:8825, expected https://sts.kiloapps.io',
     ]);
   });
 
@@ -652,26 +637,26 @@ describe('worker config rules', () => {
   it('refuses every service binding to the audit relay', () => {
     const config = consumer({
       services: [{ binding: 'RELAY', service: 'audit-relay', entrypoint: 'SecretsBroker' }],
-      env: { staging: { services: [{ binding: 'RELAY', service: 'audit-relay-staging' }] } },
+      env: { local: { services: [{ binding: 'RELAY', service: 'audit-relay-local' }] } },
     });
     expect(problemsOf(config)).toEqual([
       `${PATH} (top level): RELAY binds audit-relay; no Worker binds the audit relay`,
-      `${PATH} (env.staging): RELAY binds audit-relay-staging; no Worker binds the audit relay`,
+      `${PATH} (env.local): RELAY binds audit-relay-local; no Worker binds the audit relay`,
     ]);
   });
 
   it('pins production to sts and every other env block to sts-<env>', () => {
     const config = consumer({
-      services: [stsBinding('sts-staging')],
+      services: [stsBinding('sts-local')],
       env: {
-        staging: { services: [stsBinding('sts')] },
+        local: { services: [stsBinding('sts')] },
         dev: { services: [stsBinding('sts-dev')] },
         preview: { services: [stsBinding('sts-local')] },
       },
     });
     expect(problemsOf(config)).toEqual([
-      `${PATH} (top level): STS binds sts-staging; this block must bind sts`,
-      `${PATH} (env.staging): STS binds sts; this block must bind sts-staging`,
+      `${PATH} (top level): STS binds sts-local; this block must bind sts`,
+      `${PATH} (env.local): STS binds sts; this block must bind sts-local`,
       `${PATH} (env.dev): STS does not deploy sts-dev, so env dev cannot bind it`,
       `${PATH} (env.preview): STS binds sts-local; this block must bind sts-preview`,
       `${PATH} (env.preview): STS does not deploy sts-preview, so env preview cannot bind it`,
@@ -680,20 +665,20 @@ describe('worker config rules', () => {
 
   it('refuses a service environment on an STS binding', () => {
     expect(
-      problemsOf(consumer({ services: [stsBinding('sts', { environment: 'staging' })] }))
+      problemsOf(consumer({ services: [stsBinding('sts', { environment: 'local' })] }))
     ).toEqual([
-      `${PATH} (top level): STS names service environment staging; bind the deployed name sts`,
+      `${PATH} (top level): STS names service environment local; bind the deployed name sts`,
     ]);
   });
 
   it('requires props.caller to be the top-level name in every env block', () => {
     const config = consumer({
       services: [stsBinding('sts', { props: {} })],
-      env: { staging: { services: [stsBinding('sts-staging', { props: { caller: 'o11y' } })] } },
+      env: { local: { services: [stsBinding('sts-local', { props: { caller: 'o11y' } })] } },
     });
     expect(problemsOf(config)).toEqual([
       `${PATH} (top level): STS sets props.caller undefined; expected the top-level name consumer`,
-      `${PATH} (env.staging): STS sets props.caller "o11y"; expected the top-level name consumer`,
+      `${PATH} (env.local): STS sets props.caller "o11y"; expected the top-level name consumer`,
     ]);
   });
 
@@ -701,17 +686,15 @@ describe('worker config rules', () => {
     const config = consumer({
       services: [stsBinding('sts')],
       env: {
-        staging: { name: 'o11y-staging', services: [stsBinding('sts-staging')] },
         local: { name: 'consumer', services: [stsBinding('sts-local')] },
         preview: { name: 'o11y' },
       },
     });
     expect(problemsOf(config)).toEqual([
-      `${PATH} (env.staging) deploys as o11y-staging; a config that binds STS as consumer names it consumer-staging or leaves it out`,
       `${PATH} (env.local) deploys as consumer; a config that binds STS as consumer names it consumer-local or leaves it out`,
       `${PATH} (env.preview) deploys as o11y; a config that binds STS as consumer names it consumer-preview or leaves it out`,
     ]);
-    expect(problemsOf(consumer({ env: { staging: { name: 'other-staging' } } }))).toEqual([]);
+    expect(problemsOf(consumer({ env: { qa: { name: 'other-qa' } } }))).toEqual([]);
   });
 
   it('requires top-level names to be unique across the repository', () => {
@@ -731,7 +714,7 @@ describe('worker config rules', () => {
   it('requires a worker-binding policy that lists the environment the binding reaches', () => {
     const config = consumer({
       services: [stsBinding('sts')],
-      env: { staging: { services: [stsBinding('sts-staging')] } },
+      env: { local: { name: 'consumer-local', services: [stsBinding('sts-local')] } },
     });
     const fly = PolicySchema.parse({
       workload: 'consumer',
@@ -741,17 +724,18 @@ describe('worker config rules', () => {
     });
     expect(workerConfigProblems([config], [])).toEqual([
       `${PATH} (top level): caller consumer has no worker-binding policy`,
-      `${PATH} (env.staging): caller consumer has no worker-binding policy`,
+      `${PATH} (env.local): caller consumer has no worker-binding policy`,
     ]);
     expect(workerConfigProblems([config], [fly])).toEqual([
       `${PATH} (top level): caller consumer has no worker-binding policy`,
-      `${PATH} (env.staging): caller consumer has no worker-binding policy`,
+      `${PATH} (env.local): caller consumer has no worker-binding policy`,
     ]);
     expect(
+      workerConfigProblems([config], [workerBindingPolicy('consumer', ['development'])])
+    ).toEqual([`${PATH} (top level): policy consumer does not list production, which sts serves`]);
+    expect(
       workerConfigProblems([config], [workerBindingPolicy('consumer', ['production'])])
-    ).toEqual([
-      `${PATH} (env.staging): policy consumer does not list staging, which sts-staging serves`,
-    ]);
+    ).toEqual([]);
   });
 
   it('accepts the audit relay as it binds STS, its queues and its archive in every environment', () => {
@@ -790,14 +774,6 @@ describe('worker config rules', () => {
       r2_buckets: archive('kilo-audit-archive', 'eu'),
       services: [relayBinding('sts')],
       env: {
-        staging: {
-          name: 'audit-relay-staging',
-          triggers: { crons: ['0 * * * *', '10 * * * *'] },
-          durable_objects: ownObjects,
-          queues: relayQueues('kilo-audit-staging'),
-          r2_buckets: archive('kilo-audit-archive-staging', 'eu'),
-          services: [relayBinding('sts-staging')],
-        },
         local: {
           name: 'audit-relay-local',
           triggers: { crons: [] },
@@ -838,8 +814,8 @@ describe('worker config rules', () => {
     expect(diagnostics(relay(web, `${uts}-dlq`))).toContain(
       `services/audit-relay/wrangler.jsonc (top level): ${web} must use only its own C4 dead-letter queue`
     );
-    expect(diagnostics(relay(web, `${web}-dlq`, `${web}-staging`))).toContain(
-      `services/audit-relay/wrangler.jsonc (top level): ${binding} produces to ${web}-staging; only audit-relay-staging may`
+    expect(diagnostics(relay(web, `${web}-dlq`, `${web}-local`))).toContain(
+      `services/audit-relay/wrangler.jsonc (top level): ${binding} produces to ${web}-local; only audit-relay-local may`
     );
     expect(diagnostics(relay(web, `${web}-dlq`, 'unrelated-queue'))).toContain(
       `services/audit-relay/wrangler.jsonc (top level): ${binding} produces to unrelated-queue; no Worker may`
@@ -861,18 +837,12 @@ describe('worker config rules', () => {
     ]);
   });
 
-  it('accepts the UTS mint Worker binding STS as uts in staging and production', () => {
+  it('accepts the UTS mint Worker binding STS as uts in production', () => {
     const utsBinding = (service: string) => ({
       binding: 'STS',
       service,
       entrypoint: 'SecretsBroker',
       props: { caller: 'uts' },
-    });
-    const rotationBinding = (service: string) => ({
-      binding: 'STS_ROTATION',
-      service,
-      entrypoint: 'SecretsBroker',
-      props: { caller: 'uts-login-rotation' },
     });
     const audit = (queue: string) => ({ producers: [{ binding: 'AUDIT_QUEUE', queue }] });
     const uts = (env: Record<string, unknown> = {}) =>
@@ -880,28 +850,16 @@ describe('worker config rules', () => {
         name: 'uts',
         ...NO_TRACES,
         queues: audit('kilo-audit-uts'),
-        services: [utsBinding('sts'), rotationBinding('sts'), utsAdmission],
-        env: {
-          staging: {
-            name: 'uts-staging',
-            queues: audit('kilo-audit-uts-staging'),
-            services: [utsBinding('sts-staging')],
-          },
-          ...env,
-        },
+        services: [utsBinding('sts'), utsAdmission],
+        env,
       });
     expect(workerConfigProblems([uts()], shippedPolicies())).toEqual([]);
-    // sts-local serves staging, so the uts policy now admits a local block that binds it; the
+    // A local block binding sts-local reaches development, which the uts policy does not list, and a local block that binds it; the
     // deployment-name rule still refuses a local block in the deployable uts config.
     const withLocal = uts({ local: { services: [utsBinding('sts-local')] } });
     expect(workerConfigProblems([withLocal], shippedPolicies())).toEqual([
       'services/uts/wrangler.jsonc (env.local) deploys as uts-local, which only the uts-local config deploys',
     ]);
-    expect(
-      workerConfigProblems([consumer({ services: [rotationBinding('sts')] })], shippedPolicies())
-    ).toContain(
-      `${PATH} (top level): STS_ROTATION sets props.caller "uts-login-rotation"; expected the top-level name consumer`
-    );
   });
 
   it('refuses a producer on an audit queue outside its own producer and environment', () => {
@@ -914,14 +872,13 @@ describe('worker config rules', () => {
         ],
       },
       env: {
-        staging: { queues: audit('kilo-audit-staging') },
         local: { queues: audit('kilo-audit-local-dlq') },
       },
     });
     const crossed = parseWorkerConfig('services/sts/wrangler.jsonc', {
       name: 'sts',
       ...NO_TRACES,
-      queues: audit('kilo-audit-staging'),
+      queues: audit('kilo-audit-local'),
       env: { local: { name: 'sts-local', queues: audit('kilo-audit-uts-local') } },
     });
     const relay = parseWorkerConfig('services/audit-relay/wrangler.jsonc', {
@@ -937,9 +894,8 @@ describe('worker config rules', () => {
     });
     expect(problemsOf(foreign, crossed, relay, utsOnSts)).toEqual([
       `${PATH} (top level): AUDIT produces to kilo-audit; only sts may`,
-      `${PATH} (env.staging): AUDIT produces to kilo-audit-staging; only sts-staging may`,
       `${PATH} (env.local): AUDIT produces to kilo-audit-local-dlq; no Worker may`,
-      'services/sts/wrangler.jsonc (top level): AUDIT produces to kilo-audit-staging; only sts-staging may',
+      'services/sts/wrangler.jsonc (top level): AUDIT produces to kilo-audit-local; only sts-local, sts-test may',
       'services/sts/wrangler.jsonc (env.local): AUDIT produces to kilo-audit-uts-local; only uts-local, uts-test may',
       'services/audit-relay/wrangler.jsonc (top level): AUDIT produces to kilo-audit; only sts may',
       'services/uts/wrangler.jsonc (top level): AUDIT produces to kilo-audit; only sts may',
@@ -956,15 +912,42 @@ describe('worker config rules', () => {
       name: 'audit-relay',
       ...NO_TRACES,
       queues: {
-        consumers: [{ queue: 'kilo-audit-staging', dead_letter_queue: 'kilo-audit-staging-dlq' }],
+        consumers: [{ queue: 'kilo-audit-local', dead_letter_queue: 'kilo-audit-local-dlq' }],
       },
     });
     expect(problemsOf(foreign, crossed)).toEqual([
       `${PATH} (top level) consumes kilo-audit; only audit-relay may`,
       `${PATH} (top level) dead-letters jobs into kilo-audit; no Worker may`,
-      'services/audit-relay/wrangler.jsonc (top level) consumes kilo-audit-staging; only audit-relay-staging may',
-      'services/audit-relay/wrangler.jsonc (top level) dead-letters kilo-audit-staging into kilo-audit-staging-dlq; only audit-relay-staging may',
+      'services/audit-relay/wrangler.jsonc (top level) consumes kilo-audit-local; only audit-relay-local may',
+      'services/audit-relay/wrangler.jsonc (top level) dead-letters kilo-audit-local into kilo-audit-local-dlq; only audit-relay-local may',
     ]);
+  });
+
+  it('refuses an internal-read-proxy audit queue or DLQ paired with the wrong queue', () => {
+    const forward = parseWorkerConfig('services/audit-relay/wrangler.jsonc', {
+      name: 'audit-relay',
+      ...NO_TRACES,
+      queues: {
+        consumers: [
+          { queue: 'kilo-audit-internal-read-proxy', dead_letter_queue: 'kilo-audit-dlq' },
+        ],
+      },
+    });
+    const reverse = parseWorkerConfig('services/audit-relay/wrangler.jsonc', {
+      name: 'audit-relay',
+      ...NO_TRACES,
+      queues: {
+        consumers: [
+          { queue: 'kilo-audit', dead_letter_queue: 'kilo-audit-internal-read-proxy-dlq' },
+        ],
+      },
+    });
+    expect(problemsOf(forward)).toContain(
+      'services/audit-relay/wrangler.jsonc (top level): kilo-audit-internal-read-proxy must use only its own internal-read-proxy dead-letter queue'
+    );
+    expect(problemsOf(reverse)).toContain(
+      'services/audit-relay/wrangler.jsonc (top level): kilo-audit must use only its own internal-read-proxy dead-letter queue'
+    );
   });
 
   it('refuses another config deploying under an STS or relay name', () => {
@@ -1012,28 +995,28 @@ describe('worker config rules', () => {
     };
     const config = consumer({
       unsafe,
-      env: { staging: { unsafe } },
+      env: { qa: { unsafe } },
       previews: { unsafe },
     });
     expect(problemsOf(config)).toEqual([
       `${PATH} (top level): unsafe is refused; no rule here can read its bindings`,
       `${PATH} (top level) previews: unsafe is refused; no rule here can read its bindings`,
-      `${PATH} (env.staging): unsafe is refused; no rule here can read its bindings`,
+      `${PATH} (env.qa): unsafe is refused; no rule here can read its bindings`,
     ]);
   });
 
   it('reports a key it does not model instead of ignoring it', () => {
     const config = consumer({
       durable_object_bindings: [{ name: 'SIGNER', class_name: 'SignerDO', script_name: 'sts' }],
-      env: { staging: { dev: { port: 1 }, legacy_env: true } },
+      env: { qa: { dev: { port: 1 }, legacy_env: true } },
       previews: { routes: ['sts.kiloapps.io'] },
     });
     const hint = 'classify it in test/repo/worker-configs.ts';
     expect(problemsOf(config)).toEqual([
       `${PATH} (top level): unmodelled key durable_object_bindings; ${hint}`,
       `${PATH} (top level) previews: unmodelled key routes; ${hint}`,
-      `${PATH} (env.staging): unmodelled key dev; ${hint}`,
-      `${PATH} (env.staging): unmodelled key legacy_env; ${hint}`,
+      `${PATH} (env.qa): unmodelled key dev; ${hint}`,
+      `${PATH} (env.qa): unmodelled key legacy_env; ${hint}`,
     ]);
   });
 
@@ -1069,7 +1052,7 @@ describe('worker config rules', () => {
         { binding: 'OWN', name: 'own', class_name: 'Flow' },
       ],
       tail_consumers: [{ service: 'audit-relay' }, { service: 'o11y' }],
-      streaming_tail_consumers: [{ service: 'sts-staging' }],
+      streaming_tail_consumers: [{ service: 'sts-local' }],
       dispatch_namespaces: [{ binding: 'D', namespace: 'ns', outbound: { service: 'sts' } }],
       migrations: [
         {
@@ -1091,7 +1074,7 @@ describe('worker config rules', () => {
     expect(problemsOf(config)).toEqual([
       `${PATH} (top level): workflow WF script_name names sts; ${internal}`,
       `${PATH} (top level): a tail consumer names audit-relay; ${internal}`,
-      `${PATH} (top level): a tail consumer names sts-staging; ${internal}`,
+      `${PATH} (top level): a tail consumer names sts-local; ${internal}`,
       `${PATH} (top level): dispatch namespace D outbound names sts; ${internal}`,
       `${PATH} (top level): migration v1 transferred_classes SignerDO from_script names sts; ${internal}`,
       `${PATH} (top level): export Mine transfer_from names sts; ${internal}`,
@@ -1115,8 +1098,8 @@ describe('worker config rules', () => {
       ...NO_TRACES,
       r2_buckets: [{ binding: 'AUDIT_ARCHIVE', bucket_name: 'kilo-audit-archive' }],
       env: {
-        staging: {
-          name: 'audit-relay-staging',
+        qa: {
+          name: 'audit-relay-qa',
           r2_buckets: [
             { binding: 'AUDIT_ARCHIVE', bucket_name: 'kilo-audit-archive', jurisdiction: 'eu' },
           ],
@@ -1131,7 +1114,7 @@ describe('worker config rules', () => {
       `${PATH} (top level): ARCHIVE names kilo-audit-archive in bucket_name; only audit-relay may`,
       `${PATH} (top level): SCRATCH names kilo-audit-archive-local in preview_bucket_name; only audit-relay-local may`,
       'services/audit-relay/wrangler.jsonc (top level): AUDIT_ARCHIVE names kilo-audit-archive in bucket_name without jurisdiction eu; only the EU bucket exists and carries the lock rules',
-      'services/audit-relay/wrangler.jsonc (env.staging): AUDIT_ARCHIVE names kilo-audit-archive in bucket_name; only audit-relay may',
+      'services/audit-relay/wrangler.jsonc (env.qa): AUDIT_ARCHIVE names kilo-audit-archive in bucket_name; only audit-relay may',
     ]);
   });
 
@@ -1142,17 +1125,15 @@ describe('worker config rules', () => {
         '*.kiloapps.io/*',
         'o11y.kiloapps.io',
       ],
-      env: { staging: { route: 'audit-relay-staging.kiloapps.io' } },
+      env: { qa: { route: 'audit-relay.kiloapps.io' } },
     });
     const covers = (pattern: string, host: string, owner: string) =>
       `route ${pattern} covers ${host}, which only the ${owner} config serves`;
     expect(problemsOf(config)).toEqual([
       `${PATH} (top level): ${covers('sts.kiloapps.io/v1/*', 'sts.kiloapps.io', 'sts')}`,
       `${PATH} (top level): ${covers('*.kiloapps.io/*', 'sts.kiloapps.io', 'sts')}`,
-      `${PATH} (top level): ${covers('*.kiloapps.io/*', 'sts-staging.kiloapps.io', 'sts')}`,
       `${PATH} (top level): ${covers('*.kiloapps.io/*', 'audit-relay.kiloapps.io', 'audit-relay')}`,
-      `${PATH} (top level): ${covers('*.kiloapps.io/*', 'audit-relay-staging.kiloapps.io', 'audit-relay')}`,
-      `${PATH} (env.staging): ${covers('audit-relay-staging.kiloapps.io', 'audit-relay-staging.kiloapps.io', 'audit-relay')}`,
+      `${PATH} (env.qa): ${covers('audit-relay.kiloapps.io', 'audit-relay.kiloapps.io', 'audit-relay')}`,
     ]);
   });
 
@@ -1161,7 +1142,7 @@ describe('worker config rules', () => {
       name: 'sts',
       observability: { enabled: true },
       env: {
-        staging: { name: 'sts-staging', observability: { traces: { enabled: true } } },
+        qa: { name: 'sts-qa', observability: { traces: { enabled: true } } },
         local: { name: 'sts-local', observability: { traces: { enabled: false } } },
       },
     });
@@ -1178,7 +1159,7 @@ describe('worker config rules', () => {
       'it must be false, as a trace records outbound URLs and Durable Object SQL bindings';
     expect(problemsOf(sts, bindsSts, unrelated)).toEqual([
       `services/sts/wrangler.jsonc (top level): observability.traces.enabled resolves to undefined; ${why}`,
-      `services/sts/wrangler.jsonc (env.staging): observability.traces.enabled resolves to true; ${why}`,
+      `services/sts/wrangler.jsonc (env.qa): observability.traces.enabled resolves to true; ${why}`,
       `${PATH} (top level): observability.traces.enabled resolves to undefined; ${why}`,
       `${PATH} (top level) previews: observability.traces.enabled resolves to true; ${why}`,
     ]);
@@ -1204,7 +1185,7 @@ describe('worker config rules', () => {
       env: { local: { secrets_store_secrets: secrets } },
     });
     const rule =
-      'a non-production block reads only a _DEV, _DEVELOPMENT, _LOCAL, _STAGING or _TEST secret there';
+      'a non-production block reads only a _DEV, _DEVELOPMENT, _LOCAL or _TEST secret there';
     expect(problemsOf(config, unrelated)).toEqual([
       `${PATH} (top level) previews: P reads O11Y_TOKEN from the production Secrets Store; ${rule}`,
       `${PATH} (env.local): A reads O11Y_SLACK_WEBHOOK_PAGE from the production Secrets Store; ${rule}`,
@@ -1218,13 +1199,12 @@ describe('worker config rules', () => {
       env: {
         local: { services: [stsBinding('sts-local')] },
         dev: { triggers: { crons: ['*/5 * * * *'] } },
-        staging: { services: [stsBinding('sts-staging')], triggers: { crons: ['0 * * * *'] } },
         ci: { triggers: { crons: [] } },
       },
     });
     expect(problemsOf(config)).toEqual([
       `${PATH} (env.local) inherits the production crons ["* * * * *"]; set triggers.crons to []`,
-      `${PATH} (env.dev) sets triggers.crons ["*/5 * * * *"]; only staging may run schedules outside production, so set []`,
+      `${PATH} (env.dev) sets triggers.crons ["*/5 * * * *"]; only production may run schedules, so set []`,
     ]);
     const withoutCrons = consumer({
       services: [stsBinding('sts')],
@@ -1235,20 +1215,19 @@ describe('worker config rules', () => {
 });
 
 describe('deployment lists', () => {
-  const stsConfig = (stagingEnvironment: string) =>
+  const stsConfig = (localEnvironment: string) =>
     parseWorkerConfig('services/sts/wrangler.jsonc', {
       name: 'sts',
       vars: { STS_ENVIRONMENT: 'production' },
       env: {
-        staging: { name: 'sts-staging', vars: { STS_ENVIRONMENT: stagingEnvironment } },
-        local: { name: 'sts-local', vars: { STS_ENVIRONMENT: 'staging' } },
+        local: { name: 'sts-local', vars: { STS_ENVIRONMENT: localEnvironment } },
       },
     });
 
   it('requires the STS config to deploy exactly the listed names and environments', () => {
-    expect(internalWorkerProblems([stsConfig('staging')])).toEqual([]);
+    expect(internalWorkerProblems([stsConfig('development')])).toEqual([]);
     expect(internalWorkerProblems([stsConfig('production')])).toEqual([
-      'services/sts/wrangler.jsonc deploys sts-local=staging, sts-staging=production, sts=production; STS_DEPLOYMENTS lists sts-local=staging, sts-staging=staging, sts=production',
+      'services/sts/wrangler.jsonc deploys sts-local=production, sts=production; STS_DEPLOYMENTS lists sts-local=development, sts=production',
     ]);
     expect(internalWorkerProblems([])).toEqual(['expected one config named sts, found 0']);
   });
@@ -1256,10 +1235,10 @@ describe('deployment lists', () => {
   it('requires an audit-relay config, once it exists, to deploy exactly the listed names', () => {
     const relay = parseWorkerConfig('services/audit-relay/wrangler.jsonc', {
       name: 'audit-relay',
-      env: { staging: {}, dev: {} },
+      env: { dev: {} },
     });
-    expect(internalWorkerProblems([stsConfig('staging'), relay])).toEqual([
-      'services/audit-relay/wrangler.jsonc deploys audit-relay, audit-relay-dev, audit-relay-staging; AUDIT_RELAY_DEPLOYMENTS lists audit-relay, audit-relay-local, audit-relay-staging',
+    expect(internalWorkerProblems([stsConfig('development'), relay])).toEqual([
+      'services/audit-relay/wrangler.jsonc deploys audit-relay, audit-relay-dev; AUDIT_RELAY_DEPLOYMENTS lists audit-relay, audit-relay-local',
     ]);
   });
 

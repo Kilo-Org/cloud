@@ -47,6 +47,9 @@ export type MirrorImportRow =
   | { outcome: 'unavailable' }
   | { outcome: 'not_ready' };
 
+// Mirror requests use the restricted account-import binding, not the app DB role.
+const mirrorFeedMode = 'conservative';
+
 type LiveSnapshot = Exclude<WebMirrorImportRequest, { status: 'deleted' }>;
 const a = accounts;
 const m = signInMethods;
@@ -202,11 +205,11 @@ export async function reconcileWebAccount(
   };
   if (request.status === 'deleted') {
     if (replay && !account) return { outcome: 'already_imported', feedEntries: replayFeedEntries };
-    const result = await applySubjectOperation(tx, {
-      ...operation,
-      operation: 'revoke',
-      reason: 'account_deleted',
-    });
+    const result = await applySubjectOperation(
+      tx,
+      { ...operation, operation: 'revoke', reason: 'account_deleted' },
+      mirrorFeedMode
+    );
     if (result.outcome === 'retry_later') return { outcome: 'unavailable' };
     if (result.outcome === 'refused') return conflict;
     return save();
@@ -522,11 +525,11 @@ export async function reconcileWebAccount(
   )
     return { outcome: 'unavailable' };
   if (account && account.status !== request.status && request.status === 'blocked') {
-    const result = await applySubjectOperation(tx, {
-      ...operation,
-      operation: 'revoke',
-      reason: 'access_block',
-    });
+    const result = await applySubjectOperation(
+      tx,
+      { ...operation, operation: 'revoke', reason: 'access_block' },
+      mirrorFeedMode
+    );
     if (result.outcome === 'retry_later') return { outcome: 'unavailable' };
     if (result.outcome === 'refused') return conflict;
   }
@@ -577,19 +580,29 @@ export async function reconcileWebAccount(
     }
     wantedMethods.delete(key);
   }
+  const retainedKeys: { id: string; name: string; signCount: string }[] = [];
   for (const row of keys) {
     const key = row.credentialId.toString('hex');
     const desired = wantedKeys.get(key);
     if (!desired) continue;
-    await tx
-      .update(k)
-      .set({
-        name: desired.name,
-        signCount: sql`greatest(${k.signCount}, ${desired.signCount}::bigint)`,
-      })
-      .where(eq(k.id, row.id));
+    retainedKeys.push({ id: row.id, name: desired.name, signCount: desired.signCount });
     wantedKeys.delete(key);
   }
+  // One statement carries every retained passkey: the row, its subject and its RP stay the
+  // guards, and the live counter never moves backwards.
+  if (retainedKeys.length !== 0)
+    await tx.execute(sql`
+    UPDATE ${k} AS passkey
+    SET name = incoming.name,
+      sign_count = greatest(passkey.sign_count, incoming.sign_count)
+    FROM unnest(${sql.param(retainedKeys.map(row => row.id))}::uuid[],
+      ${sql.param(retainedKeys.map(row => row.name))}::text[],
+      ${sql.param(retainedKeys.map(row => row.signCount))}::bigint[])
+      AS incoming (id, name, sign_count)
+    WHERE passkey.id = incoming.id
+      AND passkey.account_id = ${subject}
+      AND passkey.rp_id = ${rpId}
+  `);
   if (wantedMethods.size !== 0)
     await tx.execute(sql`
     INSERT INTO ${m} (account_id, provider, provider_subject, verified_email, workos_connection_id,
@@ -646,7 +659,8 @@ export async function reconcileWebAccount(
       },
       row.legacyCredentialRef ?? undefined,
       ssoRequired,
-      authority.unmirrored
+      authority.unmirrored,
+      mirrorFeedMode
     );
     if (result.outcome === 'refused') recovery = true;
   }
@@ -667,12 +681,13 @@ export async function reconcileWebAccount(
       },
       undefined,
       ssoRequired,
-      authority.unmirrored
+      authority.unmirrored,
+      mirrorFeedMode
     );
     if (result.outcome === 'refused') recovery = true;
   }
   if (unblockDeferred !== null && !recovery) {
-    const result = await applySubjectOperation(tx, unblockDeferred);
+    const result = await applySubjectOperation(tx, unblockDeferred, mirrorFeedMode);
     // Past the early wait check this can only race the boundary: roll the whole snapshot
     // back (a committed receipt would poison the replay) and let the caller retry it.
     if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');

@@ -29,6 +29,14 @@ export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
   'Session registration could not be confirmed.';
 
 /**
+ * The organization subscription gate's sentence for a trial that passed its
+ * enforcement window without a replacing entitlement. The mobile app maps this
+ * exact text to the plan-refusal copy, and Cloud Agent automation returns it
+ * when it refuses to start a run for the access-blocked organization.
+ */
+export const ORGANIZATION_TRIAL_EXPIRED_MESSAGE = 'Organization trial has expired.';
+
+/**
  * The Worker's answer for a Cloud Agent session it could not authorize because the
  * secret that seals the runtime authorization could not be read from the secret store.
  * The read is retryable, so the Worker answers SERVICE_UNAVAILABLE and the caller may
@@ -52,6 +60,14 @@ export function isRetryableSessionAuthorizationUnavailable(
  * worker failure keeps its report.
  */
 export const WRAPPER_SOCKET_LOSS_ERROR_CODE = 'WRAPPER_SOCKET_LOSS';
+
+/**
+ * The Worker's client error code for a management call whose target is the
+ * invoking workspace session. A workspace manages its direct children only, so
+ * the Worker refuses its own session by design. The code separates that
+ * expected refusal from a genuine cross-session target.
+ */
+export const CLOUD_AGENT_SELF_TARGET_ERROR_CODE = 'CLOUD_AGENT_SELF_TARGET';
 
 export const UNCONFIRMED_INITIAL_ADMISSION_MESSAGE =
   'Initial session admission could not be confirmed';

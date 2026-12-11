@@ -573,6 +573,7 @@ export const UserDeletionStepKey = {
   UsagePromptPrefixes: 'usage_prompt_prefixes',
   Posthog: 'posthog',
   Substack: 'substack',
+  Iterable: 'iterable',
   Anonymize: 'anonymize',
   PylonReply: 'pylon_reply',
   PylonFinalize: 'pylon_finalize',
@@ -1024,6 +1025,7 @@ export const AdminActionAuditAction = z.enum([
   'request_logging_opt_in.delete',
   'api_request_log.download',
   'provider_metadata.download',
+  'org_usage.export',
   'organization.member.invite',
   'organization.member.role.update',
   'organization.member.remove',
@@ -1202,6 +1204,9 @@ export const AdminActionAuditAction = z.enum([
   'secret_crud.dev_write',
   'secret_crud.dev_delete',
   'secret_crud.dev_reveal',
+  'internal_read_proxy.token.minted',
+  'internal_read_proxy.token.revoked',
+  'internal_read_proxy.subject.revoked',
 ]);
 
 export type AdminActionAuditAction = z.infer<typeof AdminActionAuditAction>;
@@ -3282,7 +3287,11 @@ export const EnkryptVerificationsSchema = z.record(z.string().min(1), EnkryptVer
 
 export type EnkryptVerifications = z.infer<typeof EnkryptVerificationsSchema>;
 
-export type EnkryptGuardrailApiKind = 'chat_completions' | 'messages' | 'responses';
+export type EnkryptGuardrailApiKind =
+  | 'chat_completions'
+  | 'messages'
+  | 'responses'
+  | 'generate_content';
 
 export type EnkryptGuardrailDecision = 'allowed' | 'blocked' | 'error';
 
@@ -3367,6 +3376,14 @@ export const CustomLlmProviderSchema = z.enum([
 
 export type CustomLlmProvider = z.infer<typeof CustomLlmProviderSchema>;
 
+/**
+ * The `ai_sdk_provider` values model lists name. `google` uses Gemini's `generateContent`, which
+ * only gateway routes serve, so custom LLMs cannot name it.
+ */
+export const GatewayAiSdkProviderSchema = z.enum([...CustomLlmProviderSchema.options, 'google']);
+
+export type GatewayAiSdkProvider = z.infer<typeof GatewayAiSdkProviderSchema>;
+
 export const OpenCodeVariantSchema = z.object({
   verbosity: VerbositySchema.optional(),
   reasoning: z
@@ -3434,7 +3451,7 @@ export const DirectByokModelArraySchema = z.array(DirectByokModelSchema);
 export type DirectByokModel = z.infer<typeof DirectByokModelSchema>;
 
 export const OpenCodeSettingsSchema = z.object({
-  ai_sdk_provider: CustomLlmProviderSchema.optional(),
+  ai_sdk_provider: GatewayAiSdkProviderSchema.optional(),
   family: OpenCodeFamilySchema.optional(),
   prompt: OpenCodePromptSchema.optional(),
   variants: z.record(z.string(), OpenCodeVariantSchema).optional(),
@@ -3455,7 +3472,9 @@ export const CustomLlmMetadataSchema = z.object({
   context_length: z.number(),
   max_completion_tokens: z.number(),
   supports_image_input: z.boolean().optional(),
-  opencode_settings: OpenCodeSettingsSchema.optional(),
+  opencode_settings: OpenCodeSettingsSchema.extend({
+    ai_sdk_provider: CustomLlmProviderSchema.optional(),
+  }).optional(),
 });
 
 export type CustomLlmMetadata = z.infer<typeof CustomLlmMetadataSchema>;
@@ -4195,6 +4214,9 @@ export const CustomLlmPublicSchema = z.object({
   inference_providers: z.array(CustomLlmInferenceProviderSlugSchema).min(1),
   /** Shown in model pickers instead of the private custom LLM disclaimer. */
   description: z.string().trim().min(1),
+  /** True refuses anonymous callers, which a free public custom LLM otherwise serves. It also
+   * keeps the model out of `kilo-auto/free`. A paid model already requires authentication. */
+  require_authentication: z.boolean().optional(),
   /** True serves only signed-in users who accepted the model's data terms on the
    * `/consent/<public_id>` page, so it also refuses anonymous callers and keeps the model out
    * of `kilo-auto/free`. Requires `pricing` to be unset, since the terms promise a free model. */

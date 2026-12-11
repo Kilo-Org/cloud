@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest';
-import { decodeJwt } from 'jose';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { calculateJwkThumbprint, decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { testSts } from './sts-test-fixture';
+import {
+  STS_ISSUERS,
+  STS_USER_DATA_EXPORT_DISPATCH,
+  STS_USER_DATA_EXPORT_DOWNLOAD,
+} from '@kilocode/sts-contracts';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { createUtsUserGate, type UtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   FIXTURE_BLOCKED_SUBJECT,
@@ -20,32 +26,68 @@ import {
 } from './uts-route';
 import type { ExportEnv } from './worker';
 
-const INTERNAL_KEY = 'fixture-internal-key';
 const NEXTAUTH_SECRET = 'fixture-nextauth-secret-that-is-long-enough';
 const DISPATCH_SCOPE = USER_DATA_EXPORT_UTS_ROUTES.dispatch.scope;
 const DOWNLOAD_SCOPE = USER_DATA_EXPORT_UTS_ROUTES.download.scope;
+const ORIGIN = 'https://user-data-export.kilosessions.ai';
 /** The web BFF: the one client the shipped registry lets hold either export scope. */
 const WEB_CLIENT = 'kilo-web';
 /** The CLI: a real first-party client the shipped registry does not allow on these routes. */
 const CLI_CLIENT = 'kilo-cli';
 
+const serviceTokens: Record<'dispatch' | 'download', string> = { dispatch: '', download: '' };
+
+beforeAll(async () => {
+  const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
+  const key = await exportJWK(publicKey);
+  const kid = await calculateJwkThumbprint(key);
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = input instanceof Request ? input.url : String(input);
+    return url === `${STS_ISSUERS.production}/.well-known/jwks.json`
+      ? Response.json({ keys: [{ ...key, kid, alg: 'EdDSA', use: 'sig' }] })
+      : new Response('unexpected', { status: 599 });
+  });
+  const now = Math.floor(Date.now() / 1000);
+  for (const [route, scope] of [
+    ['dispatch', STS_USER_DATA_EXPORT_DISPATCH.scope],
+    ['download', STS_USER_DATA_EXPORT_DOWNLOAD.scope],
+  ] as const) {
+    serviceTokens[route] = await new SignJWT({
+      iss: STS_ISSUERS.production,
+      aud: STS_USER_DATA_EXPORT_DISPATCH.audience,
+      sub: 'service:web',
+      client_id: 'web',
+      exp: now + 300,
+      iat: now,
+      jti: crypto.randomUUID(),
+      scope,
+      req: 'web',
+      env: 'production',
+    })
+      .setProtectedHeader({ typ: 'at+jwt', kid, alg: 'EdDSA' })
+      .sign(privateKey);
+  }
+});
+
 function exportEnv(fixture: UtsFixture): ExportEnv {
   return {
-    STS: testSts({ INTERNAL_API_SECRET: INTERNAL_KEY, NEXTAUTH_SECRET }),
+    STS: testSts({ NEXTAUTH_SECRET }),
     WORKER_ENV: fixture.environment,
     UTS_FEED: fixture.feed,
+    STS_ENVIRONMENT: 'production',
+    STS_RESOURCE_ORIGIN: ORIGIN,
   } as unknown as ExportEnv;
 }
 
 function request(
   path: string,
   bearer: string | null,
-  internalKey: string | null = INTERNAL_KEY
+  service: string | null = path === DOWNLOAD ? serviceTokens.download : serviceTokens.dispatch
 ): Request {
   const headers = new Headers();
-  if (internalKey !== null) headers.set('x-internal-api-key', internalKey);
+  if (service !== null) headers.set(INTERNAL_SERVICE_AUTHORIZATION_HEADER, `Bearer ${service}`);
   if (bearer !== null) headers.set('authorization', `Bearer ${bearer}`);
-  return new Request(`https://user-data-export.kilosessions.ai${path}`, {
+  return new Request(`${ORIGIN}${path}`, {
     method: 'POST',
     headers,
   });
@@ -182,15 +224,11 @@ describe('user-data-export authentication', () => {
     });
   });
 
-  it('checks the internal API key first, whatever the bearer', async () => {
+  it('checks the service token first, whatever the bearer', async () => {
     const { fixture, mint, authenticate } = await setup();
     const token = await mint();
-    await expect(authenticate(request(DISPATCH, token, null))).resolves.toEqual({
-      status: 'unauthorized',
-    });
-    await expect(authenticate(request(DISPATCH, token, 'wrong-key'))).resolves.toEqual({
-      status: 'unauthorized',
-    });
+    expectRefused(await authenticate(request(DISPATCH, token, null)), 401);
+    expectRefused(await authenticate(request(DISPATCH, token, 'wrong-key')), 401);
     expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
   });
 

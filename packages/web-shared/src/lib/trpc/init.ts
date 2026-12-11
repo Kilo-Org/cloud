@@ -2,13 +2,16 @@ import 'server-only';
 import { headers } from 'next/headers';
 import type { NextResponse } from 'next/server';
 import { accountBlockedRefusalReason, isSelfCleanupProcedureCall } from '@kilocode/app-shared/auth';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromAuth, refreshUtsPasskeyVerifiedAt } from '@kilocode/web-shared/lib/user/server';
 import type {
   KiloApiUtsPolicy,
   KiloApiUtsScope,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import type { OrgPendingInteractionsGrant, UtsEnvironment } from '@kilocode/uts-contracts';
-import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  SessionCheckUnavailableError,
+  type RequestSessionMintSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { initTRPC, TRPCError } from '@trpc/server';
 import type { ProcedureType } from '@trpc/server';
 import type { User } from '@kilocode/db/schema';
@@ -60,7 +63,10 @@ import {
   type AdminAuditSpec,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
-import { stepUpDecisionCovers } from '@kilocode/web-shared/lib/admin/step-up-guard';
+import {
+  freshUtsSessionStepUpState,
+  stepUpDecisionCovers,
+} from '@kilocode/web-shared/lib/admin/step-up-guard';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import { captureMessage, setTag, trpcMiddleware } from '@sentry/nextjs';
 import {
@@ -69,6 +75,7 @@ import {
   KiloApiUtsRefusal,
   trpcErrorFormatter,
 } from '@kilocode/web-shared/lib/trpc/transport';
+import { cloudAgentSelfTargetMiddleware } from '@kilocode/web-shared/lib/trpc/cloud-agent-self-target';
 import {
   appUpdateRequiredError,
   enforceMinimumVersion,
@@ -138,7 +145,14 @@ export type TRPCContext = {
   webSessionPepper?: string | null;
   /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
   browserSessionFamily?: 'uts';
+  /** UTS-verified passkey `auth_time` when the live UTS browser session `amr` includes `'passkey'`. */
+  utsPasskeyVerifiedAt?: Date;
   scopedUtsBrowserSession?: true;
+  /**
+   * The scoped UTS browser session this request authenticated with, resolved once at the
+   * boundary: a procedure mints from it without re-reading the authority or the issuer.
+   */
+  utsBrowserSession?: RequestSessionMintSession;
   /** Set by the Web HTTP adapter only, after authenticating a scoped UTS browser session. */
   interactiveUtsBrowser?: true;
   /**
@@ -442,7 +456,9 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     refusalReason,
     sessionCheckUnavailable,
     browserSessionFamily,
+    utsPasskeyVerifiedAt,
     scopedUtsBrowserSession,
+    utsBrowserSession,
     userBearerFamily,
     orgPendingInteractionsGrant,
     organizationId,
@@ -505,7 +521,9 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     webSessionId,
     webSessionPepper: webSessionPepper ?? null,
     browserSessionFamily,
+    ...(utsPasskeyVerifiedAt !== undefined && { utsPasskeyVerifiedAt }),
     ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
+    ...(utsBrowserSession !== undefined && { utsBrowserSession }),
     userBearerFamily,
     ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
     ...(organizationId !== undefined && { organizationId }),
@@ -706,6 +724,9 @@ export const baseProcedure = t.procedure
   .use(controlPlaneBudgetMiddleware)
   .use(minimumVersionMiddleware)
   .use(sentryMiddleware)
+  // Inside the Sentry middleware: a mapped refusal reaches Sentry as a 4xx, so
+  // the deliberate self-target answer is not filed as a defect.
+  .use(cloudAgentSelfTargetMiddleware)
   .use(auditContextMiddleware);
 
 export type AdminAttribution = {
@@ -750,6 +771,8 @@ export type StaffAuthorityContext = Pick<
   | 'credential'
   | 'webSessionId'
   | 'webSessionPepper'
+  | 'browserSessionFamily'
+  | 'utsPasskeyVerifiedAt'
   | 'headersList'
   | 'trpcPath'
   | 'trpcType'
@@ -828,19 +851,41 @@ export async function requireStaffAuthority(
   }
 
   const admit = async () => {
-    const result = await admitStaff({
-      user: ctx.user,
-      primaryUser: upstream?.user ?? state?.primaryUser,
-      credential: ctx.credential,
-      webSessionId: ctx.webSessionId,
-      webSessionPepper: ctx.webSessionPepper,
-      headers: ctx.headersList ?? new Headers(),
-      surface,
-      route,
-      method,
-      actionClass: params.actionClass,
-      proof: { kind: 'request', target: params.target, authorize: params.authorize },
-    });
+    const run = (passkeyAt: Date | undefined) =>
+      admitStaff({
+        user: ctx.user,
+        primaryUser: upstream?.user ?? state?.primaryUser,
+        credential: ctx.credential,
+        webSessionId: ctx.webSessionId,
+        webSessionPepper: ctx.webSessionPepper,
+        utsPasskeyVerifiedAt: passkeyAt,
+        headers: ctx.headersList ?? new Headers(),
+        surface,
+        route,
+        method,
+        actionClass: params.actionClass,
+        proof: { kind: 'request', target: params.target, authorize: params.authorize },
+      });
+    let result = await run(ctx.utsPasskeyVerifiedAt);
+    if (
+      !result.ok &&
+      result.refusal.kind === 'step_up' &&
+      ctx.browserSessionFamily === 'uts' &&
+      ctx.webSessionId &&
+      ctx.headersList &&
+      !isOperationStepUpClass(params.actionClass) &&
+      freshUtsSessionStepUpState(ctx.utsPasskeyVerifiedAt, params.actionClass) === null
+    ) {
+      const refreshed = await refreshUtsPasskeyVerifiedAt(
+        ctx.headersList,
+        ctx.user.id,
+        ctx.webSessionId
+      );
+      if (freshUtsSessionStepUpState(refreshed, params.actionClass) !== null) {
+        ctx.utsPasskeyVerifiedAt = refreshed ?? undefined;
+        result = await run(ctx.utsPasskeyVerifiedAt);
+      }
+    }
     if (!result.ok) throw staffRefusalTrpcError(result.refusal);
     if (state) state.primaryUser = result.admission.user;
     return result.admission;
@@ -962,19 +1007,40 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         getRawInput,
         authorize: async current => markStaffSession(current),
       });
-      const result = await admitStaff({
-        user: ctx.user,
-        credential: ctx.credential,
-        webSessionId: ctx.webSessionId,
-        webSessionPepper: ctx.webSessionPepper,
-        headers: ctx.headersList ?? new Headers(),
-        surface: 'trpc',
-        route: path,
-        method: type,
-        actionClass: attribution.actionClass,
-        proof,
-      });
-
+      const run = (passkeyAt: Date | undefined) =>
+        admitStaff({
+          user: ctx.user,
+          credential: ctx.credential,
+          webSessionId: ctx.webSessionId,
+          webSessionPepper: ctx.webSessionPepper,
+          utsPasskeyVerifiedAt: passkeyAt,
+          headers: ctx.headersList ?? new Headers(),
+          surface: 'trpc',
+          route: path,
+          method: type,
+          actionClass: attribution.actionClass,
+          proof,
+        });
+      let result = await run(ctx.utsPasskeyVerifiedAt);
+      if (
+        !result.ok &&
+        result.refusal.kind === 'step_up' &&
+        ctx.browserSessionFamily === 'uts' &&
+        ctx.webSessionId &&
+        ctx.headersList &&
+        !isOperationStepUpClass(attribution.actionClass) &&
+        freshUtsSessionStepUpState(ctx.utsPasskeyVerifiedAt, attribution.actionClass) === null
+      ) {
+        const refreshed = await refreshUtsPasskeyVerifiedAt(
+          ctx.headersList,
+          ctx.user.id,
+          ctx.webSessionId
+        );
+        if (freshUtsSessionStepUpState(refreshed, attribution.actionClass) !== null) {
+          ctx.utsPasskeyVerifiedAt = refreshed ?? undefined;
+          result = await run(ctx.utsPasskeyVerifiedAt);
+        }
+      }
       if (!result.ok && result.refusal.kind === 'not_staff') {
         if (isBearer) emitDenied();
         throw staffRefusalTrpcError(result.refusal);

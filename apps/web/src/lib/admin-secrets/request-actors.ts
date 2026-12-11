@@ -11,14 +11,20 @@ export type SecretRequestActorSubs = {
   requesterSub: string;
   approver1Sub: string | null;
   approver2Sub: string | null;
+  rejectedBySub?: string | null;
 };
 
 /** Every distinct non-empty subject across the requests, first-seen order. */
 export function collectRequestActorSubs(requests: readonly SecretRequestActorSubs[]): string[] {
   const seen = new Set<string>();
   for (const request of requests) {
-    for (const sub of [request.requesterSub, request.approver1Sub, request.approver2Sub]) {
-      if (sub !== null && sub !== '') seen.add(sub);
+    for (const sub of [
+      request.requesterSub,
+      request.approver1Sub,
+      request.approver2Sub,
+      request.rejectedBySub,
+    ]) {
+      if (sub !== null && sub !== undefined && sub !== '') seen.add(sub);
     }
   }
   return [...seen];

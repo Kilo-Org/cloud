@@ -32,6 +32,8 @@ export const STS_SECRET_CRUD_APPROVE = {
 
 /** Header carrying the staff member's UTS access token (`Bearer <token>`). */
 export const UTS_STAFF_AUTHORIZATION_HEADER = 'x-uts-staff-authorization';
+/** Opt-in header (`1`) asking STS to include `rejectedBySub` in secret-CRUD views; absent keeps legacy strict-object views. */
+export const STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER = 'x-sts-secret-crud-include-rejected-by';
 
 const BASE = '/v1/internal/secret-crud';
 export const STS_SECRET_CRUD_LIST_METADATA_PATH = `${BASE}/list-metadata`;
@@ -149,6 +151,7 @@ export const SecretChangeRequestViewSchema = z.strictObject({
   status: SecretChangeRequestStatusSchema,
   approver1Sub: z.string().nullable(),
   approver2Sub: z.string().nullable(),
+  rejectedBySub: z.string().nullable().optional(),
   approvals: z.number().int().min(0).max(2),
   slotExpiresAt: z.string().nullable(),
   infisicalVersion: z.number().int().nonnegative().nullable(),
@@ -209,7 +212,8 @@ export const SecretCrudRejectRequestSchema = z.strictObject({
 export const SecretCrudOpenSlotRequestSchema = z.strictObject({ requestId: z.uuid() });
 export const SecretCrudExecuteWriteRequestSchema = z.strictObject({
   requestId: z.uuid(),
-  slotToken: z.string().min(32).max(128),
+  /** Optional for direct blind-write claim; older clients still open a slot and send its token. */
+  slotToken: z.string().min(32).max(128).optional(),
   /** In-memory only: forwarded to Infisical, never stored or logged by either service. */
   value: SecretValueSchema,
   acknowledgeDuplicateOfShared: z.boolean(),

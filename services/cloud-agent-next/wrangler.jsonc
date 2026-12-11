@@ -72,10 +72,8 @@
     "REAPER_INTERVAL_MS": "300000",
     "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments",
     "WORKSPACE_ARTIFACTS_BUCKET_NAME": "cloud-agent-workspace-artifacts",
-    // The web origins that open /stream and /terminal. The staging web target
-    // reaches this Worker too, because cloud-agent-next has no staging
-    // deployment of its own.
-    "WS_ALLOWED_ORIGINS": "https://app.kilo.ai,https://api.kilo.ai,https://staging-app.kilo.ai",
+    // The web origins that open /stream and /terminal.
+    "WS_ALLOWED_ORIGINS": "https://app.kilo.ai,https://api.kilo.ai",
     "KILO_SESSION_INGEST_URL": "https://ingest.kilosessions.ai",
     "TOOL_CGROUP_RESERVE_MB": "2048",
     "TOOL_CGROUP_CPU_WEIGHT": "50",
@@ -466,12 +464,12 @@
       "vars": {
         "ENVIRONMENT": "development",
         "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
-        "STS_ENVIRONMENT": "staging",
+        "STS_ENVIRONMENT": "development",
         "STS_ISSUER": "http://localhost:8825",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
         "KILO_OPENROUTER_BASE": "http://localhost:3000/api",
-        "GITHUB_APP_SLUG": "kiloconnect-development",
-        "GITHUB_APP_BOT_USER_ID": "242397087",
+        "GITHUB_APP_SLUG": "kilo-code-local-dev",
+        "GITHUB_APP_BOT_USER_ID": "367816113",
         "GITHUB_LITE_APP_SLUG": "",
         "GITHUB_LITE_APP_BOT_USER_ID": "",
         "WORKER_URL": "http://localhost:8794",
@@ -484,6 +482,9 @@
         "KILO_SESSION_INGEST_URL": "http://localhost:8821",
         "CONTAINER_BILLING_HEARTBEAT_SECONDS": "60",
         "SANDBOX_SELECTION_IDS": "*",
+        // Local QA of the `/v1` Sandbox API. Production keeps both unset.
+        "SANDBOX_V1_ENABLED_IDS": "*",
+        "SANDBOX_V1_MANAGED_COMPUTE_IDS": "*",
         "WORKSPACE_SNAPSHOT_IDS": "",
         "CLOUD_WAKEUP_ORG_IDS": "",
         "BYOC_VERCEL_IDS": "",
@@ -492,6 +493,12 @@
         "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
       },
       "services": [
+        {
+          "binding": "STS",
+          "service": "sts-local",
+          "entrypoint": "SecretsBroker",
+          "props": { "caller": "cloud-agent-next" },
+        },
         { "binding": "SESSION_SYNC", "service": "session-sync-local" },
         {
           "binding": "SESSION_INGEST",

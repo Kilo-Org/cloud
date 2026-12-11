@@ -94,10 +94,12 @@ import {
   environmentBuildLogsSchema,
   environmentBuildRequestResultSchema,
   environmentBuildStatusSchema,
+  environmentNetworkSecretPinsSchema,
   type EnvironmentBuildCancelResult,
   type EnvironmentBuildLogs,
   type EnvironmentBuildRequestResult,
   type EnvironmentBuildStatus,
+  type EnvironmentNetworkSecretPins,
 } from '@cloud-agent-shared/environment-build-status';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 import {
@@ -981,6 +983,9 @@ type CloudAgentNextTRPCClient = {
   };
   notifyEnvironmentDeleted: {
     mutate: (input: { environmentId: string }) => Promise<unknown>;
+  };
+  getEnvironmentNetworkSecretPins: {
+    query: (input: EnvironmentBuildScope) => Promise<unknown>;
   };
 };
 
@@ -1890,6 +1895,14 @@ export class CloudAgentNextClient {
   /** Prompt the coordinator to drop a deleted environment's build state. */
   async notifyEnvironmentDeleted(input: { environmentId: string }): Promise<void> {
     await this.client.notifyEnvironmentDeleted.mutate(input);
+  }
+
+  async getEnvironmentNetworkSecretPins(
+    input: EnvironmentBuildScope
+  ): Promise<EnvironmentNetworkSecretPins> {
+    return environmentNetworkSecretPinsSchema.parse(
+      await this.client.getEnvironmentNetworkSecretPins.query(input)
+    );
   }
 }
 

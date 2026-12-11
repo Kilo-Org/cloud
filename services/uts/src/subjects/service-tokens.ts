@@ -1,3 +1,5 @@
+import { jsonResponse } from '../responses';
+
 /**
  * The workload check of the `/internal/` routes: an STS token (design 6.1) for audience `uts`
  * with the route's one scope. The web app is the only caller of the subject, import, authority and
@@ -17,6 +19,11 @@ export type ServiceTokenCheck =
   | { status: 'workload_refused'; workload: string | null }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
+export type ServiceTokenCaller = Extract<
+  ServiceTokenCheck,
+  { status: 'verified' | 'workload_refused' }
+>;
+export type ServiceTokenNonCaller = Exclude<ServiceTokenCheck, ServiceTokenCaller>;
 export type ServiceTokenVerifier = (
   authorization: string | null,
   scope: string
@@ -24,3 +31,49 @@ export type ServiceTokenVerifier = (
 
 /** How long a caller waits while a route cannot serve it (no identity store, a refused caller). */
 export const NO_VERIFIER_RETRY_SECONDS = 60;
+
+/**
+ * The refusals every internal route answers alike: a missing or invalid token (401), a token
+ * without the route's scope (403, naming that scope in the challenge), and a key set that cannot
+ * be read (503). Callers narrow out `verified` and `workload_refused` first, then apply their own
+ * workload policy and answer a refused caller with `callerFailure`.
+ */
+export function serviceTokenFailure(check: ServiceTokenNonCaller, scope: string): Response {
+  switch (check.status) {
+    case 'missing':
+    case 'invalid':
+      return jsonResponse({ error: 'invalid_token' }, 401, {
+        'WWW-Authenticate': 'Bearer error="invalid_token"',
+      });
+    case 'insufficient_scope':
+      return jsonResponse({ error: 'insufficient_scope' }, 403, {
+        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${scope}"`,
+      });
+    case 'unavailable':
+      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
+        'Retry-After': String(check.retryAfterSeconds),
+      });
+  }
+}
+
+/**
+ * The refusal of a caller that may not call the route. The keys, recovery and work-source routes
+ * answer every non-`verified` check with it: a bare `Bearer` challenge, the retryable 503, and the
+ * bare 403 (the caller holds the route's scope). A policy route calls it for a `workload_refused`
+ * or policy-refused caller, which is the same 403.
+ */
+export function callerFailure(caller: ServiceTokenCheck): Response {
+  switch (caller.status) {
+    case 'missing':
+    case 'invalid':
+      return jsonResponse({ error: 'invalid_token' }, 401, { 'WWW-Authenticate': 'Bearer' });
+    case 'unavailable':
+      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
+        'Retry-After': String(caller.retryAfterSeconds),
+      });
+    case 'insufficient_scope':
+    case 'workload_refused':
+    case 'verified':
+      return jsonResponse({ error: 'insufficient_scope' }, 403);
+  }
+}

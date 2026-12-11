@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "internal-read-proxy-test",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-10",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": true },
+    "traces": { "enabled": false },
+  },
+  "vars": {
+    "ENVIRONMENT": "development",
+    "DO_JURISDICTION": "none",
+    "STS_ISSUER": "http://localhost:8825",
+    "WEB_ORIGIN": "http://localhost:3000",
+  },
+  "queues": {
+    "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-internal-read-proxy-local" }],
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "TOKEN_LEDGER_DO", "class_name": "TokenLedgerDO" },
+      { "name": "AUDIT_DO", "class_name": "AuditDO" },
+    ],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TokenLedgerDO", "AuditDO"] }],
+}

@@ -11,23 +11,33 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 export function getMaxTokens(request: GatewayRequest) {
-  if (request.kind === 'responses') {
-    return request.body.max_output_tokens ?? null;
+  switch (request.kind) {
+    case 'responses':
+      return request.body.max_output_tokens ?? null;
+    case 'messages':
+      return request.body.max_tokens ?? null;
+    case 'generate_content': {
+      const maxOutputTokens: unknown = request.body.generationConfig?.maxOutputTokens;
+      return typeof maxOutputTokens === 'number' ? maxOutputTokens : null;
+    }
+    case 'chat_completions':
+      return request.body.max_completion_tokens ?? request.body.max_tokens ?? null;
   }
-  if (request.kind === 'messages') {
-    return request.body.max_tokens ?? null;
-  }
-  return request.body.max_completion_tokens ?? request.body.max_tokens ?? null;
 }
 
 export function getReasoningEffort(request: GatewayRequest) {
-  if (request.kind === 'messages') {
-    return request.body.output_config?.effort ?? null;
+  switch (request.kind) {
+    case 'messages':
+      return request.body.output_config?.effort ?? null;
+    case 'responses':
+      return request.body.reasoning?.effort ?? null;
+    case 'generate_content': {
+      const level: unknown = request.body.generationConfig?.thinkingConfig?.thinkingLevel;
+      return typeof level === 'string' ? level.toLowerCase() : null;
+    }
+    case 'chat_completions':
+      return request.body.reasoning?.effort ?? request.body.reasoning_effort ?? null;
   }
-  if (request.kind === 'responses') {
-    return request.body.reasoning?.effort ?? null;
-  }
-  return request.body.reasoning?.effort ?? request.body.reasoning_effort ?? null;
 }
 
 export function getReasoningEffortTimeoutSuggestion(effort: string | null): string {

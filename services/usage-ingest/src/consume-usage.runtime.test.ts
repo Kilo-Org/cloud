@@ -11,10 +11,7 @@ const stsCredential = {
   authorization: `Bearer ${stsStandInToken('web', 'web:usage.record')}`,
 };
 
-it.each([
-  { mode: 'production', env: undefined },
-  { mode: 'staging', env: 'staging' },
-])(
+it.each([{ mode: 'production', env: undefined }])(
   'processes $mode through Queues and the real HTTP writer client',
   async ({ env }) => {
     const calls: {
@@ -66,14 +63,14 @@ it.each([
             env,
             vars: {
               USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
-              STS_ENVIRONMENT: 'staging',
+              STS_ENVIRONMENT: 'development',
             },
             secrets: {
               USAGE_INGEST_PUBLISH_SECRET: 'local-publisher',
               USAGE_WRITER_PROTECTION_BYPASS: 'local-bypass',
             },
           },
-          stsStandIn(env),
+          stsStandIn(),
         ],
       });
       harness = server;

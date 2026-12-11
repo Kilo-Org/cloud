@@ -107,6 +107,59 @@ describe('detectContextOverflow', () => {
     });
   });
 
+  it('replaces the upstream response id when asked to, and only an id that exists', async () => {
+    const upstreamIds: string[] = [];
+    const responseIds = { usageId: 'usage-id', onUpstreamId: (id: string) => upstreamIds.push(id) };
+    const overflow = (fields: object) =>
+      new Response(
+        JSON.stringify({ ...fields, error: { message: 'maximum context length is 1000 tokens.' } }),
+        { status: 400 }
+      );
+
+    const withId = await detectContextOverflow({
+      requestedModel: 'some-unknown-model',
+      request: emptyRequest,
+      response: overflow({ id: 'gen-upstream' }),
+      responseIds,
+    });
+    const withoutId = await detectContextOverflow({
+      requestedModel: 'some-unknown-model',
+      request: emptyRequest,
+      response: overflow({}),
+      responseIds,
+    });
+
+    expect(await withId?.json()).toMatchObject({ id: 'usage-id' });
+    expect(await withoutId?.json()).not.toHaveProperty('id');
+    expect(upstreamIds).toEqual(['gen-upstream']);
+  });
+
+  it('drops the Vercel copies of the upstream id when asked to rewrite ids', async () => {
+    const upstreamIds: string[] = [];
+    const responseIds = { usageId: 'usage-id', onUpstreamId: (id: string) => upstreamIds.push(id) };
+    const response = new Response(
+      JSON.stringify({
+        error: { message: 'maximum context length is 1000 tokens.' },
+        generationId: 'gen-vercel',
+        providerMetadata: { gateway: { generationId: 'gen-vercel' } },
+      }),
+      { status: 400 }
+    );
+
+    const result = await detectContextOverflow({
+      requestedModel: 'some-unknown-model',
+      request: emptyRequest,
+      response,
+      responseIds,
+    });
+
+    expect(await result?.json()).toEqual({
+      error: { message: 'maximum context length is 1000 tokens.' },
+      error_type: ProxyErrorType.context_length_exceeded,
+    });
+    expect(upstreamIds).toEqual(['gen-vercel']);
+  });
+
   it('leaves unknown-shape JSON bodies alone', async () => {
     // Valid JSON but no recognized error field — we intentionally do not
     // rewrite, even though the raw text contains the overflow phrase.

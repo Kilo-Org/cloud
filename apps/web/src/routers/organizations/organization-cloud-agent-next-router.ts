@@ -125,7 +125,7 @@ async function createCloudAgentControlToken(
     })
   ).token;
 }
-import { mintTerminalTicket } from '@/lib/cloud-agent/uts-entry-ticket';
+import { mintTerminalTicket, type EntryTicketAuth } from '@/lib/cloud-agent/uts-entry-ticket';
 import { issuePreviewOpen } from '@/lib/cloud-agent/preview-open-url';
 import { verifyOrgOwnsPreviewWorktree } from '@/lib/cloud-agent-next/preview-worktree-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -197,6 +197,7 @@ async function createTerminalTicket(params: {
   organizationId: string;
   cloudAgentSessionId: string;
   ptyId: string;
+  auth?: EntryTicketAuth;
 }) {
   const signed = await mintTerminalTicket(params);
 
@@ -1180,6 +1181,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           organizationId: input.organizationId,
           cloudAgentSessionId: input.cloudAgentSessionId,
           ptyId: result.pty.id,
+          auth: ctx,
         }).catch(async (error: unknown) => {
           await client
             .closeTerminal({ cloudAgentSessionId: input.cloudAgentSessionId, ptyId: result.pty.id })
@@ -1295,6 +1297,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         organizationId: input.organizationId,
         cloudAgentSessionId: input.cloudAgentSessionId,
         ptyId: input.ptyId,
+        auth: ctx,
       });
     }),
 

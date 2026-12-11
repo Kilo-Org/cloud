@@ -257,7 +257,7 @@ export async function appendCloudAgentWorktreeSession(
 export async function registerCloudAgentWorktree(
   db: WorktreeDb,
   params: CreateSessionForCloudAgentParams
-): Promise<void> {
+): Promise<CloudAgentWorktree | undefined> {
   if (!params.cloudAgentWorktreeId) return;
   const worktreeId = params.cloudAgentWorktreeId;
   // Match legacy checkout reports: the base branch is not the workspace's work.
@@ -265,7 +265,7 @@ export async function registerCloudAgentWorktree(
     params.gitUrl && params.gitBranch && params.gitBranch !== params.baseBranch
       ? { git_url: normalizeGitUrl(params.gitUrl), git_branch: params.gitBranch }
       : undefined;
-  await db.transaction(async tx => {
+  return db.transaction(async tx => {
     await assertStackParent(tx, params, worktreeId);
     await tx
       .insert(cloud_agent_worktrees)
@@ -308,6 +308,7 @@ export async function registerCloudAgentWorktree(
           .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
       }
     }
+    return row;
   });
 }
 

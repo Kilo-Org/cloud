@@ -12,7 +12,12 @@ import { app } from './app';
 import { getUserConnectionDO, type UserConnectionDO } from './dos/UserConnectionDO';
 import { getSessionAccessCacheDO, type SessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token.test-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {},
@@ -247,7 +252,7 @@ it('correlates service refusals to their deciding reason without exposing it in 
       {
         mode: 'legacy-only',
         service: valid,
-        env: { STS_ENVIRONMENT: 'staging' },
+        env: { STS_ENVIRONMENT: 'development' },
         status: 401,
         reason: 'service_credential_not_supported',
       },
@@ -281,9 +286,9 @@ it('correlates service refusals to their deciding reason without exposing it in 
       {
         mode: 'sts-only',
         service: valid,
-        env: { STS_ENVIRONMENT: 'staging' },
+        env: { STS_ENVIRONMENT: 'development', STS_ISSUER: 'https://sts.example.test' },
         status: 500,
-        reason: 'resource_origin',
+        reason: 'sts_issuer',
       },
     ];
     const refusalIds = new Set<string>();
@@ -420,7 +425,7 @@ describe.each(routes)('$method $path', route => {
           ...route,
           bearer: userBearer,
           service,
-          env: { STS_ENVIRONMENT: 'staging' },
+          env: { STS_ENVIRONMENT: 'development' },
         })
       ).status
     ).toBe(401);
@@ -443,8 +448,8 @@ describe.each(routes)('$method $path', route => {
 it('returns the same user-keyed active list and title overlay in every credential arm', async () => {
   const service = await serviceBearer(ACTIVE_SCOPE);
   for (const options of [
-    { env: { STS_ENVIRONMENT: 'staging' } },
-    { mode: 'legacy-and-sts', env: { STS_ENVIRONMENT: 'staging' } },
+    { env: { STS_ENVIRONMENT: 'development' } },
+    { mode: 'legacy-and-sts', env: { STS_ENVIRONMENT: 'development' } },
     { mode: 'legacy-and-sts', service },
     { mode: 'sts-only', service },
   ]) {
@@ -474,7 +479,7 @@ it.each([
     bearer: userBearer,
     mode,
     service: withProof ? await serviceBearer(WORKSPACE_SCOPE) : undefined,
-    env: withProof ? undefined : { STS_ENVIRONMENT: 'staging' },
+    env: withProof ? undefined : { STS_ENVIRONMENT: 'development' },
   });
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ delivered: 1 });
@@ -511,7 +516,7 @@ it.each([{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only' }])(
   'keeps rename validation and access checks in %j',
   async ({ mode }: { mode?: string }) => {
     const service = mode ? await serviceBearer(RENAME_SCOPE) : undefined;
-    const env = mode === undefined ? { STS_ENVIRONMENT: 'staging' } : undefined;
+    const env = mode === undefined ? { STS_ENVIRONMENT: 'development' } : undefined;
     const options = { method: 'POST', mode, service, bearer: userBearer, env };
     expect(
       (await request('/api/session/not-a-session/rename-notify', { ...options, body: '{}' })).status
@@ -633,7 +638,7 @@ it('honors the configured STS admission policy instead of substituting sts-only'
   };
   // One decision covers discovery and admission: an opted-in arm that this receiver cannot
   // serve (disabled, invalid, or no STS) refuses before the route.
-  const nonProduction = scopedUtsEnv({ STS_ENVIRONMENT: 'staging' });
+  const nonProduction = scopedUtsEnv({ STS_ENVIRONMENT: 'development' });
   expect(
     (await request(RENAME_PATH, { ...request0, env: nonProduction, mode: 'disabled' })).status
   ).toBe(401);
@@ -688,7 +693,7 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
         ...legacy,
         body: JSON.stringify({ title: 'Fixture title', organization_id: 'org_fixture' }),
         service: undefined,
-        env: scopedUtsEnv({ STS_ENVIRONMENT: 'staging' }),
+        env: scopedUtsEnv({ STS_ENVIRONMENT: 'development' }),
         headers: { 'x-internal-secret': 'fixture-secret' },
       })
     ).status
@@ -724,7 +729,7 @@ it('grants no access to adjacent routes or to invalidation', async () => {
       await request('/api/instances/active', {
         mode,
         bearer: service,
-        env: { STS_ENVIRONMENT: 'staging' },
+        env: { STS_ENVIRONMENT: 'development' },
       })
     ).status
   ).toBe(500);
@@ -743,10 +748,16 @@ it('grants no access to adjacent routes or to invalidation', async () => {
 });
 
 it('advertises the exact Web service scopes on separate, opt-in metadata', async () => {
-  expect((await request(METADATA_PATH, { env: { STS_ENVIRONMENT: 'staging' } })).status).toBe(404);
+  expect((await request(METADATA_PATH, { env: { STS_ENVIRONMENT: 'development' } })).status).toBe(
+    404
+  );
   expect(
-    (await request(METADATA_PATH, { mode: 'legacy-and-sts', env: { STS_ENVIRONMENT: 'staging' } }))
-      .status
+    (
+      await request(METADATA_PATH, {
+        mode: 'legacy-and-sts',
+        env: { STS_ENVIRONMENT: 'development', STS_ISSUER: 'https://sts.example.test' },
+      })
+    ).status
   ).toBe(404);
   for (const mode of ['legacy-and-sts', 'sts-only']) {
     const response = await request(METADATA_PATH, { mode });

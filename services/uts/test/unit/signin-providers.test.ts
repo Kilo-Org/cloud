@@ -279,16 +279,16 @@ describe('configuration', () => {
     // Outside development, or with a remote endpoint, every provider and SSO is misconfigured;
     // the rest of the Worker keeps working.
     const misconfigured = { status: 'misconfigured', missing: ['SIGNIN_DEV_ENDPOINTS'] };
-    const staging = readSignInConfig(
+    const production = readSignInConfig(
       signInInput({
         ...env,
         SIGNIN_WORKOS_CLIENT_ID: 'client_1',
         SIGNIN_WORKOS_API_KEY: 'sk_test',
       }),
-      { ...config, environment: 'staging' }
+      { ...config, environment: 'production' }
     );
-    expect(staging.providers.github).toEqual(misconfigured);
-    expect(staging.sso).toEqual(misconfigured);
+    expect(production.providers.github).toEqual(misconfigured);
+    expect(production.sso).toEqual(misconfigured);
     const remote = JSON.stringify({
       github: {
         authorization: 'https://github.example/a',
@@ -377,6 +377,7 @@ describe('OpenID Connect identity', () => {
     const spec = testSpec();
     const cases: [Record<string, unknown>, string, boolean][] = [
       [{ email: 'Person@Gmail.com', email_verified: true }, 'person@gmail.com', true],
+      [{ email: 'Person@Googlemail.com', email_verified: true }, 'person@googlemail.com', true],
       [
         { email: 'person@corp.example', email_verified: true, hd: 'corp.example' },
         'person@corp.example',
@@ -389,6 +390,7 @@ describe('OpenID Connect identity', () => {
         false,
       ],
       [{ email: 'person@gmail.com', email_verified: false }, 'person@gmail.com', false],
+      [{ email: 'person@googlemail.com', email_verified: false }, 'person@googlemail.com', false],
     ];
     for (const [claims, email, proven] of cases) {
       oidcStandIn(spec, await idToken({ sub: 'user-1', nonce: 'n-1', ...claims }));
@@ -429,6 +431,49 @@ describe('OpenID Connect identity', () => {
       identity: { profile: { clientId: 'client-1', name: 'New Person' } },
     });
   });
+
+  it.each([
+    [{ name: '  New Person ' }, 'New Person'],
+    [{ name: '', given_name: 'New', family_name: 'Person' }, 'New Person'],
+    [{ name: '   ', given_name: ' New ' }, 'New'],
+    [{ family_name: 'Person' }, 'Person'],
+    [{ name: 'New Person', given_name: 'Other', family_name: 'Name' }, 'New Person'],
+  ])('reads the display name from %o', async (claims, name) => {
+    const spec = testSpec();
+    oidcStandIn(
+      spec,
+      await idToken({
+        sub: 'user-1',
+        nonce: 'n-1',
+        email: 'person@gmail.com',
+        email_verified: true,
+        ...claims,
+      })
+    );
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({
+      status: 'ok',
+      identity: { profile: { clientId: 'client-1', name } },
+    });
+  });
+
+  it.each([[{}], [{ name: '  ', given_name: '', family_name: ' ' }], [{ given_name: 7 }]])(
+    'sends no display name for %o',
+    async claims => {
+      const spec = testSpec();
+      oidcStandIn(
+        spec,
+        await idToken({
+          sub: 'user-1',
+          nonce: 'n-1',
+          email: 'person@gmail.com',
+          email_verified: true,
+          ...claims,
+        })
+      );
+      const result = await providerIdentity(spec, secret, callback);
+      expect(result.status === 'ok' && result.identity.profile).toEqual({ clientId: 'client-1' });
+    }
+  );
 
   it('refuses an ID token that names an untrusted extra audience', async () => {
     const spec = testSpec();

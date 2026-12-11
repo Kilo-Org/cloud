@@ -24,14 +24,13 @@ import type {
   ContinuityContext,
   ContinuityProvider,
 } from '@kilocode/web-shared/lib/uts-bff/account-import-provider-continuity';
-import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
+import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
-  webStsDeployment: jest.fn(),
-  verifyServiceToken: jest.fn(),
+  verifyInternalServiceCall: jest.fn(),
 }));
 const mockCreateStripeCustomer = jest.fn(async (..._args: unknown[]) => ({
   id: `cus_${randomUUID()}`,
@@ -85,13 +84,12 @@ const organizationIds: string[] = [];
 const initialSwitch = process.env.UTS_WEB_ACCOUNT_COPY;
 const initialBrowser = process.env.UTS_BROWSER_SESSIONS;
 const initialEmailSignups = process.env.EMAIL_SIGNUPS_ENABLED;
-const grant = { workload: 'uts', caller: 'uts', scope: 'web:uts-sign-in.create' };
-const staging = {
-  environment: 'staging',
+const development = {
+  environment: 'development',
   issuer: 'http://localhost:3000',
   origin: 'http://localhost:3000',
 } as const;
-const production = { ...staging, environment: 'production' } as const;
+const production = { ...development, environment: 'production' } as const;
 const call = (body: object) =>
   POST(
     new Request('http://localhost:3000/api/internal/uts/sign-in/create', {
@@ -131,13 +129,12 @@ function uniqueEmail(domain = 'example.com') {
 const ssoPolicy = jest.mocked(resolveSsoAuthorityForDomain);
 const continuityContext = jest.mocked(continuityContextFromEnv);
 const continuityReader = jest.mocked(createUtsImportContinuityReader);
-const deployment = jest.mocked(webStsDeployment);
+const admission = jest.mocked(verifyInternalServiceCall);
 
 beforeEach(() => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
   process.env.EMAIL_SIGNUPS_ENABLED = 'true';
-  jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
-  deployment.mockReset().mockResolvedValue(staging);
+  admission.mockReset().mockResolvedValue({ ok: true, deployment: development });
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
   );
@@ -278,7 +275,7 @@ it('creates a Google account, stores its proof, and mirrors the verified identit
       clientId: input.clientId,
       verifiedEmail: input.email,
       googleHostedDomain: null,
-      sourceEnvironment: 'staging',
+      sourceEnvironment: 'development',
     },
   });
 });
@@ -306,6 +303,54 @@ it('creates an email account with its verified mailbox identity, and mirrors it'
       columns: { provider: true, uts_import_proof: true },
     })
   ).toEqual({ provider: 'email', uts_import_proof: null });
+});
+
+it.each([
+  ['no name', {}, 'local'],
+  ['an empty name', { name: '' }, 'local'],
+  ['a blank name', { name: '   ' }, 'local'],
+  ['a name', { name: '  Ada Lovelace ' }, 'Ada Lovelace'],
+] as const)('names an OAuth account whose provider sent %s', async (_case, overrides, expected) => {
+  const local = randomUUID();
+  const response = await callJson(oauthCreate(`${local}@gmail.com`, overrides));
+  expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
+  users.push(response.accountId);
+  expect(
+    await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, response.accountId),
+      columns: { google_user_name: true },
+    })
+  ).toEqual({ google_user_name: expected === 'local' ? local : expected });
+});
+
+it('names an Anaconda account that arrives without a name by its local part', async () => {
+  continuityContext.mockReturnValue(productionContext());
+  admission.mockResolvedValue({ ok: true, deployment: production });
+  const local = randomUUID();
+  const response = await callJson(
+    oauthCreate(`${local}@gmail.com`, { provider: 'anaconda', clientId: 'anaconda-uts' })
+  );
+  expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
+  users.push(response.accountId);
+  expect(
+    await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, response.accountId),
+      columns: { google_user_name: true },
+    })
+  ).toEqual({ google_user_name: local });
+});
+
+it('names an email account by its local part', async () => {
+  const local = randomUUID();
+  const response = await callJson(emailCreate(`${local}@example.com`));
+  expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
+  users.push(response.accountId);
+  expect(
+    await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, response.accountId),
+      columns: { google_user_name: true },
+    })
+  ).toEqual({ google_user_name: local });
 });
 
 it('uses the admission id as the new account id', async () => {
@@ -383,7 +428,7 @@ it('refuses an approved and attested GitLab continuity signup for its missing ma
       },
     },
   });
-  deployment.mockResolvedValue(production);
+  admission.mockResolvedValue({ ok: true, deployment: production });
   const email = uniqueEmail('gmail.com');
   expect(
     await callJson(
@@ -410,7 +455,7 @@ it.each([
   'imports an approved production %s signup through the real planner and mirror',
   async (provider, clientId, snapshotProvider) => {
     continuityContext.mockReturnValue(productionContext());
-    deployment.mockResolvedValue(production);
+    admission.mockResolvedValue({ ok: true, deployment: production });
     const email = uniqueEmail('gmail.com');
     const response = await callJson(oauthCreate(email, { provider, clientId }));
     expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
@@ -442,7 +487,7 @@ it.each([
 
 it('refuses an approved continuity signup whose UTS client is not the Web registration', async () => {
   continuityContext.mockReturnValue(productionContext());
-  deployment.mockResolvedValue(production);
+  admission.mockResolvedValue({ ok: true, deployment: production });
   const email = uniqueEmail('gmail.com');
   expect(
     await callJson(oauthCreate(email, { provider: 'openai', clientId: 'different-client' }))
@@ -455,7 +500,7 @@ it('refuses an approved continuity signup whose UTS client is not the Web regist
 
 it('refuses an Anaconda continuity signup whose callback client is not the attested UTS client', async () => {
   continuityContext.mockReturnValue(productionContext());
-  deployment.mockResolvedValue(production);
+  admission.mockResolvedValue({ ok: true, deployment: production });
   const email = uniqueEmail('gmail.com');
   expect(
     await callJson(oauthCreate(email, { provider: 'anaconda', clientId: 'wrong-client' }))
@@ -476,7 +521,7 @@ it('retries a provider-specific UTS registration outage', async () => {
       anaconda: { status: 'unavailable' },
     },
   });
-  deployment.mockResolvedValue(production);
+  admission.mockResolvedValue({ ok: true, deployment: production });
   expect(await callJson(oauthCreate(uniqueEmail('gmail.com'), { provider: 'anaconda' }))).toEqual({
     outcome: 'retry',
   });
@@ -487,7 +532,7 @@ it('retries when the continuity registration read is unavailable', async () => {
   const context = { ...productionContext(), uts: undefined };
   continuityContext.mockReturnValue(context);
   continuityReader.mockReturnValue(async () => ({ status: 'unavailable', retryAfterMs: 5 }));
-  deployment.mockResolvedValue(production);
+  admission.mockResolvedValue({ ok: true, deployment: production });
   expect(
     await callJson(
       oauthCreate(uniqueEmail('gmail.com'), { provider: 'openai', clientId: 'openai-web' })
@@ -498,7 +543,7 @@ it('retries when the continuity registration read is unavailable', async () => {
 
 it('refuses a signup whose mirror identity would exceed the contract bounds before writing', async () => {
   continuityContext.mockReturnValue(productionContext());
-  deployment.mockResolvedValue(production);
+  admission.mockResolvedValue({ ok: true, deployment: production });
   const email = uniqueEmail('gmail.com');
   expect(
     await callJson(
@@ -692,7 +737,7 @@ it('refuses an OAuth admission retry for a later link carrying a valid proof', a
 
 it('refuses an Anaconda admission retry after a later method is linked', async () => {
   continuityContext.mockReturnValue(productionContext());
-  deployment.mockResolvedValue(production);
+  admission.mockResolvedValue({ ok: true, deployment: production });
   const admissionId = randomUUID();
   const first = oauthCreate(uniqueEmail('gmail.com'), {
     admissionId,
@@ -759,7 +804,7 @@ it('resumes an email admission after an unrelated method is linked', async () =>
 
 it('resumes an Anaconda admission after an unrelated method is linked', async () => {
   continuityContext.mockReturnValue(productionContext());
-  deployment.mockResolvedValue(production);
+  admission.mockResolvedValue({ ok: true, deployment: production });
   const input = oauthCreate(uniqueEmail('gmail.com'), {
     admissionId: randomUUID(),
     provider: 'anaconda',
@@ -971,11 +1016,8 @@ it('keeps the email and account id out of every log on the transactional collisi
 });
 
 it('requires the STS create scope and the copy switch, and rejects a malformed body', async () => {
-  jest.mocked(verifyServiceToken).mockResolvedValueOnce({
+  admission.mockResolvedValueOnce({
     ok: false,
-    status: 403,
-    error: 'insufficient_scope',
-    reason: 'scope',
     response: new Response(null, { status: 403 }),
   });
   expect((await call(oauthCreate(uniqueEmail('gmail.com')))).status).toBe(403);

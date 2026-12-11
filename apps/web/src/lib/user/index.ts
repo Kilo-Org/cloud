@@ -12,6 +12,7 @@ import {
   captureDeletedUserAuthority,
   enqueueUserAuthority,
   providerRemovalEvent,
+  revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -1543,7 +1544,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  *   intentionally retained, since they belong to the organization, not the user)
  * - Various user-owned resources (platform_integrations, byok_api_keys,
  *   the person's own openai_chatgpt_connections rows, their Claude billing
- *   grants, agent_configs, webhook_events, webhook_events_v2,
+ *   grants, agent_configs, webhook_events_v2,
  *   code_indexing_*, source_embeddings,
  *   cloud_agent_webhook_triggers, agent_environment_profiles, cloud_agent_environments,
  *   cloud_agent_environment_setup_runs (user-owned runs are deleted; runs the
@@ -1687,6 +1688,11 @@ export async function anonymizeCloudUserData(
     .where(eq(custom_llm_data_consents.user_numeric_id, user.user_numeric_id));
   await scrubUtsAccountImport(tx, userId);
 
+  // Revoke any active internal-read-proxy tokens BEFORE clearing `can_use_internal_read_proxy`
+  // so first-time privileged users (generation === 1) are always caught in every mode;
+  // `revokeInternalReadProxyForSubjects` deduplicates within `tx` so central hooks never double-bump.
+  await revokeInternalReadProxyForSubjects(tx, [userId], 'account_deleted');
+
   // ── 1. Anonymize the user row ────────────────────────────────────────
   await tx
     .update(kilocode_users)
@@ -1717,6 +1723,7 @@ export async function anonymizeCloudUserData(
       can_view_sessions: false,
       can_manage_credits: false,
       can_export_api_request_logs: false,
+      can_use_internal_read_proxy: false,
       customer_source: null,
       signup_ip: null,
       external_id: null,
@@ -1724,7 +1731,6 @@ export async function anonymizeCloudUserData(
     })
     .where(eq(kilocode_users.id, userId));
 
-  // Sign-out receipts only record that the account ended its sessions; erasure removes the
   // user-linked identifiers they carry.
   await tx
     .delete(web_session_signout_attempts)
@@ -2180,7 +2186,6 @@ export async function anonymizeCloudUserData(
   }
   await insertWorkGrantRetirements(tx, retirements);
   await tx.delete(agent_configs).where(ownedAgentConfigs);
-  await deleteAllOwnedByUserIdPages(tx, 'webhook_events', userId, OWNED_BY_USER_DELETE_PAGE_SIZE);
   // No foreign key cascades into the partitioned table, so its rows are deleted here.
   await deleteAllOwnedByUserIdPages(
     tx,

@@ -5,8 +5,7 @@ import { JWKS_PATH, STS_ISSUERS, WEB_HEALTH_OUTCOME_HEADER } from '@kilocode/sts
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  // Outside Vercel this process's STS environment is staging.
-  STS_URL: 'https://sts-staging.kiloapps.io',
+  STS_URL: 'http://localhost:8825',
 }));
 
 const mockCaptureException = jest.fn();
@@ -43,7 +42,7 @@ function makeLegacyKeyRequest(key: string): NextRequest {
   return new NextRequest(`${ENDPOINT_URL}?key=${key}`, { method: 'GET' });
 }
 
-const STS_ISSUER = STS_ISSUERS.staging;
+const STS_ISSUER = STS_ISSUERS.development;
 const STS_KID = 'web-health-route-test';
 
 function requestWith(authorization: string): NextRequest {
@@ -58,7 +57,7 @@ async function stsBearer(key: CryptoKey, scope: string): Promise<string> {
   const token = await new SignJWT({
     client_id: 'web-health-check',
     req: 'web-health-check',
-    env: 'staging',
+    env: 'development',
     scope,
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })

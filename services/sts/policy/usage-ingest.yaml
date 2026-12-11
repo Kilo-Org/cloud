@@ -4,13 +4,10 @@
 # routes with a web:usage.record token (USAGE_WRITER_AUTH=sts).
 workload: usage-ingest
 environments:
-  - staging
   - production
 identity:
   kind: worker-binding
 secrets: []
-audiences:
-  - web
 scopes:
   - web:sts.canary
   - web:usage.record

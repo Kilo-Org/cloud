@@ -3,7 +3,7 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
-import { Buffer } from 'node:buffer';
+import { alias } from 'drizzle-orm/pg-core';
 import { clientNetwork } from '../signin/rate-store';
 import type { UtsDb } from '../db/client';
 import {
@@ -17,7 +17,6 @@ import {
   previewSessions,
   refreshGrants,
   runtimeDelegations,
-  runtimeHandles,
   sandboxGrants,
   sessionIngestRuntimeParents,
   thirdPartyGrantFamilies,
@@ -50,6 +49,7 @@ export function requiresSelectedOrgProof(scopes: readonly string[]): boolean {
 
 const bytes = (value: Uint8Array): Buffer =>
   Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+const parentGrant = alias(workflowGrants, 'parent_grant');
 
 /** The account and organization an authorization code binds. */
 export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgBinding | null> {
@@ -198,19 +198,6 @@ export async function sandboxSessionBinding(
   return row ?? null;
 }
 
-/** The account and organization a runtime handle's sandbox grant binds. */
-export async function runtimeHandleBinding(
-  db: UtsDb,
-  credentialHash: Uint8Array
-): Promise<OrgBinding | null> {
-  const [row] = await db
-    .select({ accountId: sandboxGrants.accountId, orgId: sandboxGrants.orgId })
-    .from(runtimeHandles)
-    .innerJoin(sandboxGrants, eq(sandboxGrants.id, runtimeHandles.sandboxGrantId))
-    .where(eq(runtimeHandles.credentialHash, bytes(credentialHash)));
-  return row ?? null;
-}
-
 /** The account and organization a workflow grant binds. */
 export async function workflowGrantBinding(db: UtsDb, grantId: string): Promise<OrgBinding | null> {
   const [row] = await db
@@ -268,15 +255,22 @@ export async function runtimeDelegationBinding(db: UtsDb, id: string): Promise<O
  * than reading an authority no pre-read covered.
  */
 export async function workSourceChain(db: UtsDb, grantId: string): Promise<OrgBinding[]> {
-  const self = await workflowGrantBinding(db, grantId);
-  if (self === null) return [];
-  const [source] = await db
-    .select({ parentGrantId: workSources.parentGrantId })
-    .from(workSources)
-    .where(eq(workSources.grantId, grantId.toLowerCase()));
-  const parent =
-    source?.parentGrantId == null ? null : await workflowGrantBinding(db, source.parentGrantId);
-  return parent === null ? [self] : [self, parent];
+  const [row] = await db
+    .select({
+      accountId: workflowGrants.accountId,
+      orgId: workflowGrants.orgId,
+      parentAccountId: parentGrant.accountId,
+      parentOrgId: parentGrant.orgId,
+    })
+    .from(workflowGrants)
+    .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
+    .leftJoin(parentGrant, eq(parentGrant.id, workSources.parentGrantId))
+    .where(eq(workflowGrants.id, grantId.toLowerCase()));
+  if (row === undefined) return [];
+  const self: OrgBinding = { accountId: row.accountId, orgId: row.orgId };
+  return row.parentAccountId === null
+    ? [self]
+    : [self, { accountId: row.parentAccountId, orgId: row.parentOrgId }];
 }
 
 /** The organization a preview session's ticket binds. */

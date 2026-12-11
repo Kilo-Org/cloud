@@ -21,13 +21,10 @@ export default defineConfig({
         bindings: {
           PUSH_SINK_MODE: '',
           WORKER_ENV: 'development',
-          // Production requires STS without a selector; the unit suite exercises the staging
+          // Production requires STS without a selector; the unit suite exercises the development
           // profile, where these switches still admit the shared secret.
-          STS_ENVIRONMENT: 'staging',
+          STS_ENVIRONMENT: 'development',
           INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only',
-          // The Gateway low-balance contract is STS-only and off in the unit profile; the
-          // production value is `sts-only` (asserted in src/wrangler-config.node.test.ts).
-          LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'disabled',
         },
         secretsStoreSecrets: {
           APNS_PRIVATE_KEY: { store_id: 'test-store', secret_name: 'APNS_PRIVATE_KEY' },

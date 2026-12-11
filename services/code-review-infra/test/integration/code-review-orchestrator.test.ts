@@ -19,7 +19,12 @@ import {
   REVIEW_ROUTES,
   type ReviewRouteName,
 } from '../../src/backend-auth';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 function getReviewStub(name = `review-${crypto.randomUUID()}`) {
   const id = env.CODE_REVIEW_ORCHESTRATOR.idFromName(name);
@@ -104,7 +109,7 @@ async function signedReviewHeaders(route: ReviewRouteName, init?: RequestInit): 
     signer,
     serviceClaims({
       issuer: LOCAL_STS_ISSUER,
-      environment: 'staging',
+      environment: 'development',
       workload: 'web',
       audience: CODE_REVIEW_STS_AUDIENCE,
       scope: REVIEW_ROUTES[route].scope,
@@ -633,6 +638,9 @@ describe('CodeReviewOrchestrator recovery', () => {
       'line: null is outdated even when legacy position remains numeric'
     );
     expect(rawMarkdown).toContain('Every list read uses --paginate');
+    expect(rawMarkdown).toContain('gh api repos/<OWNER>/<REPO>/pulls/<PR>\n');
+    expect(rawMarkdown).toContain('`headRefOid` is `head.sha`');
+    expect(rawMarkdown).toContain('When it fails with an HTTP 502');
     expect(rawMarkdown).toContain('current HEAD');
     expect(rawMarkdown).toContain('one atomic call only');
     expect(rawMarkdown).toContain('Publish the summary next');

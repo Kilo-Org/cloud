@@ -51,6 +51,7 @@ const mockBrowserSetup = jest.fn();
 const mockBrowserAuthority = jest.fn();
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
+  existingBrowserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
   decodeBrowserSessionCookie: () => ({
     handle: 'fixture-browser-handle',
     binding: 'fixture-binding',
@@ -207,7 +208,7 @@ const botOwner = { userId: bot, orgId: organizationId };
 const callbackUrl = `https://app.example.test/api/webhooks/bitbucket/${workspace.integrationId}`;
 const webhookFixture = 'fixture-webhook-value-for-local-tests-only';
 const expected = { authorizationId: '55555555-5555-4555-8555-555555555555', credentialVersion: 2 };
-const issuer = STS_ISSUERS.staging;
+const issuer = STS_ISSUERS.development;
 const disconnect = '/internal/github-user-authorizations/disconnect';
 const ghToken = '/internal/github-user-authorizations/token';
 const gitlab = '/internal/gitlab/credentials';
@@ -227,7 +228,7 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
     GIT_TOKEN_DEV_SECRET_BINDINGS: 'true',
     NEXTAUTH_SECRET: { get: nextAuthGet },
     INTERNAL_CREDENTIAL_ACCEPT: mode,
-    STS_ENVIRONMENT: 'staging',
+    STS_ENVIRONMENT: 'development',
     STS_RESOURCE_ORIGIN: `https://${crypto.randomUUID()}.git-token-verifier.test`,
     GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({ keys: [key] }),
   };
@@ -243,7 +244,7 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
       jti: crypto.randomUUID(),
       scope: STS_GIT_TOKEN_SERVICE_ROUTES[route].scope,
       req: workload,
-      env: 'staging',
+      env: 'development',
     })
       .setProtectedHeader({ typ: 'at+jwt', kid: 'fixture-sts-key', alg: 'EdDSA' })
       .sign(stsKey.privateKey);
@@ -300,9 +301,6 @@ beforeEach(() => {
   process.env = { ...savedEnv };
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
-  delete process.env.GITHUB_DISCONNECT_TOKEN_ISSUER;
-  delete process.env.GITHUB_USER_TOKEN_ISSUER;
-  delete process.env.GIT_FORGE_TOKEN_ISSUER;
   mockServingEnvironment = null;
 });
 afterEach(async () => {
@@ -329,7 +327,7 @@ it('runs the same Git broker operations and actors over the sts wire', async () 
   env.GITLAB_CREDENTIALS_BEARER_ACCEPT = 'legacy-and-uts';
   mockServingEnvironment = uts.environment;
   mockDeployment.mockResolvedValue({
-    environment: 'staging',
+    environment: 'development',
     issuer: LOCAL_STS_ISSUER,
     origin: 'http://localhost:3000',
   });
@@ -524,7 +522,6 @@ it('runs the same Git broker operations and actors over the sts wire', async () 
 
 it('requires both scoped STS workload and a live UTS browser actor before disconnect dispatch', async () => {
   process.env[senderFlag] = 'sts';
-  process.env.GITHUB_DISCONNECT_TOKEN_ISSUER = 'uts';
   const { env, sent, mint, nextAuthGet } = await fixture('legacy-and-sts');
   const uts = await utsFixture();
   const browserScope = 'git-token-service:github-user-authorizations.disconnect';
@@ -625,7 +622,6 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   const listScope = 'git-token-service:bitbucket.repositories.read';
   const disconnectScope = 'git-token-service:github-user-authorizations.disconnect';
   process.env[senderFlag] = 'sts';
-  process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
   const { env, sent, mint, nextAuthGet } = await fixture('legacy-and-sts');
   const uts = await utsFixture();
   const sid = crypto.randomUUID();
@@ -748,8 +744,6 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   ).resolves.toEqual({ status: 'not_connected' });
   expect(sent).toHaveLength(before);
 
-  // There is no selector to turn the UTS arm off: the same browser session always mints.
-  delete process.env.GIT_FORGE_TOKEN_ISSUER;
   mockReadSecret.mockClear();
   await expect(
     fetchBitbucketRepositoriesFromTokenService(userId, organizationId, session)
@@ -917,7 +911,6 @@ it('refuses an assertion that expires while its matching request body is read', 
 
 it('releases the GitHub credential to a git-forge workflow token and never falls back', async () => {
   process.env[senderFlag] = 'sts';
-  process.env.GITHUB_USER_TOKEN_ISSUER = 'uts';
   const { env, sent, nextAuthGet } = await fixture('legacy-and-sts');
   const uts = await utsFixture();
   const scope = 'git-token-service:github-user-authorizations.read';
@@ -929,7 +922,7 @@ it('releases the GitHub credential to a git-forge workflow token and never falls
   env.UTS_FEED = uts.feed;
   mockServingEnvironment = uts.environment;
   mockDeployment.mockResolvedValue({
-    environment: 'staging',
+    environment: 'development',
     issuer: LOCAL_STS_ISSUER,
     origin: 'http://localhost:3000',
   });

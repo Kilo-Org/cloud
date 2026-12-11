@@ -11,7 +11,7 @@ import { bundleFolder } from '../../src/policy/schema';
 import { config, env } from './test-env';
 
 // The shipped `uts` policy (services/sts/policy/uts.yaml): the UTS mint Worker's runtime secrets,
-// exactly the names services/uts/src/secrets.ts reads, in staging and production only.
+// exactly the names services/uts/src/secrets.ts reads, in production only.
 const UTS_SECRETS = [
   'DEVICE_USER_CODE_KEY',
   'SIGNIN_EMAIL_HASH_KEY',
@@ -55,82 +55,34 @@ function bindingContext(caller: string, pending: Promise<unknown>[]): ExecutionC
   return ctx as ExecutionContext;
 }
 
-const ROTATION_SECRETS = [
-  'UTS_HYPERDRIVE_SWITCH_TOKEN',
-  'UTS_DB_LOGIN_SEED_APP_A',
-  'UTS_DB_LOGIN_SEED_APP_B',
-  'UTS_DB_LOGIN_SEED_PAT_A',
-  'UTS_DB_LOGIN_SEED_PAT_B',
-  'UTS_DB_LOGIN_SEED_READER_A',
-  'UTS_DB_LOGIN_SEED_READER_B',
-];
-
-it('allows only the login rotation caller to read its scoped production bundle', () => {
-  const rotation = policyIndex.get('production', 'uts-login-rotation');
-  if (rotation === null) throw new Error('expected a login rotation policy');
-  expect(rotation.identity).toEqual({ kind: 'worker-binding' });
-  expect(rotation.audiences).toEqual([]);
-  expect(rotation.scopes).toEqual([]);
-  expect(rotation.secrets).toEqual(ROTATION_SECRETS);
-  expect(bundleFolder(rotation)).toEqual({
-    root: '/workloads',
-    path: '/workloads/uts-login-rotation',
-  });
-  for (const policy of policyIndex.forEnvironment('production')) {
-    if (policy.workload === rotation.workload) continue;
-    const granted = [
-      ...policy.secrets,
-      ...Object.values(policy.environmentGrants).flatMap(grant => grant?.secrets ?? []),
-    ];
-    expect(
-      granted.filter(name => ROTATION_SECRETS.includes(name)),
-      policy.workload
-    ).toEqual([]);
-  }
-});
-
 describe('the uts policy', () => {
-  it.each(['staging', 'production'] as const)(
-    'grants exactly the UTS runtime secrets over a worker binding in %s, from /workloads/uts',
-    environment => {
-      const policy = policyIndex.get(environment, 'uts');
-      const production = environment === 'production';
-      expect(policy).toEqual({
-        workload: 'uts',
-        environments: ['staging', 'production'],
-        identity: { kind: 'worker-binding' },
-        secrets: production
-          ? [...UTS_SECRETS, CLIENT_GEO_HASH_KEY, RUNTIME_PEPPER]
-          : [...UTS_SECRETS, CLIENT_GEO_HASH_KEY],
-        audiences: ['web'],
-        scopes: production
-          ? [
-              'web:security-analysis.principal.resolve',
-              'web:work-grant-link.validate',
-              'web:bot-link.validate',
-              'web:uts-sign-in.resolve',
-              'web:uts-sign-in.create',
-              'web:uts-sso.resolve',
-              'web:uts-orgs.list',
-            ]
-          : [
-              'web:uts-sign-in.resolve',
-              'web:uts-sign-in.create',
-              'web:uts-sso.resolve',
-              'web:uts-orgs.list',
-            ],
-        dynamic: [],
-        environmentGrants: {},
-        ...(production ? { aliases: UTS_ALIASES } : {}),
-      });
-      if (policy === null) throw new Error('expected the uts policy');
-      expect(bundleFolder(policy)).toEqual({ root: '/workloads', path: '/workloads/uts' });
-    }
-  );
+  it('grants exactly the UTS runtime secrets over a worker binding in production, from /workloads/uts', () => {
+    const policy = policyIndex.get('production', 'uts');
+    expect(policy).toEqual({
+      workload: 'uts',
+      environments: ['production'],
+      identity: { kind: 'worker-binding' },
+      secrets: [...UTS_SECRETS, CLIENT_GEO_HASH_KEY, RUNTIME_PEPPER],
+      audiences: ['web'],
+      scopes: [
+        'web:security-analysis.principal.resolve',
+        'web:work-grant-link.validate',
+        'web:bot-link.validate',
+        'web:uts-sign-in.resolve',
+        'web:uts-sign-in.create',
+        'web:uts-sso.resolve',
+        'web:uts-orgs.list',
+      ],
+      dynamic: [],
+      environmentGrants: {},
+      aliases: UTS_ALIASES,
+    });
+    if (policy === null) throw new Error('expected the uts policy');
+    expect(bundleFolder(policy)).toEqual({ root: '/workloads', path: '/workloads/uts' });
+  });
 
-  it('approves the five canonical /shared aliases in production and none in staging', () => {
-    expect(policyIndex.get('production', 'uts')?.aliases).toEqual(UTS_ALIASES);
-    expect(policyIndex.get('staging', 'uts')?.aliases).toBeUndefined();
+  it('is not served in development', () => {
+    expect(policyIndex.get('development', 'uts')).toBeNull();
   });
 
   it('serves a plain own row first, then only an approved /shared reference', () => {
@@ -205,12 +157,7 @@ describe('the uts policy', () => {
     expect(refused.missing).toEqual(['SIGNIN_OPENAI_CLIENT_SECRET']);
   });
 
-  it('is a policy, not a registration', () => {
-    expect(policyIndex.has('uts')).toBe(true);
-    expect(policyIndex.registered()).not.toContain('uts');
-  });
-
-  it.each(['staging', 'production'] as const)(
+  it.each(['development', 'production'] as const)(
     'grants no UTS secret to any other workload in %s',
     environment => {
       for (const policy of policyIndex.forEnvironment(environment)) {
@@ -227,7 +174,7 @@ describe('the uts policy', () => {
     }
   );
 
-  it.each(['uts-staging', 'uts-local', 'uts-test'])(
+  it.each(['uts-login-rotation', 'uts-staging', 'uts-local', 'uts-test'])(
     'has no policy for the other UTS deployment name %s',
     name => {
       expect(policyIndex.has(name)).toBe(false);
@@ -235,11 +182,11 @@ describe('the uts policy', () => {
   );
 
   it('refuses the other UTS deployment names', async () => {
-    expect(config.environment).toBe('staging');
+    expect(config.environment).toBe('development');
     const pending: Promise<unknown>[] = [];
     const bundle = (caller: string) =>
       new SecretsBroker(bindingContext(caller, pending), env).getBundle({});
-    for (const caller of ['uts-staging', 'uts-local', 'uts-test']) {
+    for (const caller of ['uts-login-rotation', 'uts-staging', 'uts-local', 'uts-test']) {
       expect(await bundle(caller), caller).toEqual({
         status: 'denied',
         reason: 'unknown_workload',

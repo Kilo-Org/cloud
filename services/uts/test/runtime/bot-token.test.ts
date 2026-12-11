@@ -6,10 +6,13 @@ import {
   KILO_API_AUTO_ROUTING_READ_SCOPE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
   KILO_API_WATCH_CATALOG_SCOPE,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KWF_BOT_POLICIES,
+  KWF_FACTORY_CONTROL_ACCOUNT_ID,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_BOT_TOKEN_PATH,
@@ -77,7 +80,7 @@ const unreachable: JwksSource = async () => {
 /** An STS service token of `workload` for audience `uts` and `scope`, as STS signs it. */
 async function stsToken(workload: string, scope: string = UTS_BOT_TOKEN_MINT_SCOPE) {
   const now = Math.floor(Date.now() / 1000);
-  return await new SignJWT({ client_id: workload, req: workload, scope, env: 'staging' })
+  return await new SignJWT({ client_id: workload, req: workload, scope, env: 'development' })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })
     .setIssuer(LOCAL_STS_ISSUER)
     .setAudience('uts')
@@ -171,6 +174,7 @@ async function workerMint(ports: AuthorityPorts) {
     recordingMailer: null,
     serviceTokens: callers.serviceTokens,
     botTokenCallers: callers.botTokenCallers,
+    runtimeDelegationCallers: callers.runtimeDelegationCallers,
     metadataFetcher: async () => {
       throw new Error('unexpected metadata fetch');
     },
@@ -311,6 +315,7 @@ it('serves CI bot provisioning only at the internal bot route', async () => {
     recordingMailer: null,
     serviceTokens: callers.serviceTokens,
     botTokenCallers: callers.botTokenCallers,
+    runtimeDelegationCallers: callers.runtimeDelegationCallers,
     metadataFetcher: async () => {
       throw new Error('unexpected metadata fetch');
     },
@@ -637,6 +642,123 @@ describe('the bot-token mint', () => {
     }
   });
 
+  it('serves the per-workload KWF policies with 3600s inference and 600s capped Web scopes, refusing cross-workload mints', async () => {
+    const kwfPolicies = KWF_BOT_POLICIES.map(policy => ({
+      workload: policy.workload,
+      account: policy.account,
+      org: policy.org,
+      scopes: [...policy.scopes],
+      lifetimeSeconds: policy.lifetimeSeconds,
+    }));
+    const loaded = botTokenPolicies(
+      { BOT_TOKEN_POLICIES: JSON.stringify(kwfPolicies) },
+      utsScopeEntry
+    );
+    if (loaded.status !== 'on') throw new Error(`Invalid KWF policies: ${loaded.status}`);
+
+    const store = recordingStore();
+    const route = deps({ mint: { ...loaded, store: store.access } });
+    const workloadTokens = new Map<string, string>();
+    const tokenFor = async (workload: string) => {
+      let token = workloadTokens.get(workload);
+      if (!token) {
+        token = await stsToken(workload);
+        workloadTokens.set(workload, token);
+      }
+      return token;
+    };
+
+    let expectedStoreCalls = 0;
+    for (const policy of KWF_BOT_POLICIES) {
+      const callerToken = await tokenFor(policy.workload);
+      for (const scope of policy.scopes) {
+        const audience = scope.startsWith('kilo-gateway:') ? 'kilo-gateway' : 'kilo-api';
+        const expectedLifetime = audience === 'kilo-gateway' ? 3600 : 600;
+        const res = await handleBotTokenRequest(
+          mintRequest({ account: policy.account, audience, scope }, callerToken),
+          route
+        );
+        expect(res.status).toBe(200);
+        const body = BotTokenResponseSchema.parse(await res.json());
+        expect(body).toMatchObject({ audience, scope, expires_in: expectedLifetime });
+        const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(body.access_token));
+        expect(claims).toMatchObject({
+          sub: policy.account,
+          org: policy.org,
+          client_id: policy.workload,
+          req: policy.workload,
+          bot_user: true,
+        });
+        expect(claims.exp - claims.iat).toBe(expectedLifetime);
+        expectedStoreCalls += 1;
+      }
+    }
+
+    expect(store.calls).toHaveLength(expectedStoreCalls);
+
+    // Cross-workload and scope isolation: kwf-dashboard cannot mint inference for work-items,
+    // kwf-drain cannot mint usage or dispatch, and unknown accounts or non-KWF workloads fail closed before any store call.
+    const deniedDashboardInference = await handleBotTokenRequest(
+      mintRequest(
+        {
+          account: 'bot-internal-kwf-factory-work-items',
+          audience: 'kilo-gateway',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        },
+        await tokenFor('kwf-dashboard')
+      ),
+      route
+    );
+    expect(deniedDashboardInference.status).toBe(400);
+    expect(await errorOf(deniedDashboardInference)).toMatchObject({ error: 'invalid_scope' });
+
+    const deniedDrainUsage = await handleBotTokenRequest(
+      mintRequest(
+        {
+          account: KWF_FACTORY_CONTROL_ACCOUNT_ID,
+          audience: 'kilo-api',
+          scope: KILO_API_UTS_SCOPES.usageAnalyticsSelfRead,
+        },
+        await tokenFor('kwf-drain')
+      ),
+      route
+    );
+    expect(deniedDrainUsage.status).toBe(400);
+    expect(await errorOf(deniedDrainUsage)).toMatchObject({ error: 'invalid_scope' });
+
+    const deniedJanitorCrossBot = await handleBotTokenRequest(
+      mintRequest(
+        {
+          account: 'bot-internal-kwf-security-janitors',
+          audience: 'kilo-gateway',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        },
+        await tokenFor('kwf-janitor')
+      ),
+      route
+    );
+    expect(deniedJanitorCrossBot.status).toBe(403);
+    expect(await errorOf(deniedJanitorCrossBot)).toEqual({
+      error: 'access_denied',
+      error_description: 'unknown_account',
+    });
+
+    const deniedWorkload = await handleBotTokenRequest(
+      mintRequest(
+        {
+          account: KWF_FACTORY_CONTROL_ACCOUNT_ID,
+          audience: 'kilo-gateway',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        },
+        await stsToken('web')
+      ),
+      route
+    );
+    expect(deniedWorkload.status).toBe(403);
+    expect(await errorOf(deniedWorkload)).toEqual({ error: 'insufficient_scope' });
+    expect(store.calls).toHaveLength(expectedStoreCalls);
+  });
+
   it('caps a scope that is not PAT-eligible at its registered lifetime', async () => {
     const store = recordingStore();
     const response = await handleBotTokenRequest(
@@ -799,6 +921,7 @@ describe('the bot-token mint', () => {
       recordingMailer: null,
       serviceTokens: callers.serviceTokens,
       botTokenCallers: callers.botTokenCallers,
+      runtimeDelegationCallers: callers.runtimeDelegationCallers,
       metadataFetcher: async () => {
         throw new Error('unexpected metadata fetch');
       },

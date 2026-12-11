@@ -1,15 +1,22 @@
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
-import { organization_sso_domains, organizations } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_sso_domains,
+  organizations,
+} from '@kilocode/db/schema';
 import {
   admitsInteractiveOrganizationCredential,
   findEffectiveOrganizationSsoStatus,
+  readInteractiveOrganizationAccess,
 } from '../../src/organization-sso';
 
 let client: DrizzleClient;
 
 const createdOrganizationIds: string[] = [];
+const createdUserIds: string[] = [];
 
 beforeAll(async () => {
   const connectionString = process.env.POSTGRES_URL;
@@ -24,6 +31,9 @@ afterAll(async () => {
   if (!client) return;
   if (createdOrganizationIds.length > 0) {
     await client.db
+      .delete(organization_memberships)
+      .where(inArray(organization_memberships.organization_id, createdOrganizationIds));
+    await client.db
       .delete(organization_sso_domains)
       .where(inArray(organization_sso_domains.organization_id, createdOrganizationIds));
     // Child rows must go before their parents: the parent reference restricts deletes.
@@ -31,6 +41,9 @@ afterAll(async () => {
       .delete(organizations)
       .where(inArray(organizations.parent_organization_id, createdOrganizationIds));
     await client.db.delete(organizations).where(inArray(organizations.id, createdOrganizationIds));
+  }
+  if (createdUserIds.length > 0) {
+    await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
   }
   await client.pool.end();
 });
@@ -54,6 +67,36 @@ async function createOrganization(
 
 function domain(): string {
   return `worker-sso-${crypto.randomUUID()}.example.test`;
+}
+
+/** Minimal kilocode_users row: the columns without defaults the table requires. */
+async function insertUser(): Promise<string> {
+  const suffix = crypto.randomUUID().replaceAll('-', '');
+  const id = `oauth/worker-sso-${suffix}`;
+  await client.db.execute(sql`
+    INSERT INTO kilocode_users (
+      id, google_user_email, google_user_name, google_user_image_url, stripe_customer_id
+    ) VALUES (
+      ${id},
+      ${`worker-sso-${suffix}@example.test`},
+      'Worker SSO Test',
+      'https://example.test/avatar.png',
+      ${`cus_test_${suffix}`}
+    )
+  `);
+  createdUserIds.push(id);
+  return id;
+}
+
+async function insertMembership(
+  organizationId: string,
+  kiloUserId: string,
+  role: string
+): Promise<void> {
+  await client.db.execute(sql`
+    INSERT INTO organization_memberships (organization_id, kilo_user_id, role)
+    VALUES (${organizationId}, ${kiloUserId}, ${role})
+  `);
 }
 
 describe('findEffectiveOrganizationSsoStatus', () => {
@@ -395,5 +438,80 @@ describe('admitsInteractiveOrganizationCredential', () => {
         amr: ['sso'],
       })
     ).resolves.toBe(false);
+  });
+});
+
+describe('readInteractiveOrganizationAccess', () => {
+  it('answers not_member before reading any domain authority', async () => {
+    const kiloUserId = await insertUser();
+    const organization = await createOrganization({ name: 'Worker Access Nonmember' }, [domain()]);
+
+    await expect(
+      readInteractiveOrganizationAccess(client.db, {
+        kiloUserId,
+        organizationId: organization.id,
+        amr: ['sso'],
+      })
+    ).resolves.toBe('not_member');
+  });
+
+  it('admits a direct member of an organization without an SSO policy', async () => {
+    const kiloUserId = await insertUser();
+    const organization = await createOrganization({ name: 'Worker Access Member' });
+    await insertMembership(organization.id, kiloUserId, 'member');
+
+    await expect(
+      readInteractiveOrganizationAccess(client.db, {
+        kiloUserId,
+        organizationId: organization.id,
+        amr: undefined,
+      })
+    ).resolves.toBe('admitted');
+  });
+
+  it('admits an inherited parent role while requiring the parent policy SSO', async () => {
+    const kiloUserId = await insertUser();
+    const parent = await createOrganization(
+      { name: 'Worker Access Parent', external_org_id: 'org_access_parent' },
+      [domain()]
+    );
+    const child = await createOrganization({
+      name: 'Worker Access Child',
+      parent_organization_id: parent.id,
+    });
+    await insertMembership(parent.id, kiloUserId, 'owner');
+
+    await expect(
+      readInteractiveOrganizationAccess(client.db, {
+        kiloUserId,
+        organizationId: child.id,
+        amr: ['sso'],
+        ssoOrganizationId: 'org_access_parent',
+      })
+    ).resolves.toBe('admitted');
+    await expect(
+      readInteractiveOrganizationAccess(client.db, {
+        kiloUserId,
+        organizationId: child.id,
+        amr: undefined,
+      })
+    ).resolves.toBe('sso_required');
+  });
+
+  it('treats a soft-deleted organization as no membership', async () => {
+    const kiloUserId = await insertUser();
+    const organization = await createOrganization(
+      { name: 'Worker Access Deleted', deleted_at: new Date().toISOString() },
+      [domain()]
+    );
+    await insertMembership(organization.id, kiloUserId, 'member');
+
+    await expect(
+      readInteractiveOrganizationAccess(client.db, {
+        kiloUserId,
+        organizationId: organization.id,
+        amr: ['sso'],
+      })
+    ).resolves.toBe('not_member');
   });
 });

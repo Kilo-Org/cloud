@@ -342,7 +342,6 @@ async function act(
     store?: RuntimeDelegations;
     operation?: 'renew' | 'revoke';
     botRuntime?: BotRuntime;
-    botRenewalEnabled?: boolean;
     disabled?: boolean;
   } = {}
 ) {
@@ -364,7 +363,6 @@ async function act(
         ? undefined
         : { store: options.store ?? store, pepper: id => pepper(id, options.bundle) },
       ...(options.botRuntime === undefined ? {} : { botRuntime: options.botRuntime }),
-      botRenewalEnabled: options.botRenewalEnabled ?? true,
       sign,
       now: () => (options.time ?? now + 90) * 1000,
       windows: options.windows ?? newExchangeWindows(),
@@ -800,7 +798,7 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     config,
     sign,
     publish,
-    store: botRuntimeDelegations(db.url('uts_app_a'), context, false, authorityFixture.ports),
+    store: botRuntimeDelegations(db.url('uts_app_a'), context, authorityFixture.ports),
     validateLink,
   };
   async function register({
@@ -953,10 +951,7 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     target: workspace,
     exp: now + 390,
   });
-  await invalidGrant(await act(id, { botRuntime, botRenewalEnabled: false }));
-  expect(
-    (await act(id, { operation: 'revoke', botRuntime, botRenewalEnabled: false })).status
-  ).toBe(204);
+  expect((await act(id, { operation: 'revoke', botRuntime })).status).toBe(204);
   expect(publish).toHaveBeenCalledWith([expect.objectContaining({ kind: 'workflow_grant', id })]);
   const initialFeedBatch = publish.mock.calls[0];
   publish.mockClear();
@@ -981,7 +976,6 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
       await act(botOnlyId, {
         operation: 'revoke',
         botRuntime,
-        botRenewalEnabled: false,
         disabled: true,
       })
     ).status
@@ -1172,7 +1166,7 @@ it.each(
   });
   const workspace = await automationWorkspaceId(binding);
   const id = workspace.slice('workspace_'.length);
-  const store = botRuntimeDelegations(db.url('uts_app_a'), context, true, authorityFixture.ports);
+  const store = botRuntimeDelegations(db.url('uts_app_a'), context, authorityFixture.ports);
   let valid = true;
   const admissionEntered = Promise.withResolvers<void>();
   const releaseAdmission = Promise.withResolvers<void>();
@@ -1239,7 +1233,6 @@ it.each(
         pepper: delegationId => pepper(delegationId, cachedBundle),
         windows: newExchangeWindows(),
         now: () => now * 1000,
-        allowBot: false,
       }
     );
   }
@@ -1247,12 +1240,11 @@ it.each(
   const revokeAfterRollback = () =>
     act(id, {
       operation: 'revoke',
-      botRenewalEnabled: true,
       botRuntime: {
         config,
         sign: signRuntime,
         publish,
-        store: botRuntimeDelegations(db.url('uts_app_a'), context, false, authorityFixture.ports),
+        store: botRuntimeDelegations(db.url('uts_app_a'), context, authorityFixture.ports),
         validateLink: async () => 'invalid',
       },
     });
@@ -1307,7 +1299,6 @@ it.each(
       environment,
       pepper: proof,
       issuedAt: new Date(now * 1000),
-      automation: true,
     });
     try {
       await waitForAppLock('transactionid');
@@ -1322,7 +1313,7 @@ it.each(
     config,
     sign: disabledSigner,
     publish: botRuntime.publish,
-    store: botRuntimeDelegations(db.url('uts_app_a'), context, false, authorityFixture.ports),
+    store: botRuntimeDelegations(db.url('uts_app_a'), context, authorityFixture.ports),
     validateLink: async () => 'valid',
   };
   await invalidGrant(await act(id, { botRuntime: disabledAutomation }));
@@ -1395,7 +1386,7 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
       client_id: workload,
       req: workload,
       scope: stsScope,
-      env: 'staging',
+      env: 'development',
     })
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: stsKid })
       .setIssuer(LOCAL_STS_ISSUER)
@@ -1411,12 +1402,7 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
       body: JSON.stringify(body),
     });
   }
-  const runtime = botRuntimeDelegations(
-    db.url('uts_app_a'),
-    context,
-    false,
-    authorityFixture.ports
-  );
+  const runtime = botRuntimeDelegations(db.url('uts_app_a'), context, authorityFixture.ports);
   const lease = await issueBotRuntime(
     await request(UTS_BOT_RUNTIME_ISSUE_PATH, UTS_BOT_RUNTIME_ISSUE_SCOPE, actor, {
       launch_token: signedLaunch,

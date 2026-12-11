@@ -206,7 +206,7 @@ describe.each(EDGES)('the web sender on $name', edge => {
     expect(workerCalls()).toHaveLength(0);
   });
 
-  it('sends nothing outside production: neither receiver has a staging deployment', async () => {
+  it('sends nothing from a Vercel preview', async () => {
     const clients = await loadWeb(PREVIEW);
 
     await expect(edge.call(clients)).resolves.toMatchObject({ status: 500 });

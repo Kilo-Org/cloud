@@ -54,7 +54,7 @@ import {
 
 const EXA_UPSTREAM_URL = 'https://api.exa.ai/search';
 const INGEST_URL = 'https://ingest.synthetic.invalid/exa-usage';
-const WRITER_ORIGIN = 'https://staging-app.kilo.ai';
+const WRITER_ORIGIN = 'http://localhost:3000';
 const EXA_WRITER_URL = `${WRITER_ORIGIN}${EXA_USAGE_WRITE_PATH}`;
 const FREE_ALLOWANCE_MICRODOLLARS = 10_000_000;
 const COST_MICRODOLLARS = 7_000;
@@ -73,7 +73,7 @@ const { handleFetch } = jest.requireActual<{
   handleFetch: (
     request: Request,
     env: {
-      STS_ENVIRONMENT: 'staging';
+      STS_ENVIRONMENT: 'development';
       USAGE_INGEST_PUBLISH_SECRET: string;
       USAGE_INGEST_ENKRYPT_QUEUE: { send: (message: unknown) => Promise<void> };
     }
@@ -82,7 +82,7 @@ const { handleFetch } = jest.requireActual<{
 const { handleQueue } = jest.requireActual<{
   handleQueue: (
     batch: { queue: string; messages: QueueMessage[]; ackAll: jest.Mock; retryAll: jest.Mock },
-    env: { USAGE_WRITER_URL: string; STS_ENVIRONMENT: 'staging'; STS: StsBinding }
+    env: { USAGE_WRITER_URL: string; STS_ENVIRONMENT: 'development'; STS: StsBinding }
   ) => Promise<void>;
 }>('../../../../services/usage-ingest/src/consume-usage');
 
@@ -123,7 +123,7 @@ async function routeFetch(input: string | URL | Request, init?: RequestInit): Pr
   }
   if (url === INGEST_URL) {
     return handleFetch(new Request(url, init), {
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
       USAGE_INGEST_ENKRYPT_QUEUE: {
         send: async message => {
@@ -240,7 +240,7 @@ describe('Exa usage fallback through the usage queue', () => {
       },
       {
         USAGE_WRITER_URL: `${WRITER_ORIGIN}/api/internal/usage/record`,
-        STS_ENVIRONMENT: 'staging',
+        STS_ENVIRONMENT: 'development',
         STS: sts.binding,
       }
     );

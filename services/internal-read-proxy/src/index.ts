@@ -1,0 +1,740 @@
+import {
+  INTERNAL_READ_PROXY_KNOWN_SERVICES,
+  INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES,
+  INTERNAL_READ_PROXY_PATHS,
+  INTERNAL_READ_PROXY_TOKEN_PATTERN,
+  INTERNAL_READ_PROXY_TOKEN_PREFIX,
+  InternalReadProxyListRequestSchema,
+  InternalReadProxyMintRequestSchema,
+  InternalReadProxyRevokeAllRequestSchema,
+  InternalReadProxyRevokeRequestSchema,
+  InternalReadProxyRevokeSubjectRequestSchema,
+  OCSF_API_ACTIVITY,
+  OCSF_CLASS,
+  isInternalReadProxyServiceEnabled,
+  serviceResultHttpStatus,
+  type AuditEvent,
+  type InternalReadProxyKnownService,
+  type InternalReadProxyManageResult,
+  type InternalReadProxyServiceError,
+  type InternalReadProxyTokenSummary,
+} from '@kilocode/sts-contracts';
+import {
+  createProxyVerifier,
+  extractBearer,
+  fetchWebEligibility,
+  verifyManageRequest,
+  verifyQueryAuthority,
+  verifyRevokeSubjectRequest,
+  type AuthDeps,
+} from './auth';
+import { AuditDO } from './audit-do';
+import { auditShardStub, readConfig, tokenLedgerStub, type Env, type ProxyConfig } from './env';
+import {
+  findRoute,
+  type RouteConnectionRefusal,
+  type RouteDeps,
+  type RouteExecutionOutput,
+  type RouteExecutor,
+  type RouteResult,
+} from './routes';
+import { TokenLedgerDO, sha256Hex } from './token-ledger';
+import { readBoundedBody } from './upstream';
+
+export { AuditDO, TokenLedgerDO };
+
+export type HandlerDeps = RouteDeps & {
+  authDeps?: (env: Env, config: ProxyConfig) => AuthDeps | null;
+  nowMs?: () => number;
+};
+
+const REQUEST_BODY_READ_TIMEOUT_MS = 10_000;
+const REQUEST_BODY_READ_FAILURES = {
+  too_large: { status: 413, message: 'request body too large' },
+  timeout: { status: 408, message: 'request body read timed out' },
+  failed: { status: 400, message: 'failed to read request body' },
+} as const;
+const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
+  status: 'unavailable',
+  retryAfterSeconds: 10,
+};
+
+function jsonResponse(body: unknown, status: number, retryAfterSeconds?: number): Response {
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+  };
+  if (retryAfterSeconds !== undefined) headers['retry-after'] = String(retryAfterSeconds);
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+function manageResponse(result: InternalReadProxyManageResult): Response {
+  return jsonResponse(
+    result,
+    manageHttpStatus(result),
+    result.status === 'unavailable' ? result.retryAfterSeconds : undefined
+  );
+}
+
+function manageHttpStatus(result: InternalReadProxyManageResult): number {
+  switch (result.status) {
+    case 'minted':
+      return 201;
+    case 'listed':
+    case 'revoked':
+      return 200;
+    case 'invalid_request':
+      return 400;
+    case 'identity_rejected':
+      return 401;
+    case 'step_up_required':
+    case 'forbidden':
+      return 403;
+    case 'not_found':
+      return 404;
+    case 'limit_reached':
+      return 409;
+    case 'not_configured':
+    case 'unavailable':
+      return 503;
+  }
+}
+
+function retryAfterOf(result: RouteResult): number | undefined {
+  return result.status === 'unavailable' || result.status === 'rate_limited'
+    ? result.retryAfterSeconds
+    : undefined;
+}
+
+function encodedByteLength(encodedBody: Uint8Array | string): number {
+  return typeof encodedBody === 'string'
+    ? new TextEncoder().encode(encodedBody).byteLength
+    : encodedBody.byteLength;
+}
+
+function serviceResponse(
+  result: RouteResult,
+  encodedBody?: Uint8Array | string,
+  bytesOut?: number
+): Response {
+  if (
+    encodedBody !== undefined &&
+    result.status === 'ok' &&
+    (bytesOut === undefined || encodedByteLength(encodedBody) === bytesOut)
+  ) {
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
+    };
+    return new Response(encodedBody, { status: serviceResultHttpStatus(result), headers });
+  }
+  return jsonResponse(result, serviceResultHttpStatus(result), retryAfterOf(result));
+}
+
+async function readBoundedJson(
+  request: Request
+): Promise<{ ok: true; value: unknown } | { ok: false; status: 400 | 408 | 413; message: string }> {
+  const read = await readBoundedBody(
+    request,
+    INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES,
+    Date.now() + REQUEST_BODY_READ_TIMEOUT_MS
+  );
+  if (!read.ok) return { ok: false, ...REQUEST_BODY_READ_FAILURES[read.kind] };
+  const text = new TextDecoder().decode(read.bytes).trim();
+  if (text.length === 0) return { ok: true, value: {} };
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false, status: 400, message: 'invalid JSON body' };
+  }
+}
+
+/** The ledgers a management call targets: the named service, or every known service. */
+function targetServices(
+  service: InternalReadProxyKnownService | undefined
+): readonly InternalReadProxyKnownService[] {
+  return service === undefined ? INTERNAL_READ_PROXY_KNOWN_SERVICES : [service];
+}
+
+/**
+ * Calls one ledger per service in parallel. `null` when any call throws, so a fan-out never
+ * reports a partial answer as complete.
+ */
+async function fanOutLedgers<T>(
+  services: readonly InternalReadProxyKnownService[],
+  call: (service: InternalReadProxyKnownService) => Promise<T>
+): Promise<T[] | null> {
+  const settled = await Promise.allSettled(services.map(call));
+  const values: T[] = [];
+  for (const outcome of settled) {
+    if (outcome.status === 'rejected') return null;
+    values.push(outcome.value);
+  }
+  return values;
+}
+
+/** Sums `revokedCount` across ledgers; any ledger that throws or refuses fails the whole call. */
+function sumRevoked(
+  results: InternalReadProxyManageResult[] | null
+): InternalReadProxyManageResult {
+  if (results === null) return LEDGER_UNAVAILABLE;
+  let revokedCount = 0;
+  for (const result of results) {
+    // An `operation_id_conflict` refusal stays a refusal; anything else fails closed as 503.
+    if (result.status !== 'revoked') {
+      return result.status === 'forbidden' ? result : LEDGER_UNAVAILABLE;
+    }
+    revokedCount += result.revokedCount;
+  }
+  return { status: 'revoked', revokedCount };
+}
+
+function queryAuditShard(tokenId: string): 0 | 1 | 2 | 3 {
+  let acc = 0;
+  for (let i = 0; i < tokenId.length; i += 1) acc = (acc * 31 + tokenId.charCodeAt(i)) & 0xff;
+  return (acc & 3) as 0 | 1 | 2 | 3;
+}
+
+function buildQueryAuditEvent(
+  config: ProxyConfig,
+  type:
+    | 'ai.kilo.internal_read_proxy.query.admitted'
+    | 'ai.kilo.internal_read_proxy.query.executed'
+    | 'ai.kilo.internal_read_proxy.query.denied'
+    | 'ai.kilo.internal_read_proxy.query.failed',
+  outcome: 'success' | 'failure' | 'denied',
+  actorId: string,
+  attributes: AuditEvent['data']['attributes']
+): AuditEvent {
+  return {
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: `kilo:internal-read-proxy:${config.environment}`,
+    type,
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    data: {
+      classUid: OCSF_CLASS.apiActivity,
+      activityId: OCSF_API_ACTIVITY.read,
+      outcome,
+      actor: { kind: 'user', id: actorId },
+      attributes,
+    },
+  };
+}
+
+function defaultAuthDeps(env: Env, config: ProxyConfig): AuthDeps | null {
+  const verifier = createProxyVerifier(env, config);
+  if (verifier === null) return null;
+  return {
+    verifier,
+    checkWebEligibility: async (subject, _waitUntil, signal) =>
+      await fetchWebEligibility(env, config, subject, fetch, signal),
+  };
+}
+
+export async function handleRequest(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  deps: HandlerDeps = {}
+): Promise<Response> {
+  const url = new URL(request.url);
+  if (request.method === 'GET' && url.pathname === '/health') {
+    return jsonResponse({ status: 'ok' }, 200);
+  }
+  if (request.method !== 'POST') {
+    return jsonResponse({ status: 'invalid_request', message: 'method not allowed' }, 405);
+  }
+
+  const config = readConfig(env);
+  const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);
+  const authDeps = (deps.authDeps ?? defaultAuthDeps)(env, config);
+  if (authDeps === null) {
+    return jsonResponse({ status: 'not_configured' }, 503, 30);
+  }
+
+  // --- Management endpoints (dual auth: Web STS workload token + UTS passkey staff token) ---
+  if (
+    url.pathname === INTERNAL_READ_PROXY_PATHS.tokensMint ||
+    url.pathname === INTERNAL_READ_PROXY_PATHS.tokensList ||
+    url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevoke ||
+    url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevokeAll
+  ) {
+    const bodyRead = await readBoundedJson(request);
+    if (!bodyRead.ok) {
+      return jsonResponse(
+        { status: 'invalid_request', message: bodyRead.message },
+        bodyRead.status
+      );
+    }
+    const auth = await verifyManageRequest(request, authDeps.verifier, waitUntil);
+    if (!auth.ok) {
+      const body: InternalReadProxyManageResult =
+        auth.kind === 'unavailable'
+          ? { status: 'unavailable', retryAfterSeconds: auth.retryAfterSeconds ?? 15 }
+          : { status: auth.kind };
+      return jsonResponse(body, manageHttpStatus(body), auth.retryAfterSeconds);
+    }
+    const subject = auth.staff.sub;
+    if (url.pathname === INTERNAL_READ_PROXY_PATHS.tokensMint) {
+      const parsed = InternalReadProxyMintRequestSchema.safeParse(bodyRead.value);
+      if (!parsed.success) {
+        return jsonResponse({ status: 'invalid_request', message: 'invalid mint request' }, 400);
+      }
+      if (!isInternalReadProxyServiceEnabled(parsed.data.service)) {
+        return manageResponse({ status: 'forbidden', reason: 'service_not_enabled' });
+      }
+      try {
+        const res = await tokenLedgerStub(env, config, parsed.data.service).mint({
+          subject,
+          service: parsed.data.service,
+          name: parsed.data.name,
+          ttlDays: parsed.data.ttlDays,
+          permissionGeneration: parsed.data.permissionGeneration,
+          ...(parsed.data.allowedBuckets === undefined
+            ? {}
+            : { allowedBuckets: parsed.data.allowedBuckets }),
+        });
+        return manageResponse(res);
+      } catch {
+        return manageResponse(LEDGER_UNAVAILABLE);
+      }
+    }
+    if (url.pathname === INTERNAL_READ_PROXY_PATHS.tokensList) {
+      const parsed = InternalReadProxyListRequestSchema.safeParse(bodyRead.value);
+      if (!parsed.success) {
+        return jsonResponse({ status: 'invalid_request', message: 'invalid list request' }, 400);
+      }
+      const results = await fanOutLedgers(
+        targetServices(parsed.data.service),
+        async (service): Promise<InternalReadProxyManageResult> =>
+          await tokenLedgerStub(env, config, service).list({ subject, service })
+      );
+      if (results === null) return manageResponse(LEDGER_UNAVAILABLE);
+      const tokens: InternalReadProxyTokenSummary[] = [];
+      for (const result of results) {
+        if (result.status !== 'listed') return manageResponse(result);
+        tokens.push(...result.tokens);
+      }
+      tokens.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return manageResponse({ status: 'listed', tokens });
+    }
+    if (url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevoke) {
+      const parsed = InternalReadProxyRevokeRequestSchema.safeParse(bodyRead.value);
+      if (!parsed.success) {
+        return jsonResponse({ status: 'invalid_request', message: 'invalid revoke request' }, 400);
+      }
+      const { tokenId } = parsed.data;
+      // A token lives in exactly one service's ledger: the first ledger that knows it answers. A
+      // failing ledger does not stop the search, but `not_found` is only certain when none failed.
+      let anyUnavailable = false;
+      for (const service of targetServices(parsed.data.service)) {
+        let res: InternalReadProxyManageResult;
+        try {
+          res = await tokenLedgerStub(env, config, service).revoke({ subject, tokenId, service });
+        } catch {
+          anyUnavailable = true;
+          continue;
+        }
+        if (res.status !== 'not_found') return manageResponse(res);
+      }
+      return manageResponse(anyUnavailable ? LEDGER_UNAVAILABLE : { status: 'not_found' });
+    }
+    const parsed = InternalReadProxyRevokeAllRequestSchema.safeParse(bodyRead.value);
+    if (!parsed.success) {
+      return jsonResponse(
+        { status: 'invalid_request', message: 'invalid revoke-all request' },
+        400
+      );
+    }
+    const results = await fanOutLedgers(
+      targetServices(parsed.data.service),
+      async (service): Promise<InternalReadProxyManageResult> =>
+        await tokenLedgerStub(env, config, service).revokeAll({ subject, service })
+    );
+    return manageResponse(sumRevoked(results));
+  }
+
+  // --- Demotion / offboarding revocation hook (Web STS workload token only) ---
+  if (url.pathname === INTERNAL_READ_PROXY_PATHS.subjectsRevoke) {
+    const bodyRead = await readBoundedJson(request);
+    if (!bodyRead.ok) {
+      return jsonResponse(
+        { status: 'invalid_request', message: bodyRead.message },
+        bodyRead.status
+      );
+    }
+    const auth = await verifyRevokeSubjectRequest(request, authDeps.verifier, waitUntil);
+    if (!auth.ok) {
+      const body: InternalReadProxyManageResult =
+        auth.kind === 'unavailable'
+          ? { status: 'unavailable', retryAfterSeconds: auth.retryAfterSeconds ?? 15 }
+          : { status: 'identity_rejected' };
+      return jsonResponse(body, manageHttpStatus(body), auth.retryAfterSeconds);
+    }
+    const parsed = InternalReadProxyRevokeSubjectRequestSchema.safeParse(bodyRead.value);
+    if (!parsed.success) {
+      return jsonResponse(
+        { status: 'invalid_request', message: 'invalid revoke-subject request' },
+        400
+      );
+    }
+    // Raise the generation floor in every known ledger, enabled or not, so no service keeps a
+    // live token or accepts a stale mint. Each ledger replays `operationId` idempotently, so a
+    // 503 after a partial fan-out is safe for Web's outbox to retry.
+    const results = await fanOutLedgers(
+      INTERNAL_READ_PROXY_KNOWN_SERVICES,
+      async (service): Promise<InternalReadProxyManageResult> =>
+        await tokenLedgerStub(env, config, service).revokeSubject(service, parsed.data)
+    );
+    return manageResponse(sumRevoked(results));
+  }
+
+  // --- Data-plane routes (`Bearer kilo_irp_<service>_...`) ---
+  const route = findRoute(url.pathname);
+  if (route !== undefined && isInternalReadProxyServiceEnabled(route.service)) {
+    const rawToken = extractBearer(request, 'authorization');
+    if (
+      rawToken === null ||
+      !INTERNAL_READ_PROXY_TOKEN_PATTERN.test(rawToken) ||
+      !rawToken.startsWith(`${INTERNAL_READ_PROXY_TOKEN_PREFIX}${route.service}_`)
+    ) {
+      return jsonResponse({ status: 'unauthorized' }, 401);
+    }
+    // Read and validate the bounded request body BEFORE checking ledger/feed/eligibility so a
+    // slow-dripped body cannot hold a stale authorization decision past revocation or demotion.
+    const bodyRead = await readBoundedJson(request);
+    if (!bodyRead.ok) {
+      return jsonResponse(
+        { status: 'invalid_request', message: bodyRead.message },
+        bodyRead.status
+      );
+    }
+    const routeRequest = route.parse(bodyRead.value);
+    if (routeRequest === null) {
+      return jsonResponse({ status: 'invalid_request', message: route.invalidBodyMessage }, 400);
+    }
+    const { service, operation } = route;
+
+    const tokenHash = await sha256Hex(rawToken);
+    const ledger = tokenLedgerStub(env, config, service);
+    const nowMs = deps.nowMs?.();
+    const authToken = await ledger.authenticateAndConsumeRate({
+      tokenHash,
+      service,
+      ...(nowMs === undefined ? {} : { nowMs }),
+    });
+    if (authToken.status === 'unauthorized') {
+      return jsonResponse({ status: 'unauthorized' }, 401);
+    }
+    if (authToken.status === 'rate_limited') {
+      return jsonResponse(authToken, 429, authToken.retryAfterSeconds);
+    }
+    const shard = queryAuditShard(authToken.tokenId);
+    const auditDo = auditShardStub(env, config, shard);
+    // Consumer-first `attemptId` rollout: contracts already accept the optional field so
+    // `audit-relay` learns it first; producer emission lands in a follow-up once `audit-relay`
+    // is live, so mixed-version deploys never quarantine query audits.
+    const authority = await verifyQueryAuthority(
+      {
+        subject: authToken.subject,
+        tokenId: authToken.tokenId,
+        permissionGeneration: authToken.permissionGeneration,
+        createdAtMs: authToken.createdAt,
+      },
+      authDeps,
+      waitUntil
+    );
+    if (!authority.ok) {
+      if (authority.kind === 'unavailable') {
+        return jsonResponse(
+          { status: 'unavailable', retryAfterSeconds: authority.retryAfterSeconds ?? 10 },
+          503,
+          authority.retryAfterSeconds ?? 10
+        );
+      }
+      if (authority.kind === 'forbidden' && authority.reason === 'revoked_session') {
+        // Persist permanent token revocation in TokenLedgerDO before the 70-minute UTS feed entry ages out.
+        // Never permanently revoke on `account_blocked` here because a stale isolate snapshot could
+        // race a freshly minted post-unblock token; Web's block path owns durable generation revocation.
+        await ledger
+          .revokeTokenFromFeed({
+            tokenId: authToken.tokenId,
+            service,
+            reason: 'revoked_session',
+            ...(nowMs === undefined ? {} : { nowMs }),
+          })
+          .catch(() => undefined);
+      }
+      await auditDo
+        .record(
+          shard,
+          buildQueryAuditEvent(
+            config,
+            'ai.kilo.internal_read_proxy.query.denied',
+            'denied',
+            authToken.subject,
+            {
+              service,
+              tokenId: authToken.tokenId,
+              operation,
+              reason: authority.reason ?? authority.kind,
+            }
+          )
+        )
+        .catch(() => undefined);
+      const body =
+        authority.kind === 'forbidden'
+          ? { status: 'forbidden', reason: authority.reason ?? 'forbidden' }
+          : { status: 'unauthorized' };
+      return jsonResponse(body, authority.kind === 'forbidden' ? 403 : 401);
+    }
+    // Atomic admission runs BEFORE backend connect so denied/stale/rate-limited requests never
+    // resolve STS secrets or touch Hyperdrive, and feed watermarks advance on every verified call.
+    const admission = await ledger.admitExecution({
+      tokenId: authToken.tokenId,
+      subject: authToken.subject,
+      service,
+      verifiedPermissionGeneration: authority.permissionGeneration,
+      ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
+      ...(nowMs === undefined ? {} : { nowMs }),
+    });
+    if (admission.status === 'rate_limited') {
+      return jsonResponse(admission, 429, admission.retryAfterSeconds);
+    }
+    if (admission.status !== 'acquired') {
+      return jsonResponse({ status: 'unauthorized' }, 401);
+    }
+    const lease = admission;
+
+    let exec: RouteExecutionOutput | undefined;
+    let connectError: RouteConnectionRefusal | undefined;
+    let requestAttributes: Record<string, unknown> = {};
+    let admissionAuditFailed = false;
+    let releasePromise: Promise<unknown> = Promise.resolve();
+    try {
+      let executor: RouteExecutor | RouteConnectionRefusal;
+      try {
+        executor = await routeRequest.connect(env, deps, waitUntil, authToken);
+      } catch {
+        executor = { status: 'unavailable', retryAfterSeconds: 30 };
+      }
+      if (typeof executor !== 'function') {
+        connectError = executor;
+      } else {
+        try {
+          requestAttributes = await routeRequest.buildAuditMetadata();
+        } catch {
+          connectError = { status: 'unavailable', retryAfterSeconds: 30 };
+        }
+      }
+      if (connectError === undefined && typeof executor === 'function') {
+        // Fail-closed pre-execution admission audit: never dispatch a request unaudited.
+        try {
+          await auditDo.record(
+            shard,
+            buildQueryAuditEvent(
+              config,
+              'ai.kilo.internal_read_proxy.query.admitted',
+              'success',
+              authToken.subject,
+              { service, tokenId: authToken.tokenId, operation, ...requestAttributes }
+            )
+          );
+        } catch {
+          admissionAuditFailed = true;
+        }
+
+        if (!admissionAuditFailed) {
+          // Bound execution strictly inside the remaining concurrency lease (2s safety margin).
+          const hardDeadlineMs = lease.expiresAtMs - 2_000;
+          if (hardDeadlineMs - Date.now() <= 1_000) {
+            const res: InternalReadProxyServiceError = { status: 'timeout' };
+            exec = {
+              result: res,
+              bytesOut: new TextEncoder().encode(JSON.stringify(res)).byteLength,
+            };
+          } else {
+            try {
+              exec = await executor({ hardDeadlineMs });
+            } catch {
+              const res: InternalReadProxyServiceError = {
+                status: 'unavailable',
+                retryAfterSeconds: 30,
+              };
+              exec = {
+                result: res,
+                bytesOut: new TextEncoder().encode(JSON.stringify(res)).byteLength,
+              };
+            }
+          }
+        }
+      }
+    } finally {
+      // Start the lease release at teardown; it overlaps the post-execution audit below.
+      releasePromise = ledger
+        .releaseConcurrencyLease({ subject: authToken.subject, leaseId: lease.leaseId })
+        .catch(() => undefined);
+    }
+    if (connectError !== undefined) {
+      if (connectError.status === 'forbidden') {
+        const { reason, target } = connectError;
+        await Promise.allSettled([
+          releasePromise,
+          auditDo
+            .record(
+              shard,
+              buildQueryAuditEvent(
+                config,
+                'ai.kilo.internal_read_proxy.query.denied',
+                'denied',
+                authToken.subject,
+                {
+                  service,
+                  tokenId: authToken.tokenId,
+                  operation,
+                  reason,
+                  ...(target === undefined ? {} : { target }),
+                }
+              )
+            )
+            .catch(() => undefined),
+        ]);
+        return serviceResponse({ status: 'forbidden', reason });
+      }
+      await releasePromise;
+      return serviceResponse(connectError);
+    }
+    if (admissionAuditFailed || exec === undefined) {
+      await releasePromise;
+      return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+    }
+    const { result } = exec;
+    const auditType =
+      result.status === 'ok'
+        ? 'ai.kilo.internal_read_proxy.query.executed'
+        : 'ai.kilo.internal_read_proxy.query.failed';
+    const outcome = result.status === 'ok' ? 'success' : 'failure';
+
+    // Fail-closed post-execution audit before disclosing results, overlapped with lease release.
+    const auditPromise = auditDo.record(
+      shard,
+      buildQueryAuditEvent(config, auditType, outcome, authToken.subject, {
+        service,
+        tokenId: authToken.tokenId,
+        operation,
+        ...requestAttributes,
+        resultStatus: result.status,
+        bytesOut: exec.bytesOut,
+        ...(result.status === 'ok'
+          ? {
+              durationMs: result.durationMs,
+              ...(result.rowCount === undefined ? {} : { rowCount: result.rowCount }),
+              ...(result.truncated === undefined ? {} : { truncated: result.truncated }),
+            }
+          : {}),
+      })
+    );
+    const [, auditOutcome] = await Promise.allSettled([releasePromise, auditPromise]);
+    if (auditOutcome.status === 'rejected') {
+      return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+    }
+
+    return serviceResponse(result, exec.encodedBody, exec.bytesOut);
+  }
+
+  return jsonResponse({ status: 'invalid_request', message: 'not found' }, 404);
+}
+
+export async function sweepActiveTokensAgainstUtsFeed(
+  env: Env,
+  deps: HandlerDeps = {},
+  waitUntil: (promise: Promise<unknown>) => void = () => undefined
+): Promise<{ checked: number; revoked: number }> {
+  const config = readConfig(env);
+  const authDeps = deps.authDeps ? deps.authDeps(env, config) : defaultAuthDeps(env, config);
+  if (!authDeps) return { checked: 0, revoked: 0 };
+  const nowMs = deps.nowMs?.();
+
+  let checked = 0;
+  let revoked = 0;
+  // Sweep every known service, enabled or not, so disabling a service never strands live tokens.
+  for (const service of INTERNAL_READ_PROXY_KNOWN_SERVICES) {
+    // One failing ledger must not stop the sweep of every other service's tokens.
+    try {
+      const ledger = tokenLedgerStub(env, config, service);
+      const active = await ledger.listActiveTokensForRevocationSweep(
+        nowMs === undefined ? {} : { nowMs }
+      );
+      for (const token of active) {
+        try {
+          const feed = await authDeps.verifier.checkBrowserSession(
+            {
+              sub: token.subject,
+              sid: token.tokenId,
+              issuedAt: Math.floor(token.createdAt / 1000),
+            },
+            { waitUntil, feed: 'refresh' }
+          );
+          checked += 1;
+          if (feed.ok) {
+            const coverage = await ledger.recordTokenFeedCheck({
+              tokenId: token.tokenId,
+              service,
+              ...(feed.feedHeadAt === undefined ? {} : { verifiedAtMs: feed.feedHeadAt }),
+              ...(nowMs === undefined ? {} : { nowMs }),
+            });
+            if (coverage.status === 'revoked_coverage_gap') revoked += 1;
+          } else if (feed.reason === 'revoked_session') {
+            const res = await ledger.revokeTokenFromFeed({
+              tokenId: token.tokenId,
+              service,
+              reason: 'revoked_session',
+              ...(nowMs === undefined ? {} : { nowMs }),
+            });
+            if (res.revoked) revoked += 1;
+          }
+          // On 503 `revocation_unavailable` or `account_blocked`, intentionally neither advance
+          // `feed_verified` nor permanently revoke: a brief outage retries on the next 5m tick,
+          // a >60m blindness window fails closed on the next check, and stale pre-unblock
+          // `account_blocked` snapshots cannot destroy freshly minted post-unblock tokens.
+        } catch (tokenError) {
+          console.warn(
+            JSON.stringify({
+              event: 'internal_read_proxy.revocation_sweep_token_failed',
+              service,
+              error: tokenError instanceof Error ? tokenError.name : 'Error',
+            })
+          );
+        }
+      }
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event: 'internal_read_proxy.revocation_sweep_failed',
+          service,
+          error: error instanceof Error ? error.name : 'Error',
+        })
+      );
+    }
+  }
+  return { checked, revoked };
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return await handleRequest(request, env, ctx);
+  },
+  async scheduled(
+    _controller: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext
+  ): Promise<void> {
+    ctx.waitUntil(
+      sweepActiveTokensAgainstUtsFeed(env, {}, promise => {
+        ctx.waitUntil(promise);
+      })
+    );
+  },
+};

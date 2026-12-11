@@ -1,0 +1,535 @@
+#!/usr/bin/env node
+import { randomBytes } from 'node:crypto';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { ANALYTICS_ENGINE_COMMANDS } from './kilo-read/analytics-engine.mjs';
+import { AXIOM_COMMANDS } from './kilo-read/axiom.mjs';
+import { R2_COMMANDS } from './kilo-read/r2.mjs';
+import { sentryCommands } from './kilo-read/sentry.mjs';
+
+const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
+const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
+const LOCAL_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+// Mirrors `INTERNAL_READ_PROXY_KNOWN_SERVICES` in `packages/sts-contracts`.
+const SUPPORTED_SERVICES = ['db', 'axiom', 'sentry', 'r2', 'analytics-engine'];
+const TOKEN_PATTERN = new RegExp(`^kilo_irp_(${SUPPORTED_SERVICES.join('|')})_[A-Za-z0-9_-]{43}$`);
+
+export function validateService(service) {
+  if (!SUPPORTED_SERVICES.includes(service)) {
+    throw new Error(
+      `Unsupported service "${service}". Supported services: ${SUPPORTED_SERVICES.join(', ')}.`
+    );
+  }
+  return service;
+}
+
+/**
+ * The environment variables a service's token is read from, most specific first:
+ * `KILO_READ_<SERVICE>_TOKEN` (`KILO_READ_LOCAL_<SERVICE>_TOKEN` for loopback origins). `db`
+ * predates per-service tokens, so `KILO_READ_TOKEN` / `KILO_READ_LOCAL_TOKEN` still serve it.
+ */
+export function tokenEnvVars(service, scope = 'prod') {
+  const prefix = scope === 'local' ? 'KILO_READ_LOCAL' : 'KILO_READ';
+  const suffix = validateService(service).toUpperCase().replaceAll('-', '_');
+  const vars = [`${prefix}_${suffix}_TOKEN`];
+  if (service === 'db') vars.push(`${prefix}_TOKEN`);
+  return vars;
+}
+
+/** Refuses any token that is not a well-formed `kilo_irp_<service>_` token for `service`. */
+function assertTokenForService(token, service, source) {
+  if (token.startsWith(`kilo_irp_${service}_`) && TOKEN_PATTERN.test(token)) return token;
+  const other = SUPPORTED_SERVICES.find(candidate => token.startsWith(`kilo_irp_${candidate}_`));
+  if (other !== undefined && other !== service) {
+    throw new Error(
+      `${source} holds a "${other}" token, but this command needs a "${service}" token. Run "kilo-read login --service ${service}".`
+    );
+  }
+  throw new Error(`${source} does not hold a valid kilo_irp_${service}_<token> token.`);
+}
+
+export function validateOrigin(rawOrigin) {
+  let parsed;
+  try {
+    parsed = new URL(rawOrigin);
+  } catch {
+    throw new Error(`Invalid origin URL: ${rawOrigin}`);
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('Origin must not include credentials, query, or fragment.');
+  }
+  const canonical = parsed.origin;
+  if (parsed.protocol === 'https:' && ALLOWED_HTTPS_ORIGINS.has(canonical)) {
+    return { origin: canonical, scope: 'prod' };
+  }
+  if (parsed.protocol === 'http:' && LOCAL_LOOPBACK_HOSTS.has(parsed.hostname)) {
+    return { origin: canonical, scope: 'local' };
+  }
+  throw new Error(
+    `Refusing to send read-proxy credentials to untrusted origin "${canonical}". Allowed: ${DEFAULT_ORIGIN} or loopback http://127.0.0.1 / http://localhost.`
+  );
+}
+
+function configPath(service, scope = 'prod') {
+  const safeService = validateService(service);
+  const base = process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
+  const suffix = scope === 'local' ? `${safeService}.local` : safeService;
+  return join(base, 'kilo-read', `token-${suffix}`);
+}
+
+function assertTrustedParentDir(parentDir) {
+  const st = lstatSync(parentDir);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`Refusing untrusted credential parent directory: ${parentDir}`);
+  }
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(`Refusing credential parent owned by another user: ${parentDir}`);
+  }
+  const isSticky = (st.mode & 0o1000) !== 0;
+  const isOtherWritable = (st.mode & 0o002) !== 0;
+  const isGroupWritable = (st.mode & 0o020) !== 0;
+  if ((isOtherWritable || isGroupWritable) && !isSticky) {
+    throw new Error(
+      `Refusing group/world-writable non-sticky credential parent (${(st.mode & 0o777).toString(8)}): ${parentDir}`
+    );
+  }
+}
+
+function assertPrivateStat(st, targetPath, { isDir }) {
+  if (st.isSymbolicLink()) {
+    throw new Error(`Refusing symlink credential path: ${targetPath}`);
+  }
+  if (isDir && !st.isDirectory()) {
+    throw new Error(`Expected directory at ${targetPath}`);
+  }
+  if (!isDir && !st.isFile()) {
+    throw new Error(`Expected regular file at ${targetPath}`);
+  }
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(`Refusing credential path owned by another user: ${targetPath}`);
+  }
+  if ((st.mode & 0o077) !== 0) {
+    throw new Error(
+      `Refusing credential path with group/world permissions (${(st.mode & 0o777).toString(8)}): ${targetPath}`
+    );
+  }
+}
+
+function assertPrivatePath(targetPath, { isDir }) {
+  assertPrivateStat(lstatSync(targetPath), targetPath, { isDir });
+}
+
+export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = process.env } = {}) {
+  const safeService = validateService(service);
+  const { scope } = validateOrigin(origin);
+  // Keep production and local loopback environment overrides strictly isolated so an exported
+  // production KILO_READ_TOKEN is never sent to a loopback listener.
+  for (const envVar of tokenEnvVars(safeService, scope)) {
+    const fromEnv = (env[envVar] || '').trim();
+    if (fromEnv) return assertTokenForService(fromEnv, safeService, envVar);
+  }
+  const file = configPath(safeService, scope);
+  if (existsSync(file)) {
+    const dir = dirname(file);
+    assertTrustedParentDir(dirname(dir));
+    assertPrivatePath(dir, { isDir: true });
+    // Open with O_NOFOLLOW | O_NONBLOCK and validate the opened descriptor to prevent TOCTOU symlink swaps or FIFO stalls.
+    const noFollow = constants.O_NOFOLLOW ?? 0;
+    const nonBlock = constants.O_NONBLOCK ?? 0;
+    const fd = openSync(file, constants.O_RDONLY | noFollow | nonBlock);
+    let stored;
+    try {
+      assertPrivateStat(fstatSync(fd), file, { isDir: false });
+      stored = readFileSync(fd, 'utf8').trim();
+    } finally {
+      closeSync(fd);
+    }
+    return stored ? assertTokenForService(stored, safeService, file) : '';
+  }
+  return '';
+}
+
+export function saveToken(token, { service = 'db', origin = DEFAULT_ORIGIN } = {}) {
+  const safeService = validateService(service);
+  const { scope } = validateOrigin(origin);
+  const trimmed = assertTokenForService(token.trim(), safeService, 'The pasted token');
+  const file = configPath(safeService, scope);
+  const dir = dirname(file);
+  const parent = dirname(dir);
+  if (!existsSync(parent)) {
+    mkdirSync(parent, { recursive: true, mode: 0o700 });
+  }
+  assertTrustedParentDir(parent);
+  if (existsSync(dir)) {
+    // Reject symlinks, wrong owners, or loose permissions BEFORE modifying anything on disk.
+    assertPrivatePath(dir, { isDir: true });
+  } else {
+    mkdirSync(dir, { mode: 0o700 });
+    assertPrivatePath(dir, { isDir: true });
+  }
+  if (existsSync(file) && lstatSync(file).isSymbolicLink()) {
+    throw new Error(`Refusing to overwrite symlink: ${file}`);
+  }
+  const tmpFile = join(dir, `.token-${safeService}-${randomBytes(8).toString('hex')}.tmp`);
+  const fd = openSync(tmpFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  try {
+    writeSync(fd, `${trimmed}\n`, 0, 'utf8');
+  } catch (err) {
+    closeSync(fd);
+    try {
+      unlinkSync(tmpFile);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
+  closeSync(fd);
+  renameSync(tmpFile, file);
+  return file;
+}
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+const C0_RANGE = `${String.fromCharCode(0x00)}-${String.fromCharCode(0x1f)}`;
+const C1_RANGE = `${String.fromCharCode(0x7f)}-${String.fromCharCode(0x9f)}`;
+const ANSI_ESCAPE_RE = new RegExp(
+  `${ESC}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|[@-Z\\\\-_])`,
+  'g'
+);
+const CONTROL_CHARS_RE = new RegExp(
+  `[${C0_RANGE}${C1_RANGE}\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]`,
+  'g'
+);
+const FORMULA_TRIGGER_RE = new RegExp(`^[\\s${C0_RANGE}]*[=+\\-@]`);
+export function formatCsvCell(value) {
+  if (value === null || value === undefined) return '';
+  // Preserve real numeric values (including negative numbers like -42) without formula prefixing.
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : '';
+  }
+  let text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  // Neutralize spreadsheet formula injection (`=`, `+`, `-`, `@`, or leading tab/CR) on text cells.
+  if (FORMULA_TRIGGER_RE.test(text) || text.startsWith('\t') || text.startsWith('\r')) {
+    text = `'${text}`;
+  }
+  if (/[",\n\r]/.test(text)) {
+    return `"${text.replaceAll('"', '""')}"`;
+  }
+  return text;
+}
+
+export function formatCsv(columns, rows) {
+  const header = columns.map(c => formatCsvCell(c.name)).join(',');
+  const body = rows.map(row => row.map(formatCsvCell).join(','));
+  return [header, ...body].join('\n');
+}
+
+function sanitizeTerminalText(raw) {
+  return raw.replace(ANSI_ESCAPE_RE, '').replace(CONTROL_CHARS_RE, ' ');
+}
+
+export function formatTable(columns, rows) {
+  const names = columns.map(c => sanitizeTerminalText(String(c.name)));
+  const strRows = rows.map(r =>
+    r.map(v =>
+      v === null || v === undefined
+        ? 'NULL'
+        : sanitizeTerminalText(typeof v === 'object' ? JSON.stringify(v) : String(v))
+    )
+  );
+  const widths = names.map((name, i) =>
+    Math.min(64, Math.max(name.length, ...strRows.map(r => (r[i] ?? '').length)))
+  );
+  const pad = (val, w) => (val.length > w ? `${val.slice(0, Math.max(1, w - 1))}…` : val.padEnd(w));
+  const sep = widths.map(w => '-'.repeat(w)).join('-+-');
+  const lines = [
+    names.map((n, i) => pad(n, widths[i])).join(' | '),
+    sep,
+    ...strRows.map(r => r.map((v, i) => pad(v ?? '', widths[i])).join(' | ')),
+  ];
+  return lines.join('\n');
+}
+
+export function parseCliArgs(argv) {
+  const args = [...argv];
+  const command = args.shift();
+  const origin = (process.env.KILO_READ_ORIGIN || DEFAULT_ORIGIN).replace(/\/+$/, '');
+  const parse = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].parseArgs : undefined;
+  if (parse !== undefined) return { command, opts: parse(args, origin) };
+  const valueFlags = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].valueFlags : undefined;
+  const acceptsQueryFlags = !valueFlags;
+  const opts = {
+    // Unset unless `--service` is given: `login` defaults to `db`, data commands use their own.
+    service: undefined,
+    format: 'table',
+    origin,
+    params: [],
+    maxRows: undefined,
+    timeoutMs: undefined,
+    file: undefined,
+    positional: [],
+  };
+  while (args.length > 0) {
+    const arg = args.shift();
+    if (valueFlags && arg === '--') {
+      opts.positional.push(arg, ...args);
+      break;
+    }
+    if (valueFlags?.has(arg)) {
+      opts.positional.push(arg);
+      if (args.length > 0) opts.positional.push(args.shift());
+    } else if (arg === '--service') opts.service = args.shift();
+    else if (arg === '--json') opts.format = 'json';
+    else if (arg === '--csv') opts.format = 'csv';
+    else if (arg === '--table') opts.format = 'table';
+    else if (arg === '--origin') opts.origin = (args.shift() ?? DEFAULT_ORIGIN).replace(/\/+$/, '');
+    else if (acceptsQueryFlags && (arg === '--param' || arg === '-p'))
+      opts.params.push(args.shift() ?? '');
+    else if (acceptsQueryFlags && arg === '--max-rows') opts.maxRows = Number(args.shift());
+    else if (acceptsQueryFlags && arg === '--timeout-ms') opts.timeoutMs = Number(args.shift());
+    else if (command === 'apl' && (arg === '--since' || arg === '--start' || arg === '--end')) {
+      const value = args.shift();
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value.`);
+      opts[arg.slice(2)] = value;
+    } else if (acceptsQueryFlags && (arg === '-f' || arg === '--file')) opts.file = args.shift();
+    else opts.positional.push(arg);
+  }
+  return { command, opts };
+}
+
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readHiddenTty(promptText) {
+  process.stderr.write(promptText);
+  return await new Promise((resolveInput, rejectInput) => {
+    const stdin = process.stdin;
+    const wasRaw = Boolean(stdin.isRaw);
+    let buf = '';
+    const cleanup = () => {
+      stdin.off('data', onData);
+      stdin.off('error', onError);
+      if (stdin.isTTY && typeof stdin.setRawMode === 'function') {
+        stdin.setRawMode(wasRaw);
+      }
+      stdin.pause();
+    };
+    const onError = err => {
+      cleanup();
+      rejectInput(err);
+    };
+    const onData = chunk => {
+      const str = chunk.toString('utf8');
+      for (const ch of str) {
+        if (ch === '\u0003') {
+          cleanup();
+          process.stderr.write('\n');
+          rejectInput(new Error('Aborted'));
+          return;
+        }
+        if (ch === '\r' || ch === '\n') {
+          cleanup();
+          process.stderr.write('\n');
+          resolveInput(buf.trim());
+          return;
+        }
+        if (ch === '\u007f' || ch === '\b') {
+          buf = buf.slice(0, -1);
+        } else {
+          buf += ch;
+        }
+      }
+    };
+    if (stdin.isTTY && typeof stdin.setRawMode === 'function') {
+      stdin.setRawMode(true);
+    }
+    stdin.resume();
+    stdin.on('data', onData);
+    stdin.on('error', onError);
+  });
+}
+
+async function runLogin(opts) {
+  const { origin } = validateOrigin(opts.origin);
+  const service = validateService(opts.service ?? 'db');
+  let token = '';
+  if (!process.stdin.isTTY) {
+    token = (await readStdin()).trim();
+  } else {
+    token = await readHiddenTty(`Paste internal-read-proxy token (${service}, hidden): `);
+  }
+  const saved = saveToken(token, { service, origin });
+  process.stderr.write(`Saved ${service} token for ${origin} to ${saved} (mode 0600).\n`);
+}
+
+/** The query text from positional arguments, `--file`, or piped stdin. */
+export async function readQueryText(opts, usage) {
+  let text = opts.positional.join(' ').trim();
+  if (opts.file) {
+    text = readFileSync(opts.file, 'utf8').trim();
+  } else if (!text && !process.stdin.isTTY) {
+    text = (await readStdin()).trim();
+  }
+  if (!text) throw new Error(`A query is required. Usage: ${usage}`);
+  return text;
+}
+
+/**
+ * Sends authenticated POSTs for one command: the token is the command's own service token, and
+ * every request is bounded by the command's client timeout.
+ */
+function createProxyClient({ origin, token, timeoutMs, fetchImpl }) {
+  return {
+    async post(path, payload) {
+      const res = await fetchImpl(`${origin}${path}`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          'user-agent': 'kilo-read-cli/1.0',
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const body = await res.json().catch(() => ({ status: 'invalid_response' }));
+      if (!res.ok || body.status !== 'ok') {
+        const detail = body.message || body.reason || body.status || `HTTP ${res.status}`;
+        // The detail is server-controlled: strip escapes so it cannot drive the terminal.
+        throw new Error(`Request failed (${res.status}): ${sanitizeTerminalText(String(detail))}`);
+      }
+      return body;
+    },
+  };
+}
+
+// The Worker defaults to a 15s DB timeout (23s hard DB budget) plus admission/feed/eligibility
+// overhead.
+function dbClientTimeoutMs(opts) {
+  return (Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 15_000) + 30_000;
+}
+
+function dbPayload(kind, sql, opts) {
+  return {
+    sql,
+    ...(opts.params.length > 0 ? { params: opts.params } : {}),
+    ...(kind === 'sql' && Number.isFinite(opts.maxRows) ? { maxRows: opts.maxRows } : {}),
+    ...(Number.isFinite(opts.timeoutMs) ? { timeoutMs: opts.timeoutMs } : {}),
+  };
+}
+
+const DB_COMMANDS = {
+  sql: {
+    service: 'db',
+    usage: [
+      'kilo-read sql "SELECT ..." [--param v ...] [--table|--json|--csv] [--max-rows N] [--timeout-ms N]',
+      'kilo-read sql -f query.sql [--json|--csv]',
+    ],
+    clientTimeoutMs: dbClientTimeoutMs,
+    async run(opts, client, stdout) {
+      const sql = await readQueryText(opts, 'kilo-read sql "SELECT 1"');
+      const body = await client.post('/v1/db/query', dbPayload('sql', sql, opts));
+      if (opts.format === 'json') {
+        stdout.write(`${JSON.stringify(body, null, 2)}\n`);
+      } else if (opts.format === 'csv') {
+        stdout.write(`${formatCsv(body.columns, body.rows)}\n`);
+      } else {
+        stdout.write(`${formatTable(body.columns, body.rows)}\n`);
+      }
+      if (body.truncated) {
+        process.stderr.write(`(truncated at ${body.rowCount} rows; ${body.durationMs}ms)\n`);
+      }
+    },
+  },
+  explain: {
+    service: 'db',
+    usage: ['kilo-read explain "SELECT ..." [--param v ...]'],
+    clientTimeoutMs: dbClientTimeoutMs,
+    async run(opts, client, stdout) {
+      const sql = await readQueryText(opts, 'kilo-read explain "SELECT 1"');
+      const body = await client.post('/v1/db/explain', dbPayload('explain', sql, opts));
+      stdout.write(`${JSON.stringify(body.plan, null, 2)}\n`);
+    },
+  },
+};
+
+/**
+ * Data-plane commands by name. Each names the service whose token it sends, its usage lines, its
+ * client timeout, and `run(opts, client, stdout, helpers)`. A service adds its commands in its own
+ * module, `scripts/kilo-read/<service>.mjs`, and spreads them in here with one line.
+ */
+export const COMMANDS = {
+  ...ANALYTICS_ENGINE_COMMANDS,
+  ...DB_COMMANDS,
+  ...AXIOM_COMMANDS,
+  ...R2_COMMANDS,
+  ...sentryCommands(formatTable),
+};
+
+export async function main(
+  argv = process.argv.slice(2),
+  fetchImpl = fetch,
+  stdout = process.stdout
+) {
+  const { command, opts } = parseCliArgs(argv);
+  if (!command || command === '-h' || command === '--help') {
+    process.stderr.write(
+      [
+        'Usage:',
+        `  kilo-read login [--service ${SUPPORTED_SERVICES.join('|')}]`,
+        ...Object.values(COMMANDS).flatMap(entry => entry.usage.map(line => `  ${line}`)),
+      ].join('\n') + '\n'
+    );
+    return;
+  }
+  if (command === 'login') {
+    await runLogin(opts);
+    return;
+  }
+  if (!Object.hasOwn(COMMANDS, command)) {
+    throw new Error(`Unknown command "${command}". Run "kilo-read --help".`);
+  }
+  const entry = COMMANDS[command];
+  if (opts.service !== undefined && opts.service !== entry.service) {
+    throw new Error(
+      `"kilo-read ${command}" queries the "${entry.service}" service; drop --service ${opts.service}.`
+    );
+  }
+  const { origin, scope } = validateOrigin(opts.origin);
+  const token = resolveToken({ service: entry.service, origin });
+  if (!token) {
+    throw new Error(
+      `No token found for service "${entry.service}" at ${origin}. Run "kilo-read login --service ${entry.service}" or set ${tokenEnvVars(entry.service, scope)[0]}.`
+    );
+  }
+  const client = createProxyClient({
+    origin,
+    token,
+    timeoutMs: entry.clientTimeoutMs(opts),
+    fetchImpl,
+  });
+  await entry.run(opts, client, stdout, { formatCsv, formatTable, readQueryText });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch(error => {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  });
+}

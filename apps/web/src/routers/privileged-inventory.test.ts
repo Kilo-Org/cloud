@@ -952,6 +952,7 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
         'credit_manager',
         'session_viewer',
         'api_request_log_exporter',
+        'internal_read_proxy_user',
       ])
     );
   });

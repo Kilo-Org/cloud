@@ -42,9 +42,7 @@ import {
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
   STS_SECURE_PROXY_FORWARD,
-  STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK,
   STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
-  STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
   STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
@@ -63,7 +61,6 @@ import {
   STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
-  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_BOT_SESSION_CALLBACK,
   STS_WEB_BYOC_CREDENTIALS_READ,
   STS_WEB_BYOC_CREDENTIALS_WRITE,
@@ -84,11 +81,11 @@ import {
   STS_WEB_USAGE_RECORD_CLASSIFIER,
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   STS_WEB_USER_DATA_EXPORT_READY,
-  STS_WEB_WATCH_BOT_TOKEN_MINT,
   isRegisteredStsScope,
   stsScopeRegistryProblems,
   type StsScopeRegistry,
 } from './scopes';
+import { StsEnvironmentSchema } from './bundle';
 import {
   AccessTokenClaimsSchema,
   AccessTokenHeaderSchema,
@@ -97,6 +94,7 @@ import {
   MintRequestSchema,
   MintResultSchema,
   STS_ISSUERS,
+  stsIssuerOf,
   ScopeSchema,
   ServiceTokenClaimsSchema,
   mintResultHttpStatus,
@@ -273,10 +271,9 @@ describe('STS scope registry', () => {
           'web:uptime.read',
           'web:code-reviews-health.read',
           'web:dispatch-health.read',
-          'web:bot-token.watch.mint',
-          'web:bot-token.benchmark.mint',
           'web:pages-auth.exchange',
           'web:pages-auth.organization-members.read',
+          'web:internal-read-proxy.eligibility.read',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
@@ -315,7 +312,9 @@ describe('STS scope registry', () => {
           'uts:preview-session.verify',
           'uts:pats.lookup',
           'uts:bot-keys.lookup',
+          'uts:sandbox-pats.lookup',
           'uts:selected-organization-grants.current',
+          'uts:signup-ja4.write',
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },
@@ -342,7 +341,6 @@ describe('STS scope registry', () => {
       'github-egress-git': {
         scopes: [
           'github-egress-git:git-token-service',
-          'github-egress-git:cloud-agent-next',
           'github-egress-git:web',
           'github-egress-git:cloudflare-security-sync',
           'github-egress-git:security-auto-analysis',
@@ -355,11 +353,7 @@ describe('STS scope registry', () => {
         scopes: ['webhook-agent-ingest:execution.callback', 'webhook-agent-ingest:internal.call'],
       },
       'security-auto-analysis': {
-        scopes: [
-          'security-auto-analysis:analysis.callback',
-          'security-auto-analysis:remediation.callback',
-          'security-auto-analysis:internal.call',
-        ],
+        scopes: ['security-auto-analysis:internal.call'],
       },
       'code-review': {
         scopes: [
@@ -445,6 +439,9 @@ describe('STS scope registry', () => {
         ],
       },
       sts: { scopes: ['sts:secret-crud'] },
+      'internal-read-proxy': {
+        scopes: ['internal-read-proxy:tokens.manage', 'internal-read-proxy:subjects.revoke'],
+      },
     });
     expect(STS_RESERVED_SCOPES).toEqual(['canary:denied-probe']);
     expect(isRegisteredStsScope('web', 'web:sts.canary')).toBe(true);
@@ -531,16 +528,6 @@ describe('STS scope registry', () => {
       'webhook-agent-ingest:execution.callback',
       'webhook-agent-ingest',
       STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
-    ],
-    [
-      'security-auto-analysis:analysis.callback',
-      'security-auto-analysis',
-      STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK,
-    ],
-    [
-      'security-auto-analysis:remediation.callback',
-      'security-auto-analysis',
-      STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
     ],
     ['code-review:review.dispatch', 'code-review', STS_CODE_REVIEW_DISPATCH],
     ['code-review:review.status-read', 'code-review', STS_CODE_REVIEW_STATUS_READ],
@@ -675,8 +662,6 @@ describe('STS scope registry', () => {
       'web',
       STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
     ],
-    ['web:bot-token.watch.mint', 'web', STS_WEB_WATCH_BOT_TOKEN_MINT],
-    ['web:bot-token.benchmark.mint', 'web', STS_WEB_BENCHMARK_BOT_TOKEN_MINT],
     ['cloud-agent-next:session.prepare', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_PREPARE],
     ['cloud-agent-next:session.update', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_UPDATE],
     ['cloud-agent-next:session.cleanup', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP],
@@ -854,8 +839,19 @@ describe('signing keys', () => {
 describe('issuers', () => {
   it('match STS_ISSUER of each wrangler environment', () => {
     expect(STS_ISSUERS).toEqual({
-      staging: 'https://sts-staging.kiloapps.io',
+      development: 'http://localhost:8825',
       production: 'https://sts.kiloapps.io',
     });
+  });
+
+  it('accept only the configured environment issuer', () => {
+    expect(stsIssuerOf('production')).toBe('https://sts.kiloapps.io');
+    expect(stsIssuerOf('development', '')).toBe('http://localhost:8825');
+    expect(stsIssuerOf('production', 'http://localhost:8825')).toBeNull();
+    expect(stsIssuerOf('development', 'https://sts.example.test')).toBeNull();
+  });
+
+  it('reject the removed staging environment', () => {
+    expect(StsEnvironmentSchema.safeParse('staging').success).toBe(false);
   });
 });

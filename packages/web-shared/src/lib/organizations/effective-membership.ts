@@ -72,8 +72,13 @@ export async function selectCallerRoleRows(
   fields: SelectedFields,
   fromDb: MembershipReader = db
 ): Promise<unknown[]> {
+  /*
+   * One `UNION ALL` answers both reads in one round trip. The selected sort key keeps a direct row
+   * ahead of the inherited one for the same organization; it is dropped before returning, so the
+   * caller reads exactly the projection it selected.
+   */
   const direct = fromDb
-    .select(fields)
+    .select({ ...fields, sourceOrder: sql<number>`0`.as('sourceOrder') })
     .from(organization_memberships)
     .innerJoin(
       organizations,
@@ -86,7 +91,7 @@ export async function selectCallerRoleRows(
       )
     );
   const inherited = fromDb
-    .select(fields)
+    .select({ ...fields, sourceOrder: sql<number>`1`.as('sourceOrder') })
     .from(organizations)
     .innerJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
     .innerJoin(
@@ -94,10 +99,8 @@ export async function selectCallerRoleRows(
       inheritedParentMembershipJoinCondition(organization_memberships, organizations, kiloUserId)
     )
     .where(and(organizationFilter(organizations.id), isNull(organizations.deleted_at)));
-  const [directRows, inheritedRows] =
-    'rollback' in fromDb ? [await direct, await inherited] : await Promise.all([direct, inherited]);
-
-  return [...directRows, ...inheritedRows];
+  const rows = await direct.unionAll(inherited).orderBy(sql`"sourceOrder"`);
+  return rows.map(({ sourceOrder: _sourceOrder, ...rest }) => rest);
 }
 
 export async function loadEffectiveMembershipRows(

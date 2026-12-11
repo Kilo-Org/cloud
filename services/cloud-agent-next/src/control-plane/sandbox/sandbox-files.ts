@@ -247,7 +247,8 @@ export class SandboxFileTransfers {
   async writeFile(
     path: string,
     content: Uint8Array,
-    mode?: number
+    mode?: number,
+    fileMode?: ControlPlaneSandboxFileWriteBeginFrame['fileMode']
   ): Promise<SandboxFileResult<{ size: number }>> {
     if (content.byteLength > SANDBOX_FILE_MAX_BYTES)
       return { ok: false, error: failure('payload_too_large', 'Files are at most 10 MiB') };
@@ -261,6 +262,7 @@ export class SandboxFileTransfers {
           requestId,
           path,
           size: content.byteLength,
+          ...(fileMode === undefined ? {} : { fileMode }),
           ...(mode === undefined ? {} : { mode }),
         },
         TRANSFER_TIMEOUT_MS

@@ -688,7 +688,7 @@ describe('generateReviewPrompt (incremental review)', () => {
     expect(prompt).toContain('INCREMENTAL REVIEW MODE');
     expect(prompt).toContain('prevsha456');
     expect(prompt).toContain('glab mr diff');
-    expect(prompt).toContain('git pull');
+    expect(prompt).not.toContain('git pull');
     expect(prompt).toContain('git diff prevsha456..HEAD');
     expect(prompt).not.toContain('DO NOT fetch or pull');
     expect(prompt).not.toContain('Do not run `git fetch`');
@@ -708,7 +708,7 @@ describe('generateReviewPrompt (incremental review)', () => {
     expect(prompt).not.toContain(REVIEW_SUMMARY_HISTORY_START);
   });
 
-  it('allows GitLab agents to fetch and pull latest changes in standard mode', async () => {
+  it('tells GitLab agents the MR head is already checked out in standard mode', async () => {
     const { prompt } = await generateReviewPrompt(baseConfig, 'group/project', 10, {
       reviewId: 'review-456',
       existingReviewState: existingReviewStateNoSummary,
@@ -717,10 +717,11 @@ describe('generateReviewPrompt (incremental review)', () => {
       previousHeadSha: null,
     });
 
-    expect(prompt).toContain('Before reading files, always fetch from remote');
-    // GitLab checks out a tracking branch and may continue a previous session, so a bare pull
-    // updates the workspace; `git branch` is denied by the command guard.
-    expect(prompt).toContain('git fetch origin\ngit pull\n');
+    expect(prompt).toContain('The MR head is already checked out');
+    // The session checks out a merge-request ref with no tracking branch, so a
+    // bare pull would fail; the checked-out head is the review target.
+    expect(prompt).not.toContain('git pull');
+    expect(prompt).not.toContain('git fetch origin');
     expect(prompt).not.toContain('git branch');
     expect(prompt).toContain('glab mr diff 10');
     expect(prompt).toContain(

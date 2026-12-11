@@ -11,7 +11,7 @@ import {
   signToken,
   testSigner,
   type TestSigner,
-} from '../test-support/sts-token-fixture';
+} from '@kilocode/sts-contracts/testing';
 import { stsBinding } from '../test-support/sts';
 
 jest.mock('cloudflare:workers', () => ({ DurableObject: class {} }), { virtual: true });
@@ -121,7 +121,7 @@ describe('environment', () => {
 
   it('keeps development on legacy-only: an STS bearer alone is refused', async () => {
     const response = await call(
-      env({ ENVIRONMENT: 'development', STS_ENVIRONMENT: 'staging' }),
+      env({ ENVIRONMENT: 'development', STS_ENVIRONMENT: 'development' }),
       '/admin/attribution-events',
       { authorization: `Bearer ${await token()}` }
     );
@@ -211,11 +211,11 @@ describe('sts-only refusals', () => {
   });
 
   it('refuses a token from another issuer', async () => {
-    await expectRefused({ iss: STS_ISSUERS.staging });
+    await expectRefused({ iss: 'https://sts.example.test' });
   });
 
   it('refuses a token of another environment', async () => {
-    await expectRefused({ env: 'staging' });
+    await expectRefused({ env: 'development' });
   });
 
   it('refuses a token whose workload is not web', async () => {
@@ -283,7 +283,7 @@ describe('sts-only', () => {
 });
 
 it('keeps development on the legacy secret', async () => {
-  const configured = env({ ENVIRONMENT: 'development', STS_ENVIRONMENT: 'staging' });
+  const configured = env({ ENVIRONMENT: 'development', STS_ENVIRONMENT: 'development' });
   const legacy = await call(configured, READ, { 'X-Admin-Secret': LEGACY_SECRET });
   const wrong = await call(configured, READ, { 'X-Admin-Secret': 'not-the-secret' });
   const metadata = await call(configured, METADATA_PATH);
@@ -297,8 +297,8 @@ it('fails closed on every credential when the deployment environment does not ma
   // Production pins `sts-only`, so the receiver builds a verifier before it reads a credential.
   // A mismatched `STS_ENVIRONMENT` leaves nothing to verify against, and a broken deployment
   // answers 500 to both credential families rather than admitting the legacy secret.
-  const configured = env({ ENVIRONMENT: 'production', STS_ENVIRONMENT: 'staging' });
-  const claims = { env: 'staging', iss: STS_ISSUERS.staging };
+  const configured = env({ ENVIRONMENT: 'production', STS_ENVIRONMENT: 'development' });
+  const claims = { env: 'development', iss: STS_ISSUERS.development };
   const bearer = await call(configured, READ, { authorization: `Bearer ${await token(claims)}` });
   const legacy = await call(configured, READ, { 'X-Admin-Secret': LEGACY_SECRET });
   for (const response of [bearer, legacy]) {

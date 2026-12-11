@@ -24,6 +24,8 @@ import {
 } from '@kilocode/web-shared/lib/trpc/transport';
 import {
   KILO_API_UTS_MIXED_SCOPES,
+  isKiloApiInternalBotScope,
+  kiloApiInternalBotGrant,
   type KiloApiUtsPolicy,
   type KiloApiUtsScope,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -139,6 +141,15 @@ function kiloApiUtsProcedureIsTargetBound(info: ControlPlaneRequestInfo | undefi
   );
 }
 
+const internalBotProcedures = {
+  [KILO_API_UTS_SCOPES.usageAnalyticsSelfRead]: [['GET', 'usageAnalytics.getTable']],
+  [KILO_API_UTS_SCOPES.codeReviewsDispatch]: [
+    ['POST', 'codeReviews.retrigger'],
+    ['GET', 'organizations.reviewAgent.getReviewConfig'],
+    ['POST', 'organizations.reviewAgent.createManualReviewJob'],
+  ],
+} as const;
+
 /**
  * The UTS policy of one `/api/trpc` request, from its parsed procedure paths. A request with no
  * listed procedure is not opted in and keeps the legacy bearer only, whatever the mode. A request
@@ -155,6 +166,21 @@ export function kiloApiUtsProcedurePolicy(
   signedOrganizationId?: string
 ): KiloApiUtsPolicy | undefined {
   if (presentedScope === KILO_API_MCP_CALL_SCOPE) return invokePolicy(info);
+  if (isKiloApiInternalBotScope(presentedScope)) {
+    const organizationId = kiloApiInternalBotGrant(presentedScope).organizationId;
+    const call = info?.calls?.[0];
+    if (
+      info?.isBatchCall !== false ||
+      info.calls?.length !== 1 ||
+      (info.methodOverride !== undefined && info.methodOverride !== null) ||
+      !internalBotProcedures[presentedScope].some(
+        ([method, path]) => info.method === method && call?.path === path
+      )
+    ) {
+      return { scope: presentedScope, organizationId, refuseVerified: true };
+    }
+    return { scope: presentedScope, organizationId, internalBotGrant: true };
+  }
 
   let scope: KiloApiUtsScope | undefined;
   let unlisted = false;
@@ -215,10 +241,13 @@ export async function kiloApiUtsRequestPolicy(
   authorization: string | null
 ) {
   const token = extractBearerToken(authorization);
+  const presentedScope = token === null ? null : presentedUtsScope(token);
   return kiloApiUtsProcedurePolicy(
     info,
-    token === null ? null : presentedUtsScope(token),
-    token !== null && kiloApiUtsProcedureIsTargetBound(info)
+    presentedScope,
+    token !== null &&
+      !isKiloApiInternalBotScope(presentedScope) &&
+      kiloApiUtsProcedureIsTargetBound(info)
       ? await utsSignedOrganizationId(authorization)
       : undefined
   );

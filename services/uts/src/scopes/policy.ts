@@ -75,12 +75,25 @@ export type CredentialScopeCheck =
   | { status: 'allowed' }
   | { status: 'unknown_scope' }
   | { status: 'not_pat_eligible' }
+  | { status: 'not_bot_key_eligible' }
   | { status: 'org_required' };
 
-export function credentialScopeCheck(scope: string, orgId: string | null): CredentialScopeCheck {
+/**
+ * Whether a long-lived credential may carry `scope`. A PAT and an org bot key share the
+ * `patEligible` rule; a scope may additionally refuse bot keys (`botKeyEligible: false`), because a
+ * bot key names an organization and no user. `kind` defaults to `pat` for the create statements
+ * that predate that distinction.
+ */
+export function credentialScopeCheck(
+  scope: string,
+  orgId: string | null,
+  kind: 'pat' | 'bot_key' = 'pat'
+): CredentialScopeCheck {
   const entry = utsScopeEntry(scope);
   if (entry === null) return { status: 'unknown_scope' };
   if (!entry.patEligible) return { status: 'not_pat_eligible' };
+  if (kind === 'bot_key' && entry.botKeyEligible === false)
+    return { status: 'not_bot_key_eligible' };
   if (entry.subjects.kind === 'org_member' && orgId === null) return { status: 'org_required' };
   return { status: 'allowed' };
 }

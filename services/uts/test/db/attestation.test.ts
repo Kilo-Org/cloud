@@ -453,11 +453,6 @@ describe('the exchange backstop', () => {
     const fixture = await mobileCode();
     expect(
       await storeStateOf(() =>
-        attestations.exempt({ environment: 'staging', codeHash: fixture.codeHash })
-      )
-    ).toBe('22004');
-    expect(
-      await storeStateOf(() =>
         attestations.exempt({ environment: 'production', codeHash: fixture.codeHash })
       )
     ).toBe('22004');

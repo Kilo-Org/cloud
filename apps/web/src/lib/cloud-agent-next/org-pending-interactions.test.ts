@@ -1,3 +1,4 @@
+import { setImmediate as nextTick } from 'node:timers/promises';
 import { STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD } from '@kilocode/sts-contracts';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
@@ -42,7 +43,10 @@ const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 beforeEach(() => {
   jest.resetAllMocks();
   process.env = { ...originalEnv, NODE_ENV: 'development' };
-  delete process.env.VERCEL;
+  // The test env file sets VERCEL_ENV=development; a local run has neither Vercel label, which is
+  // how the sender reads "outside Vercel" and mints from the loopback STS.
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
   globalThis.fetch = fetchMock;
   jest
     .mocked(stsCallerToken)
@@ -122,6 +126,41 @@ it.each([
   ).rejects.toMatchObject({ code });
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(queryOrgPendingInteractionsTarget).not.toHaveBeenCalled();
+});
+
+it('throws FORBIDDEN for a stale grant even when the forward mint rejects', async () => {
+  jest.mocked(stsCallerToken).mockImplementation(async (_environment, proof) => {
+    if (proof === STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD) {
+      throw new Error('forward mint unavailable');
+    }
+    return `fixture-${proof.scope}`;
+  });
+  fetchMock.mockResolvedValueOnce(Response.json({ current: false }));
+  await expect(
+    queryOrgPendingInteractions(grant, grant.subject, authorization, input)
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(queryOrgPendingInteractionsTarget).not.toHaveBeenCalled();
+});
+
+it('enforces the shared request deadline when only the forward mint stalls', async () => {
+  const controller = new AbortController();
+  jest.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(controller.signal);
+  const stalled = Promise.withResolvers<string>();
+  jest.mocked(stsCallerToken).mockImplementation(async (_environment, proof) => {
+    if (proof === STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD) {
+      return stalled.promise;
+    }
+    return `fixture-${proof.scope}`;
+  });
+  fetchMock.mockResolvedValueOnce(Response.json({ current: true }));
+  const pendingCall = queryOrgPendingInteractions(grant, grant.subject, authorization, input);
+  // Let UTS current + DB target resolution settle so the call reaches the deferred forward await.
+  await nextTick();
+  await nextTick();
+  controller.abort(new DOMException('timed out', 'TimeoutError'));
+  await expect(pendingCall).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  stalled.resolve('late-forward-token');
 });
 
 it('checks the signed tenant before making either outbound request', async () => {

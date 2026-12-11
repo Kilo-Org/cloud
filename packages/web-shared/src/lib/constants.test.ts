@@ -1,0 +1,67 @@
+import { afterEach, describe, expect, it } from '@jest/globals';
+import type * as ConstantsModule from './constants';
+
+const ENV_KEYS = [
+  'APP_URL_OVERRIDE',
+  'DEBUG_SHOW_DEV_UI',
+  'NODE_ENV',
+  'PORT',
+  'VERCEL_ENV',
+  'VERCEL_TARGET_ENV',
+] as const;
+function loadConstants(overrides: Partial<Record<(typeof ENV_KEYS)[number], string>>) {
+  const nextEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of ENV_KEYS) {
+    delete nextEnv[key];
+  }
+  Object.assign(nextEnv, overrides);
+  jest.replaceProperty(process, 'env', nextEnv);
+  let loaded!: typeof ConstantsModule;
+  jest.isolateModules(() => {
+    loaded = jest.requireActual<typeof ConstantsModule>('./constants');
+  });
+  return loaded;
+}
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+describe('allow_fake_login', () => {
+  it('enables fake login only off Vercel in non-production with DEBUG_SHOW_DEV_UI set', () => {
+    expect(
+      loadConstants({ DEBUG_SHOW_DEV_UI: 'true', NODE_ENV: 'development' }).allow_fake_login
+    ).toBe(true);
+    expect(loadConstants({ NODE_ENV: 'development' }).allow_fake_login).toBe(false);
+    expect(
+      loadConstants({ DEBUG_SHOW_DEV_UI: 'true', NODE_ENV: 'production' }).allow_fake_login
+    ).toBe(false);
+    expect(
+      loadConstants({
+        DEBUG_SHOW_DEV_UI: 'true',
+        NODE_ENV: 'development',
+        VERCEL_ENV: 'preview',
+        VERCEL_TARGET_ENV: 'staging',
+      }).allow_fake_login
+    ).toBe(false);
+    expect(
+      loadConstants({
+        DEBUG_SHOW_DEV_UI: 'true',
+        NODE_ENV: 'development',
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
+      }).allow_fake_login
+    ).toBe(false);
+  });
+});
+
+describe('resolveAppUrl', () => {
+  it('resolves production, override, and local origins without a staging default', () => {
+    const { resolveAppUrl } = loadConstants({});
+    expect(resolveAppUrl({ nodeEnv: 'production' })).toBe('https://app.kilo.ai');
+    expect(resolveAppUrl({ nodeEnv: 'development', port: '4100' })).toBe('http://localhost:4100');
+    expect(resolveAppUrl({ appUrlOverride: 'https://preview.example.test/path' })).toBe(
+      'https://preview.example.test'
+    );
+  });
+});

@@ -35,10 +35,9 @@ function request(stream: boolean, durationBudgetMs = UPSTREAM_DURATION_BUDGET_MS
     stream,
   };
   return upstreamRequest({
-    chatApi: 'chat_completions',
     search: '',
     method: 'POST',
-    body,
+    request: { kind: 'chat_completions', body },
     extraHeaders: {},
     provider: OPENROUTER,
     vercelRequestId: 'iad1::request-id',

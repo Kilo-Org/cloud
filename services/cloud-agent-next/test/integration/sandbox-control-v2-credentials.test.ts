@@ -2072,6 +2072,32 @@ describe('SandboxControlV2 credentials (B3)', () => {
     expect(refreshed.reviewPublicationTarget).toEqual(expectedTarget);
   });
 
+  it('carries the trusted Bitbucket review target in the released environment', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await setupSyntheticVercel(provider);
+    const reviewTarget = {
+      pullRequestId: 7,
+      expectedHeadSha: 'a'.repeat(40),
+    };
+    const input = prepareInput(
+      SESSION,
+      {
+        ...credentialsSource(SESSION, {
+          repository: { ...SCM_REPOSITORIES.bitbucket, reviewTarget },
+        }),
+        createdOnPlatform: 'code-review',
+      },
+      routeSpec(SESSION)
+    );
+    const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree');
+    if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+    expect(JSON.parse(prepareFrame.spec.env?.KILO_BITBUCKET_REVIEW_TARGET ?? 'null')).toEqual(
+      reviewTarget
+    );
+    // The wrapper reads the released environment, so no frame-only target field is added.
+    expect(prepareFrame.spec).not.toHaveProperty('reviewPublicationTarget');
+  });
+
   it('omits the publication target from a pre-deploy wrapper but keeps it stored', async () => {
     const provider = createFakeProvider();
     const { stub } = await setupSyntheticVercel(provider);

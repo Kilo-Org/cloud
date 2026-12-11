@@ -6114,8 +6114,8 @@ export const organization_recommendation_dismissals = pgTable(
 export type OrganizationRecommendationDismissal =
   typeof organization_recommendation_dismissals.$inferSelect;
 
-// Legacy, unpartitioned predecessor of `webhook_events_v2`. Only user erasure
-// still deletes from it; a follow-up migration drops it.
+// Legacy, unpartitioned predecessor of `webhook_events_v2`. No code reads or
+// writes it any more; a follow-up migration drops it.
 export const webhook_events = pgTable(
   'webhook_events',
   {

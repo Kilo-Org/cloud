@@ -22,6 +22,7 @@ import {
 import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 
 const generateContentUsageSchema = usageCostSchema.extend({
   promptTokenCount: z.number().nullish(),
@@ -55,6 +56,7 @@ const generateContentResponseSchema = z.looseObject({
   modelVersion: z.string().nullish(),
   candidates: z.array(candidateSchema).nullish(),
   usageMetadata: generateContentUsageSchema.nullish(),
+  promptFeedback: z.looseObject({ blockReason: z.string().nullish() }).nullish(),
   provider_metadata: vercelProviderMetadataSchema.nullish(),
   error: generateContentErrorSchema.nullish(),
 });
@@ -82,6 +84,12 @@ function responseText(json: GenerateContentResponse): string {
 // lower case spelling that the other APIs use.
 function normalizeFinishReason(finishReason: string | null | undefined): string | null {
   return finishReason ? finishReason.toLowerCase() : null;
+}
+
+/** The finish reason of a response: a blocked prompt has no candidates, only a block reason. */
+function responseFinishReason(json: GenerateContentResponse): string | null {
+  if (json.promptFeedback?.blockReason) return 'content_filter';
+  return normalizeFinishReason(json.candidates?.[0]?.finishReason);
 }
 
 export type GenerateContentTokenCounts = Pick<
@@ -170,7 +178,7 @@ export async function parseGenerateContentMicrodollarUsageFromStream(
     model = json.modelVersion ?? model;
     usage = json.usageMetadata ?? usage;
     providerMetadata = json.provider_metadata ?? providerMetadata;
-    finish_reason = normalizeFinishReason(json.candidates?.[0]?.finishReason) ?? finish_reason;
+    finish_reason = responseFinishReason(json) ?? finish_reason;
     responseContent += responseText(json);
 
     return hasGeneratedOutput(json);
@@ -224,7 +232,7 @@ export function parseGenerateContentMicrodollarUsageFromString(
   const usage = responseJson.usageMetadata;
   const providerMetadata = responseJson.provider_metadata ?? null;
 
-  const finish_reason = normalizeFinishReason(responseJson.candidates?.[0]?.finishReason);
+  const finish_reason = responseFinishReason(responseJson);
   const coreProps = {
     messageId: responseJson.responseId ?? null,
     hasError: responseJson.error != null || statusCode >= 400 || isErrorFinishReason(finish_reason),
@@ -248,9 +256,11 @@ export function parseGenerateContentMicrodollarUsageFromString(
 export function extractGenerateContentSystemPromptText(
   body: GatewayGenerateContentRequest
 ): string {
-  return (body.systemInstruction?.parts ?? [])
-    .map(part => part.text)
-    .filter((text): text is string => typeof text === 'string')
+  const parts: unknown = body.systemInstruction?.parts;
+  if (!Array.isArray(parts)) return '';
+  return parts
+    .map((part: unknown) => (isRecord(part) && typeof part.text === 'string' ? part.text : null))
+    .filter(text => text !== null)
     .join('\n');
 }
 

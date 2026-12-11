@@ -8,7 +8,10 @@ import type {
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { generateContentMethod } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
-import { normalizeGenerateContentBody } from '@kilocode/web-shared/lib/ai-gateway/generate-content-body';
+import {
+  isValidGenerateContentBody,
+  normalizeGenerateContentBody,
+} from '@kilocode/web-shared/lib/ai-gateway/generate-content-body';
 import {
   providerPreferencesSchema,
   type providerPrivacySchema,
@@ -169,7 +172,7 @@ export function parseLlmProxyRequest(
     }
   }
 
-  if (request.kind === 'generate_content' && !Array.isArray(request.body.contents)) {
+  if (request.kind === 'generate_content' && !isValidGenerateContentBody(request.body)) {
     return reject(invalidRequestResponse());
   }
 

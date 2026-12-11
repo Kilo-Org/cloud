@@ -55,3 +55,37 @@ function normalizeValue(value: unknown): unknown {
 export function normalizeGenerateContentBody(body: unknown): unknown {
   return normalizeValue(body);
 }
+
+function isRecordList(value: unknown): value is Record<string, unknown>[] {
+  return Array.isArray(value) && value.every(isRecord);
+}
+
+function isContent(value: unknown): boolean {
+  return isRecord(value) && (value.parts === undefined || isRecordList(value.parts));
+}
+
+/**
+ * Whether a normalized body has the structure every reader of the request relies on: lists of
+ * objects where Gemini declares them. Field values inside those objects are not checked.
+ */
+export function isValidGenerateContentBody(body: Record<string, unknown>): boolean {
+  const { contents, systemInstruction, tools, generationConfig } = body;
+  if (!Array.isArray(contents) || !contents.every(isContent)) return false;
+  if (systemInstruction !== undefined && !isContent(systemInstruction)) return false;
+  if (tools !== undefined) {
+    if (!isRecordList(tools)) return false;
+    if (
+      !tools.every(
+        tool => tool.functionDeclarations === undefined || isRecordList(tool.functionDeclarations)
+      )
+    ) {
+      return false;
+    }
+  }
+  if (generationConfig !== undefined) {
+    if (!isRecord(generationConfig)) return false;
+    const { thinkingConfig } = generationConfig;
+    if (thinkingConfig !== undefined && !isRecord(thinkingConfig)) return false;
+  }
+  return true;
+}

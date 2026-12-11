@@ -279,6 +279,16 @@ describe('parseGenerateContentMicrodollarUsageFromString', () => {
     });
   });
 
+  test.each([
+    [{ promptFeedback: { blockReason: 'SAFETY' } }, 'content_filter'],
+    [{ candidates: [{ finishReason: 'SAFETY', content: { parts: [] } }] }, 'safety'],
+    [{ candidates: [{ finishReason: 'MALFORMED_FUNCTION_CALL' }] }, 'malformed_function_call'],
+  ])('records a blocked or failed response as an error', (body, finishReason) => {
+    expect(
+      parseGenerateContentMicrodollarUsageFromString(JSON.stringify(body), 200, 'direct-byok')
+    ).toMatchObject({ hasError: true, finish_reason: finishReason });
+  });
+
   test('records an upstream error body as an error, not a parse failure', () => {
     const result = parseGenerateContentMicrodollarUsageFromString(
       '{"error":{"code":429,"message":"Quota exceeded","status":"RESOURCE_EXHAUSTED"}}',

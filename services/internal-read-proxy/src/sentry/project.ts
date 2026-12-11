@@ -9,13 +9,16 @@ const Email = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2
 const CookieHeader = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
 const CredentialHeader = /\b(?:x-api-key|x-auth-token)[ \t]*[:=][^\r\n;]*/gi;
 const JsonCredentialHeader =
-  /"(?:cookie|set-cookie|authorization|x-api-key|x-auth-token)"\s*:\s*"(?:[^"\\]|\\[\s\S])*"/gi;
+  /"(?:cookie|set-cookie|authorization|x-api-key|x-auth-token)"\s*:\s*(?:\[(?:[^\]"\\]|"(?:[^"\\]|\\[\s\S])*")*\]|"(?:[^"\\]|\\[\s\S])*")/gi;
+const JsonHeaderPair =
+  /\[\s*"(?:cookie|set-cookie|authorization|x-api-key|x-auth-token)"\s*,\s*(?:\[(?:[^\]"\\]|"(?:[^"\\]|\\[\s\S])*")*\]|"(?:[^"\\]|\\[\s\S])*")\s*\]/gi;
 const Text = z
   .string()
   .transform(value =>
     redactSensitive(
       value
         .replace(JsonCredentialHeader, '"[redacted-header]":"[secret]"')
+        .replace(JsonHeaderPair, '["[redacted-header]","[secret]"]')
         .replace(CookieHeader, '[secret]')
         .replace(CredentialHeader, '[secret]')
     ).replace(Email, '[email]')

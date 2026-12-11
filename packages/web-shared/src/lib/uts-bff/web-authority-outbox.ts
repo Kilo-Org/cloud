@@ -369,25 +369,23 @@ export async function revokeInternalReadProxyForSubjects(
       id: kilocode_users.id,
       generation: kilocode_users.internal_read_proxy_generation,
     });
-  const result: Array<{ userId: string; generation: number; operationId: string }> = [];
-  if (bumped.length > 0) {
-    const inserted = await tx
-      .insert(internal_read_proxy_revocations)
-      .values(
-        bumped.map(row => ({
-          user_id: row.id,
-          target_generation: row.generation,
-          reason,
-        }))
-      )
-      .returning({ id: internal_read_proxy_revocations.id });
-    for (const [index, row] of bumped.entries()) {
-      const operation = inserted[index];
-      if (operation) {
-        result.push({ userId: row.id, generation: row.generation, operationId: operation.id });
-      }
-    }
-  }
+  const result =
+    bumped.length > 0
+      ? await tx
+          .insert(internal_read_proxy_revocations)
+          .values(
+            bumped.map(row => ({
+              user_id: row.id,
+              target_generation: row.generation,
+              reason,
+            }))
+          )
+          .returning({
+            userId: internal_read_proxy_revocations.user_id,
+            generation: internal_read_proxy_revocations.target_generation,
+            operationId: internal_read_proxy_revocations.id,
+          })
+      : [];
   const seen = existing ?? new Set<string>();
   if (!existing) readProxyRevokedInTx.set(tx, seen);
   for (const subject of pending) {

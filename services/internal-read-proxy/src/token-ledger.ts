@@ -34,7 +34,6 @@ const MINUTE_MS = 60 * 1000;
 const TOKEN_RETENTION_MS = 30 * DAY_MS;
 const RATE_WINDOW_RETENTION_MS = 2 * MINUTE_MS;
 const SERVICE_KEY = 'ledger-service';
-const RETENTION_PRUNE_LAST_AT_KEY = 'retention-prune-last-at';
 // Bound in-flight DB queries/explains per subject (across all tokens) so one principal can never
 // saturate the shared 5-connection Hyperdrive origin pool.
 // 45s TTL strictly exceeds max DB connect (5s) + statement timeout (30s) + driver teardown (2s) = 37s.
@@ -834,14 +833,13 @@ export class TokenLedgerDO extends DurableObject<Env> {
     }
     const now = Date.now();
     const pruneResult = this.#outbox.pruneIfDue(now);
-    const lastPrunedAt = this.ctx.storage.kv.get<number>(RETENTION_PRUNE_LAST_AT_KEY) ?? 0;
-    // Gate 30-day token and rate-window retention cleanup hourly so frequent 2s audit relay alarms
-    // triggered by query traffic do not scan expired tokens on every tick.
-    if (now - lastPrunedAt >= AUDIT_PRUNE_INTERVAL_MS) {
+    // Reuse the outbox's hourly prune gate so frequent 2s audit relay alarms triggered by query
+    // traffic do not scan expired tokens and rate windows on every tick.
+    if (pruneResult.due) {
       const pruneBefore = now - TOKEN_RETENTION_MS;
       this.ctx.storage.transactionSync(() => {
-        // Remove coverage watermarks as soon as a token is expired or revoked, and atomically when
-        // pruning expired token rows so watermark keys never outlive their token lifecycle.
+        // Periodically clean up coverage watermarks of expired tokens alongside 30-day row
+        // retention so watermark keys never outlive their token lifecycle.
         const staleWatermarks = this.#db
           .select({ tokenId: schema.readProxyToken.tokenId })
           .from(schema.readProxyToken)
@@ -862,7 +860,6 @@ export class TokenLedgerDO extends DurableObject<Env> {
           .delete(schema.tokenRateWindow)
           .where(lte(schema.tokenRateWindow.windowStartMs, now - RATE_WINDOW_RETENTION_MS))
           .run();
-        this.ctx.storage.kv.put(RETENTION_PRUNE_LAST_AT_KEY, now);
       });
     }
 

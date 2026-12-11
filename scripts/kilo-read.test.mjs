@@ -79,7 +79,8 @@ test('saveToken validates format, writes atomic mode 0600, isolates prod/local, 
     assert.throws(() => saveToken('not-a-valid-token'));
     const prodTok = `kilo_irp_db_${'A'.repeat(43)}`;
     const localTok = `kilo_irp_db_${'B'.repeat(43)}`;
-    const saved = saveToken(prodTok, { service: 'db' });
+    const { file: saved, service } = saveToken(prodTok, { service: 'db' });
+    assert.equal(service, 'db');
     assert.equal(readFileSync(saved, 'utf8').trim(), prodTok);
     assert.equal(statSync(saved).mode & 0o777, 0o600);
     assert.equal(resolveToken({ service: 'db', env: {} }), prodTok);
@@ -193,7 +194,7 @@ test('refuses a token of another service from env, file, or login', () => {
     );
     // Login refuses to store a db token as the axiom token.
     assert.throws(() => saveToken(dbTok, { service: 'axiom' }), /holds a "db" token/);
-    const saved = saveToken(axiomTok, { service: 'axiom' });
+    const { file: saved } = saveToken(axiomTok, { service: 'axiom' });
     assert.equal(resolveToken({ service: 'axiom', env: {} }), axiomTok);
     // A stored file that was swapped to another service's token is refused on read.
     writeFileSync(saved, `${dbTok}\n`, { mode: 0o600 });
@@ -368,6 +369,17 @@ test('parseCliArgs rejects unsupported flags and distinguishes an explicit empty
   assert.throws(() => parseCliArgs(['apl', 'x', '--param', '']), /Unknown option: --param/);
   assert.throws(() => parseCliArgs(['ae', 'x', '--param', '1']), /Unknown option: --param/);
   assert.throws(() => parseCliArgs(['sql', 'x', '--bogus']), /Unknown option: --bogus/);
+  assert.throws(
+    () => parseCliArgs(['sql', 'SELECT 1', '--constructor=x']),
+    /Unknown option: --constructor/
+  );
+  assert.throws(
+    () => parseCliArgs(['sql', 'SELECT 1', '--toString', 'x']),
+    /Unknown option: --toString/
+  );
+  assert.deepEqual(parseCliArgs(['sql', '--trace=recent\nSELECT 1']).opts.positional, [
+    '--trace=recent\nSELECT 1',
+  ]);
   assert.deepEqual(parseCliArgs(['sql', 'SELECT $1::int AS n', '--param', '']).opts.params, ['']);
   assert.equal(parseCliArgs(['explain', 'SELECT 1', '--json']).opts.format, 'json');
   assert.equal(parseCliArgs(['r2', 'ls', 'bucket', '--json']).opts.format, 'json');
@@ -379,7 +391,10 @@ test('saveToken infers the service from the token prefix and rejects unrecognize
   process.env.XDG_CONFIG_HOME = dir;
   try {
     const axiomTok = tokenFor('axiom');
-    assert.equal(saveToken(axiomTok), join(dir, 'kilo-read', 'token-axiom'));
+    assert.deepEqual(saveToken(axiomTok), {
+      file: join(dir, 'kilo-read', 'token-axiom'),
+      service: 'axiom',
+    });
     assert.equal(resolveToken({ service: 'axiom', env: {} }), axiomTok);
     assert.throws(() => saveToken('not-a-token'), /kilo_irp_<service>/);
     assert.throws(() => saveToken(tokenFor('db'), { service: 'axiom' }), /holds a "db" token/);

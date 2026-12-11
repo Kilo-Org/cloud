@@ -73,7 +73,6 @@ const SENTRY_SHORT_ID = /^-[A-Z0-9_-]{0,99}-[A-Z0-9]{1,24}$/;
 function parseSentryArgs(args, defaultOrigin) {
   const { values, positionals, origin } = parseCommandArgs(args, defaultOrigin, {
     options: SENTRY_OPTIONS,
-    rejectDuplicates: true,
     isPositionalToken: token => SENTRY_SHORT_ID.test(token),
   });
   const [input, ...ids] = positionals;

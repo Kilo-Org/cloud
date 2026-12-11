@@ -107,7 +107,7 @@ test('Sentry table output sanitizes project names and shows a next-page cursor w
   setEnv(t, 'XDG_CONFIG_HOME', directory);
   setEnv(t, 'KILO_READ_SENTRY_TOKEN', undefined);
   assert.equal(
-    saveToken(TOKEN, { service: 'sentry' }),
+    saveToken(TOKEN, { service: 'sentry' }).file,
     join(directory, 'kilo-read', 'token-sentry')
   );
   const cli = proxy({

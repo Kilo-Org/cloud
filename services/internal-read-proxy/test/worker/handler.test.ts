@@ -1548,8 +1548,9 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(mintRes.status).toBe(201);
     const minted = (await mintRes.json()) as { status: 'minted'; token: string };
 
-    const wrapOldLedger = (failAudit: boolean) => {
+    const wrapOldLedger = (mode: 'ok' | 'fail_audit' | 'revoke_after_fallback') => {
       const recordedTypes: string[] = [];
+      let confirmCalls = 0;
       const wrappedEnv = {
         ...testEnv,
         AUDIT_DO: {
@@ -1561,7 +1562,10 @@ describe('internal-read-proxy HTTP handler', () => {
               get(target, prop, receiver) {
                 if (prop === 'record') {
                   return async (shard: 0 | 1 | 2 | 3, event: Parameters<typeof real.record>[1]) => {
-                    if (failAudit && event.type === 'ai.kilo.internal_read_proxy.query.admitted') {
+                    if (
+                      mode === 'fail_audit' &&
+                      event.type === 'ai.kilo.internal_read_proxy.query.admitted'
+                    ) {
                       throw new Error('audit shard unavailable');
                     }
                     const out = await target.record(shard, event);
@@ -1583,7 +1587,13 @@ describe('internal-read-proxy HTTP handler', () => {
               get(target, prop, receiver) {
                 if (prop === 'confirmDispatch') {
                   // Simulate an older DO build that ignores `admittedEvent` and omits `admittedRecorded`.
-                  return async () => ({ status: 'ok' as const });
+                  return async () => {
+                    confirmCalls += 1;
+                    if (mode === 'revoke_after_fallback' && confirmCalls > 1) {
+                      return { status: 'unauthorized' as const };
+                    }
+                    return { status: 'ok' as const };
+                  };
                 }
                 return Reflect.get(target, prop, receiver);
               },
@@ -1603,8 +1613,8 @@ describe('internal-read-proxy HTTP handler', () => {
       durationMs: 1,
     }));
 
-    // 1. Old ledger + healthy AuditDO: falls back to AuditDO for `query.admitted`, then executes.
-    const okCase = wrapOldLedger(false);
+    // 1. Old ledger + healthy AuditDO: falls back to AuditDO for `query.admitted`, reconfirms, then executes.
+    const okCase = wrapOldLedger('ok');
     const ctxOk = createExecutionContext();
     const resOk = await handleRequest(
       new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
@@ -1628,7 +1638,7 @@ describe('internal-read-proxy HTTP handler', () => {
     ]);
 
     // 2. Old ledger + failing AuditDO: fails closed with 503 without executing the query.
-    const failCase = wrapOldLedger(true);
+    const failCase = wrapOldLedger('fail_audit');
     const ctxFail = createExecutionContext();
     const resFail = await handleRequest(
       new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
@@ -1645,6 +1655,26 @@ describe('internal-read-proxy HTTP handler', () => {
     );
     await waitOnExecutionContext(ctxFail);
     expect(resFail.status).toBe(503);
+    expect(executeQuery).toHaveBeenCalledTimes(1);
+
+    // 3. Old ledger + revocation landing during fallback AuditDO write: aborts with 401 before execution.
+    const revokedCase = wrapOldLedger('revoke_after_fallback');
+    const ctxRevoked = createExecutionContext();
+    const resRevoked = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${minted.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1', maxRows: 10, timeoutMs: 5_000 }),
+      }),
+      revokedCase.wrappedEnv,
+      ctxRevoked,
+      { authDeps: () => authDeps, executeQuery }
+    );
+    await waitOnExecutionContext(ctxRevoked);
+    expect(resRevoked.status).toBe(401);
     expect(executeQuery).toHaveBeenCalledTimes(1);
   });
 

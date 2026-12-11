@@ -56,7 +56,7 @@ test('ae uses its saved token and the shared safe CSV and table formatters', asy
   setEnv(t, TOKEN_ENV, undefined);
   setEnv(t, 'XDG_CONFIG_HOME', configDir);
   assert.equal(
-    basename(saveToken(TOKEN, { service: 'analytics-engine' })),
+    basename(saveToken(TOKEN, { service: 'analytics-engine' }).file),
     'token-analytics-engine'
   );
   const fetchImpl = async (_url, init) => {

@@ -10,34 +10,20 @@
  * `--param ""` (explicit empty string) distinct from a missing value.
  */
 
-export function integerOption(raw, name, bounds, maxArg) {
-  let value = raw;
-  let optName = name;
-  let min;
-  let max;
-  if (bounds !== null && typeof bounds === 'object') {
-    min = bounds.min;
-    max = bounds.max;
-  } else {
-    // Legacy `(name, value, min, max)` call form.
-    optName = raw;
-    value = name;
-    min = bounds;
-    max = maxArg;
-  }
+export function integerOption(value, name, { min, max }) {
   const parsed = /^\d+$/.test(value) ? Number(value) : NaN;
   if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
-    throw new Error(`--${optName} must be an integer from ${min} to ${max}.`);
+    throw new Error(`--${name} must be an integer from ${min} to ${max}.`);
   }
   return parsed;
 }
 
-export function formatOption(values, defaultFormat = 'table') {
+export function formatOption(values) {
   const selected = ['json', 'csv', 'table'].filter(name => values[name]);
   if (selected.length > 1) {
     throw new Error('--json, --csv, and --table cannot be used together.');
   }
-  return selected[0] ?? defaultFormat;
+  return selected[0] ?? 'table';
 }
 
 const LONG_NAME_RE = /^[A-Za-z][\w-]*$/;
@@ -48,8 +34,7 @@ const FLAG_TOKEN_RE = /^--?[A-Za-z][\w-]*$/;
  * `{ type: 'string' | 'boolean', short?: string, multiple?: boolean }`.
  * Supports `--flag val`, `--flag=val`, short flags (`-p val`, `-p=val`), and
  * `--` end-of-options. Unknown flag-like tokens are rejected, except tokens
- * `spec.isPositionalToken` accepts. When `spec.rejectDuplicates` is true (or
- * an option sets it), repeated non-`multiple` flags are rejected.
+ * `spec.isPositionalToken` accepts. Repeated non-`multiple` flags are rejected.
  * Returns `{ values, positionals, origin }`.
  */
 export function parseCommandArgs(args, defaultOrigin, spec = {}) {
@@ -65,8 +50,7 @@ export function parseCommandArgs(args, defaultOrigin, spec = {}) {
 
   const assign = (name, value) => {
     const option = options[name];
-    const rejectDuplicates = option.rejectDuplicates ?? spec.rejectDuplicates ?? false;
-    if (seen.has(name) && !option.multiple && rejectDuplicates) {
+    if (seen.has(name) && !option.multiple) {
       throw new Error(`Duplicate option: --${name}`);
     }
     seen.add(name);
@@ -87,7 +71,7 @@ export function parseCommandArgs(args, defaultOrigin, spec = {}) {
       endOfOptions = true;
       continue;
     }
-    if (token.startsWith('--')) {
+    if (token.startsWith('--') && !token.includes('\n') && !token.includes('\r')) {
       const eq = token.indexOf('=');
       const name = eq === -1 ? token.slice(2) : token.slice(2, eq);
       if (!LONG_NAME_RE.test(name)) {
@@ -95,7 +79,7 @@ export function parseCommandArgs(args, defaultOrigin, spec = {}) {
         positionals.push(token);
         continue;
       }
-      const option = options[name];
+      const option = Object.hasOwn(options, name) ? options[name] : undefined;
       if (option === undefined) {
         if (spec.isPositionalToken?.(token)) {
           positionals.push(token);
@@ -179,6 +163,5 @@ export function parseQueryArgs(args, defaultOrigin, extraSpec = {}) {
   return parseCommandArgs(args, defaultOrigin, {
     ...extraSpec,
     options,
-    rejectDuplicates: extraSpec.rejectDuplicates ?? true,
   });
 }

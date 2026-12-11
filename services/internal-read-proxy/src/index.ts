@@ -615,13 +615,28 @@ export async function handleRequest(
       }
       if (dispatchCheck.status !== 'ok') return { kind: 'revoked' };
       // Mixed-version rolling deploy guard: an older TokenLedgerDO ignores `admittedEvent` and
-      // omits `admittedRecorded`, so fall back to `AuditDO.record` fail-closed before dispatching.
+      // omits `admittedRecorded`, so fall back to `AuditDO.record` fail-closed and reconfirm
+      // dispatch afterwards so a revocation during the fallback wait still aborts execution.
       if (dispatchCheck.admittedRecorded !== true) {
         try {
           await auditDo.record(shard, admittedEvent);
         } catch {
           return { kind: 'unavailable', requestAttributes };
         }
+        let reconfirm: { status: 'ok'; admittedRecorded?: true } | { status: 'unauthorized' };
+        try {
+          reconfirm = await ledger.confirmDispatch({
+            tokenId: authToken.tokenId,
+            subject: authToken.subject,
+            service,
+            leaseId: lease.leaseId,
+            permissionGeneration: authToken.permissionGeneration,
+            ...(nowMs === undefined ? {} : { nowMs }),
+          });
+        } catch {
+          return { kind: 'unavailable', requestAttributes };
+        }
+        if (reconfirm.status !== 'ok') return { kind: 'revoked' };
       }
       const hardDeadlineMs = lease.expiresAtMs - 2_000;
       if (hardDeadlineMs - Date.now() <= 1_000) {

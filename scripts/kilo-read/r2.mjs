@@ -85,7 +85,6 @@ const R2_COMMANDS = {
     parseArgs(args, defaultOrigin) {
       const { values, positionals, origin } = parseCommandArgs(args, defaultOrigin, {
         options: R2_OPTIONS,
-        rejectDuplicates: true,
       });
       const [operation, bucket, key] = positionals;
       if (!Object.hasOwn(OPERATIONS, operation)) {

@@ -74,14 +74,14 @@ export class AuditOutbox {
     return row !== undefined;
   }
 
-  pruneIfDue(nowMs: number): { moreToPruneNow: boolean } {
+  pruneIfDue(nowMs: number): { due: boolean; moreToPruneNow: boolean } {
     const last = this.#db
       .select({ prunedAt: auditPrune.prunedAt })
       .from(auditPrune)
       .where(eq(auditPrune.id, 1))
       .get();
     if (last !== undefined && nowMs - last.prunedAt < AUDIT_PRUNE_INTERVAL_MS) {
-      return { moreToPruneNow: false };
+      return { due: false, moreToPruneNow: false };
     }
     const wm = this.#watermark();
     const cutoff = nowMs - AUDIT_RETENTION_MS;
@@ -110,7 +110,7 @@ export class AuditOutbox {
         .onConflictDoUpdate({ target: auditPrune.id, set: { prunedAt: nowMs } })
         .run();
     }
-    return { moreToPruneNow: hitBatchCap };
+    return { due: true, moreToPruneNow: hitBatchCap };
   }
 
   #watermark(): number {

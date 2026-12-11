@@ -169,7 +169,7 @@ export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = pr
   return '';
 }
 
-function storeToken(token, { service, origin = DEFAULT_ORIGIN } = {}) {
+export function saveToken(token, { service, origin = DEFAULT_ORIGIN } = {}) {
   const trimmedToken = token.trim();
   let safeService = service;
   if (safeService === undefined) {
@@ -218,10 +218,6 @@ function storeToken(token, { service, origin = DEFAULT_ORIGIN } = {}) {
   closeSync(fd);
   renameSync(tmpFile, file);
   return { file, service: safeService };
-}
-
-export function saveToken(token, options) {
-  return storeToken(token, options).file;
 }
 /**
  * Warns that a set environment variable currently overrides the saved token file.
@@ -347,7 +343,6 @@ function baseOpts(origin, values) {
 function parseLoginArgs(args, defaultOrigin) {
   const { values, positionals, origin } = parseCommandArgs(args, defaultOrigin, {
     options: { service: { type: 'string' }, origin: { type: 'string' } },
-    rejectDuplicates: true,
   });
   if (positionals.length > 0) throw new Error('login takes no positional arguments.');
   return baseOpts(origin, values);
@@ -478,7 +473,7 @@ async function runLogin(opts) {
         : `Paste internal-read-proxy token (${opts.service}, hidden): `
     );
   }
-  const { file, service } = storeToken(token, { service: opts.service, origin });
+  const { file, service } = saveToken(token, { service: opts.service, origin });
   process.stderr.write(`Saved ${service} token for ${origin} to ${file} (mode 0600).\n`);
   warnTokenEnvShadow(service, scope);
 }

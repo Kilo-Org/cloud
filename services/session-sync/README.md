@@ -1423,16 +1423,18 @@ the shared engineering vault.
 source never falls back to the legacy bindings.
 The Hyperdrive configuration connects as `session_sync_reader`, a read-only role with
 column grants on only the account, device-session, and membership columns that exchange reads.
-It also needs `GRANT SELECT ON public.organization_local_session_sync_policy TO
-session_sync_reader;`. The view exposes only `organization_id` and the effective `policy`, never
-`organizations.settings`; without the grant every gated organization write answers 503.
+It also reads `public.organization_local_session_sync_policy`, which exposes only
+`organization_id` and the effective `policy`, never `organizations.settings`. Migration 0469
+creates the view and grants `session_sync_reader` SELECT on it in the same transaction, so the Worker never sees the view without access. A database whose reader
+role has another name needs that grant applied by hand; without it every gated organization write
+answers 503.
 
 Roll out the organization local sync policy in this order, so the dashboard never offers a
 protection the Worker does not enforce:
 
-1. Run the database migration that creates the view, then apply the grant above.
-2. Deploy this Worker and confirm that an organization local write still succeeds (the view
-   answers `allow`) and that no `organization_session_sync_policy_unavailable` responses appear.
+1. Merge. The production deploy runs the migrations before it deploys this Worker.
+2. Confirm that an organization local write still succeeds (the view answers `allow`) and that no
+   `organization_session_sync_policy_unavailable` responses appear.
 3. Set `ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED=true` on the web app to show the setting.
 
 Rolling back the Worker to a version without this check stops enforcing every stored `deny`

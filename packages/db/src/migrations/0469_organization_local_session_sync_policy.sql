@@ -8,3 +8,10 @@ CREATE VIEW "public"."organization_local_session_sync_policy" AS (
   FROM public.organizations
   WHERE deleted_at IS NULL
 );
+--> statement-breakpoint
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'session_sync_reader') THEN
+    GRANT SELECT ON public.organization_local_session_sync_policy TO session_sync_reader;
+  END IF;
+END $$;

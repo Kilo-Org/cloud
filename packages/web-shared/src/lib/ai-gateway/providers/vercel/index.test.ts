@@ -2134,4 +2134,59 @@ describe('shouldRouteToVercel cold-default fail-closed', () => {
       )
     ).resolves.toBe(false);
   });
+
+  it('throws GatewayRoutingConfigUnavailableError for an opted-out model with provider filter when vercelModelIdOverrides failed cold', async () => {
+    jest.resetModules();
+    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
+    const coldOverrides = createCachedFetch<ReadonlyMap<string, string>>(
+      async () => {
+        throw new Error('STS unavailable');
+      },
+      60_000,
+      new Map<string, string>(),
+      { name: 'vercelModelIdOverrides' }
+    );
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => {
+      const actual = jest.requireActual<typeof RoutingConfigModule>(
+        '@kilocode/web-shared/lib/ai-gateway/providers/routing-config'
+      );
+      return {
+        ...actual,
+        getRuntimeGatewayRoutingConfig: jest.fn(async () => ({
+          vercelOptOutModels: new Set(['meta/muse-ember-1.1']),
+        })),
+      };
+    });
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+      getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set(['meta/muse-ember-1.1'])),
+      getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => ['telnyx']),
+      getCachedVercelLanguageModelEndpointsForModel: jest.fn(async () => null),
+      getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({
+        'meta/muse-ember-1.1': { id: 'meta/muse-ember-1.1', endpoints: [] },
+      })),
+      isValidOpenRouterModelId: jest.fn(async () => true),
+      resolveOpenRouterModelAlias: jest.fn(async (id: string) => id),
+    }));
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => {
+        const actual = jest.requireActual<typeof MapModelIdToVercelModule>(
+          '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel'
+        );
+        return {
+          ...actual,
+          getVercelModelIdOverrides: coldOverrides,
+        };
+      }
+    );
+    const { shouldRouteToVercel } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel');
+    const { GatewayRoutingConfigUnavailableError } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/routing-config');
+
+    await expect(
+      shouldRouteToVercel(
+        { requestedModel: 'meta/muse-ember-1.1', boundedSpending: false },
+        async () => ({ only: ['telnyx'] })
+      )
+    ).rejects.toBeInstanceOf(GatewayRoutingConfigUnavailableError);
+  });
 });

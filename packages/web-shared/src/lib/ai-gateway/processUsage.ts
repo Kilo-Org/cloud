@@ -121,7 +121,6 @@ import {
   vercelProviderMetadataSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
-import { enqueueDailyUsageRollupRepair } from './usage-daily-rollup-repairs';
 import { recordOrganizationConsumption } from '@kilocode/web-shared/lib/kilo-pass-org/consumption';
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
 import type { UserForBalance } from '@kilocode/web-shared/lib/user/balance-types';
@@ -857,14 +856,6 @@ async function insertUsageTransaction(
       metadataFields,
       priorMicrodollarUsage
     );
-    if (coreUsageFields.cost !== 0) {
-      await enqueueDailyUsageRollupRepair(tx, {
-        usageId: coreUsageFields.id,
-        kiloUserId: coreUsageFields.kilo_user_id,
-        organizationId: coreUsageFields.organization_id,
-        createdAt: coreUsageFields.created_at,
-      });
-    }
     // A spend-watched request's usage event commits with its billing row, so a Bouncer outage
     // cannot lose the spend it reports. A PK collision rolls this back together with the usage.
     if (bouncerUsageEvent) {
@@ -1162,7 +1153,6 @@ async function insertUsageAndMetadataWithBalanceUpdate(
     metadataFields.routing_candidates
   );
   // Use a single SQL statement with CTEs to insert usage, upsert all lookup values, metadata, and update user balance in one roundtrip.
-  // The contended daily rollup is deliberately maintained after this transaction commits.
   // This ensures atomicity: microdollar_usage insert and kilocode_users.microdollars_used update happen together
   const result = await executor.execute<{
     usage_id: string;

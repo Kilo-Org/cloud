@@ -162,11 +162,6 @@
       "path": "/api/cron/coding-plans-inventory-summary",
       "requestMethod": "GET"
     },
-    "usage-daily-rollup-repairs": {
-      "schedule": "5 * * * *",
-      "path": "/api/cron/usage-daily-rollup-repairs",
-      "requestMethod": "GET"
-    },
     "db-pool-metrics": {
       "schedule": "* * * * *",
       "path": "/api/cron/db-pool-metrics",

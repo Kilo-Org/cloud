@@ -1267,6 +1267,7 @@ describe('auto routing worker', () => {
         'medium',
         'code_change',
         '1',
+        'decision',
       ],
       doubles: [expect.any(Number), 0.00000123, 0.82, 0],
     });
@@ -1562,6 +1563,7 @@ describe('auto routing worker', () => {
     });
     expect(writeDataPoint).toHaveBeenCalledWith(
       expect.objectContaining({
+        blobs: expect.arrayContaining(['classified', 'decision']),
         doubles: [0, 0, mockClassification.confidence, 1],
       })
     );
@@ -2954,6 +2956,7 @@ describe('auto routing worker', () => {
         '',
         '',
         '',
+        'decision',
       ],
       doubles: [expect.any(Number), 0.00000123, -1, 0],
     });
@@ -2976,7 +2979,7 @@ describe('auto routing worker', () => {
     // SQL queries rely on this exact layout.
     expect(writeDataPoint).toHaveBeenCalledWith({
       indexes: ['unknown'],
-      blobs: ['unknown', '', 'invalid_json', '', '', '', '', '', ''],
+      blobs: ['unknown', '', 'invalid_json', '', '', '', '', '', '', 'decision'],
       doubles: [0, 0, -1, 0],
     });
   });
@@ -3239,6 +3242,10 @@ describe('auto routing worker', () => {
     expect(summarySql).toContain("IF(blob3 = 'classified', 1, 0)");
     expect(summarySql).toContain('FROM auto_routing_classifier_metrics_v2');
     expect(summarySql).not.toContain('invalid_body');
+    for (const [, init] of mockedFetch.mock.calls) {
+      expect(init?.body).toContain("if(blob10 = 'classify_only', 0, 1) = 1");
+      expect(init?.body).not.toContain("blob10 != 'classify_only'");
+    }
   });
 
   it('returns empty analytics locally when the local Analytics Engine secret is absent', async () => {

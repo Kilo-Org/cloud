@@ -417,4 +417,35 @@ describe('createCachedFetch', () => {
 
     await expect(readCachedWithSource(get)).resolves.toEqual({ value: '', coldDefault: false });
   });
+
+  test('reports coldDefault: true on every concurrent caller sharing a failing cold refresh', async () => {
+    const clock = createClock(0);
+    const pending = Promise.withResolvers<string>();
+    const fetcher = jest
+      .fn<() => Promise<string>>()
+      .mockImplementationOnce(() => pending.promise)
+      .mockResolvedValueOnce('recovered');
+    const get = createCachedFetch(fetcher, 60_000, 'default', {
+      name: 'concurrent-cold-test',
+      now: clock.now,
+    });
+
+    const first = readCachedWithSource(get);
+    const second = readCachedWithSource(get);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    pending.reject(new Error('cold outage'));
+    const [r1, r2] = await Promise.all([first, second]);
+    expect(r1).toEqual({ value: 'default', coldDefault: true });
+    expect(r2).toEqual({ value: 'default', coldDefault: true });
+
+    // A later recovery does not mutate the already-returned snapshot objects.
+    clock.advanceBy(FAILURE_BACKOFF_MS);
+    await expect(readCachedWithSource(get)).resolves.toEqual({
+      value: 'recovered',
+      coldDefault: false,
+    });
+    expect(r1.coldDefault).toBe(true);
+    expect(r2.coldDefault).toBe(true);
+  });
 });

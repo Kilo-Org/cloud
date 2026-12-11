@@ -2198,4 +2198,59 @@ describe('applyProviderSpecificLogic cold-default fail-closed', () => {
       applyIsolated(makeInput([{ decryptedAPIKey: 'sk-byok', providerId: 'anthropic' }]))
     ).resolves.toBeUndefined();
   });
+
+  it('throws GatewayRoutingConfigUnavailableError for Kilo-paid gateway requests when byokOnlyProvidersConfig failed cold, while allowing user BYOK', async () => {
+    jest.resetModules();
+    // Module boundary test: isolate a fresh cold-default createCachedFetch instance.
+    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
+    const coldByokOnly = createCachedFetch(
+      async () => {
+        throw new Error('STS unavailable');
+      },
+      60_000,
+      { rules: [] },
+      { name: 'byokOnlyProvidersConfig' }
+    );
+    jest.doMock(
+      '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config',
+      () => ({
+        getPreferredProviderOrderConfig: jest.fn(async () => EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG),
+      })
+    );
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+      getByokOnlyProvidersConfig: coldByokOnly,
+    }));
+    const { applyProviderSpecificLogic: applyIsolated } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic');
+    const { GatewayRoutingConfigUnavailableError } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/routing-config');
+
+    const makeInput = (userByok: BYOKResult[] | null) => ({
+      provider: OPENROUTER,
+      requestedModel: 'anthropic/claude-opus-5.5',
+      requestToMutate: {
+        kind: 'chat_completions' as const,
+        body: {
+          model: 'anthropic/claude-opus-5.5',
+          messages: [{ role: 'user', content: 'hi' }],
+        },
+      } as GatewayRequest,
+      extraHeaders: {},
+      userByok,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+
+    await expect(applyIsolated(makeInput(null))).rejects.toBeInstanceOf(
+      GatewayRoutingConfigUnavailableError
+    );
+    await expect(
+      applyIsolated(makeInput([{ decryptedAPIKey: 'sk-byok', providerId: 'anthropic' }]))
+    ).resolves.toBeUndefined();
+  });
 });

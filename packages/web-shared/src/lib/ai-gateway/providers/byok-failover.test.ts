@@ -986,4 +986,27 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     expect(result.failoverAttempts).toBeNull();
     expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
   });
+
+  it('preserves the last invoked route status in failover telemetry when a later lazy Kilo failover throws cold-config 503', async () => {
+    answerAfter(100, upstreamJsonFailure(429, { error: { code: 'rate_limit' } }));
+    answerAfter(150, upstreamJsonFailure(500, { error: { code: 'server_error' } }));
+    const failover = jest.fn(async () => {
+      throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
+    });
+
+    const result = await sendUpstreamAttemptWithByokFailover(input(route('primary-key')), [
+      async () => route('second-key', 'anthropic'),
+      failover,
+    ]);
+
+    expect(result.attempt.type).toBe('error');
+    if (result.attempt.type === 'error') {
+      expect(result.attempt.response.status).toBe(503);
+    }
+    const attempts = await failoverAttemptsOf(result);
+    expect(attempts.map(a => ({ status: a.status, code: a.error_code }))).toEqual([
+      { status: 429, code: 'rate_limit' },
+      { status: 500, code: 'server_error' },
+    ]);
+  });
 });

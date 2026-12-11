@@ -129,6 +129,7 @@ export async function sendUpstreamAttemptWithByokFailover(
   });
   let attemptDurationMs = Math.round(performance.now() - attemptStartedAt);
   let stopReason: ByokFailoverAttempt['stop_reason'];
+  let recordedAttempt: SendUpstreamAttemptResult | null = null;
   for (;;) {
     if (attempt.type === 'unknown-gateway-model') {
       stopReason = 'model-unavailable';
@@ -152,6 +153,9 @@ export async function sendUpstreamAttemptWithByokFailover(
       next = await firstUsable(remainingRoutes);
     } catch (error) {
       if (error instanceof GatewayRoutingConfigUnavailableError) {
+        // Keep the last invoked attempt for failover telemetry so earlier pending attempts do not
+        // misattribute this synthetic 503 to the previous upstream route.
+        recordedAttempt = attempt;
         attempt = {
           type: 'error',
           response: temporarilyUnavailableResponse(),
@@ -199,14 +203,15 @@ export async function sendUpstreamAttemptWithByokFailover(
   if (pending.length === 0) {
     return { attempt, providerContext, request, failoverAttempts: null };
   }
-  const failed = failedResponse(attempt);
+  const telemetryAttempt = recordedAttempt ?? attempt;
+  const failed = failedResponse(telemetryAttempt);
   pending.push({
     ...attemptRoute(providerContext),
-    status: attemptStatus(attempt),
+    status: attemptStatus(telemetryAttempt),
     // The client still reads the failure, so the code comes from a copy.
     errorCode: failed ? readErrorCode(failed.clone()) : Promise.resolve(undefined),
     duration_ms: attemptDurationMs,
-    ...(failed || attempt.type === 'unknown-gateway-model'
+    ...(failed || telemetryAttempt.type === 'unknown-gateway-model'
       ? { outcome: 'failed' as const, stop_reason: stopReason ?? 'no-keys-left' }
       : { outcome: 'served' as const }),
   });

@@ -2,6 +2,7 @@ import {
   assistantErrorDetail,
   assistantReportsNoActionableOutput,
 } from '../../src/shared/assistant-failure.js';
+import { isBitbucketCodeReviewSummaryBody } from '../../src/shared/bitbucket-review-summary.js';
 import type { BitbucketReviewTarget } from '../../src/shared/bitbucket-review-target.js';
 import { GITHUB_REVIEW_TOOL_PERMISSION_KEY } from '../../src/shared/github-review-target.js';
 import {
@@ -323,9 +324,6 @@ function projectPathOf(project: string): string {
 /** The shell tools Kilo uses for a direct command, by native harness version. */
 const BITBUCKET_PUBLICATION_SHELL_TOOLS = new Set(['bash', 'shell']);
 
-/** The heading every Bitbucket summary body starts with. */
-const BITBUCKET_SUMMARY_HEADING = '## Code Review Summary';
-
 /**
  * The scratch JSON path the Bitbucket review cue hands the agent. The skill
  * requires the summary write to use that exact path, so a write that names
@@ -356,16 +354,17 @@ export function classifyBitbucketPublicationToolPart(
   if (write === null) return null;
   // The same create command publishes an inline finding when its JSON carries
   // an `inline` target. Only the CLI's own response proves which comment the
-  // provider stored, and the web verifier applies the same rule.
+  // provider stored, and the body rule comes from the same shared module the
+  // CLI and the web verifier use.
   if (write === 'create' && !isBitbucketSummaryResponse(tool.output)) return null;
   return { kind: 'verified-bitbucket' };
 }
 
 /**
  * A created Bitbucket comment is the review summary only when the provider
- * response carries it as a top-level comment whose body starts with the summary
- * heading. An inline finding, a reply, a missing response or one the wrapper
- * cannot parse keeps no signal.
+ * response carries it as a top-level comment whose body is a Code Review
+ * Summary (heading or legacy marker, from the shared rule). An inline finding, a
+ * reply, a missing response or one the wrapper cannot parse keeps no signal.
  */
 function isBitbucketSummaryResponse(output: string | undefined): boolean {
   if (output === undefined) return false;
@@ -380,7 +379,7 @@ function isBitbucketSummaryResponse(output: string | undefined): boolean {
   if (parsed.parent !== undefined && parsed.parent !== null) return false;
   const content = parsed.content;
   if (!isRecord(content) || typeof content.raw !== 'string') return false;
-  return content.raw.trimStart().startsWith(BITBUCKET_SUMMARY_HEADING);
+  return isBitbucketCodeReviewSummaryBody(content.raw);
 }
 
 /**

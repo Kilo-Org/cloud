@@ -985,6 +985,9 @@ export function createTurnManager(deps: TurnManagerDeps) {
     // A delivery retry (spec §12) repeats the same messageId; it must not
     // double-count or be dispatched again.
     if (turn.prompts.some(entry => entry.payload.messageId === payload.messageId)) return;
+    // This new prompt owns the turn now. A Bitbucket recovery prompt's failure
+    // policy ends here, so a later failure fails the review normally.
+    turn.publication?.releaseRecoveryOwnership();
     // The session drain is level-triggered and would wait for this new work.
     // Stop the old finalization instead, so the new prompt drives its own turn.
     turn.completion?.invalidate();

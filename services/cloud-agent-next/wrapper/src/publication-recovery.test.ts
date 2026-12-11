@@ -224,6 +224,20 @@ describe('Bitbucket publication classification', () => {
     ).toBeNull();
   });
 
+  it('accepts a create whose response carries the legacy summary marker', () => {
+    const legacy = JSON.stringify({
+      id: 506,
+      content: { raw: 'Older review summary\n<!-- kilo-review:bitbucket:pr:42 -->' },
+      user: { kind: 'workspace_access_token' },
+    });
+    expect(
+      classifyBitbucketPublicationToolPart(
+        shellTool(`bb comments create 42 --input - < ${SCRATCH}`, 0, legacy),
+        TARGET
+      )
+    ).toEqual({ kind: 'verified-bitbucket' });
+  });
+
   it.each([
     ['no output', undefined],
     ['unparseable output', 'not json'],

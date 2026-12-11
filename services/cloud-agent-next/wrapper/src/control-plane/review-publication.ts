@@ -48,6 +48,8 @@ export function createReviewPublication(input: {
   /** A provider that posts its own summary, so the wrapper can classify the write itself. */
   const directTarget = gitlabTarget !== undefined || bitbucketTarget !== undefined;
   let state: 'unused' | 'submitted' | 'running' | 'spent' | 'abandoned' = 'unused';
+  /** A newer accepted prompt owns the turn, so a recovery failure no longer settles it. */
+  let recoverySuperseded = false;
   let signal: PublicationRecoverySignal | null = null;
   let failure: unknown;
   let unverifiedWarned = false;
@@ -244,15 +246,26 @@ export function createReviewPublication(input: {
       abort.abort();
     },
     /**
+     * Ends the recovery prompt's ownership of this turn. A newly accepted prompt
+     * runs on the same live turn, so a failure after it must fail the review
+     * normally rather than keep the earlier completion. A prompt accepted before
+     * any recovery was prompted does not end anything.
+     */
+    releaseRecoveryOwnership(): void {
+      if (state !== 'unused') recoverySuperseded = true;
+    },
+    /**
      * Whether the current turn is the Bitbucket recovery prompt rather than the
      * review's own turn. The review's turn completed before that prompt was
      * submitted, so its failure must not fail the completed review. `spent` is
      * the recovery turn's own close, which decides before the seal, and
-     * `abandoned` is a recovery submission that could not be completed.
+     * `abandoned` is a recovery submission that could not be completed. A newer
+     * accepted prompt releases the ownership in memory.
      */
     bitbucketRecoveryOwnsTurn(): boolean {
       return (
         bitbucketTarget !== undefined &&
+        !recoverySuperseded &&
         (state === 'submitted' || state === 'running' || state === 'spent' || state === 'abandoned')
       );
     },

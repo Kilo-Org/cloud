@@ -5243,14 +5243,60 @@ describe('Bitbucket review publication recovery', () => {
     expect(bitbucketWarnings(h.frames)).toEqual([]);
   });
 
+  it('fails a follow-up prompt accepted after the recovery prompt', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    const client = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(client.prompts).toHaveLength(2);
+    // The recovery turn closes but its completion drain never confirms, so the
+    // live turn is spent while a later prompt is accepted.
+    client.setAutomaticDrainMarker(false);
+    client.setDrainImpl(() => new Promise(() => undefined));
+    h.setExecutionTree(KILO_SESSION, []);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+    h.manager.observeKiloEvent(
+      kiloEvent('session.error', {
+        sessionID: KILO_SESSION,
+        error: {
+          name: 'APIError',
+          data: { statusCode: 503, message: 'Assistant service is unavailable' },
+        },
+      })
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed' }]);
+    expect(bitbucketWarnings(h.frames)).toEqual([]);
+  });
+
   it('keeps the nudge when the summary write targets another pull request', async () => {
     const h = createHarness();
     const spec = bitbucketReviewSpec();
     h.registerRoute(spec);
     h.manager.submit(SESSION_ID, promptPayload('m1'));
     await settle();
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
     h.manager.observeActivity(
-      bitbucketPost(`bb comments create 43 --input - < ${SCRATCH}`, 0, runtimeKey(spec))
+      bitbucketPost(
+        `bb comments create 43 --input - < ${SCRATCH}`,
+        0,
+        runtimeKey(spec),
+        SUMMARY_RESPONSE
+      )
     );
     h.manager.observeKiloEvent(completedKiloTurn());
     await settle();

@@ -4,8 +4,8 @@ import type { AuditEvent } from './audit';
 /**
  * Shared contracts for `services/internal-read-proxy`: a standalone Cloudflare Worker that issues
  * short-lived, per-service read-only tokens to eligible Kilo admins and proxies read-only queries
- * (starting with `db` over a caching-disabled Hyperdrive read-replica binding, extensible to
- * `axiom`, `posthog`, `datalake`).
+ * (`db` over a caching-disabled Hyperdrive read-replica binding, then `axiom`, `sentry`, `r2`, and
+ * `analytics-engine` through read-only upstream credentials).
  */
 
 export const INTERNAL_READ_PROXY_AUDIENCE = 'internal-read-proxy' as const;
@@ -27,9 +27,54 @@ export const STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ = {
 
 export const INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE = 'internal-read-proxy:staff.manage' as const;
 
-export const INTERNAL_READ_PROXY_SERVICES = ['db'] as const;
+/**
+ * Every service the contracts, ledgers, audit streams, and token format know. Ledger, audit, and
+ * revocation paths cover all of them, so disabling a service never strands its live tokens.
+ */
+export const INTERNAL_READ_PROXY_KNOWN_SERVICES = [
+  'db',
+  'axiom',
+  'sentry',
+  'r2',
+  'analytics-engine',
+] as const;
+export type InternalReadProxyKnownService = (typeof INTERNAL_READ_PROXY_KNOWN_SERVICES)[number];
+export const InternalReadProxyKnownServiceSchema = z.enum(INTERNAL_READ_PROXY_KNOWN_SERVICES);
+
+/** Services that can mint tokens and serve data-plane routes; each service PR adds one entry. */
+export const INTERNAL_READ_PROXY_SERVICES = [
+  'db',
+] as const satisfies readonly InternalReadProxyKnownService[];
 export type InternalReadProxyService = (typeof INTERNAL_READ_PROXY_SERVICES)[number];
 export const InternalReadProxyServiceSchema = z.enum(INTERNAL_READ_PROXY_SERVICES);
+
+export function isInternalReadProxyServiceEnabled(
+  service: InternalReadProxyKnownService
+): service is InternalReadProxyService {
+  return InternalReadProxyServiceSchema.safeParse(service).success;
+}
+
+export const INTERNAL_READ_PROXY_SERVICE_LABELS: Readonly<
+  Record<InternalReadProxyKnownService, string>
+> = {
+  db: 'Database (Read Replica)',
+  axiom: 'Axiom (Logs)',
+  sentry: 'Sentry (Issues & Events)',
+  r2: 'Cloudflare R2 (Objects)',
+  'analytics-engine': 'Analytics Engine (SQL)',
+};
+
+/** The read-only operations each service exposes; audit events must name one of its own. */
+export const INTERNAL_READ_PROXY_OPERATIONS = {
+  db: ['query', 'explain'],
+  axiom: ['apl'],
+  sentry: ['projects.list', 'issues.list', 'issue.get', 'issue.events', 'event.get'],
+  r2: ['list', 'head', 'get'],
+  'analytics-engine': ['sql'],
+} as const satisfies Record<InternalReadProxyKnownService, readonly string[]>;
+export type InternalReadProxyOperation<
+  S extends InternalReadProxyKnownService = InternalReadProxyKnownService,
+> = (typeof INTERNAL_READ_PROXY_OPERATIONS)[S][number];
 
 export const INTERNAL_READ_PROXY_TTL_DAYS = [1, 7, 30] as const;
 export type InternalReadProxyTtlDays = (typeof INTERNAL_READ_PROXY_TTL_DAYS)[number];
@@ -48,10 +93,14 @@ export const INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES = 2_000_000;
 export const INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES = 64 * 1024;
 export const INTERNAL_READ_PROXY_SQL_MAX_BYTES = 32 * 1024;
 export const INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS = 512;
+export const INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS = 512;
+export const INTERNAL_READ_PROXY_MAX_RESULT_ROWS = 1_000;
 
 export const INTERNAL_READ_PROXY_TOKEN_PREFIX = 'kilo_irp_';
 /** `kilo_irp_<service>_<43 base64url chars from 32 random bytes>`. */
-export const INTERNAL_READ_PROXY_TOKEN_PATTERN = /^kilo_irp_(db)_[A-Za-z0-9_-]{43}$/;
+export const INTERNAL_READ_PROXY_TOKEN_PATTERN = new RegExp(
+  `^kilo_irp_(${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')})_[A-Za-z0-9_-]{43}$`
+);
 
 export const INTERNAL_READ_PROXY_PATHS = {
   tokensMint: '/v1/internal/tokens/mint',
@@ -76,26 +125,31 @@ const TokenNameSchema = z
 export const InternalReadProxyTokenIdSchema = z.uuid();
 export const InternalReadProxyGenerationSchema = z.number().int().nonnegative();
 
+/** The Worker refuses a known service that is not enabled with `forbidden: service_not_enabled`. */
 export const InternalReadProxyMintRequestSchema = z.strictObject({
-  service: InternalReadProxyServiceSchema,
+  service: InternalReadProxyKnownServiceSchema,
   name: TokenNameSchema,
   ttlDays: InternalReadProxyTtlDaysSchema.default(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS),
   permissionGeneration: InternalReadProxyGenerationSchema,
 });
 export type InternalReadProxyMintRequest = z.infer<typeof InternalReadProxyMintRequestSchema>;
 
+/** Omitting `service` lists the caller's tokens across every known service. */
 export const InternalReadProxyListRequestSchema = z.strictObject({
-  service: InternalReadProxyServiceSchema.optional(),
+  service: InternalReadProxyKnownServiceSchema.optional(),
 });
 export type InternalReadProxyListRequest = z.infer<typeof InternalReadProxyListRequestSchema>;
 
+/** Omitting `service` searches every known service's ledger for `tokenId`. */
 export const InternalReadProxyRevokeRequestSchema = z.strictObject({
   tokenId: InternalReadProxyTokenIdSchema,
+  service: InternalReadProxyKnownServiceSchema.optional(),
 });
 export type InternalReadProxyRevokeRequest = z.infer<typeof InternalReadProxyRevokeRequestSchema>;
 
+/** Omitting `service` revokes the caller's tokens across every known service. */
 export const InternalReadProxyRevokeAllRequestSchema = z.strictObject({
-  service: InternalReadProxyServiceSchema.optional(),
+  service: InternalReadProxyKnownServiceSchema.optional(),
 });
 export type InternalReadProxyRevokeAllRequest = z.infer<
   typeof InternalReadProxyRevokeAllRequestSchema
@@ -113,7 +167,7 @@ export type InternalReadProxyRevokeSubjectRequest = z.infer<
 
 export const InternalReadProxyTokenSummarySchema = z.strictObject({
   tokenId: InternalReadProxyTokenIdSchema,
-  service: InternalReadProxyServiceSchema,
+  service: InternalReadProxyKnownServiceSchema,
   name: TokenNameSchema,
   lastFour: z.string().length(4),
   createdAt: z.iso.datetime(),
@@ -207,6 +261,22 @@ export const InternalReadProxyDbColumnSchema = z.strictObject({
 
 export const INTERNAL_READ_PROXY_DB_MAX_COLUMNS = 256;
 
+/** Refusals every data-plane route can answer; status codes come from `serviceResultHttpStatus`. */
+const QueryErrorResultBranches = [
+  z.strictObject({ status: z.literal('invalid_request'), message: z.string().max(256) }),
+  z.strictObject({ status: z.literal('unauthorized') }),
+  z.strictObject({ status: z.literal('forbidden'), reason: z.string().max(128) }),
+  z.strictObject({ status: z.literal('rate_limited'), retryAfterSeconds: RetryAfterSchema }),
+  z.strictObject({
+    status: z.literal('query_error'),
+    code: z.string().max(64),
+    message: z.string().max(256),
+  }),
+  z.strictObject({ status: z.literal('timeout') }),
+  z.strictObject({ status: z.literal('response_too_large') }),
+  z.strictObject({ status: z.literal('unavailable'), retryAfterSeconds: RetryAfterSchema }),
+] as const;
+
 export const InternalReadProxyDbQueryResultSchema = z
   .discriminatedUnion('status', [
     z.strictObject({
@@ -219,18 +289,7 @@ export const InternalReadProxyDbQueryResultSchema = z
       truncated: z.boolean(),
       durationMs: z.number().int().nonnegative(),
     }),
-    z.strictObject({ status: z.literal('invalid_request'), message: z.string().max(256) }),
-    z.strictObject({ status: z.literal('unauthorized') }),
-    z.strictObject({ status: z.literal('forbidden'), reason: z.string().max(128) }),
-    z.strictObject({ status: z.literal('rate_limited'), retryAfterSeconds: RetryAfterSchema }),
-    z.strictObject({
-      status: z.literal('query_error'),
-      code: z.string().max(64),
-      message: z.string().max(256),
-    }),
-    z.strictObject({ status: z.literal('timeout') }),
-    z.strictObject({ status: z.literal('response_too_large') }),
-    z.strictObject({ status: z.literal('unavailable'), retryAfterSeconds: RetryAfterSchema }),
+    ...QueryErrorResultBranches,
   ])
   .superRefine((result, ctx) => {
     if (result.status === 'ok' && result.rowCount !== result.rows.length) {
@@ -249,22 +308,51 @@ export const InternalReadProxyDbExplainResultSchema = z.discriminatedUnion('stat
     plan: z.unknown(),
     durationMs: z.number().int().nonnegative(),
   }),
-  z.strictObject({ status: z.literal('invalid_request'), message: z.string().max(256) }),
-  z.strictObject({ status: z.literal('unauthorized') }),
-  z.strictObject({ status: z.literal('forbidden'), reason: z.string().max(128) }),
-  z.strictObject({ status: z.literal('rate_limited'), retryAfterSeconds: RetryAfterSchema }),
-  z.strictObject({
-    status: z.literal('query_error'),
-    code: z.string().max(64),
-    message: z.string().max(256),
-  }),
-  z.strictObject({ status: z.literal('timeout') }),
-  z.strictObject({ status: z.literal('response_too_large') }),
-  z.strictObject({ status: z.literal('unavailable'), retryAfterSeconds: RetryAfterSchema }),
+  ...QueryErrorResultBranches,
 ]);
 export type InternalReadProxyDbExplainResult = z.infer<
   typeof InternalReadProxyDbExplainResultSchema
 >;
+
+/**
+ * Refusals of upstream-backed services (`axiom`, `sentry`, `r2`, `analytics-engine`): every DB
+ * refusal plus `not_found` (the upstream object does not exist) and `not_configured` (the
+ * Worker holds no read credential for the service).
+ */
+export const InternalReadProxyServiceErrorSchema = z.discriminatedUnion('status', [
+  ...QueryErrorResultBranches,
+  z.strictObject({ status: z.literal('not_found') }),
+  z.strictObject({ status: z.literal('not_configured') }),
+]);
+export type InternalReadProxyServiceError = z.infer<typeof InternalReadProxyServiceErrorSchema>;
+
+export function serviceResultHttpStatus(
+  result: { status: 'ok' } | InternalReadProxyServiceError
+): number {
+  switch (result.status) {
+    case 'ok':
+      return 200;
+    case 'invalid_request':
+    case 'query_error':
+      return 400;
+    case 'unauthorized':
+      return 401;
+    case 'forbidden':
+      return 403;
+    case 'not_found':
+      return 404;
+    case 'timeout':
+      return 408;
+    case 'response_too_large':
+      return 413;
+    case 'rate_limited':
+      return 429;
+    case 'unavailable':
+    case 'not_configured':
+      return 503;
+  }
+}
+
 export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES = [
   'ai.kilo.internal_read_proxy.token.issued',
   'ai.kilo.internal_read_proxy.token.revoked',
@@ -283,13 +371,15 @@ const INTERNAL_READ_PROXY_AUDIT_TYPES: Record<string, true> = Object.fromEntries
 );
 
 export const INTERNAL_READ_PROXY_AUDIT_STREAMS = {
-  ledger: (environment: 'production' | 'development', service: InternalReadProxyService) =>
+  ledger: (environment: 'production' | 'development', service: InternalReadProxyKnownService) =>
     `internal-read-proxy:${environment}:ledger:${service}`,
   query: (environment: 'production' | 'development', shard: 0 | 1 | 2 | 3) =>
     `internal-read-proxy:${environment}:query:${shard}`,
 } as const;
 
-const LEDGER_STREAM_RE = /^ledger:(db)$/;
+const LEDGER_STREAM_RE = new RegExp(
+  `^ledger:(${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')})$`
+);
 const QUERY_STREAM_RE = /^query:[0-3]$/;
 
 export function isValidInternalReadProxyStreamRest(rest: string): boolean {
@@ -300,12 +390,15 @@ export function isValidInternalReadProxyStreamRest(rest: string): boolean {
  * Strict per-event allowlist validator run by `services/audit-relay` before archiving a batch from
  * `kilo-audit-internal-read-proxy*`. Rejects unknown event types, any `outcomeDetail`, any
  * undeclared attribute key, missing/invalid `service`, and any string attribute containing raw
- * token prefixes or Postgres connection URLs.
+ * token prefixes, upstream credentials (Axiom, Sentry, JWTs), or Postgres connection URLs.
  */
-const SAFE_ATTR_VALUE_FORBIDDEN = /kilo_irp_|postgresql:\/\/|postgres:\/\//i;
+const SAFE_ATTR_VALUE_FORBIDDEN =
+  /kilo_irp_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./i;
+
+const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
 const TokenIssuedAttrsSchema = z.strictObject({
-  service: InternalReadProxyServiceSchema,
+  service: InternalReadProxyKnownServiceSchema,
   tokenId: InternalReadProxyTokenIdSchema,
   ttlDays: InternalReadProxyTtlDaysSchema,
   permissionGeneration: InternalReadProxyGenerationSchema,
@@ -313,19 +406,19 @@ const TokenIssuedAttrsSchema = z.strictObject({
 });
 
 const TokenRevokedAttrsSchema = z.strictObject({
-  service: InternalReadProxyServiceSchema,
+  service: InternalReadProxyKnownServiceSchema,
   tokenId: InternalReadProxyTokenIdSchema.optional(),
   revokedCount: z.number().int().nonnegative().optional(),
   reason: z.enum(['caller', 'caller_all']),
 });
 
 const TokenDeniedAttrsSchema = z.strictObject({
-  service: InternalReadProxyServiceSchema,
+  service: InternalReadProxyKnownServiceSchema,
   reason: z.string().min(1).max(128),
 });
 
 const SubjectRevokedAttrsSchema = z.strictObject({
-  service: InternalReadProxyServiceSchema,
+  service: InternalReadProxyKnownServiceSchema,
   subject: z.string().min(1).max(256),
   operationId: z.uuid(),
   maxGeneration: InternalReadProxyGenerationSchema,
@@ -333,46 +426,116 @@ const SubjectRevokedAttrsSchema = z.strictObject({
   reason: z.enum(['admin_demoted', 'permission_revoked', 'account_deleted', 'account_blocked']),
 });
 
-const QueryAdmittedAttrsSchema = z.strictObject({
-  service: InternalReadProxyServiceSchema,
-  tokenId: InternalReadProxyTokenIdSchema,
-  operation: z.enum(['query', 'explain']),
-  sqlSha256: z.string().regex(/^[0-9a-f]{64}$/),
-  sqlLength: z.number().int().nonnegative(),
-  sqlPreview: z.string().max(INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS),
-});
+const DbOperationSchema = z.enum(INTERNAL_READ_PROXY_OPERATIONS.db);
 
-const QueryExecutedAttrsSchema = z.strictObject({
-  service: InternalReadProxyServiceSchema,
+const DbRequestAttrsShape = {
   tokenId: InternalReadProxyTokenIdSchema,
-  operation: z.enum(['query', 'explain']).optional(),
-  sqlSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  sqlSha256: Sha256HexSchema,
   sqlLength: z.number().int().nonnegative(),
   sqlPreview: z.string().max(INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS),
-  resultStatus: z.string().min(1).max(64).optional(),
-  durationMs: z.number().int().nonnegative(),
-  rowCount: z.number().int().nonnegative().max(INTERNAL_READ_PROXY_DB_MAX_ROWS).optional(),
+};
+
+const UpstreamRequestAttrsShape = {
+  tokenId: InternalReadProxyTokenIdSchema,
+  requestSha256: Sha256HexSchema,
+  requestLength: z.number().int().nonnegative(),
+  requestPreview: z.string().max(INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS),
+  target: z
+    .string()
+    .regex(/^[a-z0-9._-]{1,128}$/)
+    .optional(),
+};
+
+const UpstreamResultAttrsShape = {
+  rowCount: z.number().int().nonnegative().max(INTERNAL_READ_PROXY_MAX_RESULT_ROWS).optional(),
   truncated: z.boolean().optional(),
   bytesOut: z.number().int().nonnegative(),
-});
+};
 
-const QueryDeniedAttrsSchema = z.strictObject({
-  service: InternalReadProxyServiceSchema,
-  tokenId: InternalReadProxyTokenIdSchema,
-  operation: z.enum(['query', 'explain']),
-  reason: z.string().min(1).max(128),
-});
+/**
+ * One branch per upstream service, each pinning `operation` to that service's own list, so an
+ * event can never pair one service with another's operation (for example `axiom` + `query`).
+ */
+function upstreamServiceBranches<Shape extends z.ZodRawShape>(shape: Shape) {
+  return [
+    z.strictObject({
+      ...shape,
+      service: z.literal('axiom'),
+      operation: z.enum(INTERNAL_READ_PROXY_OPERATIONS.axiom),
+    }),
+    z.strictObject({
+      ...shape,
+      service: z.literal('sentry'),
+      operation: z.enum(INTERNAL_READ_PROXY_OPERATIONS.sentry),
+    }),
+    z.strictObject({
+      ...shape,
+      service: z.literal('r2'),
+      operation: z.enum(INTERNAL_READ_PROXY_OPERATIONS.r2),
+    }),
+    z.strictObject({
+      ...shape,
+      service: z.literal('analytics-engine'),
+      operation: z.enum(INTERNAL_READ_PROXY_OPERATIONS['analytics-engine']),
+    }),
+  ] as const;
+}
 
-const QueryFailedAttrsSchema = z.strictObject({
-  service: InternalReadProxyServiceSchema,
-  tokenId: InternalReadProxyTokenIdSchema,
-  operation: z.enum(['query', 'explain']),
-  sqlSha256: z.string().regex(/^[0-9a-f]{64}$/),
-  sqlLength: z.number().int().nonnegative(),
-  sqlPreview: z.string().max(INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS),
-  resultStatus: z.string().min(1).max(64),
-  bytesOut: z.number().int().nonnegative(),
-});
+const QueryAdmittedAttrsSchema = z.discriminatedUnion('service', [
+  z.strictObject({
+    service: z.literal('db'),
+    ...DbRequestAttrsShape,
+    operation: DbOperationSchema,
+  }),
+  ...upstreamServiceBranches(UpstreamRequestAttrsShape),
+]);
+
+const QueryExecutedAttrsSchema = z.discriminatedUnion('service', [
+  z.strictObject({
+    service: z.literal('db'),
+    ...DbRequestAttrsShape,
+    operation: DbOperationSchema.optional(),
+    resultStatus: z.string().min(1).max(64).optional(),
+    durationMs: z.number().int().nonnegative(),
+    rowCount: z.number().int().nonnegative().max(INTERNAL_READ_PROXY_DB_MAX_ROWS).optional(),
+    truncated: z.boolean().optional(),
+    bytesOut: z.number().int().nonnegative(),
+  }),
+  ...upstreamServiceBranches({
+    ...UpstreamRequestAttrsShape,
+    ...UpstreamResultAttrsShape,
+    resultStatus: z.string().min(1).max(64),
+    durationMs: z.number().int().nonnegative(),
+  }),
+]);
+
+const QueryDeniedAttrsSchema = z.discriminatedUnion('service', [
+  z.strictObject({
+    service: z.literal('db'),
+    tokenId: InternalReadProxyTokenIdSchema,
+    operation: DbOperationSchema,
+    reason: z.string().min(1).max(128),
+  }),
+  ...upstreamServiceBranches({
+    tokenId: InternalReadProxyTokenIdSchema,
+    reason: z.string().min(1).max(128),
+  }),
+]);
+
+const QueryFailedAttrsSchema = z.discriminatedUnion('service', [
+  z.strictObject({
+    service: z.literal('db'),
+    ...DbRequestAttrsShape,
+    operation: DbOperationSchema,
+    resultStatus: z.string().min(1).max(64),
+    bytesOut: z.number().int().nonnegative(),
+  }),
+  ...upstreamServiceBranches({
+    ...UpstreamRequestAttrsShape,
+    ...UpstreamResultAttrsShape,
+    resultStatus: z.string().min(1).max(64),
+  }),
+]);
 
 const AUDIT_ATTRS_BY_TYPE: Readonly<Record<InternalReadProxyAuditEventType, z.ZodType>> = {
   'ai.kilo.internal_read_proxy.token.issued': TokenIssuedAttrsSchema,

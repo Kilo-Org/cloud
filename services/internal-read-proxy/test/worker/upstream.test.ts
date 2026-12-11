@@ -1,0 +1,176 @@
+import { describe, expect, it } from 'vitest';
+import {
+  mapUpstreamStatus,
+  readBoundedResponse,
+  redactLiteralPreview,
+  redactSensitive,
+  redactSensitiveDeep,
+} from '../../src/upstream';
+
+function streamOf(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk);
+      controller.close();
+    },
+  });
+}
+
+describe('readBoundedResponse', () => {
+  it('returns the whole body within the cap', async () => {
+    const encoder = new TextEncoder();
+    const res = new Response(streamOf([encoder.encode('{"ok":'), encoder.encode('true}')]));
+    const read = await readBoundedResponse(res, 64, Date.now() + 5_000);
+    expect(read.ok && new TextDecoder().decode(read.bytes)).toBe('{"ok":true}');
+  });
+
+  it('refuses a declared content-length over the cap without reading the body', async () => {
+    const res = new Response('x'.repeat(10), { headers: { 'content-length': '1000000' } });
+    expect(await readBoundedResponse(res, 100, Date.now() + 5_000)).toEqual({
+      ok: false,
+      kind: 'response_too_large',
+    });
+  });
+
+  it('stops an undeclared stream as soon as it crosses the cap', async () => {
+    let pulls = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(new Uint8Array(1024));
+      },
+    });
+    expect(await readBoundedResponse(new Response(endless), 4096, Date.now() + 5_000)).toEqual({
+      ok: false,
+      kind: 'response_too_large',
+    });
+    expect(pulls).toBeLessThan(10);
+  });
+
+  it('times out a stalled body at the deadline', async () => {
+    const stalled = new ReadableStream<Uint8Array>({ start() {} });
+    const started = Date.now();
+    expect(await readBoundedResponse(new Response(stalled), 1024, started + 50)).toEqual({
+      ok: false,
+      kind: 'timeout',
+    });
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('maps a failing upstream stream to unavailable', async () => {
+    const broken = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error('connection reset'));
+      },
+    });
+    expect(await readBoundedResponse(new Response(broken), 1024, Date.now() + 5_000)).toEqual({
+      ok: false,
+      kind: 'unavailable',
+    });
+  });
+});
+
+describe('redactSensitive', () => {
+  it.each([
+    [`kilo_irp_axiom_${'A'.repeat(43)}`, '[secret]'],
+    ['xaat-0123abcd-4567-89ef', '[secret]'],
+    ['xapt-0123abcd-4567-89ef', '[secret]'],
+    ['sntrys_eyJpYXQiOjE3MDB9_abc=', '[secret]'],
+    ['sntryu_0123456789abcdef', '[secret]'],
+    ['sk-proj-0123456789abcdefABCD', '[secret]'],
+    [`ghp_${'a'.repeat(36)}`, '[secret]'],
+    [`github_pat_${'a'.repeat(40)}`, '[secret]'],
+    [`eyJ${'a'.repeat(20)}.eyJ${'b'.repeat(20)}.${'c'.repeat(20)}`, '[secret]'],
+    ['Authorization: Bearer abc.def-ghi', 'Authorization: Bearer [secret]'],
+    ['postgresql://user:pass@db.internal:5432/app', '[secret]'],
+    ['dsn https://0123abcdef@o1.ingest.sentry.io/42 end', 'dsn [secret] end'],
+    [
+      'https://r2.example.com/obj?X-Amz-Signature=deadbeef&part=1&access_token=xyz',
+      'https://r2.example.com/obj?X-Amz-Signature=[secret]&part=1&access_token=[secret]',
+    ],
+    ['client 203.0.113.7 connected', 'client [ip] connected'],
+    ['from 2001:db8:85a3::8a2e:370:7334 ok', 'from [ip] ok'],
+    ['fe80::1', '[ip]'],
+  ])('redacts %s', (input, expected) => {
+    expect(redactSensitive(input)).toBe(expected);
+  });
+
+  it('leaves ordinary text, times, and code paths intact', () => {
+    const text = 'status=500 at 12:30:45 in std::vector for user-1 (sk-short)';
+    expect(redactSensitive(text)).toBe(text);
+  });
+
+  it('redacts every string and key of nested JSON, and cuts off runaway depth', () => {
+    expect(
+      redactSensitiveDeep({
+        message: 'retry from 10.0.0.1',
+        tags: ['Bearer abc', 42, null, true],
+        nested: { 'xaat-key-as-key': { dsn: 'https://abc123@sentry.io/7' } },
+      })
+    ).toEqual({
+      message: 'retry from [ip]',
+      tags: ['Bearer [secret]', 42, null, true],
+      nested: { '[secret]': { dsn: '[secret]' } },
+    });
+    let deep: unknown = 'xaat-leaf';
+    for (let i = 0; i < 40; i += 1) deep = [deep];
+    expect(JSON.stringify(redactSensitiveDeep(deep))).not.toContain('xaat-leaf');
+  });
+});
+
+describe('redactLiteralPreview', () => {
+  it('replaces string and numeric literals, collapses whitespace, and keeps the structure', () => {
+    expect(
+      redactLiteralPreview(
+        "['kilo-gateway']\n  | where user_email == 'a@b.c' and status >= 500\n  | take 10"
+      )
+    ).toBe('[?] | where user_email == ? and status >= ? | take ?');
+    expect(redactLiteralPreview('x | where msg == @"C:\\path" or h"secret" or "q\\"x"')).toBe(
+      'x | where msg == ? or ? or ?'
+    );
+  });
+
+  it('redacts secrets before literals and truncates to the cap', () => {
+    expect(redactLiteralPreview('auth xaat-abc123 from 10.1.2.3')).toBe('auth [secret] from [ip]');
+    expect(redactLiteralPreview('a '.repeat(600))).toHaveLength(512);
+    expect(redactLiteralPreview('abcdef', 3)).toBe('abc');
+  });
+});
+
+const REJECTED = 'upstream rejected the request';
+const UPSTREAM_DENIED = {
+  status: 'query_error',
+  code: 'upstream_denied',
+  message: 'upstream refused the read credential',
+};
+
+describe('mapUpstreamStatus', () => {
+  it.each([
+    [400, { status: 'query_error', code: 'upstream_400', message: REJECTED }],
+    [422, { status: 'query_error', code: 'upstream_422', message: REJECTED }],
+    [401, UPSTREAM_DENIED],
+    [403, UPSTREAM_DENIED],
+    [404, { status: 'not_found' }],
+    [302, { status: 'unavailable', retryAfterSeconds: 10 }],
+    [429, { status: 'unavailable', retryAfterSeconds: 10 }],
+    [502, { status: 'unavailable', retryAfterSeconds: 10 }],
+  ])('maps %i', (status, expected) => {
+    expect(mapUpstreamStatus(status)).toEqual(expected);
+  });
+
+  it('honours and clamps Retry-After', () => {
+    expect(mapUpstreamStatus(429, '30')).toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+    expect(mapUpstreamStatus(503, '0')).toEqual({ status: 'unavailable', retryAfterSeconds: 1 });
+    expect(mapUpstreamStatus(503, '999999')).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: 3600,
+    });
+    expect(mapUpstreamStatus(503, 'not a date')).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: 10,
+    });
+    const inTwoMinutes = new Date(Date.now() + 120_000).toUTCString();
+    const fromDate = mapUpstreamStatus(503, inTwoMinutes);
+    expect(fromDate.status === 'unavailable' && fromDate.retryAfterSeconds).toBeGreaterThan(100);
+  });
+});

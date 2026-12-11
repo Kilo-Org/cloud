@@ -1,8 +1,27 @@
 # Internal Read Proxy (`services/internal-read-proxy`)
 
 Standalone Cloudflare Worker giving eligible Kilo admins and their agents short-lived, scoped,
-audited read-only access to internal systems (starting with the application PostgreSQL read
-replica, extensible to Axiom, PostHog, and datalake adapters).
+audited read-only access to internal systems: the application PostgreSQL read replica (`db`),
+then Axiom, Sentry, R2, and Analytics Engine through read-only upstream credentials.
+
+## Services
+
+- **Known vs enabled:** `INTERNAL_READ_PROXY_KNOWN_SERVICES` (`packages/sts-contracts`) lists every
+  service the token format, ledgers, audit streams (`ledger:<service>`), and revocation know.
+  `INTERNAL_READ_PROXY_SERVICES` lists the enabled ones: only those mint tokens (others answer
+  `403 forbidden: service_not_enabled`) and serve data-plane routes.
+- **One ledger per service:** each service has its own `TokenLedgerDO` (`<env>:ledger:<service>`),
+  bound to its own audit stream; a call naming another service fails instead of crossing streams.
+  Listing and revoke-all without a `service`, revoke by `tokenId`, demotion revocation, and the
+  UTS feed sweep cover every known service, so disabling a service never strands a live token.
+- **Routes:** `src/routes.ts` maps each data-plane path to its service, operation, body schema,
+  audit metadata, and backend. A request must carry a `kilo_irp_<service>_` token of the route's
+  service. Upstream services read their credentials (`IRP_*`, granted by
+  `services/sts/policy/internal-read-proxy.yaml`) through `readProxySecret`; a missing value
+  answers `503 not_configured`.
+- **CLI:** `scripts/kilo-read.mjs` reads `KILO_READ_<SERVICE>_TOKEN` (`KILO_READ_TOKEN` still serves
+  `db`) or the token saved by `kilo-read login --service <service>`, and refuses a token of another
+  service. Service commands live in `scripts/kilo-read/<service>.mjs` and register in `COMMANDS`.
 
 ## Security model
 

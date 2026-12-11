@@ -1,0 +1,141 @@
+import {
+  INTERNAL_READ_PROXY_PATHS,
+  InternalReadProxyDbExplainRequestSchema,
+  InternalReadProxyDbQueryRequestSchema,
+  type AuditEvent,
+  type InternalReadProxyKnownService,
+  type InternalReadProxyOperation,
+  type InternalReadProxyServiceError,
+} from '@kilocode/sts-contracts';
+import type { z } from 'zod';
+import { executeReadOnlyExplain, executeReadOnlyQuery } from './db/query';
+import { redactSqlPreview } from './db/sql-sanitize';
+import type { Env } from './env';
+import { sha256Hex } from './token-ledger';
+
+/** Request metadata every `query.*` audit event of a route carries after `operation`. */
+export type RouteAuditMetadata = AuditEvent['data']['attributes'];
+
+/** A successful answer; the post-execution audit records `durationMs`, `rowCount`, `truncated`. */
+export type RouteOkResult = {
+  status: 'ok';
+  durationMs: number;
+  rowCount?: number;
+  truncated?: boolean;
+};
+export type RouteResult = RouteOkResult | InternalReadProxyServiceError;
+export type RouteExecutionOutput = { result: RouteResult; bytesOut: number };
+
+/** Runs the admitted request; `hardDeadlineMs` is the absolute epoch deadline it must finish by. */
+export type RouteExecutor = (options: { hardDeadlineMs: number }) => Promise<RouteExecutionOutput>;
+
+/** Backends a test replaces; production uses the real implementations. */
+export type RouteDeps = {
+  executeQuery?: typeof executeReadOnlyQuery;
+  executeExplain?: typeof executeReadOnlyExplain;
+};
+
+export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> = {
+  service: S;
+  operation: InternalReadProxyOperation<S>;
+  bodySchema: z.ZodType<Body>;
+  invalidBodyMessage: string;
+  buildAuditMetadata(body: Body): Promise<RouteAuditMetadata>;
+  /**
+   * Resolves the backend (binding, credential) before admission, so a route that cannot run
+   * refuses without recording an admitted query. Returns the executor, or the refusal.
+   */
+  connect(
+    env: Env,
+    deps: RouteDeps,
+    body: Body
+  ): Promise<RouteExecutor | InternalReadProxyServiceError>;
+};
+
+/** A validated request bound to its route. */
+export type RouteRequest = {
+  buildAuditMetadata(): Promise<RouteAuditMetadata>;
+  connect(env: Env, deps: RouteDeps): Promise<RouteExecutor | InternalReadProxyServiceError>;
+};
+
+export type ProxyRoute = {
+  service: InternalReadProxyKnownService;
+  operation: string;
+  invalidBodyMessage: string;
+  /** `null` when the body fails the route's schema. */
+  parse(value: unknown): RouteRequest | null;
+};
+
+function defineRoute<S extends InternalReadProxyKnownService, Body>(
+  route: ProxyRouteDefinition<S, Body>
+): ProxyRoute {
+  return {
+    service: route.service,
+    operation: route.operation,
+    invalidBodyMessage: route.invalidBodyMessage,
+    parse(value) {
+      const parsed = route.bodySchema.safeParse(value);
+      if (!parsed.success) return null;
+      const body = parsed.data;
+      return {
+        buildAuditMetadata: () => route.buildAuditMetadata(body),
+        connect: (env, deps) => route.connect(env, deps, body),
+      };
+    },
+  };
+}
+
+async function sqlAuditMetadata(body: { sql: string }): Promise<RouteAuditMetadata> {
+  return {
+    sqlSha256: await sha256Hex(body.sql),
+    sqlLength: new TextEncoder().encode(body.sql).byteLength,
+    sqlPreview: redactSqlPreview(body.sql),
+  };
+}
+
+const DB_REPLICA_UNAVAILABLE: InternalReadProxyServiceError = {
+  status: 'unavailable',
+  retryAfterSeconds: 30,
+};
+
+const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
+  [
+    INTERNAL_READ_PROXY_PATHS.dbQuery,
+    defineRoute({
+      service: 'db',
+      operation: 'query',
+      bodySchema: InternalReadProxyDbQueryRequestSchema,
+      invalidBodyMessage: 'invalid DB query body',
+      buildAuditMetadata: sqlAuditMetadata,
+      async connect(env, deps, body) {
+        const connectionString = env.DB_REPLICA?.connectionString;
+        if (!connectionString) return DB_REPLICA_UNAVAILABLE;
+        const execute = deps.executeQuery ?? executeReadOnlyQuery;
+        return async ({ hardDeadlineMs }) =>
+          await execute(connectionString, body, { hardDeadlineMs });
+      },
+    }),
+  ],
+  [
+    INTERNAL_READ_PROXY_PATHS.dbExplain,
+    defineRoute({
+      service: 'db',
+      operation: 'explain',
+      bodySchema: InternalReadProxyDbExplainRequestSchema,
+      invalidBodyMessage: 'invalid DB query body',
+      buildAuditMetadata: sqlAuditMetadata,
+      async connect(env, deps, body) {
+        const connectionString = env.DB_REPLICA?.connectionString;
+        if (!connectionString) return DB_REPLICA_UNAVAILABLE;
+        const execute = deps.executeExplain ?? executeReadOnlyExplain;
+        return async ({ hardDeadlineMs }) =>
+          await execute(connectionString, body, { hardDeadlineMs });
+      },
+    }),
+  ],
+]);
+
+/** The data-plane route registered at exactly `pathname`. */
+export function findRoute(pathname: string): ProxyRoute | undefined {
+  return ROUTES.get(pathname);
+}

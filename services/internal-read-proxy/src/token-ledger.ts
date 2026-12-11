@@ -6,8 +6,9 @@ import {
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
   type AuditEvent,
+  InternalReadProxyKnownServiceSchema,
+  type InternalReadProxyKnownService,
   type InternalReadProxyManageResult,
-  type InternalReadProxyService,
   type InternalReadProxyTokenSummary,
   type InternalReadProxyTtlDays,
 } from '@kilocode/sts-contracts';
@@ -46,7 +47,7 @@ type LedgerDb = DrizzleSqliteDODatabase<typeof schema>;
 type TokenRow = typeof schema.readProxyToken.$inferSelect;
 export type MintLedgerInput = {
   subject: string;
-  service: InternalReadProxyService;
+  service: InternalReadProxyKnownService;
   name: string;
   ttlDays: InternalReadProxyTtlDays;
   permissionGeneration: number;
@@ -66,7 +67,7 @@ export type AuthenticateTokenOutcome =
       status: 'ok';
       tokenId: string;
       subject: string;
-      service: InternalReadProxyService;
+      service: InternalReadProxyKnownService;
       permissionGeneration: number;
       createdAt: number;
     }
@@ -86,7 +87,7 @@ export async function sha256Hex(value: string): Promise<string> {
 function toSummary(row: TokenRow): InternalReadProxyTokenSummary {
   return {
     tokenId: row.tokenId,
-    service: row.service as InternalReadProxyService,
+    service: InternalReadProxyKnownServiceSchema.parse(row.service),
     name: row.name,
     lastFour: row.lastFour,
     createdAt: new Date(row.createdAt).toISOString(),
@@ -253,7 +254,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
 
   async list(input: {
     subject: string;
-    service?: InternalReadProxyService;
+    service?: InternalReadProxyKnownService;
   }): Promise<InternalReadProxyManageResult> {
     const rows =
       input.service === undefined
@@ -280,7 +281,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
   async revoke(input: {
     subject: string;
     tokenId: string;
-    service: InternalReadProxyService;
+    service: InternalReadProxyKnownService;
     nowMs?: number;
   }): Promise<InternalReadProxyManageResult> {
     const now = input.nowMs ?? Date.now();
@@ -299,7 +300,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return { status: 'revoked', revokedCount: 0 };
     }
 
-    const stream = await this.#ensureStream(row.service as InternalReadProxyService);
+    const stream = await this.#ensureStream(
+      InternalReadProxyKnownServiceSchema.parse(row.service)
+    );
     const event = this.#buildEvent(
       'ai.kilo.internal_read_proxy.token.revoked',
       OCSF_CLASS.accountChange,
@@ -348,7 +351,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
 
   async revokeAll(input: {
     subject: string;
-    service: InternalReadProxyService;
+    service: InternalReadProxyKnownService;
     nowMs?: number;
   }): Promise<InternalReadProxyManageResult> {
     const now = input.nowMs ?? Date.now();
@@ -404,7 +407,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
   }
 
   async revokeSubject(
-    service: InternalReadProxyService,
+    service: InternalReadProxyKnownService,
     input: RevokeSubjectLedgerInput
   ): Promise<InternalReadProxyManageResult> {
     const now = input.nowMs ?? Date.now();
@@ -521,7 +524,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
   listActiveTokensForRevocationSweep(input: { nowMs?: number } = {}): Array<{
     tokenId: string;
     subject: string;
-    service: InternalReadProxyService;
+    service: InternalReadProxyKnownService;
     createdAt: number;
   }> {
     const now = input.nowMs ?? Date.now();
@@ -538,14 +541,14 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return rows.map(row => ({
       tokenId: row.tokenId,
       subject: row.subject,
-      service: row.service as InternalReadProxyService,
+      service: InternalReadProxyKnownServiceSchema.parse(row.service),
       createdAt: row.createdAt,
     }));
   }
 
   #revokeTokenFromFeedSync(
     row: { tokenId: string; subject: string; permissionGeneration: number },
-    service: InternalReadProxyService,
+    service: InternalReadProxyKnownService,
     reason: 'revoked_session' | 'coverage_gap',
     now: number
   ): void {
@@ -576,7 +579,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
 
   async revokeTokenFromFeed(input: {
     tokenId: string;
-    service: InternalReadProxyService;
+    service: InternalReadProxyKnownService;
     reason: 'revoked_session';
     nowMs?: number;
   }): Promise<{ revoked: boolean }> {
@@ -614,7 +617,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
 
   async recordTokenFeedCheck(input: {
     tokenId: string;
-    service: InternalReadProxyService;
+    service: InternalReadProxyKnownService;
     verifiedAtMs?: number;
     nowMs?: number;
   }): Promise<{ status: 'ok' | 'revoked' | 'revoked_coverage_gap' }> {
@@ -662,7 +665,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
 
   async authenticateAndConsumeRate(input: {
     tokenHash: string;
-    service: InternalReadProxyService;
+    service: InternalReadProxyKnownService;
     nowMs?: number;
   }): Promise<AuthenticateTokenOutcome> {
     const now = input.nowMs ?? Date.now();
@@ -737,7 +740,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
         status: 'ok',
         tokenId: row.tokenId,
         subject: row.subject,
-        service: row.service as InternalReadProxyService,
+        service: input.service,
         permissionGeneration: row.permissionGeneration,
         createdAt: row.createdAt,
       };
@@ -785,7 +788,8 @@ export class TokenLedgerDO extends DurableObject<Env> {
     }
   }
   override async alarm(): Promise<void> {
-    const service = (await this.ctx.storage.get<InternalReadProxyService>(SERVICE_KEY)) ?? 'db';
+    const service =
+      (await this.ctx.storage.get<InternalReadProxyKnownService>(SERVICE_KEY)) ?? 'db';
     const stream = INTERNAL_READ_PROXY_AUDIT_STREAMS.ledger(this.#config.environment, service);
     let failed = false;
     try {
@@ -858,7 +862,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
   async #denyMint(
     stream: string,
     subject: string,
-    service: InternalReadProxyService,
+    service: InternalReadProxyKnownService,
     reason: string,
     now: number
   ): Promise<InternalReadProxyManageResult> {
@@ -876,8 +880,18 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return { status: 'forbidden', reason };
   }
 
-  async #ensureStream(service: InternalReadProxyService): Promise<string> {
-    await this.ctx.storage.put(SERVICE_KEY, service);
+  /**
+   * Binds this ledger to one service's audit stream on first write. Each service owns its own
+   * ledger, so a call naming another service is a routing bug: refuse it rather than relay this
+   * ledger's audit rows onto the wrong stream.
+   */
+  async #ensureStream(service: InternalReadProxyKnownService): Promise<string> {
+    const stored = await this.ctx.storage.get<InternalReadProxyKnownService>(SERVICE_KEY);
+    if (stored === undefined) {
+      await this.ctx.storage.put(SERVICE_KEY, service);
+    } else if (stored !== service) {
+      throw new Error(`cross-service stream mismatch: ${service} on the ${stored} ledger`);
+    }
     return INTERNAL_READ_PROXY_AUDIT_STREAMS.ledger(this.#config.environment, service);
   }
 

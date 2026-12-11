@@ -1,5 +1,10 @@
+import type { BundleBinding } from '@kilocode/secrets-client';
+import type {
+  InternalReadProxyKnownService,
+  MintRequest,
+  MintResult,
+} from '@kilocode/sts-contracts';
 import type { FeedReaderBinding } from '@kilocode/uts-contracts';
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import type { AuditDO } from './audit-do';
 import type { TokenLedgerDO } from './token-ledger';
@@ -14,7 +19,8 @@ export interface Env {
   STS_ISSUER: string;
   WEB_ORIGIN: string;
   DB_REPLICA?: Hyperdrive;
-  STS?: StsBrokerBinding;
+  /** One `SecretsBroker` binding: STS token minting and the workload's secret bundle. */
+  STS?: StsBrokerBinding & BundleBinding;
   UTS_FEED?: FeedReaderBinding;
   AUDIT_QUEUE: Queue;
   TOKEN_LEDGER_DO: DurableObjectNamespace<TokenLedgerDO>;
@@ -65,7 +71,7 @@ export function readConfig(env: Env): ProxyConfig {
 export function tokenLedgerStub(
   env: Env,
   config: ProxyConfig,
-  service: string
+  service: InternalReadProxyKnownService
 ): DurableObjectStub<TokenLedgerDO> {
   const ns =
     config.doJurisdiction === 'eu' ? env.TOKEN_LEDGER_DO.jurisdiction('eu') : env.TOKEN_LEDGER_DO;

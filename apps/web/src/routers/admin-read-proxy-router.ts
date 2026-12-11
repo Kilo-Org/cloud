@@ -1,5 +1,6 @@
 import {
-  INTERNAL_READ_PROXY_SERVICES,
+  InternalReadProxyKnownServiceSchema,
+  InternalReadProxyServiceSchema,
   InternalReadProxyTokenIdSchema,
 } from '@kilocode/sts-contracts';
 import { internal_read_proxy_revocations, kilocode_users } from '@kilocode/db/schema';
@@ -19,7 +20,6 @@ import {
 import { drainPendingReadProxyRevocations } from '@/lib/internal-read-proxy/revocation-outbox';
 import { internalReadProxyProcedure, superadminProcedure } from '@/lib/trpc/admin-procedures';
 
-const ServiceSchema = z.enum(INTERNAL_READ_PROXY_SERVICES);
 const TtlDaysSchema = z.union([z.literal(1), z.literal(7), z.literal(30)]);
 
 function toTrpcError(error: unknown): never {
@@ -43,10 +43,14 @@ function toTrpcError(error: unknown): never {
 
 export const adminReadProxyRouter = createTRPCRouter({
   listTokens: internalReadProxyProcedure
-    .input(z.object({ service: ServiceSchema.default('db') }).optional())
+    // Omitting `service` lists the caller's tokens across every service, disabled ones included,
+    // so a token minted before a service was disabled stays visible and revocable.
+    .input(z.object({ service: InternalReadProxyKnownServiceSchema.optional() }).optional())
     .query(async ({ input }) => {
       try {
-        const result = await listInternalReadProxyTokens({ service: input?.service ?? 'db' });
+        const result = await listInternalReadProxyTokens(
+          input?.service === undefined ? {} : { service: input.service }
+        );
         if (result.status !== 'listed') {
           throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: result.status });
         }
@@ -61,7 +65,7 @@ export const adminReadProxyRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['internal_read_proxy.token.minted'] } })
     .input(
       z.object({
-        service: ServiceSchema.default('db'),
+        service: InternalReadProxyServiceSchema.default('db'),
         name: z.string().trim().min(1).max(80),
         ttlDays: TtlDaysSchema.default(7),
       })
@@ -122,14 +126,18 @@ export const adminReadProxyRouter = createTRPCRouter({
     .input(
       z.object({
         tokenId: InternalReadProxyTokenIdSchema,
+        // Names the ledger holding the token; omitted, the proxy searches every service.
+        service: InternalReadProxyKnownServiceSchema.optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
       let revoked;
       try {
-        revoked = await revokeInternalReadProxyToken({
-          tokenId: input.tokenId,
-        });
+        revoked = await revokeInternalReadProxyToken(
+          input.service === undefined
+            ? { tokenId: input.tokenId }
+            : { tokenId: input.tokenId, service: input.service }
+        );
       } catch (error) {
         toTrpcError(error);
       }

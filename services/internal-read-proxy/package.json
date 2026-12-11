@@ -11,6 +11,7 @@
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/internal-read-proxy/src services/internal-read-proxy/test"
   },
   "dependencies": {
+    "@kilocode/secrets-client": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/verify": "workspace:*",

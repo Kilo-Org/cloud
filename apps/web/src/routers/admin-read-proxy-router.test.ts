@@ -110,4 +110,31 @@ describe('admin.readProxy router', () => {
       message: 'uts_step_up_required',
     });
   });
+
+  it('lists every service by default, refuses services that are not enabled, and revokes in any service', async () => {
+    const user = await createUser({
+      is_admin: true,
+      can_use_internal_read_proxy: true,
+      internal_read_proxy_generation: 2,
+    });
+    const caller = await createSessionCallerForUser(user.id);
+
+    mockList.mockResolvedValue({ status: 'listed', tokens: [] });
+    await caller.admin.readProxy.listTokens();
+    expect(mockList).toHaveBeenLastCalledWith({});
+    await caller.admin.readProxy.listTokens({ service: 'axiom' });
+    expect(mockList).toHaveBeenLastCalledWith({ service: 'axiom' });
+
+    await expect(
+      caller.admin.readProxy.mintToken({ service: 'axiom' as 'db', name: 'Too early', ttlDays: 7 })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockMint).not.toHaveBeenCalled();
+
+    mockRevoke.mockResolvedValue({ status: 'revoked', revokedCount: 1 });
+    const tokenId = '22222222-2222-4222-8222-222222222222';
+    await caller.admin.readProxy.revokeToken({ tokenId, service: 'r2' });
+    expect(mockRevoke).toHaveBeenLastCalledWith({ tokenId, service: 'r2' });
+    await caller.admin.readProxy.revokeToken({ tokenId });
+    expect(mockRevoke).toHaveBeenLastCalledWith({ tokenId });
+  });
 });

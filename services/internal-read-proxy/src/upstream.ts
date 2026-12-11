@@ -1,0 +1,239 @@
+import {
+  SecretUnavailableError,
+  workerSecretsFor,
+  type SecretsExecutionContext,
+} from '@kilocode/secrets-client';
+import {
+  INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
+  type InternalReadProxyServiceError,
+} from '@kilocode/sts-contracts';
+import type { Env } from './env';
+
+/** Read-only upstream credentials the STS policy grants this Worker. */
+export type InternalReadProxySecretName =
+  | 'IRP_AXIOM_QUERY_TOKEN'
+  | 'IRP_SENTRY_READ_TOKEN'
+  | 'IRP_R2_ACCESS_KEY_ID'
+  | 'IRP_R2_SECRET_ACCESS_KEY'
+  | 'IRP_CF_AE_READ_TOKEN';
+
+/**
+ * Resolves one upstream credential from the STS bundle. `null` means the Worker holds no usable
+ * value (no binding, ungranted, unpublished, or empty): the route answers `not_configured`.
+ * Transport and policy failures throw, so the caller answers `unavailable` instead.
+ */
+export async function readProxySecret(
+  env: Env,
+  name: InternalReadProxySecretName,
+  ctx?: SecretsExecutionContext
+): Promise<string | null> {
+  if (env.STS === undefined) return null;
+  try {
+    const value = await workerSecretsFor(env.STS).get(name, ctx);
+    return value === '' ? null : value;
+  } catch (error) {
+    if (
+      error instanceof SecretUnavailableError &&
+      (error.reason === 'missing' || error.reason === 'not_granted')
+    ) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export type BoundedRead =
+  | { ok: true; bytes: Uint8Array }
+  | { ok: false; kind: 'too_large' | 'timeout' | 'failed' };
+
+/**
+ * Reads a request or response body with a hard byte cap and an absolute deadline (epoch ms),
+ * cancelling the stream as soon as either is crossed so an oversized or slow-dripped body never
+ * buffers past the cap or holds the isolate past the deadline.
+ */
+export async function readBoundedBody(
+  message: Request | Response,
+  maxBytes: number,
+  deadlineMs: number
+): Promise<BoundedRead> {
+  const contentLength = message.headers.get('content-length');
+  if (contentLength !== null && Number(contentLength) > maxBytes) {
+    await message.body?.cancel().catch(() => undefined);
+    return { ok: false, kind: 'too_large' };
+  }
+  const reader = message.body?.getReader();
+  if (reader === undefined) return { ok: true, bytes: new Uint8Array() };
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, kind: 'timeout' };
+      }
+      const timeoutGate = Promise.withResolvers<'timeout'>();
+      const timer = setTimeout(() => timeoutGate.resolve('timeout'), remainingMs);
+      let step: ReadableStreamReadResult<unknown> | 'timeout';
+      try {
+        step = await Promise.race([reader.read(), timeoutGate.promise]);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (step === 'timeout') {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, kind: 'timeout' };
+      }
+      if (step.done) break;
+      const chunk: unknown = step.value;
+      if (!(chunk instanceof Uint8Array)) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, kind: 'failed' };
+      }
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, kind: 'too_large' };
+      }
+      chunks.push(chunk);
+    }
+  } catch {
+    return { ok: false, kind: 'failed' };
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes };
+}
+
+const RESPONSE_READ_FAILURES = {
+  too_large: 'response_too_large',
+  timeout: 'timeout',
+  failed: 'unavailable',
+} as const;
+
+/** Reads an upstream response body within `maxBytes` before the absolute `deadlineMs`. */
+export async function readBoundedResponse(
+  res: Response,
+  maxBytes: number,
+  deadlineMs: number
+): Promise<
+  | { ok: true; bytes: Uint8Array }
+  | { ok: false; kind: 'response_too_large' | 'timeout' | 'unavailable' }
+> {
+  const read = await readBoundedBody(res, maxBytes, deadlineMs);
+  return read.ok ? read : { ok: false, kind: RESPONSE_READ_FAILURES[read.kind] };
+}
+
+const SECRET = '[secret]';
+const IP = '[ip]';
+
+const SENSITIVE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+/g, SECRET],
+  [/xaat-[A-Za-z0-9_-]+/g, SECRET],
+  [/xapt-[A-Za-z0-9_-]+/g, SECRET],
+  [/sntry[su]_[A-Za-z0-9_=-]+/g, SECRET],
+  [/sk-[A-Za-z0-9_-]{16,}/g, SECRET],
+  [/ghp_[A-Za-z0-9]{20,}/g, SECRET],
+  [/github_pat_[A-Za-z0-9_]{20,}/g, SECRET],
+  [/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, SECRET],
+  [/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${SECRET}`],
+  [/postgres(?:ql)?:\/\/[^\s'"]+/gi, SECRET],
+  // Sentry DSN: `https://<public key>@<host>/<project id>`.
+  [/https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/gi, SECRET],
+  // Secret-bearing query parameters, including `access_token`, `api_key`, `X-Amz-Signature`.
+  [
+    /([?&][A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)[^&\s#'"]*/gi,
+    `$1${SECRET}`,
+  ],
+  [/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, IP],
+  [
+    /(?<![0-9A-Za-z:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?![0-9A-Za-z:])/gi,
+    IP,
+  ],
+];
+
+/** Replaces credentials, connection strings, DSNs, secret query values, and IP addresses. */
+export function redactSensitive(text: string): string {
+  let out = text;
+  for (const [pattern, replacement] of SENSITIVE_PATTERNS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
+const MAX_REDACT_DEPTH = 32;
+
+/**
+ * Applies `redactSensitive` to every string (keys included) of a parsed JSON value. Values nested
+ * deeper than 32 levels are replaced rather than returned unredacted.
+ */
+export function redactSensitiveDeep(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return redactSensitive(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= MAX_REDACT_DEPTH) return '[truncated]';
+  if (Array.isArray(value)) return value.map(item => redactSensitiveDeep(item, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    out[redactSensitive(key)] = redactSensitiveDeep(item, depth + 1);
+  }
+  return out;
+}
+
+// Verbatim (`@'…'`, `@"…"`) and obfuscated (`h'…'`) literals, then quoted strings, then numbers.
+const STRING_LITERAL_RE = /(?:\b[hH]|@)?(?:'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.)*")/g;
+const NUMBER_LITERAL_RE = /\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g;
+
+/**
+ * An audit-safe preview of a request (APL, SQL, a path): secrets redacted, every string and
+ * numeric literal replaced with `?`, whitespace collapsed, and truncated to `maxChars`.
+ */
+export function redactLiteralPreview(
+  text: string,
+  maxChars = INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS
+): string {
+  return redactSensitive(text)
+    .replace(STRING_LITERAL_RE, '?')
+    .replace(NUMBER_LITERAL_RE, '?')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxChars);
+}
+
+const DEFAULT_RETRY_AFTER_SECONDS = 10;
+
+function retryAfterSeconds(header: string | null | undefined): number {
+  if (header === null || header === undefined) return DEFAULT_RETRY_AFTER_SECONDS;
+  const trimmed = header.trim();
+  const seconds = /^\d+$/.test(trimmed)
+    ? Number(trimmed)
+    : Math.ceil((Date.parse(trimmed) - Date.now()) / 1000);
+  if (!Number.isFinite(seconds)) return DEFAULT_RETRY_AFTER_SECONDS;
+  return Math.min(3600, Math.max(1, seconds));
+}
+
+/** Maps a non-2xx upstream status to the refusal the route answers. */
+export function mapUpstreamStatus(
+  status: number,
+  retryAfterHeader?: string | null
+): InternalReadProxyServiceError {
+  if (status === 401 || status === 403) {
+    return {
+      status: 'query_error',
+      code: 'upstream_denied',
+      message: 'upstream refused the read credential',
+    };
+  }
+  if (status === 404) return { status: 'not_found' };
+  if (status >= 400 && status < 500 && status !== 429) {
+    return {
+      status: 'query_error',
+      code: `upstream_${status}`,
+      message: 'upstream rejected the request',
+    };
+  }
+  return { status: 'unavailable', retryAfterSeconds: retryAfterSeconds(retryAfterHeader) };
+}

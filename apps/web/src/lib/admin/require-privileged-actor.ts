@@ -17,7 +17,6 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import {
   userCanExportApiRequestLogs,
-  userCanExportOrgUsage,
   userCanUseInternalReadProxy,
   userCanViewSessions,
   userIsSuperadmin,
@@ -30,7 +29,6 @@ export type PrivilegedPermission =
   | 'credit_manager'
   | 'session_viewer'
   | 'api_request_log_exporter'
-  | 'org_usage_exporter'
   | 'internal_read_proxy_user';
 
 type GuardContext = StaffAuthorityContext & { tokenSource?: string | null };
@@ -55,10 +53,6 @@ const permissionRules: Record<
   api_request_log_exporter: {
     allowed: user => userCanExportApiRequestLogs(user),
     message: 'API request log export access required',
-  },
-  org_usage_exporter: {
-    allowed: user => userCanExportOrgUsage(user),
-    message: 'Organization usage export permission required',
   },
   internal_read_proxy_user: {
     allowed: user => userCanUseInternalReadProxy(user),
@@ -135,7 +129,6 @@ export async function requirePrivilegedActor(
         canViewSessions: userCanViewSessions(currentUser),
         canManageCredits: userCanManageCredits(currentUser),
         canExportApiRequestLogs: userCanExportApiRequestLogs(currentUser),
-        canExportOrgUsage: userCanExportOrgUsage(currentUser),
         canUseInternalReadProxy: userCanUseInternalReadProxy(currentUser),
       },
       stepUp,

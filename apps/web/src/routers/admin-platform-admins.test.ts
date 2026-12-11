@@ -282,7 +282,6 @@ describe('admin.users.setPlatformAdminAccess — grant', () => {
     expect(updated.can_view_sessions).toBe(false);
     expect(updated.can_manage_credits).toBe(false);
     expect(updated.can_export_api_request_logs).toBe(false);
-    expect(updated.can_export_org_usage).toBe(false);
     expect(updated.can_use_internal_read_proxy).toBe(false);
     expect(updated.web_session_pepper).not.toBe('before-grant-pepper');
     // Grant must rotate api_token_pepper so pre-grant bearer tokens can't
@@ -416,7 +415,6 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
       can_manage_credits: true,
       can_view_sessions: true,
       can_export_api_request_logs: true,
-      can_export_org_usage: true,
       can_use_internal_read_proxy: true,
       web_session_pepper: 'before-revoke-pepper',
       api_token_pepper: 'before-revoke-api-pepper',
@@ -436,7 +434,6 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
     expect(updated.can_view_sessions).toBe(false);
     expect(updated.can_manage_credits).toBe(false);
     expect(updated.can_export_api_request_logs).toBe(false);
-    expect(updated.can_export_org_usage).toBe(false);
     expect(updated.can_use_internal_read_proxy).toBe(false);
     expect(updated.internal_read_proxy_generation).toBe(2);
     const revocations = await db
@@ -665,39 +662,9 @@ describe('admin.users.setAdminPermissions', () => {
     ]);
   });
 
-  test('grants and revokes organization usage export access independently of other permissions', async () => {
-    const admin = await insertQualifyingAdmin();
-    const target = await insertQualifyingAdmin({ can_export_api_request_logs: true });
-    const caller = await createSessionCallerForUser(admin.id);
-
-    const granted = await caller.admin.users.setAdminPermissions({
-      userId: target.id,
-      permissions: { canExportOrgUsage: true },
-    });
-
-    expect(granted).toMatchObject({
-      changed: true,
-      user: { can_export_org_usage: true, can_export_api_request_logs: true },
-    });
-
-    await caller.admin.users.setAdminPermissions({
-      userId: target.id,
-      permissions: { canExportOrgUsage: false },
-    });
-
-    const updated = await getUser(target.id);
-    expect(updated.can_export_org_usage).toBe(false);
-    expect(updated.can_export_api_request_logs).toBe(true);
-    const notes = await getUserAdminNotes(target.id);
-    expect(notes.map(note => note.note_content).sort()).toEqual([
-      'Granted organization usage export access.',
-      'Revoked organization usage export access.',
-    ]);
-  });
-
   test('grants and revokes internal read proxy access, enqueueing a revocation only on revoke', async () => {
     const admin = await insertQualifyingAdmin();
-    const target = await insertQualifyingAdmin({ can_export_org_usage: true });
+    const target = await insertQualifyingAdmin({ can_export_api_request_logs: true });
     const caller = await createSessionCallerForUser(admin.id);
 
     const granted = await caller.admin.users.setAdminPermissions({
@@ -707,7 +674,7 @@ describe('admin.users.setAdminPermissions', () => {
 
     expect(granted).toMatchObject({
       changed: true,
-      user: { can_use_internal_read_proxy: true, can_export_org_usage: true },
+      user: { can_use_internal_read_proxy: true, can_export_api_request_logs: true },
     });
     expect((await getUser(target.id)).internal_read_proxy_generation).toBe(1);
     expect(
@@ -724,7 +691,7 @@ describe('admin.users.setAdminPermissions', () => {
 
     const updated = await getUser(target.id);
     expect(updated.can_use_internal_read_proxy).toBe(false);
-    expect(updated.can_export_org_usage).toBe(true);
+    expect(updated.can_export_api_request_logs).toBe(true);
     expect(updated.internal_read_proxy_generation).toBe(2);
     expect(
       await db

@@ -531,7 +531,6 @@ describe('mcp-catalog catalog', () => {
       ['superadminProcedure.query(async () => ({}))', true],
       ['sessionViewerProcedure.query(async () => ({}))', true],
       ['apiRequestLogExporterProcedure.query(async () => ({}))', true],
-      ['orgUsageExporterProcedure.query(async () => ({}))', true],
       ['internalReadProxyProcedure.query(async () => ({}))', true],
       ['baseProcedure.query(async () => ({}))', false],
       ['protectedProcedure.query(async () => ({}))', false],

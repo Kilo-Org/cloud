@@ -1,6 +1,5 @@
 import {
   apiRequestLogExporterProcedure,
-  orgUsageExporterProcedure,
   sessionViewerProcedure,
   superadminProcedure,
 } from '@/lib/trpc/admin-procedures';
@@ -17,7 +16,6 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   userCanExportApiRequestLogs,
-  userCanExportOrgUsage,
   userCanUseInternalReadProxy,
   userCanViewSessions,
   userIsSuperadmin,
@@ -446,7 +444,6 @@ const SetAdminPermissionsSchema = z.object({
       canViewSessions: z.boolean().optional(),
       canManageCredits: z.boolean().optional(),
       canExportApiRequestLogs: z.boolean().optional(),
-      canExportOrgUsage: z.boolean().optional(),
       canUseInternalReadProxy: z.boolean().optional(),
     })
     .refine(
@@ -471,7 +468,6 @@ const platformAdminUserColumns = {
   can_view_sessions: kilocode_users.can_view_sessions,
   can_manage_credits: kilocode_users.can_manage_credits,
   can_export_api_request_logs: kilocode_users.can_export_api_request_logs,
-  can_export_org_usage: kilocode_users.can_export_org_usage,
   can_use_internal_read_proxy: kilocode_users.can_use_internal_read_proxy,
   is_admin: kilocode_users.is_admin,
 };
@@ -492,7 +488,6 @@ function toPlatformAdminUser(user: typeof kilocode_users.$inferSelect): Platform
     can_view_sessions: user.can_view_sessions,
     can_manage_credits: user.can_manage_credits,
     can_export_api_request_logs: user.can_export_api_request_logs,
-    can_export_org_usage: user.can_export_org_usage,
     can_use_internal_read_proxy: user.can_use_internal_read_proxy,
     is_admin: user.is_admin,
   };
@@ -612,7 +607,6 @@ function adminRoleSnapshot(user: User) {
     canViewSessions: user.can_view_sessions,
     canManageCredits: user.can_manage_credits,
     canExportApiRequestLogs: user.can_export_api_request_logs,
-    canExportOrgUsage: user.can_export_org_usage,
     canUseInternalReadProxy: user.can_use_internal_read_proxy,
   };
 }
@@ -759,7 +753,6 @@ export const adminRouter = createTRPCRouter({
       canViewSessions: userCanViewSessions(currentUser),
       canManageCredits: userCanManageCredits(currentUser),
       canExportApiRequestLogs: userCanExportApiRequestLogs(currentUser),
-      canExportOrgUsage: userCanExportOrgUsage(currentUser),
       canUseInternalReadProxy: userCanUseInternalReadProxy(currentUser),
     };
   }),
@@ -2491,7 +2484,6 @@ export const adminRouter = createTRPCRouter({
                       can_view_sessions: false,
                       can_manage_credits: false,
                       can_export_api_request_logs: false,
-                      can_export_org_usage: false,
                       can_use_internal_read_proxy: false,
                       web_session_pepper: crypto.randomUUID(),
                       api_token_pepper: crypto.randomUUID(),
@@ -2647,10 +2639,6 @@ export const adminRouter = createTRPCRouter({
               input.permissions.canExportApiRequestLogs !== target.can_export_api_request_logs && {
                 can_export_api_request_logs: input.permissions.canExportApiRequestLogs,
               }),
-            ...(input.permissions.canExportOrgUsage !== undefined &&
-              input.permissions.canExportOrgUsage !== target.can_export_org_usage && {
-                can_export_org_usage: input.permissions.canExportOrgUsage,
-              }),
             ...(input.permissions.canUseInternalReadProxy !== undefined &&
               input.permissions.canUseInternalReadProxy !== target.can_use_internal_read_proxy && {
                 can_use_internal_read_proxy: input.permissions.canUseInternalReadProxy,
@@ -2719,10 +2707,6 @@ export const adminRouter = createTRPCRouter({
               (changes.can_export_api_request_logs
                 ? 'Granted API request log export access.'
                 : 'Revoked API request log export access.'),
-            changes.can_export_org_usage !== undefined &&
-              (changes.can_export_org_usage
-                ? 'Granted organization usage export access.'
-                : 'Revoked organization usage export access.'),
             changes.can_use_internal_read_proxy !== undefined &&
               (changes.can_use_internal_read_proxy
                 ? 'Granted internal read proxy access.'
@@ -3101,10 +3085,6 @@ export const adminRouter = createTRPCRouter({
         total_models: latest?.data.total_models ?? null,
       };
     }),
-  }),
-
-  orgUsageExport: createTRPCRouter({
-    checkAccess: orgUsageExporterProcedure.query(() => ({ ok: true as const })),
   }),
 
   apiRequestLog: createTRPCRouter({

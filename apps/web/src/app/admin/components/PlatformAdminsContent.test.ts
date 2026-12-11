@@ -16,7 +16,6 @@ const mockAdmins = [
     can_view_sessions: true,
     can_manage_credits: false,
     can_export_api_request_logs: false,
-    can_export_org_usage: false,
     can_use_internal_read_proxy: false,
   },
   {
@@ -30,7 +29,6 @@ const mockAdmins = [
     can_view_sessions: false,
     can_manage_credits: false,
     can_export_api_request_logs: false,
-    can_export_org_usage: false,
     can_use_internal_read_proxy: false,
   },
 ];
@@ -78,7 +76,6 @@ jest.mock('@/app/admin/useAdminPermissions', () => ({
     canViewSessions: false,
     canManageCredits: false,
     canExportApiRequestLogs: false,
-    canExportOrgUsage: false,
     canUseInternalReadProxy: false,
     isError: false,
   }),
@@ -219,7 +216,6 @@ describe('PlatformAdminsContent permission dialog', () => {
       'permission-session-viewer',
       'permission-credit-manager',
       'permission-api-request-log-exporter',
-      'permission-org-usage-exporter',
       'permission-internal-read-proxy-user',
       'permission-superadmin',
     ]);

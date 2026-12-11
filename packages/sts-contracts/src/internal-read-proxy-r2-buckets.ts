@@ -6,6 +6,8 @@ export const INTERNAL_READ_PROXY_R2_BUCKETS = {
     description: 'Operational runtime releases',
     sensitivity: 'standard',
   },
+  // The full-picker policy includes sensitive buckets. A token can read one only if its
+  // bucket was explicitly selected at mint time and recorded in the token's audit event.
   'kilocode-sessions': {
     jurisdiction: 'default',
     description: 'Cloud Agent session blobs',

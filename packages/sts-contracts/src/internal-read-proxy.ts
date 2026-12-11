@@ -459,15 +459,14 @@ const DbRequestAttrsShape = {
   sqlPreview: z.string().max(INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS),
 };
 
+const InternalReadProxyAuditTargetSchema = z.string().regex(/^[a-z0-9._-]{1,128}$/);
+
 const UpstreamRequestAttrsShape = {
   tokenId: InternalReadProxyTokenIdSchema,
   requestSha256: Sha256HexSchema,
   requestLength: z.number().int().nonnegative(),
   requestPreview: z.string().max(INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS),
-  target: z
-    .string()
-    .regex(/^[a-z0-9._-]{1,128}$/)
-    .optional(),
+  target: InternalReadProxyAuditTargetSchema.optional(),
 };
 
 const UpstreamResultAttrsShape = {
@@ -543,6 +542,7 @@ const QueryDeniedAttrsSchema = z.discriminatedUnion('service', [
   ...upstreamServiceBranches({
     tokenId: InternalReadProxyTokenIdSchema,
     reason: z.string().min(1).max(128),
+    target: InternalReadProxyAuditTargetSchema.optional(),
   }),
 ]);
 

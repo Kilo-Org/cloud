@@ -38,8 +38,16 @@ function writeNewFile(path, result) {
     throw new Error('The proxy returned an invalid object body.');
   }
   const bytes = Buffer.from(encoded, 'base64');
-  if (bytes.length !== result.length || bytes.length > MAX_GET_LENGTH) {
-    throw new Error('The proxy returned an invalid object length.');
+  const { offset, size, length } = result;
+  if (
+    bytes.length !== length ||
+    bytes.length > MAX_GET_LENGTH ||
+    !Number.isSafeInteger(offset) ||
+    !Number.isSafeInteger(size) ||
+    offset < 0 ||
+    length > size - offset
+  ) {
+    throw new Error('The proxy returned invalid object bounds.');
   }
 
   // O_EXCL|O_CREAT are the numeric form of wx; O_NOFOLLOW also refuses a symlink.
@@ -100,8 +108,17 @@ const R2_COMMANDS = {
     },
     async run(opts, client, stdout) {
       const result = await client.post(opts.path, opts.payload);
-      if (opts.output !== undefined) writeNewFile(opts.output, result);
-      else stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      if (opts.output === undefined) {
+        stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        return;
+      }
+      writeNewFile(opts.output, result);
+      const { offset, size, length } = result;
+      if (length < size) {
+        process.stderr.write(
+          `wrote ${length} bytes (${offset}..${offset + length}) of ${size}; object truncated — pass --offset/--length to fetch more\n`
+        );
+      }
     },
   },
 };

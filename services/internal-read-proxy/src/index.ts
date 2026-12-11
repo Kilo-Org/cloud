@@ -472,6 +472,7 @@ export async function handleRequest(
     const executor = await routeRequest.connect(env, deps, waitUntil, authToken);
     if (typeof executor !== 'function') {
       if (executor.status === 'forbidden') {
+        const { reason, target } = executor;
         await auditDo
           .record(
             shard,
@@ -480,10 +481,17 @@ export async function handleRequest(
               'ai.kilo.internal_read_proxy.query.denied',
               'denied',
               authToken.subject,
-              { service, tokenId: authToken.tokenId, operation, reason: executor.reason }
+              {
+                service,
+                tokenId: authToken.tokenId,
+                operation,
+                reason,
+                ...(target === undefined ? {} : { target }),
+              }
             )
           )
           .catch(() => undefined);
+        return serviceResponse({ status: 'forbidden', reason });
       }
       return serviceResponse(executor);
     }

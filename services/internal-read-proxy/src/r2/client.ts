@@ -14,6 +14,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { AwsClient } from 'aws4fetch';
 import type { Env } from '../env';
+import type { RouteConnectionRefusal } from '../routes';
 import { mapUpstreamStatus, readBoundedResponse, readProxySecret } from '../upstream';
 import { parseR2ListXml } from './list-xml';
 
@@ -22,7 +23,8 @@ const ORIGINS = {
   eu: 'https://e115e769bcdd4c3d66af59d3332cb394.eu.r2.cloudflarestorage.com',
 };
 const MAX_UPSTREAM_TIMEOUT_MS = 15_000;
-const MAX_LIST_BYTES = 2 * 1024 * 1024;
+export const MAX_R2_LIST_BYTES = 2 * 1024 * 1024;
+export const DEFAULT_R2_LIST_LIMIT = 1000;
 const R2_UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: 10 } as const;
 const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
 const RANGE_NOT_SATISFIABLE = {
@@ -32,7 +34,18 @@ const RANGE_NOT_SATISFIABLE = {
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
 function objectPath(key: string): string {
-  return '/' + key.split('/').map(encodeURIComponent).join('/');
+  return (
+    '/' +
+    key
+      .split('/')
+      .map(segment =>
+        encodeURIComponent(segment).replace(
+          /[!'()*]/g,
+          char => '%' + char.charCodeAt(0).toString(16).toUpperCase()
+        )
+      )
+      .join('/')
+  );
 }
 
 function parseByteCount(value: string | null | undefined): number {
@@ -53,9 +66,9 @@ export async function connectR2(
   bucket: InternalReadProxyR2Bucket,
   allowedBuckets: readonly InternalReadProxyR2Bucket[] | undefined,
   ctx: SecretsExecutionContext
-): Promise<R2Client | InternalReadProxyServiceError> {
+): Promise<R2Client | RouteConnectionRefusal> {
   if (!allowedBuckets?.includes(bucket)) {
-    return { status: 'forbidden', reason: 'bucket_not_allowed' };
+    return { status: 'forbidden', reason: 'bucket_not_allowed', target: bucket };
   }
   try {
     const [accessKeyId, secretAccessKey] = await Promise.all([
@@ -85,7 +98,7 @@ export class R2Client {
     method: 'GET' | 'HEAD',
     deadlineMs: number,
     read: (response: Response) => Promise<Result> | Result,
-    headers?: HeadersInit
+    range?: string
   ): Promise<Result | InternalReadProxyServiceError> {
     const timeoutMs = Math.min(MAX_UPSTREAM_TIMEOUT_MS, deadlineMs - Date.now() - 1);
     if (timeoutMs <= 0) return { status: 'timeout' };
@@ -93,7 +106,7 @@ export class R2Client {
     try {
       const signed = await this.signer.sign(url.toString(), {
         method,
-        ...(headers === undefined ? {} : { headers }),
+        ...(range === undefined ? {} : { headers: { range, 'accept-encoding': 'identity' } }),
         redirect: 'manual',
         signal,
       });
@@ -102,9 +115,9 @@ export class R2Client {
       const response = await fetchImpl(signed);
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
-        return response.status === 416 && headers !== undefined
-          ? RANGE_NOT_SATISFIABLE
-          : mapUpstreamStatus(response.status, response.headers.get('retry-after'));
+        if (response.status !== 416 || range === undefined) {
+          return mapUpstreamStatus(response.status, response.headers.get('retry-after'));
+        }
       }
       const result = await read(response);
       return signal.aborted ? { status: 'timeout' } : result;
@@ -119,14 +132,14 @@ export class R2Client {
   ): Promise<InternalReadProxyR2ListResult> {
     const start = Date.now();
     const url = new URL(this.bucketUrl);
-    const limit = body.limit ?? 1000;
+    const limit = body.limit ?? DEFAULT_R2_LIST_LIMIT;
     url.searchParams.set('list-type', '2');
     url.searchParams.set('max-keys', String(limit));
     if (body.prefix !== undefined) url.searchParams.set('prefix', body.prefix);
     if (body.delimiter !== undefined) url.searchParams.set('delimiter', body.delimiter);
     if (body.cursor !== undefined) url.searchParams.set('continuation-token', body.cursor);
     return await this.request(url, 'GET', deadlineMs, async response => {
-      const read = await readBoundedResponse(response, MAX_LIST_BYTES, deadlineMs);
+      const read = await readBoundedResponse(response, MAX_R2_LIST_BYTES, deadlineMs);
       if (!read.ok) return readError(read.kind);
       const listing = parseR2ListXml(decoder.decode(read.bytes), limit);
       return {
@@ -179,6 +192,25 @@ export class R2Client {
       'GET',
       deadlineMs,
       async response => {
+        if (response.status === 416) {
+          if (
+            offset !== 0 ||
+            !/^bytes\s+\*\/0$/i.test(response.headers.get('content-range') ?? '')
+          ) {
+            return RANGE_NOT_SATISFIABLE;
+          }
+          return {
+            status: 'ok' as const,
+            bucket: body.bucket,
+            key: body.key,
+            size: 0,
+            offset,
+            length: 0,
+            contentType: DEFAULT_CONTENT_TYPE,
+            bodyBase64: '',
+            durationMs: Date.now() - start,
+          };
+        }
         const read = await readBoundedResponse(response, length + 1024, deadlineMs);
         if (!read.ok) return readError(read.kind);
         let bytes = read.bytes;
@@ -222,7 +254,7 @@ export class R2Client {
           durationMs: Date.now() - start,
         };
       },
-      { range: `bytes=${offset}-${inclusiveEnd}`, 'accept-encoding': 'identity' }
+      `bytes=${offset}-${inclusiveEnd}`
     );
   }
 }

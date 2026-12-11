@@ -180,8 +180,30 @@ describe('R2 read proxy', () => {
     expect(
       events
         .filter(event => event.type.endsWith('.query.denied'))
-        .map(event => event.data.attributes.operation)
-    ).toEqual(['list', 'head', 'get']);
+        .map(event => event.data.attributes)
+    ).toEqual([
+      {
+        service: 'r2',
+        tokenId: summary.tokenId,
+        operation: 'list',
+        reason: 'bucket_not_allowed',
+        target: ARCHIVE,
+      },
+      {
+        service: 'r2',
+        tokenId: summary.tokenId,
+        operation: 'head',
+        reason: 'bucket_not_allowed',
+        target: 'kilocode-sessions',
+      },
+      {
+        service: 'r2',
+        tokenId: summary.tokenId,
+        operation: 'get',
+        reason: 'bucket_not_allowed',
+        target: ARCHIVE,
+      },
+    ]);
     expect(events.some(event => event.type.endsWith('.query.admitted'))).toBe(false);
   });
 
@@ -200,7 +222,7 @@ describe('R2 read proxy', () => {
   });
 
   it('lists in the bound EU bucket and decodes fixed S3 XML fields and opaque cursors', async () => {
-    const { token } = await mint([RUNTIME, ARCHIVE]);
+    const { token, summary } = await mint([RUNTIME, ARCHIVE]);
     const fetchImpl = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
       const { url } = signedRequest(
         input,
@@ -237,13 +259,21 @@ describe('R2 read proxy', () => {
       nextCursor: 'next&+==',
     });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const events = await auditEvents(summary.tokenId);
+    const admitted = events.find(event => event.type.endsWith('.query.admitted'));
+    expect(admitted?.data.attributes).toMatchObject({
+      target: ARCHIVE,
+      requestPreview: `r2.list bucket=${ARCHIVE} maxKeys=5`,
+    });
+    expect(JSON.stringify(events)).not.toContain('path &/');
   });
 
   it('returns only selected HEAD metadata and GET bytes, and never audits data or credentials', async () => {
     const { token, summary } = await mint([RUNTIME]);
-    const keySecret = ['sk', 'unrelated-secret-material'].join('-');
-    const key = `dir+/test ?#é/${keySecret}`;
-    const upstreamPath = `/${RUNTIME}/dir%2B/test%20%3F%23%C3%A9/${keySecret}`;
+    const marker = ['xaat', ''].join('-');
+    const privateFolder = 'reader@example.test';
+    const key = `dir+!/${privateFolder}/report(1).txt'*/${marker}`;
+    const upstreamPath = `/${RUNTIME}/dir%2B%21/reader%40example.test/report%281%29.txt%27%2A/${marker}`;
     const host = `${ACCOUNT}.r2.cloudflarestorage.com`;
     const headers = {
       'content-type': 'application/octet-stream',
@@ -308,14 +338,25 @@ describe('R2 read proxy', () => {
       for (const event of queries) {
         expect(event.data.attributes).toMatchObject({
           target: RUNTIME,
-          requestPreview: `${operation} ${RUNTIME} dir+/test ?#é/[secret]`,
+          requestPreview:
+            operation === 'head'
+              ? `r2.head bucket=${RUNTIME}`
+              : `r2.get bucket=${RUNTIME} offset=2 length=4`,
           requestLength: expect.any(Number),
           requestSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
         });
       }
     }
     const archived = JSON.stringify(events);
-    for (const hidden of [token, keySecret, ACCESS_ID, SECRET, 'AID/Bw==', 'x-amz-meta-private']) {
+    for (const hidden of [
+      token,
+      privateFolder,
+      marker,
+      ACCESS_ID,
+      SECRET,
+      'AID/Bw==',
+      'x-amz-meta-private',
+    ]) {
       expect(archived).not.toContain(hidden);
     }
   });
@@ -353,6 +394,27 @@ describe('R2 read proxy', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(4);
   });
 
+  it('caps the serialized listing even when the upstream XML fits', async () => {
+    const { token, summary } = await mint([RUNTIME]);
+    const contents = Array.from({ length: 1000 }, (_, index) => {
+      const key = `${String(index).padStart(3, '0')}${'\\'.repeat(1021)}`;
+      return `<Contents><Key>${key}</Key><Size>1</Size><ETag>&quot;object-etag&quot;</ETag><LastModified>${SAMPLE_TIME}</LastModified></Contents>`;
+    }).join('');
+    const fetchImpl = vi.fn(async () => listResponse(`<IsTruncated>false</IsTruncated>${contents}`));
+    const error = { status: 'response_too_large' };
+    expect(await post(PATHS.r2List, { bucket: RUNTIME }, { token, fetchImpl })).toEqual({
+      status: 413,
+      body: error,
+    });
+    const events = await auditEvents(summary.tokenId);
+    expect(
+      events.find(event => event.type.endsWith('.query.failed'))?.data.attributes
+    ).toMatchObject({
+      resultStatus: error.status,
+      bytesOut: JSON.stringify(error).length,
+    });
+  });
+
   it('slices a short 200 response, handles a 416, and defaults to a 64 KiB range', async () => {
     const { token } = await mint([RUNTIME]);
     const fetchImpl = vi
@@ -379,6 +441,43 @@ describe('R2 read proxy', () => {
     });
     const input = fetchImpl.mock.calls[2]?.[0];
     expect(input instanceof Request && input.headers.get('range')).toBe('bytes=0-65535');
+  });
+
+  it('accepts a 416 for a zero-byte object only at offset zero', async () => {
+    const { token } = await mint([RUNTIME]);
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response('<Error/>', {
+          status: 416,
+          headers: { 'content-range': 'bytes */0', 'content-type': 'application/xml' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(null, { status: 416, headers: { 'content-range': 'bytes */0' } })
+      )
+      .mockResolvedValueOnce(
+        new Response(null, { status: 416, headers: { 'content-range': 'bytes */9' } })
+      );
+    const object = { bucket: RUNTIME, key: 'object' };
+    const empty = await post(PATHS.r2Get, object, { token, fetchImpl });
+    expect(empty.status).toBe(200);
+    expect(InternalReadProxyR2GetResultSchema.parse(empty.body)).toMatchObject({
+      status: 'ok',
+      bucket: RUNTIME,
+      key: 'object',
+      size: 0,
+      offset: 0,
+      length: 0,
+      bodyBase64: '',
+      contentType: 'application/octet-stream',
+    });
+    for (const offset of [1, 0]) {
+      expect(await post(PATHS.r2Get, { ...object, offset }, { token, fetchImpl })).toMatchObject({
+        status: 400,
+        body: { status: 'invalid_request' },
+      });
+    }
   });
 
   it('returns not_configured when the binding or either signing credential is missing', async () => {

@@ -31,6 +31,10 @@ export type RouteExecutionOutput = { result: RouteResult; bytesOut: number };
 /** Runs the admitted request; `hardDeadlineMs` is the absolute epoch deadline it must finish by. */
 export type RouteExecutor = (options: { hardDeadlineMs: number }) => Promise<RouteExecutionOutput>;
 
+export type RouteConnectionRefusal =
+  | Exclude<InternalReadProxyServiceError, { status: 'forbidden' }>
+  | (Extract<InternalReadProxyServiceError, { status: 'forbidden' }> & { target?: string });
+
 type AuthenticatedToken = Extract<AuthenticateTokenOutcome, { status: 'ok' }>;
 
 /** Backends a test replaces; production uses the real implementations. */
@@ -60,7 +64,7 @@ export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> 
     body: Body,
     waitUntil: WaitUntil,
     authToken: AuthenticatedToken
-  ): Promise<RouteExecutor | InternalReadProxyServiceError>;
+  ): Promise<RouteExecutor | RouteConnectionRefusal>;
 };
 
 /** A validated request bound to its route. */
@@ -71,7 +75,7 @@ export type RouteRequest = {
     deps: RouteDeps,
     waitUntil: WaitUntil,
     authToken: AuthenticatedToken
-  ): Promise<RouteExecutor | InternalReadProxyServiceError>;
+  ): Promise<RouteExecutor | RouteConnectionRefusal>;
 };
 
 export type ProxyRoute = {

@@ -70,13 +70,23 @@ test('r2 get writes exact bytes privately and never replaces an existing path', 
   const symlink = join(dir, 'symlink.bin');
   const missing = join(dir, 'missing.bin');
   const dangling = join(dir, 'dangling.bin');
-  const { run, calls, writes } = fixture(t, { status: 'ok', length: 4, bodyBase64: 'AID/Bw==' });
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  const { run, calls, writes } = fixture(t, {
+    status: 'ok',
+    offset: 2,
+    size: 9,
+    length: 4,
+    bodyBase64: 'AID/Bw==',
+  });
   await run('get', bucket, 'obj', '--offset', '2', '--length', '4', '-o', target);
   assert.equal(calls[0].url, `${origin}/v1/r2/get`);
   assert.deepEqual(JSON.parse(calls[0].init.body), { bucket, key: 'obj', offset: 2, length: 4 });
   assert.deepEqual(readFileSync(target), Buffer.of(0, 128, 255, 7));
   assert.equal(statSync(target).mode & 0o777, 0o600);
   assert.deepEqual(writes, []);
+  assert.deepEqual(stderr.mock.calls.map(call => call.arguments[0]), [
+    'wrote 4 bytes (2..6) of 9; object truncated — pass --offset/--length to fetch more\n',
+  ]);
 
   writeFileSync(target, 'preserve');
   symlinkSync(target, symlink);
@@ -84,8 +94,20 @@ test('r2 get writes exact bytes privately and never replaces an existing path', 
   for (const path of [target, symlink, dangling]) {
     await assert.rejects(run('get', bucket, 'obj', '-o', path), { code: 'EEXIST' });
   }
+  assert.equal(stderr.mock.callCount(), 1);
   assert.equal(readFileSync(target, 'utf8'), 'preserve');
   assert.throws(() => readFileSync(missing), { code: 'ENOENT' });
+});
+
+test('r2 get writes the full object without a truncation notice', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'kilo-read-r2-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const target = join(dir, 'object.bin');
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  const { run } = fixture(t, { status: 'ok', offset: 0, size: 1, length: 1, bodyBase64: 'YQ==' });
+  await run('get', bucket, 'obj', '-o', target);
+  assert.equal(readFileSync(target, 'utf8'), 'a');
+  assert.equal(stderr.mock.callCount(), 0);
 });
 
 test('r2 get refuses an invalid base64 body without creating the output file', async t => {

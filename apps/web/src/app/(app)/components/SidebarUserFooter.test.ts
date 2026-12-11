@@ -171,6 +171,64 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
   });
 });
 
+it('renders My sessions in the footer menu and opens the personal sessions page', async () => {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { parseHTML } = requireFromNext('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  const { SidebarUserFooterView } = await import('./SidebarUserFooter');
+
+  expect(
+    renderToStaticMarkup(React.createElement(SidebarUserFooterView, { user, isLoading: false }))
+  ).toContain('My sessions');
+
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Missing test root');
+  const globals = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(globals).map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  let root: Root | undefined;
+
+  try {
+    document.oninput = null;
+    Object.assign(globalThis, globals);
+    const { createRoot } = await import('react-dom/client');
+    const mountedRoot = createRoot(container);
+    root = mountedRoot;
+    await act(async () => {
+      mountedRoot.render(React.createElement(SidebarUserFooterView, { user, isLoading: false }));
+    });
+    const item = [...container.querySelectorAll('button')].find(
+      candidate => candidate.textContent?.trim() === 'My sessions'
+    );
+    if (!item) throw new Error('My sessions is not usable');
+
+    await act(async () => item.click());
+
+    expect(mockPush).toHaveBeenCalledWith('/account/sessions');
+  } finally {
+    try {
+      await act(async () => root?.unmount());
+    } finally {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
+  }
+});
+
 it('keeps the footer Sign out usable when UTS ends the handle but cannot publish yet', async () => {
   const requireFromHere = createRequire(__filename);
   const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));

@@ -29,12 +29,13 @@ import {
   type RevocationFeedSource,
 } from '@kilocode/verify';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
-import { SignJWT, base64url, exportJWK, generateKeyPair, type JWK } from 'jose';
+import { SignJWT, base64url, decodeJwt, exportJWK, generateKeyPair, type JWK } from 'jose';
 import { SecretsBroker } from '../../src/broker';
 import { FolderCopySchema } from '../../src/bundle/resolve';
 import { SecretCrudDO, type CrudDoResult } from '../../src/dos/SecretCrudDO';
 import { getSecretCrudStub } from '../../src/dos/stubs';
 import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
+import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
 import { loadPolicies } from '../../src/policy/load';
 import type { TokenJwk } from '../../src/tokens/key-ring';
 import { handleSecretCrudRequest } from '../../src/secret-crud/http';
@@ -1286,6 +1287,25 @@ describe('secret-crud serve flow', () => {
             status: 'fresh',
             exists: prodEntries.some(e => e.path === folder && e.name === key),
           }) as const,
+      },
+      devClient: {
+        readFolderForCrud: async (_env: string, folder: string) => folderRead(folder),
+        listMetadataForCrud: async () =>
+          ({
+            status: 'fresh',
+            secrets: entries.map(e => ({
+              folder: e.path,
+              key: e.name,
+              version: e.version,
+              updatedAt: e.updatedAt,
+            })),
+            hidden: 0,
+          }) as const,
+        writeSecretForCrud: async params => {
+          entries.push(entry(params.folder, params.key, params.value));
+          return { status: 'ok', version: 9 } as const;
+        },
+        deleteSecretForCrud: async () => ({ status: 'ok', version: 1 }) as const,
         ensureFolderForCrud: async () => ({ status: 'ok' }) as const,
       },
       deliveryTail: async () => ({
@@ -2831,8 +2851,8 @@ describe('secret-crud serve flow', () => {
     const d = deps(entries, {
       production: [...entries, entry('/workloads/web', 'DEV_UNCERTAIN_KEY', 'prod-value')],
     });
-    if (d.client === null) throw new Error('uncertain test needs a client');
-    d.client.writeSecretForCrud = async () => ({
+    if (d.devClient === null) throw new Error('uncertain test needs a devClient');
+    d.devClient.writeSecretForCrud = async () => ({
       status: 'unreachable',
       detail: 'manager request timed out',
       mutationOutcome: 'unknown',
@@ -5044,9 +5064,9 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
 
     // A dev write Infisical cannot complete: the attempt is already durable, and the
     // settled record is its failure action.
-    if (d.client === null) throw new Error('audit test needs a client');
-    const healthyWrite = d.client.writeSecretForCrud;
-    d.client.writeSecretForCrud = async () => ({
+    if (d.devClient === null) throw new Error('audit test needs a devClient');
+    const healthyWrite = d.devClient.writeSecretForCrud;
+    d.devClient.writeSecretForCrud = async () => ({
       status: 'unreachable',
       detail: 'manager request timed out',
       mutationOutcome: 'unknown',
@@ -5065,7 +5085,7 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
         d
       )
     ).resolves.toMatchObject({ status: 'unavailable' });
-    d.client.writeSecretForCrud = healthyWrite;
+    d.devClient.writeSecretForCrud = healthyWrite;
 
     // A malformed body is refused without echoing any of it into the audit stream.
     const malformedMarker = (await readAudit()).length;
@@ -5215,7 +5235,10 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
     const nonStaff = staff('kilo-admin-not-in-allowlist');
     await expect(
       serveSecretCrud(STS_SECRET_CRUD_DEV_LIST_PATH, { environment: 'dev' }, nonStaff, d)
-    ).resolves.toMatchObject({ status: 'ok', secrets: [{ folder: '/workloads/fly-app', key: 'APP_SECRET' }] });
+    ).resolves.toMatchObject({
+      status: 'ok',
+      secrets: [{ folder: '/workloads/fly-app', key: 'APP_SECRET' }],
+    });
     await expect(
       serveSecretCrud(
         STS_SECRET_CRUD_DEV_READ_PATH,
@@ -5237,7 +5260,13 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
       state.storage.sql
         .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
         .toArray()
-        .map(row => JSON.parse(row.event) as { type: string; data: { outcome: string; attributes: { actorSub?: string } } })
+        .map(
+          row =>
+            JSON.parse(row.event) as {
+              type: string;
+              data: { outcome: string; attributes: { actorSub?: string } };
+            }
+        )
     );
     expect(
       auditRows.some(
@@ -5248,14 +5277,22 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
       )
     ).toBe(true);
 
+    if (d.devClient === null) throw new Error('expected devClient');
     const writeSpy = vi.spyOn(d.client, 'writeSecretForCrud');
+    const devWriteSpy = vi.spyOn(d.devClient, 'writeSecretForCrud');
     const deleteSpy = vi.spyOn(d.client, 'deleteSecretForCrud');
+    const devDeleteSpy = vi.spyOn(d.devClient, 'deleteSecretForCrud');
     const listSpy = vi.spyOn(d.client, 'listMetadataForCrud');
     const staffOnlyRoutes: ReadonlyArray<[SecretCrudPath, Record<string, unknown>]> = [
       [STS_SECRET_CRUD_LIST_METADATA_PATH, { environment: 'production' }],
       [
         STS_SECRET_CRUD_VALIDATE_CREATE_PATH,
-        { environment: 'production', folder: '/workloads/fly-app', key: 'APP_SECRET', operation: 'create' },
+        {
+          environment: 'production',
+          folder: '/workloads/fly-app',
+          key: 'APP_SECRET',
+          operation: 'create',
+        },
       ],
       [
         STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
@@ -5319,23 +5356,46 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
       });
     }
     expect(writeSpy).not.toHaveBeenCalled();
+    expect(devWriteSpy).not.toHaveBeenCalled();
     expect(deleteSpy).not.toHaveBeenCalled();
+    expect(devDeleteSpy).not.toHaveBeenCalled();
     expect(listSpy).not.toHaveBeenCalled();
 
-    // Kill switch still blocks non-staff dev reads when CRUD is disabled.
+    // Kill switch blocks dev routes when either CRUD_MANAGER_IDENTITY_ID or DEV_CRUD_MANAGER_IDENTITY_ID is disabled.
     const disabled = deps([]);
     disabled.crud = null;
     await expect(
       serveSecretCrud(STS_SECRET_CRUD_DEV_LIST_PATH, { environment: 'dev' }, nonStaff, disabled)
     ).resolves.toEqual({ status: 'not_configured' });
+
+    const devOnlyDisabled = deps([entry('/workloads/fly-app', 'APP_SECRET', 'prod-v')]);
+    devOnlyDisabled.devClient = null;
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_LIST_PATH,
+        { environment: 'dev' },
+        nonStaff,
+        devOnlyDisabled
+      )
+    ).resolves.toEqual({ status: 'not_configured' });
+    // Production routes still work when only DEV_CRUD_MANAGER_IDENTITY_ID is disabled.
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_LIST_METADATA_PATH,
+        { environment: 'production' },
+        staff('requester-serve'),
+        devOnlyDisabled
+      )
+    ).resolves.toMatchObject({ status: 'ok' });
   });
 
   it('devWrite enforces production parity on create and update, fails closed when unreachable, and lazily creates missing dev folders on create only', async () => {
     const d = deps([], {
       production: [entry('/shared', 'SHARED_ONLY_KEY', 'prod-v')],
     });
-    if (d.client === null) throw new Error('expected client');
-    const writeSpy = vi.spyOn(d.client, 'writeSecretForCrud');
+    if (d.client === null || d.devClient === null) throw new Error('expected client and devClient');
+    const prodWriteSpy = vi.spyOn(d.client, 'writeSecretForCrud');
+    const writeSpy = vi.spyOn(d.devClient, 'writeSecretForCrud');
     const hasSpy = vi.spyOn(d.client, 'hasSecretForCrud');
 
     // Missing in production (both create and update) -> not_in_production, zero writes or attempted audits.
@@ -5372,6 +5432,7 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
     ).resolves.toEqual({ status: 'refused', reason: 'not_in_production' });
     expect(hasSpy).toHaveBeenCalledWith('production', '/workloads/web', 'SHARED_ONLY_KEY');
     expect(writeSpy).not.toHaveBeenCalled();
+    expect(prodWriteSpy).not.toHaveBeenCalled();
 
     // Production check unreachable -> unavailable, zero writes.
     d.client.hasSecretForCrud = async () => ({ status: 'unreachable', detail: 'timeout' });
@@ -5395,13 +5456,16 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
     const dEnsure = deps([], {
       production: [entry('/workloads/web', 'MIRROR_KEY', 'prod-v')],
     });
-    if (dEnsure.client === null) throw new Error('expected client');
+    if (dEnsure.client === null || dEnsure.devClient === null) {
+      throw new Error('expected client and devClient');
+    }
+    const prodEnsureWriteSpy = vi.spyOn(dEnsure.client, 'writeSecretForCrud');
     let attempts = 0;
-    dEnsure.client.writeSecretForCrud = async () => {
+    dEnsure.devClient.writeSecretForCrud = async () => {
       attempts += 1;
       return attempts === 1 ? { status: 'not_found' } : { status: 'ok', version: 1 };
     };
-    const ensureSpy = vi.spyOn(dEnsure.client, 'ensureFolderForCrud');
+    const ensureSpy = vi.spyOn(dEnsure.devClient, 'ensureFolderForCrud');
     await expect(
       serveSecretCrud(
         STS_SECRET_CRUD_DEV_WRITE_PATH,
@@ -5418,10 +5482,11 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
     ).resolves.toEqual({ status: 'ok', version: 1 });
     expect(ensureSpy).toHaveBeenCalledWith('dev', '/workloads/web');
     expect(attempts).toBe(2);
+    expect(prodEnsureWriteSpy).not.toHaveBeenCalled();
 
     // Update getting 404 -> no folder auto-create, returns not_found.
     ensureSpy.mockClear();
-    dEnsure.client.writeSecretForCrud = async () => ({ status: 'not_found' });
+    dEnsure.devClient.writeSecretForCrud = async () => ({ status: 'not_found' });
     await expect(
       serveSecretCrud(
         STS_SECRET_CRUD_DEV_WRITE_PATH,
@@ -5439,7 +5504,7 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
     expect(ensureSpy).not.toHaveBeenCalled();
 
     // Create getting 404 when ensureFolderForCrud fails -> unavailable.
-    dEnsure.client.ensureFolderForCrud = async () => ({
+    dEnsure.devClient.ensureFolderForCrud = async () => ({
       status: 'unreachable',
       detail: 'folder create denied',
     });
@@ -5457,5 +5522,101 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
         dEnsure
       )
     ).resolves.toMatchObject({ status: 'unavailable' });
+  });
+
+  it('dev routes use devClient exclusively for dev Infisical calls and never touch the prod client', async () => {
+    const d = deps([entry('/workloads/web', 'DEV_KEY', 'dev-secret')], {
+      production: [entry('/workloads/web', 'DEV_KEY', 'prod-secret')],
+    });
+    if (d.client === null || d.devClient === null) throw new Error('expected clients');
+    const prodRead = vi.spyOn(d.client, 'readFolderForCrud');
+    const prodList = vi.spyOn(d.client, 'listMetadataForCrud');
+    const prodWrite = vi.spyOn(d.client, 'writeSecretForCrud');
+    const prodDelete = vi.spyOn(d.client, 'deleteSecretForCrud');
+    const devRead = vi.spyOn(d.devClient, 'readFolderForCrud');
+    const devList = vi.spyOn(d.devClient, 'listMetadataForCrud');
+    const devWrite = vi.spyOn(d.devClient, 'writeSecretForCrud');
+    const devDelete = vi.spyOn(d.devClient, 'deleteSecretForCrud');
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_LIST_PATH,
+        { environment: 'dev' },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toMatchObject({ status: 'ok' });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_READ_PATH,
+        { environment: 'dev', folder: '/workloads/web', key: 'DEV_KEY' },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'ok', value: 'dev-secret', version: 3 });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_EXPORT_PATH,
+        { environment: 'dev', folder: '/workloads/web' },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'ok', entries: [{ key: 'DEV_KEY', value: 'dev-secret' }] });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/workloads/web',
+          key: 'DEV_KEY',
+          value: 'next-dev-secret',
+          operation: 'update',
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'ok', version: 9 });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_DELETE_PATH,
+        { environment: 'dev', folder: '/workloads/web', key: 'DEV_KEY' },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'ok' });
+
+    expect(prodRead).not.toHaveBeenCalled();
+    expect(prodList).not.toHaveBeenCalled();
+    expect(prodWrite).not.toHaveBeenCalled();
+    expect(prodDelete).not.toHaveBeenCalled();
+    expect(devList).toHaveBeenCalledTimes(1);
+    expect(devRead).toHaveBeenCalledTimes(2);
+    expect(devWrite).toHaveBeenCalledTimes(1);
+    expect(devDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('signs dev-crud assertions for DEV_CRUD_MANAGER_IDENTITY_ID and isolates dev freeze from prod in SecretCrudDO', async () => {
+    const assertion = await signManagerAssertion(env, config, 'dev-crud');
+    const claims = decodeJwt(assertion);
+    expect(claims.sub).toBe('sts:development:dev-crud');
+    expect(claims.aud).toBe(
+      'https://manager.sts-test.invalid/identities/test-dev-crud-identity-id'
+    );
+
+    const stub = getSecretCrudStub(env, config);
+    const results = await runInDurableObject(stub, async (_instance, state) => {
+      const devFrozen = new SecretCrudDO(state, { ...env, DEV_CRUD_MANAGER_IDENTITY_ID: '' });
+      return {
+        devRead: await devFrozen.authorizeDev({ staffSub: 'any-admin', access: 'dev_read' }),
+        devWrite: await devFrozen.authorizeDev({
+          staffSub: 'requester-serve',
+          access: 'dev_write',
+        }),
+        prodMeta: await devFrozen.authorizeDev({ staffSub: 'requester-serve' }),
+      };
+    });
+    expect(results.devRead).toEqual({ ok: false, reason: 'not_configured' });
+    expect(results.devWrite).toEqual({ ok: false, reason: 'not_configured' });
+    expect(results.prodMeta).toEqual({ ok: true });
   });
 });

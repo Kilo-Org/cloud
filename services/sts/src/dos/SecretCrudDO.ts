@@ -372,10 +372,12 @@ export class SecretCrudDO extends DurableObject<Env> {
     }
     if (record.outcome === 'success') {
       const reason = Object.hasOwn(DEV_READ_AUDIT_ACTIONS, record.action)
-        ? this.#crudDisabled()
+        ? this.#devCrudDisabled()
           ? 'not_configured'
           : null
-        : this.#staffRefusal(record.actorSub);
+        : record.action.startsWith('dev_') && this.#devCrudDisabled()
+          ? 'not_configured'
+          : this.#staffRefusal(record.actorSub);
       if (reason !== null) {
         // Old Workers ignore the return value; they must not release data on an audit refusal.
         if (reportRefusal) return { reason };
@@ -423,6 +425,11 @@ export class SecretCrudDO extends DurableObject<Env> {
     return this.#config.crud === null;
   }
 
+  /** Disables dev secret CRUD when either the global or dev-only CRUD identity is absent. */
+  #devCrudDisabled(): boolean {
+    return this.#config.crud === null || this.#config.devCrud === null;
+  }
+
   /** This object's own compiled production policies, for the claim-time target gate. */
   #policies() {
     const index = (this.constructor as typeof SecretCrudDO).policyIndexOverride ?? policyIndex;
@@ -436,10 +443,13 @@ export class SecretCrudDO extends DurableObject<Env> {
    */
   async authorizeDev(params: {
     staffSub: string;
-    access?: 'dev_read';
+    access?: 'dev_read' | 'dev_write';
   }): Promise<{ ok: true } | { ok: false; reason: SecretCrudRefusalReason }> {
     if (params.access === 'dev_read') {
-      return this.#crudDisabled() ? { ok: false, reason: 'not_configured' } : { ok: true };
+      return this.#devCrudDisabled() ? { ok: false, reason: 'not_configured' } : { ok: true };
+    }
+    if (params.access === 'dev_write' && this.#devCrudDisabled()) {
+      return { ok: false, reason: 'not_configured' };
     }
     const reason = this.#staffRefusal(params.staffSub);
     return reason === null ? { ok: true } : { ok: false, reason };

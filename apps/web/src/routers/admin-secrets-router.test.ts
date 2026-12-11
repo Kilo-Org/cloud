@@ -205,7 +205,7 @@ describe('adminSecretsRouter', () => {
     );
   });
 
-  it('rejects the whole export with zero audit rows when one folder fails', async () => {
+  it('rejects the whole export with no per-folder reveal audit rows when one folder fails', async () => {
     await clearDevRevealRows();
     mockCall.mockImplementation(async (_path, body) =>
       body.folder === '/workloads/api'
@@ -218,7 +218,10 @@ describe('adminSecretsRouter', () => {
       caller.admin.secrets.devExport({ folders: ['/shared', '/workloads/api'] })
     ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
 
-    expect(await devRevealRows()).toEqual([]);
+    // `adminProcedure` writes one failure row on throw; the handler must write zero folder rows.
+    expect(await devRevealRows()).toEqual([
+      { action: 'secret_crud.dev_reveal', metadata: { errorCode: 'INTERNAL_SERVER_ERROR' } },
+    ]);
   });
 
 });

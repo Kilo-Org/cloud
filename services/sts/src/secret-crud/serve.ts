@@ -96,6 +96,14 @@ export type SecretCrudDeps = {
     | 'writeSecretForCrud'
     | 'deleteSecretForCrud'
     | 'hasSecretForCrud'
+  > | null;
+  /** Dedicated `dev`-only Infisical client (`DEV_CRUD_MANAGER_IDENTITY_ID`). Never falls back to `client`. */
+  devClient: Pick<
+    InfisicalClient,
+    | 'readFolderForCrud'
+    | 'listMetadataForCrud'
+    | 'writeSecretForCrud'
+    | 'deleteSecretForCrud'
     | 'ensureFolderForCrud'
   > | null;
   ledger: SecretCrudLedger;
@@ -532,6 +540,9 @@ async function serveSecretCrudRoutes(
 ): Promise<SecretCrudResult> {
   const path = parsedBody.path;
   if (deps.crud === null || deps.client === null) return { status: 'not_configured' };
+  if (ROUTE_DESCRIPTORS[path].targetEnvironment === 'dev' && deps.devClient === null) {
+    return { status: 'not_configured' };
+  }
   // Entitlement rests on STS's own allowlists, never on the caller's staff admission: an
   // ordinary customer UTS session must fail here even through a compromised BFF. Dev
   // list/read/export (`dev_read`) are the exception: any verified admin may read dev.
@@ -1049,7 +1060,8 @@ async function serveSecretCrudRoutes(
       if (!parsedBody.result.success) return INVALID;
       const auth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_read' });
       if (!auth.ok) return refused(auth.reason);
-      const read = await client.listMetadataForCrud(DEV_ENVIRONMENT_SLUG);
+      if (deps.devClient === null) return { status: 'not_configured' };
+      const read = await deps.devClient.listMetadataForCrud(DEV_ENVIRONMENT_SLUG);
       if (read.status !== 'fresh') return UNAVAILABLE;
       return { status: 'ok', secrets: sortMetadata(read.secrets) };
     }
@@ -1060,7 +1072,8 @@ async function serveSecretCrudRoutes(
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
       const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_read' });
       if (!devAuth.ok) return refused(devAuth.reason);
-      const read = await client.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
+      if (deps.devClient === null) return { status: 'not_configured' };
+      const read = await deps.devClient.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
       if (read.status !== 'fresh') return UNAVAILABLE;
       const entry = read.entries.find(
         candidate => candidate.path === parsed.data.folder && candidate.name === parsed.data.key
@@ -1075,7 +1088,8 @@ async function serveSecretCrudRoutes(
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
       const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_read' });
       if (!devAuth.ok) return refused(devAuth.reason);
-      const read = await client.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
+      if (deps.devClient === null) return { status: 'not_configured' };
+      const read = await deps.devClient.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
       if (read.status !== 'fresh') return UNAVAILABLE;
       return {
         status: 'ok',
@@ -1094,7 +1108,7 @@ async function serveSecretCrudRoutes(
       if (parsed.data.value.includes('${')) return refused('reference_not_allowed');
       // The attempt is durably audited BEFORE the mutation reaches Infisical, so even
       // a Worker crash or a failed settled-outcome audit cannot hide that it was sent.
-      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_write' });
       if (!devAuth.ok) return refused(devAuth.reason);
       // Dev secrets mirror production: the same folder and key must exist in
       // production first, checked before any attempt is audited or written.
@@ -1127,14 +1141,15 @@ async function serveSecretCrudRoutes(
         value: parsed.data.value,
         operation: parsed.data.operation,
       };
-      let written = await client.writeSecretForCrud(writeParams);
+      if (deps.devClient === null) return { status: 'not_configured' };
+      let written = await deps.devClient.writeSecretForCrud(writeParams);
       if (written.status === 'not_found' && parsed.data.operation === 'create') {
-        const ensured = await client.ensureFolderForCrud(
+        const ensured = await deps.devClient.ensureFolderForCrud(
           DEV_ENVIRONMENT_SLUG,
           parsed.data.folder
         );
         if (ensured.status !== 'ok') return UNAVAILABLE;
-        written = await client.writeSecretForCrud(writeParams);
+        written = await deps.devClient.writeSecretForCrud(writeParams);
       }
       if (written.status === 'conflict') return refused('already_exists');
       if (written.status === 'not_found') return refused('not_found');
@@ -1146,7 +1161,7 @@ async function serveSecretCrudRoutes(
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
-      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_write' });
       if (!devAuth.ok) return refused(devAuth.reason);
       const auditRefusal = await deps.ledger.recordAudit(
         {
@@ -1163,7 +1178,8 @@ async function serveSecretCrudRoutes(
       );
       if (auditRefusal !== undefined) return refused(auditRefusal.reason);
       auditCtx.devAttempted = true;
-      const deleted = await client.deleteSecretForCrud({
+      if (deps.devClient === null) return { status: 'not_configured' };
+      const deleted = await deps.devClient.deleteSecretForCrud({
         environmentSlug: DEV_ENVIRONMENT_SLUG,
         folder: parsed.data.folder,
         key: parsed.data.key,

@@ -448,8 +448,7 @@ function DevTab({
     })
   );
 
-  const allFoldersSelected =
-    folders.length > 0 && activeExportFolders.length === folders.length;
+  const allFoldersSelected = folders.length > 0 && activeExportFolders.length === folders.length;
 
   const updateSelectedFolders = (next: string[]) => {
     setSelectedExportFolders(next);

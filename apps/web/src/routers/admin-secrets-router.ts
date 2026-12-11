@@ -489,13 +489,16 @@ export const adminSecretsRouter = createTRPCRouter({
           ))
         );
       }
-      if (results.some(result => result.status !== 'ok')) {
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
+      const folders: Array<{ folder: string; entries: Array<{ key: string; value: string }> }> = [];
+      for (const [index, result] of results.entries()) {
+        if (result.status !== 'ok') {
+          throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
+        }
+        folders.push({
+          folder: input.folders[index] ?? '',
+          entries: result.entries ?? [],
+        });
       }
-      const folders = results.map((result, index) => ({
-        folder: input.folders[index] ?? '',
-        entries: result.entries ?? [],
-      }));
       for (const { folder, entries } of folders) {
         await recordAdminAction(ctx, {
           action: 'secret_crud.dev_reveal',

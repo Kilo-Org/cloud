@@ -186,7 +186,9 @@ jest.mock('@tanstack/react-query', () => ({
           variables
         );
       } else if (options.__mockKind === 'devExport' && mockDevExportResult !== null) {
-        const onSuccess = options.onSuccess as ((data: unknown, variables: unknown) => void) | undefined;
+        const onSuccess = options.onSuccess as
+          | ((data: unknown, variables: unknown) => void)
+          | undefined;
         onSuccess?.(mockDevExportResult, variables);
       }
     },
@@ -1754,7 +1756,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(pre?.textContent).not.toContain('worker-pkcs8-val');
 
     // Copy success
-    const writeText = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const writeText = jest.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true,
       value: { clipboard: { writeText } },
@@ -1762,7 +1764,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     await act(async () => {
       buttonByText('Copy').click();
     });
-    expect(writeText).toHaveBeenCalledWith(pre?.textContent);
+    expect(writeText).toHaveBeenCalledWith(pre?.textContent ?? '');
     expect(mockToastSuccess).toHaveBeenCalledWith('Copied .env.local export');
 
     // Copy blocked keeps text visible

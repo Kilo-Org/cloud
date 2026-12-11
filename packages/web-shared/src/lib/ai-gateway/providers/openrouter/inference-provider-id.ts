@@ -237,6 +237,7 @@ export const VercelNonUserByokInferenceProviderIdSchema = z.enum([
   'parasail',
   'pareto',
   'particle',
+  'perplexity',
   'piris',
   'prodia',
   'quiverai',

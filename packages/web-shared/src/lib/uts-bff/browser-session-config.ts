@@ -229,3 +229,6 @@ export function isBrowserSessionBindingCurrent(binding: string, pepper: string |
   const right = Buffer.from(browserSessionPepperBinding(pepper));
   return left.length === right.length && timingSafeEqual(left, right);
 }
+
+/** The most prior handles one retirement receipt carries. */
+export const MAX_RETIRED_HANDLES = 8;

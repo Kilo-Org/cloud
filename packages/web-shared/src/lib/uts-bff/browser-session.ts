@@ -28,13 +28,13 @@ import {
   browserSessionPepperBinding,
   cookieValues,
   isBrowserSessionBindingCurrent,
+  MAX_RETIRED_HANDLES,
   NEXTAUTH_SESSION_COOKIE,
   utsBrowserSessionEnvironment,
   utsBrowserSessionServingEnvironment,
   type BrowserSessionCookieNames,
   type RequestSessionMintSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { MAX_RETIRED_HANDLES } from '@kilocode/web-shared/lib/uts-bff/web-browser-retirement';
 import {
   createKiloWebClient,
   type AccountTokenTarget,

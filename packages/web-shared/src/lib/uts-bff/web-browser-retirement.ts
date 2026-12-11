@@ -6,6 +6,7 @@ import { web_browser_authorities, web_browser_continuations } from '@kilocode/db
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { BrowserSessionSetup } from './browser-session';
+import { MAX_RETIRED_HANDLES } from './browser-session-config';
 import { readBrowserCohortKeyring } from './web-browser-cohort-key';
 
 const RETIREMENT_PREFIX = 'uts-session-retirement:';
@@ -17,8 +18,7 @@ const sealedSchema = z.strictObject({
   tag: z.string().length(22),
   ciphertext: z.string().min(1).max(1024),
 });
-/** The most prior handles one retirement receipt carries. */
-export const MAX_RETIRED_HANDLES = 8;
+export { MAX_RETIRED_HANDLES };
 const handlesSchema = z
   .array(z.string().regex(/^[A-Za-z0-9_-]{43}$/))
   .min(1)

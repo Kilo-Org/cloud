@@ -125,6 +125,53 @@ it('reports a buffered text delta before its text is stored', async () => {
   });
 });
 
+it('reports a buffered native text delta before its text is stored', async () => {
+  const { queries, publish } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_native_delta',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  let buffered = 0;
+  const stored = publish(
+    {
+      type: 'conversation.event',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_delta',
+          type: 'session.text.delta',
+          data: {
+            sessionID: kiloSessionId,
+            assistantMessageID: 'msg_native_delta',
+            ordinal: 0,
+            delta: ' world',
+          },
+        },
+      },
+    },
+    false,
+    () => {
+      buffered += 1;
+    }
+  );
+  expect(buffered).toBe(1);
+  expect(stored?.id).toBeGreaterThan(0);
+  const row = queries.findByEntityId('message/msg_native_delta');
+  expect(JSON.parse(row?.payload ?? 'null')).toMatchObject({
+    properties: { message: { content: [{ type: 'text', text: 'Hello' }] } },
+  });
+});
+
 it.each([
   { update: 'omitted', parentID: undefined },
   { update: 'empty', parentID: '' },

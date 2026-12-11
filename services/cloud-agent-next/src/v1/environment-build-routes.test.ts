@@ -530,6 +530,7 @@ describe('build admission recovery and refusals', () => {
       fail: vi.fn(),
     });
     acceptedBuild.mockResolvedValue({ kind: 'accepted', buildId });
+    getBuild.mockResolvedValue(buildSummary);
     const response = await request(
       context(
         `https://x.test/v1/environments/${environmentId}/builds`,
@@ -548,6 +549,29 @@ describe('build admission recovery and refusals', () => {
     expect(complete).toHaveBeenCalledWith(
       expect.objectContaining({ status: 202, resourceId: buildId })
     );
+  });
+
+  it('answers a recovered build pruned during the claim with 404', async () => {
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: 'request-1',
+      complete: vi.fn().mockResolvedValue(undefined),
+      fail: vi.fn(),
+    });
+    acceptedBuild.mockResolvedValue({ kind: 'accepted', buildId });
+    getBuild.mockResolvedValue(null);
+    const error = await failure(
+      request(
+        context(
+          `https://x.test/v1/environments/${environmentId}/builds`,
+          { id: environmentId },
+          { expectedRevision: 2 },
+          { 'idempotency-key': 'k1' }
+        )
+      )
+    );
+    expect(error.status).toBe(404);
+    expect(requestBuild).not.toHaveBeenCalled();
   });
 
   it('answers a lost-settlement retry whose build was pruned with 404', async () => {

@@ -367,6 +367,21 @@ describe('pollChatEvents across pruned ranges', () => {
     });
   });
 
+  it('expires a cursor when a prune crosses it during the wait', async () => {
+    const feed = fakeFeed();
+    feed.store('a');
+    feed.store('b');
+    const result = poll(feed.deps, 2, 25_000);
+    await vi.advanceTimersByTimeAsync(10);
+    // Retention prunes through the waited cursor, then a durable change wakes the poll.
+    feed.prune(3);
+    feed.store('c');
+    await expect(result).resolves.toMatchObject({
+      items: [{ data: 'c' }],
+      cursorExpired: true,
+    });
+  });
+
   it('issues a watermark continuation for an empty restart page', async () => {
     const feed = fakeFeed();
     feed.prune(5);

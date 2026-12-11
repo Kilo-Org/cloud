@@ -154,8 +154,10 @@ export const cancelEnvironmentBuild = protectedProcedure
 /**
  * The AWS SSM parameters a live workspace still pins for the caller's tenant. The environment
  * router calls this from `settle`, after the environment row and its variables are gone, so
- * the read authorizes the tenant instead of a row and never returns a value. A lookup the
- * Worker cannot complete answers `safe: false`, and the caller keeps every candidate.
+ * the read authorizes the tenant instead of a row and never returns a value. When the row still
+ * exists it must belong to the caller, so the one-bit recent-read answer is not an oracle for
+ * another tenant's environment. A lookup the Worker cannot complete answers `safe: false`, and
+ * the caller keeps every candidate.
  */
 export const getEnvironmentNetworkSecretPins = protectedProcedure
   .input(environmentScopeSchema)
@@ -175,6 +177,13 @@ export const getEnvironmentNetworkSecretPins = protectedProcedure
           message: 'Managing environment builds requires an organization owner or admin',
         });
       }
+    }
+    const reference = await readEnvironmentReference(getPgDb(ctx.env), input.environmentId);
+    if (
+      reference !== null &&
+      (reference.owner.type !== owner.type || reference.owner.id !== owner.id)
+    ) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
     }
     return await collectEnvironmentSecretPins(
       ctx.env,

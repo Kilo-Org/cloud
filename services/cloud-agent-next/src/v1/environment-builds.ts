@@ -82,6 +82,9 @@ export const environmentBuildHandlers = {
       if (recovered.kind === 'accepted') {
         const body = { status: 'accepted' as const, buildId: recovered.buildId, created: false };
         await claim.complete({ status: 202, body, resourceId: recovered.buildId });
+        // History pruning during the claim write must not advertise a dead build id.
+        const existing = await builds.build({ environmentId: id, buildId: recovered.buildId });
+        if (existing === null) throw notFound('No such build');
         return json(body, 202, {
           location: `/v1/environments/${id}/builds/${recovered.buildId}`,
         });

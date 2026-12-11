@@ -260,14 +260,15 @@ export async function pollChatEvents(
 ): Promise<ChatEventPollResult> {
   if (!deps.exists()) return { type: 'not-found' };
   const epoch = deps.epoch();
-  const prunedThrough = deps.prunedThrough();
-  const start = resolveFeedStart({
-    cursor: input.cursor,
-    epoch,
-    updateCursor: deps.updateCursor(),
-    prunedThrough,
-    hasCursor: deps.hasCursor,
-  });
+  const resolveStart = () =>
+    resolveFeedStart({
+      cursor: input.cursor,
+      epoch,
+      updateCursor: deps.updateCursor(),
+      prunedThrough: deps.prunedThrough(),
+      hasCursor: deps.hasCursor,
+    });
+  let start = resolveStart();
   const limit = Math.min(Math.max(1, Math.trunc(input.limit)), CHAT_EVENT_MAX_LIMIT);
   const page = (): ChatEventPage => {
     deps.flush();
@@ -301,8 +302,11 @@ export async function pollChatEvents(
       waiter.cancel();
       return { type: 'not-found' };
     }
+    // A retention sweep during the wait must expire this cursor; otherwise the next read
+    // skips the rows it pruned and issues a cursor at the new watermark.
+    start = resolveStart();
     current = page();
-    if (current.items.length > 0 || current.chatStatus !== initialStatus) {
+    if (current.items.length > 0 || current.chatStatus !== initialStatus || start.expired) {
       waiter.cancel();
       return current;
     }

@@ -2,11 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkerDb } from '@kilocode/db/client';
 
 const pins = vi.fn();
+const getStub = vi.fn();
 vi.mock('../sandbox-control/stub.js', () => ({
-  getSandboxControlStub: () => ({ workspaceNetworkSecretPins: pins }),
-}));
-vi.mock('../sandbox-id.js', () => ({
-  hashToSandboxId: async (input: string) => `ses-${input}`,
+  getSandboxControlStub: (...args: unknown[]) => getStub(...args),
 }));
 vi.mock('../sandbox-control/diagnostics.js', () => ({
   logControlDiagnostic: vi.fn(),
@@ -17,8 +15,13 @@ const { collectEnvironmentSecretPins, environmentSecretPins } =
 
 const environmentId = '00000000-0000-4000-8000-000000000001';
 
+type WorkspaceRow = { version: number; runtimeLocations: unknown };
+
+const placed = (...sandboxIds: string[]) =>
+  sandboxIds.map(sandboxId => ({ sandboxId, provider: 'cloudflare-containers' }));
+
 function dbOf(
-  rows: Array<{ worktreeId: string; version: number }>,
+  rows: WorkspaceRow[],
   standalone: Array<{ id: string }> = [],
   secretReads: Array<{ id: string }> = []
 ): WorkerDb {
@@ -41,21 +44,47 @@ const owner = { type: 'user' as const, id: 'user-1' };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  getStub.mockImplementation((_env: unknown, sandboxId: string) => ({
+    workspaceNetworkSecretPins: () => pins(sandboxId),
+  }));
 });
 
 describe('environmentSecretPins', () => {
-  it('keeps only the parameters a live workspace of this environment pins', async () => {
+  it('keeps only the parameters a live placed workspace pins', async () => {
     pins.mockResolvedValue({
       environmentId,
       parameters: ['/kilo/i/secrets/a'],
     });
     const result = await collectEnvironmentSecretPins(
       env,
-      dbOf([{ worktreeId: 'worktree_1', version: 2 }]),
+      dbOf([{ version: 2, runtimeLocations: placed('sbx-placed-1') }]),
       owner,
       environmentId
     );
     expect(result).toEqual({ safe: true, parameters: ['/kilo/i/secrets/a'] });
+    expect(pins).toHaveBeenCalledWith('sbx-placed-1');
+    expect(getStub).toHaveBeenCalledWith(
+      env,
+      'sbx-placed-1',
+      expect.objectContaining({ retry: expect.anything() })
+    );
+  });
+
+  it('reads pins from every placement the workspace records', async () => {
+    pins.mockImplementation(async (sandboxId: string) => ({
+      environmentId,
+      parameters: [`/kilo/i/secrets/${sandboxId}`],
+    }));
+    const result = await collectEnvironmentSecretPins(
+      env,
+      dbOf([{ version: 2, runtimeLocations: placed('sbx-a', 'sbx-b') }]),
+      owner,
+      environmentId
+    );
+    expect(result.safe).toBe(true);
+    expect(result.parameters.sort()).toEqual(['/kilo/i/secrets/sbx-a', '/kilo/i/secrets/sbx-b']);
+    expect(pins).toHaveBeenCalledWith('sbx-a');
+    expect(pins).toHaveBeenCalledWith('sbx-b');
   });
 
   it('ignores a workspace that names another environment', async () => {
@@ -65,7 +94,7 @@ describe('environmentSecretPins', () => {
     });
     const filter = environmentSecretPins(
       env,
-      dbOf([{ worktreeId: 'worktree_1', version: 2 }]),
+      dbOf([{ version: 2, runtimeLocations: placed('sbx-placed-1') }]),
       owner,
       environmentId
     );
@@ -75,7 +104,7 @@ describe('environmentSecretPins', () => {
   it('protects every candidate when a chat-owned workspace exists', async () => {
     const result = await collectEnvironmentSecretPins(
       env,
-      dbOf([{ worktreeId: 'worktree_1', version: 1 }]),
+      dbOf([{ version: 1, runtimeLocations: [] }]),
       owner,
       environmentId
     );
@@ -83,18 +112,40 @@ describe('environmentSecretPins', () => {
     await expect(
       environmentSecretPins(
         env,
-        dbOf([{ worktreeId: 'worktree_1', version: 1 }]),
+        dbOf([{ version: 1, runtimeLocations: [] }]),
         owner,
         environmentId
       )(['/kilo/i/secrets/a'])
     ).resolves.toEqual(['/kilo/i/secrets/a']);
   });
 
+  it('protects every candidate when a version-2 workspace has no placed sandbox', async () => {
+    const result = await collectEnvironmentSecretPins(
+      env,
+      dbOf([{ version: 2, runtimeLocations: [] }]),
+      owner,
+      environmentId
+    );
+    expect(result).toEqual({ safe: false, parameters: [] });
+    expect(pins).not.toHaveBeenCalled();
+  });
+
+  it('protects every candidate when a placement entry is malformed', async () => {
+    const result = await collectEnvironmentSecretPins(
+      env,
+      dbOf([{ version: 2, runtimeLocations: [{ sandboxId: '', provider: 'vercel' }] }]),
+      owner,
+      environmentId
+    );
+    expect(result).toEqual({ safe: false, parameters: [] });
+    expect(pins).not.toHaveBeenCalled();
+  });
+
   it('protects every candidate when a workspace pin read fails', async () => {
     pins.mockRejectedValue(new Error('Durable Object unavailable'));
     const result = await collectEnvironmentSecretPins(
       env,
-      dbOf([{ worktreeId: 'worktree_1', version: 2 }]),
+      dbOf([{ version: 2, runtimeLocations: placed('sbx-placed-1') }]),
       owner,
       environmentId
     );
@@ -124,9 +175,9 @@ describe('environmentSecretPins', () => {
   });
 
   it('protects every candidate when the owner has too many live workspaces', async () => {
-    const rows = Array.from({ length: 101 }, (_, index) => ({
-      worktreeId: `worktree_${index}`,
+    const rows = Array.from({ length: 101 }, () => ({
       version: 2,
+      runtimeLocations: placed('sbx-placed-1'),
     }));
     const result = await collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId);
     expect(result).toEqual({ safe: false, parameters: [] });

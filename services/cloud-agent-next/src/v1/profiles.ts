@@ -170,7 +170,9 @@ export const profileHandlers = {
       const publicKey = await agentPublicKeyForWrite(
         c.env,
         requestContext(c),
-        (body.vars ?? []).some(variable => variable.isSecret)
+        (body.vars ?? []).some(
+          variable => variable.isSecret || variable.networkSecret !== undefined
+        )
       );
       const created = await createProfileWithContent(
         database,

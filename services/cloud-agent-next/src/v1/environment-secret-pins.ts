@@ -1,9 +1,11 @@
+import { z } from 'zod';
 import { and, eq, isNull, isNotNull } from 'drizzle-orm';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import type { EnvironmentOwner } from '@kilocode/cloud-agent-profile';
+import { cloudAgentWorktreeLocationSchema } from '@kilocode/session-ingest-contracts';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { hasRecentEnvironmentSecretRead } from '../environment-secret-reads.js';
-import { hashToSandboxId } from '../sandbox-id.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
@@ -14,12 +16,15 @@ import type { Env } from '../types.js';
  * breaks a running sandbox's egress. This lookup reports which parameters a live workspace still
  * names; the cleanup then keeps them.
  *
- * A workspace-first (version 2) workspace is reached through its own Sandbox DO. A chat-owned
- * (version 1) workspace places its sessions in per-session DOs that cannot be found from the
- * worktree alone, so its presence keeps every candidate: an orphaned parameter is recoverable,
- * a broken running sandbox is not.
+ * A workspace-first (version 2) workspace is reached through the Sandbox DO named by the
+ * location it was registered with; the stored location is the only place that names it. A
+ * chat-owned (version 1) workspace places its sessions in per-session DOs that cannot be found
+ * from the worktree alone, so its presence keeps every candidate: an orphaned parameter is
+ * recoverable, a broken running sandbox is not.
  */
 const MAX_LIVE_WORKSPACES = 100;
+/** One budget for the whole report: a wedged DO must not hold the environment write open. */
+const PIN_READ_DEADLINE_MS = 10_000;
 
 export type PinnedParameters = (parameters: readonly string[]) => Promise<readonly string[]>;
 
@@ -90,12 +95,12 @@ export async function collectEnvironmentSecretPins(
     logPinRefusal('workspace_lookup_failed');
     return { safe: false, parameters: [] };
   }
-  let rows: Array<{ worktreeId: string; version: number }>;
+  let rows: Array<{ version: number; runtimeLocations: unknown }>;
   try {
     rows = await db
       .select({
-        worktreeId: cloud_agent_worktrees.worktree_id,
         version: cloud_agent_worktrees.version,
+        runtimeLocations: cloud_agent_worktrees.runtime_locations,
       })
       .from(cloud_agent_worktrees)
       .where(workspaceScope)
@@ -109,14 +114,21 @@ export async function collectEnvironmentSecretPins(
     return { safe: false, parameters: [] };
   }
   const legacy = rows.some(row => row.version !== 2);
-  const results = await Promise.allSettled(
-    rows
-      .filter(row => row.version === 2)
-      .map(async row => {
-        const sandboxId = await hashToSandboxId(row.worktreeId, 'ses');
-        return await getSandboxControlStub(env, sandboxId).workspaceNetworkSecretPins();
-      })
-  );
+  const deadlineAt = Date.now() + PIN_READ_DEADLINE_MS;
+  const reads: Array<Promise<{ environmentId: string | null; parameters: string[] }>> = [];
+  let unplaced = false;
+  for (const row of rows) {
+    if (row.version !== 2) continue;
+    const sandboxIds = placedSandboxIds(row.runtimeLocations);
+    if (sandboxIds.length === 0) {
+      // A live version-2 row with no usable placement cannot be read, so nothing proves its
+      // parameters are unclaimed.
+      unplaced = true;
+      continue;
+    }
+    for (const sandboxId of sandboxIds) reads.push(readWorkspacePins(env, sandboxId, deadlineAt));
+  }
+  const results = await Promise.allSettled(reads);
   const parameters = new Set<string>();
   for (const result of results) {
     if (result.status !== 'fulfilled') continue;
@@ -126,10 +138,31 @@ export async function collectEnvironmentSecretPins(
     if (pins.environmentId !== null && pins.environmentId !== environmentId) continue;
     for (const parameter of pins.parameters) parameters.add(parameter);
   }
-  const failed = results.some(result => result.status === 'rejected');
+  const failed = unplaced || results.some(result => result.status === 'rejected');
   if (legacy) logPinRefusal('legacy_workspace');
-  if (failed) logPinRefusal('workspace_pin_unavailable');
+  if (unplaced) logPinRefusal('workspace_placement_unavailable');
+  if (results.some(result => result.status === 'rejected'))
+    logPinRefusal('workspace_pin_unavailable');
   return { safe: !legacy && !failed, parameters: [...parameters] };
+}
+
+/** The Sandbox DO names a live version-2 workspace registered for its current placement. */
+function placedSandboxIds(runtimeLocations: unknown): string[] {
+  const parsed = z.array(cloudAgentWorktreeLocationSchema).safeParse(runtimeLocations);
+  if (!parsed.success) return [];
+  return [...new Set(parsed.data.map(location => location.sandboxId))];
+}
+
+function readWorkspacePins(
+  env: Pick<Env, 'SANDBOX_CONTROL'>,
+  sandboxId: string,
+  deadlineAt: number
+): Promise<{ environmentId: string | null; parameters: string[] }> {
+  return withCallScope({ deadlineAt }, async () =>
+    getSandboxControlStub(env, sandboxId, {
+      retry: stubRetryForDeadline(deadlineAt),
+    }).workspaceNetworkSecretPins()
+  );
 }
 
 /** The candidate filter `networkSecretWrites` accepts. */

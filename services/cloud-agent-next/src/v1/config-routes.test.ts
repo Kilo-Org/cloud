@@ -378,6 +378,33 @@ describe('/v1/profiles', () => {
     );
   });
 
+  it('needs the encryption key when a profile var carries a network secret', async () => {
+    access.mockResolvedValue('manage');
+    profile.createProfileWithContent.mockResolvedValue({ id: profileResponse.id });
+    const response = await profileHandlers['POST /v1/profiles'](
+      context(
+        'https://x.test/v1/profiles',
+        {},
+        organization,
+        {
+          name: 'default',
+          vars: [
+            {
+              key: 'PROXY',
+              value: '',
+              isSecret: false,
+              networkSecret: { allowedHosts: ['api.example.com'] },
+            },
+          ],
+        },
+        {},
+        { 'idempotency-key': 'k1' }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(publicKey).toHaveBeenCalledWith(expect.anything(), undefined, true);
+  });
+
   it('masks secret values on read', async () => {
     profile.verifyProfileOwnership.mockResolvedValue(undefined);
     profile.getProfile.mockResolvedValue(profileResponse);

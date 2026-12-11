@@ -267,20 +267,25 @@ export function redactLiteralPreview(
 
 const DEFAULT_RETRY_AFTER_SECONDS = 10;
 
-function retryAfterSeconds(header: string | null | undefined): number {
-  if (header === null || header === undefined) return DEFAULT_RETRY_AFTER_SECONDS;
+const HTTP_DATE_RE =
+  /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4})$/;
+
+function retryAfterSeconds(header: string | null | undefined): number | undefined {
+  if (header == null) return undefined;
   const trimmed = header.trim();
   // A delay too large for a number is still a delay: clamp it like any other large value.
   if (/^\d+$/.test(trimmed)) return Math.min(3600, Math.max(1, Number(trimmed)));
-  const seconds = Math.ceil((Date.parse(trimmed) - Date.now()) / 1000);
-  if (!Number.isFinite(seconds)) return DEFAULT_RETRY_AFTER_SECONDS;
-  return Math.min(3600, Math.max(1, seconds));
+  if (!HTTP_DATE_RE.test(trimmed)) return undefined;
+  const dateMs = Date.parse(trimmed.endsWith('GMT') ? trimmed : `${trimmed} GMT`);
+  if (!Number.isFinite(dateMs)) return undefined;
+  return Math.min(3600, Math.max(1, Math.ceil((dateMs - Date.now()) / 1000)));
 }
 
 /** Maps a non-2xx upstream status to the refusal the route answers. */
 export function mapUpstreamStatus(
   status: number,
-  retryAfterHeader?: string | null
+  retryAfterHeader?: string | null,
+  fallbackRetryAfterHeader?: string | null
 ): InternalReadProxyServiceError {
   if (status === 401 || status === 403) {
     return {
@@ -297,5 +302,11 @@ export function mapUpstreamStatus(
       message: 'upstream rejected the request',
     };
   }
-  return { status: 'unavailable', retryAfterSeconds: retryAfterSeconds(retryAfterHeader) };
+  return {
+    status: 'unavailable',
+    retryAfterSeconds:
+      retryAfterSeconds(retryAfterHeader) ??
+      retryAfterSeconds(fallbackRetryAfterHeader) ??
+      DEFAULT_RETRY_AFTER_SECONDS,
+  };
 }

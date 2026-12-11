@@ -8,6 +8,8 @@ import {
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
 import type { z } from 'zod';
+import { analyticsEngineRoute } from './analytics-engine/query';
+import { axiomAplRoute } from './axiom/query';
 import { executeReadOnlyExplain, executeReadOnlyQuery } from './db/query';
 import { redactSqlPreview } from './db/sql-sanitize';
 import type { Env } from './env';
@@ -110,6 +112,7 @@ const DB_REPLICA_UNAVAILABLE: InternalReadProxyServiceError = {
 };
 
 const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
+  [INTERNAL_READ_PROXY_PATHS.analyticsEngineSql, defineRoute(analyticsEngineRoute)],
   [
     INTERNAL_READ_PROXY_PATHS.dbQuery,
     defineRoute({
@@ -144,6 +147,7 @@ const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
       },
     }),
   ],
+  [INTERNAL_READ_PROXY_PATHS.axiomApl, defineRoute(axiomAplRoute)],
   ...sentryRoutes(defineRoute),
 ]);
 

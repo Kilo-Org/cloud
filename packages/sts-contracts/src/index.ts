@@ -10,4 +10,6 @@ export * from './canary';
 export * from './db-migration-lease';
 export * from './secret-crud';
 export * from './internal-read-proxy';
+export * from './internal-read-proxy-analytics-engine';
+export * from './internal-read-proxy-axiom';
 export * from './internal-read-proxy-sentry';

@@ -79,7 +79,7 @@ function secretValueEnd(text: string, start: number): number {
 }
 
 const SECRET_KEY_NAMES =
-  '[a-z0-9_-]*(?:api_?key|access_?token|refresh_?token|client_?secret|private_?key|auth_?token|password|passwd|secret|token|cookie|set-cookie|proxy-authorization|authorization|x-api-key|x-auth-token)';
+  '[a-z0-9_-]{0,32}(?:api_?key|access_?token|refresh_?token|client_?secret|private_?key|auth_?token|password|passwd|secret|token|cookie|set-cookie|proxy-authorization|authorization|x-api-key|x-auth-token)';
 
 function redactQuotedSecrets(text: string): string {
   const key = new RegExp(

@@ -44,7 +44,9 @@ export const InternalReadProxyKnownServiceSchema = z.enum(INTERNAL_READ_PROXY_KN
 /** Services that can mint tokens and serve data-plane routes; each service PR adds one entry. */
 export const INTERNAL_READ_PROXY_SERVICES = [
   'db',
+  'axiom',
   'sentry',
+  'analytics-engine',
 ] as const satisfies readonly InternalReadProxyKnownService[];
 export type InternalReadProxyService = (typeof INTERNAL_READ_PROXY_SERVICES)[number];
 export const InternalReadProxyServiceSchema = z.enum(INTERNAL_READ_PROXY_SERVICES);
@@ -111,11 +113,13 @@ export const INTERNAL_READ_PROXY_PATHS = {
   subjectsRevoke: '/v1/internal/revoke-subject',
   dbQuery: '/v1/db/query',
   dbExplain: '/v1/db/explain',
+  axiomApl: '/v1/axiom/apl',
   sentryProjectsList: '/v1/sentry/projects/list',
   sentryIssuesList: '/v1/sentry/issues/list',
   sentryIssuesGet: '/v1/sentry/issues/get',
   sentryIssuesEvents: '/v1/sentry/issues/events',
   sentryEventsGet: '/v1/sentry/events/get',
+  analyticsEngineSql: '/v1/analytics-engine/sql',
 } as const;
 
 export const WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH = '/api/internal/read-access/eligibility';

@@ -50,6 +50,9 @@ const FALLBACK_HELLO_CAPABILITIES = [
     heartbeatAck: true,
     workspaceSnapshots: true,
     redactsNamedSecrets: true,
+    // The merge-base Worker accepts the outcome subtype, so only
+    // `gitFailureEvidence` is new in the full hello.
+    assistantOutcomeSubtype: true,
     installsSkillsSh: true,
     startCommands: true,
     worktreeGit: true,

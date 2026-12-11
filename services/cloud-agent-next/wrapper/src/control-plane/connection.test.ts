@@ -93,6 +93,13 @@ const preOutcomeSubtypeWorkerHelloSchema = z
   })
   .strict();
 
+/** The merge-base Worker accepts every hello field except `gitFailureEvidence`. */
+const mergeBaseWorkerHelloSchema = preOutcomeSubtypeWorkerHelloSchema
+  .extend({
+    assistantOutcomeSubtype: z.literal(true).optional(),
+  })
+  .strict();
+
 const legacyWorkerHelloSchema = z
   .object({
     type: z.literal('hello'),
@@ -487,19 +494,23 @@ describe('acknowledged heartbeat', () => {
           sandboxV1: true,
           processes,
         });
-        expect(preOutcomeSubtypeWorkerHelloSchema.safeParse(socket.frames[0]).success).toBe(false);
+        expect(mergeBaseWorkerHelloSchema.safeParse(socket.frames[0]).success).toBe(false);
         // The first retry is exactly the release before this one: every
         // capability and the process inventory stay, only the new field goes.
         await waitFor(() => socket.frames.length === 2);
-        expect(preOutcomeSubtypeWorkerHelloSchema.safeParse(socket.frames[1]).success).toBe(true);
+        expect(mergeBaseWorkerHelloSchema.safeParse(socket.frames[1]).success).toBe(true);
         expect(socket.frames[1]).toMatchObject({
+          assistantOutcomeSubtype: true,
           sandboxV1: true,
           supportsGitSigning: true,
           processes,
         });
-        expect(socket.frames[1]).not.toHaveProperty('assistantOutcomeSubtype');
-        // Older Workers drop sandboxV1 and its process inventory together.
+        expect(socket.frames[1]).not.toHaveProperty('gitFailureEvidence');
+        // A Worker older than the outcome subtype rejects that rung and gets the
+        // next one, which still lacks `sandboxV1` and its process inventory.
+        expect(preOutcomeSubtypeWorkerHelloSchema.safeParse(socket.frames[1]).success).toBe(false);
         await waitFor(() => socket.frames.length === 3);
+        expect(preOutcomeSubtypeWorkerHelloSchema.safeParse(socket.frames[2]).success).toBe(true);
         expect(socket.frames[2]).toMatchObject({ supportsGitSigning: true });
         expect(socket.frames[2]).not.toHaveProperty('sandboxV1');
         expect(socket.frames[2]).not.toHaveProperty('processes');

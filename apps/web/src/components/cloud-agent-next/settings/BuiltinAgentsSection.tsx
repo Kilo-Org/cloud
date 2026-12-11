@@ -61,10 +61,28 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
   const catalogLoaded = modelsData !== undefined && !modelsError;
   const modelIds = useMemo(() => new Set(modelOptions.map(model => model.id)), [modelOptions]);
 
+  // A variant saved by the v1 picker must not reach the v2 agent config: keep a key the saved
+  // model still lists, migrate legacy `instant` to `none`, and drop anything else. While the
+  // catalog loads or fails, a saved variant cannot be judged and stays as it is.
+  const variantFor = (override: BuiltinAgentOverride | undefined) => {
+    if (!override || !catalogLoaded || override.variant === undefined) return override;
+    const model = modelOptions.find(option => option.id === override.model);
+    if (!model) return override;
+    const variants = model.variants ?? [];
+    if (variants.includes(override.variant)) return override;
+    const { variant: stale, ...rest } = override;
+    return stale === 'instant' && variants.includes('none') ? { ...rest, variant: 'none' } : rest;
+  };
+
   const save = (next: BuiltinAgentSettings) => {
-    setAgents(next);
+    const normalized: BuiltinAgentSettings = {};
+    for (const agent of CLOUD_AGENT_BUILTIN_AGENTS) {
+      const override = variantFor(next[agent.slug]);
+      if (override !== undefined) normalized[agent.slug] = override;
+    }
+    setAgents(normalized);
     setBuiltinAgents.mutate(
-      { agents: next },
+      { agents: normalized },
       {
         onError: error => {
           setAgents(settings.builtinAgents);

@@ -130,6 +130,64 @@ describe('reasoningOptionsToVariantKeys', () => {
     ).toEqual([]);
   });
 
+  it('reads a release-date suffix as the minor version, not as digits', () => {
+    expect(
+      reasoningOptionsToVariantKeys(
+        [{ type: 'effort', values: ['none', 'low', 'medium', 'high'] }],
+        'anthropic',
+        'anthropic/claude-sonnet-4-20250514'
+      )
+    ).toEqual([
+      { key: 'high', effort: 'high' },
+      { key: 'max', effort: 'max' },
+    ]);
+  });
+
+  it('prefers a version-first Claude id over a later family segment', () => {
+    expect(
+      reasoningOptionsToVariantKeys(
+        [{ type: 'effort', values: ['none', 'low', 'medium', 'high'] }],
+        'anthropic',
+        'anthropic/claude-3-7-sonnet-20250219'
+      )
+    ).toEqual([
+      { key: 'high', effort: 'high' },
+      { key: 'max', effort: 'max' },
+    ]);
+  });
+
+  it('resolves always-on families without a version', () => {
+    expect(
+      reasoningOptionsToVariantKeys(
+        [{ type: 'toggle' }],
+        'anthropic',
+        'anthropic/claude-mythos-preview'
+      )
+    ).toEqual([]);
+    expect(
+      reasoningOptionsToVariantKeys(
+        [{ type: 'toggle' }],
+        'anthropic',
+        '~anthropic/claude-fable-latest'
+      )
+    ).toEqual([]);
+    expect(
+      reasoningOptionsToVariantKeys(
+        [{ type: 'effort', values: ['none', 'high'] }],
+        'anthropic',
+        'anthropic/claude-fable-latest'
+      )
+    ).toEqual([{ key: 'high', effort: 'high' }]);
+  });
+
+  it('returns fresh entries on every call', () => {
+    const first = reasoningOptionsToVariantKeys([{ type: 'toggle' }]);
+    const second = reasoningOptionsToVariantKeys([{ type: 'toggle' }]);
+    expect(first).toEqual(second);
+    expect(first[0]).not.toBe(second[0]);
+    expect(first[1]).not.toBe(second[1]);
+  });
+
   it('leaves effort values alone without a model id to read Claude details from', () => {
     expect(
       reasoningOptionsToVariantKeys(

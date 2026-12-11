@@ -167,8 +167,10 @@ otherwise derives the legacy OpenRouter-shaped list from `reasoning_options`
 (`providers/legacy-variants.ts`) for Kilo CLI v1 clients before v7.8.30. Kilo CLI since v7.8.30,
 the Kilo v2 runtime and this repository's pickers derive variants from `reasoning_options` and use
 `variants` only without them, so set only one of the two. `@kilocode/app-shared/model-variants`
-owns that v2 derivation: a `toggle` yields `none` and `thinking`, an effort list yields one variant
-per accepted effort, and `[]` (always on) yields no variants.
+owns that v2 derivation: a `toggle` yields `none` and `thinking`, but yields no variants on the
+`openai` protocol, which takes only effort values, or for always-on Claude (Fable, Mythos), which
+also drops `none` from an effort list. An effort list yields one variant per accepted effort, and
+`[]` (always on) yields no variants.
 
 - Upstream honors `reasoning_effort: "none"` and ignores other effort levels: use
   `[{ "type": "toggle" }]`.

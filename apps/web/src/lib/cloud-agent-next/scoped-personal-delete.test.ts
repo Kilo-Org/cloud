@@ -27,9 +27,17 @@ const issuer = 'http://localhost:8800';
 const user = { id: 'synthetic-personal-delete-owner' } as User;
 const webSessionId = randomUUID();
 const handle = 'A'.repeat(43);
+const browserSession = {
+  handle,
+  expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  generation: webSessionId,
+  reservationLive: false,
+  sso: null,
+};
 const ctx = {
   user,
   webSessionId,
+  utsBrowserSession: browserSession,
   webSessionPepper: null,
   headersList: new Headers({ cookie: 'synthetic-browser-cookie' }),
   scopedUtsBrowserSession: true as const,
@@ -60,7 +68,7 @@ beforeEach(() => {
   mockSetup.mockReturnValue({
     issuer,
     environment: 'development',
-    client: { mintAccountToken: mockMint },
+    client: { mintAccountToken: mockMint, mintAccountTokenWithDeadline: mockMint },
   });
   mockReadAuthority.mockResolvedValue({
     kind: 'current',
@@ -74,7 +82,7 @@ afterEach(() => jest.restoreAllMocks());
 it('sends one hosted workspace delete with the personal scope and no cookie', async () => {
   const scope = 'cloud-agent-next:hosted-workspace-sessions.delete-personal';
   const token = await tokenFor(scope);
-  mockMint.mockResolvedValue({ kind: 'ok', value: token });
+  mockMint.mockResolvedValue({ kind: 'ok', value: { token, sessionDeadline: null } });
   const input = {
     workspaceId: 'worktree_84e4feae-4ad1-417d-8174-d733b7452a2f',
     sessionId: 'workspace_84e4feae-4ad1-417d-8174-d733b7452a2f',
@@ -105,7 +113,7 @@ it('sends one hosted workspace delete with the personal scope and no cookie', as
 it('sends one session delete with the session-delete scope', async () => {
   const scope = 'cloud-agent-next:sessions.delete';
   const token = await tokenFor(scope);
-  mockMint.mockResolvedValue({ kind: 'ok', value: token });
+  mockMint.mockResolvedValue({ kind: 'ok', value: { token, sessionDeadline: null } });
   const input = { sessionId: 'workspace_84e4feae-4ad1-417d-8174-d733b7452a2f', kiloSessionId };
   const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     expect(String(url)).toBe('http://localhost:8794/trpc/deleteSession');
@@ -126,7 +134,10 @@ it.each([
   { act: { sub: 'workload' } },
 ])('sends no request for mismatched mint claims %j', async overrides => {
   const scope = 'cloud-agent-next:sessions.delete';
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenFor(scope, overrides) });
+  mockMint.mockResolvedValue({
+    kind: 'ok',
+    value: { token: await tokenFor(scope, overrides), sessionDeadline: null },
+  });
   const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
 
   await expect(

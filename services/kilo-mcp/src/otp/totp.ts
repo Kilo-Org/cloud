@@ -30,9 +30,6 @@ const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 /** RFC 6238 asks for at least 128 bits of shared secret; 160 bits is the app default. */
 const SECRET_BYTES = 20;
 
-/** The issuer in the `otpauth://` URI and its query parameter. */
-const ISSUER = 'Kilo';
-
 /** Thrown for a secret that is not canonical RFC 4648 base32. Carries no input. */
 export class InvalidBase32Error extends Error {
   constructor(reason: string) {
@@ -217,29 +214,4 @@ export async function verifyTotp(
     }
   }
   return { ok: false };
-}
-
-/** The label and secret an authenticator app enrols. */
-export type AuthenticatorUriInput = {
-  /** The unpadded base32 shared secret shown to the admin exactly once. */
-  secret: string;
-  /** The account identifier embedded in the label (`Kilo:MCP-<account>`). */
-  account: string;
-};
-
-/**
- * The `otpauth://totp/…` URI an authenticator app scans or imports. Every
- * component is URL-encoded; the output is deterministic for one input.
- */
-export function authenticatorUri({ secret, account }: AuthenticatorUriInput): string {
-  const label = encodeURIComponent(`${ISSUER}:MCP-${account}`);
-  const parameters: Array<[string, string]> = [
-    ['secret', secret],
-    ['issuer', ISSUER],
-    ['algorithm', 'SHA1'],
-    ['digits', String(AUTHENTICATOR_DIGITS)],
-    ['period', String(AUTHENTICATOR_STEP_SECONDS)],
-  ];
-  const query = parameters.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join('&');
-  return `otpauth://totp/${label}?${query}`;
 }

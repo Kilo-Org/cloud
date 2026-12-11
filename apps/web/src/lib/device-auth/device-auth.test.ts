@@ -18,7 +18,6 @@ import {
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   generateUserCode,
-  generateDeviceCode,
   generateDeviceSecret,
   hashDeviceSecret,
   createDeviceAuthRequest,
@@ -37,7 +36,7 @@ import {
   DEVICE_AUTH_REFUSAL_CODES,
   DeviceAuthRefusalError,
   normalizeDeviceAuthUserCode,
-  getDeviceAuthPendingLink,
+  getDeviceAuthPendingLinkForRequest,
 } from './device-auth';
 import { createPendingLink, hashPendingLinkSecret } from '@/lib/auth/pending-link';
 import { createSignInMethodChangeCode } from '@/lib/auth/sign-in-method-change-email-code';
@@ -121,13 +120,6 @@ describe('Device Auth', () => {
         codes.add(generateUserCode());
       }
       expect(codes.size).toBe(100);
-    });
-  });
-
-  describe('generateDeviceCode (deprecated alias)', () => {
-    test('is an alias for generateUserCode', () => {
-      // They are the same function reference.
-      expect(generateDeviceCode).toBe(generateUserCode);
     });
   });
 
@@ -1058,7 +1050,9 @@ describe('Device Auth', () => {
       });
       const { userCode } = await createDeviceAuthRequest({ pendingLinkToken: secret });
 
-      await expect(getDeviceAuthPendingLink(userCode)).resolves.toEqual({
+      await expect(
+        getDeviceAuthPendingLinkForRequest(await getDeviceAuthRequest(userCode))
+      ).resolves.toEqual({
         provider: 'github',
         email: testUserEmail,
         displayName: 'octocat',
@@ -1621,7 +1615,9 @@ describe('Device Auth', () => {
       const { requestId, userCode } = await createRequest({ pendingLinkToken: secret });
 
       // The approval page shows the live link while the request is live.
-      await expect(getDeviceAuthPendingLink(userCode)).resolves.toEqual({
+      await expect(
+        getDeviceAuthPendingLinkForRequest(await getDeviceAuthRequest(userCode))
+      ).resolves.toEqual({
         provider: 'github',
         email: testUserEmail,
         displayName: 'octocat',
@@ -1632,7 +1628,9 @@ describe('Device Auth', () => {
 
       // The row is still pending and the link is still live, so only the
       // request deadline hides it.
-      await expect(getDeviceAuthPendingLink(userCode)).resolves.toBeNull();
+      await expect(
+        getDeviceAuthPendingLinkForRequest(await getDeviceAuthRequest(userCode))
+      ).resolves.toBeNull();
 
       await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toMatchObject({
         code: DEVICE_AUTH_REFUSAL_CODES.requestExpired,

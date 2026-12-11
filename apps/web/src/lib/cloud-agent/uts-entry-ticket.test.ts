@@ -109,4 +109,21 @@ describe('mintTerminalTicket', () => {
     expect(error).toMatchObject({ code: 'UNAUTHORIZED' });
     expect(signStreamTicket).not.toHaveBeenCalled();
   });
+
+  it('mints from the request auth a create or refresh already resolved', async () => {
+    mintAccountTicket.mockResolvedValue({
+      kind: 'ok',
+      value: { ticket: 't', expires_in: 60, purpose: 'terminal', audience: 'cloud-agent-terminal' },
+    });
+    await expect(mintTerminalTicket({ ...params, auth: browser })).resolves.toMatchObject({
+      ticket: 't',
+    });
+    expect(getUserFromAuth).not.toHaveBeenCalled();
+    expect(mintAccountTicket).toHaveBeenCalledWith('handle-1', {
+      scope: 'cloud-agent-next:terminal',
+      purpose: 'terminal',
+      resource: 'cloud-agent-terminal',
+      resource_id: `terminal:${SESSION}:pty_1`,
+    });
+  });
 });

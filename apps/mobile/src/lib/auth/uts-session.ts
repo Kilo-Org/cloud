@@ -49,14 +49,22 @@ const retiredStagingRecordSchema = z.object({
     .regex(/^native:staging:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
 });
 
+type ScopedToken = { value: string; expiresAt: number };
+
 export type MobileUtsSession = {
   key: string;
   refreshToken: string;
   subject: { userId: string; grantId: string };
-  tokens: Map<string, { value: string; expiresAt: number }>;
+  tokens: Map<string, ScopedToken>;
 };
 
-type Active = { session: MobileUtsSession; epoch: number; renewals: Map<string, Promise<string>> };
+type Active = {
+  session: MobileUtsSession;
+  epoch: number;
+  /* One renewal per scope key: a startup scope renewal registers every scope it mints, so a
+     concurrent read of a sibling scope joins it instead of starting its own. */
+  renewals: Map<string, Promise<Map<string, ScopedToken>>>;
+};
 let active: Active | undefined = undefined;
 let onGrantRefused: ((epoch: number) => Promise<void>) | undefined = undefined;
 
@@ -201,20 +209,29 @@ async function refresh(input: { key: string; refreshToken: string; scopes: reado
 }
 
 /**
- * The stored grant's startup tokens in one `POST /token` call. A grant issued before one of those
- * scopes existed refuses the whole batch `invalid_scope`; the profile token is the one restore
- * needs, so a batch refusal retries with it alone and never retires the grant. Every other
- * refusal, including `invalid_scope` on the profile scope alone, reaches the restore's own
- * refusal handling.
+ * One exchange for every named scope. A grant issued before one of the newer startup scopes
+ * existed refuses the whole batch `invalid_scope`; that refusal retries `requested` alone, so an
+ * older grant keeps working and is never retired for a scope it never consented to. Every other
+ * refusal, including `invalid_scope` on the one requested scope, reaches the caller.
  */
-async function refreshStoredGrant(key: string, refreshToken: string) {
+async function refreshScopes(input: {
+  key: string;
+  refreshToken: string;
+  scopes: readonly string[];
+  requested: string;
+}) {
+  const { key, refreshToken, scopes, requested } = input;
   try {
-    return await refresh({ key, refreshToken, scopes: MOBILE_STARTUP_SCOPES });
+    return await refresh({ key, refreshToken, scopes });
   } catch (error) {
-    if (!(error instanceof MobileUtsError) || error.code !== 'invalid_scope') {
+    if (
+      scopes.length === 1 ||
+      !(error instanceof MobileUtsError) ||
+      error.code !== 'invalid_scope'
+    ) {
       throw error;
     }
-    return refresh({ key, refreshToken, scopes: [PROFILE_SCOPE] });
+    return refresh({ key, refreshToken, scopes: [requested] });
   }
 }
 
@@ -329,7 +346,15 @@ export async function restoreMobileGrant(
   }
   const { key, refreshToken } = record;
   try {
-    const { subject, tokens } = await refreshStoredGrant(key, refreshToken);
+    /* The profile token is what restore needs. A batch refused `invalid_scope` for a newer
+       startup scope retries with profile alone inside `refreshScopes`, so only a refused profile
+       scope reaches the retirement below. */
+    const { subject, tokens } = await refreshScopes({
+      key,
+      refreshToken,
+      scopes: MOBILE_STARTUP_SCOPES,
+      requested: PROFILE_SCOPE,
+    });
     await rememberGrantIdLocked(refreshToken, subject.grantId);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
@@ -571,18 +596,54 @@ export function issueMobileWidgetGrant(
   });
 }
 
-async function renewAccess(input: {
-  owner: Active;
-  scope: string;
-  cacheKey: string;
-}): Promise<string> {
-  const { owner, scope, cacheKey } = input;
+/** A held token is served until it has less than the 30 s renewal margin left. */
+function isTokenFresh(token: ScopedToken | undefined): token is ScopedToken {
+  return token !== undefined && Date.now() < token.expiresAt - 30_000;
+}
+
+/**
+ * The scopes one renewal should mint together: the requested scope, plus every other startup
+ * scope without a fresh token and without a renewal already in flight. A cold launch mints the
+ * startup scopes in one call, so their tokens lapse together; renewing one after the access TTL
+ * would otherwise fire one `POST /token` and DPoP proof per scope.
+ */
+function renewalScopes(owner: Active, scope: string): string[] {
+  if (!MOBILE_STARTUP_SCOPES.includes(scope)) {
+    return [scope];
+  }
+  return MOBILE_STARTUP_SCOPES.filter(
+    candidate =>
+      candidate === scope ||
+      (!owner.renewals.has(candidate) && !isTokenFresh(owner.session.tokens.get(candidate)))
+  );
+}
+
+/** The token one caller asked for out of a renewed batch. */
+function requestedToken(tokens: Map<string, ScopedToken>, scope: string): string {
+  const token = tokens.get(scope);
+  if (token === undefined) {
+    /* The batch fell back to the requested scope alone: this grant predates the sibling scope. */
+    throw new MobileUtsError('invalid_scope');
+  }
+  return token.value;
+}
+
+/**
+ * Renews the owner for one requested scope and every startup scope batched with it. Every waiter
+ * shares this exchange, so the refusal and retirement handling runs once, never once per caller.
+ */
+async function renewOwner(
+  owner: Active,
+  scope: string,
+  scopes: readonly string[]
+): Promise<Map<string, ScopedToken>> {
   const { session, epoch } = owner;
   try {
-    const { subject, tokens } = await refresh({
+    const { subject, tokens } = await refreshScopes({
       key: session.key,
       refreshToken: session.refreshToken,
-      scopes: [scope],
+      scopes,
+      requested: scope,
     });
     if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
       throw new MobileUtsError('superseded');
@@ -592,7 +653,7 @@ async function renewAccess(input: {
        learns the issuer's id from this first verified exchange; every later renewal must agree. */
     const adopting = session.subject.grantId === '';
     if (
-      !token ||
+      token === undefined ||
       subject.userId !== session.subject.userId ||
       (!adopting && subject.grantId !== session.subject.grantId)
     ) {
@@ -602,12 +663,15 @@ async function renewAccess(input: {
       session.subject = subject;
       await rememberGrantId(session.refreshToken, subject.grantId);
     }
-    session.tokens.set(cacheKey, token);
-    return token.value;
+    for (const [renewedScope, renewed] of tokens) {
+      session.tokens.set(renewedScope, renewed);
+    }
+    return tokens;
   } catch (error) {
-    /* A renewal names one scope: a grant that cannot mint it refuses `invalid_scope` for that
-       call alone, and clearing the session would sign the account out over an optional
-       permission. Only a grant the issuer no longer honours (`invalid_grant`) ends it. */
+    /* A scope the grant cannot mint is refused for that call alone — a batch refusal already
+       fell back to the requested scope — and clearing the session would sign the account out
+       over an optional permission. Only a grant the issuer no longer honours (`invalid_grant`)
+       ends it. */
     if (
       error instanceof MobileUtsError &&
       error.code === 'invalid_grant' &&
@@ -622,8 +686,28 @@ async function renewAccess(input: {
       await onGrantRefused?.(epoch);
     }
     throw error;
+  }
+}
+
+async function renewAccess(input: {
+  owner: Active;
+  scope: string;
+}): Promise<Map<string, ScopedToken>> {
+  const { owner, scope } = input;
+  const scopes = renewalScopes(owner, scope);
+  const renewal = renewOwner(owner, scope, scopes);
+  /* Registered before the first await: a concurrent read of any scope in the batch — the
+     requested one included — joins this exchange instead of starting a second one. Every waiter
+     holds the same promise. */
+  for (const renewedScope of scopes) {
+    owner.renewals.set(renewedScope, renewal);
+  }
+  try {
+    return await renewal;
   } finally {
-    owner.renewals.delete(cacheKey);
+    for (const renewedScope of scopes) {
+      owner.renewals.delete(renewedScope);
+    }
   }
 }
 
@@ -649,16 +733,10 @@ export async function mobileAccessToken(
   ) {
     throw new MobileUtsError('resource_not_available');
   }
-  const cacheKey = scope;
-  const cached = owner.session.tokens.get(cacheKey);
-  if (cached && Date.now() < cached.expiresAt - 30_000) {
+  const cached = owner.session.tokens.get(scope);
+  if (isTokenFresh(cached)) {
     return cached.value;
   }
-  let promise = owner.renewals.get(cacheKey);
-  if (promise === undefined) {
-    promise = renewAccess({ owner, scope, cacheKey });
-    owner.renewals.set(cacheKey, promise);
-  }
-  const token = await promise;
-  return token;
+  const renewal = owner.renewals.get(scope) ?? renewAccess({ owner, scope });
+  return requestedToken(await renewal, scope);
 }

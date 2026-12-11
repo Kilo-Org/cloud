@@ -34,6 +34,7 @@ const browserSession = {
   expiresAt: Math.floor(Date.now() / 1000) + 3600,
   generation: randomUUID(),
   reservationLive: false,
+  sso: null,
 };
 const ctx = {
   user,

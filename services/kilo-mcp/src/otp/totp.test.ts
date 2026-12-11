@@ -11,7 +11,6 @@ import {
   AUTHENTICATOR_STEP_SECONDS,
   AUTHENTICATOR_WINDOW_STEPS,
   InvalidBase32Error,
-  authenticatorUri,
   currentStep,
   decodeBase32,
   encodeBase32,
@@ -251,24 +250,5 @@ describe('verifyTotp', () => {
     for (const spy of spies) {
       expect(spy).not.toHaveBeenCalled();
     }
-  });
-});
-
-describe('authenticatorUri', () => {
-  it('is deterministic and carries the encoded secret and issuer', () => {
-    const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
-    const first = authenticatorUri({ secret, account: 'admin@kilo.ai' });
-    const second = authenticatorUri({ secret, account: 'admin@kilo.ai' });
-
-    expect(second).toBe(first);
-    expect(first).toBe(
-      `otpauth://totp/Kilo%3AMCP-admin%40kilo.ai?secret=${secret}` +
-        '&issuer=Kilo&algorithm=SHA1&digits=6&period=30'
-    );
-  });
-
-  it('URL-encodes an account with reserved characters', () => {
-    const uri = authenticatorUri({ secret: 'MZXW6', account: 'a/b c' });
-    expect(uri.startsWith('otpauth://totp/Kilo%3AMCP-a%2Fb%20c?')).toBe(true);
   });
 });

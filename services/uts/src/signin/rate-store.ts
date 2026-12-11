@@ -24,8 +24,6 @@ import {
   networkEmailSignInStarts,
   networkEmailStartAttestations,
   networkUserCodeFailures,
-  refreshGrants,
-  thirdPartyGrantFamilies,
 } from '../db/schema';
 import { writeCodeStopNotice } from './store-effects';
 
@@ -84,25 +82,6 @@ export async function claimSessionDeniedAudit(tx: UtsDb, id: string) {
       )
     )
     .returning({ id: browserSessions.id });
-  return rows.length !== 0;
-}
-
-export async function claimGrantDeniedAudit(
-  tx: UtsDb,
-  kind: 'first_party' | 'third_party',
-  id: string
-) {
-  const table = kind === 'first_party' ? refreshGrants : thirdPartyGrantFamilies;
-  const rows = await tx
-    .update(table)
-    .set({ deniedAuditedAt: now })
-    .where(
-      and(
-        eq(table.id, id),
-        or(isNull(table.deniedAuditedAt), lte(table.deniedAuditedAt, minuteAgo))
-      )
-    )
-    .returning({ id: table.id });
   return rows.length !== 0;
 }
 

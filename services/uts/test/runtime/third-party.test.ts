@@ -145,7 +145,6 @@ function resolverDeps(
     fetcher,
     now,
     failures: new Map(),
-    inFlight: new Map(),
     fetchRetryAfter,
     budget,
   };
@@ -415,7 +414,7 @@ describe('the third-party client resolver', () => {
     });
   });
 
-  it('runs one fetch for concurrent requests of one client id', async () => {
+  it('starts one fetch per concurrent request, sharing no promise across requests', async () => {
     let fetches = 0;
     const { promise: gate, resolve: release } = Promise.withResolvers<void>();
     const store = fakeStore({
@@ -434,7 +433,8 @@ describe('the third-party client resolver', () => {
     release();
     const outcomes: ClientResolution[] = await results;
     expect(outcomes.map(outcome => outcome.kind)).toEqual(['client', 'client']);
-    expect(fetches).toBe(1);
+    // The resolver holds no request's promise: each request fetches for itself.
+    expect(fetches).toBe(2);
   });
 
   it('answers unavailable when the store fails', async () => {

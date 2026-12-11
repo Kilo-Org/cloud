@@ -38,10 +38,18 @@ const issuer = 'http://localhost:8800';
 const user = { id: 'synthetic-user' } as User;
 const sid = randomUUID();
 const handle = 'A'.repeat(43);
+const browserSession = {
+  handle,
+  expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  generation: sid,
+  reservationLive: false,
+  sso: null,
+};
 const sessionId = 'workspace_84e4feae-4ad1-417d-8174-d733b7452a2f';
 const ctx = {
   user,
   scopedUtsBrowserSession: true as const,
+  utsBrowserSession: browserSession,
   webSessionId: sid,
   webSessionPepper: null,
   headersList: new Headers({ cookie: 'synthetic-browser-cookie' }),
@@ -92,14 +100,17 @@ beforeEach(async () => {
   mockSetup.mockReturnValue({
     issuer,
     environment: 'development',
-    client: { mintAccountToken: mockMint },
+    client: { mintAccountToken: mockMint, mintAccountTokenWithDeadline: mockMint },
   });
   mockReadAuthority.mockResolvedValue({
     kind: 'current',
     authority: { family: 'uts', user_id: user.id },
     credential: `${handle}.none`,
   });
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith() });
+  mockMint.mockResolvedValue({
+    kind: 'ok',
+    value: { token: await tokenWith(), sessionDeadline: null },
+  });
   mockLegacyMint.mockResolvedValue({ token: 'legacy-fixture' });
   mockLegacyGetSession.mockResolvedValue({ latestEventId: 42 });
   mockLegacyGetAttempts.mockResolvedValue(attempts);
@@ -122,7 +133,7 @@ it('sends one scope mint and exactly two unbatched GETs without legacy or intern
     expect(headers.has('x-internal-api-key')).toBe(false);
     expect(headers.has('cookie')).toBe(false);
     expect(headers.get('authorization')).toBe(
-      `Bearer ${(await mockMint.mock.results[0].value).value}`
+      `Bearer ${(await mockMint.mock.results[0].value).value.token}`
     );
     return Response.json({
       result: { data: url.pathname === '/trpc/getSession' ? session : attempts },
@@ -181,7 +192,10 @@ it.each([
   { org: randomUUID() },
   { act: { sub: 'workload' } },
 ])('never forwards a bearer with mismatched claims %j', async override => {
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith(override) });
+  mockMint.mockResolvedValue({
+    kind: 'ok',
+    value: { token: await tokenWith(override), sessionDeadline: null },
+  });
   const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
   await expect(readFirstPageStreamState(ctx, null, sessionId)).rejects.toMatchObject({
     code: 'SERVICE_UNAVAILABLE',
@@ -198,36 +212,31 @@ it('does not downgrade an authorized source whose browser session ended', async 
   expect(mockLegacyMint).not.toHaveBeenCalled();
 });
 
-it.each(['authority lookup', 'token mint'] as const)(
-  'returns unavailable before a stalled %s completes',
-  async stage => {
-    const controller = new AbortController();
-    jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
-    const dependency = stage === 'authority lookup' ? mockReadAuthority : mockMint;
-    const result = await dependency.getMockImplementation()?.();
-    const started = Promise.withResolvers<void>();
-    const stalled = Promise.withResolvers<unknown>();
-    dependency.mockImplementationOnce(() => {
-      started.resolve();
-      return stalled.promise;
+it('returns unavailable before a stalled token mint completes', async () => {
+  const controller = new AbortController();
+  jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+  const minted = await mockMint.getMockImplementation()?.();
+  const started = Promise.withResolvers<void>();
+  const stalled = Promise.withResolvers<unknown>();
+  mockMint.mockImplementationOnce(() => {
+    started.resolve();
+    return stalled.promise;
+  });
+  const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+  const read = readFirstPageStreamState(ctx, null, sessionId);
+  try {
+    await started.promise;
+    controller.abort();
+    await expect(Promise.race([read, setImmediate('still pending')])).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
     });
-    const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
-    const read = readFirstPageStreamState(ctx, null, sessionId);
-    try {
-      await started.promise;
-      controller.abort();
-      await expect(Promise.race([read, setImmediate('still pending')])).rejects.toMatchObject({
-        code: 'SERVICE_UNAVAILABLE',
-      });
-    } finally {
-      stalled.resolve(result);
-    }
-    await setImmediate();
-    if (stage === 'authority lookup') expect(mockMint).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
-    expect(mockLegacyMint).not.toHaveBeenCalled();
+  } finally {
+    stalled.resolve(minted);
   }
-);
+  await setImmediate();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(mockLegacyMint).not.toHaveBeenCalled();
+});
 
 it.each([
   ['empty', {}],
@@ -287,7 +296,10 @@ it('rejects malformed preparation attempt rows without a legacy retry', async ()
 
 it('mints a separate scope and sends one unbatched GET for pending interactions', async () => {
   const pendingScope = 'cloud-agent-next:pending-interactions.read';
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith({ scope: pendingScope }) });
+  mockMint.mockResolvedValue({
+    kind: 'ok',
+    value: { token: await tokenWith({ scope: pendingScope }), sessionDeadline: null },
+  });
   const body = { questions: [{ id: 'question' }], permissions: [{ id: 'permission' }] };
   const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = new URL(String(input));
@@ -321,7 +333,10 @@ it('does not send a sessions.read bearer to pending interactions', async () => {
 
 it('projects the pending-interactions receiver refusal without a legacy retry', async () => {
   const scope = 'cloud-agent-next:pending-interactions.read';
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith({ scope }) });
+  mockMint.mockResolvedValue({
+    kind: 'ok',
+    value: { token: await tokenWith({ scope }), sessionDeadline: null },
+  });
   const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
     Response.json(
       {

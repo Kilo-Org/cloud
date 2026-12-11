@@ -61,10 +61,14 @@ export async function queryOrgPendingInteractions(
       grant.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
         ? UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
         : UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH;
-    const lookupProof = await untilAborted(
+    const lookupProofAndForward = Promise.all([
       mint(STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT),
-      signal
-    );
+      mint(STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD),
+    ]);
+    // Both credentials are independent; start them together so the UTS check and the forward
+    // call wait on one mint round-trip, not two. The UTS `current` answer still decides before
+    // the database lookup below.
+    const [lookupProof, forwardProof] = await untilAborted(lookupProofAndForward, signal);
     const response = await fetch(`${issuer}${path}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${lookupProof}`, 'Content-Type': 'application/json' },
@@ -93,10 +97,6 @@ export async function queryOrgPendingInteractions(
       signal
     );
     if (!session) throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-    const forwardProof = await untilAborted(
-      mint(STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD),
-      signal
-    );
     const workerClient = createTRPCUntypedClient({
       links: [
         httpLink({

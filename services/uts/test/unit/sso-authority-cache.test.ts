@@ -107,8 +107,8 @@ describe('memoizeSsoAuthority', () => {
 
 /**
  * The per-isolate organization memo the single-organization checks read: one answer per account
- * and organization for thirty seconds, no stale answer at all, no absence cached, one call at a
- * time per key, and a list request passed through.
+ * and organization for thirty seconds, no stale answer at all, no absence cached, and a list
+ * request passed through.
  */
 
 const ACCOUNT = 'dev:uts-local';
@@ -161,12 +161,13 @@ describe('memoizeOrgsDirectory', () => {
     }
   });
 
-  it('runs one call at a time for one key', async () => {
+  it('runs each concurrent read, sharing no promise across requests', async () => {
     const inner = vi.fn(async () => member);
     const orgs = memoizeOrgsDirectory(inner);
     const [a, b] = await Promise.all([orgs(orgRequest), orgs(orgRequest)]);
     expect([a, b]).toEqual([member, member]);
-    expect(inner).toHaveBeenCalledTimes(1);
+    // The memo holds plain data only; each request asks for itself until one answer is stored.
+    expect(inner).toHaveBeenCalledTimes(2);
   });
 
   it('passes a list request through, so the picker never offers a stale list', async () => {

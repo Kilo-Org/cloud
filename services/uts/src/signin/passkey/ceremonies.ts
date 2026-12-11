@@ -184,15 +184,6 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
   const challenge = await newChallenge();
 
   try {
-    // The page named the session it was rendered for: the cookie must still be that session
-    // before any challenge is issued.
-    if (body.ceremony === 'step_up' && body.expectedSessionId !== undefined) {
-      if (sessionTokenHash === null) return refused('no_session');
-      const session = await deps.signIn(store => store.readSession(sessionTokenHash));
-      if (session === null || session.sessionId !== body.expectedSessionId) {
-        return refused('session_mismatch');
-      }
-    }
     const created = await deps.signIn(async store =>
       store.createChallenge({
         ceremony,
@@ -201,6 +192,9 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
         sessionTokenHash,
         newUserHandle:
           ceremony === 'registration' ? crypto.getRandomValues(new Uint8Array(32)) : null,
+        ...(body.ceremony === 'step_up' && body.expectedSessionId !== undefined
+          ? { expectedSessionId: body.expectedSessionId }
+          : {}),
       })
     );
     // A step-up for an account without a passkey names what the device page can offer: only a
@@ -293,13 +287,6 @@ async function verifySignIn(
 
   const sessionTokenHash = await sessionHashOf(request);
   if (sessionTokenHash === null) return refused('no_session');
-  // The cookie may have been replaced by another tab since the options were issued.
-  if (body.expectedSessionId !== undefined) {
-    const session = await store.readSession(sessionTokenHash);
-    if (session === null || session.sessionId !== body.expectedSessionId) {
-      return refused('session_mismatch');
-    }
-  }
   const challenge = await challengeHashOf(body.response.response.clientDataJSON);
   if (challenge === null) return refused('unknown_challenge');
   const local = await store.readAssertion({
@@ -307,6 +294,7 @@ async function verifySignIn(
     challengeHash: challenge.hash,
     credentialId: Buffer.from(body.response.rawId, 'base64url'),
     sessionTokenHash,
+    ...(body.expectedSessionId === undefined ? {} : { expectedSessionId: body.expectedSessionId }),
   });
   if (local.outcome !== 'ok') return refused(local.outcome);
   const result = await verifyAssertion(body.response, challenge.challenge, local, deps, 'step_up');

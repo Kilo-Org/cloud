@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { totpCode } from '../otp/totp';
+import { totpCode, generateAuthenticatorSecret } from '../otp/totp';
 import { createMcpHandler } from '../index';
 import type { ForwardedAuth } from '../types';
 import {
@@ -107,19 +107,18 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
   });
 
   /**
-   * Enrol `kiloUserId` and return the one secret the store keeps for them. The
-   * enrollment is completed the way the picker completes it — the code that
-   * answers `ensureAuthenticator` is confirmed with `confirmAuthenticator` —
-   * because the store treats a row that never proved possession as unusable.
+   * Seed `kiloUserId`'s authenticator row directly. Enrollment has no route in
+   * this Worker, so tests write the row the schema defines: `verified_at` set
+   * makes it usable, and null is a half-finished enrollment the store treats
+   * as no authenticator at all.
    */
-  async function enroll(kiloUserId = 'admin-1'): Promise<string> {
-    const { secret } = await store.ensureAuthenticator(kiloUserId, NOW);
-    const confirmed = await store.confirmAuthenticator(
-      kiloUserId,
-      await totpCode(secret, NOW_MS),
-      NOW
-    );
-    if (!confirmed) throw new Error('enrollment code did not verify');
+  function enroll(kiloUserId = 'admin-1', verified = true): string {
+    const secret = generateAuthenticatorSecret();
+    db.prepare(
+      `INSERT INTO mcp_admin_authenticators
+        (kilo_user_id, secret, verified_at, last_used_step, failed_attempts, locked_until, created_at, updated_at)
+       VALUES (?, ?, ?, NULL, 0, NULL, ?, ?)`
+    ).run(kiloUserId, secret, verified ? NOW : null, NOW, NOW);
     return secret;
   }
 
@@ -166,7 +165,7 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
   });
 
   it('creates, peeks and claims one request on the happy path', async () => {
-    const secret = await enroll();
+    const secret = enroll();
     const code = await totpCode(secret, NOW_MS);
 
     const request = await createRequest();
@@ -207,7 +206,7 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
   });
 
   it('refuses a claim from another session of the same admin with the uniform refusal', async () => {
-    const secret = await enroll();
+    const secret = enroll();
     const code = await totpCode(secret, NOW_MS);
     const request = await createRequest();
 
@@ -224,7 +223,7 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
   });
 
   it('expires a pending request once the injected clock passes its TTL', async () => {
-    const secret = await enroll();
+    const secret = enroll();
     const request = await createRequest();
     const code = await totpCode(secret, Date.parse(AFTER_REQUEST_TTL));
 
@@ -250,7 +249,7 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
   });
 
   it('refuses a code from a step that already ran a call', async () => {
-    const secret = await enroll();
+    const secret = enroll();
     const code = await totpCode(secret, NOW_MS);
     const first = await createRequest();
     expect((await claim(first.id, code)).status).toBe('ok');
@@ -267,7 +266,7 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
   });
 
   it('counts down the remaining attempts and invalidates the request at the cap', async () => {
-    const secret = await enroll();
+    const secret = enroll();
     const request = await createRequest();
     const correctCode = await totpCode(secret, NOW_MS);
     const wrongCode = wrongCodeFor(correctCode);
@@ -302,7 +301,7 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
   });
 
   it('caps wrong codes on the authenticator so a fresh request cannot reset the count', async () => {
-    const secret = await enroll();
+    const secret = enroll();
     const correctCode = await totpCode(secret, NOW_MS);
     const wrongCode = wrongCodeFor(correctCode);
 
@@ -360,7 +359,7 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
   });
 
   it('starts a fresh window once the account-wide lockout expires', async () => {
-    const secret = await enroll();
+    const secret = enroll();
     const wrongCode = wrongCodeFor(await totpCode(secret, NOW_MS));
     // Fresh requests are exactly what call_protected allows, so the cap has to
     // be reached across them: the first request's own budget invalidates its
@@ -427,7 +426,7 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
   });
 
   it('answers not_pending for a used request', async () => {
-    const secret = await enroll();
+    const secret = enroll();
     const code = await totpCode(secret, NOW_MS);
     const request = await createRequest();
     expect((await claim(request.id, code)).status).toBe('ok');
@@ -446,11 +445,10 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
   });
 
   it('treats a row that never proved possession as no authenticator at all', async () => {
-    // `ensureAuthenticator` creates the row on the picker's first render, so an
-    // admin can hold an unverified authenticator. The schema's invariant is
-    // that `verified_at` null means unusable, and a correct code must not change
-    // that: the enrollment code the picker submits is what verifies the row.
-    const { secret } = await store.ensureAuthenticator('admin-1', NOW);
+    // A half-finished enrollment leaves `verified_at` null. The schema's
+    // invariant is that such a row is unusable, and a correct code must not
+    // change that.
+    const secret = enroll('admin-1', false);
     const request = await createRequest();
 
     expect(await claim(request.id, await totpCode(secret, NOW_MS))).toEqual({
@@ -463,37 +461,8 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
     });
   });
 
-  it('returns one stable secret and confirms a code from it', async () => {
-    const first = await store.ensureAuthenticator('admin-1', NOW);
-    expect(first.verified).toBe(false);
-
-    // A picker re-render must never invalidate the secret already scanned.
-    const second = await store.ensureAuthenticator('admin-1', '2026-09-16T12:01:00.000Z');
-    expect(second).toEqual({ secret: first.secret, verified: false });
-
-    const code = await totpCode(first.secret, NOW_MS);
-    expect(await store.confirmAuthenticator('admin-1', wrongCodeFor(code), NOW)).toBe(false);
-    expect(await store.confirmAuthenticator('admin-1', code, NOW)).toBe(true);
-    expect(await store.confirmAuthenticator('admin-2', code, NOW)).toBe(false);
-    expect((await store.ensureAuthenticator('admin-1', NOW)).verified).toBe(true);
-
-    // The enrollment code did not consume the execution step: the same code
-    // still claims the admin's first approval inside its 30-second window.
-    expect(
-      db
-        .prepare('SELECT last_used_step FROM mcp_admin_authenticators WHERE kilo_user_id = ?')
-        .get('admin-1')
-    ).toEqual({ last_used_step: null });
-    const request = await createRequest();
-    expect(await claim(request.id, code)).toEqual({
-      status: 'ok',
-      path: 'organizations.admin.list',
-      inputJson: '{"limit":10}',
-    });
-  });
-
   it('purges an expired request but keeps the authenticator', async () => {
-    await enroll();
+    enroll();
     const request = await createRequest();
 
     await store.purgeExpired(NOW);
@@ -553,7 +522,7 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
       inputJson: null,
       nowIso: '2020-01-01T00:00:00.000Z',
     });
-    const secret = await enroll();
+    const secret = enroll();
     const cancelled = await store.createProtectedRequest({
       sessionId: 'session-1',
       kiloUserId: 'admin-1',

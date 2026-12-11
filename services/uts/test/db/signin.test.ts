@@ -176,7 +176,8 @@ async function storedPasskey(accountId: string, count = 0, sessionId?: string) {
 
 async function challenge(
   ceremony: 'registration' | 'sign_in' | 'step_up',
-  sessionHash: Buffer | null = null
+  sessionHash: Buffer | null = null,
+  expectedSessionId?: string
 ) {
   const value = token();
   const result = await signIn.createChallenge({
@@ -185,6 +186,7 @@ async function challenge(
     rpId: RP_ID,
     sessionTokenHash: sessionHash,
     newUserHandle: ceremony === 'registration' ? randomBytes(32) : null,
+    ...(expectedSessionId === undefined ? {} : { expectedSessionId }),
   });
   return { hash: sha256(value), result };
 }
@@ -700,12 +702,30 @@ describe('passkey step-up', () => {
         sessionTokenHash: other.hash,
       })
     ).toEqual({ outcome: 'unknown_challenge' });
+    // The page's named session is compared on the challenge's own live read, before it is
+    // stored or consumed.
+    expect((await challenge('step_up', session.hash, session.id)).result).toMatchObject({
+      outcome: 'created',
+    });
+    expect((await challenge('step_up', session.hash, other.id)).result).toEqual({
+      outcome: 'session_mismatch',
+    });
     expect(
       await signIn.readAssertion({
         ceremony: 'step_up',
         challengeHash: hash,
         credentialId: passkey.credentialId,
         sessionTokenHash: session.hash,
+        expectedSessionId: other.id,
+      })
+    ).toEqual({ outcome: 'session_mismatch' });
+    expect(
+      await signIn.readAssertion({
+        ceremony: 'step_up',
+        challengeHash: hash,
+        credentialId: passkey.credentialId,
+        sessionTokenHash: session.hash,
+        expectedSessionId: session.id,
       })
     ).toMatchObject({ outcome: 'ok', passkeyId: passkey.id });
 

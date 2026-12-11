@@ -343,6 +343,12 @@ type UtsBrowserSessionResolution = {
    * account; an ambiguous cookie). Null when the cookie still names a session.
    */
   ended: 'none' | 'pending' | null;
+  /**
+   * The WorkOS identity the live session signed through, when its `amr` records SSO. Read with
+   * the session, so a caller that mints from this same session never re-reads the issuer to
+   * learn its connection or organization.
+   */
+  sso: { connection: string; organization: string | null } | null;
 };
 
 /**
@@ -381,7 +387,13 @@ async function resolveUtsBrowserSession(
     ended: UtsBrowserSessionResolution['ended'] = null
   ): UtsBrowserSessionResolution => {
     auth.authFailedResponse.headers.set('cache-control', 'no-store');
-    return { auth: { ...auth, utsBrowserRefusal: true }, expires: null, handle: null, ended };
+    return {
+      auth: { ...auth, utsBrowserRefusal: true },
+      expires: null,
+      handle: null,
+      ended,
+      sso: null,
+    };
   };
   const ended = (retirement: 'none' | 'pending') =>
     refused(
@@ -498,6 +510,13 @@ async function resolveUtsBrowserSession(
       expires: new Date(session.expires_at * 1000).toISOString(),
       handle,
       ended: null,
+      sso:
+        session.sso_connection === undefined
+          ? null
+          : {
+              connection: session.sso_connection,
+              organization: session.sso_organization ?? null,
+            },
     };
   };
 
@@ -583,6 +602,8 @@ type ScopedBrowserSession = {
   generation: string | null;
   /** Whether the authority row still holds a live reservation (a mutation in flight). */
   reservationLive: boolean;
+  /** The live UTS session's WorkOS identity, when its `amr` records SSO. */
+  sso: { connection: string; organization: string | null } | null;
 };
 
 const ScopedLegacyClaims = z.strictObject({
@@ -632,6 +653,7 @@ async function resolveScopedBrowserSession(
           handle: null,
           generation: null,
           reservationLive: false,
+          sso: null,
         }
       : null;
   }
@@ -642,6 +664,7 @@ async function resolveScopedBrowserSession(
     handle: null,
     generation: null,
     reservationLive: false,
+    sso: null,
   });
   if (authority.kind === 'unavailable') {
     return refuse(browserSessionCheckUnavailable(null));
@@ -664,6 +687,7 @@ async function resolveScopedBrowserSession(
       authProvider: result.auth.ssoSourceOrganizationId === undefined ? undefined : 'workos',
       generation: current.generation,
       reservationLive: browserReservationIsLive(current),
+      sso: result.sso,
     };
   }
   if (utsOnly) return null;
@@ -704,6 +728,7 @@ async function resolveScopedBrowserSession(
     authProvider: token.data.authProvider,
     generation: current.generation,
     reservationLive: browserReservationIsLive(current),
+    sso: null,
   };
 }
 
@@ -2193,6 +2218,7 @@ async function resolveUserFromSession(
                 expiresAt: Math.floor(Date.parse(scoped.expires) / 1000),
                 generation: scoped.generation,
                 reservationLive: scoped.reservationLive,
+                sso: scoped.sso,
               },
             }
           : scoped.auth;

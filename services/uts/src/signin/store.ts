@@ -104,6 +104,8 @@ export type ChallengeInput = {
   sessionTokenHash: Uint8Array | null;
   /** A registration's user handle when the account has no passkey yet. */
   newUserHandle: Uint8Array | null;
+  /** The session the page was rendered for, checked against the live session it reads. */
+  expectedSessionId?: string;
 };
 
 export type ChallengeResult =
@@ -118,13 +120,22 @@ export type ChallengeResult =
   // so a device page can offer the sign-in that would; `email` stays in the Worker (the 409 never
   // carries it) and only lets the options route check whether that domain can start SSO.
   | { outcome: 'no_passkey'; recent: boolean; sso: boolean; email: string | null }
-  | { outcome: 'no_session' | 'limit_reached' | 'account_managed_by_web' | 'gate_required' };
+  | {
+      outcome:
+        | 'no_session'
+        | 'limit_reached'
+        | 'account_managed_by_web'
+        | 'gate_required'
+        | 'session_mismatch';
+    };
 
 export type AssertionInput = {
   ceremony: 'sign_in' | 'step_up';
   challengeHash: Uint8Array;
   credentialId: Uint8Array;
   sessionTokenHash: Uint8Array | null;
+  /** The session the page was rendered for, checked against the live session it reads. */
+  expectedSessionId?: string;
 };
 
 export type StoredPasskey = {
@@ -138,7 +149,7 @@ export type StoredPasskey = {
 
 export type AssertionRead =
   | ({ outcome: 'ok' } & StoredPasskey)
-  | { outcome: 'unknown_challenge' | 'unknown_passkey' };
+  | { outcome: 'unknown_challenge' | 'unknown_passkey' | 'session_mismatch' };
 
 /** The counter move of a verified assertion. */
 export type PasskeyUse = {

@@ -61,6 +61,7 @@ import type {
   CompleteFlowResult,
   ProviderIdentity,
   ProviderSignInStore,
+  SignedIn,
 } from '../providers/store';
 import type { OidcSpec } from '../providers/specs';
 import {
@@ -888,7 +889,7 @@ async function settleIdentity(
     });
     if (result instanceof Response) return result;
     if (result.outcome !== 'signed_in') return flowRefusal(result.outcome);
-    return readSettledSession(deps, sessionTokenHash, result.signedIn.accountId);
+    return settledSessionOf(result.signedIn);
   }
   if (method === 'email_otp') {
     const email = mailAddress(body.email);
@@ -974,7 +975,7 @@ async function settleIdentity(
     });
     if (settled instanceof Response) return settled;
     if (settled.outcome !== 'signed_in') return signInRefusal(settled.outcome);
-    return readSettledSession(deps, sessionTokenHash, settled.signedIn.accountId);
+    return settledSessionOf(settled.signedIn);
   }
   if (method !== 'passkey') return refusal('invalid_request', 'unknown sign-in method');
   const response = AuthenticationResponseSchema.safeParse(body.response);
@@ -1001,23 +1002,15 @@ async function settleIdentity(
 }
 
 /**
- * The browser session a settled sign-in started, read by the credential the settlement minted.
- * The pages set that credential as a cookie; the native endpoint keeps it server-side only.
+ * The browser session the settlement inserted, straight from its own result: the code binds to
+ * the session the sign-in statement created, not to a second read that could see a newer one.
  */
-async function readSettledSession(
-  deps: NativeSignInDeps,
-  sessionTokenHash: Uint8Array,
-  accountId: string
-): Promise<SettledSession | Response> {
-  const session = await deps.signIn(store => store.readSession(sessionTokenHash));
-  if (session === null || session.accountId !== accountId) {
-    return refusal('temporarily_unavailable', 'the session could not be read');
-  }
+function settledSessionOf(signedIn: SignedIn): SettledSession {
   return {
-    sessionId: session.sessionId,
-    accountId: session.accountId,
-    authTime: session.authTime,
-    amr: session.amr,
+    sessionId: signedIn.sessionId,
+    accountId: signedIn.accountId,
+    authTime: signedIn.authTime,
+    amr: signedIn.amr,
   };
 }
 

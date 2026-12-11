@@ -28,6 +28,16 @@ export class EntryTicketRefusal extends Error {
 const AUDIENCE = { stream: 'cloud-agent-stream', terminal: 'cloud-agent-terminal' } as const;
 
 /**
+ * The request's already-read authentication, when the caller has it. Passing it lets a terminal
+ * create or refresh reuse the tRPC context's read instead of resolving the session a second time.
+ */
+export type EntryTicketAuth = {
+  user: { id: string } | null;
+  scopedUtsBrowserSession?: true;
+  utsBrowserSession?: { handle: string };
+};
+
+/**
  * Mints one 60-second UTS ticket for exactly `target` from the request's live browser session.
  * The caller has already checked that `userId` may open the session (and, for `organizationId`,
  * that the session belongs to that organization). The session must belong to that same account:
@@ -40,11 +50,7 @@ export async function mintUtsEntryTicket(params: {
   organizationId?: string;
   target: EntryTicketTarget;
   /** The request's own authentication when the caller already read it; read here otherwise. */
-  auth?: {
-    user: { id: string } | null;
-    scopedUtsBrowserSession?: true;
-    utsBrowserSession?: { handle: string };
-  };
+  auth?: EntryTicketAuth;
 }): Promise<{ ticket: string; expiresAt: number }> {
   if (params.headers.get('authorization') !== null) {
     throw new EntryTicketRefusal(410, 'use_uts_direct');
@@ -110,12 +116,15 @@ export async function mintTerminalTicket(params: {
   organizationId?: string;
   cloudAgentSessionId: string;
   ptyId: string;
+  /** The request's authentication, so a create or refresh does not read it again. */
+  auth?: EntryTicketAuth;
 }): Promise<{ ticket: string; expiresAt: number }> {
   try {
     return await mintUtsEntryTicket({
       headers: params.headers ?? new Headers(await headers()),
       userId: params.userId,
       organizationId: params.organizationId,
+      ...(params.auth === undefined ? {} : { auth: params.auth }),
       target: {
         purpose: 'terminal',
         cloudAgentSessionId: params.cloudAgentSessionId,

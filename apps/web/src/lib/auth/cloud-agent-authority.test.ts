@@ -15,7 +15,6 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import {
   createControlTokenForRequest,
-  createDelegatedResourceToken,
   getResourceDelegationAuthority,
 } from './resource-delegation';
 import { GET as getIdentity } from '@/app/api/user/route';
@@ -421,9 +420,6 @@ describe('scope-preserving control token exchange', () => {
     await expect(getResourceDelegationAuthority(user, { headers: bearer() })).rejects.toMatchObject(
       { status: 403 }
     );
-    await expect(
-      createDelegatedResourceToken(user, 'gateway', { headers: bearer() })
-    ).rejects.toMatchObject({ status: 403 });
     await expect(
       createControlTokenForRequest(user, 'cloud-agent-next', { headers: bearer(), organizationId })
     ).rejects.toMatchObject({ status: 403 });

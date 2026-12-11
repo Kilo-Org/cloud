@@ -1,4 +1,5 @@
 import { UTS_PASSKEY_STEP_UP_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
+import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
@@ -157,24 +158,27 @@ describe('passkey step-up page', () => {
   });
 
   it('refuses passkey options for a session the page did not name', async () => {
-    const live = session();
-    const { deps, calls } = fakeSignIn({ readSession: async () => live });
+    const expectedSessionId = crypto.randomUUID();
+    const { deps, calls } = fakeSignIn({
+      createChallenge: async () => ({ outcome: 'session_mismatch' }),
+    });
     const response = await handlePasskeyOptions(
       pageJson(
         '/signin/passkey/options',
-        { ceremony: 'step_up', expectedSessionId: crypto.randomUUID() },
+        { ceremony: 'step_up', expectedSessionId },
         { cookie: COOKIE }
       ),
       deps
     );
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'session_mismatch' });
-    expect(calls.map(call => call.method)).toEqual(['readSession']);
+    expect(calls.map(call => call.method)).toEqual(['createChallenge']);
+    expect(calls[0].input[0]).toMatchObject({ ceremony: 'step_up', expectedSessionId });
   });
 
   it('answers a retryable options store failure with 503', async () => {
     const { deps } = fakeSignIn({
-      readSession: async () => {
+      createChallenge: async () => {
         throw new IdentityStoreError('retryable', {
           sqlState: '08006',
           constraint: undefined,
@@ -196,8 +200,12 @@ describe('passkey step-up page', () => {
   });
 
   it('refuses passkey verification for a session the page did not name', async () => {
-    const live = session();
-    const { deps, calls } = fakeSignIn({ readSession: async () => live });
+    const { deps, calls } = fakeSignIn({
+      readAssertion: async () => ({ outcome: 'session_mismatch' }),
+    });
+    const clientDataJSON = Buffer.from(
+      JSON.stringify({ type: 'webauthn.get', challenge: randomCredential(), origin: ORIGIN })
+    ).toString('base64url');
     const response = await handlePasskeyVerify(
       pageJson(
         '/signin/passkey/verify',
@@ -210,7 +218,7 @@ describe('passkey step-up page', () => {
             type: 'public-key',
             clientExtensionResults: {},
             response: {
-              clientDataJSON: 'AAAA',
+              clientDataJSON,
               authenticatorData: 'AAAA',
               signature: 'AAAA',
             },
@@ -222,6 +230,6 @@ describe('passkey step-up page', () => {
     );
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'session_mismatch' });
-    expect(calls.map(call => call.method)).toEqual(['readSession']);
+    expect(calls.map(call => call.method)).toEqual(['readAssertion']);
   });
 });

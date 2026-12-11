@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import type { UtsDb } from '../../db/client';
 import {
@@ -70,6 +70,26 @@ export async function liveBrowserSession(tx: UtsDb, tokenHash: Uint8Array | null
   return session;
 }
 
+/**
+ * Renews a session the issuer has not seen for five minutes. The session read the pages did before
+ * a ceremony was activity (`src/bff/issuer-session.ts`), so the ceremony's own live read keeps it
+ * when the page names the session it was rendered for.
+ */
+async function touchLiveSession(
+  tx: UtsDb,
+  session: { id: string; refresh: boolean }
+): Promise<void> {
+  if (!session.refresh) return;
+  const b = browserSessions;
+  await tx
+    .update(b)
+    .set({
+      lastSeenAt: sql`now()`,
+      idleExpiresAt: sql`least(${b.expiresAt}, now() + interval '14 days')`,
+    })
+    .where(and(eq(b.id, session.id), lt(b.lastSeenAt, sql`now() - interval '5 minutes'`)));
+}
+
 export async function auditSessionGateRefusal(
   tx: UtsDb,
   environment: UtsEnvironment,
@@ -136,6 +156,12 @@ export async function createChallenge(tx: UtsDb, input: ChallengeInput): Promise
   }
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
+  // The page named the session it was rendered for: the cookie must still be that session
+  // before any challenge is issued.
+  if (input.expectedSessionId !== undefined) {
+    await touchLiveSession(tx, live);
+    if (live.id !== input.expectedSessionId) return { outcome: 'session_mismatch' };
+  }
   if (input.ceremony === 'registration' && live.importedAt !== null)
     return { outcome: 'account_managed_by_web' };
   const credentials = await tx
@@ -193,6 +219,11 @@ export async function readAssertion(tx: UtsDb, input: AssertionInput): Promise<A
   const live =
     input.ceremony === 'step_up' ? await liveBrowserSession(tx, input.sessionTokenHash) : undefined;
   if (input.ceremony === 'step_up' && !live) return { outcome: 'unknown_challenge' };
+  // The cookie may have been replaced by another tab since the options were issued.
+  if (live !== undefined && input.expectedSessionId !== undefined) {
+    await touchLiveSession(tx, live);
+    if (live.id !== input.expectedSessionId) return { outcome: 'session_mismatch' };
+  }
   const [challenge] = await tx
     .select({ rpId: c.rpId, accountId: c.accountId })
     .from(c)

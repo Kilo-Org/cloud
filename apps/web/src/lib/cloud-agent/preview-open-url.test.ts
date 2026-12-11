@@ -60,6 +60,7 @@ const auth = {
     expiresAt: Math.floor(Date.now() / 1000) + 3600,
     generation: AUTHORITY.generation,
     reservationLive: false,
+    sso: null,
   },
 };
 const entry = { userId: USER, worktreeId: WORKTREE, port: 3000 };

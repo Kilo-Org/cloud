@@ -5,6 +5,8 @@ import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { setSignOutTeardownActive } from './auth-transition-state';
 import {
   CLOUD_AGENT_SESSIONS_READ_SCOPE,
+  EVENT_SCOPE,
+  EXA_SCOPE,
   MOBILE_STARTUP_SCOPES,
   ORGANIZATIONS_SCOPE,
   PROFILE_SCOPE,
@@ -102,6 +104,54 @@ function newSession(): MobileUtsSession {
   return { key, refreshToken, subject, tokens: new Map() };
 }
 
+/** A session whose startup tokens are held, with the named ones missing so they renew. */
+function startupSession(stale: readonly string[] = []): MobileUtsSession {
+  const session = newSession();
+  for (const startupScope of MOBILE_STARTUP_SCOPES) {
+    session.tokens.set(startupScope, {
+      value: `cached:${startupScope}`,
+      expiresAt: Date.now() + 600_000,
+    });
+  }
+  for (const staleScope of stale) {
+    session.tokens.delete(staleScope);
+  }
+  return session;
+}
+
+/** The one-call form the startup scopes renew with, audiences in `MOBILE_STARTUP_SCOPES` order. */
+function startupRenewalForm() {
+  const form = new URLSearchParams({ scope: MOBILE_STARTUP_SCOPES.join(' ') });
+  for (const audience of [
+    'kilo-api',
+    'session-sync',
+    'event-service',
+    'kilo-gateway',
+    'latency-ingest',
+  ]) {
+    form.append('resource', `urn:kilo:service:${audience}`);
+  }
+  form.set('grant_type', 'refresh_token');
+  form.set('refresh_token', refreshToken);
+  return form;
+}
+
+const scopeOrigins: Record<string, string> = {
+  'kilo-api': origin,
+  'session-sync': 'http://localhost:8817',
+  'event-service': 'http://localhost:8809',
+  'kilo-gateway': 'http://localhost:3010',
+  'latency-ingest': 'http://localhost:8816',
+};
+
+function scopeOrigin(scope: string): string {
+  const registered = scopeOrigins[scope.slice(0, scope.indexOf(':'))];
+  if (registered === undefined) {
+    throw new Error(`No test origin for ${scope}`);
+  }
+  return registered;
+}
+
 beforeEach(() => {
   vi.stubGlobal('__DEV__', true);
   bumpAuthEpoch();
@@ -152,6 +202,100 @@ describe('mobile UTS grant ownership', () => {
     expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
   });
 
+  it('renews every stale startup scope in one call and serves the rest from its cache', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    const expired = Date.now() - 1;
+    for (const expiredScope of MOBILE_STARTUP_SCOPES) {
+      session.tokens.set(expiredScope, { value: 'expired', expiresAt: expired });
+    }
+    publishMobileGrant(session, epoch);
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(MOBILE_STARTUP_SCOPES));
+
+    await expect(mobileAccessToken(ORGANIZATIONS_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
+    expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(key, startupRenewalForm());
+
+    const served = await Promise.all(
+      MOBILE_STARTUP_SCOPES.map(startupScope =>
+        mobileAccessToken(startupScope, scopeOrigin(startupScope), epoch)
+      )
+    );
+    expect(new Set(served).size).toBe(MOBILE_STARTUP_SCOPES.length);
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces concurrent renewals of two stale startup scopes into one call', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    publishMobileGrant(session, epoch);
+    const response = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockReturnValue(response.promise);
+
+    const pending = [
+      mobileAccessToken(PROFILE_SCOPE, origin, epoch),
+      mobileAccessToken(EVENT_SCOPE, scopeOrigin(EVENT_SCOPE), epoch),
+    ];
+    response.resolve(issued(MOBILE_STARTUP_SCOPES));
+    const [profile, event] = await Promise.all(pending);
+
+    expect(profile).toBe(session.tokens.get(PROFILE_SCOPE)?.value);
+    expect(event).toBe(session.tokens.get(EVENT_SCOPE)?.value);
+    expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(key, startupRenewalForm());
+    expect([...session.tokens.keys()]).toEqual([...MOBILE_STARTUP_SCOPES]);
+  });
+
+  it('falls back to the requested scope when a startup batch is refused invalid_scope', async () => {
+    const epoch = currentAuthEpoch();
+    const refused = vi.fn<(epoch: number) => Promise<void>>().mockResolvedValue(undefined);
+    const remove = setMobileGrantRefusedHandler(refused);
+    const session = newSession();
+    publishMobileGrant(session, epoch);
+    deps.requestUtsTokens
+      .mockRejectedValueOnce(new MobileUtsError('invalid_scope'))
+      .mockResolvedValueOnce(issued(PROFILE_SCOPE));
+
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
+
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(2);
+    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(1, key, startupRenewalForm());
+    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(
+      2,
+      key,
+      new URLSearchParams({
+        scope: PROFILE_SCOPE,
+        resource: 'urn:kilo:service:kilo-api',
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+      })
+    );
+    // An older grant that cannot mint a newer startup scope stays a valid session.
+    expect(refused).not.toHaveBeenCalled();
+    expect(session.tokens.get(PROFILE_SCOPE)?.value).toEqual(expect.any(String));
+    remove();
+  });
+
+  it('renews a non-startup scope alone even while every startup token is stale', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(EXA_SCOPE));
+
+    await expect(mobileAccessToken(EXA_SCOPE, origin, epoch)).resolves.toEqual(expect.any(String));
+
+    expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(
+      key,
+      new URLSearchParams({
+        scope: EXA_SCOPE,
+        resource: 'urn:kilo:service:kilo-api',
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+      })
+    );
+  });
+
   it('falls back to the profile token without retiring the grant', async () => {
     await persistMobileGrant(newSession(), new AbortController().signal);
     deps.requestUtsTokens
@@ -186,7 +330,7 @@ describe('mobile UTS grant ownership', () => {
 
   it('mints a personal scoped token and never names an organization on refresh', async () => {
     const epoch = currentAuthEpoch();
-    publishMobileGrant(newSession(), epoch);
+    publishMobileGrant(startupSession([CLOUD_AGENT_SESSIONS_READ_SCOPE]), epoch);
     deps.requestUtsTokens.mockResolvedValue(issued(CLOUD_AGENT_SESSIONS_READ_SCOPE));
     await expect(
       mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch)
@@ -209,7 +353,7 @@ describe('mobile UTS grant ownership', () => {
 
   it('only renews the selected resource and shares concurrent renewals of that scope', async () => {
     const epoch = currentAuthEpoch();
-    publishMobileGrant(newSession(), epoch);
+    publishMobileGrant(startupSession([ORGANIZATIONS_SCOPE]), epoch);
     deps.requestUtsTokens.mockResolvedValue(issued(ORGANIZATIONS_SCOPE));
     await expect(
       mobileAccessToken(ORGANIZATIONS_SCOPE, 'https://app.kilo.ai', epoch)
@@ -227,7 +371,7 @@ describe('mobile UTS grant ownership', () => {
   it('does not publish a renewal that crosses a sign-out or account switch', async () => {
     const epoch = currentAuthEpoch();
     const response = Promise.withResolvers<unknown>();
-    publishMobileGrant(newSession(), epoch);
+    publishMobileGrant(startupSession([PROFILE_SCOPE]), epoch);
     deps.requestUtsTokens.mockReturnValue(response.promise);
     const pending = mobileAccessToken(PROFILE_SCOPE, origin, epoch);
     bumpAuthEpoch();
@@ -381,7 +525,7 @@ describe('mobile UTS grant ownership', () => {
     const epoch = currentAuthEpoch();
     const refused = vi.fn<(epoch: number) => Promise<void>>().mockResolvedValue(undefined);
     const remove = setMobileGrantRefusedHandler(refused);
-    publishMobileGrant(newSession(), epoch);
+    publishMobileGrant(startupSession([PROFILE_SCOPE]), epoch);
     deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_scope'));
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
       code: 'invalid_scope',

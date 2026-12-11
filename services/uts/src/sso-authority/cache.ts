@@ -23,7 +23,6 @@ type Entry = { response: UtsSsoResolveResponse; at: number };
  * until it expires; a failed read is the caller's answer, never a stale one.
  */
 const entries = new Map<string, Entry>();
-const inFlight = new Map<string, Promise<UtsSsoResolveResponse>>();
 
 /** The cache key of a request: its kind and the one value the answer depends on. */
 function keyOf(request: UtsSsoResolveRequest): string {
@@ -60,14 +59,14 @@ function remember(key: string, response: UtsSsoResolveResponse, now: number): vo
 /** Empties the cache; only a test needs it, because the store lives for the isolate. */
 export function resetSsoAuthorityCache(): void {
   entries.clear();
-  inFlight.clear();
 }
 
 /**
  * Memoizes the authority port: one Web answer per organization per minute, one absence per
- * fifteen seconds, and one call at a time per key. A failed read is the caller's answer: it is
- * never cached, so every caller refuses instead of failing open. An expired absence is never
- * extended: a `retry` after one is the caller's answer, never the stale `not_found`.
+ * fifteen seconds. A failed read is the caller's answer: it is never cached, so every caller
+ * refuses instead of failing open. An expired absence is never extended: a `retry` after one is
+ * the caller's answer, never the stale `not_found`. The cache holds plain data only, never a
+ * promise a request would have to wait on: a Worker isolates requests from each other.
  */
 export function memoizeSsoAuthority(inner: SsoAuthority): SsoAuthority {
   return async request => {
@@ -78,19 +77,9 @@ export function memoizeSsoAuthority(inner: SsoAuthority): SsoAuthority {
       const ttl = entry.response.outcome === 'not_found' ? ABSENT_TTL_MS : POSITIVE_TTL_MS;
       if (now - entry.at < ttl) return entry.response;
     }
-    const pending = inFlight.get(key);
-    if (pending !== undefined) return await pending;
-    const call = (async (): Promise<UtsSsoResolveResponse> => {
-      const response = await inner(request);
-      if (response.outcome !== 'retry') remember(key, response, Date.now());
-      return response;
-    })();
-    inFlight.set(key, call);
-    try {
-      return await call;
-    } finally {
-      inFlight.delete(key);
-    }
+    const response = await inner(request);
+    if (response.outcome !== 'retry') remember(key, response, Date.now());
+    return response;
   };
 }
 
@@ -109,7 +98,6 @@ type OrgsEntry = { response: UtsOrgsListResponse; at: number };
  * a minute.
  */
 const orgEntries = new Map<string, OrgsEntry>();
-const orgsInFlight = new Map<string, Promise<UtsOrgsListResponse>>();
 
 /** Forgets every answer past its retention, then the oldest while the cache is over its cap. */
 function pruneOrgs(now: number): void {
@@ -126,14 +114,15 @@ function pruneOrgs(now: number): void {
 /** Empties the membership cache; only a test needs it, because the store lives for the isolate. */
 export function resetOrgsDirectoryCache(): void {
   orgEntries.clear();
-  orgsInFlight.clear();
 }
 
 /**
  * Memoizes the organization port for the single-organization checks only: one Web answer per
- * account and organization for thirty seconds, one call at a time per key. Nothing else is kept:
- * an empty list or a `not_found` is asked again on the next request, so a newly added member works
- * at once, and a failed read is answered at once, never with a stale membership or role.
+ * account and organization for thirty seconds. Nothing else is kept: an empty list or a
+ * `not_found` is asked again on the next request, so a newly added member works at once, and a
+ * failed read is answered at once, never with a stale membership or role. The cache holds plain
+ * data only, never a promise a request would have to wait on: a Worker isolates requests from
+ * each other.
  */
 export function memoizeOrgsDirectory(inner: OrgsDirectory): OrgsDirectory {
   return async request => {
@@ -143,22 +132,12 @@ export function memoizeOrgsDirectory(inner: OrgsDirectory): OrgsDirectory {
     const now = Date.now();
     const entry = orgEntries.get(key);
     if (entry !== undefined && now - entry.at < ORGS_TTL_MS) return entry.response;
-    const pending = orgsInFlight.get(key);
-    if (pending !== undefined) return await pending;
-    const call = (async (): Promise<UtsOrgsListResponse> => {
-      const response = await inner(request);
-      if (response.outcome === 'ok' && response.organizations.length === 1) {
-        orgEntries.delete(key);
-        orgEntries.set(key, { response, at: Date.now() });
-        pruneOrgs(Date.now());
-      }
-      return response;
-    })();
-    orgsInFlight.set(key, call);
-    try {
-      return await call;
-    } finally {
-      orgsInFlight.delete(key);
+    const response = await inner(request);
+    if (response.outcome === 'ok' && response.organizations.length === 1) {
+      orgEntries.delete(key);
+      orgEntries.set(key, { response, at: Date.now() });
+      pruneOrgs(Date.now());
     }
+    return response;
   };
 }

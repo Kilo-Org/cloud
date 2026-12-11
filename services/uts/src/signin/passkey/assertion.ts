@@ -253,7 +253,8 @@ export type PasskeySignInOptions =
         | 'limit_reached'
         | 'account_managed_by_web'
         | 'no_session'
-        | 'gate_required';
+        | 'gate_required'
+        | 'session_mismatch';
     };
 
 /**

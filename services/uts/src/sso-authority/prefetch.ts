@@ -17,7 +17,6 @@ import {
   previewSessions,
   refreshGrants,
   runtimeDelegations,
-  runtimeHandles,
   sandboxGrants,
   sessionIngestRuntimeParents,
   thirdPartyGrantFamilies,
@@ -196,19 +195,6 @@ export async function sandboxSessionBinding(
     .select({ accountId: sandboxGrants.accountId, orgId: sandboxGrants.orgId })
     .from(sandboxGrants)
     .where(eq(sandboxGrants.sandboxSessionId, sessionId));
-  return row ?? null;
-}
-
-/** The account and organization a runtime handle's sandbox grant binds. */
-export async function runtimeHandleBinding(
-  db: UtsDb,
-  credentialHash: Uint8Array
-): Promise<OrgBinding | null> {
-  const [row] = await db
-    .select({ accountId: sandboxGrants.accountId, orgId: sandboxGrants.orgId })
-    .from(runtimeHandles)
-    .innerJoin(sandboxGrants, eq(sandboxGrants.id, runtimeHandles.sandboxGrantId))
-    .where(eq(runtimeHandles.credentialHash, bytes(credentialHash)));
   return row ?? null;
 }
 

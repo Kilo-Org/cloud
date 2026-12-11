@@ -10,13 +10,16 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 const mockStatus = { enrolled: true };
 const mockRefetchStatus = jest.fn(async () => ({}));
+const mockSetQueryData = jest.fn();
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => ({
     data: { enrolled: mockStatus.enrolled, sessionBound: true, status: { status: 'required' } },
+    queryKey: ['step-up-status'],
     isSuccess: true,
     isLoading: false,
     refetch: mockRefetchStatus,
   }),
+  useQueryClient: () => ({ setQueryData: mockSetQueryData }),
 }));
 jest.mock('@simplewebauthn/browser', () => ({
   startAuthentication: jest.fn(),
@@ -322,10 +325,8 @@ describe('StepUpDialog', () => {
     expect(onVerified).toHaveBeenCalledTimes(1);
   });
 
-  it('stays busy while the status refreshes after the passkey is added', async () => {
+  it('publishes the enrolled state to the status cache instead of refetching after the passkey is added', async () => {
     mockStatus.enrolled = false;
-    const refreshed = Promise.withResolvers<object>();
-    mockRefetchStatus.mockReturnValueOnce(refreshed.promise);
     mockFetch
       .mockResolvedValueOnce({
         ok: true,
@@ -348,18 +349,13 @@ describe('StepUpDialog', () => {
     typeCode('123456');
     submitCodeForm();
     await flush();
-
-    expect(mockRefetchStatus).toHaveBeenCalledTimes(1);
-    expect(button('Add a passkey')).toBeUndefined();
-    expect(button('Waiting for your passkey...')?.disabled).toBe(true);
-    act(() => button('Waiting for your passkey...')?.click());
-    expect(mockFetch).toHaveBeenCalledTimes(3);
-
-    await act(async () => {
-      refreshed.resolve({});
-    });
     await flush();
 
+    expect(mockRefetchStatus).not.toHaveBeenCalled();
+    expect(mockSetQueryData).toHaveBeenCalledWith(
+      ['step-up-status'],
+      expect.objectContaining({ enrolled: true })
+    );
     expect(mockFetch).toHaveBeenCalledTimes(5);
     expect(onVerified).toHaveBeenCalledTimes(1);
   });

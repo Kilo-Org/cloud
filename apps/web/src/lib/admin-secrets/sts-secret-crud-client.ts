@@ -33,7 +33,7 @@ import {
   stsServiceToken,
   stsServiceTokenFrom,
 } from '@kilocode/web-shared/lib/sts-service-tokens';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 /**
  * The BFF half of secret CRUD (Step 14): a thin proxy to STS's internal routes. It holds no
@@ -76,15 +76,29 @@ export class StsConfirmationExpiredError extends Error {
   }
 }
 
-async function utsStaffToken(approval: boolean, confirmationCode?: string): Promise<string> {
-  const auth = await getUserFromAuth({ adminOnly: true });
-  const handle = auth.utsBrowserSession?.handle;
-  if (handle === undefined) throw new StsStaffStepUpRequiredError();
+function isStaffTokenFailure(
+  error: unknown
+): error is StsSecretCrudError | StsStaffStepUpRequiredError | StsConfirmationExpiredError {
+  return (
+    error instanceof StsSecretCrudError ||
+    error instanceof StsStaffStepUpRequiredError ||
+    error instanceof StsConfirmationExpiredError
+  );
+}
+
+async function utsStaffToken(
+  session: RequestSessionMintSession | undefined,
+  approval: boolean,
+  confirmationCode?: string
+): Promise<string> {
+  if (session === undefined || session.generation === null || session.reservationLive) {
+    throw new StsStaffStepUpRequiredError();
+  }
   const setup = existingBrowserSessionSetup();
   if (setup === null) throw new StsSecretCrudError({ status: 'not_configured' });
   // Approval decisions mint the step-up-gated scope: UTS itself refuses it without a
   // fresh passkey ceremony on the session, so the token STS receives is issuer-gated.
-  const minted = await setup.client.mintAccountToken(handle, {
+  const minted = await setup.client.mintAccountToken(session.handle, {
     scope: approval ? STS_SECRET_CRUD_APPROVE.scope : STS_SECRET_CRUD.scope,
     ...(confirmationCode === undefined ? {} : { confirmationCode }),
   });
@@ -107,6 +121,8 @@ export async function callStsSecretCrud(
   path: SecretCrudPath,
   body: Record<string, unknown>,
   options: {
+    /** The request's scoped UTS browser session, already resolved at the auth boundary. */
+    session?: RequestSessionMintSession;
     approval?: boolean;
     confirmationCode?: string;
     timeoutMs?: number;
@@ -114,24 +130,24 @@ export async function callStsSecretCrud(
 ): Promise<SecretCrudResult> {
   const localIssuer = localStsIssuer();
   const issuer = localIssuer ?? STS_ISSUERS.production;
-  let workloadToken: string;
-  let staffToken: string;
-  try {
-    workloadToken =
-      localIssuer === null
-        ? await stsServiceToken('production', STS_SECRET_CRUD)
-        : await stsServiceTokenFrom(localIssuer, STS_SECRET_CRUD);
-    staffToken = await utsStaffToken(options.approval === true, options.confirmationCode);
-  } catch (error) {
-    if (
-      error instanceof StsSecretCrudError ||
-      error instanceof StsStaffStepUpRequiredError ||
-      error instanceof StsConfirmationExpiredError
-    ) {
-      throw error;
-    }
+  const workload =
+    localIssuer === null
+      ? stsServiceToken('production', STS_SECRET_CRUD)
+      : stsServiceTokenFrom(localIssuer, STS_SECRET_CRUD);
+  const staff = utsStaffToken(options.session, options.approval === true, options.confirmationCode);
+  // Both credentials are independent reads; one round-trip each, started together. A credential
+  // failure is reported by its own class so the page can tell a stale session from an outage.
+  const [workloadMinted, staffMinted] = await Promise.allSettled([workload, staff]);
+  const domainFailure =
+    staffMinted.status === 'rejected' && isStaffTokenFailure(staffMinted.reason)
+      ? staffMinted.reason
+      : null;
+  if (domainFailure !== null) throw domainFailure;
+  if (workloadMinted.status === 'rejected' || staffMinted.status === 'rejected') {
     throw new StsSecretCrudError({ status: 'unavailable', retryAfterSeconds: 30 });
   }
+  const workloadToken = workloadMinted.value;
+  const staffToken = staffMinted.value;
 
   let response: Response;
   try {

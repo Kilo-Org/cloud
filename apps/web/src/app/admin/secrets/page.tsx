@@ -77,17 +77,20 @@ export default function AdminSecretsPage() {
   const hydratedRef = useRef(false);
   const [reauthRequired, setReauthRequired] = useState(false);
 
+  const invalidateRequests = () => {
+    void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.listRequests.queryKey() });
+  };
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.devList.queryKey() });
     void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.prodList.queryKey() });
-    void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.listRequests.queryKey() });
+    invalidateRequests();
   };
 
   const approve = useMutation(
     trpc.admin.secrets.approve.mutationOptions({
       onSuccess: () => {
         toast.success('Approval recorded');
-        invalidateAll();
+        invalidateRequests();
       },
       onError: error => {
         const message = errorMessage(error);
@@ -104,7 +107,7 @@ export default function AdminSecretsPage() {
     trpc.admin.secrets.reject.mutationOptions({
       onSuccess: () => {
         toast.success('Request rejected');
-        invalidateAll();
+        invalidateRequests();
       },
       onError: error => {
         const message = errorMessage(error);
@@ -254,6 +257,7 @@ export default function AdminSecretsPage() {
         ) : (
           <ProdTab
             onChanged={invalidateAll}
+            onRequestsChanged={invalidateRequests}
             onReauthRequired={() => setReauthRequired(true)}
             isNonSuperadmin={isNonSuperadmin}
             showAttestation={showAttestation}
@@ -602,12 +606,15 @@ function DevTab({
 
 function ProdTab({
   onChanged,
+  onRequestsChanged,
   onReauthRequired,
   isNonSuperadmin,
   showAttestation,
   canApprove,
 }: {
   onChanged: () => void;
+  /** Submitting a request changes only the request ledger, never production metadata. */
+  onRequestsChanged: () => void;
   onReauthRequired: () => void;
   isNonSuperadmin: boolean;
   showAttestation: boolean;
@@ -656,20 +663,20 @@ function ProdTab({
   useEffect(() => {
     if (requests.isError && isStepUpRequired(requests.error)) onReauthRequired();
   }, [requests.isError, requests.error, onReauthRequired]);
-  const onDone = (message: string) => ({
+  const onDone = (message: string, invalidate: () => void = onChanged) => ({
     onSuccess: () => {
       toast.success(message);
       setExtraRequests([]);
       setExtraActors({});
       setNextCursor(undefined);
-      onChanged();
+      invalidate();
     },
     onError: (error: { message: string }) => {
       if (isStepUpRequired(error)) onReauthRequired();
       toast.error(formatSecretCrudRefusal(errorMessage(error), ''));
     },
   });
-  const submitDone = onDone('Request submitted (0/1 approval)');
+  const submitDone = onDone('Request submitted (0/1 approval)', onRequestsChanged);
   const draftTargetRef = useRef({ operation, folder, key });
   useEffect(() => {
     draftTargetRef.current = { operation, folder, key };

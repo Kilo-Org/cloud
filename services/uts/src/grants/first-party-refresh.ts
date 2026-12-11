@@ -6,7 +6,7 @@ import {
 import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import { authorityHolds, deviceSessions, refreshGrants } from '../db/schema';
+import { deviceSessions, refreshGrants } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   cliOrgAuthorityIsCurrent,
@@ -80,17 +80,24 @@ function grantProofIsCurrent(
  * instead of the terminal refusal that would make a client delete its credentials.
  */
 async function subjectHoldState(tx: UtsDb, subject: string): Promise<'temporary' | 'held' | null> {
-  const { rows } = await tx.execute<{ locked: boolean }>(sql`
-    select pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) as locked
+  const { rows } = await tx.execute<{
+    locked: boolean;
+    has_hold: boolean | null;
+    saved_status: string | null;
+  }>(sql`
+    select locked, hold.found as has_hold, hold.saved_status
+    from pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) as locked
+    left join lateral (
+      select true as found, saved_status
+      from uts.authority_holds
+      where locked and subject = ${subject} and state = 'prepared'
+      limit 1
+    ) as hold on true
   `);
-  if (!rows[0]?.locked) return 'temporary';
-  const [hold] = await tx
-    .select({ savedStatus: authorityHolds.savedStatus })
-    .from(authorityHolds)
-    .where(and(eq(authorityHolds.subject, subject), eq(authorityHolds.state, 'prepared')))
-    .limit(1);
-  if (hold === undefined) return null;
-  return hold.savedStatus === 'active' ? 'temporary' : 'held';
+  const row = rows[0];
+  if (!row?.locked) return 'temporary';
+  if (!row.has_hold) return null;
+  return row.saved_status === 'active' ? 'temporary' : 'held';
 }
 
 export async function refreshFirstParty(
@@ -98,15 +105,29 @@ export async function refreshFirstParty(
   input: FirstPartyRefreshInput,
   authority: OrgAuthorityAnswer | null
 ): Promise<FirstPartyRefreshResult> {
-  const token = sql`${refreshGrants.tokenHash} = ${input.tokenHash}`;
-  const [source] = await tx
-    .select(selectedOrgProof)
-    .from(refreshGrants)
-    .where(and(token, eq(refreshGrants.clientId, input.clientId), isNotNull(refreshGrants.orgId)))
-    .for('no key update', { noWait: true });
-  if (source && !grantProofIsCurrent(source, authority)) return { outcome: 'invalid_grant' };
-
-  const grant = await readFirstPartyRefresh(tx, input.tokenHash);
+  const grant = await readFirstPartyRefresh(
+    tx,
+    input.tokenHash,
+    authority !== null ? 'no_wait' : false
+  );
+  // The proof check runs on the locked grant row before every other refusal: a grant whose
+  // organization authority changed is refused before hold and liveness answers hide it.
+  if (
+    grant &&
+    grant.clientId === input.clientId &&
+    grant.orgId !== null &&
+    !grantProofIsCurrent(
+      {
+        orgId: grant.orgId,
+        connection: grant.selectedSsoConnection,
+        organization: grant.selectedSsoOrganization,
+        clientId: grant.clientId,
+        scopes: grant.scopes,
+      },
+      authority
+    )
+  )
+    return { outcome: 'invalid_grant' };
   // The grant's own identity and liveness are checked first, from the same snapshot as
   // `accountHeld`: a revoked or expired grant stays terminal even while a prepared hold masks the
   // account, and a replayed or stolen proof is refused before any hold answer hides it.

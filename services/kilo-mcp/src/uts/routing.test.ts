@@ -471,7 +471,7 @@ describe('authorization server switch', () => {
       passThroughOnException: () => {},
     } as unknown as ExecutionContext;
 
-    function workerEnv(store: { getPendingAuthorization: unknown }): Env {
+    function workerEnv(store: { peekProtectedRequest: unknown }): Env {
       return {
         WORKER_ENV: 'development',
         WEB_BASE_URL: webBaseUrl,
@@ -495,7 +495,7 @@ describe('authorization server switch', () => {
     ])('answers %s %s with 404 without the legacy store or Web', async (method, path) => {
       const web = vi.fn<typeof fetch>();
       vi.stubGlobal('fetch', web);
-      const store = { getPendingAuthorization: vi.fn(async () => null) };
+      const store = { peekProtectedRequest: vi.fn(async () => ({ status: 'gone' })) };
       const response = await worker.fetch(
         new Request(`http://localhost:8815${path}`, {
           method,
@@ -505,7 +505,7 @@ describe('authorization server switch', () => {
         ctx
       );
       expect(response.status).toBe(404);
-      expect(store.getPendingAuthorization).not.toHaveBeenCalled();
+      expect(store.peekProtectedRequest).not.toHaveBeenCalled();
       expect(web).not.toHaveBeenCalled();
     });
   });

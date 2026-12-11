@@ -373,6 +373,8 @@ function settlingEmailDeps() {
         accountId: 'account-1',
         accountCreated: false,
         methodLinked: false,
+        authTime: new Date(),
+        amr: ['email_code'] as const,
       },
     }),
   });
@@ -922,6 +924,8 @@ describe('native sign-in token', () => {
           accountId: 'account-1',
           accountCreated: false,
           methodLinked: false,
+          authTime: new Date('2026-02-02T00:00:00Z'),
+          amr: ['email_code'] as const,
         },
       }),
     });
@@ -963,8 +967,11 @@ describe('native sign-in token', () => {
       scopes: ['kilo-api:organizations.read', 'kilo-api:profile.read'],
       audiences: ['kilo-api'],
       orgId: null,
+      authTime: new Date('2026-02-02T00:00:00Z'),
       amr: ['email_code'],
     });
+    // The code binds the session the settlement inserted, never a second session read.
+    expect(signIn.calls.some(call => call.method === 'readSession')).toBe(false);
     if (issued === undefined) throw new Error('the token call issued no code');
     const issuedInput = issued.input;
     if (typeof issuedInput !== 'object' || issuedInput === null || !('client' in issuedInput)) {
@@ -1000,6 +1007,8 @@ describe('native sign-in token', () => {
           accountId: 'account-1',
           accountCreated: false,
           methodLinked: false,
+          authTime: new Date(),
+          amr: ['email_code'] as const,
         },
       }),
     });

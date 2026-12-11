@@ -13,12 +13,13 @@ import type { CachedClient, ThirdPartyAccess, ThirdPartyClientRecord } from './s
  * Metadata Document for its HTTP cache time. An expired copy must be revalidated before the
  * client is served. A blocked client is never served.
  *
- * Each isolate fetches one document at a time per client id, and after a failed fetch it does not
- * fetch that id again for 60 seconds, doubling per consecutive failure up to an hour, so a client
- * id that keeps failing costs its host at most one fetch an hour per isolate, whatever the request
- * rate. Every fetch draws on the isolate's outbound budget, with a quarter reserved for
- * revalidation. A fetch can store a row before sign-in, so it also counts against the
- * requesting network's anonymous-write allowance (`fetchRetryAfter`, src/signin/limits.ts).
+ * After a failed fetch an id is not fetched again for 60 seconds, doubling per consecutive failure
+ * up to an hour, so a client id that keeps failing costs its host at most one fetch an hour per
+ * isolate, whatever the request rate. Every fetch draws on the isolate's outbound budget, with a
+ * quarter reserved for revalidation. A fetch can store a row before sign-in, so it also counts
+ * against the requesting network's anonymous-write allowance (`fetchRetryAfter`,
+ * src/signin/limits.ts). The resolver keeps no fetch promise: a Worker isolates requests from
+ * each other, so a promise could only ever serve one of them.
  */
 
 export type ClientResolution =
@@ -52,8 +53,6 @@ export type ThirdPartyClientsDeps = {
   now: () => number;
   /** Per isolate: the time until which a client id is not fetched, by id, with its run of failures. */
   failures: Map<string, { until: number; consecutive: number; outcome: ClientResolution }>;
-  /** Per isolate: the fetch in flight, by id. */
-  inFlight: Map<string, Promise<ClientResolution>>;
   /** Null when `address` may start one more fetch now (and counts it), else the seconds to wait. */
   fetchRetryAfter: (address: string | null) => number | null;
   /** Per isolate: the fetch budget every client id draws from before it starts one. */
@@ -155,8 +154,6 @@ export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClient
         }
         return failed.outcome;
       }
-      const running = deps.inFlight.get(clientId);
-      if (running !== undefined) return await running;
       // The shared budget is only peeked at first: its refusal must not burn the requesting
       // network's own allowance (`fetchRetryAfter` counts the fetch it allows). The network's
       // allowance goes next — a network that spent it starts no fetch, so it never draws down
@@ -174,13 +171,7 @@ export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClient
       if (taken.status === 'spent') {
         return { kind: 'rate_limited', retryAfterSeconds: taken.retryAfterSeconds };
       }
-      const started = refresh(deps, clientId, cached);
-      deps.inFlight.set(clientId, started);
-      try {
-        return await started;
-      } finally {
-        deps.inFlight.delete(clientId);
-      }
+      return await refresh(deps, clientId, cached);
     } catch (error) {
       classifyFailure(error, 'client_metadata');
       return { kind: 'unavailable', retryAfterSeconds: Math.ceil(FAILED_FETCH_PAUSE_MS / 1000) };

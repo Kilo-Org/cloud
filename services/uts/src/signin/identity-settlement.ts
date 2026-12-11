@@ -411,6 +411,13 @@ export async function signInWithMethod(
   });
   return {
     outcome: 'signed_in',
-    signedIn: { sessionId: session.id, accountId, accountCreated, methodLinked },
+    signedIn: {
+      sessionId: session.id,
+      accountId,
+      accountCreated,
+      methodLinked,
+      authTime: session.authTime,
+      amr: [method],
+    },
   };
 }

@@ -49,7 +49,7 @@ BEGIN
       OR (granted.rolname IN ('uts_kid_revoker', 'uts_kid_revoker_a', 'uts_kid_revoker_b')
         AND membership.admin_option AND NOT membership.inherit_option
         AND NOT membership.set_option
-        AND (member.rolsuper OR member.rolcreaterole))
+        AND member.rolname = current_user)
     );
   IF offending IS NOT NULL THEN
     RAISE EXCEPTION 'reserved role memberships outside the expected set: %', offending

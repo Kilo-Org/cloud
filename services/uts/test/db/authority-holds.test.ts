@@ -365,7 +365,7 @@ it('cancels an intent with no hold, aborts an untouched prepared one, and refuse
     subject,
   });
   expect(await workingPat(hash)).toBe(true);
-  expect(await cancel(ref.intent_id)).toEqual({ outcome: 'refused', error: 'already_resolved' });
+  expect(await cancel(ref.intent_id)).toEqual(aborted);
 
   const started = changeEmail(subject, `${randomUUID()}@example.test`, 9);
   const startedRef = await heldReference({ ...batch, intent_id: randomUUID(), effects: [started] });
@@ -375,6 +375,10 @@ it('cancels an intent with no hold, aborts an untouched prepared one, and refuse
     error: 'effects_started',
   });
   expect(await act('commit', startedRef)).toMatchObject({ outcome: 'committed' });
+  expect(await cancel(startedRef.intent_id)).toEqual({
+    outcome: 'refused',
+    error: 'already_resolved',
+  });
 });
 
 it('keeps an email-only import closed when the applied batch removes its last credential', async () => {

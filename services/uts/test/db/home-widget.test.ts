@@ -13,6 +13,7 @@ import {
   type HomeWidgetExchangeInput,
   identityStoreGrants,
 } from '../../src/grants/store';
+import { exchangeWidget } from '../../src/grants/widget';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { identityStoreTickets } from '../../src/tickets/store';
 import { widgetGrantStates } from '../../src/widget-grant-status';
@@ -674,5 +675,15 @@ describe('widget grant status reads', () => {
       [widget.grantId]
     );
     expect((await states(widget.grantId)).revoked).toEqual([widget.grantId]);
+  });
+
+  it('refuses an org-bound widget exchange when pre-read authority is null (B4-01)', async () => {
+    const parent = await appGrant();
+    const { input } = widgetExchange(parent, { orgId: randomUUID() });
+    const store = new IdentityStore(app);
+    await expect(store.transaction(tx => exchangeWidget(tx, input, null))).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
   });
 });

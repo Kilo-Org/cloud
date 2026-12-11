@@ -46,11 +46,8 @@ export async function requestSession(
   const value = sessionCookieValue(request);
   if (value === null) return null;
   const tokenHash = await sha256(value);
-  return await deps.signIn(store =>
-    selectedOrganization === undefined
-      ? store.readSession(tokenHash)
-      : store.readSession(tokenHash, selectedOrganization)
-  );
+  const renew = request.method !== 'GET' && request.method !== 'HEAD';
+  return await deps.signIn(store => store.readSession(tokenHash, selectedOrganization, { renew }));
 }
 
 /** The confirmation a browser must post back for an IdP-initiated sign-in's connection. */

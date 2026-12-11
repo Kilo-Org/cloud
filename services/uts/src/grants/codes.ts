@@ -23,6 +23,7 @@ import { feedEntriesOfTransaction } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import {
+  authorityForBoundRow,
   browserSessionSatisfiesOrgSsoById,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
@@ -386,6 +387,7 @@ export async function exchangeCode(
     return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (!same) return { outcome: 'invalid_grant', feedEntries: [] };
+  authorityForBoundRow(code.orgId, authority);
   if (
     binding.kind === 'third_party' &&
     code.orgId !== null &&

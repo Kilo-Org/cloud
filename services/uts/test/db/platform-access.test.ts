@@ -129,9 +129,11 @@ describe('the platform access check', () => {
            FOR VALUES FROM ('1999-01-01') TO ('1999-01-02')`
       );
       await admin.query('GRANT SELECT ON uts.audit_events_t_acl TO uts_app');
+      await admin.query('GRANT SELECT (event) ON uts.audit_events_t_acl TO anon');
       await admin.query('RESET ROLE');
 
       expect((await checkPlatformAccess(admin)).auditPartitionGrants).toEqual([
+        { partition: 'audit_events_t_acl', grantee: 'anon', privilege: 'SELECT (event)' },
         { partition: 'audit_events_t_acl', grantee: 'uts_app', privilege: 'SELECT' },
       ]);
     });
@@ -162,6 +164,10 @@ describe('the kid revoker provisioning script', () => {
     [
       'a membership outside the expected set',
       'CREATE ROLE uts_t_kid_intruder NOLOGIN; GRANT uts_kid_revoker TO uts_t_kid_intruder',
+    ],
+    [
+      'a CREATEROLE admin-only membership granted to a non-provisioning role',
+      'CREATE ROLE uts_t_kid_createrole NOLOGIN CREATEROLE; GRANT uts_kid_revoker TO uts_t_kid_createrole WITH ADMIN TRUE, INHERIT FALSE, SET FALSE',
     ],
   ])('refuses %s before granting anything', async (_case, tamper) => {
     await admin.query('BEGIN');

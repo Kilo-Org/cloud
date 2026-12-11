@@ -283,6 +283,15 @@ export async function cancelHold(
       .where(eq(h.intentId, intentId));
     if (!held) return { outcome: 'canceled', intent_id: intentId, subject };
     if (held.subject !== subject) return refuse('intent_conflict');
+    if (held.state === 'aborted' && held.count === 0) {
+      return {
+        outcome: 'aborted',
+        intent_id: intentId,
+        batch_digest: held.digest.toString('hex'),
+        applied_count: 0,
+        subject,
+      };
+    }
     if (held.state !== 'prepared') return refuse('already_resolved');
     if (held.count !== 0) return refuse('effects_started');
     const target = and(eq(h.intentId, intentId), eq(h.subject, subject));

@@ -10,6 +10,7 @@ import { feedEntriesOfTransaction } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockAccount } from '../subjects/authority-locks';
 import {
+  authorityForBoundRow,
   orgAuthorityRole,
   selectedOrgAuthorityIsCurrent,
   storedOrgAuthority,
@@ -45,6 +46,7 @@ export async function exchangeWidget(
     return { outcome: 'invalid_grant' };
   const requestedOrg = input.orgId;
   const targetOrg = located.orgId ?? requestedOrg;
+  authorityForBoundRow(targetOrg, authority);
   if (
     targetOrg !== null &&
     !selectedOrgAuthorityIsCurrent(authority, {
@@ -92,6 +94,7 @@ export async function exchangeWidget(
   if (parent.accountHeld) return { outcome: 'temporarily_unavailable' };
   if (!parent.accountActive) return { outcome: 'invalid_grant' };
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
+  authorityForBoundRow(parent.orgId ?? requestedOrg, authority);
   if (
     !storedOrgAuthority(authority, {
       connection: parent.selectedSsoConnection,

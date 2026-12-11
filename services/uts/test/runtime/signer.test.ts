@@ -8,7 +8,7 @@ import type { UtsSignerDO } from '../../src/dos/UtsSignerDO';
 import {
   KID_REMOVAL_RECEIPT_MS,
   SignerStateSchema,
-  type SignerState,
+  type StoredSignerState,
 } from '../../src/keys/lifecycle';
 import { claims, keySet, resetSigner, restartSigner } from './support';
 import { config, env } from './test-env';
@@ -19,7 +19,7 @@ const SIGNER = 5;
 
 const signer = () => getSignerStub(env, config, SIGNER);
 
-async function storedState(): Promise<SignerState> {
+async function storedState(): Promise<StoredSignerState> {
   return await runInDurableObject(signer(), async (_instance, state) =>
     SignerStateSchema.parse(await state.storage.get('signer-state'))
   );

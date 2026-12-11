@@ -229,7 +229,7 @@ export async function syncCredentialRemoval(
       subject,
       'credential_change',
       70,
-      { environment, auditPats: true, consumeEmailCodes: false },
+      { environment, auditPats: true },
       feedMode
     );
   if (!deleted && (removed || quarantine || !account)) {

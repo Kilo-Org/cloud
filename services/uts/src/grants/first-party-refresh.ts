@@ -9,6 +9,7 @@ import type { UtsDb } from '../db/client';
 import { authorityHolds, deviceSessions, refreshGrants } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
   selectedOrgAuthorityIsCurrent,
@@ -94,6 +95,7 @@ export async function refreshFirstParty(
   );
   // The proof check runs on the locked grant row before every other refusal: a grant whose
   // organization authority changed is refused before hold and liveness answers hide it.
+  if (grant && grant.clientId === input.clientId) authorityForBoundRow(grant.orgId, authority);
   if (
     grant &&
     grant.clientId === input.clientId &&
@@ -227,6 +229,7 @@ export async function introspectRefresh(
   if (input.proof === null) {
     const grant = await readThirdPartyRefresh(tx, input.tokenHash, false);
     if (!grant?.live || grant.clientId !== input.clientId) return { outcome: 'inactive' };
+    authorityForBoundRow(grant.orgId, authority);
     if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority))) {
       return { outcome: 'inactive' };
     }
@@ -264,6 +267,7 @@ export async function introspectRefresh(
   // The read already filtered by client and DPoP key before locking; check liveness and proof
   // before the hold answer so an ended grant or mismatched key stays terminal during a hold.
   if (grant === undefined) return { outcome: 'inactive' };
+  authorityForBoundRow(grant.orgId, authority);
   if (
     grant.orgId !== null &&
     !grantProofIsCurrent(

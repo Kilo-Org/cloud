@@ -26,6 +26,7 @@ import {
 import { refreshThirdParty } from '../../src/grants/third-party-refresh';
 import { identityStoreSignIn, type SignInStore } from '../../src/signin/store';
 import { devOrgsDirectory, setDevOrganizations } from '../../src/sso-authority/dev-resolver';
+import { resolveOrgAuthorityOrNull } from '../../src/sso-authority/ports';
 import { selectedOrganizationMcpCurrent } from '../../src/subjects/selected-organization-mcp';
 import { withdrawConsent } from '../../src/third-party/consent-store';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
@@ -2254,6 +2255,9 @@ describe('selected organization MCP delegation', () => {
       await withdrawer.query('SELECT 1 FROM uts.third_party_consents WHERE id = $1 FOR UPDATE', [
         freshConsent.consentId,
       ]);
+      const authority = await resolveOrgAuthorityOrNull(authorityFixture.ports, accountId, orgId, {
+        requireSsoAuthority: true,
+      });
       await refresher.query("BEGIN; SET LOCAL lock_timeout = '1s'");
       const refreshed = await refreshThirdParty(
         createUtsDb(refresher),
@@ -2266,7 +2270,7 @@ describe('selected organization MCP delegation', () => {
           scopes: null,
           resources: null,
         },
-        null
+        authority
       );
       expect(refreshed).toMatchObject({ outcome: 'issued', familyId: freshGrantId });
 

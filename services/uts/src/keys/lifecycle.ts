@@ -88,16 +88,39 @@ export const SignerStateSchema = z.strictObject({
    * without a removal may leave the list out.
    */
   removed: z.array(KidRemovalSchema).default([]),
-  /**
-   * Retired keys that left the published set, by `kid` only, until `until`: a verifier may still
-   * hold one for `UTS_SIGNER_KEYS_HOLD_MS` after its last read, so an emergency removal must still
-   * reach it and put it on the revocation feed. A state without one may leave the list out.
-   */
-  forgotten: z
-    .array(z.strictObject({ kid: z.string().min(1), until: TimestampSchema }))
-    .default([]),
 });
-export type SignerState = z.infer<typeof SignerStateSchema>;
+
+/** The persisted signer state: exactly the pre-forgotten shape, so a rollback to a release whose
+ * strict schema knows no `forgotten` field still parses it. */
+export type StoredSignerState = z.infer<typeof SignerStateSchema>;
+
+/** KV key of the forgotten kids, kept apart from `SignerStateSchema` for rollback safety. */
+export const FORGOTTEN_KIDS_KEY = 'forgotten-kids';
+
+export const ForgottenKidSchema = z.strictObject({
+  kid: z.string().min(1),
+  until: TimestampSchema,
+});
+export type ForgottenKid = z.infer<typeof ForgottenKidSchema>;
+export const ForgottenKidsSchema = z.array(ForgottenKidSchema);
+
+/**
+ * The in-memory signer state: the persisted shape plus the forgotten kids. A retired key that
+ * left the published set stays listed here, by `kid` only, until `until`, while a verifier can
+ * still hold it, so an emergency removal must still reach it and put it on the revocation feed.
+ */
+export type SignerState = StoredSignerState & { forgotten: ForgottenKid[] };
+
+/** The persisted form of a state: the forgotten kids live under their own KV key, never here. */
+export function storedSignerState(state: SignerState): StoredSignerState {
+  return {
+    signer: state.signer,
+    current: state.current,
+    next: state.next,
+    retired: state.retired,
+    removed: state.removed,
+  };
+}
 
 export type GenerateKey = () => Promise<KeyMaterial>;
 

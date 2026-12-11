@@ -144,17 +144,32 @@ const FINDINGS = `
 
 // An ACL left NULL holds the owner's default privileges only, so it explodes to nothing.
 const AUDIT_PARTITION_GRANTS = `
-  SELECT child.relname::text AS partition,
-    CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(acl.grantee)::text END AS grantee,
-    acl.privilege_type::text AS privilege
-  FROM pg_inherits
-  JOIN pg_class AS parent ON parent.oid = pg_inherits.inhparent
-  JOIN pg_namespace AS ns ON ns.oid = parent.relnamespace
-  JOIN pg_class AS child ON child.oid = pg_inherits.inhrelid
-  CROSS JOIN LATERAL aclexplode(child.relacl) AS acl
-  WHERE ns.nspname = 'uts'
-    AND parent.relname = 'audit_events'
-    AND acl.grantee <> child.relowner
+  SELECT partition, grantee, privilege FROM (
+    SELECT child.relname::text AS partition,
+      CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(acl.grantee)::text END AS grantee,
+      acl.privilege_type::text AS privilege
+    FROM pg_inherits
+    JOIN pg_class AS parent ON parent.oid = pg_inherits.inhparent
+    JOIN pg_namespace AS ns ON ns.oid = parent.relnamespace
+    JOIN pg_class AS child ON child.oid = pg_inherits.inhrelid
+    CROSS JOIN LATERAL aclexplode(child.relacl) AS acl
+    WHERE ns.nspname = 'uts'
+      AND parent.relname = 'audit_events'
+      AND acl.grantee <> child.relowner
+    UNION
+    SELECT child.relname::text AS partition,
+      CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(acl.grantee)::text END AS grantee,
+      (acl.privilege_type || ' (' || att.attname || ')')::text AS privilege
+    FROM pg_inherits
+    JOIN pg_class AS parent ON parent.oid = pg_inherits.inhparent
+    JOIN pg_namespace AS ns ON ns.oid = parent.relnamespace
+    JOIN pg_class AS child ON child.oid = pg_inherits.inhrelid
+    JOIN pg_attribute AS att ON att.attrelid = child.oid AND att.attnum > 0 AND NOT att.attisdropped
+    CROSS JOIN LATERAL aclexplode(att.attacl) AS acl
+    WHERE ns.nspname = 'uts'
+      AND parent.relname = 'audit_events'
+      AND acl.grantee <> child.relowner
+  ) AS grants
   ORDER BY 1, 2, 3`;
 
 export async function checkPlatformAccess(client: pg.Client): Promise<PlatformAccessReport> {

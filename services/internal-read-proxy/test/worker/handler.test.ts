@@ -1516,6 +1516,138 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(admitted).toEqual([]);
   });
 
+  it('falls back fail-closed to AuditDO when an older TokenLedgerDO omits admittedRecorded during a rolling deploy', async () => {
+    const authDeps = fakeAuthDeps({ subject: 'user-rolling-admit', permissionGeneration: 1 });
+    const testEnv = {
+      ...env,
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+      } as Hyperdrive,
+    };
+    const ctxMint = createExecutionContext();
+    const mintRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          service: 'db',
+          name: 'RollingAdmit',
+          ttlDays: 7,
+          permissionGeneration: 1,
+        }),
+      }),
+      testEnv,
+      ctxMint,
+      { authDeps: () => authDeps }
+    );
+    await waitOnExecutionContext(ctxMint);
+    expect(mintRes.status).toBe(201);
+    const minted = (await mintRes.json()) as { status: 'minted'; token: string };
+
+    const wrapOldLedger = (failAudit: boolean) => {
+      const recordedTypes: string[] = [];
+      const wrappedEnv = {
+        ...testEnv,
+        AUDIT_DO: {
+          ...testEnv.AUDIT_DO,
+          idFromName: (name: string) => testEnv.AUDIT_DO.idFromName(name),
+          get: (id: DurableObjectId) => {
+            const real = testEnv.AUDIT_DO.get(id);
+            return new Proxy(real, {
+              get(target, prop, receiver) {
+                if (prop === 'record') {
+                  return async (shard: 0 | 1 | 2 | 3, event: Parameters<typeof real.record>[1]) => {
+                    if (failAudit && event.type === 'ai.kilo.internal_read_proxy.query.admitted') {
+                      throw new Error('audit shard unavailable');
+                    }
+                    const out = await target.record(shard, event);
+                    recordedTypes.push(event.type);
+                    return out;
+                  };
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            });
+          },
+        } as typeof testEnv.AUDIT_DO,
+        TOKEN_LEDGER_DO: {
+          ...testEnv.TOKEN_LEDGER_DO,
+          idFromName: (name: string) => testEnv.TOKEN_LEDGER_DO.idFromName(name),
+          get: (id: DurableObjectId) => {
+            const real = testEnv.TOKEN_LEDGER_DO.get(id);
+            return new Proxy(real, {
+              get(target, prop, receiver) {
+                if (prop === 'confirmDispatch') {
+                  // Simulate an older DO build that ignores `admittedEvent` and omits `admittedRecorded`.
+                  return async () => ({ status: 'ok' as const });
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            });
+          },
+        } as typeof testEnv.TOKEN_LEDGER_DO,
+      };
+      return { wrappedEnv, recordedTypes };
+    };
+
+    const executeQuery = vi.fn(async () => ({
+      status: 'ok' as const,
+      columns: [{ name: 'x', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 1,
+    }));
+
+    // 1. Old ledger + healthy AuditDO: falls back to AuditDO for `query.admitted`, then executes.
+    const okCase = wrapOldLedger(false);
+    const ctxOk = createExecutionContext();
+    const resOk = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${minted.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1', maxRows: 10, timeoutMs: 5_000 }),
+      }),
+      okCase.wrappedEnv,
+      ctxOk,
+      { authDeps: () => authDeps, executeQuery }
+    );
+    await waitOnExecutionContext(ctxOk);
+    expect(resOk.status).toBe(200);
+    expect(executeQuery).toHaveBeenCalledTimes(1);
+    expect(okCase.recordedTypes).toEqual([
+      'ai.kilo.internal_read_proxy.query.admitted',
+      'ai.kilo.internal_read_proxy.query.executed',
+    ]);
+
+    // 2. Old ledger + failing AuditDO: fails closed with 503 without executing the query.
+    const failCase = wrapOldLedger(true);
+    const ctxFail = createExecutionContext();
+    const resFail = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${minted.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1', maxRows: 10, timeoutMs: 5_000 }),
+      }),
+      failCase.wrappedEnv,
+      ctxFail,
+      { authDeps: () => authDeps, executeQuery }
+    );
+    await waitOnExecutionContext(ctxFail);
+    expect(resFail.status).toBe(503);
+    expect(executeQuery).toHaveBeenCalledTimes(1);
+  });
+
   it('createProxyVerifier fetches STS JWKS from <stsIssuer>/.well-known/jwks.json without doubling JWKS_PATH', async () => {
     const requestedUrls: string[] = [];
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {

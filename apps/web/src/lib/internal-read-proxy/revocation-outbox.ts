@@ -19,15 +19,12 @@ function toRevocationReason(raw: string): ReadProxyRevocationReason {
   }
 }
 
-/**
- * Records one delivery attempt for a revocation row. Returns the number of
- * rows matched (0 when the row was concurrently delivered).
- */
+/** Records one delivery attempt for a pending revocation row. */
 async function recordAttempt(
   id: string,
   fields: { deliveredAt?: string; lastError: string | null }
-): Promise<number> {
-  const updated = await db
+): Promise<void> {
+  await db
     .update(internal_read_proxy_revocations)
     .set({
       ...(fields.deliveredAt === undefined ? {} : { delivered_at: fields.deliveredAt }),
@@ -39,9 +36,7 @@ async function recordAttempt(
         eq(internal_read_proxy_revocations.id, id),
         isNull(internal_read_proxy_revocations.delivered_at)
       )
-    )
-    .returning({ id: internal_read_proxy_revocations.id });
-  return updated.length;
+    );
 }
 
 /**

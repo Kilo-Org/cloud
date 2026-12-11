@@ -1,4 +1,4 @@
-import { parseArgs } from 'node:util';
+import { integerOption, parseCommandArgs } from './args.mjs';
 
 const ISSUE_COLUMNS = ['id', 'shortId', 'title', 'level', 'status', 'count', 'lastSeen'];
 const EVENT_COLUMNS = [
@@ -67,19 +67,14 @@ const SENTRY_OPTIONS = {
   service: { type: 'string' },
 };
 
-function integerOption(name, value, min, max) {
-  const parsed = /^\d+$/.test(value) ? Number(value) : NaN;
-  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
-    throw new Error(`--${name} must be an integer from ${min} to ${max}.`);
-  }
-  return parsed;
-}
+// Negative Sentry short IDs such as `-WEB-1` look like flags but are positional IDs.
+const SENTRY_SHORT_ID = /^-[A-Z0-9_-]{0,99}-[A-Z0-9]{1,24}$/;
 
 function parseSentryArgs(args, defaultOrigin) {
-  const { values, positionals } = parseArgs({
-    args,
-    allowPositionals: true,
+  const { values, positionals, origin } = parseCommandArgs(args, defaultOrigin, {
     options: SENTRY_OPTIONS,
+    rejectDuplicates: true,
+    isPositionalToken: token => SENTRY_SHORT_ID.test(token),
   });
   const [input, ...ids] = positionals;
   if (!Object.hasOwn(ACTIONS, input)) {
@@ -106,7 +101,9 @@ function parseSentryArgs(args, defaultOrigin) {
   if (values.query !== undefined) params.query = values.query;
   if (values.period !== undefined) params.statsPeriod = values.period;
   if (values.cursor !== undefined) params.cursor = values.cursor;
-  if (values.limit !== undefined) params.limit = integerOption('limit', values.limit, 1, 100);
+  if (values.limit !== undefined) {
+    params.limit = integerOption(values.limit, 'limit', { min: 1, max: 100 });
+  }
   const [id] = ids;
   if (input === 'issue') params[/^\d+$/.test(id) ? 'issueId' : 'shortId'] = id;
   if (input === 'events') params.issueId = id;
@@ -117,7 +114,7 @@ function parseSentryArgs(args, defaultOrigin) {
   return {
     service: values.service,
     format: values.json ? 'json' : 'table',
-    origin: (values.origin ?? defaultOrigin).replace(/\/+$/, ''),
+    origin,
     input,
     params,
   };

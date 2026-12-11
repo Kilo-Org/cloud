@@ -559,15 +559,24 @@ describe('TokenLedgerDO', () => {
       permissionGeneration: 1,
     };
 
-    // A valid admitted event commits with the confirmation.
+    // A valid admitted event commits with the confirmation and signals persistence.
     expect(
       await stub.confirmDispatch({
         ...base,
         nowMs: now + 2000,
         admittedEvent: admittedFor('user-confirm', tokenId, now + 2000),
       })
-    ).toEqual({ status: 'ok' });
+    ).toEqual({ status: 'ok', admittedRecorded: true });
     expect(await admittedRows(tokenId)).toHaveLength(1);
+    // Verify SQLite DO async `storage.put` and sync `storage.kv.get` share the same KV table.
+    expect(
+      await runInDurableObject(stub, async (_instance, state) => {
+        await state.storage.put('kv-parity-probe', 'ok');
+        const seen = state.storage.kv.get<string>('kv-parity-probe');
+        state.storage.kv.delete('kv-parity-probe');
+        return seen;
+      })
+    ).toBe('ok');
 
     // Zero-downtime compatibility: no admitted event confirms without writing one.
     expect(await stub.confirmDispatch({ ...base, nowMs: now + 2100 })).toEqual({ status: 'ok' });

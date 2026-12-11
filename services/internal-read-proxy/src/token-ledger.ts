@@ -34,6 +34,7 @@ const MINUTE_MS = 60 * 1000;
 const TOKEN_RETENTION_MS = 30 * DAY_MS;
 const RATE_WINDOW_RETENTION_MS = 2 * MINUTE_MS;
 const SERVICE_KEY = 'ledger-service';
+const RETENTION_PRUNE_LAST_AT_KEY = 'retention-prune-last-at';
 // Bound in-flight DB queries/explains per subject (across all tokens) so one principal can never
 // saturate the shared 5-connection Hyperdrive origin pool.
 // 45s TTL strictly exceeds max DB connect (5s) + statement timeout (30s) + driver teardown (2s) = 37s.
@@ -690,28 +691,31 @@ export class TokenLedgerDO extends DurableObject<Env> {
     nowMs?: number;
     /** Admission audit event committed atomically with a successful confirmation. */
     admittedEvent?: AuditEvent;
-  }): Promise<{ status: 'ok' | 'unauthorized' }> {
+  }): Promise<{ status: 'ok'; admittedRecorded?: true } | { status: 'unauthorized' }> {
     const now = input.nowMs ?? Date.now();
-    const outcome = this.ctx.storage.transactionSync((): { status: 'ok' | 'unauthorized' } => {
-      const row = this.#liveTokenSync(
-        { by: 'id', tokenId: input.tokenId, service: input.service },
-        { subject: input.subject, permissionGeneration: input.permissionGeneration },
-        now
-      );
-      if (row === undefined) return { status: 'unauthorized' };
-      const leaseKey = `inflight:${input.subject}`;
-      const stored = this.ctx.storage.kv.get<Record<string, number>>(leaseKey);
-      const leaseExpiry = stored?.[input.leaseId];
-      if (leaseExpiry === undefined || leaseExpiry <= now) {
-        return { status: 'unauthorized' };
+    const outcome = this.ctx.storage.transactionSync(
+      (): { status: 'ok'; admittedRecorded?: true } | { status: 'unauthorized' } => {
+        const row = this.#liveTokenSync(
+          { by: 'id', tokenId: input.tokenId, service: input.service },
+          { subject: input.subject, permissionGeneration: input.permissionGeneration },
+          now
+        );
+        if (row === undefined) return { status: 'unauthorized' };
+        const leaseKey = `inflight:${input.subject}`;
+        const stored = this.ctx.storage.kv.get<Record<string, number>>(leaseKey);
+        const leaseExpiry = stored?.[input.leaseId];
+        if (leaseExpiry === undefined || leaseExpiry <= now) {
+          return { status: 'unauthorized' };
+        }
+        if (input.admittedEvent !== undefined) {
+          this.#bindStream(input.service);
+          this.#outbox.appendSync(input.admittedEvent);
+          return { status: 'ok', admittedRecorded: true };
+        }
+        return { status: 'ok' };
       }
-      if (input.admittedEvent !== undefined) {
-        this.#bindStream(input.service);
-        this.#outbox.appendSync(input.admittedEvent);
-      }
-      return { status: 'ok' };
-    });
-    if (outcome.status === 'ok' && input.admittedEvent !== undefined) {
+    );
+    if (outcome.status === 'ok' && outcome.admittedRecorded === true) {
       await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
     }
     return outcome;
@@ -830,31 +834,37 @@ export class TokenLedgerDO extends DurableObject<Env> {
     }
     const now = Date.now();
     const pruneResult = this.#outbox.pruneIfDue(now);
-    const pruneBefore = now - TOKEN_RETENTION_MS;
-    this.ctx.storage.transactionSync(() => {
-      // Remove coverage watermarks as soon as a token is expired or revoked, and atomically when
-      // pruning expired token rows so watermark keys never outlive their token lifecycle.
-      const staleWatermarks = this.#db
-        .select({ tokenId: schema.readProxyToken.tokenId })
-        .from(schema.readProxyToken)
-        .where(lte(schema.readProxyToken.expiresAt, now))
-        .all();
-      for (const row of staleWatermarks) {
-        this.ctx.storage.kv.delete(feedVerifiedKey(row.tokenId));
-      }
-      this.#db
-        .delete(schema.readProxyToken)
-        .where(lte(schema.readProxyToken.expiresAt, pruneBefore))
-        .run();
-      this.#db
-        .delete(schema.revocationOperation)
-        .where(lte(schema.revocationOperation.appliedAt, pruneBefore))
-        .run();
-    });
-    this.#db
-      .delete(schema.tokenRateWindow)
-      .where(lte(schema.tokenRateWindow.windowStartMs, now - RATE_WINDOW_RETENTION_MS))
-      .run();
+    const lastPrunedAt = this.ctx.storage.kv.get<number>(RETENTION_PRUNE_LAST_AT_KEY) ?? 0;
+    // Gate 30-day token and rate-window retention cleanup hourly so frequent 2s audit relay alarms
+    // triggered by query traffic do not scan expired tokens on every tick.
+    if (now - lastPrunedAt >= AUDIT_PRUNE_INTERVAL_MS) {
+      const pruneBefore = now - TOKEN_RETENTION_MS;
+      this.ctx.storage.transactionSync(() => {
+        // Remove coverage watermarks as soon as a token is expired or revoked, and atomically when
+        // pruning expired token rows so watermark keys never outlive their token lifecycle.
+        const staleWatermarks = this.#db
+          .select({ tokenId: schema.readProxyToken.tokenId })
+          .from(schema.readProxyToken)
+          .where(lte(schema.readProxyToken.expiresAt, now))
+          .all();
+        for (const row of staleWatermarks) {
+          this.ctx.storage.kv.delete(feedVerifiedKey(row.tokenId));
+        }
+        this.#db
+          .delete(schema.readProxyToken)
+          .where(lte(schema.readProxyToken.expiresAt, pruneBefore))
+          .run();
+        this.#db
+          .delete(schema.revocationOperation)
+          .where(lte(schema.revocationOperation.appliedAt, pruneBefore))
+          .run();
+        this.#db
+          .delete(schema.tokenRateWindow)
+          .where(lte(schema.tokenRateWindow.windowStartMs, now - RATE_WINDOW_RETENTION_MS))
+          .run();
+        this.ctx.storage.kv.put(RETENTION_PRUNE_LAST_AT_KEY, now);
+      });
+    }
 
     if (failed || this.#outbox.hasPending() || pruneResult.moreToPruneNow) {
       await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_RETRY_MS);
@@ -985,20 +995,15 @@ export class TokenLedgerDO extends DurableObject<Env> {
    * ledger's audit rows onto the wrong stream. Synchronous, so the check and the first write never
    * interleave with another request; inside `transactionSync` a refusal also rolls back the call.
    */
-  #streamFor(service: InternalReadProxyKnownService): string {
+  #bindStream(service: InternalReadProxyKnownService): void {
     const stored = this.ctx.storage.kv.get<string>(SERVICE_KEY);
-    if (stored !== undefined && stored !== service) {
+    if (stored === undefined) {
+      this.ctx.storage.kv.put(SERVICE_KEY, service);
+      return;
+    }
+    if (stored !== service) {
       throw new Error(`cross-service stream mismatch: ${service} on the ${stored} ledger`);
     }
-    return INTERNAL_READ_PROXY_AUDIT_STREAMS.ledger(this.#config.environment, service);
-  }
-
-  #bindStream(service: InternalReadProxyKnownService): string {
-    const stream = this.#streamFor(service);
-    if (this.ctx.storage.kv.get<string>(SERVICE_KEY) === undefined) {
-      this.ctx.storage.kv.put(SERVICE_KEY, service);
-    }
-    return stream;
   }
   #buildEvent(
     type: AuditEvent['type'],

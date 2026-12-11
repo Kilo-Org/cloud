@@ -49,6 +49,25 @@ test('parseCliArgs parses sql, params, formats, and limits', () => {
   assert.equal(parsed.opts.timeoutMs, 5000);
 });
 
+test('parseCliArgs accepts negative --param values, -p negatives, and SQL starting with a -- comment', () => {
+  assert.deepEqual(
+    parseCliArgs(['sql', 'SELECT $1::int AS n', '--param', '-1']).opts.params,
+    ['-1']
+  );
+  assert.deepEqual(
+    parseCliArgs(['sql', 'SELECT $1::int AS n', '-p', '-1']).opts.params,
+    ['-1']
+  );
+  assert.deepEqual(parseCliArgs(['explain', 'SELECT $1', '--param', '-1']).opts.params, ['-1']);
+  assert.deepEqual(parseCliArgs(['explain', 'SELECT $1', '-p', '-1']).opts.params, ['-1']);
+  const commented = '-- recent users\nSELECT 1';
+  assert.deepEqual(parseCliArgs(['sql', commented]).opts.positional, [commented]);
+  assert.throws(
+    () => parseCliArgs(['sql', 'SELECT 1', '--max-rows', '1', '--max-rows', '2']),
+    /Duplicate option: --max-rows/
+  );
+});
+
 test('validateOrigin allows prod HTTPS and loopback HTTP, rejects untrusted hosts', () => {
   assert.equal(validateOrigin('https://internal-read-proxy.kiloapps.io').scope, 'prod');
   assert.equal(validateOrigin('http://127.0.0.1:8828').scope, 'local');

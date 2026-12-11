@@ -22,7 +22,7 @@ export type InternalReadProxySecretName =
  * value (no binding, ungranted, unpublished, or empty): the route answers `not_configured`.
  * Transport and policy failures throw, so the caller answers `unavailable` instead.
  */
-export async function readProxySecret(
+async function readProxySecret(
   env: Env,
   name: InternalReadProxySecretName,
   ctx?: SecretsExecutionContext

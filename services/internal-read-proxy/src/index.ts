@@ -123,15 +123,11 @@ function invalidRequest(message: string, status = 400): Response {
   return jsonResponse({ status: 'invalid_request', message }, status);
 }
 
-/** Management routes answered with dual staff auth; the subjects-revoke hook is the only other control path. */
+/** Management routes answered with dual staff auth. */
 const MANAGE_PATHS: ReadonlySet<string> = new Set([
   INTERNAL_READ_PROXY_PATHS.tokensMint,
   INTERNAL_READ_PROXY_PATHS.tokensList,
   INTERNAL_READ_PROXY_PATHS.tokensRevoke,
-]);
-const CONTROL_PATHS: ReadonlySet<string> = new Set([
-  ...MANAGE_PATHS,
-  INTERNAL_READ_PROXY_PATHS.subjectsRevoke,
 ]);
 
 async function readBoundedJson(
@@ -273,7 +269,7 @@ export async function handleRequest(
   if (env.REQUEST_RATE_LIMITER !== undefined) {
     const ip = request.headers.get('cf-connecting-ip')?.trim() || 'unknown';
     const isManageRoute = MANAGE_PATHS.has(url.pathname);
-    const isRevokeRoute = CONTROL_PATHS.has(url.pathname) && !isManageRoute;
+    const isRevokeRoute = url.pathname === INTERNAL_READ_PROXY_PATHS.subjectsRevoke;
     const limitKey = isRevokeRoute ? `irp:revoke:${ip}` : `irp:${ip}`;
     let allowed = false;
     try {
@@ -390,21 +386,21 @@ export async function handleRequest(
       const { tokenId } = parsed.data;
       // A token lives in exactly one service's ledger: the first ledger that knows it answers. A
       // failing ledger does not stop the search, but `not_found` is only certain when none failed.
-      const results = await fanOutLedgers(
-        targetServices(parsed.data.service),
-        async (service): Promise<InternalReadProxyManageResult | null> => {
-          try {
-            return await tokenLedgerStub(env, config, service).revoke({
-              subject,
-              tokenId,
-              service,
-            });
-          } catch {
-            return null;
+      const results = await Promise.all(
+        targetServices(parsed.data.service).map(
+          async (service): Promise<InternalReadProxyManageResult | null> => {
+            try {
+              return await tokenLedgerStub(env, config, service).revoke({
+                subject,
+                tokenId,
+                service,
+              });
+            } catch {
+              return null;
+            }
           }
-        }
+        )
       );
-      if (results === null) return manageResponse(LEDGER_UNAVAILABLE);
       let anyUnavailable = false;
       for (const res of results) {
         if (res === null) {
@@ -596,7 +592,14 @@ export async function handleRequest(
       }
       // Fail-closed admission: the admitted event commits atomically with dispatch confirmation
       // inside the ledger, so a revoked token or a failed ledger write never dispatches unaudited.
-      let dispatchCheck: { status: 'ok' | 'unauthorized' };
+      const admittedEvent = buildQueryAuditEvent(
+        config,
+        'ai.kilo.internal_read_proxy.query.admitted',
+        'success',
+        authToken.subject,
+        { service, tokenId: authToken.tokenId, operation, ...requestAttributes }
+      );
+      let dispatchCheck: { status: 'ok'; admittedRecorded?: true } | { status: 'unauthorized' };
       try {
         dispatchCheck = await ledger.confirmDispatch({
           tokenId: authToken.tokenId,
@@ -605,18 +608,21 @@ export async function handleRequest(
           leaseId: lease.leaseId,
           permissionGeneration: authToken.permissionGeneration,
           ...(nowMs === undefined ? {} : { nowMs }),
-          admittedEvent: buildQueryAuditEvent(
-            config,
-            'ai.kilo.internal_read_proxy.query.admitted',
-            'success',
-            authToken.subject,
-            { service, tokenId: authToken.tokenId, operation, ...requestAttributes }
-          ),
+          admittedEvent,
         });
       } catch {
         return { kind: 'unavailable', requestAttributes };
       }
       if (dispatchCheck.status !== 'ok') return { kind: 'revoked' };
+      // Mixed-version rolling deploy guard: an older TokenLedgerDO ignores `admittedEvent` and
+      // omits `admittedRecorded`, so fall back to `AuditDO.record` fail-closed before dispatching.
+      if (dispatchCheck.admittedRecorded !== true) {
+        try {
+          await auditDo.record(shard, admittedEvent);
+        } catch {
+          return { kind: 'unavailable', requestAttributes };
+        }
+      }
       const hardDeadlineMs = lease.expiresAtMs - 2_000;
       if (hardDeadlineMs - Date.now() <= 1_000) {
         const res: InternalReadProxyServiceError = { status: 'timeout' };

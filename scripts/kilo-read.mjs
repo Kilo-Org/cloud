@@ -16,7 +16,12 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
+import {
+  formatOption,
+  integerOption,
+  parseCommandArgs,
+  parseQueryArgs,
+} from './kilo-read/args.mjs';
 import { ANALYTICS_ENGINE_COMMANDS } from './kilo-read/analytics-engine.mjs';
 import { AXIOM_COMMANDS } from './kilo-read/axiom.mjs';
 import { R2_COMMANDS } from './kilo-read/r2.mjs';
@@ -164,7 +169,7 @@ export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = pr
   return '';
 }
 
-export function saveToken(token, { service, origin = DEFAULT_ORIGIN } = {}) {
+function storeToken(token, { service, origin = DEFAULT_ORIGIN } = {}) {
   const trimmedToken = token.trim();
   let safeService = service;
   if (safeService === undefined) {
@@ -212,7 +217,11 @@ export function saveToken(token, { service, origin = DEFAULT_ORIGIN } = {}) {
   }
   closeSync(fd);
   renameSync(tmpFile, file);
-  return file;
+  return { file, service: safeService };
+}
+
+export function saveToken(token, options) {
+  return storeToken(token, options).file;
 }
 /**
  * Warns that a set environment variable currently overrides the saved token file.
@@ -320,29 +329,13 @@ export function writeTabularResult(body, opts, stdout) {
   }
 }
 
-function integerOption(name, value, min, max) {
-  const parsed = /^\d+$/.test(value) ? Number(value) : NaN;
-  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
-    throw new Error(`--${name} must be an integer from ${min} to ${max}.`);
-  }
-  return parsed;
-}
-
-function formatOption(values) {
-  const selected = ['json', 'csv', 'table'].filter(name => values[name]);
-  if (selected.length > 1) {
-    throw new Error('--json, --csv, and --table cannot be used together.');
-  }
-  return selected[0] ?? 'table';
-}
-
-function baseOpts(defaultOrigin, values) {
+function baseOpts(origin, values) {
   return {
     // Unset unless `--service` is given: `login` infers from the token, data commands use
     // their own service, and `main` rejects a mismatched `--service`.
     service: values.service,
     format: 'table',
-    origin: (values.origin ?? defaultOrigin).replace(/\/+$/, ''),
+    origin,
     params: [],
     maxRows: undefined,
     timeoutMs: undefined,
@@ -351,79 +344,51 @@ function baseOpts(defaultOrigin, values) {
   };
 }
 
-function normalizeParseError(error) {
-  const message = error instanceof Error ? error.message : String(error);
-  const unknown = message.match(/Unknown option '([^']+)'/);
-  if (unknown) return `Unknown option: ${unknown[1]}`;
-  const missing = message.match(/Option '([^']+)' argument missing/);
-  if (missing) return `${missing[1]} requires a value.`;
-  return message;
-}
-
 function parseLoginArgs(args, defaultOrigin) {
-  const { values, positionals } = parseArgs({
-    args,
-    allowPositionals: true,
+  const { values, positionals, origin } = parseCommandArgs(args, defaultOrigin, {
     options: { service: { type: 'string' }, origin: { type: 'string' } },
+    rejectDuplicates: true,
   });
   if (positionals.length > 0) throw new Error('login takes no positional arguments.');
-  return baseOpts(defaultOrigin, values);
+  return baseOpts(origin, values);
 }
 
+const PARAM_OPTION = { param: { type: 'string', short: 'p', multiple: true } };
+
 function parseSqlArgs(args, defaultOrigin) {
-  const { values, positionals } = parseArgs({
-    args,
-    allowPositionals: true,
-    options: {
-      json: { type: 'boolean' },
-      csv: { type: 'boolean' },
-      table: { type: 'boolean' },
-      param: { type: 'string', short: 'p', multiple: true },
-      'max-rows': { type: 'string' },
-      'timeout-ms': { type: 'string' },
-      file: { type: 'string', short: 'f' },
-      origin: { type: 'string' },
-      service: { type: 'string' },
-    },
+  const { values, positionals, origin } = parseQueryArgs(args, defaultOrigin, {
+    options: PARAM_OPTION,
   });
   return {
-    ...baseOpts(defaultOrigin, values),
+    ...baseOpts(origin, values),
     format: formatOption(values),
     params: values.param ?? [],
     maxRows:
       values['max-rows'] === undefined
         ? undefined
-        : integerOption('max-rows', values['max-rows'], 1, 1000),
+        : integerOption(values['max-rows'], 'max-rows', { min: 1, max: 1000 }),
     timeoutMs:
       values['timeout-ms'] === undefined
         ? undefined
-        : integerOption('timeout-ms', values['timeout-ms'], 1000, 30_000),
+        : integerOption(values['timeout-ms'], 'timeout-ms', { min: 1000, max: 30_000 }),
     file: values.file,
     positional: positionals,
   };
 }
 
 function parseExplainArgs(args, defaultOrigin) {
-  const { values, positionals } = parseArgs({
-    args,
-    allowPositionals: true,
-    options: {
-      json: { type: 'boolean' },
-      param: { type: 'string', short: 'p', multiple: true },
-      'timeout-ms': { type: 'string' },
-      file: { type: 'string', short: 'f' },
-      origin: { type: 'string' },
-      service: { type: 'string' },
-    },
+  const { values, positionals, origin } = parseQueryArgs(args, defaultOrigin, {
+    options: PARAM_OPTION,
+    omit: ['csv', 'table', 'max-rows'],
   });
   return {
-    ...baseOpts(defaultOrigin, values),
-    format: values.json ? 'json' : 'table',
+    ...baseOpts(origin, values),
+    format: formatOption(values),
     params: values.param ?? [],
     timeoutMs:
       values['timeout-ms'] === undefined
         ? undefined
-        : integerOption('timeout-ms', values['timeout-ms'], 1000, 30_000),
+        : integerOption(values['timeout-ms'], 'timeout-ms', { min: 1000, max: 30_000 }),
     file: values.file,
     positional: positionals,
   };
@@ -440,11 +405,7 @@ export function parseCliArgs(argv) {
         ? COMMANDS[command].parseArgs
         : undefined;
   if (parse !== undefined) {
-    try {
-      return { command, opts: parse(args, origin) };
-    } catch (error) {
-      throw new Error(normalizeParseError(error));
-    }
+    return { command, opts: parse(args, origin) };
   }
   return { command, opts: baseOpts(origin, {}) };
 }
@@ -517,10 +478,8 @@ async function runLogin(opts) {
         : `Paste internal-read-proxy token (${opts.service}, hidden): `
     );
   }
-  const saved = saveToken(token, { service: opts.service, origin });
-  // Success here means an omitted `--service` matched the token prefix in `TOKEN_PATTERN`.
-  const service = opts.service ?? TOKEN_PATTERN.exec(token.trim())[1];
-  process.stderr.write(`Saved ${service} token for ${origin} to ${saved} (mode 0600).\n`);
+  const { file, service } = storeToken(token, { service: opts.service, origin });
+  process.stderr.write(`Saved ${service} token for ${origin} to ${file} (mode 0600).\n`);
   warnTokenEnvShadow(service, scope);
 }
 
@@ -664,7 +623,6 @@ export async function main(
     fetchImpl,
   });
   await entry.run(opts, client, stdout, {
-    formatCsv,
     formatTable,
     readQueryText,
     writeTabularResult,

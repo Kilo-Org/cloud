@@ -92,4 +92,8 @@ test('ae refuses an out-of-range limit and another service token before requesti
     main(['ae', 'SHOW TABLES', '--origin', ORIGIN, '--param', '1'], noFetch),
     /Unknown option: --param/
   );
+  await assert.rejects(
+    main(['ae', 'SHOW TABLES', '--origin', ORIGIN, '--max-rows', '1', '--max-rows', '2'], noFetch),
+    /Duplicate option: --max-rows/
+  );
 });

@@ -186,18 +186,17 @@ type ReadOnlyClientContext = {
 
 /**
  * Connects one `pg.Client`, opens the read-only transaction preamble, runs `run`, and always
- * rolls back and closes the client. Errors from connect, the preamble, or `run` go to `onError`.
+ * rolls back and closes the client. Enforces the elapsed query budget before both the preamble
+ * and `run`, and maps thrown errors via `pgErrorResult`.
  */
 async function withReadOnlyClient<R>(options: {
   connectionString: string;
   startedAt: number;
   timeoutMs: number;
   hardBudgetMs: number;
-  statementTimeoutMs: (remainingMs: number) => number;
   maxWireBytes: number;
   run: (context: ReadOnlyClientContext) => Promise<R>;
-  onError: (error: unknown, flags: PgErrorFlags) => R;
-}): Promise<R> {
+}): Promise<R | DbErrorResult> {
   const client = new pg.Client({
     connectionString: options.connectionString,
     connectionTimeoutMillis: Math.min(CONNECT_TIMEOUT_MS, options.hardBudgetMs),
@@ -212,14 +211,17 @@ async function withReadOnlyClient<R>(options: {
   };
   try {
     await client.connect();
+    const afterConnectMs = remainingMs();
+    if (afterConnectMs === null) return { status: 'timeout' };
     wireLimit = attachWireByteLimit(client, options.maxWireBytes);
     // One simple-query exchange for the whole trusted preamble (was 4 sequential exchanges).
     await client.query(
-      `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${Math.max(1, options.statementTimeoutMs(remainingMs() ?? 1))}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public; SET LOCAL standard_conforming_strings = on`
+      `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${Math.max(1, afterConnectMs)}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public; SET LOCAL standard_conforming_strings = on`
     );
+    if (remainingMs() === null) return { status: 'timeout' };
     return await options.run({ client, wireLimit, remainingMs });
   } catch (error) {
-    return options.onError(error, {
+    return pgErrorResult(error, {
       hardDeadlineFired: hardDeadline.fired(),
       wireTripped: wireLimit?.tripped() ?? false,
     });
@@ -298,9 +300,7 @@ export async function executeReadOnlyQuery(
     startedAt,
     timeoutMs,
     hardBudgetMs,
-    statementTimeoutMs: remainingMs => remainingMs,
     maxWireBytes: MAX_SINGLE_FETCH_WIRE_BYTES,
-    onError: pgErrorResult,
     run: async ({ client, wireLimit, remainingMs }) => {
       // Wrap user SELECT on its own line (so trailing `--` comments never swallow `) AS ...`) with
       // a random unguessable alias (so a user column cannot shadow the whole-row reference) and
@@ -454,9 +454,7 @@ export async function executeReadOnlyExplain(
     startedAt,
     timeoutMs,
     hardBudgetMs,
-    statementTimeoutMs: () => timeoutMs,
     maxWireBytes: MAX_EXPLAIN_WIRE_BYTES_IN,
-    onError: pgErrorResult,
     run: async ({ client }) => {
       const explained = await client.query<Record<string, unknown>>({
         name: 'irp_explain_stmt',

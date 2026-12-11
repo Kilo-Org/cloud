@@ -103,8 +103,6 @@ async function rotatedFamily(tx: UtsDb, tokenHash: Uint8Array, lock: boolean) {
       id: family.id,
       clientId: family.clientId,
       accountId: family.accountId,
-      scopes: family.scopes,
-      orgId: family.orgId,
       active: sql<boolean>`${family.status} = 'active' AND ${gt(family.expiresAt, sql`now()`)}`,
     })
     .from(thirdPartyRotatedTokens)
@@ -165,26 +163,6 @@ export async function refreshThirdParty(
   const refreshRef = base64url(input.tokenHash.subarray(0, 6));
   if (!grant) {
     const rotated = await rotatedFamily(tx, input.tokenHash, true);
-    if (
-      rotated &&
-      rotated.clientId === input.clientId &&
-      rotated.scopes.length === 1 &&
-      rotated.scopes[0] === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
-    ) {
-      if (input.selectedMcpEnabled !== true) return { outcome: 'invalid_scope', feedEntries: [] };
-      if (
-        !(await selectedOrgMcpGrantIsCurrent(
-          tx,
-          authority,
-          rotated.accountId,
-          rotated.id,
-          input.clientId,
-          rotated.orgId
-        ))
-      ) {
-        return { outcome: 'invalid_grant', feedEntries: [] };
-      }
-    }
     if (!rotated?.active || rotated.clientId !== input.clientId)
       return { outcome: 'invalid_grant', feedEntries: [] };
     await endGrant(tx, 'third_party', rotated.id, 'reuse_detected');

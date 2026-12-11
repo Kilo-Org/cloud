@@ -2140,8 +2140,9 @@ describe('selected organization MCP delegation', () => {
     // Re-enabling keeps the same connection ids, so the live authority still names the proof.
     await expect(current()).resolves.toBe(true);
     await expect(exchange()).resolves.toMatchObject({ outcome: 'issued' });
-    // Rotating the token moves the old hash to the rotated table. Presenting it again without
-    // the MCP selection must keep its exact refusal and must not revoke the family as reuse.
+    // Rotating the token moves the old hash to the rotated table. Replaying a rotated token
+    // must always trigger reuse containment and revoke the active family even when the MCP
+    // selection flag is absent (matching base behavior and tombstone security guarantees).
     await expect(
       grants.refreshThirdParty({
         environment,
@@ -2159,21 +2160,6 @@ describe('selected organization MCP delegation', () => {
         tokenHash: refreshTokenHash,
         clientId,
         newTokenHash: sha256(token()),
-        scopes: null,
-        resources: null,
-      })
-    ).resolves.toEqual({ outcome: 'invalid_scope', feedEntries: [] });
-    await expect(
-      owner.query('SELECT status FROM uts.third_party_grant_families WHERE id = $1', [grantId])
-    ).resolves.toMatchObject({ rows: [{ status: 'active' }] });
-    // The same rotated token presented with the selection enabled is reuse and revokes it.
-    await expect(
-      grants.refreshThirdParty({
-        environment,
-        tokenHash: refreshTokenHash,
-        clientId,
-        newTokenHash: sha256(token()),
-        selectedMcpEnabled: true,
         scopes: null,
         resources: null,
       })

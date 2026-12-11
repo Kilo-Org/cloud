@@ -319,12 +319,8 @@ describe('mobile UTS grant ownership', () => {
     expect(organizations).toBe(session.tokens.get(ORGANIZATIONS_SCOPE)?.value);
     expect(deps.requestUtsTokens).toHaveBeenCalledTimes(3);
     expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(1, key, startupRenewalForm());
-    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(2, key, singleScopeForm(PROFILE_SCOPE));
-    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(
-      3,
-      key,
-      singleScopeForm(ORGANIZATIONS_SCOPE)
-    );
+    expect(deps.requestUtsTokens).toHaveBeenCalledWith(key, singleScopeForm(PROFILE_SCOPE));
+    expect(deps.requestUtsTokens).toHaveBeenCalledWith(key, singleScopeForm(ORGANIZATIONS_SCOPE));
 
     // The refused batch latches this grant to single-scope renewals: the next stale startup
     // scope renews alone, with no wasted multi-scope batch attempt.
@@ -358,12 +354,38 @@ describe('mobile UTS grant ownership', () => {
     expect(sibling.value).toBe(session.tokens.get(PROFILE_SCOPE)?.value);
     expect(deps.requestUtsTokens).toHaveBeenCalledTimes(3);
     expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(1, key, startupRenewalForm());
-    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(
-      2,
-      key,
-      singleScopeForm(LATENCY_INGEST_SCOPE)
-    );
-    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(3, key, singleScopeForm(PROFILE_SCOPE));
+    expect(deps.requestUtsTokens).toHaveBeenCalledWith(key, singleScopeForm(LATENCY_INGEST_SCOPE));
+    expect(deps.requestUtsTokens).toHaveBeenCalledWith(key, singleScopeForm(PROFILE_SCOPE));
+  });
+
+  it('lets a sibling succeed when the initiator’s post-batch single-scope retry fails transiently', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    publishMobileGrant(session, epoch);
+    deps.requestUtsTokens.mockImplementation((_key: string, params: URLSearchParams) => {
+      const scopes = (params.get('scope') ?? '').split(' ').filter(Boolean);
+      if (scopes.length > 1) {
+        return Promise.reject(new MobileUtsError('invalid_scope'));
+      }
+      if (scopes[0] === PROFILE_SCOPE) {
+        return Promise.reject(new MobileUtsError('network_error'));
+      }
+      return Promise.resolve(issued(scopes));
+    });
+
+    const [originator, sibling] = await Promise.allSettled([
+      mobileAccessToken(PROFILE_SCOPE, origin, epoch),
+      mobileAccessToken(ORGANIZATIONS_SCOPE, origin, epoch),
+    ]);
+
+    if (originator.status !== 'rejected') {
+      throw new Error('failing originator unexpectedly resolved');
+    }
+    expect(originator.reason).toMatchObject({ code: 'network_error' });
+    if (sibling.status !== 'fulfilled') {
+      throw new Error('independent sibling unexpectedly rejected');
+    }
+    expect(sibling.value).toBe(session.tokens.get(ORGANIZATIONS_SCOPE)?.value);
   });
 
   it('renews a non-startup scope alone even while every startup token is stale', async () => {

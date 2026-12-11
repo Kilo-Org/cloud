@@ -58,18 +58,12 @@ export type MobileUtsSession = {
   tokens: Map<string, ScopedToken>;
 };
 
-type PendingRenewal = {
-  /* The scope whose caller started this renewal; a sibling scope joining it did not. */
-  requested: string;
-  promise: Promise<Map<string, ScopedToken>>;
-};
-
 type Active = {
   session: MobileUtsSession;
   epoch: number;
   /* One renewal per scope key: a startup scope renewal registers every scope it mints, so a
      concurrent read of a sibling scope joins it instead of starting its own. */
-  renewals: Map<string, PendingRenewal>;
+  renewals: Map<string, Promise<Map<string, ScopedToken> | null>>;
   /* Set once the issuer refuses a multi-scope startup batch `invalid_scope`: every later
      renewal for this grant is single-scope, so an older grant never pays a doomed batch
      attempt (and its retry) on each renewal. */
@@ -229,9 +223,8 @@ async function refreshScopes(input: {
   refreshToken: string;
   scopes: readonly string[];
   requested: string;
-  onBatchRefused?: () => void;
 }) {
-  const { key, refreshToken, scopes, requested, onBatchRefused } = input;
+  const { key, refreshToken, scopes, requested } = input;
   try {
     return await refresh({ key, refreshToken, scopes });
   } catch (error) {
@@ -242,7 +235,6 @@ async function refreshScopes(input: {
     ) {
       throw error;
     }
-    onBatchRefused?.();
     return refresh({ key, refreshToken, scopes: [requested] });
   }
 }
@@ -648,17 +640,14 @@ async function renewOwner(input: {
   owner: Active;
   scope: string;
   scopes: readonly string[];
-  onBatchRefused?: () => void;
-}): Promise<Map<string, ScopedToken>> {
-  const { owner, scope, scopes, onBatchRefused } = input;
+}): Promise<Map<string, ScopedToken> | null> {
+  const { owner, scope, scopes } = input;
   const { session, epoch } = owner;
   try {
-    const { subject, tokens } = await refreshScopes({
+    const { subject, tokens } = await refresh({
       key: session.key,
       refreshToken: session.refreshToken,
       scopes,
-      requested: scope,
-      onBatchRefused,
     });
     if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
       throw new MobileUtsError('superseded');
@@ -683,10 +672,14 @@ async function renewOwner(input: {
     }
     return tokens;
   } catch (error) {
+    if (scopes.length > 1 && error instanceof MobileUtsError && error.code === 'invalid_scope') {
+      owner.startupBatchRefused = true;
+      return null;
+    }
     /* A scope the grant cannot mint is refused for that call alone — a batch refusal already
-       fell back to the requested scope — and clearing the session would sign the account out
-       over an optional permission. Only a grant the issuer no longer honours (`invalid_grant`)
-       ends it. */
+      returned null so every waiter retries its own scope — and clearing the session would sign
+      the account out over an optional permission. Only a grant the issuer no longer honours
+      (`invalid_grant`) ends it. */
     if (
       error instanceof MobileUtsError &&
       error.code === 'invalid_grant' &&
@@ -707,43 +700,23 @@ async function renewOwner(input: {
 async function renewAccess(input: {
   owner: Active;
   scope: string;
-}): Promise<Map<string, ScopedToken>> {
+}): Promise<Map<string, ScopedToken> | null> {
   const { owner, scope } = input;
   const scopes = renewalScopes(owner, scope);
-  /* Assigned synchronously below, before the exchange can settle: the batch-refusal callback
-     can only run after an awaited refusal, so it always sees this entry. */
-  let entry: PendingRenewal | undefined = undefined;
-  const renewal = renewOwner({
-    owner,
-    scope,
-    scopes,
-    onBatchRefused: () => {
-      owner.startupBatchRefused = true;
-      /* Evict the sibling scopes from the doomed batch now, so a concurrent caller for one of
-        them starts (or joins) its own single-scope renewal instead of joining a batch that
-        is about to retry with the initiating scope alone. Only this entry is evicted: a
-        sibling renewal registered since is never removed. */
-      for (const renewedScope of scopes) {
-        if (renewedScope !== scope && owner.renewals.get(renewedScope) === entry) {
-          owner.renewals.delete(renewedScope);
-        }
-      }
-    },
-  });
-  entry = { requested: scope, promise: renewal };
+  const renewal = renewOwner({ owner, scope, scopes });
   /* Registered before the first await: a concurrent read of any scope in the batch — the
      requested one included — joins this exchange instead of starting a second one. Every waiter
      holds the same promise. */
   for (const renewedScope of scopes) {
-    owner.renewals.set(renewedScope, entry);
+    owner.renewals.set(renewedScope, renewal);
   }
   try {
     return await renewal;
   } finally {
     /* Identity-guarded: a finishing batch must not delete a sibling's single-scope renewal
-       that replaced its evicted entry while the batch fallback was in flight. */
+       that replaced its entry while the batch was settling. */
     for (const renewedScope of scopes) {
-      if (owner.renewals.get(renewedScope) === entry) {
+      if (owner.renewals.get(renewedScope) === renewal) {
         owner.renewals.delete(renewedScope);
       }
     }
@@ -751,31 +724,19 @@ async function renewAccess(input: {
 }
 
 async function awaitScopeToken(owner: Active, scope: string, epoch: number): Promise<string> {
+  const cached = owner.session.tokens.get(scope);
+  if (isTokenFresh(cached)) {
+    return cached.value;
+  }
   const existing = owner.renewals.get(scope);
-  if (existing === undefined) {
-    return requestedToken(await renewAccess({ owner, scope }), scope);
+  const tokens = await (existing ?? renewAccess({ owner, scope }));
+  if (tokens !== null) {
+    return requestedToken(tokens, scope);
   }
-  if (existing.requested === scope) {
-    return requestedToken(await existing.promise, scope);
-  }
-  /* This caller joined a sibling's batch renewal. If the batch minted this scope, serve it;
-    if the batch fell back to the initiating scope alone (resolved without this scope) or
-    the initiating scope itself was refused `invalid_scope`, this scope has not been tried
-    yet: renew it alone — `startupBatchRefused` now forces a single-scope renewal, and
-    concurrent callers for this same scope still coalesce on the entry registered below.
-    Only this caller's own renewal may refuse `invalid_scope` to it. */
-  let tokens: Map<string, ScopedToken> | undefined = undefined;
-  try {
-    tokens = await existing.promise;
-  } catch (error) {
-    if (!(error instanceof MobileUtsError) || error.code !== 'invalid_scope') {
-      throw error;
-    }
-  }
-  const token = tokens?.get(scope);
-  if (token !== undefined) {
-    return token.value;
-  }
+  /* A multi-scope startup batch was refused `invalid_scope` and latched `startupBatchRefused`:
+     every waiter (originator and joined siblings alike) exits the batch cleanly and runs or
+     joins an independent single-scope renewal for its own scope (or returns an already-fresh
+     token if another caller just renewed it). */
   if (
     active !== owner ||
     owner.epoch !== epoch ||
@@ -784,7 +745,7 @@ async function awaitScopeToken(owner: Active, scope: string, epoch: number): Pro
   ) {
     throw new MobileUtsError('resource_not_available');
   }
-  if (owner.renewals.get(scope) === existing) {
+  if (existing !== undefined && owner.renewals.get(scope) === existing) {
     owner.renewals.delete(scope);
   }
   return awaitScopeToken(owner, scope, epoch);

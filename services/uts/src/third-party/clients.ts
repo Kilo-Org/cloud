@@ -73,12 +73,12 @@ function remember(
     current.consecutive > expectedConsecutive &&
     current.until > deps.now()
   ) {
-    return current.outcome.kind === 'unavailable'
+    return outcome.kind === 'unavailable'
       ? {
           kind: 'unavailable',
           retryAfterSeconds: Math.max(1, Math.ceil((current.until - deps.now()) / 1000)),
         }
-      : current.outcome;
+      : outcome;
   }
   // Each consecutive failure doubles the pause, so a host that keeps failing (or a document that
   // keeps being refused) costs one fetch in the first minute, then one in two, up to one an hour.

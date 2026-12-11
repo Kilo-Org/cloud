@@ -101,7 +101,7 @@ export async function queryOrgPendingInteractions(
       signal
     );
     if (!session) throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-    const forwardResult = await forwardResultPromise;
+    const forwardResult = await untilAborted(forwardResultPromise, signal);
     if (!forwardResult.ok) throw forwardResult.error;
     const forwardProof = forwardResult.token;
     const workerClient = createTRPCUntypedClient({

@@ -330,6 +330,36 @@ describe('the third-party client resolver', () => {
     expect(fetches).toBe(8);
   });
 
+  it('keeps each concurrent caller’s own outcome while sharing the retry cooldown', async () => {
+    const now = 1_000_000;
+    const first = Promise.withResolvers<Response>();
+    const second = Promise.withResolvers<Response>();
+    let calls = 0;
+    const store = fakeStore({
+      readClient: async () => null,
+      saveClient: async () => activeClient(true),
+    });
+    const deps = resolverDeps(
+      store.access,
+      async () => {
+        calls += 1;
+        return calls === 1 ? first.promise : second.promise;
+      },
+      () => now
+    );
+    const resolve = thirdPartyClients(deps);
+    const p1 = resolve(CLIENT_ID, ADDRESS);
+    const p2 = resolve(CLIENT_ID, ADDRESS);
+    first.resolve(new Response('', { status: 404 }));
+    expect(await p1).toMatchObject({ kind: 'refused' });
+    second.resolve(new Response('', { status: 503 }));
+    expect(await p2).toEqual({
+      kind: 'unavailable',
+      retryAfterSeconds: Math.ceil(FAILED_FETCH_PAUSE_MS / 1000),
+    });
+    expect(deps.failures.get(CLIENT_ID)?.consecutive).toBe(1);
+  });
+
   it("stops every fetch once the isolate's outbound budget is spent, whatever the address", async () => {
     let fetches = 0;
     const store = fakeStore({

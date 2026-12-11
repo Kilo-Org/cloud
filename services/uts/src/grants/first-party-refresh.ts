@@ -258,7 +258,8 @@ export async function introspectRefresh(
   const grant = await readFirstPartyRefresh(
     tx,
     input.tokenHash,
-    authority !== null ? 'share_no_wait' : false
+    authority !== null ? 'share_no_wait' : false,
+    { clientId: input.clientId, jkt: input.proof.jkt }
   );
   if (
     grant &&

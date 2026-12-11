@@ -13,7 +13,6 @@ import {
   InvalidBase32Error,
   currentStep,
   decodeBase32,
-  encodeBase32,
   totpCode,
   verifyTotp,
 } from './totp';
@@ -38,23 +37,16 @@ describe('constants', () => {
   });
 });
 
-describe('encodeBase32 / decodeBase32', () => {
-  it('encodes RFC 4648 vectors, unpadded and uppercase', () => {
-    expect(encodeBase32(utf8('foo'))).toBe('MZXW6');
-    expect(encodeBase32(utf8('foobar'))).toBe('MZXW6YTBOI');
-    expect(encodeBase32(utf8('12345678901234567890'))).toBe(RFC_SECRET);
+describe('decodeBase32', () => {
+  it('decodes unpadded RFC 4648 vectors across bit boundaries', () => {
+    expect(decodeBase32('MY')).toEqual(utf8('f'));
+    expect(decodeBase32('MZXQ')).toEqual(utf8('fo'));
+    expect(decodeBase32('MZXW6')).toEqual(utf8('foo'));
+    expect(decodeBase32('MZXW6YQ')).toEqual(utf8('foob'));
+    expect(decodeBase32('MZXW6YTB')).toEqual(utf8('fooba'));
+    expect(decodeBase32('MZXW6YTBOI')).toEqual(utf8('foobar'));
+    expect(decodeBase32(RFC_SECRET)).toEqual(utf8('12345678901234567890'));
   });
-
-  it('round-trips arbitrary bytes, including each length that shifts the bit boundary', () => {
-    for (let length = 1; length <= 20; length++) {
-      const bytes = new Uint8Array(length);
-      for (let index = 0; index < length; index++) {
-        bytes[index] = (index * 37 + length * 11) & 0xff;
-      }
-      expect(decodeBase32(encodeBase32(bytes))).toEqual(bytes);
-    }
-  });
-
   it('accepts the padded form an external authenticator app may use', () => {
     expect(decodeBase32('MZXW6===')).toEqual(utf8('foo'));
     expect(decodeBase32('MZXW6YTBOI======')).toEqual(utf8('foobar'));
@@ -175,7 +167,7 @@ describe('verifyTotp', () => {
 
   it('rejects a code from a different secret', async () => {
     const nowMs = 1_111_111_109 * 1000;
-    const otherSecret = encodeBase32(utf8('abcdefghijklmnopqrst'));
+    const otherSecret = 'MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U';
     const otherCode = await totpCode(otherSecret, nowMs);
     expect(otherCode).not.toBe(await totpCode(RFC_SECRET, nowMs));
     await expect(verifyTotp(RFC_SECRET, otherCode, nowMs)).resolves.toEqual({ ok: false });

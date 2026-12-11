@@ -111,7 +111,8 @@ export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Pro
 export async function readFirstPartyRefresh(
   tx: UtsDb,
   tokenHash: Uint8Array,
-  lock: false | 'update' | 'no_wait' | 'share_no_wait' = false
+  lock: false | 'update' | 'no_wait' | 'share_no_wait' = false,
+  match?: { clientId: string; jkt: Uint8Array }
 ) {
   const query = tx
     .select({
@@ -165,7 +166,15 @@ export async function readFirstPartyRefresh(
     .from(refreshGrants)
     .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
     .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
-    .where(sql`${refreshGrants.tokenHash} = ${tokenHash}`);
+    .where(
+      match === undefined
+        ? sql`${refreshGrants.tokenHash} = ${tokenHash}`
+        : and(
+            sql`${refreshGrants.tokenHash} = ${tokenHash}`,
+            eq(refreshGrants.clientId, match.clientId),
+            sql`${refreshGrants.dpopJkt} = ${match.jkt}`
+          )
+    );
   const [row] = await (lock === false
     ? query
     : lock === 'update'

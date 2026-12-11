@@ -36,28 +36,6 @@ export class InvalidBase32Error extends Error {
 }
 
 /**
- * RFC 4648 base32, unpadded. `decodeBase32` also accepts the padded form an
- * external app may use.
- */
-export function encodeBase32(bytes: Uint8Array): string {
-  let bits = 0;
-  let value = 0;
-  let out = '';
-  for (const byte of bytes) {
-    value = (value << 8) | byte;
-    bits += 8;
-    while (bits >= 5) {
-      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
-      bits -= 5;
-    }
-  }
-  if (bits > 0) {
-    out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
-  }
-  return out;
-}
-
-/**
  * Decode an RFC 4648 base32 secret. Uppercase, with optional trailing `=`
  * padding; a lowercase or otherwise non-base32 character is malformed and
  * throws. The decode is all-or-nothing: trailing garbage is never skipped and

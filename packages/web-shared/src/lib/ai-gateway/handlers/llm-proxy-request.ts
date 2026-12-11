@@ -46,7 +46,7 @@ const GENERATE_CONTENT_PREFIXES = [API_PREFIX, '/api/v1beta/'];
 // A model id never starts with an API version segment (`v1`, `v1beta`, `v1alpha`, `v2beta1`, ...).
 // One that does names a base URL that already carries the version, so the SDK's own version
 // segment followed it.
-const API_VERSION_SEGMENT = /^v\d+(?:alpha|beta)?\d*$/;
+const API_VERSION_SEGMENT = /^v\d+(?:alpha|beta)?\d*$/i;
 // The method follows the last colon, so model ids such as `vendor/model:free` keep theirs.
 const GENERATE_CONTENT_PATH = /^(?:models\/)?(.+):(generateContent|streamGenerateContent)$/;
 
@@ -80,7 +80,8 @@ export function parseLlmProxyPath(url: URL): LlmProxyPath | null {
   } catch {
     return null;
   }
-  const [firstSegment, ...rest] = model.split('/');
+  // The request trims the model and routing lowercases it, so test the id as those will see it.
+  const [firstSegment, ...rest] = model.trim().replace(/^\/+/, '').split('/');
   if (rest.length > 0 && API_VERSION_SEGMENT.test(firstSegment)) return null;
   return { kind: 'generate_content', model, stream };
 }

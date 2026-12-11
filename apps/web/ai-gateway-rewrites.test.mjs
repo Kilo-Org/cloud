@@ -150,6 +150,18 @@ test('serves the Gemini API version Google SDKs default to', () => {
     rewritePath('/api/openrouter/v1beta/models/gemini-4-argon:streamGenerateContent'),
     '/api/v1beta/models/gemini-4-argon:streamGenerateContent'
   );
+  assert.equal(
+    rewritePath('/api/gateway/v1beta/models/google/gemini-4-argon:streamGenerateContent'),
+    '/api/v1beta/models/google/gemini-4-argon:streamGenerateContent'
+  );
+  assert.equal(
+    rewritePath('/api/openrouter/v1beta/models/opencode-go%2Fgemini-4-argon:generateContent'),
+    '/api/v1beta/models/opencode-go%2Fgemini-4-argon:generateContent'
+  );
+  assert.equal(
+    rewritePath('/api/gateway/v1beta/opencode-go/gemini-4-argon:generateContent'),
+    '/api/v1beta/opencode-go/gemini-4-argon:generateContent'
+  );
   for (const path of [
     '/api/v1beta/models/gemini-4-argon:generateContent',
     '/api/v1beta/models/google/gemini-4-argon:streamGenerateContent',

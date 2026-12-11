@@ -18,7 +18,14 @@ import type * as TRPCServer from '@trpc/server';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { z } from 'zod';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
-import { WRAPPER_SOCKET_LOSS_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
+  WRAPPER_SOCKET_LOSS_ERROR_CODE,
+} from '@kilocode/app-shared/cloud-agent-error';
+import {
+  CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE,
+  cloudAgentSelfTargetMiddleware,
+} from '@kilocode/web-shared/lib/trpc/cloud-agent-self-target';
 import { ServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
 import type * as ServiceFetchTimeout from '@kilocode/web-shared/lib/service-fetch-timeout';
 import {
@@ -370,6 +377,62 @@ describe('initServerSentry through the real SDK pipeline', () => {
 
     await expect(caller.lookup()).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(await sentEvents()).toHaveLength(0);
+  });
+
+  test('classifies the deliberate self-target refusal and keeps a cross-session refusal reportable', async () => {
+    const workerRefusal = (clientErrorCode?: string) =>
+      Object.assign(new Error('Cloud Agent target cannot be the parent session'), {
+        name: 'TRPCClientError',
+        data: {
+          code: 'FORBIDDEN',
+          httpStatus: 403,
+          ...(clientErrorCode === undefined
+            ? {}
+            : {
+                clientError: {
+                  code: clientErrorCode,
+                  message: 'Cloud Agent target cannot be the parent session',
+                  retryable: false,
+                },
+              }),
+        },
+      });
+
+    const t = initTRPC.create();
+    const caller = t
+      .router({
+        selfTarget: t.procedure
+          .use(trpcMiddleware({ attachRpcInput: false }))
+          .use(cloudAgentSelfTargetMiddleware)
+          .query(() => {
+            throw workerRefusal(CLOUD_AGENT_SELF_TARGET_ERROR_CODE);
+          }),
+        crossSession: t.procedure
+          .use(trpcMiddleware({ attachRpcInput: false }))
+          .use(cloudAgentSelfTargetMiddleware)
+          .query(() => {
+            throw Object.assign(
+              new Error('Cloud Agent target is not a direct child of this parent'),
+              {
+                name: 'TRPCClientError',
+                data: { code: 'FORBIDDEN', httpStatus: 403 },
+              }
+            );
+          }),
+      })
+      .createCaller({});
+
+    await expect(caller.selfTarget()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE,
+    });
+    expect(await sentEvents()).toHaveLength(0);
+
+    await expect(caller.crossSession()).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    const [event] = await sentEvents();
+    expect(event?.exception?.values?.[0]?.value).toContain(
+      'Cloud Agent target is not a direct child of this parent'
+    );
   });
 
   test.each([

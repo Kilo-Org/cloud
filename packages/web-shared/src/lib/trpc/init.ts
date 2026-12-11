@@ -72,6 +72,7 @@ import {
   KiloApiUtsRefusal,
   trpcErrorFormatter,
 } from '@kilocode/web-shared/lib/trpc/transport';
+import { cloudAgentSelfTargetMiddleware } from '@kilocode/web-shared/lib/trpc/cloud-agent-self-target';
 import {
   appUpdateRequiredError,
   enforceMinimumVersion,
@@ -716,6 +717,9 @@ export const baseProcedure = t.procedure
   .use(controlPlaneBudgetMiddleware)
   .use(minimumVersionMiddleware)
   .use(sentryMiddleware)
+  // Inside the Sentry middleware: a mapped refusal reaches Sentry as a 4xx, so
+  // the deliberate self-target answer is not filed as a defect.
+  .use(cloudAgentSelfTargetMiddleware)
   .use(auditContextMiddleware);
 
 export type AdminAttribution = {

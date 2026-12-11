@@ -3,6 +3,7 @@ import {
   AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
   type AwsStackProxyGrant,
 } from '@kilocode/worker-utils/aws-stack-proxy';
+import { logGitSignRefusal } from './stack-link.js';
 
 /** A stalled signing body would hold its in-flight slot until the request deadline. */
 const GIT_SIGN_BODY_READ_DEADLINE_MS = 15_000;
@@ -135,30 +136,49 @@ export function createVmEndpointServer(input: {
    * and the private key never leaves the token service.
    */
   async function gitSign(request: IncomingMessage, signal: AbortSignal): Promise<Response> {
-    if (request.method !== 'POST') return new Response(null, { status: 405 });
+    if (request.method !== 'POST') {
+      logGitSignRefusal('method_not_allowed');
+      return new Response(null, { status: 405 });
+    }
     const grant = input.lookup(request.socket.remoteAddress);
-    if (!grant) return new Response(null, { status: 403 });
+    if (!grant) {
+      logGitSignRefusal('grant_missing');
+      return new Response(null, { status: 403 });
+    }
     const handle = bearerHandle(request.headers.authorization);
-    if (handle === null) return new Response(null, { status: 401 });
+    if (handle === null) {
+      logGitSignRefusal('bearer_missing');
+      return new Response(null, { status: 401 });
+    }
     const declared = request.headers['content-length'];
     if (declared !== undefined) {
       if (
         !/^[0-9]+$/.test(declared) ||
         Number(declared) > AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES
-      )
+      ) {
+        logGitSignRefusal('declared_too_large');
         return new Response(null, { status: 413 });
+      }
     }
     const release = takeBodyRead(grant.address);
-    if (release === null) return new Response(null, { status: 429 });
+    if (release === null) {
+      logGitSignRefusal('in_flight_limit');
+      return new Response(null, { status: 429 });
+    }
     try {
       const read = await readRequestBody(
         request,
         AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
         signal
       );
-      if (read.kind === 'too_large') return new Response(null, { status: 413 });
-      if (read.kind === 'failed' || read.bytes.byteLength === 0)
+      if (read.kind === 'too_large') {
+        logGitSignRefusal('body_too_large');
+        return new Response(null, { status: 413 });
+      }
+      if (read.kind === 'failed' || read.bytes.byteLength === 0) {
+        logGitSignRefusal('body_unreadable');
         return new Response(null, { status: 400 });
+      }
       return await input.gitSign(grant, handle, read.bytes, signal);
     } finally {
       release();

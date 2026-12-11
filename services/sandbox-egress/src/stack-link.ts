@@ -119,8 +119,18 @@ function logBodyRefusal(reason: 'in_flight_limit' | BodyReadFailure): void {
   console.warn(JSON.stringify({ event: 'aws_stack_proxy_graphql_body_refused', reason }));
 }
 
+/** Why the proxy refused a signing request, logged as a stable code and never with the body. */
+export type GitSignRefusalReason =
+  | 'in_flight_limit'
+  | 'method_not_allowed'
+  | 'grant_missing'
+  | 'bearer_missing'
+  | 'declared_too_large'
+  | 'body_too_large'
+  | 'body_unreadable';
+
 /** One body-free event per refused signing request, so operators can count these separately. */
-function logGitSignRefusal(reason: 'in_flight_limit'): void {
+export function logGitSignRefusal(reason: GitSignRefusalReason): void {
   console.warn(JSON.stringify({ event: 'aws_stack_proxy_git_sign_refused', reason }));
 }
 

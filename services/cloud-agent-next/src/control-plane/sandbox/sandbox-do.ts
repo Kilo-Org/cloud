@@ -3698,6 +3698,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
     awsProof?: AwsEgressProof;
   }): Promise<GitCommitSigningAuthorization> {
     await this.initialized;
+    // The EC2 connection lookup can take up to 15 seconds, so it runs before the
+    // serial queue. The fence check and the identity recheck below stay serialized.
+    let awsSigningIdentity: { expiresAt: number; initialBinding: string } | null = null;
+    if (input.awsProof !== undefined) {
+      try {
+        awsSigningIdentity = await this.awsEgressAdmission.identity.authenticate(
+          await this.awsEgressAdmission.identity.readContext(),
+          input.awsProof
+        );
+      } catch {
+        awsSigningIdentity = null;
+      }
+    }
     return this.enqueue<GitCommitSigningAuthorization>(async () => {
       const provider = this.currentProvider();
       const deny = (reason: GitCommitSigningDenialReason): GitCommitSigningAuthorization => {
@@ -3719,7 +3732,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
       // The strict gate: no rollout allowlist, no local-facade bypass and no
       // unmarked-allocation fallback. An unsupported provider fails closed.
-      let awsSigningIdentity: { expiresAt: number; initialBinding: string } | null = null;
       switch (PROVIDER_DESCRIPTORS[provider].commitSigningProof) {
         case null:
           return deny('provider_unsupported');
@@ -3727,15 +3739,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
           // The stack proxy names the instance and allocation; the live EC2
           // workspace, its granted allocation and the connection record must
           // all still match it. There is no header or facade fallback.
-          if (input.awsProof === undefined) return deny('origin_unverified');
-          try {
-            awsSigningIdentity = await this.awsEgressAdmission.identity.authenticate(
-              await this.awsEgressAdmission.identity.readContext(),
-              input.awsProof
-            );
-          } catch {
+          if (input.awsProof === undefined || awsSigningIdentity === null)
             return deny('origin_unverified');
-          }
           break;
         }
         case 'runtime-proxy-origin': {

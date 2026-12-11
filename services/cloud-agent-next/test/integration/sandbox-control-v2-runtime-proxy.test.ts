@@ -55,6 +55,7 @@ import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import { routes as routesTable } from '../../src/control-plane/sandbox/sqlite-schema.js';
+import { readRoute, writeRoute } from '../../src/control-plane/sandbox/routes.js';
 import { listScopeGrants, writeScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
 import { resolveSessionCredential } from '../../src/sandbox-control/session-credentials.js';
 import { answerStackProxyRequest } from '../../src/aws-stack-proxy/stack-proxy-requests.js';
@@ -3097,6 +3098,55 @@ describe('AWS personal commit signing through the stack proxy', () => {
         h.grant,
         h.handle,
         awsCommit('expired admission'),
+        signer
+      );
+      expect(reply).toMatchObject({ result: { kind: 'deny', status: 403 } });
+      expect(signer.calls).toHaveLength(0);
+      expect(await readAwsQuota(h.sandbox)).toBeUndefined();
+    } finally {
+      h.wrapper.close();
+    }
+  });
+
+  it('refuses a signing request when a sibling route disagrees on the signing identity', async () => {
+    const h = await prepareAwsSigningProxy();
+    const signer = awsSigner();
+    const siblingId = newSessionId();
+    await runInDurableObject(h.sandbox, async instance => {
+      const db = (instance as unknown as { db: Parameters<typeof readRoute>[0] }).db;
+      const creator = await readRoute(db, h.creatorId);
+      if (creator === null || creator.grant === null) throw new Error('missing creator route');
+      // A second ready route in the same sandbox whose grant carries another
+      // personal signing identity.
+      const other = structuredClone(creator.grant);
+      other.scopeId = crypto.randomUUID();
+      if (other.scm?.signing !== undefined) {
+        other.scm = {
+          ...other.scm,
+          signing: {
+            ...other.scm.signing,
+            authorizationId: '55555555-5555-4555-8555-555555555555',
+            publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOtherSigningKeyFixtureForTests',
+          },
+        };
+      }
+      writeScopeGrant(db, other);
+      writeRoute(db, {
+        ...creator,
+        sessionId: siblingId,
+        spec: { ...creator.spec, sessionId: siblingId },
+        grant: other,
+        state: 'ready',
+        attemptDeadlineAt: 0,
+        reason: null,
+      });
+    });
+    try {
+      const reply = await requestGitSign(
+        env as Env,
+        h.grant,
+        h.handle,
+        awsCommit('mixed workspace'),
         signer
       );
       expect(reply).toMatchObject({ result: { kind: 'deny', status: 403 } });

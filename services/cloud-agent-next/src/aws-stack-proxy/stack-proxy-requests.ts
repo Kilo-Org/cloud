@@ -219,7 +219,18 @@ async function answerGitSign(
         : authorization.reason === 'handle_invalid'
           ? 401
           : 403;
-    return deny(status, authorization.reason, claims.sessionId);
+    // The Sandbox DO logs its own denials with the sandbox and provider ids. Only a
+    // Session DO denial, which has no provider, is logged here, so one attempt is
+    // counted once.
+    if (!('provider' in authorization)) {
+      logGitSign({
+        outcome: 'cloud_agent_git_commit_sign_denied',
+        reason: authorization.reason,
+        sandboxId: message.sandboxId,
+        sessionId: claims.sessionId,
+      });
+    }
+    return { type: 'git_sign_result', id: message.id, result: { kind: 'deny', status } };
   }
   let result: Awaited<ReturnType<Env['GIT_COMMIT_SIGNER']['signGitCommit']>>;
   try {
@@ -270,7 +281,12 @@ export async function answerStackProxyRequest(
     } catch (error) {
       // The reply contract is a fixed refusal; log only the error class, never its message.
       logger
-        .withFields({ ...fields, errorName: error instanceof Error ? error.name : 'unknown' })
+        .withFields({
+          ...fields,
+          logTag: 'cloud_agent_git_commit_sign_failed',
+          reason: 'signing_handler_failed',
+          errorName: error instanceof Error ? error.name : 'unknown',
+        })
         .warn('AWS stack proxy signing request failed');
       return { type: 'git_sign_result', id: message.id, result: { kind: 'deny', status: 503 } };
     }

@@ -95,11 +95,11 @@ async function connect(proxy: DurableObjectStub<AwsStackProxy>) {
     return closed;
   }
   const send = (message: AwsStackProxyMessage) => socket.send(JSON.stringify(message));
-  async function prove() {
+  async function prove(protocolVersion = 1) {
     const { nonce } = await next('challenge');
     send({
       type: 'proof',
-      protocolVersion: 1,
+      protocolVersion,
       proof: await createAwsStackProxyProof({ credentials, region: stack.region, nonce }),
     });
     return next('snapshot');
@@ -192,11 +192,31 @@ describe('AWS stack proxy DO', () => {
     );
   });
 
+  it('refuses a signing request on a link below protocol 3 before the grant', async () => {
+    const sandbox = grant();
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    await link.prove(2);
+    await proxy.grant(stack, sandbox);
+    await link.next('grant');
+    link.send({
+      type: 'git_sign',
+      id: crypto.randomUUID(),
+      sandboxId: sandbox.sandboxId,
+      allocationId: sandbox.allocationId,
+      handle: 'handle-token',
+      commit: { base64: Buffer.from('tree commit').toString('base64') },
+    });
+    expect(await link.next('git_sign_result')).toMatchObject({
+      result: { kind: 'deny', status: 503 },
+    });
+  });
+
   it('refuses a signing request for a grant row it does not hold', async () => {
     const sandbox = grant();
     await proxy.configure(stack);
     const link = await connect(proxy);
-    await link.prove();
+    await link.prove(3);
     await proxy.grant(stack, sandbox);
     await link.next('grant');
     link.send({
@@ -216,7 +236,7 @@ describe('AWS stack proxy DO', () => {
     const sandbox = grant();
     await proxy.configure(stack);
     const link = await connect(proxy);
-    await link.prove();
+    await link.prove(3);
     await proxy.grant(stack, sandbox);
     await link.next('grant');
     link.send({
@@ -236,7 +256,7 @@ describe('AWS stack proxy DO', () => {
     const sandbox = grant();
     await proxy.configure(stack);
     const link = await connect(proxy);
-    await link.prove();
+    await link.prove(3);
     await proxy.grant(stack, sandbox);
     await link.next('grant');
     const bodyDecisions = (value?: number) =>

@@ -39,7 +39,7 @@ export function forEachToolSchema(request: GatewayRequest, visit: ToolSchemaVisi
       break;
     case 'generate_content':
       for (const { declaration, schema } of generateContentFunctionDeclarations(request.body)) {
-        if (schema !== undefined) visit(declaration.name, schema, undefined);
+        if (schema !== undefined) visit(declaration.name ?? '', schema, undefined);
       }
       break;
   }
@@ -86,7 +86,7 @@ export function appendToolSchemaConstraints(
     case 'generate_content':
       for (const { declaration, schema } of generateContentFunctionDeclarations(request.body)) {
         if (schema === undefined) continue;
-        const text = constraints(declaration.name, schema, undefined);
+        const text = constraints(declaration.name ?? '', schema, undefined);
         if (text) declaration.description = append(declaration.description, text);
       }
       break;
@@ -132,7 +132,7 @@ export function clearRewrittenToolSchemaStrict(
     case 'generate_content':
       // Gemini has no strict flag; the schema is still rewritten.
       for (const { declaration, schema } of generateContentFunctionDeclarations(request.body)) {
-        if (schema !== undefined) rewritten(declaration.name, schema, undefined);
+        if (schema !== undefined) rewritten(declaration.name ?? '', schema, undefined);
       }
       break;
   }

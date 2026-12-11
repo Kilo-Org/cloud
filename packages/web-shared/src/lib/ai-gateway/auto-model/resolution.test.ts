@@ -1480,9 +1480,9 @@ describe('applyResolvedModel for generate_content', () => {
   it.each([
     [{ enabled: false }, { thinkingBudget: 0 }],
     [{ effort: 'none' as const }, { thinkingBudget: 0 }],
-    [{ effort: 'low' as const }, { includeThoughts: true, thinkingLevel: 'low' }],
-    [{ effort: 'xhigh' as const }, { includeThoughts: true, thinkingLevel: 'high' }],
-    [{ effort: 'max' as const }, { includeThoughts: true, thinkingLevel: 'high' }],
+    [{ effort: 'low' as const }, { includeThoughts: true, thinkingLevel: 'LOW' }],
+    [{ effort: 'xhigh' as const }, { includeThoughts: true, thinkingLevel: 'HIGH' }],
+    [{ effort: 'max' as const }, { includeThoughts: true, thinkingLevel: 'HIGH' }],
   ])('maps reasoning %j to the thinking config %j', (reasoning, thinkingConfig) => {
     const gatewayRequest = request();
     applyResolvedModel(gatewayRequest, { model: 'google/gemini-4-argon', reasoning });

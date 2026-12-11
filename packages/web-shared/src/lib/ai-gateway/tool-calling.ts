@@ -481,23 +481,14 @@ function sanitizeBinaryStrings(value: Record<string, unknown> | unknown[], depth
 
 /**
  * A Gemini function response names its function itself, and carries the result as an arbitrary
- * object, so every string in it that contains NUL is replaced, as are text result parts.
+ * object, so every string in it that contains NUL is replaced. Its `parts` carry only media.
  */
 function sanitizeGenerateContentToolResults(body: GatewayGenerateContentRequest): void {
   for (const content of body.contents ?? []) {
     for (const part of content.parts ?? []) {
       const functionResponse = part.functionResponse;
       if (functionResponse?.name !== SANITIZED_TOOL_NAME) continue;
-      let replaced = functionResponse.response
-        ? sanitizeBinaryStrings(functionResponse.response, 0)
-        : false;
-      for (const resultPart of functionResponse.parts ?? []) {
-        if (typeof resultPart.text === 'string' && containsNul(resultPart.text)) {
-          resultPart.text = BINARY_DATA_REPLACEMENT;
-          replaced = true;
-        }
-      }
-      if (replaced) {
+      if (functionResponse.response && sanitizeBinaryStrings(functionResponse.response, 0)) {
         console.warn('[sanitizeBinaryToolResults] replacing generate_content functionResponse');
       }
     }

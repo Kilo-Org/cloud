@@ -8,6 +8,7 @@ import type {
   VertexCredentials,
 } from '@kilocode/app-shared/byok-credentials';
 import type Anthropic from '@anthropic-ai/sdk';
+import type * as GoogleGenAI from '@google/genai';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 
 // Imports here must be type-only, and this file never imports the provider modules that import it
@@ -162,54 +163,17 @@ export type MessageWithReasoning = {
   reasoning_details?: ReasoningDetailUnion[];
 };
 
-// https://ai.google.dev/api/caching#Part
-export type GeminiPart = {
-  text?: string;
-  thought?: boolean;
-  thoughtSignature?: string;
-  inlineData?: { mimeType?: string; data?: string };
-  fileData?: { mimeType?: string; fileUri?: string };
-  functionCall?: { id?: string; name?: string; args?: Record<string, unknown> };
-  functionResponse?: {
-    id?: string;
-    name?: string;
-    response?: Record<string, unknown>;
-    /** Multimodal tool results, such as an image the tool returned. */
-    parts?: GeminiPart[];
+export type GeminiPart = GoogleGenAI.Part;
+export type GeminiContent = GoogleGenAI.Content;
+export type GeminiTool = GoogleGenAI.Tool;
+
+/** The thinking levels as the request JSON spells them; the SDK types them as a runtime enum. */
+export type GeminiThinkingLevel = `${GoogleGenAI.ThinkingLevel}`;
+
+export type GeminiGenerationConfig = Omit<GoogleGenAI.GenerationConfig, 'thinkingConfig'> & {
+  thinkingConfig?: Omit<GoogleGenAI.ThinkingConfig, 'thinkingLevel'> & {
+    thinkingLevel?: GeminiThinkingLevel;
   };
-  [key: string]: unknown;
-};
-
-// https://ai.google.dev/api/caching#Content
-export type GeminiContent = { role?: string; parts?: GeminiPart[] };
-
-// https://ai.google.dev/api/caching#Tool
-export type GeminiTool = {
-  functionDeclarations?: Array<{
-    name: string;
-    description?: string;
-    parameters?: unknown;
-    parametersJsonSchema?: unknown;
-    [key: string]: unknown;
-  }>;
-  [key: string]: unknown;
-};
-
-// https://ai.google.dev/api/generate-content#ThinkingConfig
-export type GeminiThinkingConfig = {
-  includeThoughts?: boolean;
-  thinkingBudget?: number;
-  thinkingLevel?: string;
-};
-
-// https://ai.google.dev/api/generate-content#generationconfig
-export type GeminiGenerationConfig = {
-  maxOutputTokens?: number;
-  candidateCount?: number;
-  responseLogprobs?: boolean;
-  logprobs?: number;
-  thinkingConfig?: GeminiThinkingConfig;
-  [key: string]: unknown;
 };
 
 /**
@@ -222,11 +186,11 @@ export type GeminiGenerationConfig = {
 export type GatewayGenerateContentRequest = SharedGatewayRequestProperties & {
   model: string;
   stream?: boolean;
-  contents?: GeminiContent[];
-  systemInstruction?: GeminiContent;
-  tools?: GeminiTool[];
-  toolConfig?: unknown;
-  safetySettings?: unknown[];
+  contents?: GoogleGenAI.Content[];
+  systemInstruction?: GoogleGenAI.Content;
+  tools?: GoogleGenAI.Tool[];
+  toolConfig?: GoogleGenAI.ToolConfig;
+  safetySettings?: GoogleGenAI.SafetySetting[];
   generationConfig?: GeminiGenerationConfig;
   cachedContent?: string;
   labels?: Record<string, string>;

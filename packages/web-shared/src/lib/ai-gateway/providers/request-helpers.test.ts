@@ -104,7 +104,7 @@ describe('isReasoningExplicitlyDisabled', () => {
   test.each([
     [{ thinkingBudget: 0 }, true],
     [{ thinkingBudget: 1024 }, false],
-    [{ thinkingLevel: 'low' }, false],
+    [{ thinkingLevel: 'LOW' as const }, false],
     [undefined, false],
   ])('generateContent thinkingConfig %j is %s', (thinkingConfig, expected) => {
     expect(

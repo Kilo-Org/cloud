@@ -29,7 +29,7 @@ const TEST_MAX_TOKENS = 256;
 const TEST_TASK_ID = 'byok-private-provider-test';
 
 /** The first effort clients offer for the model, which they send as OpenRouter's `reasoning`. */
-function testReasoningEffort(model: DirectByokModel): ReasoningEffort | undefined {
+function testReasoningEffort(model: DirectByokModel): Exclude<ReasoningEffort, 'none'> | undefined {
   for (const option of model.reasoning_options ?? []) {
     if (option.type !== 'effort') continue;
     for (const value of option.values) {
@@ -42,7 +42,7 @@ function testReasoningEffort(model: DirectByokModel): ReasoningEffort | undefine
 function testRequest(
   apiKind: GatewayChatApiKind,
   model: string,
-  effort: ReasoningEffort | undefined
+  effort: Exclude<ReasoningEffort, 'none'> | undefined
 ): GatewayRequest {
   const messages = [{ role: 'user' as const, content: TEST_PROMPT }];
   const reasoning = effort && { reasoning: { effort } };

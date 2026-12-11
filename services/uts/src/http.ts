@@ -623,8 +623,6 @@ export async function handleRequest(
   if (discordStreamPath) {
     const binding = identityStoreBinding(env);
     if (binding.kind !== 'ready') return temporarilyUnavailable();
-    const service = oauthOf();
-    if (service.kind !== 'ready') return temporarilyUnavailable();
     return handleDiscordStream(
       request,
       discordStreamPath,
@@ -633,7 +631,7 @@ export async function handleRequest(
       ctx,
       mint.serviceTokens,
       botRuntimeLinkValidator(env.STS, config, ctx),
-      service.deps.ports
+      fallbackPorts(env, ctx, config, mint)
     );
   }
   const exchangeRoute =

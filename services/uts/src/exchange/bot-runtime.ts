@@ -20,7 +20,8 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { and, eq, gt, isNotNull, isNull, notExists, sql } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
 import type { AccessTokenKeys } from '../account/bearer';
@@ -237,6 +238,8 @@ export function botRuntimeDelegations(
     read: ({ environment, id }) =>
       withIdentityStore(connection, context, async store =>
         store.drizzle(async db => {
+          const sourceRow = alias(workSources, 'source_row');
+          const parentGrant = alias(workflowGrants, 'parent_grant');
           const [row] = await db
             .select({
               automationSource: leases.automationSource,
@@ -244,7 +247,9 @@ export function botRuntimeDelegations(
               subject: workflowGrants.accountId,
               organizationId: workflowGrants.orgId,
               purpose: workflowGrants.purpose,
-              target: workSources.target,
+              target: sql<
+                string | null
+              >`CASE WHEN ${sourceRow.kind} = 'installation' THEN ${sourceRow.target} ELSE NULL END`,
             })
             .from(leases)
             .innerJoin(
@@ -255,10 +260,9 @@ export function botRuntimeDelegations(
               )
             )
             .innerJoin(workflowGrants, eq(workflowGrants.id, leases.workGrantId))
-            .leftJoin(
-              workSources,
-              and(eq(workSources.grantId, leases.workGrantId), eq(workSources.kind, 'installation'))
-            )
+            .innerJoin(accounts, eq(accounts.id, workflowGrants.accountId))
+            .leftJoin(sourceRow, eq(sourceRow.grantId, leases.workGrantId))
+            .leftJoin(parentGrant, eq(parentGrant.id, sourceRow.parentGrantId))
             .where(
               and(
                 eq(leases.id, id),
@@ -266,8 +270,30 @@ export function botRuntimeDelegations(
                 isNull(leases.revokedAt),
                 gt(leases.deadline, sql`clock_timestamp()`),
                 eq(workflowGrants.status, 'active'),
+                eq(accounts.status, 'active'),
+                or(
+                  isNull(accounts.revokedBefore),
+                  sql`${accounts.revokedBefore} < ${leases.launchIssuedAt}`
+                ),
+                or(
+                  isNull(accounts.revokedBefore),
+                  sql`${accounts.revokedBefore} < ${workflowGrants.createdAt}`
+                ),
+                or(isNull(sourceRow.parentGrantId), eq(parentGrant.status, 'active')),
                 notExists(
                   db.select().from(revokedKeys).where(eq(revokedKeys.kid, leases.launchKid))
+                ),
+                notExists(
+                  db
+                    .select()
+                    .from(revocations)
+                    .where(
+                      and(
+                        eq(revocations.kind, 'subject'),
+                        eq(revocations.subjectId, accounts.id),
+                        sql`${revocations.revokedAt} >= ${leases.launchIssuedAt}`
+                      )
+                    )
                 )
               )
             );

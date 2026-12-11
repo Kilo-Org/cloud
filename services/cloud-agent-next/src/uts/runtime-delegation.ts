@@ -197,8 +197,12 @@ function parseJson(text: string): unknown {
  * allows, empty, or not JSON. Callers treat null as the contract's `invalid_response`.
  */
 export async function readBoundedJson(response: Response): Promise<unknown> {
-  const text = await boundedText(response);
-  return text === null ? null : parseJson(text);
+  try {
+    const text = await boundedText(response);
+    return text === null ? null : parseJson(text);
+  } catch {
+    return null;
+  }
 }
 
 async function boundedText(response: Response): Promise<string | null> {
@@ -294,6 +298,9 @@ async function settleDelegationAnswer(
     return { status: 'refused', reason: 'invalid_response' };
   }
   if (!options.requireDelegationId) {
+    if (parsed.data.delegation_id !== undefined) {
+      return { status: 'refused', reason: 'invalid_response' };
+    }
     return {
       status: 'issued',
       accessToken: parsed.data.access_token,
@@ -368,11 +375,17 @@ export async function createRuntimeDelegation(
  */
 export async function renewRuntimeDelegation(
   call: RuntimeDelegationCall,
-  input: { delegationId: string; signal: AbortSignal }
+  input: { delegationId: string; signal?: AbortSignal; fetchTimeoutMs?: number }
 ): Promise<RuntimeDelegationResult> {
-  const caller = await call.callerToken(input.signal);
+  const caller = await call.callerToken(input.signal ?? new AbortController().signal);
   if (caller.status !== 'ok') return refusalForFailedCaller(caller);
 
+  const fetchSignal =
+    input.fetchTimeoutMs === undefined
+      ? input.signal
+      : input.signal === undefined
+        ? AbortSignal.timeout(input.fetchTimeoutMs)
+        : AbortSignal.any([input.signal, AbortSignal.timeout(input.fetchTimeoutMs)]);
   const response = await (call.fetch ?? fetch)(
     `${UTS_ENDPOINTS[call.environment].issuer}${UTS_RUNTIME_DELEGATION_PATHS.renew}`,
     {
@@ -386,7 +399,7 @@ export async function renewRuntimeDelegation(
         RuntimeDelegationRequestSchema.parse({ delegation_id: input.delegationId })
       ),
       redirect: 'manual',
-      signal: input.signal,
+      ...(fetchSignal === undefined ? {} : { signal: fetchSignal }),
     }
   ).catch(() => null);
 
@@ -397,14 +410,20 @@ export async function renewRuntimeDelegation(
 /** Revoke one stored delegation at a session's end; the issuer answers 204 even when already gone. */
 export async function revokeRuntimeDelegation(
   call: RuntimeDelegationCall,
-  input: { delegationId: string; signal: AbortSignal }
+  input: { delegationId: string; signal?: AbortSignal; fetchTimeoutMs?: number }
 ): Promise<{ status: 'revoked' | 'refused'; retryAfterSeconds?: number }> {
-  const caller = await call.callerToken(input.signal);
+  const caller = await call.callerToken(input.signal ?? new AbortController().signal);
   if (caller.status !== 'ok') {
     return caller.status === 'unavailable'
       ? { status: 'refused', retryAfterSeconds: caller.retryAfterSeconds }
       : { status: 'refused' };
   }
+  const fetchSignal =
+    input.fetchTimeoutMs === undefined
+      ? input.signal
+      : input.signal === undefined
+        ? AbortSignal.timeout(input.fetchTimeoutMs)
+        : AbortSignal.any([input.signal, AbortSignal.timeout(input.fetchTimeoutMs)]);
   const response = await (call.fetch ?? fetch)(
     `${UTS_ENDPOINTS[call.environment].issuer}${UTS_RUNTIME_DELEGATION_PATHS.revoke}`,
     {
@@ -414,7 +433,7 @@ export async function revokeRuntimeDelegation(
         RuntimeDelegationRequestSchema.parse({ delegation_id: input.delegationId })
       ),
       redirect: 'manual',
-      signal: input.signal,
+      ...(fetchSignal === undefined ? {} : { signal: fetchSignal }),
     }
   ).catch(() => null);
   if (response?.status === 204) return { status: 'revoked' };

@@ -49,6 +49,38 @@ describe('offline bearer checks before the cold UTS bootstrap', () => {
     expectNoFetch();
   });
 
+  it('refuses a structurally impossible Ed25519 signature length without a fetch', async () => {
+    const token = await sign(h.uts, utsClaims());
+    const [header, payload] = token.split('.');
+    const shortSig = Buffer.alloc(32, 7).toString('base64url');
+    expect(
+      await h.verifier.verify(bearer(`${header}.${payload}.${shortSig}`), route, h.ctx)
+    ).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'signature',
+    });
+    expectNoFetch();
+  });
+
+  it('refuses wrong algorithm, missing kid, wrong typ, and header extension without a fetch', async () => {
+    const encode = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+    const sig = Buffer.alloc(64, 1).toString('base64url');
+    const body = encode(utsClaims());
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ alg: 'HS256', typ: 'at+jwt', kid: h.uts.kid }, 'algorithm'],
+      [{ alg: 'EdDSA', typ: 'at+jwt' }, 'kid_missing'],
+      [{ alg: 'EdDSA', typ: 'JWT', kid: h.uts.kid }, 'type'],
+      [{ alg: 'EdDSA', typ: 'at+jwt', kid: h.uts.kid, crit: ['exp'] }, 'header_extension'],
+    ];
+    for (const [hdr, reason] of cases) {
+      expect(
+        await h.verifier.verify(bearer(`${encode(hdr)}.${body}.${sig}`), route, h.ctx)
+      ).toMatchObject({ ok: false, status: 401, reason });
+      expectNoFetch();
+    }
+  });
+
   it('fails a plausible UTS token closed with 503 once the bootstrap is unavailable', async () => {
     h.bootstrap.mode = 'fail';
     const token = await sign(h.uts, utsClaims());

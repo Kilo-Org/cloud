@@ -182,20 +182,30 @@ const CI_BOT_REFUSAL = { error: 'insufficient_scope', reason: 'ci_bot_account' }
 const BENCHMARK_BOT_REFUSAL = { error: 'access_denied', reason: 'benchmark_account' } as const;
 const WATCH_BOT_REFUSAL = { error: 'access_denied', reason: 'bot_account' } as const;
 
+function stripGatewayAccountPrivileges<T extends typeof kilocode_users.$inferSelect>(user: T): T {
+  return {
+    ...user,
+    is_admin: false,
+    is_super_admin: false,
+    can_view_sessions: false,
+    can_manage_credits: false,
+    can_export_api_request_logs: false,
+    can_export_org_usage: false,
+    can_use_internal_read_proxy: false,
+  };
+}
+
 async function getGatewayUtsAccount(
   subject: string,
   organizationId: string | undefined,
   botRefusal?: { error: string; reason: string },
-  organizationService = false,
   interactiveSso?: GatewayInteractiveSso
 ) {
   try {
     const user = await findUserById(subject, readDb);
     if (!user) return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
     if (botRefusal && !user.is_bot) return refuse({ status: 403, ...botRefusal });
-    // An organization bot key acts as the organization. The owner row pays, but the owner's own
-    // domain and block state are personal facts and never decide the key's request.
-    if (!organizationService && (await isUserBlacklistedByDomain(user, readDb))) {
+    if (await isUserBlacklistedByDomain(user, readDb)) {
       return refuse({
         status: 403,
         error: 'access_denied',
@@ -203,7 +213,7 @@ async function getGatewayUtsAccount(
         message: 'Access denied (R0)',
       });
     }
-    if (!organizationService && isBlockedAccount(user)) {
+    if (isBlockedAccount(user)) {
       return refuse({
         status: 403,
         error: 'access_denied',
@@ -240,16 +250,7 @@ async function getGatewayUtsAccount(
       }
     }
     return {
-      user: {
-        ...user,
-        is_admin: false,
-        is_super_admin: false,
-        can_view_sessions: false,
-        can_manage_credits: false,
-        can_export_api_request_logs: false,
-        can_export_org_usage: false,
-        can_use_internal_read_proxy: false,
-      },
+      user: stripGatewayAccountPrivileges(user),
       authFailedResponse: null,
       organizationId,
       userBearerFamily: 'uts' as const,
@@ -302,16 +303,7 @@ async function getGatewayUtsOrganizationBot(organizationId: string) {
       return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
     }
     return {
-      user: {
-        ...row.user,
-        is_admin: false,
-        is_super_admin: false,
-        can_view_sessions: false,
-        can_manage_credits: false,
-        can_export_api_request_logs: false,
-        can_export_org_usage: false,
-        can_use_internal_read_proxy: false,
-      },
+      user: stripGatewayAccountPrivileges(row.user),
       authFailedResponse: null,
       organizationId,
       userBearerFamily: 'uts' as const,
@@ -410,7 +402,6 @@ async function authorizePresentedBearer(
       bearer.subject,
       organizationId,
       undefined,
-      false,
       bearer.interactiveSso === undefined
         ? undefined
         : { ...bearer.interactiveSso, tokenOrganizationId: organizationId ?? null }
@@ -449,7 +440,6 @@ async function authorizePresentedBearer(
       bearer.subject,
       bound ?? requested,
       undefined,
-      false,
       bearer.interactiveSso === undefined
         ? undefined
         : {

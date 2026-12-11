@@ -436,12 +436,6 @@ type UtsIssuer = {
 /** The UTS caches a verifier shares with every verifier built from the same sources. */
 type UtsTrust = Pick<UtsIssuer, 'keySet' | 'feed' | 'bootstrap'>;
 
-type UtsTrustEntry = {
-  revocation: RevocationFeedSource;
-  bootstrapSource: UtsBootstrapSource | null;
-  trust: UtsTrust;
-};
-
 /**
  * The UTS trust of one source triple in this isolate: the key set, the feed and the bootstrap.
  * Two verifiers built from the same `jwks` object share theirs when their `revocation` and
@@ -449,29 +443,40 @@ type UtsTrustEntry = {
  * `feedReaderSources(binding)` does. Entries are matched by identity, never by shape: a source
  * that differs still gets its own cache, so a test of separate caches stays separate.
  */
-const utsTrusts = new WeakMap<JwksSource, UtsTrustEntry[]>();
+type UtsBootstrapCache = {
+  withoutBootstrap?: UtsTrust;
+  withBootstrap: WeakMap<UtsBootstrapSource, UtsTrust>;
+};
+
+const utsTrusts = new WeakMap<JwksSource, WeakMap<RevocationFeedSource, UtsBootstrapCache>>();
 
 function utsTrustFor(uts: {
   jwks: JwksSource;
   revocation: RevocationFeedSource;
   bootstrap?: UtsBootstrapSource;
 }): UtsTrust {
-  const bootstrapSource = uts.bootstrap ?? null;
-  const entries = utsTrusts.get(uts.jwks);
-  const found = entries?.find(
-    entry => entry.revocation === uts.revocation && entry.bootstrapSource === bootstrapSource
-  );
-  if (found !== undefined) return found.trust;
+  let byRevocation = utsTrusts.get(uts.jwks);
+  if (byRevocation === undefined) {
+    byRevocation = new WeakMap();
+    utsTrusts.set(uts.jwks, byRevocation);
+  }
+  let cache = byRevocation.get(uts.revocation);
+  if (cache === undefined) {
+    cache = { withBootstrap: new WeakMap() };
+    byRevocation.set(uts.revocation, cache);
+  }
+  const found =
+    uts.bootstrap === undefined ? cache.withoutBootstrap : cache.withBootstrap.get(uts.bootstrap);
+  if (found !== undefined) return found;
   const keySet = createKeySetCache(uts.jwks, 'uts');
   const feed = createRevocationFeed(uts.revocation, (kid, now) => keySet.feedKey(kid, now));
   const trust: UtsTrust = {
     keySet,
     feed,
-    bootstrap: bootstrapSource === null ? null : createBootstrap(bootstrapSource, keySet, feed),
+    bootstrap: uts.bootstrap === undefined ? null : createBootstrap(uts.bootstrap, keySet, feed),
   };
-  const entry: UtsTrustEntry = { revocation: uts.revocation, bootstrapSource, trust };
-  if (entries === undefined) utsTrusts.set(uts.jwks, [entry]);
-  else entries.push(entry);
+  if (uts.bootstrap === undefined) cache.withoutBootstrap = trust;
+  else cache.withBootstrap.set(uts.bootstrap, trust);
   return trust;
 }
 
@@ -570,6 +575,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     ) {
       return failures.invalidToken('not_token_key');
     }
+    // Ed25519 signatures are always 64 bytes; reject structurally impossible signatures before I/O.
+    if (jws.signature.byteLength !== 64) return failures.invalidToken('signature');
     return { ok: true, kid, jws };
   }
 

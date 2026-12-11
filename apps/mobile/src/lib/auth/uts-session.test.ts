@@ -160,7 +160,13 @@ describe('mobile UTS grant ownership', () => {
     const restored = await restoreMobileGrant(currentAuthEpoch(), () => true);
     expect(restored?.tokens.get(PROFILE_SCOPE)?.value).toEqual(expect.any(String));
     expect(deps.requestUtsTokens).toHaveBeenCalledTimes(2);
-    expect(deps.requestUtsTokens.mock.calls[1]?.[1].get('scope')).toBe(PROFILE_SCOPE);
+    const fallbackForm = new URLSearchParams({
+      scope: PROFILE_SCOPE,
+      resource: 'urn:kilo:service:kilo-api',
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+    });
+    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(2, key, fallbackForm);
     // An older grant that cannot mint a newer scope is not an ended session: it stays stored.
     expect(JSON.parse(deps.store.get(grantKey) ?? '')).toMatchObject({ kind: 'grant' });
   });
@@ -416,12 +422,19 @@ describe('mobile UTS grant ownership', () => {
       const restored = await fresh.restoreMobileGrant(0, () => true);
       expect(restored?.subject).toEqual(subject);
       expect(restored?.tokens.get(PROFILE_SCOPE)?.value).toBe('scoped-token');
-      expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
-      const call = deps.requestUtsTokens.mock.calls[0];
-      expect(call?.[0]).toBe(key);
-      expect(call?.[1].get('scope')).toBe(MOBILE_STARTUP_SCOPES.join(' '));
-      expect(call?.[1].get('grant_type')).toBe('refresh_token');
-      expect(call?.[1].getAll('resource')[0]).toBe('urn:kilo:service:kilo-api');
+      const expectedForm = new URLSearchParams({ scope: MOBILE_STARTUP_SCOPES.join(' ') });
+      for (const audience of [
+        'kilo-api',
+        'session-sync',
+        'event-service',
+        'kilo-gateway',
+        'latency-ingest',
+      ]) {
+        expectedForm.append('resource', `urn:kilo:service:${audience}`);
+      }
+      expectedForm.set('grant_type', 'refresh_token');
+      expectedForm.set('refresh_token', refreshToken);
+      expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(key, expectedForm);
       vi.doUnmock('./uts-protocol');
       vi.doUnmock('@/lib/config');
       vi.resetModules();

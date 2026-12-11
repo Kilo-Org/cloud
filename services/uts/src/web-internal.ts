@@ -28,7 +28,7 @@ export type WebPostCall = {
   scope: string;
   path: string;
   body: unknown;
-  /** Extra request headers, merged after the token and content type. */
+  /** Extra request headers; `authorization` and `content-type` are always controlled by `postWeb`. */
   headers?: Record<string, string>;
   /** Defaults to the authority and sign-in calls' 8 seconds. */
   timeoutMs?: number;
@@ -56,17 +56,23 @@ export async function postWeb(
       ...(read.deniedReason === undefined ? {} : { deniedReason: read.deniedReason }),
     };
   }
+  if (!call.path.startsWith('/') || call.path.startsWith('//')) {
+    return { status: 'request_failed', reason: 'network' };
+  }
+  const url = new URL(call.path, origin);
+  if (url.origin !== origin) {
+    return { status: 'request_failed', reason: 'network' };
+  }
+  const headers = new Headers(call.headers);
+  headers.set('authorization', `Bearer ${read.token}`);
+  headers.set('content-type', 'application/json');
   try {
     return {
       status: 'sent',
-      response: await fetch(new URL(call.path, origin), {
+      response: await fetch(url, {
         method: 'POST',
         body: JSON.stringify(call.body),
-        headers: {
-          authorization: `Bearer ${read.token}`,
-          'content-type': 'application/json',
-          ...call.headers,
-        },
+        headers,
         redirect: 'manual',
         signal: AbortSignal.timeout(call.timeoutMs ?? 8_000),
       }),

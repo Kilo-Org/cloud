@@ -214,7 +214,7 @@ async function refreshStoredGrant(key: string, refreshToken: string) {
     if (!(error instanceof MobileUtsError) || error.code !== 'invalid_scope') {
       throw error;
     }
-    return await refresh({ key, refreshToken, scopes: [PROFILE_SCOPE] });
+    return refresh({ key, refreshToken, scopes: [PROFILE_SCOPE] });
   }
 }
 

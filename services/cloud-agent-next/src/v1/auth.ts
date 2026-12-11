@@ -113,20 +113,24 @@ function userGateFor(environment: UtsEnvironment): UserGate {
 }
 
 type PatVerifier = Verifier<true>;
-const patVerifiers = new Map<UtsEnvironment, PatVerifier>();
+const patVerifiersByFeed = new WeakMap<
+  NonNullable<Env['UTS_FEED']>,
+  Map<UtsEnvironment, PatVerifier>
+>();
 
 /**
  * The Port B verifier. It is a dedicated `@kilocode/verify` instance with the `uts.pat` lookup
  * port: the actor's PAT is resolved only by `/internal/sandbox-pats/lookup`, authenticated with
- * the Cloud Agent workload's own STS token, and only for the three sandbox capabilities. The
- * sources come from the Worker's own feed binding on first use, so the PAT path asks for the
- * incomplete signers (retryable 503, never an absent key) and shares the isolate trust cache.
+ * the Cloud Agent workload's own STS token, and only for the three sandbox capabilities. Keyed
+ * per `env.UTS_FEED` binding so a steady isolate binding reuses one verifier and shares the
+ * isolate trust cache, while a different feed binding never reads a stale one.
  */
 function patVerifierFor(environment: UtsEnvironment, env: Env): PatVerifier {
-  const held = patVerifiers.get(environment);
+  if (env.UTS_FEED === undefined) throw new Error('UTS feed binding is missing');
+  let byEnv = patVerifiersByFeed.get(env.UTS_FEED);
+  const held = byEnv?.get(environment);
   if (held !== undefined) return held;
   const issuer = UTS_ENDPOINTS[environment].issuer;
-  if (env.UTS_FEED === undefined) throw new Error('UTS feed binding is missing');
   const sources = feedReaderSources(env.UTS_FEED);
   const lookup: PatLookup = async (hash, signal) => {
     const context = authContext.getStore();
@@ -181,7 +185,11 @@ function patVerifierFor(environment: UtsEnvironment, env: Env): PatVerifier {
       pat: { lookup, workload: AUDIENCE },
     },
   });
-  patVerifiers.set(environment, verifier);
+  if (byEnv === undefined) {
+    byEnv = new Map();
+    patVerifiersByFeed.set(env.UTS_FEED, byEnv);
+  }
+  byEnv.set(environment, verifier);
   return verifier;
 }
 
@@ -557,7 +565,10 @@ export async function revalidatePreviewCredential(
   const environment = utsEnvironment(env);
   if (environment === null || credential.exp <= Math.floor(Date.now() / 1000)) return false;
   if (env.UTS_FEED === undefined) {
-    throw new V1Failure(503, 'authentication_unavailable', 'Authentication is unavailable');
+    throw new V1Failure(503, 'authentication_unavailable', 'Authentication is unavailable', {
+      retryable: true,
+      retryAfterSeconds: 2,
+    });
   }
   const waitUntil = waitFor(ctx);
   const checked =

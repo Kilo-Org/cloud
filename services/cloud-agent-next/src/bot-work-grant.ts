@@ -11,7 +11,6 @@ import {
   UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
-  UTS_RUNTIME_DELEGATION_STS_SCOPE,
   type AutomationRepository,
   type AutomationRuntimeSource,
   DISCORD_RUN_STREAM_PATHS,
@@ -33,10 +32,10 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from './types.js';
 import { DEFAULT_BACKEND_URL } from './constants.js';
 import {
+  delegationCallerToken,
   readBoundedJson,
   renewRuntimeDelegation,
   revokeRuntimeDelegation,
-  type DelegationCallerToken,
 } from './uts/runtime-delegation.js';
 
 const workerAudience = 'cloud-agent-next';
@@ -361,18 +360,6 @@ function botDelegationId(sessionId: BotReservation['sessionId']): string {
   return sessionId.slice('workspace_'.length);
 }
 
-/** The Worker's own STS caller token for a UTS internal route. */
-function botCallerToken(
-  env: Env,
-  ctx: SecretsExecutionContext | undefined,
-  scope: string
-): DelegationCallerToken {
-  return async () => {
-    const auth = await readStsToken(env.STS, { audience: 'uts', scope }, ctx);
-    return auth.kind === 'token' ? { status: 'ok', token: auth.token } : { status: 'denied' };
-  };
-}
-
 export async function registerDiscordRunStream(env: Env, reservation: BotReservation) {
   const environment = utsEnvironmentOf(env.ENVIRONMENT);
   if (!environment) throw botDependencyUnavailable();
@@ -439,9 +426,9 @@ export async function revokeBotRuntime(
   const revoked = await revokeRuntimeDelegation(
     {
       environment,
-      callerToken: botCallerToken(env, ctx, UTS_RUNTIME_DELEGATION_STS_SCOPE),
+      callerToken: delegationCallerToken(env.STS, promise => ctx.waitUntil(promise)),
     },
-    { delegationId: botDelegationId(sessionId), signal: AbortSignal.timeout(4_000) }
+    { delegationId: botDelegationId(sessionId), fetchTimeoutMs: 4_000 }
   );
   if (revoked.status !== 'revoked') throw botDependencyUnavailable();
 }
@@ -488,9 +475,12 @@ export async function requestBotRuntime(input: {
     const renewed = await renewRuntimeDelegation(
       {
         environment,
-        callerToken: botCallerToken(env, ctx, UTS_RUNTIME_DELEGATION_STS_SCOPE),
+        callerToken: delegationCallerToken(
+          env.STS,
+          ctx === undefined ? undefined : promise => ctx.waitUntil(promise)
+        ),
       },
-      { delegationId: request.delegationId, signal: AbortSignal.timeout(4_000) }
+      { delegationId: request.delegationId, fetchTimeoutMs: 4_000 }
     );
     if (renewed.status === 'refused') {
       if (renewed.reason === 'invalid_grant') throw botGrantDenied();

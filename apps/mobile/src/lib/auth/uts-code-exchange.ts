@@ -11,7 +11,7 @@ import {
   revokeMobileGrant,
   tokenSelection,
 } from './uts-protocol';
-import type { MobileUtsSession } from './uts-session';
+import { type MobileUtsSession } from './uts-session';
 
 /**
  * Exchanges one authorization code for the grant's startup tokens: PKCE, DPoP and the device

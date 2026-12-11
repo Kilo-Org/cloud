@@ -116,6 +116,11 @@ import {
   toInsertableDbUsageRecord,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { applyResolvedAutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
+import {
+  autoFreeStickyKey,
+  readAutoFreeStickyModel,
+  rememberAutoFreeStickyModel,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import type * as AutoModelResolution from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
@@ -534,6 +539,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => {
     logMicrodollarUsage: jest.fn(),
   };
 });
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness'
+  ),
+  readAutoFreeStickyModel: jest.fn(async () => null),
+  rememberAutoFreeStickyModel: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution');
   return {
@@ -607,6 +619,8 @@ const mockedGetConfiguredUnavailableModelIdSet = jest.mocked(getConfiguredUnavai
 const mockedIsConfiguredUnavailableModel = jest.mocked(isConfiguredUnavailableModel);
 const mockedLogMicrodollarUsage = jest.mocked(logMicrodollarUsage);
 const mockedApplyResolvedAutoModel = jest.mocked(applyResolvedAutoModel);
+const mockedReadAutoFreeStickyModel = jest.mocked(readAutoFreeStickyModel);
+const mockedRememberAutoFreeStickyModel = jest.mocked(rememberAutoFreeStickyModel);
 const mockedGetDirectByokModel = jest.mocked(getDirectByokModel);
 const mockedSupportsCatalogMode = jest.mocked(supportsCatalogMode);
 const mockedCreateDirectByokReferenceResolver = jest.mocked(createDirectByokReferenceResolver);
@@ -5604,6 +5618,69 @@ describe('kilo-auto/efficient classifier billing', () => {
     const { after: mockedAfter } = jest.requireMock<{ after: jest.Mock }>('next/server');
     mockedAfter.mockImplementation((_arg: unknown) => {
       // no-op: the promise has already been started when passed to after()
+    });
+  });
+
+  describe('kilo-auto/free session stickiness', () => {
+    const stickiness = {
+      key: autoFreeStickyKey('task-1'),
+      model: 'vendor/model:free',
+    };
+
+    beforeEach(() => {
+      mockedApplyResolvedAutoModel.mockImplementation(async (_opts, request) => {
+        request.body.model = stickiness.model;
+        return {
+          kind: 'ok',
+          resolved: { model: stickiness.model },
+          autoFreeStickiness: stickiness,
+        };
+      });
+    });
+
+    it('remembers the model once the upstream answers successfully', async () => {
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.status).toBe(200);
+      expect(mockedRememberAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
+    });
+
+    it('does not remember the model when the upstream fails', async () => {
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: upstreamJsonResponse({ error: { message: 'overloaded' } }, 503),
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.ok).toBe(false);
+      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+    });
+
+    it('reads the sticky model with the session and caller from the request', async () => {
+      const actualResolution = jest.requireActual<typeof AutoModelResolution>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+      );
+      mockedApplyResolvedAutoModel.mockImplementation(actualResolution.applyResolvedAutoModel);
+      const request = makeRequest(makeBody('kilo-auto/free'));
+      request.headers.set('x-kilocode-taskid', 'task-1');
+
+      await handleLlmProxyRequest(request);
+
+      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(stickiness.key);
+    });
+
+    it('falls back to the client prompt cache key as the session without a task id', async () => {
+      const actualResolution = jest.requireActual<typeof AutoModelResolution>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+      );
+      mockedApplyResolvedAutoModel.mockImplementation(actualResolution.applyResolvedAutoModel);
+
+      await handleLlmProxyRequest(
+        makeRequest({ ...makeBody('kilo-auto/free'), prompt_cache_key: 'client-key' })
+      );
+
+      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(autoFreeStickyKey('client-key'));
     });
   });
 

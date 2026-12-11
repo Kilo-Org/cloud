@@ -3,7 +3,11 @@ import {
   installServerSecretRead,
   type ServerSecretRead,
 } from '@kilocode/web-shared/lib/server-secret';
-import { getDeferredRedisClient, getRedisClient } from '@kilocode/web-shared/lib/redis';
+import {
+  getDeferredRedisClient,
+  getRedisClient,
+  getReplicaReadRedisClient,
+} from '@kilocode/web-shared/lib/redis';
 
 jest.mock('@upstash/redis', () => ({
   Redis: jest.fn(),
@@ -99,6 +103,18 @@ describe('getRedisClient', () => {
     installRead(async () => 'token-d');
 
     expect(await getDeferredRedisClient()).not.toBe(await getRedisClient());
+  });
+
+  it('keeps a replica read client without Read Your Writes', async () => {
+    installRead(async () => 'token-e');
+
+    const replicaRead = await getReplicaReadRedisClient();
+    expect(replicaRead).not.toBe(await getRedisClient());
+    expect(replicaRead).not.toBe(await getDeferredRedisClient());
+    expect(await getReplicaReadRedisClient()).toBe(replicaRead);
+    expect(MockedRedis).toHaveBeenCalledWith(
+      expect.objectContaining({ token: 'token-e', readYourWrites: false, retry: false })
+    );
   });
 
   it('rejects without building a client when the token is unset', async () => {

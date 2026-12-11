@@ -3550,6 +3550,37 @@ describe('UserConnectionDO', () => {
       );
     });
 
+    it('releases ownership and defers attention for a session the cap cut before disconnect', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const others = Array.from({ length: MAX_HEARTBEAT_SESSIONS - 1 }, (_, index) =>
+        makeSession(`ses-other-${index}`)
+      );
+      const owners = Reflect.get(doInstance, 'sessionOwners') as Map<string, string>;
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses-cut'), ...others]);
+      await flushAsync();
+      expect(owners.get('ses-cut')).toBe('cli-1');
+
+      // The next heartbeat still advertises the session, but the cap cuts it
+      // from the retained rows.
+      sendHeartbeat(doInstance, cliWs, [...others, makeSession('ses-new'), makeSession('ses-cut')]);
+      await flushAsync();
+      expect(owners.get('ses-cut')).toBe('cli-1');
+
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      await disconnectCli(doInstance, cliWs);
+
+      expect(owners.has('ses-cut')).toBe(false);
+      expect(ctx.storage.store.get('attentionReset:ses-cut')).toEqual({
+        kiloUserId: 'usr_1',
+        dueAt: now + CLI_ABSENCE_ATTENTION_RESET_MS,
+        connectionId: 'cli-1',
+      });
+    });
+
     it('holds attention when the closing socket is still listed in getWebSockets (workerd)', async () => {
       // Production wrangler/workerd keeps the closing WebSocket in getWebSockets()
       // during webSocketClose. Matching connectionId without excluding self would

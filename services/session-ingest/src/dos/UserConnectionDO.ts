@@ -2725,12 +2725,14 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
 
     const sessions = this.connectionSessions.get(connectionId) ?? [];
+    // A row the heartbeat cap cut is still advertised by the CLI, so it is not
+    // in `connectionSessions`; scan the ownership map so its entry is released
+    // with the socket and its attention is deferred with the other owned rows.
     const ownedSessions = new Set<string>();
-    for (const session of sessions) {
-      if (this.sessionOwners.get(session.id) === connectionId) {
-        ownedSessions.add(session.id);
-        this.sessionOwners.delete(session.id);
-      }
+    for (const [sessionId, owner] of this.sessionOwners) {
+      if (owner !== connectionId) continue;
+      ownedSessions.add(sessionId);
+      this.sessionOwners.delete(sessionId);
     }
     this.connectionSessions.delete(connectionId);
     this.connectionProtocolVersion.delete(connectionId);

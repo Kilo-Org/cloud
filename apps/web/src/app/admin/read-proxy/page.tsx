@@ -50,6 +50,7 @@ type RevealedToken = { token: string; service: InternalReadProxyService };
 // shell history. Every enabled service needs one.
 const CLI_QUICKSTART: Readonly<Record<InternalReadProxyService, string>> = {
   db: 'node scripts/kilo-read.mjs login --service db && node scripts/kilo-read.mjs sql "SELECT count(*) FROM kilocode_users"',
+  axiom: `node scripts/kilo-read.mjs login --service axiom && node scripts/kilo-read.mjs apl "['vercel'] | count" --since 1h`,
   'analytics-engine':
     'node scripts/kilo-read.mjs login --service analytics-engine && node scripts/kilo-read.mjs ae "SELECT count() FROM o11y_api_metrics"',
 };

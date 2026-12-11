@@ -17,6 +17,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ANALYTICS_ENGINE_COMMANDS } from './kilo-read/analytics-engine.mjs';
+import { AXIOM_COMMANDS } from './kilo-read/axiom.mjs';
 
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
@@ -284,7 +285,11 @@ export function parseCliArgs(argv) {
     else if (arg === '--param' || arg === '-p') opts.params.push(args.shift() ?? '');
     else if (arg === '--max-rows') opts.maxRows = Number(args.shift());
     else if (arg === '--timeout-ms') opts.timeoutMs = Number(args.shift());
-    else if (arg === '-f' || arg === '--file') opts.file = args.shift();
+    else if (command === 'apl' && (arg === '--since' || arg === '--start' || arg === '--end')) {
+      const value = args.shift();
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value.`);
+      opts[arg.slice(2)] = value;
+    } else if (arg === '-f' || arg === '--file') opts.file = args.shift();
     else opts.positional.push(arg);
   }
   return { command, opts };
@@ -457,6 +462,7 @@ const DB_COMMANDS = {
 export const COMMANDS = {
   ...ANALYTICS_ENGINE_COMMANDS,
   ...DB_COMMANDS,
+  ...AXIOM_COMMANDS,
 };
 
 export async function main(

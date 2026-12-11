@@ -2838,15 +2838,26 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (identity === null && input.uploadSessionID === undefined) return undefined;
     const owner = uploadLeaseOwner({
       kiloSessionId: input.uploadSessionID,
+      // The DO's own session id is always known, even when the hosted identity is not. It makes
+      // the session's own member root in its sandbox grant classify as self, never as its sibling.
       selfKiloSessionId: identity?.kiloSessionId ?? '',
-      selfCloudAgentSessionId: identity?.cloudAgentSessionId ?? '',
+      selfCloudAgentSessionId: this.sessionId,
       memberRoots: input.scopeView?.memberRoots ?? [],
     });
     // A subagent child is a native `idle_90d` session, never a precreated hosted session.
     if (owner.kind === 'descendant') return undefined;
-    if (owner.kind === 'self' && identity === null) return undefined;
+    // Only a confirmed subagent child uploads without a producer. A self root whose hosted
+    // identity is unreadable (an unreadable registration or a wiped owner) still resolves its own
+    // verified lease: Session Sync refuses a write that omits a producer it already committed.
+    if (
+      owner.kind === 'self' &&
+      identity === null &&
+      this.metadata?.parentCloudAgentSessionId !== undefined
+    ) {
+      return undefined;
+    }
     const ownerCloudAgentSessionId =
-      owner.kind === 'self' ? (identity?.cloudAgentSessionId ?? '') : owner.cloudAgentSessionId;
+      owner.kind === 'self' ? this.sessionId : owner.cloudAgentSessionId;
     const read = async (): Promise<HostedLeaseRead> =>
       owner.kind === 'self'
         ? this.hostedLease.readVerified(input.verified)

@@ -230,6 +230,15 @@ describe('TokenLedgerDO', () => {
         nowMs: past + 10_000,
       })
     ).toEqual({ status: 'ok' });
+    // Already-expired token is not re-revoked or audited by revokeTokenFromFeed, and its watermark is cleared.
+    expect(
+      await stub.revokeTokenFromFeed({
+        tokenId: m2.summary.tokenId,
+        service: 'db',
+        reason: 'revoked_session',
+        nowMs: now,
+      })
+    ).toEqual({ revoked: false });
     await runInDurableObject(stub, async inst => {
       await inst.alarm();
     });
@@ -237,5 +246,61 @@ describe('TokenLedgerDO', () => {
       state.storage.kv.get<number>(`feed_verified:${m2.summary.tokenId}`)
     );
     expect(afterAlarm).toBeUndefined();
+
+    // revokeAll deletes feed coverage watermarks for all revoked tokens.
+    const m3 = await stub.mint({
+      subject: 'user-wm-all',
+      service: 'db',
+      name: 'RevokeAll WM',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (m3.status !== 'minted') throw new Error('expected minted');
+    await stub.recordTokenFeedCheck({
+      tokenId: m3.summary.tokenId,
+      service: 'db',
+      verifiedAtMs: now + 1000,
+      nowMs: now + 1000,
+    });
+    expect(
+      await stub.revokeAll({ subject: 'user-wm-all', service: 'db', nowMs: now + 2000 })
+    ).toEqual({ status: 'revoked', revokedCount: 1 });
+    expect(
+      await runInDurableObject(stub, (_inst, state) =>
+        state.storage.kv.get<number>(`feed_verified:${m3.summary.tokenId}`)
+      )
+    ).toBeUndefined();
+
+    // revokeSubject deletes feed coverage watermarks for revoked tokens.
+    const m4 = await stub.mint({
+      subject: 'user-wm-subj',
+      service: 'db',
+      name: 'RevokeSubj WM',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (m4.status !== 'minted') throw new Error('expected minted');
+    await stub.recordTokenFeedCheck({
+      tokenId: m4.summary.tokenId,
+      service: 'db',
+      verifiedAtMs: now + 1000,
+      nowMs: now + 1000,
+    });
+    expect(
+      await stub.revokeSubject('db', {
+        operationId: '22222222-2222-4222-8222-222222222222',
+        subject: 'user-wm-subj',
+        maxGeneration: 1,
+        reason: 'permission_revoked',
+        nowMs: now + 2000,
+      })
+    ).toEqual({ status: 'revoked', revokedCount: 1 });
+    expect(
+      await runInDurableObject(stub, (_inst, state) =>
+        state.storage.kv.get<number>(`feed_verified:${m4.summary.tokenId}`)
+      )
+    ).toBeUndefined();
   });
 });

@@ -588,6 +588,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
           tokenId: schema.readProxyToken.tokenId,
           subject: schema.readProxyToken.subject,
           permissionGeneration: schema.readProxyToken.permissionGeneration,
+          expiresAt: schema.readProxyToken.expiresAt,
           revokedAt: schema.readProxyToken.revokedAt,
         })
         .from(schema.readProxyToken)
@@ -598,7 +599,10 @@ export class TokenLedgerDO extends DurableObject<Env> {
           )
         )
         .get();
-      if (!row || row.revokedAt !== null) return false;
+      if (!row || row.revokedAt !== null || row.expiresAt <= now) {
+        if (row) this.ctx.storage.kv.delete(feedVerifiedKey(row.tokenId));
+        return false;
+      }
       this.#revokeTokenFromFeedSync(row, input.service, input.reason, now);
       return true;
     });

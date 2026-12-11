@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type {
   AccountImportRequest,
   CredentialRemovalRequest,
+  MembershipRemovedRequest,
   SubjectOperation,
   UtsSsoResolveRequest,
   UtsSsoResolveResponse,
@@ -2005,6 +2006,252 @@ describe('authority sync', () => {
       [accountId]
     );
     expect(audit.rows.some(item => item.text.includes('moved@example.com'))).toBe(false);
+  });
+});
+
+describe('membership removal authority', () => {
+  function membership(
+    subject: string,
+    orgId: string,
+    change: MembershipRemovedRequest['change'],
+    notify: string[] = [],
+    operation_id: string = randomUUID()
+  ) {
+    return subjects.syncMembershipRemoval({
+      environment,
+      workload,
+      request: {
+        operation_id,
+        subject,
+        actor: 'user:owner-1',
+        source_version: 7,
+        org_id: orgId,
+        change,
+        notify,
+      },
+    });
+  }
+
+  async function personalPat(accountId: string) {
+    const pat = await owner.query<{ id: string }>(
+      `INSERT INTO uts.personal_access_tokens (account_id, name, token_hash, last_four, audience,
+         scope, gate_pass_id, expires_at, org_id)
+       VALUES ($1, 'test', $2, 'abcd', 'uts', 'uts:probe.read', $3, now() + interval '30 days', NULL)
+       RETURNING id`,
+      [accountId, randomBytes(32), await insertGatePass(owner, accountId, 'pat_create')]
+    );
+    return { pat: pat.rows[0].id };
+  }
+
+  /** One credential of each org-bound kind for `accountId`, bound to `orgId`. */
+  async function orgCredentials(accountId: string, orgId: string) {
+    const pat = await owner.query<{ id: string }>(
+      `INSERT INTO uts.personal_access_tokens (account_id, name, token_hash, last_four, audience,
+         scope, gate_pass_id, expires_at, org_id)
+       VALUES ($1, 'test', $2, 'abcd', 'uts', 'uts:probe.read', $3, now() + interval '30 days', $4)
+       RETURNING id`,
+      [accountId, randomBytes(32), await insertGatePass(owner, accountId, 'pat_create'), orgId]
+    );
+    const botKey = await owner.query<{ id: string }>(
+      `INSERT INTO uts.org_bot_keys (org_id, created_by, name, token_hash, last_four, audience,
+         scope, gate_pass_id, expires_at)
+       VALUES ($1, $2, 'bot', $3, 'wxyz', 'uts', 'uts:probe.read', $4, now() + interval '30 days')
+       RETURNING id`,
+      [orgId, accountId, randomBytes(32), await insertGatePass(owner, accountId, 'bot_key_create')]
+    );
+    const device = await owner.query<{ id: string }>(
+      `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
+       VALUES ($1, 'desktop', 'test device', 'linux', now(), '{passkey}') RETURNING id`,
+      [accountId]
+    );
+    const grant = await owner.query<{ id: string }>(
+      `INSERT INTO uts.refresh_grants (account_id, device_session_id, client_id, client_class,
+         token_hash, dpop_jkt, allowed_scopes, org_id, idle_expires_at, expires_at)
+       VALUES ($1, $2, 'kilo-cli', 'desktop', $3, $4, '{uts:pats.manage}', $5,
+         now() + interval '30 days', now() + interval '180 days')
+       RETURNING id`,
+      [accountId, device.rows[0].id, randomBytes(32), randomBytes(32), orgId]
+    );
+    const workflow = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.workflow_grants
+         (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id)
+       VALUES ($1, $2, 'git-forge', 'web', 'kilo-web', '{uts:probe.read}', $3)`,
+      [workflow, accountId, orgId]
+    );
+    const sandbox = await owner.query<{ id: string }>(
+      `INSERT INTO uts.sandbox_grants (account_id, sandbox_session_id, authorization_id,
+         allocation_id, allowed_scopes, expires_at, org_id)
+       VALUES ($1, $2, 'auth', 'alloc', '{kilo-api:profile.read}', now() + interval '1 hour', $3)
+       RETURNING id`,
+      [accountId, `session-${randomUUID()}:0`, orgId]
+    );
+    const lease = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.runtime_delegations (id, actor, environment, account_id, grant_id,
+         client_id, org_id, subject_scope, subject_issued_at, subject_token_id, subject_kid, scope,
+         deadline, pepper_generation, pepper_tag)
+       VALUES ($1, 'cloud-agent-next', $2, $3, $4, 'kilo-extension', $5,
+         'kilo-api:cloud-agent.sessions.write', now(), $6, 'uts-token-05-fixture',
+         'kilo-gateway:inference', now() + interval '1 hour', 1, $7)`,
+      [lease, environment, accountId, grant.rows[0].id, orgId, randomUUID(), randomBytes(32)]
+    );
+    return {
+      pat: String(pat.rows[0].id),
+      botKey: String(botKey.rows[0].id),
+      grant: String(grant.rows[0].id),
+      workflow,
+      sandbox: String(sandbox.rows[0].id),
+      lease,
+    };
+  }
+
+  async function orgStatuses(accountId: string) {
+    const { rows } = await owner.query<{ id: string; status: string }>(
+      `SELECT id::text, status::text || coalesce(':' || revoke_reason::text, '') AS status
+         FROM uts.personal_access_tokens WHERE account_id = $1
+       UNION ALL SELECT id::text, status::text FROM uts.org_bot_keys WHERE created_by = $1
+       UNION ALL SELECT id::text, status::text || coalesce(':' || revoke_reason::text, '')
+         FROM uts.refresh_grants WHERE account_id = $1
+       UNION ALL SELECT id::text, status::text FROM uts.workflow_grants WHERE account_id = $1
+       UNION ALL SELECT id::text, status::text FROM uts.sandbox_grants WHERE account_id = $1
+       UNION ALL SELECT id::text, 'live' FROM uts.runtime_delegations WHERE account_id = $1`,
+      [accountId]
+    );
+    return Object.fromEntries(rows.map(row => [row.id, row.status]));
+  }
+
+  async function flagNotices(accountId: string) {
+    const { rows } = await owner.query<{ details: Record<string, unknown> }>(
+      `SELECT details FROM uts.notices WHERE account_id = $1 AND kind = 'bot_key_flagged'`,
+      [accountId]
+    );
+    return rows.map(row => row.details);
+  }
+
+  it("ends only the removed organization's credentials and notifies the named admins", async () => {
+    const member = await insertAccount(owner);
+    const admin = await insertAccount(owner);
+    const orgX = randomUUID();
+    const orgY = randomUUID();
+    const x = await orgCredentials(member, orgX);
+    const y = await orgCredentials(member, orgY);
+    const personal = await personalPat(member);
+    const operationId = randomUUID();
+    const notify = [admin, member, `oauth/absent-${randomUUID()}`];
+
+    const removed = await membership(member, orgX, 'removed', notify, operationId);
+    if (removed.outcome !== 'applied') throw new Error(`removal answered ${removed.outcome}`);
+    expect(removed.feedEntries.map(entry => `${entry.kind}:${entry.id}`).sort()).toEqual(
+      [
+        `grant:${x.grant}`,
+        `pat:${x.pat}`,
+        `runtime_lease:${x.lease}`,
+        `sandbox_grant:${x.sandbox}`,
+        `workflow_grant:${x.workflow}`,
+      ].sort()
+    );
+    const after = await orgStatuses(member);
+    expect(after).toEqual({
+      [x.pat]: 'revoked:member_removed',
+      [x.botKey]: 'flagged',
+      [x.grant]: 'revoked:member_removed',
+      [x.workflow]: 'revoked',
+      [x.sandbox]: 'ended',
+      [y.pat]: 'active',
+      [y.botKey]: 'active',
+      [y.grant]: 'active',
+      [y.workflow]: 'active',
+      [y.sandbox]: 'active',
+      [y.lease]: 'live',
+      [personal.pat]: 'active',
+    });
+    expect(await flagNotices(admin)).toEqual([
+      { org: orgX, flaggedKeys: 1, stopsAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) },
+    ]);
+    expect(await flagNotices(member)).toEqual([]);
+    expect((await auditTypes(member)).map(row => row.event_type)).toContain(
+      'ai.kilo.uts.org_member.removed'
+    );
+
+    // A redelivery answers the first run and republishes its live entries; nothing changes.
+    expect(await membership(member, orgX, 'removed', notify, operationId)).toEqual({
+      outcome: 'already_applied',
+      feedEntries: removed.feedEntries,
+    });
+    expect(await orgStatuses(member)).toEqual(after);
+    expect(await flagNotices(admin)).toHaveLength(1);
+    // The same operation id cannot name another organization.
+    await expect(membership(member, orgY, 'removed', notify, operationId)).rejects.toMatchObject({
+      sqlState: '22023',
+    });
+    expect(await orgStatuses(member)).toEqual(after);
+    // A new removal of the same organization finds nothing left to end.
+    expect(await membership(member, orgX, 'removed', notify)).toEqual({
+      outcome: 'already_applied',
+      feedEntries: [],
+    });
+  });
+
+  it('flags only the bot keys of a demoted member', async () => {
+    const member = await insertAccount(owner);
+    const admin = await insertAccount(owner);
+    const orgX = randomUUID();
+    const x = await orgCredentials(member, orgX);
+    const demoted = await membership(member, orgX, 'demoted', [admin]);
+    expect(demoted).toEqual({ outcome: 'applied', feedEntries: [] });
+    expect(await orgStatuses(member)).toEqual({
+      [x.pat]: 'active',
+      [x.botKey]: 'flagged',
+      [x.grant]: 'active',
+      [x.workflow]: 'active',
+      [x.sandbox]: 'active',
+      [x.lease]: 'live',
+    });
+    expect(await flagNotices(admin)).toEqual([
+      { org: orgX, flaggedKeys: 1, stopsAt: expect.any(String) },
+    ]);
+    expect((await auditTypes(member)).map(row => row.event_type)).toContain(
+      'ai.kilo.uts.org_member.demoted'
+    );
+  });
+
+  it('records an account UTS does not hold as no_subject, without a tombstone', async () => {
+    const subject = `oauth/absent-${randomUUID()}`;
+    const operationId = randomUUID();
+    const orgId = randomUUID();
+    expect(await membership(subject, orgId, 'removed', [], operationId)).toEqual({
+      outcome: 'no_subject',
+      feedEntries: [],
+    });
+    expect(await membership(subject, orgId, 'removed', [], operationId)).toEqual({
+      outcome: 'already_applied',
+      feedEntries: [],
+    });
+    const tombstones = await owner.query(
+      'SELECT 1 FROM uts.subject_tombstones WHERE subject = $1',
+      [subject]
+    );
+    expect(tombstones.rowCount).toBe(0);
+  });
+
+  it('refuses a workload other than Web', async () => {
+    const member = await insertAccount(owner);
+    await expect(
+      subjects.syncMembershipRemoval({
+        environment,
+        workload: 'o11y',
+        request: {
+          operation_id: randomUUID(),
+          subject: member,
+          actor: 'system:proof',
+          source_version: 1,
+          org_id: randomUUID(),
+          change: 'removed',
+          notify: [],
+        },
+      })
+    ).rejects.toMatchObject({ sqlState: '22023' });
   });
 });
 

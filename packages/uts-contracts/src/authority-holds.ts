@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
+  MembershipRemovedRequestSchema,
   SourceVersionSchema,
   SubjectOperationRequestSchema,
   SubjectOperationSchema,
@@ -23,6 +24,7 @@ const Effect = z.union([
     .refine(effect => reasonAllowed(effect.kind, effect.body.reason)),
   z.strictObject({ kind: z.literal('email'), body: EmailSyncRequestSchema }),
   z.strictObject({ kind: z.literal('credential-removal'), body: CredentialRemovalRequestSchema }),
+  z.strictObject({ kind: z.literal('membership-removed'), body: MembershipRemovedRequestSchema }),
 ]);
 
 /** Ordered effects with the exact subjects and versions Web reserved before its mutation. */

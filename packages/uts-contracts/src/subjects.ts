@@ -399,6 +399,23 @@ export const CredentialRemovalRequestSchema = z.strictObject({
 });
 export type CredentialRemovalRequest = z.infer<typeof CredentialRemovalRequestSchema>;
 
+/** The longest list of accounts a membership removal notifies. */
+export const UTS_MEMBERSHIP_NOTIFY_MAX = 64;
+
+/**
+ * The subject left an organization (`removed`) or lost its owner or admin role (`demoted`) in the
+ * app. `notify` names the organization's owners and admins Web read after the change: UTS keeps
+ * no membership table, so it cannot find them itself.
+ */
+export const MembershipRemovedRequestSchema = z.strictObject({
+  ...AuthorityCommon,
+  subject: SubjectSchema,
+  org_id: z.uuid(),
+  change: z.enum(['removed', 'demoted']),
+  notify: z.array(SubjectSchema).max(UTS_MEMBERSHIP_NOTIFY_MAX),
+});
+export type MembershipRemovedRequest = z.infer<typeof MembershipRemovedRequestSchema>;
+
 /**
  * A domain an organization verified, as WorkOS lists it: lower-case labels of 1-63 letters, digits
  * and hyphens that neither start nor end with a hyphen, at most 253 characters in all, and a last
@@ -442,7 +459,7 @@ export function utsOrganizationDisplayName(name: string, organizationId: string)
 }
 
 /** The path segment of each authority sync: `POST /internal/authority/<kind>`. */
-export const AuthorityKindSchema = z.enum(['email', 'credential-removal']);
+export const AuthorityKindSchema = z.enum(['email', 'credential-removal', 'membership-removed']);
 export type AuthorityKind = z.infer<typeof AuthorityKindSchema>;
 
 /**

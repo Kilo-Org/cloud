@@ -36,6 +36,13 @@
       "when": 1796940224313,
       "tag": "0004_huge_rhino",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796978349753,
+      "tag": "0005_faulty_phalanx",
+      "breakpoints": true
     }
   ]
 }

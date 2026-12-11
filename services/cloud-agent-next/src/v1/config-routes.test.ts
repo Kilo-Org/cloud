@@ -78,7 +78,12 @@ function context(
   });
   rememberAuth(raw, auth);
   return {
-    env: { ENVIRONMENT_BUILD: { getByName: () => ({ environmentDeleted }) }, ...env },
+    env: {
+      ENVIRONMENT_BUILD: {
+        getByName: () => ({ environmentDeleted, hasRecentSecretRead: async () => false }),
+      },
+      ...env,
+    },
     req: { url, raw, param: (name: string) => params[name], header: () => undefined },
   } as unknown as Context<HonoContext>;
 }

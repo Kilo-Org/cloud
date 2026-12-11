@@ -3277,13 +3277,6 @@
       "when": 1796950711106,
       "tag": "0467_internal_read_proxy_permissions_and_revocations",
       "breakpoints": true
-    },
-    {
-      "idx": 468,
-      "version": "7",
-      "when": 1796958334694,
-      "tag": "0468_damp_big_bertha",
-      "breakpoints": true
     }
   ]
 }

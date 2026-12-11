@@ -153,3 +153,19 @@ export const environmentRecord = sqliteTable('environment', {
   environment_id: text('environment_id').notNull(),
   deleted_at: integer('deleted_at'),
 });
+
+/**
+ * A recent session start's read of this environment's network secrets. Cleanup keeps the
+ * environment's SSM parameters while a marker is live, so a read that has not registered its
+ * session yet cannot lose its secrets. One row per owner; the alarm deletes it at expiry, so an
+ * environment that never runs a build still cleans itself up.
+ */
+export const secretReads = sqliteTable(
+  'secret_reads',
+  {
+    owner_type: text('owner_type', { enum: ['user', 'organization'] }).notNull(),
+    owner_id: text('owner_id').notNull(),
+    expires_at: integer('expires_at').notNull(),
+  },
+  table => [primaryKey({ columns: [table.owner_type, table.owner_id] })]
+);

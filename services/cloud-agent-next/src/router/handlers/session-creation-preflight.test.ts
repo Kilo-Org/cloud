@@ -825,7 +825,7 @@ describe('session creation preflight', () => {
         )
       ).rejects.toMatchObject({ code: 'CONFLICT' });
       expect(recordEnvironmentSecretReadMock).toHaveBeenCalledWith(
-        db,
+        context.env,
         { type: 'user', id: 'user-123' },
         environmentId
       );
@@ -890,7 +890,7 @@ describe('session creation preflight', () => {
       );
 
       expect(recordEnvironmentSecretReadMock).toHaveBeenCalledWith(
-        db,
+        context.env,
         { type: 'user', id: 'user-123' },
         environmentId
       );

@@ -10413,45 +10413,6 @@ export const cloud_agent_environment_vars = pgTable(
 
 export type CloudAgentEnvironmentVar = typeof cloud_agent_environment_vars.$inferSelect;
 
-// ============ CLOUD AGENT ENVIRONMENT SECRET READS ============
-// A session start records that it loaded an environment's AWS network-secret references
-// before it registers a session. Environment cleanup keeps the SSM parameters while an
-// unexpired marker exists, so the new sandbox can still resolve the versions it pinned and
-// a start that already read the old reference is not left with a deleted parameter.
-// The row deliberately has no foreign key: it must outlive the environment row it names.
-
-export const cloud_agent_environment_secret_reads = pgTable(
-  'cloud_agent_environment_secret_reads',
-  {
-    id: uuid()
-      .default(sql`pg_catalog.gen_random_uuid()`)
-      .primaryKey()
-      .notNull(),
-    environment_id: uuid().notNull(),
-    // The owner that authorized the read. The marker is read after the environment row is
-    // deleted, so this is the only tenant the protection can be scoped to.
-    owner_type: text().$type<'user' | 'organization'>().notNull(),
-    owner_id: text().notNull(),
-    expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
-    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
-  },
-  table => [
-    index('IDX_cloud_agent_environment_secret_reads_owner_environment').on(
-      table.owner_type,
-      table.owner_id,
-      table.environment_id,
-      table.expires_at
-    ),
-    check(
-      'cloud_agent_environment_secret_reads_owner_type_check',
-      sql`${table.owner_type} IN ('user', 'organization')`
-    ),
-  ]
-);
-
-export type CloudAgentEnvironmentSecretRead =
-  typeof cloud_agent_environment_secret_reads.$inferSelect;
-
 // ============ CLOUD AGENT ENVIRONMENT SETUP RUNS ============
 // One row per attempt to work out and publish a repository environment. The
 // row owns the draft environment, the requests the agent made to the user, the

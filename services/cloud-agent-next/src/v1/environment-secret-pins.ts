@@ -35,7 +35,7 @@ export type EnvironmentSecretPins = {
 };
 
 export async function collectEnvironmentSecretPins(
-  env: Pick<Env, 'SANDBOX_CONTROL'>,
+  env: Pick<Env, 'SANDBOX_CONTROL' | 'ENVIRONMENT_BUILD'>,
   db: WorkerDb,
   owner: EnvironmentOwner,
   environmentId: string
@@ -43,6 +43,7 @@ export async function collectEnvironmentSecretPins(
   // PostgreSQL matches a UUID regardless of case; the stored spec and marker are canonical
   // lowercase, so normalize the caller's path id before any comparison.
   const targetEnvironmentId = environmentId.toLowerCase();
+  const deadlineAt = Date.now() + PIN_READ_DEADLINE_MS;
   const sessionScope =
     owner.type === 'organization'
       ? eq(cli_sessions_v2.organization_id, owner.id)
@@ -73,7 +74,12 @@ export async function collectEnvironmentSecretPins(
   }
   let readInFlight: boolean;
   try {
-    readInFlight = await hasRecentEnvironmentSecretRead(db, owner, targetEnvironmentId);
+    readInFlight = await hasRecentEnvironmentSecretRead(
+      env,
+      owner,
+      targetEnvironmentId,
+      deadlineAt
+    );
   } catch {
     logPinRefusal('secret_read_lookup_failed');
     return { safe: false, parameters: [] };
@@ -117,7 +123,6 @@ export async function collectEnvironmentSecretPins(
     return { safe: false, parameters: [] };
   }
   const legacy = rows.some(row => row.version !== 2);
-  const deadlineAt = Date.now() + PIN_READ_DEADLINE_MS;
   const reads: Array<Promise<{ environmentId: string | null; parameters: string[] }>> = [];
   let unplaced = false;
   for (const row of rows) {
@@ -171,7 +176,7 @@ function readWorkspacePins(
 
 /** The candidate filter `networkSecretWrites` accepts. */
 export function environmentSecretPins(
-  env: Pick<Env, 'SANDBOX_CONTROL'>,
+  env: Pick<Env, 'SANDBOX_CONTROL' | 'ENVIRONMENT_BUILD'>,
   db: WorkerDb,
   owner: EnvironmentOwner,
   environmentId: string

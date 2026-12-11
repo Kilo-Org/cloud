@@ -6,8 +6,8 @@ import {
   ContainerCapacityUnavailableError,
 } from '../../src/container-concurrency.js';
 import { containerLimitError } from '../../src/container-limit-test-helpers.js';
-import { env, reset, runInDurableObject } from 'cloudflare:test';
-import { afterEach, describe, expect, it } from 'vitest';
+import { env, reset, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   EnvironmentReference,
   EnvironmentReferenceRepository,
@@ -1662,5 +1662,37 @@ describe('transactional shared builder state', () => {
       ).rejects.toThrow('Synthetic failed transition');
       expect(store.providerState(accepted.buildId)).toEqual({ operation: { phase: 'launching' } });
     });
+  });
+});
+
+describe('preflight secret-read markers', () => {
+  it('prunes its marker through the alarm and leaves later build operations working', async () => {
+    const harness = await setup();
+    const now = Date.now() + 86_400_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      await harness.stub.recordSecretRead({ ownerType: 'user', ownerId: 'user-1', ttlMs: 60_000 });
+      await expect(
+        harness.stub.hasRecentSecretRead({ ownerType: 'user', ownerId: 'user-1' })
+      ).resolves.toBe(true);
+      // The marker methods bind nothing: no build requested a coordinator yet.
+      const bound = await runInDurableObject(harness.stub, instance =>
+        (instance as unknown as { store: BuildStore }).store.environment()
+      );
+      expect(bound).toBeNull();
+
+      clock.mockReturnValue(now + 60_001);
+      await expect(runDurableObjectAlarm(harness.stub)).resolves.toBe(true);
+      await expect(
+        harness.stub.hasRecentSecretRead({ ownerType: 'user', ownerId: 'user-1' })
+      ).resolves.toBe(false);
+
+      const accepted = await manualBuild(harness);
+      expect(accepted.status).toBe('accepted');
+      await tick(harness);
+      expect(harness.launches).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

@@ -47,7 +47,7 @@ import {
   assertEnvironmentRepositoriesAccess,
   assertRepositoryAccessBeforeSessionCreation,
 } from '../../session/validate-repository-access.js';
-import type { TRPCContext } from '../../types.js';
+import type { Env, TRPCContext } from '../../types.js';
 import { isBuiltinMode } from '../schemas.js';
 import { resolveHostedWorkspaceRepositories } from './hosted-workspace-repositories.js';
 import { assertOrganizationMembership } from './organization-membership.js';
@@ -151,6 +151,7 @@ function awsSecretRefs(layer: EnvironmentForSession['layer']): string {
  * changed references, and the start is refused.
  */
 async function protectAwsSecretReferences(
+  env: Pick<Env, 'ENVIRONMENT_BUILD'>,
   db: WorkerDb,
   environment: EnvironmentForSession,
   lookup: EnvironmentLookup
@@ -159,7 +160,7 @@ async function protectAwsSecretReferences(
   if (before === '[]') return;
   try {
     await recordEnvironmentSecretRead(
-      db,
+      env,
       environment.reference.owner,
       environment.reference.environmentId
     );
@@ -213,7 +214,7 @@ async function resolveEnvironment(
   const resolution = await loadEnvironmentForSession(database, lookup);
   switch (resolution.status) {
     case 'match':
-      await protectAwsSecretReferences(database, resolution.environment, lookup);
+      await protectAwsSecretReferences(ctx.env, database, resolution.environment, lookup);
       return resolution.environment;
     case 'none':
       return null;

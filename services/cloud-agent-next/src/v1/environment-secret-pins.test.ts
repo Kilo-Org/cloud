@@ -115,7 +115,12 @@ describe('environmentSecretPins', () => {
       placedEnvironmentId.toUpperCase()
     );
     expect(result).toEqual({ safe: true, parameters: ['/kilo/i/secrets/a'] });
-    expect(recentRead).toHaveBeenCalledWith(expect.anything(), owner, placedEnvironmentId);
+    expect(recentRead).toHaveBeenCalledWith(
+      expect.anything(),
+      owner,
+      placedEnvironmentId,
+      expect.any(Number)
+    );
   });
 
   it('protects every candidate when a chat-owned workspace exists', async () => {
@@ -187,7 +192,12 @@ describe('environmentSecretPins', () => {
     );
     const result = await collectEnvironmentSecretPins(env, dbOf([]), owner, environmentId);
     expect(result).toEqual({ safe: false, parameters: [] });
-    expect(recentRead).toHaveBeenCalledWith(expect.anything(), owner, environmentId);
+    expect(recentRead).toHaveBeenCalledWith(
+      expect.anything(),
+      owner,
+      environmentId,
+      expect.any(Number)
+    );
   });
 
   it('does not see another tenant marker for the same environment id', async () => {
@@ -197,7 +207,12 @@ describe('environmentSecretPins', () => {
     );
     const result = await collectEnvironmentSecretPins(env, dbOf([]), owner, environmentId);
     expect(result).toEqual({ safe: true, parameters: [] });
-    expect(recentRead).toHaveBeenCalledWith(expect.anything(), owner, environmentId);
+    expect(recentRead).toHaveBeenCalledWith(
+      expect.anything(),
+      owner,
+      environmentId,
+      expect.any(Number)
+    );
   });
 
   it('protects every candidate when the owner has too many live workspaces', async () => {

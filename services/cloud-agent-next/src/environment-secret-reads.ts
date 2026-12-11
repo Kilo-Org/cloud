@@ -1,7 +1,6 @@
-import { and, eq, gt, lt } from 'drizzle-orm';
-import type { WorkerDb } from '@kilocode/db/client';
 import type { EnvironmentOwner } from '@kilocode/cloud-agent-profile';
-import { cloud_agent_environment_secret_reads } from '@kilocode/db/schema';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import type { Env } from './types.js';
 
 /**
  * How long a session start's environment read protects the environment's AWS network-secret
@@ -11,9 +10,10 @@ import { cloud_agent_environment_secret_reads } from '@kilocode/db/schema';
 export const ENVIRONMENT_SECRET_READ_TTL_MS = 5 * 60_000;
 
 /**
- * The marker's scope: the owner that authorized the read plus the environment. The environment
- * row can be gone when the marker is read, so the owner must travel with the marker; user IDs
- * are case-sensitive, while organization and environment IDs are UUIDs and canonical lowercase.
+ * The marker's scope: the owner that authorized the read. The environment row can be gone when
+ * the marker is read, so the owner must travel with the marker; user IDs are case-sensitive,
+ * while organization and environment IDs are UUIDs and canonical lowercase. The DO is named by
+ * the environment, so its id is not part of the stored row.
  */
 function markerScope(owner: EnvironmentOwner, environmentId: string) {
   return {
@@ -25,49 +25,39 @@ function markerScope(owner: EnvironmentOwner, environmentId: string) {
 
 /**
  * Record that a session start loaded the environment's secret references before registration.
- * Best effort at the call site: a failed marker leaves the existing cleanup behavior but never
- * fails the start. Expired markers are pruned here, so the table stays small.
+ * A failed marker fails the call: the caller refuses the start rather than run with a reference
+ * that the cleanup may already have deleted. The EnvironmentBuild DO deletes the marker at
+ * expiry, so no separate pruning pass is needed here.
  */
 export async function recordEnvironmentSecretRead(
-  db: WorkerDb,
+  env: Pick<Env, 'ENVIRONMENT_BUILD'>,
   owner: EnvironmentOwner,
-  environmentId: string,
-  now = Date.now()
+  environmentId: string
 ): Promise<void> {
   const scope = markerScope(owner, environmentId);
-  const nowIso = new Date(now).toISOString();
-  await db.transaction(async tx => {
-    await tx
-      .delete(cloud_agent_environment_secret_reads)
-      .where(lt(cloud_agent_environment_secret_reads.expires_at, nowIso));
-    await tx.insert(cloud_agent_environment_secret_reads).values({
-      environment_id: scope.environmentId,
-      owner_type: scope.ownerType,
-      owner_id: scope.ownerId,
-      expires_at: new Date(now + ENVIRONMENT_SECRET_READ_TTL_MS).toISOString(),
-    });
+  await env.ENVIRONMENT_BUILD.getByName(scope.environmentId).recordSecretRead({
+    ownerType: scope.ownerType,
+    ownerId: scope.ownerId,
   });
 }
 
-/** Whether this owner's session start read this environment's secrets recently enough to still be starting. */
+/**
+ * Whether this owner's session start read this environment's secrets recently enough to still
+ * be starting. A `deadlineAt` bounds one report's total wait, like `readWorkspacePins`.
+ */
 export async function hasRecentEnvironmentSecretRead(
-  db: Pick<WorkerDb, 'select'>,
+  env: Pick<Env, 'ENVIRONMENT_BUILD'>,
   owner: EnvironmentOwner,
   environmentId: string,
-  now = Date.now()
+  deadlineAt?: number
 ): Promise<boolean> {
   const scope = markerScope(owner, environmentId);
-  const [row] = await db
-    .select({ id: cloud_agent_environment_secret_reads.id })
-    .from(cloud_agent_environment_secret_reads)
-    .where(
-      and(
-        eq(cloud_agent_environment_secret_reads.owner_type, scope.ownerType),
-        eq(cloud_agent_environment_secret_reads.owner_id, scope.ownerId),
-        eq(cloud_agent_environment_secret_reads.environment_id, scope.environmentId),
-        gt(cloud_agent_environment_secret_reads.expires_at, new Date(now).toISOString())
-      )
-    )
-    .limit(1);
-  return row !== undefined;
+  const input = { ownerType: scope.ownerType, ownerId: scope.ownerId };
+  if (deadlineAt === undefined) {
+    return await env.ENVIRONMENT_BUILD.getByName(scope.environmentId).hasRecentSecretRead(input);
+  }
+  const stub = env.ENVIRONMENT_BUILD.getByName(scope.environmentId, {
+    retry: stubRetryForDeadline(deadlineAt),
+  });
+  return await withCallScope({ deadlineAt }, () => stub.hasRecentSecretRead(input));
 }

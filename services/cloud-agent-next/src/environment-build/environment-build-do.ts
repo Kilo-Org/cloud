@@ -55,6 +55,7 @@ import type { BuildAdmission, BuildTrigger } from './sqlite-schema.js';
 import { BuildStore, parseBuildInput } from './store.js';
 import { admitLiveEnvironmentBuildTarget, sandboxV1Enabled } from '../v1/admission.js';
 import migrations from './drizzle/migrations';
+import { ENVIRONMENT_SECRET_READ_TTL_MS } from '../environment-secret-reads.js';
 import { networkSecretInfrastructureUrls } from '../network-secrets/grants.js';
 import { builderNetworkSecretEnvironmentId } from '../network-secrets/builder-scope.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
@@ -95,6 +96,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     markRetryable(this.prototype.logs);
+    markRetryable(this.prototype.hasRecentSecretRead);
     /* oxlint-enable typescript/unbound-method */
   }
 
@@ -123,6 +125,12 @@ export class EnvironmentBuild extends DurableObject<Env> {
     const sandboxId = await builderSandboxId(environmentId);
     this.coordinator = new EnvironmentBuildCoordinator(environmentId, this.createDeps(sandboxId));
     return this.coordinator;
+  }
+
+  /** One alarm slot: an earlier reminder wins, and a later one never replaces it. */
+  private async armAlarm(at: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || at < current) await this.ctx.storage.setAlarm(at);
   }
 
   private createDeps(sandboxId: string): CoordinatorDeps {
@@ -162,10 +170,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
       uuid: () => crypto.randomUUID(),
       store: this.store,
       transaction: write => storage.transactionSync(write),
-      armAlarm: async at => {
-        const current = await storage.getAlarm();
-        if (current === null || at < current) await storage.setAlarm(at);
-      },
+      armAlarm: at => this.armAlarm(at),
       environment: {
         reference: id => readEnvironmentReference(getPgDb(env), id),
         buildInput: id => loadEnvironmentBuildInput(getPgDb(env), id),
@@ -327,6 +332,35 @@ export class EnvironmentBuild extends DurableObject<Env> {
     await (await this.coordinatorFor(input.environmentId)).environmentDeleted();
   }
 
+  // --- session preflight secret reads ------------------------------------------
+
+  /**
+   * Remember that a session start read this environment's secret references. The marker is
+   * independent of any build: an environment that never ran one, or that was just deleted, still
+   * records and expires it. The alarm deletes it even when no build timer arms one.
+   */
+  async recordSecretRead(input: {
+    ownerType: 'user' | 'organization';
+    ownerId: string;
+    ttlMs?: number;
+  }): Promise<void> {
+    await this.initialized;
+    const now = Date.now();
+    const expiresAt = now + Math.max(1, input.ttlMs ?? ENVIRONMENT_SECRET_READ_TTL_MS);
+    this.ctx.storage.transactionSync(() => {
+      this.store.recordSecretRead(input.ownerType, input.ownerId, expiresAt, now);
+    });
+    await this.armAlarm(expiresAt);
+  }
+
+  async hasRecentSecretRead(input: {
+    ownerType: 'user' | 'organization';
+    ownerId: string;
+  }): Promise<boolean> {
+    await this.initialized;
+    return this.store.hasRecentSecretRead(input.ownerType, input.ownerId, Date.now());
+  }
+
   // --- session launch (Sandbox DO) --------------------------------------------
 
   async resolveSnapshot(input: {
@@ -411,8 +445,16 @@ export class EnvironmentBuild extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
+    this.store.pruneExpiredSecretReads(Date.now());
     const bound = this.store.environment();
-    if (bound === null) return;
-    await (await this.coordinatorFor(bound.environmentId)).alarm();
+    try {
+      if (bound !== null) await (await this.coordinatorFor(bound.environmentId)).alarm();
+    } finally {
+      // The coordinator may have replaced the single alarm slot with its next build timer;
+      // remaining secret-read markers still need to delete themselves on time.
+      this.store.pruneExpiredSecretReads(Date.now());
+      const next = this.store.nextSecretReadExpiry();
+      if (next !== null) await this.armAlarm(next);
+    }
   }
 }

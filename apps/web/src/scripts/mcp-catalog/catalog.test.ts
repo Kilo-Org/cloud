@@ -532,6 +532,7 @@ describe('mcp-catalog catalog', () => {
       ['sessionViewerProcedure.query(async () => ({}))', true],
       ['apiRequestLogExporterProcedure.query(async () => ({}))', true],
       ['orgUsageExporterProcedure.query(async () => ({}))', true],
+      ['internalReadProxyProcedure.query(async () => ({}))', true],
       ['baseProcedure.query(async () => ({}))', false],
       ['protectedProcedure.query(async () => ({}))', false],
       // A guard elsewhere in the chain does not make the procedure admin-only.

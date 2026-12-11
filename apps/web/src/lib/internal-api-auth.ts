@@ -28,6 +28,7 @@ import {
   STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
   STS_WEB_USAGE_RECEIPTS_READ,
   STS_WEB_USER_DATA_EXPORT_READY,
+  STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import {
@@ -425,6 +426,15 @@ const RECEIVER_EDGES = {
         scope: STS_WEB_USER_DATA_EXPORT_READY.scope,
         workload: 'user-data-export',
         caller: 'user-data-export',
+      },
+    ],
+  },
+  internal_read_proxy_eligibility: {
+    grants: [
+      {
+        scope: STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope,
+        workload: 'internal-read-proxy',
+        caller: 'internal-read-proxy',
       },
     ],
   },

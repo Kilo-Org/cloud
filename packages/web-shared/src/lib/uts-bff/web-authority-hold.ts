@@ -29,6 +29,7 @@ import { invalidatesWebAccountCopy } from './web-authority-events';
 import { createUtsImportReadiness } from './account-import-readiness';
 import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';
 import {
+  revokeInternalReadProxyOnAuthorityEvents,
   webAuthorityEnabled,
   withWebAuthorityWriter,
   type UserAuthorityEvent,
@@ -431,6 +432,10 @@ export async function runHeldWebAuthorityMutation<Result>(
         },
       ]);
     }
+    await revokeInternalReadProxyOnAuthorityEvents(
+      tx,
+      actual.effects.map(effect => ({ subject: mutation.subject, ...effect }))
+    );
     await tx
       .update(uts_web_authority_intents)
       .set({ phase: 'committed', due_at: sql`clock_timestamp()`, recovery_required: false })

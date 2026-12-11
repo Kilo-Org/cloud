@@ -1203,6 +1203,9 @@ export const AdminActionAuditAction = z.enum([
   'secret_crud.dev_write',
   'secret_crud.dev_delete',
   'secret_crud.dev_reveal',
+  'internal_read_proxy.token.minted',
+  'internal_read_proxy.token.revoked',
+  'internal_read_proxy.subject.revoked',
 ]);
 
 export type AdminActionAuditAction = z.infer<typeof AdminActionAuditAction>;

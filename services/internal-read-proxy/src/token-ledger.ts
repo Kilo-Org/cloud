@@ -822,6 +822,58 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return outcome;
   }
 
+  /**
+   * Re-checks token liveness, revocation floor, and active concurrency lease immediately before
+   * upstream query execution so a revocation committed while awaiting backend connect or admission
+   * audit aborts execution before touching the backend.
+   */
+  confirmDispatch(input: {
+    tokenId: string;
+    subject: string;
+    service: InternalReadProxyKnownService;
+    leaseId: string;
+    permissionGeneration: number;
+    nowMs?: number;
+  }): { status: 'ok' | 'unauthorized' } {
+    const now = input.nowMs ?? Date.now();
+    return this.ctx.storage.transactionSync((): { status: 'ok' | 'unauthorized' } => {
+      const row = this.#db
+        .select()
+        .from(schema.readProxyToken)
+        .where(
+          and(
+            eq(schema.readProxyToken.tokenId, input.tokenId),
+            eq(schema.readProxyToken.service, input.service)
+          )
+        )
+        .get();
+      if (
+        row === undefined ||
+        row.subject !== input.subject ||
+        row.revokedAt !== null ||
+        row.expiresAt <= now ||
+        row.permissionGeneration !== input.permissionGeneration
+      ) {
+        return { status: 'unauthorized' };
+      }
+      const floor = this.#db
+        .select({ minGeneration: schema.subjectRevocationFloor.minGeneration })
+        .from(schema.subjectRevocationFloor)
+        .where(eq(schema.subjectRevocationFloor.subject, row.subject))
+        .get();
+      if (floor !== undefined && row.permissionGeneration < floor.minGeneration) {
+        return { status: 'unauthorized' };
+      }
+      const leaseKey = `inflight:${input.subject}`;
+      const stored = this.ctx.storage.kv.get<Record<string, number>>(leaseKey);
+      const leaseExpiry = stored?.[input.leaseId];
+      if (leaseExpiry === undefined || leaseExpiry <= now) {
+        return { status: 'unauthorized' };
+      }
+      return { status: 'ok' };
+    });
+  }
+
   async authenticateAndConsumeRate(input: {
     tokenHash: string;
     service: InternalReadProxyKnownService;

@@ -957,6 +957,31 @@ describe('bounded bookkeeping', () => {
     expect(calls).toBe(count + 1);
   });
 
+  it('keeps a found entry while unknown hashes fill the instance cache', async () => {
+    const known = record();
+    let lookups = 0;
+    const resolver = createPatResolver({
+      lookup: async hash => {
+        lookups++;
+        return hash === 'known' ? { status: 'found', record: known } : { status: 'not_found' };
+      },
+      workload: 'w',
+    });
+    expect(await resolver.resolve('known', request('k-1'), null)).toEqual({
+      status: 'found',
+      record: known,
+    });
+    for (let i = 0; i <= MAX_INSTANCE_ENTRIES; i++) {
+      await resolver.resolve(`miss-${i}`, request(`a-${i}`), null);
+    }
+    // The misses filled their own bound; the positive entry still answers without a lookup.
+    expect(await resolver.resolve('known', request('k-2'), null)).toEqual({
+      status: 'found',
+      record: known,
+    });
+    expect(lookups).toBe(MAX_INSTANCE_ENTRIES + 2);
+  });
+
   it('never tracks more addresses than its bound', async () => {
     const resolver = createPatResolver({
       lookup: async () => ({ status: 'not_found' }),

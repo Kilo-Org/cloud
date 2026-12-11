@@ -403,6 +403,7 @@ export async function canRouteToVercel(
 }
 
 function getConversationId(request: GatewayRequest): string | undefined {
+  if (request.kind === 'generate_content') return undefined;
   const id = request.kind === 'messages' ? request.body.session_id : request.body.prompt_cache_key;
   return typeof id === 'string' && id.length > 0 ? id : undefined;
 }
@@ -515,7 +516,8 @@ export function convertProviderOptions(
   const provider = requestToMutate.body.provider;
   const only = effectiveVercelOnlyProviders(provider, vercelInferenceProviders);
 
-  const serviceTier = requestToMutate.body.service_tier;
+  const serviceTier =
+    requestToMutate.kind === 'generate_content' ? undefined : requestToMutate.body.service_tier;
   return {
     gateway: {
       only,

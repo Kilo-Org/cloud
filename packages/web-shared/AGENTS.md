@@ -88,7 +88,11 @@ work, work after the upstream request starts, and exceptional paths may use it.
 - For other writes, defer with `after()` or forward them to `fra1` like
   `recordUsageInPrimaryRegion` does.
 - Redis (`lib/redis`) has its primary in `fra1` and a read replica in `sfo1`:
-  reads are local, but treat writes like database writes.
+  reads are local, but treat writes like database writes. The shared client uses
+  Read Your Writes, so after one of its writes a read waits for replication; reads
+  that tolerate staleness use `getReplicaReadRedisClient`. Per-session routing
+  memory (Auto Free stickiness, partner upstream errors) goes through
+  `ai-gateway/session-cache.ts`.
 - Where correctness needs the primary on a rare path (read-after-write, a row
   lock, or an optimistic write such as lazy credit expiry), comment why.
 - `readDb` falls back to the primary when `POSTGRES_REPLICA_US_URL` is unset, so

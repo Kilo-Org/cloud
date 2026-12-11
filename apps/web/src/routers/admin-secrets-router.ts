@@ -45,6 +45,7 @@ import {
   collectRequestActorSubs,
   type SecretRequestActors,
 } from '@/lib/admin-secrets/request-actors';
+import { MAX_DEV_EXPORT_FOLDERS } from '@/lib/admin-secrets/dotenv';
 
 /**
  * `/admin/secrets` BFF (Step 14). Thin proxy: staff admission (SSO, network allowlist,
@@ -465,22 +466,49 @@ export const adminSecretsRouter = createTRPCRouter({
 
   devExport: adminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_crud.dev_reveal'] } })
-    .input(z.strictObject({ folder: SecretFolderSchema }))
+    .input(
+      z.strictObject({
+        folders: z
+          .array(SecretFolderSchema)
+          .min(1)
+          .max(MAX_DEV_EXPORT_FOLDERS)
+          .refine(f => new Set(f).size === f.length, { message: 'folders must be unique' }),
+      })
+    )
     .mutation(async ({ input, ctx }) => {
-      const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_DEV_EXPORT_PATH, {
-        environment: 'dev',
-        folder: input.folder,
-      });
-      if (result.status !== 'ok') {
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
+      const results: SecretCrudResult[] = [];
+      for (let i = 0; i < input.folders.length; i += 4) {
+        const chunk = input.folders.slice(i, i + 4);
+        results.push(
+          ...(await Promise.all(
+            chunk.map(folder =>
+              call(ctx.utsBrowserSession, STS_SECRET_CRUD_DEV_EXPORT_PATH, {
+                environment: 'dev',
+                folder,
+              })
+            )
+          ))
+        );
       }
-      await recordAdminAction(ctx, {
-        action: 'secret_crud.dev_reveal',
-        target: { type: 'other', id: input.folder },
-        message: 'Exported dev secrets for one folder',
-        metadata: { folder: input.folder, count: result.entries?.length ?? 0 },
-      });
-      return { entries: result.entries ?? [] };
+      const folders: Array<{ folder: string; entries: Array<{ key: string; value: string }> }> = [];
+      for (const [index, result] of results.entries()) {
+        if (result.status !== 'ok') {
+          throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
+        }
+        folders.push({
+          folder: input.folders[index] ?? '',
+          entries: result.entries ?? [],
+        });
+      }
+      for (const { folder, entries } of folders) {
+        await recordAdminAction(ctx, {
+          action: 'secret_crud.dev_reveal',
+          target: { type: 'other', id: folder },
+          message: 'Exported dev secrets for one folder',
+          metadata: { folder, count: entries.length },
+        });
+      }
+      return { folders };
     }),
 
   devWrite: adminProcedure

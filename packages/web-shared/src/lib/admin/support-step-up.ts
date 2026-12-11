@@ -59,6 +59,7 @@ export const supportStepUpPort: SupportStepUpPort = {
       userId: params.userId,
       credential: params.credential ?? 'human_bearer',
       webSessionId: params.webSessionId ?? null,
+      utsPasskeyVerifiedAt: params.utsPasskeyVerifiedAt,
       actionClass: params.actionClass,
       target: { kind: 'organization', id: params.organizationId },
       enabled: true,

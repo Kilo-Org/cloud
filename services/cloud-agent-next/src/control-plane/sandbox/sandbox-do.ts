@@ -9926,6 +9926,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
       ...(frame.sandboxV1 ? { sandboxV1: true } : {}),
       ...(frame.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
+      ...(frame.gitFailureEvidence ? { gitFailureEvidence: true } : {}),
     });
     if (frame.processes !== undefined) {
       const reconciliation = reconcileSandboxProcesses(
@@ -10357,7 +10358,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 ? 'commit_read_timeout'
                 : 'workspace_snapshot_start_failed',
               current,
-              frame.reviewCheckout
+              frame.reviewCheckout,
+              undefined,
+              {
+                ...(frame.step === undefined ? {} : { step: frame.step }),
+                ...(frame.gitFailure === undefined ? {} : { gitFailure: frame.gitFailure }),
+              }
             );
             return;
           }
@@ -10369,7 +10375,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
           frame.subtype,
           current,
           frame.reviewCheckout,
-          frame.remoteBranchRefCount
+          frame.remoteBranchRefCount,
+          {
+            ...(frame.step === undefined ? {} : { step: frame.step }),
+            ...(frame.gitFailure === undefined ? {} : { gitFailure: frame.gitFailure }),
+          }
         );
         return;
       case 'session.events':

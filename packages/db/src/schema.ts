@@ -3103,7 +3103,6 @@ const hourlyUsageColumns = () => ({
   generation_time_ms_sum: bigint({ mode: 'number' }).notNull(),
   // NULL is usage without an account: anonymous `anon:` usage, or a user missing from
   // `kilocode_users`. User- and organization-scoped reads never match it; global reads count it.
-  // `auto_routing_usage_hourly` also nulls it when the user is erased.
   user_numeric_id: integer(),
   // NULL is personal usage.
   organization_numeric_id: integer(),
@@ -6141,63 +6140,7 @@ export const organization_recommendation_dismissals = pgTable(
 export type OrganizationRecommendationDismissal =
   typeof organization_recommendation_dismissals.$inferSelect;
 
-// Legacy, unpartitioned predecessor of `webhook_events_v2`. No code reads or
-// writes it any more; a follow-up migration drops it.
-export const webhook_events = pgTable(
-  'webhook_events',
-  {
-    id: idPrimaryKeyColumn,
-    owned_by_organization_id: uuid().references(() => organizations.id, {
-      onDelete: 'cascade',
-    }),
-    owned_by_user_id: text().references(() => kilocode_users.id, {
-      onDelete: 'cascade',
-    }),
-
-    // Platform (examples: 'github', 'gitlab', 'bitbucket')
-    platform: text().notNull(),
-
-    // Event type (examples: 'pull_request', 'push', 'installation', 'merge_request')
-    event_type: text().notNull(),
-
-    // Event action (examples: 'opened', 'synchronize', 'created', 'merged')
-    event_action: text(),
-
-    // Event data
-    payload: jsonb().notNull(),
-    headers: jsonb().notNull(),
-
-    // Processing status
-    processed: boolean().notNull().default(false),
-    processed_at: timestamp({ withTimezone: true, mode: 'string' }),
-    handlers_triggered: text().array().default([]).notNull(),
-    errors: jsonb(),
-
-    // Deduplication
-    event_signature: text().notNull(),
-
-    // Timestamp
-    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
-  },
-  table => [
-    unique('UQ_webhook_events_signature').on(table.event_signature),
-    index('IDX_webhook_events_owned_by_org_id').on(table.owned_by_organization_id),
-    index('IDX_webhook_events_owned_by_user_id').on(table.owned_by_user_id),
-    index('IDX_webhook_events_platform').on(table.platform),
-    index('IDX_webhook_events_event_type').on(table.event_type),
-    index('IDX_webhook_events_created_at').on(table.created_at),
-    check(
-      'webhook_events_owner_check',
-      sql`(
-        (${table.owned_by_user_id} IS NOT NULL AND ${table.owned_by_organization_id} IS NULL) OR
-        (${table.owned_by_user_id} IS NULL AND ${table.owned_by_organization_id} IS NOT NULL)
-      )`
-    ),
-  ]
-);
-
-// Replaced the unpartitioned `webhook_events`. Partitioned daily on created_at
-// in the migration; Drizzle cannot express it.
+// Partitioned daily on created_at in the migration; Drizzle cannot express it.
 // `apps/web/src/lib/integrations/db/webhook-event-partitions.ts` creates future
 // partitions and drops ones past retention.
 //
@@ -6654,7 +6597,6 @@ export const session_step_up_proofs = pgTable(
 export type SessionStepUpProof = typeof session_step_up_proofs.$inferSelect;
 export type NewSessionStepUpProof = typeof session_step_up_proofs.$inferInsert;
 
-export type WebhookEvent = typeof webhook_events.$inferSelect;
 export type WebhookEventV2 = typeof webhook_events_v2.$inferSelect;
 
 // ============ MODEL STATS ============

@@ -7,7 +7,12 @@ import { deniedAutoRoutingModelIdsForMember } from '@kilocode/web-shared/lib/ai-
 import { getConfiguredUnavailableModelIdSet } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import type { AutoRoutingPreviewResponse } from '@kilocode/auto-routing-contracts';
+import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import {
+  AutoRoutingPreviewComparisonsSchema,
+  AutoRoutingPreviewResponseSchema,
+  type AutoRoutingPreviewResponse,
+} from '@kilocode/auto-routing-contracts';
 import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { gatewayAccountRateLimitRejection } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
@@ -62,6 +67,7 @@ const getTable = jest.mocked(getCachedRoutingTable);
 const getAccount = jest.mocked(getBalanceAndOrgSettings);
 const getRedis = jest.mocked(getDeferredRedisClient);
 const orgFeatures = jest.mocked(getRuntimeOrganizationFeatures);
+const resolveModel = jest.mocked(resolveOpenRouterModelAlias);
 const exec = jest.fn();
 const expire = jest.fn(() => ({ exec }));
 const incr = jest.fn(() => ({ expire }));
@@ -94,12 +100,38 @@ const responseFixture = {
   },
   comparisonContext: {
     tableVersion: 'bench-v1',
+    minAccuracy: 0.8,
     eligibleCandidates: [
-      { model: 'fixture/prediction', variant: 'high' },
-      { model: 'fixture/alternative', variant: null },
+      { model: 'fixture/prediction', variant: 'high', accuracy: 0.8, avgCostUsd: 0.02 },
+      { model: 'fixture/alternative', variant: null, accuracy: 0.7, avgCostUsd: 0 },
     ],
+    currentModel: null,
   },
 } satisfies AutoRoutingPreviewResponse;
+
+const measuredCurrent = {
+  model: 'fixture/current',
+  variant: null,
+  accuracy: 0.9,
+  avgCostUsd: 0.04,
+} as const;
+
+/** A worker that returns its numbers for the current model the gateway sent, when it has them. */
+function workerMeasuring(...measured: { model: string; variant: string | null }[]) {
+  fetchPreview.mockImplementation(async payload => {
+    const sent = payload.currentModel;
+    const current = sent
+      ? (measured.find(pair => pair.model === sent.model && pair.variant === sent.variant) ?? null)
+      : null;
+    return {
+      ...responseFixture,
+      comparisonContext: {
+        ...responseFixture.comparisonContext,
+        currentModel: current && { ...measuredCurrent, ...current },
+      },
+    };
+  });
+}
 
 function request(
   body: unknown = { prompt: 'Write a test', profile: 'frontier' },
@@ -112,10 +144,11 @@ function request(
   });
 }
 
-function authorize(organizationId?: string) {
+function authorize(organizationId?: string, botId?: string) {
   auth.mockResolvedValue({
     user: { id: 'account-1' },
     organizationId,
+    botId,
     authFailedResponse: null,
   } as Awaited<ReturnType<typeof getGatewayUserFromAuth>>);
 }
@@ -132,6 +165,7 @@ beforeEach(() => {
   getAccount.mockResolvedValue({ balance: 10_000 });
   orgFeatures.mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
   getTable.mockResolvedValue(null);
+  resolveModel.mockImplementation(async id => id);
   getRedis.mockResolvedValue({ multi: () => ({ incr }) } as unknown as Awaited<
     ReturnType<typeof getDeferredRedisClient>
   >);
@@ -247,13 +281,238 @@ test('sends only the normalized draft and projects the public response', async (
       }),
     })
   );
-  const {
-    predictedVariant: _variant,
-    comparisonContext: _context,
-    ...publicPreview
-  } = responseFixture;
-  await expect(response.json()).resolves.toEqual(publicPreview);
+  const { comparisonContext: _context, ...publicPreview } = responseFixture;
+  await expect(response.json()).resolves.toEqual({
+    ...publicPreview,
+    comparisons: {
+      status: 'available',
+      tableVersion: 'bench-v1',
+      candidates: [
+        {
+          model: 'fixture/prediction',
+          variant: 'high',
+          avgCostUsdPerBenchmarkCase: 0.02,
+          taskFit: 'meets_threshold',
+          predicted: true,
+          current: false,
+        },
+        {
+          model: 'fixture/alternative',
+          variant: null,
+          avgCostUsdPerBenchmarkCase: 0,
+          taskFit: 'below_threshold',
+          predicted: false,
+          current: false,
+        },
+      ],
+    },
+  });
+  expect(fetchPreview).toHaveBeenCalledWith(
+    expect.not.objectContaining({ currentModel: expect.anything() })
+  );
 });
+
+test('returns worker benchmark numbers only for allowed pairs and a verified current model', async () => {
+  authorize(organizationId);
+  getTable.mockResolvedValue(policyTable);
+  workerMeasuring({ model: 'fixture/current', variant: null });
+  deniedForMember.mockImplementation(async ({ modelIds }) =>
+    modelIds.filter(model => model === 'fixture/alternative')
+  );
+  resolveModel.mockImplementation(async id =>
+    id === '~fixture/current-latest' ? 'fixture/current' : id
+  );
+
+  const response = await handleAutoRoutingPreview(
+    request({
+      prompt: 'Write a test',
+      profile: 'frontier',
+      currentModel: { model: '~Fixture/Current-Latest', variant: null },
+    })
+  );
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.comparisons).toEqual({
+    status: 'available',
+    tableVersion: 'bench-v1',
+    candidates: [
+      {
+        model: 'fixture/prediction',
+        variant: 'high',
+        avgCostUsdPerBenchmarkCase: 0.02,
+        taskFit: 'meets_threshold',
+        predicted: true,
+        current: false,
+      },
+      {
+        model: 'fixture/current',
+        variant: null,
+        avgCostUsdPerBenchmarkCase: 0.04,
+        taskFit: 'meets_threshold',
+        predicted: false,
+        current: true,
+      },
+    ],
+  });
+  expect(AutoRoutingPreviewComparisonsSchema.parse(body.comparisons)).toEqual(body.comparisons);
+  expect(body).not.toHaveProperty('comparisonContext');
+  expect(body.predictedVariant).toBe('high');
+  expect(body).not.toHaveProperty('recommendation');
+  expect(fetchPreview).toHaveBeenCalledWith(
+    expect.objectContaining({ currentModel: { model: 'fixture/current', variant: null } })
+  );
+  expect(deniedForMember).toHaveBeenCalledWith({
+    userId: 'account-1',
+    organizationId,
+    organizationBot: false,
+    apiKind: 'chat_completions',
+    modelIds: ['~fixture/current-latest', 'fixture/current'],
+  });
+  expect(resolveModel.mock.calls.filter(([id]) => id === '~fixture/current-latest')).toHaveLength(
+    1
+  );
+});
+
+test('requires an explicit current-model variant', async () => {
+  const response = await handleAutoRoutingPreview(
+    request({ prompt: 'Write a test', profile: 'frontier', currentModel: { model: 'a/b' } })
+  );
+  expect(response.status).toBe(400);
+  expect(fetchPreview).not.toHaveBeenCalled();
+});
+
+test('does not send or mark a current model denied in the caller organization', async () => {
+  authorize(organizationId);
+  getTable.mockResolvedValue(policyTable);
+  workerMeasuring({ model: 'fixture/current', variant: null });
+  deniedForMember.mockImplementation(async ({ modelIds }) =>
+    modelIds.filter(model => model === 'fixture/current')
+  );
+  resolveModel.mockImplementation(async id =>
+    id === '~fixture/current-latest' ? 'fixture/current' : id
+  );
+
+  const response = await handleAutoRoutingPreview(
+    request({
+      prompt: 'Write a test',
+      profile: 'frontier',
+      currentModel: { model: '~fixture/current-latest', variant: null },
+    })
+  );
+  const body = await response.json();
+  expect(fetchPreview).toHaveBeenCalledWith(
+    expect.not.objectContaining({ currentModel: expect.anything() })
+  );
+  expect(body.comparisons.candidates.map(({ model }: { model: string }) => model)).toEqual([
+    'fixture/prediction',
+    'fixture/alternative',
+  ]);
+  expect(body.comparisons.candidates[1]).toMatchObject({
+    avgCostUsdPerBenchmarkCase: 0,
+    current: false,
+  });
+});
+
+test('reports no_comparison_context and keeps the prediction for a worker without context', async () => {
+  const { comparisonContext: _context, ...legacy } = responseFixture;
+  fetchPreview.mockResolvedValueOnce(legacy);
+  const response = await handleAutoRoutingPreview(request());
+  await expect(response.json()).resolves.toMatchObject({
+    model: 'fixture/prediction',
+    comparisons: { status: 'unavailable', reason: 'no_comparison_context' },
+  });
+});
+
+test('reports no_benchmark_numbers for a worker context without numbers', async () => {
+  const context = AutoRoutingPreviewResponseSchema.shape.comparisonContext.parse({
+    tableVersion: 'bench-v1',
+    eligibleCandidates: [{ model: 'fixture/prediction', variant: 'high' }],
+  });
+  fetchPreview.mockResolvedValueOnce({ ...responseFixture, comparisonContext: context });
+  const response = await handleAutoRoutingPreview(request());
+  await expect(response.json()).resolves.toEqual({
+    model: 'fixture/prediction',
+    predictedVariant: 'high',
+    taskType: 'implementation',
+    subtaskType: 'feature_development',
+    classifierAttributes: responseFixture.classifierAttributes,
+    comparisons: { status: 'unavailable', reason: 'no_benchmark_numbers' },
+  });
+});
+
+test('uses the organization bot principal and policy for current-model comparisons', async () => {
+  authorize(organizationId, 'organization-bot-key');
+  getTable.mockResolvedValue(policyTable);
+  workerMeasuring({ model: 'fixture/current', variant: null });
+
+  const response = await handleAutoRoutingPreview(
+    request({
+      prompt: 'Write a test',
+      profile: 'frontier',
+      currentModel: { model: 'fixture/current', variant: null },
+    })
+  );
+  expect(response.status).toBe(200);
+  expect(fetchPreview).toHaveBeenCalledWith(
+    expect.objectContaining({
+      userId: `org-bot-key:${organizationId}`,
+      organizationId,
+    })
+  );
+  expect(getAccount).toHaveBeenCalledWith(
+    organizationId,
+    { id: 'account-1' },
+    expect.anything(),
+    undefined,
+    true
+  );
+  expect(deniedForMember).toHaveBeenCalledWith({
+    userId: `org-bot-key:${organizationId}`,
+    organizationId,
+    organizationBot: true,
+    apiKind: 'chat_completions',
+    modelIds: ['fixture/current'],
+  });
+  expect((await response.json()).comparisons.candidates).toContainEqual(
+    expect.objectContaining({ model: 'fixture/current', current: true })
+  );
+});
+
+test.each(['alias', 'policy'] as const)(
+  'keeps the preview when current-model %s lookup fails',
+  async failure => {
+    authorize(organizationId);
+    getTable.mockResolvedValue(policyTable);
+    workerMeasuring({ model: 'fixture/current', variant: null });
+    if (failure === 'alias') {
+      resolveModel.mockImplementation(async id => {
+        if (id === 'fixture/current') throw new Error('private details');
+        return id;
+      });
+    } else {
+      deniedForMember.mockImplementation(async ({ modelIds }) => {
+        if (modelIds.includes('fixture/current')) throw new Error('private details');
+        return [];
+      });
+    }
+    const response = await handleAutoRoutingPreview(
+      request({
+        prompt: 'Write a test',
+        profile: 'frontier',
+        currentModel: { model: 'fixture/current', variant: null },
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(fetchPreview).toHaveBeenCalledWith(
+      expect.not.objectContaining({ currentModel: expect.anything() })
+    );
+    const body = await response.json();
+    expect(body.model).toBe('fixture/prediction');
+    expect(
+      body.comparisons.candidates.every((candidate: { current: boolean }) => !candidate.current)
+    ).toBe(true);
+  }
+);
 
 test.each([{ disable_openrouter: true }, { data_region: 'eu' }] as const)(
   'rejects the classifier transport under org settings %o before worker or paid work',
@@ -300,11 +559,11 @@ test('applies the org policy before selection and rechecks returned pairs for ta
   });
   expect(result).toMatchObject({
     kind: 'ok',
-    preview: { model: null, taskType: 'implementation' },
-    predictedModel: null,
-    comparisonContext: {
+    preview: { model: null, predictedVariant: null, taskType: 'implementation' },
+    comparisons: {
+      status: 'available',
       tableVersion: 'bench-v1',
-      eligibleCandidates: [{ model: 'fixture/alternative', variant: null }],
+      candidates: [{ model: 'fixture/alternative', variant: null, predicted: false }],
     },
   });
 });
@@ -320,8 +579,61 @@ test('keeps an authorized prediction when only comparison policy fails', async (
   const response = await handleAutoRoutingPreview(request());
 
   expect(response.status).toBe(200);
-  await expect(response.json()).resolves.toMatchObject({ model: 'fixture/prediction' });
+  await expect(response.json()).resolves.toMatchObject({
+    model: 'fixture/prediction',
+    comparisons: { status: 'unavailable', reason: 'policy_check_failed' },
+  });
   expect(fetchPreview).toHaveBeenCalledTimes(1);
+});
+
+test('evaluates each model policy once per request and again for the next request', async () => {
+  authorize(organizationId);
+  getTable.mockResolvedValue(policyTable);
+  const preview = () =>
+    handleAutoRoutingPreview(
+      request({
+        prompt: 'Write a test',
+        profile: 'frontier',
+        currentModel: { model: 'fixture/alternative', variant: null },
+      })
+    );
+
+  const body = await (await preview()).json();
+  expect(body.comparisons.candidates).toContainEqual(
+    expect.objectContaining({ model: 'fixture/alternative', current: true })
+  );
+  expect(deniedForMember.mock.calls.map(([{ modelIds }]) => modelIds).sort()).toEqual([
+    ['fixture/alternative'],
+    ['fixture/blocked'],
+    ['fixture/prediction'],
+  ]);
+  expect(resolveModel.mock.calls.map(([id]) => id).sort()).toEqual([
+    'fixture/alternative',
+    'fixture/blocked',
+    'fixture/prediction',
+  ]);
+
+  await preview();
+  expect(deniedForMember).toHaveBeenCalledTimes(6);
+});
+
+test('retries a model policy check that failed earlier in the request', async () => {
+  authorize(organizationId);
+  getTable.mockResolvedValue(policyTable);
+  deniedForMember.mockImplementation(async ({ modelIds }) => {
+    if (modelIds.includes('fixture/alternative') && deniedForMember.mock.calls.length === 3) {
+      throw new Error('comparison policy unavailable');
+    }
+    return modelIds.filter(model => model === 'fixture/alternative');
+  });
+
+  const result = await prepareAutoRoutingPreview(request());
+  if (result.kind !== 'ok') throw new Error('expected a preview');
+  expect(result.comparisons).toEqual({ status: 'unavailable', reason: 'policy_check_failed' });
+  await expect(result.deniedModels(['fixture/alternative'])).resolves.toEqual(
+    new Set(['fixture/alternative'])
+  );
+  expect(deniedForMember).toHaveBeenCalledTimes(4);
 });
 
 test('fails closed when the predicted model policy cannot be checked', async () => {
@@ -341,6 +653,7 @@ test('keeps classification without a pick and returns unavailable for a missing 
     .mockResolvedValueOnce(null);
   await expect((await handleAutoRoutingPreview(request())).json()).resolves.toMatchObject({
     model: null,
+    predictedVariant: null,
     taskType: 'implementation',
   });
   expect((await handleAutoRoutingPreview(request())).status).toBe(503);
@@ -358,12 +671,36 @@ test('excludes operator-configured unavailable models from personal previews', a
   );
   expect(result).toMatchObject({
     kind: 'ok',
-    preview: { model: null, taskType: 'implementation' },
-    predictedModel: null,
-    comparisonContext: {
-      eligibleCandidates: [{ model: 'fixture/alternative', variant: null }],
+    preview: { model: null, predictedVariant: null, taskType: 'implementation' },
+    comparisons: {
+      status: 'available',
+      candidates: [{ model: 'fixture/alternative', variant: null, predicted: false }],
     },
   });
+});
+
+test('memoizes personal unavailable-model verdicts per request and retries a failed check', async () => {
+  getUnavailable.mockResolvedValue(new Set(['fixture/current']));
+
+  const result = await prepareAutoRoutingPreview(request());
+  if (result.kind !== 'ok') throw new Error('expected a preview');
+  const calls = getUnavailable.mock.calls.length;
+
+  await expect(result.deniedModels(['fixture/prediction'])).resolves.toEqual(new Set());
+  expect(getUnavailable).toHaveBeenCalledTimes(calls);
+  await expect(result.deniedModels(['fixture/current', 'fixture/prediction'])).resolves.toEqual(
+    new Set(['fixture/current'])
+  );
+  await expect(result.deniedModels(['fixture/current'])).resolves.toEqual(
+    new Set(['fixture/current'])
+  );
+  expect(getUnavailable).toHaveBeenCalledTimes(calls + 1);
+
+  getUnavailable.mockRejectedValueOnce(new Error('unavailable list down'));
+  await expect(result.deniedModels(['fixture/other'])).rejects.toThrow('unavailable list down');
+  await expect(result.deniedModels(['fixture/other'])).resolves.toEqual(new Set());
+  expect(getUnavailable).toHaveBeenCalledTimes(calls + 3);
+  expect(deniedForMember).not.toHaveBeenCalled();
 });
 
 test('passes chat_completions apiKind to org policy checks during preview', async () => {

@@ -134,10 +134,10 @@ public.
 - **Upstream reads.** Concurrent HTTPS misses for the head or the same list hash share one fill
   per isolate. The Worker briefly reuses fresh heads and verified lists while the shared cache
   updates, but a new request does not reuse an earlier failure or missing-list answer. An additional
-  approximate production limit targets 40 fills per 10 seconds per location, shared across the head
-  and all hashes. An exhausted or unavailable fill limiter returns 503 with `Retry-After: 10`;
-  it does not affect cache hits, public JWKS, or RPC. The HTTPS verifier uses a valid numeric
-  `Retry-After` on 429 or 503, bounded to 1–60 seconds.
+  approximate production limit targets 40 fills per 10 seconds per location, keyed per verified
+  workload and route (`${workload}:${route}`). An exhausted or unavailable fill limiter returns 503
+  with `Retry-After: 10`; it does not affect cache hits, public JWKS, or RPC. The HTTPS verifier
+  uses a valid numeric `Retry-After` on 429 or 503, bounded to 1–60 seconds.
 - **Caching.** Every answer is `private`, so no shared cache keeps one:
   - head: `no-cache`, a weak `ETag` `W/"<iat>-<list hash>"` and `Kilo-Feed-Head-Age` (seconds
     since the head's `iat`); an `If-None-Match` that matches answers 304 with no body.

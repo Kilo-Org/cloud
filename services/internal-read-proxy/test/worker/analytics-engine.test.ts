@@ -72,7 +72,7 @@ async function post(
       },
       body: JSON.stringify(body),
     }),
-    { ...env, STS: secret },
+    { ...env, STS: secret, IRP_STAFF_ACCOUNT_IDS: subject },
     ctx,
     { authDeps: () => fakeAuthDeps({}, subject), fetch: fetchImpl }
   );
@@ -384,7 +384,7 @@ describe('Analytics Engine data plane', () => {
   it('scans nested queries without mistaking quoted keywords, escapes, or expression commas for syntax', async () => {
     const sql = String.raw`SELECT count() AS n FROM (
       SELECT blob1 AS "format", blob2 FROM "o11y_session_metrics"
-      WHERE blob1 IN ('it\'s JOIN ; --', 'it''s FORMAT /* */')
+      WHERE blob1 IN ('it''s JOIN ; --', 'it''s FORMAT /* */')
     ) AS src GROUP BY "format", blob2`;
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({ meta: [{ name: 'n', type: 'UInt64' }], data: [] })
@@ -534,5 +534,15 @@ describe('Analytics Engine data plane', () => {
     const result = await query({ sql: VALID_SQL }, fetchImpl);
     expect(result.status).toBe(413);
     expect(result.body).toEqual({ status: 'response_too_large' });
+  });
+
+  it('rejects backslash escapes inside quoted tokens in Analytics Engine SQL', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const result = await query(
+      { sql: "SELECT blob1 FROM o11y_api_metrics WHERE blob1 = 'a\\''" },
+      fetchImpl
+    );
+    expect(result.status).toBe(400);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

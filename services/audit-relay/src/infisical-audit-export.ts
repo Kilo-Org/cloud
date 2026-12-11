@@ -49,8 +49,9 @@ import { secretsFor } from './secrets';
  * retried on the next cron), and every R2, Axiom and checkpoint operation is
  * inside that deadline.
  *
- * Before the read-only token is provisioned the exporter logs one
- * `infisical_audit.export_skipped` line and does nothing.
+ * Before the read-only token is provisioned (no anchor recorded) the exporter
+ * logs one `infisical_audit.export_skipped` line and does nothing; once either
+ * stream is anchored, a missing or empty token fails the run visibly.
  */
 
 const MAX_HOURS_PER_RUN = 24;
@@ -59,7 +60,10 @@ const MAX_DAYS_PER_RUN = 7;
 const MAX_ARCHIVE_COMPRESSED_BYTES = 8 * 1024 * 1024;
 const MAX_ARCHIVE_EXPANDED_BYTES = 32 * 1024 * 1024;
 const MAX_DIGEST_HISTORY = 200;
-/** The oldest hourly window may defer twice; the third attempt fails visibly. */
+/**
+ * The oldest window may defer twice without progress; the third attempt records it as a gap (a
+ * pending hourly replay, already archived, fails visibly instead).
+ */
 const MAX_HOURLY_DEFERRALS = 2;
 /** Each gap stream stops scanning rather than evicting an unresolved gap. */
 const MAX_GAPS = 200;
@@ -215,11 +219,9 @@ async function postAxiom(
       batch,
       http
     );
+    if (ingest.kind === 'payload_rejected') throw new InfisicalAuditFetchError('rejected');
     if (ingest.kind !== 'ok') {
-      const detail =
-        ingest.kind === 'refused' || ingest.kind === 'payload_rejected'
-          ? `http_${ingest.status}`
-          : ingest.detail;
+      const detail = ingest.kind === 'refused' ? `http_${ingest.status}` : ingest.detail;
       throw new Error(`axiom_${ingest.kind}:${detail}`);
     }
   }
@@ -231,10 +233,16 @@ async function postAxiom(
   return 'ok';
 }
 
-/** Reads one accepted part by its exact key. */
+/**
+ * Reads one accepted part by its exact key. `digest` must match the stored JSONL bytes exactly as
+ * read, so the rows replayed are the rows the checkpoint authenticated; a mismatch throws
+ * `mismatch`.
+ */
 async function readArchivedPart(
   env: Env,
   key: string,
+  digest: string,
+  mismatch: string,
   budget: FetchBudget
 ): Promise<SanitizedInfisicalAuditLog[]> {
   assertDeadline(budget);
@@ -246,6 +254,7 @@ async function readArchivedPart(
     MAX_ARCHIVE_EXPANDED_BYTES
   );
   if (text === null) throw new Error('daily_part_corrupt');
+  if ((await sha256Hex(new TextEncoder().encode(text))) !== digest) throw new Error(mismatch);
   return parseInfisicalJsonl(text);
 }
 
@@ -274,10 +283,13 @@ async function ensureDailyPart(
   assertDeadline(budget);
   if (recorded !== undefined) {
     if (!recorded.posted) {
-      const logs = await readArchivedPart(env, recorded.key, budget);
-      if ((await digestOf(logs)) !== recorded.digest) {
-        throw new Error('daily_part_digest_mismatch');
-      }
+      const logs = await readArchivedPart(
+        env,
+        recorded.key,
+        recorded.digest,
+        'daily_part_digest_mismatch',
+        budget
+      );
       await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget);
       recorded.posted = true;
       await registry.writeInfisicalAuditCursor(cursor);
@@ -320,8 +332,10 @@ async function ensureDailyPart(
         throw error;
       }
       if (!isPermanentWindowFailure(error)) throw error;
+      delete progress.hours[label];
       sliceProgress = { hourStart: hourIso, slices: {}, gaps: [] };
       hourSlices[label] = sliceProgress;
+      await registry.writeInfisicalAuditCursor(cursor);
     }
   }
   if (sliceProgress === undefined) throw new Error('daily_slice_progress_missing');
@@ -491,9 +505,16 @@ function logFailure(window: string, from: Date, error: unknown): void {
   );
 }
 
-/** A window that can never be exported: size at the floor, or an archive cap. */
+/**
+ * A window that can never be exported: size at the floor or an archive cap, a row that fails
+ * validation, or events Axiom rejects. Each becomes a durable gap instead of blocking later
+ * windows.
+ */
 function isPermanentWindowFailure(error: unknown): boolean {
-  return error instanceof InfisicalAuditFetchError && error.stage === 'size';
+  return (
+    error instanceof InfisicalAuditFetchError &&
+    (error.stage === 'size' || error.stage === 'validation' || error.stage === 'rejected')
+  );
 }
 
 /** Durable gap list: deduplicated and NEVER evicted or auto-cleared. */
@@ -622,16 +643,30 @@ async function fetchSlicedHour(
     const recorded = progress.slices[label];
     if (recorded !== undefined) {
       if (!recorded.posted) {
-        const logs = await readArchivedPart(env, recorded.key, budget);
-        if ((await digestOf(logs)) !== recorded.digest) {
-          throw new Error('hourly_slice_digest_mismatch');
+        try {
+          const logs = await readArchivedPart(
+            env,
+            recorded.key,
+            recorded.digest,
+            'hourly_slice_digest_mismatch',
+            budget
+          );
+          if (
+            (await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget)) ===
+            'ok'
+          )
+            axiom = 'ok';
+          recorded.posted = true;
+          await checkpoint(true);
+        } catch (error) {
+          if (!isPermanentWindowFailure(error)) throw error;
+          if (gapWindow === 'hourly' && hourlyGapCapacityReached(cursor, progress.hourStart))
+            throw error;
+          progress.gaps = addGap(progress.gaps, sliceIso);
+          recorded.posted = true;
+          logGap(gapWindow, sliceStart, error);
+          await checkpoint(true);
         }
-        if (
-          (await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget)) === 'ok'
-        )
-          axiom = 'ok';
-        recorded.posted = true;
-        await checkpoint(true);
       }
       continue;
     }
@@ -671,12 +706,22 @@ async function fetchSlicedHour(
     bytes += fetched.bytes;
     progress.slices[label] = entry;
     await checkpoint(true);
-    if (
-      (await postAxiom(env, entry.key, entry.digest, fetched.logs, cursor, http, budget)) === 'ok'
-    )
-      axiom = 'ok';
-    entry.posted = true;
-    await checkpoint(true);
+    try {
+      if (
+        (await postAxiom(env, entry.key, entry.digest, fetched.logs, cursor, http, budget)) === 'ok'
+      )
+        axiom = 'ok';
+      entry.posted = true;
+      await checkpoint(true);
+    } catch (error) {
+      if (!isPermanentWindowFailure(error)) throw error;
+      if (gapWindow === 'hourly' && hourlyGapCapacityReached(cursor, progress.hourStart))
+        throw error;
+      progress.gaps = addGap(progress.gaps, sliceIso);
+      entry.posted = true;
+      logGap(gapWindow, sliceStart, error);
+      await checkpoint(true);
+    }
   }
   const entries = Object.entries(progress.slices)
     .sort(([left], [right]) => left.localeCompare(right))
@@ -814,29 +859,51 @@ async function deliverHour(
     return await deliverHourWhole(env, token, baseUrl, hour, cursor, http, budget);
   } catch (error) {
     if (isBudget(error)) {
+      cursor.pendingHourly = null;
       cursor.hourlyProgress = { hourStart: hour.toISOString(), slices: {}, gaps: [] };
       await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
       throw error;
     }
     if (isPermanentWindowFailure(error)) {
+      cursor.pendingHourly = null;
+      await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
       return deliverHourSliced(env, token, baseUrl, hour, cursor, http, budget);
     }
     throw error;
   }
 }
 
+/** The read-only Infisical token, or why there is none to use. */
+async function readExportToken(
+  env: Env
+): Promise<{ token: string } | { missing: 'missing' | 'empty' }> {
+  let token: string;
+  try {
+    token = await secretsFor(env).get(INFISICAL_AUDIT_TOKEN_SECRET);
+  } catch (error) {
+    if (error instanceof SecretUnavailableError && error.reason === 'missing') {
+      return { missing: 'missing' };
+    }
+    throw error;
+  }
+  return token.trim() === '' ? { missing: 'empty' } : { token };
+}
+
 /**
  * One scheduled run. `now` and `http` are injected for tests; production passes
- * neither. A missing token or a disabled flag returns `skipped`; an STS failure
- * throws; a budget exhaustion defers the remaining windows to the next cron.
+ * neither. A disabled flag, or a missing token before either stream is anchored,
+ * returns `skipped`; a token lost after activation fails; an STS failure throws;
+ * a budget exhaustion defers the remaining windows to the next cron.
  *
  * Two independent streams, each with a delivered boundary and a scan boundary:
  * `hourlyThrough`/`dailyThrough` only ever cross a window whose R2 write and
  * Axiom receipt both succeeded and which is not in that stream's gap list.
  * `hourlyScannedThrough`/`dailyScannedThrough` may pass a gap, so later healthy
- * windows still export. A size/archive-cap gap is a permanent operator-attention
- * record: it is never auto-retried or auto-cleared, and the delivered boundary
- * stays pinned before it.
+ * windows still export. A permanent failure (size or archive cap, a row that
+ * fails validation, events Axiom rejects) and a window still out of budget after
+ * its deferrals are gaps: permanent operator-attention records that are never
+ * auto-retried or auto-cleared, with the delivered boundary pinned before them
+ * and every later run `incomplete`.
  */
 export async function runInfisicalAuditExport(
   env: Env,
@@ -847,23 +914,22 @@ export async function runInfisicalAuditExport(
     return { status: 'skipped', reason: 'disabled' };
   }
 
-  let token: string;
-  try {
-    token = await secretsFor(env).get(INFISICAL_AUDIT_TOKEN_SECRET);
-  } catch (error) {
-    if (error instanceof SecretUnavailableError && error.reason === 'missing') {
-      console.log(JSON.stringify({ event: 'infisical_audit.export_skipped', reason: 'missing' }));
-      return { status: 'skipped', reason: 'missing' };
-    }
-    throw error;
-  }
-  if (token.trim() === '') {
-    console.log(JSON.stringify({ event: 'infisical_audit.export_skipped', reason: 'empty' }));
-    return { status: 'skipped', reason: 'empty' };
-  }
-
+  const secret = await readExportToken(env);
   const registry = getRegistryDOStub(env);
   const cursor = await registry.readInfisicalAuditCursor();
+  if ('missing' in secret) {
+    // An anchored exporter that loses its token must alert, never stop silently.
+    if (cursor.hourlyAnchor !== null || cursor.dailyAnchor !== null) {
+      const detail = `token_${secret.missing}`;
+      console.error(JSON.stringify({ event: 'infisical_audit.export_failed', error: detail }));
+      return { status: 'failed', detail };
+    }
+    console.log(
+      JSON.stringify({ event: 'infisical_audit.export_skipped', reason: secret.missing })
+    );
+    return { status: 'skipped', reason: secret.missing };
+  }
+  const token = secret.token;
   if (
     cursor.dailyProgress !== null &&
     hasDailyProgressGap(cursor.dailyProgress) &&
@@ -901,16 +967,41 @@ export async function runInfisicalAuditExport(
     );
   };
 
+  /**
+   * Records `hour` as a durable hourly gap and moves the scan past it, dropping any progress or
+   * pending delivery of that hour (its archived objects stay as evidence). False when the gap
+   * list is full: nothing changes and the stream stops.
+   */
+  const gapHour = (hour: Date, error: unknown): boolean => {
+    const hourIso = hour.toISOString();
+    logGap('hourly', hour, error);
+    if (hourlyGapCapacityReached(cursor, hourIso)) {
+      console.error(
+        JSON.stringify({ event: 'infisical_audit.gap_capacity_reached', window: 'hourly' })
+      );
+      return false;
+    }
+    cursor.hourlyGaps = addGap(cursor.hourlyGaps, hourIso);
+    cursor.hourlyScannedThrough = maxIso(cursor.hourlyScannedThrough, hourIso);
+    cursor.hourlyDeferredAttempts = 0;
+    if (cursor.hourlyProgress?.hourStart === hourIso) cursor.hourlyProgress = null;
+    if (cursor.pendingHourly?.hourStart === hourIso) cursor.pendingHourly = null;
+    return true;
+  };
+
   let hourlyBlocked = false;
   // Resume a written-but-unconfirmed hourly object from its exact R2 key.
   if (cursor.pendingHourly !== null) {
     const pending = cursor.pendingHourly;
     const pendingStart = new Date(pending.hourStart);
     try {
-      const logs = await readArchivedPart(env, pending.key, hourlyBudget);
-      if ((await digestOf(logs)) !== pending.digest) {
-        throw new Error('hourly_pending_digest_mismatch');
-      }
+      const logs = await readArchivedPart(
+        env,
+        pending.key,
+        pending.digest,
+        'hourly_pending_digest_mismatch',
+        hourlyBudget
+      );
       const axiom = await postAxiom(
         env,
         pending.key,
@@ -934,9 +1025,23 @@ export async function runInfisicalAuditExport(
       await registry.writeInfisicalAuditCursor(cursor);
     } catch (error) {
       logFailure('hourly', pendingStart, error);
-      if (isBudget(error)) deferred = true;
-      else failure = infisicalExportErrorDetail(error);
-      hourlyBlocked = true;
+      if (isPermanentWindowFailure(error)) {
+        if (gapHour(pendingStart, error)) await registry.writeInfisicalAuditCursor(cursor);
+        else hourlyBlocked = true;
+      } else if (isBudget(error)) {
+        // A replay that never finishes counts toward the same bound as a new hour's deferrals.
+        cursor.hourlyDeferredAttempts += 1;
+        await registry.writeInfisicalAuditCursor(cursor);
+        if (cursor.hourlyDeferredAttempts > MAX_HOURLY_DEFERRALS) {
+          failure = 'hourly_budget_exhausted';
+        } else {
+          deferred = true;
+        }
+        hourlyBlocked = true;
+      } else {
+        failure = infisicalExportErrorDetail(error);
+        hourlyBlocked = true;
+      }
     }
   }
 
@@ -960,29 +1065,21 @@ export async function runInfisicalAuditExport(
     } catch (error) {
       logFailure('hourly', nextHour, error);
       if (isPermanentWindowFailure(error)) {
-        if (hourlyGapCapacityReached(cursor, hourIso)) {
-          logGap('hourly', nextHour, error);
-          console.error(
-            JSON.stringify({ event: 'infisical_audit.gap_capacity_reached', window: 'hourly' })
-          );
-          break;
-        }
-        cursor.hourlyGaps = addGap(cursor.hourlyGaps, hourIso);
-        logGap('hourly', nextHour, error);
-        cursor.hourlyScannedThrough = maxIso(cursor.hourlyScannedThrough, hourIso);
-        cursor.hourlyDeferredAttempts = 0;
+        if (!gapHour(nextHour, error)) break;
         await registry.writeInfisicalAuditCursor(cursor);
         nextHour = windowEnd;
         continue;
       }
       if (isBudget(error)) {
         cursor.hourlyDeferredAttempts += 1;
-        await registry.writeInfisicalAuditCursor(cursor);
-        if (cursor.hourlyDeferredAttempts > MAX_HOURLY_DEFERRALS) {
+        // An hour still out of budget after its deferrals becomes a gap, so later hours export
+        // on the next run; a full gap list fails the run instead.
+        if (cursor.hourlyDeferredAttempts > MAX_HOURLY_DEFERRALS && !gapHour(nextHour, error)) {
           failure = 'hourly_budget_exhausted';
         } else {
           deferred = true;
         }
+        await registry.writeInfisicalAuditCursor(cursor);
         break;
       }
       failure = infisicalExportErrorDetail(error);
@@ -1016,6 +1113,17 @@ export async function runInfisicalAuditExport(
     return signature;
   };
 
+  /**
+   * Records one hour of the day in progress as a durable gap, dropping any part recorded for it
+   * (its archived objects stay as evidence), and pins daily delivery before the day.
+   */
+  const gapDailyHour = (progress: DailyProgress, hour: Date, error: unknown): void => {
+    delete progress.hours[hourLabel(hour)];
+    progress.gaps = addGap(progress.gaps, hour.toISOString());
+    rollbackDailyThrough(cursor, progress.day);
+    logGap('daily', hour, error);
+  };
+
   let nextDay =
     cursor.dailyProgress !== null ? new Date(cursor.dailyProgress.day) : normalDailyStart();
   while (!dailyDeferred && days < MAX_DAYS_PER_RUN) {
@@ -1023,6 +1131,8 @@ export async function runInfisicalAuditExport(
     const dayEnd = addUtcDays(nextDay, 1);
     const dayIso = nextDay.toISOString();
     const daySignatureBefore = dailySignature();
+    /** The hour a budget stop interrupted; null once every hour of the day is settled. */
+    let stalledHour: Date | null = null;
     try {
       let progress: DailyProgress | null = cursor.dailyProgress;
       if (progress === null || progress.day !== dayIso) {
@@ -1037,6 +1147,7 @@ export async function runInfisicalAuditExport(
       const activeProgress: DailyProgress = progress;
       for (let at = nextDay.getTime(); at < dayEnd.getTime(); at += 60 * 60 * 1000) {
         const hour = new Date(at);
+        stalledHour = hour;
         try {
           await ensureDailyPart(
             env,
@@ -1051,12 +1162,11 @@ export async function runInfisicalAuditExport(
           );
         } catch (error) {
           if (!isPermanentWindowFailure(error)) throw error;
-          activeProgress.gaps = addGap(activeProgress.gaps, hour.toISOString());
-          rollbackDailyThrough(cursor, dayIso);
-          logGap('daily', hour, error);
+          gapDailyHour(activeProgress, hour, error);
           await registry.writeInfisicalAuditCursor(cursor);
         }
       }
+      stalledHour = null;
       const finished = await finishDay(env, nextDay, cursor, dailyBudget);
       if (logDaily(nextDay, finished)) incomplete = true;
       if (finished.capacityReached) break;
@@ -1065,17 +1175,21 @@ export async function runInfisicalAuditExport(
     } catch (error) {
       logFailure('daily', nextDay, error);
       if (isBudget(error)) {
-        // Bound no-progress deferrals like the hourly stream: a day whose checkpoints
-        // advanced (parts or slices) defers cleanly; one that made no progress at all
-        // fails visibly past the bound so the cron alert fires instead of stalling forever.
+        // Bound no-progress deferrals like the hourly stream: a day whose checkpoints advanced
+        // (parts or slices) defers cleanly; past the bound the stalled hour becomes a gap, so
+        // the rest of the day and later days export while every run stays incomplete.
         cursor.dailyDeferredAttempts =
           dailySignature() > daySignatureBefore ? 0 : (cursor.dailyDeferredAttempts ?? 0) + 1;
-        await registry.writeInfisicalAuditCursor(cursor);
-        if ((cursor.dailyDeferredAttempts ?? 0) > MAX_HOURLY_DEFERRALS) {
-          failure = 'daily_budget_exhausted';
-        } else {
+        if ((cursor.dailyDeferredAttempts ?? 0) <= MAX_HOURLY_DEFERRALS) {
           dailyDeferred = true;
+        } else if (stalledHour !== null && cursor.dailyProgress?.day === dayIso) {
+          gapDailyHour(cursor.dailyProgress, stalledHour, error);
+          cursor.dailyDeferredAttempts = 0;
+          dailyDeferred = true;
+        } else {
+          failure = 'daily_budget_exhausted';
         }
+        await registry.writeInfisicalAuditCursor(cursor);
         break;
       }
       failure = failure ?? infisicalExportErrorDetail(error);

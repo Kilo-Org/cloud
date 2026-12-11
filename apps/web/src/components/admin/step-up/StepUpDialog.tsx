@@ -22,6 +22,11 @@ import {
 import { runStepUpCeremony, type StepUpOptions } from './step-up-ceremony';
 import { StepUpSignInAgainButton } from './StepUpSignInAgainButton';
 import {
+  buildUtsPasskeyStepUpUrl,
+  currentAdminReturnPath,
+  navigateToUtsStepUp,
+} from './UtsStepUpButton';
+import {
   ADMIN_NETWORK_DENIED_CODE,
   ADMIN_NETWORK_DENIED_MESSAGE,
   ADMIN_NETWORK_NOT_CONFIGURED_CODE,
@@ -174,8 +179,31 @@ export function StepUpCeremonyContent({
   });
   const enrolling = enrollment.phase.step !== 'idle';
 
+  const utsStepUp = requirement?.binding == null ? (statusQuery.data?.utsStepUp ?? null) : null;
+
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) setIsRunning(false);
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
+
   async function runCeremony() {
     if (isRunning) return;
+    if (utsStepUp !== null) {
+      setIsRunning(true);
+      setError(null);
+      try {
+        navigateToUtsStepUp(
+          buildUtsPasskeyStepUpUrl(utsStepUp.issuer, currentAdminReturnPath(), utsStepUp.sessionId)
+        );
+      } catch {
+        setIsRunning(false);
+        setError('Could not open passkey verification. Try again.');
+      }
+      return;
+    }
     setIsRunning(true);
     setError(null);
     try {
@@ -294,25 +322,36 @@ export function StepUpCeremonyContent({
           {needsSignIn ? (
             <StepUpSignInAgainButton size="default" revokeAllBrowsers={sessionUnbound} />
           ) : (
-            <Button
-              onClick={() =>
-                statusFailed || unavailable
-                  ? void retryStatus()
-                  : enrolled
-                    ? void runCeremony()
-                    : enrollment.start()
-              }
-              disabled={actionDisabled}
-            >
-              {isRunning || retrying ? (
-                <>
-                  <Loader2 className="mr-2 size-4 animate-spin" />
-                  {retrying ? 'Checking...' : 'Waiting for your passkey...'}
-                </>
-              ) : (
-                actionLabel
-              )}
-            </Button>
+            <>
+              {utsStepUp !== null && !enrolled && statusKnown && !unavailable ? (
+                <Button
+                  variant="outline"
+                  onClick={() => void runCeremony()}
+                  disabled={actionDisabled}
+                >
+                  Verify with existing passkey
+                </Button>
+              ) : null}
+              <Button
+                onClick={() =>
+                  statusFailed || unavailable
+                    ? void retryStatus()
+                    : enrolled
+                      ? void runCeremony()
+                      : enrollment.start()
+                }
+                disabled={actionDisabled}
+              >
+                {isRunning || retrying ? (
+                  <>
+                    <Loader2 className="mr-2 size-4 animate-spin" />
+                    {retrying ? 'Checking...' : 'Waiting for your passkey...'}
+                  </>
+                ) : (
+                  actionLabel
+                )}
+              </Button>
+            </>
           )}
           {dismissible ? (
             <Button variant="outline" onClick={onCancel} disabled={isRunning}>

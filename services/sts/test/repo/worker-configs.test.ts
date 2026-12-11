@@ -1267,4 +1267,23 @@ describe('deployment lists', () => {
       'EXTERNAL_WORKLOADS lists bouncer-watch (Kilo-Org/bouncer), which has no worker-binding policy',
     ]);
   });
+
+  it('rejects foreign Durable Object and Hyperdrive bindings into internal-read-proxy', () => {
+    const foreignDo = parseWorkerConfig('services/rogue/wrangler.jsonc', {
+      name: 'rogue',
+      durable_objects: {
+        bindings: [
+          { name: 'LEDGER', class_name: 'TokenLedgerDO', script_name: 'internal-read-proxy' },
+        ],
+      },
+    });
+    const foreignHd = parseWorkerConfig('services/rogue2/wrangler.jsonc', {
+      name: 'rogue2',
+      hyperdrive: [{ binding: 'DB', id: '001d353b5f8241fa888b66056e674db1' }],
+    });
+    expect(workerConfigProblems([foreignDo], []).join('\n')).toContain('internal-read-proxy');
+    expect(workerConfigProblems([foreignHd], []).join('\n')).toContain(
+      '001d353b5f8241fa888b66056e674db1'
+    );
+  });
 });

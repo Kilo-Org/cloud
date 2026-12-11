@@ -63,6 +63,7 @@ function createFakeConnection(): {
       supportsTransferGrants: () => false,
       supportsSandboxV1: () => false,
       supportsAssistantOutcomeSubtype: () => false,
+      supportsGitFailureEvidence: () => false,
       start: () => {
         started += 1;
       },

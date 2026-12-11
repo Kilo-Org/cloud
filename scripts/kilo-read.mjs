@@ -214,13 +214,16 @@ const CONTROL_CHARS_RE = new RegExp(
   'g'
 );
 const FORMULA_TRIGGER_RE = new RegExp(`^[\\s${C0_RANGE}]*[=+\\-@]`);
-export function formatCsvCell(value) {
+export function formatCsvCell(value, { sanitize = false } = {}) {
   if (value === null || value === undefined) return '';
   // Preserve real numeric values (including negative numbers like -42) without formula prefixing.
   if (typeof value === 'number') {
     return Number.isFinite(value) ? String(value) : '';
   }
   let text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  if (sanitize) {
+    text = sanitizeTerminalText(text);
+  }
   // Neutralize spreadsheet formula injection (`=`, `+`, `-`, `@`, or leading tab/CR) on text cells.
   if (FORMULA_TRIGGER_RE.test(text) || text.startsWith('\t') || text.startsWith('\r')) {
     text = `'${text}`;
@@ -231,9 +234,9 @@ export function formatCsvCell(value) {
   return text;
 }
 
-export function formatCsv(columns, rows) {
-  const header = columns.map(c => formatCsvCell(c.name)).join(',');
-  const body = rows.map(row => row.map(formatCsvCell).join(','));
+export function formatCsv(columns, rows, { sanitize = false } = {}) {
+  const header = columns.map(c => formatCsvCell(c.name, { sanitize })).join(',');
+  const body = rows.map(row => row.map(cell => formatCsvCell(cell, { sanitize })).join(','));
   return [header, ...body].join('\n');
 }
 
@@ -448,11 +451,17 @@ const DB_COMMANDS = {
       if (opts.format === 'json') {
         stdout.write(`${JSON.stringify(body, null, 2)}\n`);
       } else if (opts.format === 'csv') {
-        stdout.write(`${formatCsv(body.columns, body.rows)}\n`);
+        stdout.write(
+          `${formatCsv(body.columns, body.rows, { sanitize: Boolean(stdout.isTTY) })}\n`
+        );
       } else {
         stdout.write(`${formatTable(body.columns, body.rows)}\n`);
       }
-      if (body.truncated) {
+      if (
+        body.truncated === true &&
+        Number.isSafeInteger(body.rowCount) &&
+        Number.isSafeInteger(body.durationMs)
+      ) {
         process.stderr.write(`(truncated at ${body.rowCount} rows; ${body.durationMs}ms)\n`);
       }
     },

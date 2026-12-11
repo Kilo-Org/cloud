@@ -20,7 +20,7 @@ const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
 );
 
 export const NormalizedClassifierInputSchema = z.object({
-  apiKind: z.enum(['chat_completions', 'responses', 'messages']),
+  apiKind: z.enum(['chat_completions', 'responses', 'messages', 'generate_content']),
   requestedModel: z.string(),
   systemPromptPrefix: z.string().nullable(),
   userPromptPrefix: z.string().nullable(),

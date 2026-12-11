@@ -104,6 +104,9 @@ jest.mock('jotai', () => ({
       : (mockAtomValues[key] ?? null),
   useSetAtom: () => mockSetAtom,
 }));
+jest.mock('./chat-stream-ticket', () => ({
+  useStreamTicketAuthRequired: () => false,
+}));
 jest.mock('next/navigation', () => ({
   usePathname: () => '/cloud/chat',
   useSearchParams: () =>

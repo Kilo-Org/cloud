@@ -9,7 +9,7 @@ import {
   VariantSchema,
 } from './reasoning';
 import { BenchmarkPairSchema } from './routing-table';
-import { MAX_ROUTING_RECORD_CANDIDATES } from './routing-record';
+import { AutoRoutingPreviewComparisonContextReadSchema } from './preview-comparisons';
 import {
   CustomRouterAliasTargetsSchema,
   CustomRouterClientEntryIdSchema,
@@ -59,6 +59,14 @@ export const RoutingConstraintsSchema = z.object({
 export type RoutingConstraints = z.infer<typeof RoutingConstraintsSchema>;
 
 export { isVirtualAutoModelId } from './virtual-auto-model';
+export {
+  AutoRoutingPreviewComparisonContextSchema,
+  AutoRoutingPreviewComparisonsSchema,
+  AutoRoutingPreviewComparisonUnavailableReasonSchema,
+  type AutoRoutingPreviewComparisonContext,
+  type AutoRoutingPreviewComparisons,
+  type AutoRoutingPreviewComparisonUnavailableReason,
+} from './preview-comparisons';
 
 // The gateway bounds client header values to this length; a web-shared test keeps the two equal.
 export const MAX_PARENT_SESSION_ID_LENGTH = 500;
@@ -173,6 +181,8 @@ export const AutoRoutingPreviewRequestSchema = MirrorPayloadSchema.pick({
   .required({ router: true })
   .extend({
     classifierProvider: z.strictObject({ data_collection: z.enum(['allow', 'deny']) }).optional(),
+    // The caller's current model after the gateway's alias and policy checks.
+    currentModel: BenchmarkPairSchema.optional(),
     bouncerSpendWatch: z
       .object({
         requestId: z.uuid(),
@@ -205,13 +215,7 @@ export const AutoRoutingPreviewResponseSchema = z.object({
     executionMode: ClassifierOutputSchema.shape.executionMode,
     requiresTools: ClassifierOutputSchema.shape.requiresTools,
   }),
-  comparisonContext: z
-    .object({
-      tableVersion: z.string().min(1),
-      eligibleCandidates: z.array(BenchmarkPairSchema).max(MAX_ROUTING_RECORD_CANDIDATES),
-    })
-    .optional()
-    .catch(undefined),
+  comparisonContext: AutoRoutingPreviewComparisonContextReadSchema.optional().catch(undefined),
 });
 export type AutoRoutingPreviewResponse = z.infer<typeof AutoRoutingPreviewResponseSchema>;
 

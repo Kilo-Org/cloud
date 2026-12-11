@@ -83,6 +83,8 @@ const GUARDED_MCP_TARGETS: Record<string, true> = {
   'githubApps.beginConnection': true,
   'githubApps.selectConnectionInstallation': true,
   'githubApps.cancelPendingInstallation': true,
+  'githubApps.connectUserAuthorization': true,
+  'githubApps.disconnectUserAuthorization': true,
   'byok.create': true,
   'byok.update': true,
   'byok.delete': true,

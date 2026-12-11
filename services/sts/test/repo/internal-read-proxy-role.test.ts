@@ -142,12 +142,23 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
       'auto_top_up_configs.stripe_payment_method_id',
       'cli_sessions_v2.public_id',
       'anthropic_user_profile_deletions.user_profile_id',
+      'security_advisor_scans.public_ip',
+      'security_remediation_attempts.claim_token',
+      'security_remediation_attempts.callback_attempt_token_hash',
+      'security_remediation_attempts.final_assistant_message',
+      'security_remediation_attempts.structured_result',
+      'security_remediation_attempts.validation_evidence',
+      'security_remediation_attempts.risk_notes',
+      'agent_briefing_snapshots.facts',
+      'agent_briefing_snapshots.summary',
     ]) {
       expect(excludedColumns.has(pinned)).toBe(true);
     }
     // Pin customer-content, deletion-intake, and revocation-operation tables so removing any
     // from `kilo_irp_excluded_tables` fails CI (grant-by-default would expose them).
     for (const pinnedTable of [
+      'cloud_agent_environment_setup_runs',
+      'work_grant_root_retirements',
       'kiloclaw_cli_runs',
       'slack_bot_requests',
       'bot_requests',

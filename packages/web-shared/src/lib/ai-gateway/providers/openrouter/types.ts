@@ -8,6 +8,7 @@ import type {
   VertexCredentials,
 } from '@kilocode/app-shared/byok-credentials';
 import type Anthropic from '@anthropic-ai/sdk';
+import type * as GoogleGenAI from '@google/genai';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 
 // Imports here must be type-only, and this file never imports the provider modules that import it
@@ -162,10 +163,44 @@ export type MessageWithReasoning = {
   reasoning_details?: ReasoningDetailUnion[];
 };
 
+export type GeminiPart = GoogleGenAI.Part;
+export type GeminiContent = GoogleGenAI.Content;
+export type GeminiTool = GoogleGenAI.Tool;
+
+/** The thinking levels as the request JSON spells them; the SDK types them as a runtime enum. */
+export type GeminiThinkingLevel = `${GoogleGenAI.ThinkingLevel}`;
+
+export type GeminiGenerationConfig = Omit<GoogleGenAI.GenerationConfig, 'thinkingConfig'> & {
+  thinkingConfig?: Omit<GoogleGenAI.ThinkingConfig, 'thinkingLevel'> & {
+    thinkingLevel?: GeminiThinkingLevel;
+  };
+};
+
+/**
+ * Gemini's `generateContent` request body
+ * (https://ai.google.dev/api/generate-content#request-body). The API names the model and the
+ * streaming mode in the URL (`models/<model>:generateContent` or `:streamGenerateContent`); the
+ * gateway carries them as `model` and `stream` like on its other APIs, and moves them back into the
+ * URL when it sends the request upstream (`getChatApiPath`).
+ */
+export type GatewayGenerateContentRequest = SharedGatewayRequestProperties & {
+  model: string;
+  stream?: boolean;
+  contents?: GoogleGenAI.Content[];
+  systemInstruction?: GoogleGenAI.Content;
+  tools?: GoogleGenAI.Tool[];
+  toolConfig?: GoogleGenAI.ToolConfig;
+  safetySettings?: GoogleGenAI.SafetySetting[];
+  generationConfig?: GeminiGenerationConfig;
+  cachedContent?: string;
+  labels?: Record<string, string>;
+};
+
 export type GatewayRequest =
   | { kind: 'chat_completions'; body: OpenRouterChatCompletionRequest }
   | { kind: 'responses'; body: GatewayResponsesRequest }
-  | { kind: 'messages'; body: GatewayMessagesRequest };
+  | { kind: 'messages'; body: GatewayMessagesRequest }
+  | { kind: 'generate_content'; body: GatewayGenerateContentRequest };
 
 export type OpenRouterGeneration = {
   data: {

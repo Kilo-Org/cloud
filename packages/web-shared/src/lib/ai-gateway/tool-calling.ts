@@ -1,4 +1,5 @@
 import type {
+  GatewayGenerateContentRequest,
   GatewayMessagesRequest,
   GatewayRequest,
   GatewayResponsesRequest,
@@ -41,8 +42,10 @@ export function normalizeToolCallIds(
     normalizeChatCompletionsToolCallIds(requestToMutate.body, normalize);
   } else if (requestToMutate.kind === 'responses') {
     normalizeResponsesToolCallIds(requestToMutate.body, normalize);
-  } else {
+  } else if (requestToMutate.kind === 'messages') {
     normalizeMessagesToolCallIds(requestToMutate.body, normalize);
+  } else {
+    normalizeGenerateContentToolCallIds(requestToMutate.body, normalize);
   }
 
   // One line per request, not per id: histories are resent every turn.
@@ -243,8 +246,10 @@ export function sanitizeBinaryToolResults(request: GatewayRequest): void {
     sanitizeChatCompletionsToolResults(request.body);
   } else if (request.kind === 'responses') {
     sanitizeResponsesToolResults(request.body);
-  } else {
+  } else if (request.kind === 'messages') {
     sanitizeMessagesToolResults(request.body);
+  } else {
+    sanitizeGenerateContentToolResults(request.body);
   }
 }
 
@@ -434,6 +439,57 @@ function sanitizeMessagesToolResults(body: GatewayMessagesRequest): void {
         }
       } else if (Array.isArray(block.content)) {
         for (const part of block.content) sanitizeTextPart(part);
+      }
+    }
+  }
+}
+
+function normalizeGenerateContentToolCallIds(
+  body: GatewayGenerateContentRequest,
+  normalize: (toolCallId: string) => string
+): void {
+  for (const content of body.contents ?? []) {
+    for (const part of content.parts ?? []) {
+      if (typeof part.functionCall?.id === 'string') {
+        part.functionCall.id = normalize(part.functionCall.id);
+      }
+      if (typeof part.functionResponse?.id === 'string') {
+        part.functionResponse.id = normalize(part.functionResponse.id);
+      }
+    }
+  }
+}
+
+/** Replaces every string containing NUL in a tool result object, at any depth up to a bound. */
+function sanitizeBinaryStrings(value: Record<string, unknown> | unknown[], depth: number): boolean {
+  if (depth > 32) return false;
+  let replaced = false;
+  const entries: [string | number, unknown][] = Array.isArray(value)
+    ? value.map((item, index) => [index, item])
+    : Object.entries(value);
+  for (const [key, item] of entries) {
+    if (typeof item === 'string') {
+      if (!containsNul(item)) continue;
+      Reflect.set(value, key, BINARY_DATA_REPLACEMENT);
+      replaced = true;
+    } else if (typeof item === 'object' && item !== null) {
+      replaced = sanitizeBinaryStrings(item as Record<string, unknown>, depth + 1) || replaced;
+    }
+  }
+  return replaced;
+}
+
+/**
+ * A Gemini function response names its function itself, and carries the result as an arbitrary
+ * object, so every string in it that contains NUL is replaced. Its `parts` carry only media.
+ */
+function sanitizeGenerateContentToolResults(body: GatewayGenerateContentRequest): void {
+  for (const content of body.contents ?? []) {
+    for (const part of content.parts ?? []) {
+      const functionResponse = part.functionResponse;
+      if (functionResponse?.name !== SANITIZED_TOOL_NAME) continue;
+      if (functionResponse.response && sanitizeBinaryStrings(functionResponse.response, 0)) {
+        console.warn('[sanitizeBinaryToolResults] replacing generate_content functionResponse');
       }
     }
   }

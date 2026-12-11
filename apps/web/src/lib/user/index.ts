@@ -61,7 +61,6 @@ import {
 import {
   payment_methods,
   kilocode_users,
-  auto_routing_usage_hourly,
   user_affiliate_attributions,
   user_affiliate_events,
   user_admin_notes,
@@ -191,7 +190,7 @@ import {
   cli_session_retirements,
   web_session_signout_attempts,
 } from '@kilocode/db/schema';
-import { lockAccountErasure } from '@/lib/usage-analytics/routing-usage-lock';
+import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
 import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
 import { allow_fake_login, IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import {
@@ -2686,10 +2685,6 @@ export async function anonymizeCloudUserData(
     .set({ kilo_user_id: 'deleted', public_ip: null })
     .where(eq(security_advisor_scans.kilo_user_id, userId));
   if (captureAuthority) await captureDeletedUserAuthority(tx, userId, 'system:account-deletion');
-  await tx.execute(sql`
-    UPDATE ${auto_routing_usage_hourly} SET user_numeric_id = NULL
-    WHERE user_numeric_id = ${user.user_numeric_id}
-  `);
 }
 
 export async function softDeleteUser(userId: string) {

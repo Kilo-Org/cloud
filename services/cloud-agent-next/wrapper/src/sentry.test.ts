@@ -310,6 +310,7 @@ describe('control-plane wrapper crash capture', () => {
         supportsTransferGrants: () => false,
         supportsSandboxV1: () => false,
         supportsAssistantOutcomeSubtype: () => false,
+        supportsGitFailureEvidence: () => false,
         start: () => {},
         send: () => {},
         sendWakeupRequest: () => false,

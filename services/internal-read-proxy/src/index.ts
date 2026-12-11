@@ -253,7 +253,37 @@ export async function handleRequest(
   if (authDeps === null) {
     return jsonResponse({ status: 'not_configured' }, 503, 30);
   }
-
+  // Apply per-IP rate limiting to all routes. Give `subjectsRevoke` its own bucket so query or
+  // management traffic on a shared egress IP cannot starve offboarding revocations, and return
+  // retryable 503 `unavailable` on management and revoke routes so callers retry safely.
+  if (env.REQUEST_RATE_LIMITER !== undefined) {
+    const ip = request.headers.get('cf-connecting-ip')?.trim() || 'unknown';
+    const isRevokeRoute = url.pathname === INTERNAL_READ_PROXY_PATHS.subjectsRevoke;
+    const isManageRoute =
+      url.pathname === INTERNAL_READ_PROXY_PATHS.tokensMint ||
+      url.pathname === INTERNAL_READ_PROXY_PATHS.tokensList ||
+      url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevoke ||
+      url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevokeAll;
+    const limitKey = isRevokeRoute ? `irp:revoke:${ip}` : `irp:${ip}`;
+    let allowed = false;
+    try {
+      const limit = await env.REQUEST_RATE_LIMITER.limit({ key: limitKey });
+      allowed = limit.success;
+    } catch {
+      return isManageRoute
+        ? manageResponse({ status: 'unavailable', retryAfterSeconds: 10 })
+        : jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+    }
+    if (!allowed) {
+      if (isManageRoute) {
+        return manageResponse({ status: 'unavailable', retryAfterSeconds: 10 });
+      }
+      if (isRevokeRoute) {
+        return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+      }
+      return jsonResponse({ status: 'rate_limited', retryAfterSeconds: 10 }, 429, 10);
+    }
+  }
   // --- Management endpoints (dual auth: Web STS workload token + UTS passkey staff token) ---
   if (
     url.pathname === INTERNAL_READ_PROXY_PATHS.tokensMint ||
@@ -261,6 +291,12 @@ export async function handleRequest(
     url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevoke ||
     url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevokeAll
   ) {
+    if (
+      extractBearer(request, 'authorization') === null ||
+      extractBearer(request, 'x-uts-staff-authorization') === null
+    ) {
+      return manageResponse({ status: 'identity_rejected' });
+    }
     const bodyRead = await readBoundedJson(request);
     if (!bodyRead.ok) {
       return jsonResponse(
@@ -268,7 +304,12 @@ export async function handleRequest(
         bodyRead.status
       );
     }
-    const auth = await verifyManageRequest(request, authDeps.verifier, waitUntil);
+    const auth = await verifyManageRequest(
+      request,
+      authDeps.verifier,
+      waitUntil,
+      config.staffAccountIds
+    );
     if (!auth.ok) {
       const body: InternalReadProxyManageResult =
         auth.kind === 'unavailable'
@@ -358,6 +399,9 @@ export async function handleRequest(
 
   // --- Demotion / offboarding revocation hook (Web STS workload token only) ---
   if (url.pathname === INTERNAL_READ_PROXY_PATHS.subjectsRevoke) {
+    if (extractBearer(request, 'authorization') === null) {
+      return manageResponse({ status: 'identity_rejected' });
+    }
     const bodyRead = await readBoundedJson(request);
     if (!bodyRead.ok) {
       return jsonResponse(
@@ -433,6 +477,28 @@ export async function handleRequest(
     }
     const shard = queryAuditShard(authToken.tokenId);
     const auditDo = auditShardStub(env, config, shard);
+    // Enforce IRP_STAFF_ACCOUNT_IDS fail-closed on the data plane too so removing an account from
+    // the allowlist immediately cuts off already-minted tokens before expiry.
+    if (!config.staffAccountIds.has(authToken.subject)) {
+      await auditDo
+        .record(
+          shard,
+          buildQueryAuditEvent(
+            config,
+            'ai.kilo.internal_read_proxy.query.denied',
+            'denied',
+            authToken.subject,
+            {
+              service,
+              tokenId: authToken.tokenId,
+              operation,
+              reason: 'staff_not_allowlisted',
+            }
+          )
+        )
+        .catch(() => undefined);
+      return jsonResponse({ status: 'unauthorized' }, 401);
+    }
     // Consumer-first `attemptId` rollout: contracts already accept the optional field so
     // `audit-relay` learns it first; producer emission lands in a follow-up once `audit-relay`
     // is live, so mixed-version deploys never quarantine query audits.
@@ -512,6 +578,8 @@ export async function handleRequest(
     let connectError: RouteConnectionRefusal | undefined;
     let requestAttributes: Record<string, unknown> = {};
     let admissionAuditFailed = false;
+    let dispatchRevoked = false;
+    let dispatchCheckUnavailable = false;
     let releasePromise: Promise<unknown> = Promise.resolve();
     try {
       let executor: RouteExecutor | RouteConnectionRefusal;
@@ -547,32 +615,50 @@ export async function handleRequest(
         }
 
         if (!admissionAuditFailed) {
-          // Bound execution strictly inside the remaining concurrency lease (2s safety margin).
-          const hardDeadlineMs = lease.expiresAtMs - 2_000;
-          if (hardDeadlineMs - Date.now() <= 1_000) {
-            const res: InternalReadProxyServiceError = { status: 'timeout' };
-            exec = {
-              result: res,
-              bytesOut: new TextEncoder().encode(JSON.stringify(res)).byteLength,
-            };
-          } else {
-            try {
-              exec = await executor({ hardDeadlineMs });
-            } catch {
-              const res: InternalReadProxyServiceError = {
-                status: 'unavailable',
-                retryAfterSeconds: 30,
-              };
+          // Re-confirm token liveness and lease right before upstream dispatch so a revocation
+          // committed while awaiting backend connect or admission audit aborts execution.
+          let dispatchCheck: { status: 'ok' | 'unauthorized' };
+          try {
+            dispatchCheck = await ledger.confirmDispatch({
+              tokenId: authToken.tokenId,
+              subject: authToken.subject,
+              service,
+              leaseId: lease.leaseId,
+              permissionGeneration: authToken.permissionGeneration,
+              ...(nowMs === undefined ? {} : { nowMs }),
+            });
+          } catch {
+            dispatchCheckUnavailable = true;
+            dispatchCheck = { status: 'unauthorized' };
+          }
+          if (!dispatchCheckUnavailable && dispatchCheck.status !== 'ok') {
+            dispatchRevoked = true;
+          } else if (!dispatchCheckUnavailable) {
+            const hardDeadlineMs = lease.expiresAtMs - 2_000;
+            if (hardDeadlineMs - Date.now() <= 1_000) {
+              const res: InternalReadProxyServiceError = { status: 'timeout' };
               exec = {
                 result: res,
                 bytesOut: new TextEncoder().encode(JSON.stringify(res)).byteLength,
               };
+            } else {
+              try {
+                exec = await executor({ hardDeadlineMs });
+              } catch {
+                const res: InternalReadProxyServiceError = {
+                  status: 'unavailable',
+                  retryAfterSeconds: 30,
+                };
+                exec = {
+                  result: res,
+                  bytesOut: new TextEncoder().encode(JSON.stringify(res)).byteLength,
+                };
+              }
             }
           }
         }
       }
     } finally {
-      // Start the lease release at teardown; it overlaps the post-execution audit below.
       releasePromise = ledger
         .releaseConcurrencyLease({ subject: authToken.subject, leaseId: lease.leaseId })
         .catch(() => undefined);
@@ -605,6 +691,54 @@ export async function handleRequest(
       }
       await releasePromise;
       return serviceResponse(connectError);
+    }
+    if (dispatchRevoked) {
+      await Promise.allSettled([
+        releasePromise,
+        auditDo
+          .record(
+            shard,
+            buildQueryAuditEvent(
+              config,
+              'ai.kilo.internal_read_proxy.query.denied',
+              'denied',
+              authToken.subject,
+              {
+                service,
+                tokenId: authToken.tokenId,
+                operation,
+                reason: 'revoked_before_dispatch',
+              }
+            )
+          )
+          .catch(() => undefined),
+      ]);
+      return jsonResponse({ status: 'unauthorized' }, 401);
+    }
+    if (dispatchCheckUnavailable) {
+      await Promise.allSettled([
+        releasePromise,
+        auditDo
+          .record(
+            shard,
+            buildQueryAuditEvent(
+              config,
+              'ai.kilo.internal_read_proxy.query.failed',
+              'failure',
+              authToken.subject,
+              {
+                service,
+                tokenId: authToken.tokenId,
+                operation,
+                ...requestAttributes,
+                resultStatus: 'unavailable',
+                bytesOut: 0,
+              }
+            )
+          )
+          .catch(() => undefined),
+      ]);
+      return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
     }
     if (admissionAuditFailed || exec === undefined) {
       await releasePromise;

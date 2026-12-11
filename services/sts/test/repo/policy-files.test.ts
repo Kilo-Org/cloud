@@ -220,7 +220,7 @@ describe('policy files', () => {
       }))
     );
     for (const { workload } of expectedKwf) {
-      expect(policies.get('staging', workload)).toBeNull();
+      expect(policies.get('development', workload)).toBeNull();
     }
   });
 

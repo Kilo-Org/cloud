@@ -93,13 +93,14 @@ value is clear.
 | `user_numeric_id integer` instead of text `kilo_user_id` | **Yes** | Production `kilo_user_id` averages about 28 bytes and uses `en_US.UTF-8` collation, so every index descent and `GROUP BY` does a locale-aware text comparison. Per-entry arithmetic suggests the `(user, created_at)` index shrinks by about 45% and the created_at-leading rollup index by at least 30%. `kilocode_users.user_numeric_id` exists for exactly this purpose (see its schema comment). Rollups already key on it. |
 | `organization_numeric_id integer` instead of uuid `organization_id` | **Yes** | It saves 12 bytes per organization row in the heap and in two indexes. `usage_hourly`, `usage_daily` and `enkrypt_usage_v2` already use it. Null still means personal usage. |
 | Lookup ids for `model`, `requested_model`, `provider`, `inference_provider` and `project_id` | **Yes** | The values repeat heavily, and the rollup already maps them to `usage_model`, `usage_provider` and `usage_project` every hour. Storing ids moves that mapping into the writer and removes it from the rollup. Values are capped at 256 characters, as in the rollup and the Enkrypt writer. |
-| Drop `cache_discount` | **Yes** | It is obsolete, and nothing reads or writes it. `abuse_classification` is already gone (PR #14437). |
+| Leave out `cache_discount` | **Yes** | It is obsolete and never written. The old table keeps it only because database objects outside the migrations depend on it. |
 | Drop the `organization_id` single-column partial index and `idx_created_at` | **Yes** | The `(organization, created_at)` index covers the first. The created_at-leading rollup index covers the second. |
 | Token columns as `integer` instead of `bigint` | **No** | It would save 16 bytes per row. However, the wire contract (`@kilocode/usage-contracts`) allows any safe integer, so a malformed provider report would make a billable row fail to insert. Revisit only with a contract change and clamping. |
 | `has_error` as a status code | **No** | It is already a 1-byte boolean. |
 | Merge the metadata columns into the same row | **Yes** | See [One table](#one-table-for-usage-and-metadata). |
-| `session_id` and `parent_session_id` as `bigint` ids pointing to `usage_session` | **Yes** | Most rows carry long session ids. A `bigint` shrinks the heap and the session index, as in `enkrypt_usage_v2`. Readers that filter by session resolve the id once: request logs, the code review billing summary, the agent briefing reconciliation, the admin provider-metadata download and the benchmark scoreboard. |
-| Move `message_id` (the upstream generation id) to the R2 provider-metadata object | **Yes** | It is free text on every row, and the only PostgreSQL reader is `microdollar_usage_view` (admin raw usage). `api_request_log_2.generation_id` already keeps it for logged requests. The per-request R2 object (`kilo-routing-decision.ts`, keyed by usage id) is where per-request diagnostics live. R2 objects expire after 30 days, so admin raw usage shows the generation id only for recent rows. See [Generation id in R2](#generation-id-in-r2). |
+| `session_id` and `parent_session_id` as `bigint` ids pointing to `usage_session` | **Yes** | A large minority of rows carry a session id of about 30 bytes. A `bigint` shrinks those rows and the session index, as in `enkrypt_usage_v2`. Readers that filter by session resolve the id once: request logs, the code review billing summary, the agent briefing reconciliation, the admin provider-metadata download and the benchmark scoreboard. |
+| Leave out `client_request_id` | **Yes** | It holds the client's `x-kilo-request` message id. Nothing reads it back, in the repository or in production. The gateway's uses (the agent briefing settlement check, the auto-routing request, Enkrypt and disconnect logs) read the header during the request. It is set on very few rows. |
+| Move `machine_id` to the per-request R2 object | **Pending** | Nothing in the repository reads it, and it is the widest remaining text column (about 60 bytes on roughly a third of rows). It is known before the response, so it can go into the R2 record when it is created. It waits on [external consumers](#open-questions). |
 | Move the auto-routing decision columns to `auto_routing_decision_v2` | **Yes** | See [Auto-routing decision columns](#auto-routing-decision-columns). |
 | Foreign keys from v2, including today's metadata lookup foreign keys (`http_user_agent` and the others) | **No** | This follows the `usage_hourly` and `enkrypt_usage_v2` convention: ids are logical references, so an insert does no extra lookups. |
 
@@ -119,13 +120,13 @@ Columns are ordered widest alignment first, as in `enkrypt_usage_v2`.
 | `provider_id`, `inference_provider_id` | `integer` | null | Point to `usage_provider`. |
 | `project_id` | `integer` | null | Points to `usage_project`. |
 | `has_error` | `boolean` | not null | |
-| Today's metadata columns | as today | null | They keep their types and lookup ids, ordered by alignment, except as listed above. Session ids become `usage_session` ids, `message_id` moves to R2, and the auto-routing decision columns move to the companion table. `created_at` and `id` are not repeated. |
+| Today's metadata columns | as today | null | They keep their types and lookup ids, ordered by alignment, except as listed above. Session ids become `usage_session` ids, `client_request_id` is left out, and the auto-routing decision columns move to the companion table. `created_at` and `id` are not repeated. |
 
 The core columns take roughly 125 bytes, about half of today's
 `microdollar_usage` row. Merged rows also hold what is now a separate metadata
 row, minus its tuple header, duplicated id, `created_at`, and two of its three
 indexes. Text and JSON widths vary, so measure today's usage and metadata rows with
-`pg_column_size` on staging before Phase 1 merges.
+`pg_column_size` on a production read replica before Phase 1 merges.
 
 Columns added later go at the end of the physical row, as they do today.
 
@@ -185,26 +186,18 @@ The trade-off is a wider row for readers that need only core columns:
   fetch one heap tuple per matching row. A user's rows are scattered across
   pages anyway, so row width barely changes the pages they read.
 
-### Generation id in R2
+### Per-request R2 record
 
-Today's `KiloRoutingDecisionRecord` has no generation id field, and
-`captureRoutingDecision` fixes the record when the provider is selected,
-before the upstream response exists. The upload body reads the record plus
-values that are captured lazily, such as the Enkrypt report and BYOK failover
-attempts.
+The upstream response id (OpenRouter's `gen-…` id and the like) is not stored
+in PostgreSQL. The gateway archives it in the per-request R2 object keyed by
+usage id (`lib/r2/upstream-id.ts`), with a 30-day lifecycle. Values that move
+to R2 follow the same pattern:
 
-Storing the generation id there needs three things:
-
-- an optional `generation_id` field on the record;
-- a lazy capture, like `captureEnkryptReport`;
-- a call that sets it from the response's id in the `llm-proxy` handler, where
-  the capture is created (`createAiProviderMetadataCapture`).
-
-If `routing_candidates` moves to R2, it uses the same mechanism.
-
-Writers that have no capture keep no generation id. These are sales demo
-seeding, the dev route, the classifier and the grader. The classifier and the
-grader write the `'<missing>'` placeholder today anyway.
+- They are only for per-request diagnostics, read one request at a time.
+- They are acceptable to lose occasionally. The object is uploaded best effort
+  after the response, outside the billing transaction, and only for gateway
+  requests through `llm-proxy`.
+- No rollup, billing path or filter depends on them.
 
 ### Auto-routing decision columns
 
@@ -269,6 +262,8 @@ The per-request R2 object already stores routing diagnostics keyed by usage
 id, but it expires after 30 days. If 30 days is enough for the people working
 on auto-routing visibility, move candidates to that object and keep only
 `routing_candidate_count` in the companion table. This is an open question.
+Candidates are known when the decision is made, so they can be captured with
+the routing decision record.
 
 ## Inventory
 
@@ -330,12 +325,12 @@ These do not write the ledger:
 | Autocomplete metrics | `user-router.ts` `getAutocompleteMetrics` | user, model, period | Period, with `all` = **full** | Same as the profile chart. Filter on the stored `model` id for the autocomplete model, as the raw query filters on `model`, not `requested_model`. |
 | User balance recomputation | `apps/web/src/lib/user/recompute-balances.ts` (admin) | user, `ORDER BY created_at`, primary | **Full**, row order | Merge both tables in `created_at` order (see [Full-history readers](#full-history-readers)). |
 | Organization balance recomputation | `apps/web/src/lib/recomputeOrganizationBalances.ts` (admin) | organization, `ORDER BY created_at`, primary | **Full**, row order | Same as the user recomputation. |
-| Admin raw usage (`microdollar_usage_view`) | `apps/web/src/app/admin/api/users/heuristic-analysis/raw/route.ts` | user, `since` up to `all`, paged | Period, with `all` = **full** | Replace the view with a two-table query. `all` reads both tables. The generation id (`message_id`) comes from the R2 provider-metadata object, so it is shown only for rows from the last 30 days. |
+| Admin raw usage (`microdollar_usage_view`) | `apps/web/src/app/admin/api/users/heuristic-analysis/raw/route.ts` | user, `since` up to `all`, paged | Period, with `all` = **full** | Replace the view with a two-table query. `all` reads both tables. |
 | Admin provider-metadata download | `apps/web/src/app/admin/api/provider-metadata/download/route.ts` | id / user / organization / range / session, keyset | **Full** in SQL | The R2 objects it fetches expire after 30 days (lifecycle rule in `packages/web-shared/AGENTS.md`), so bound the range to about 35 days and union both. |
 | Benchmark scoreboard | `services/auto-routing-benchmark/src/scoreboard/production.ts`, `scripts/scoreboard-prod.ts` (psql on a replica) | session, created_at windows | Bounded | Union both. |
 | One-off scripts | `apps/web/src/scripts/d2025-08-22_grant-sonic-usage-compensation.ts`, `scripts/usage/analyze-usage-metadata.ts` | various | Historic | Leave as is. They keep reading the old tables. |
 | User data export | `services/user-data-export/src/source-adapters.ts` | Warehouse copies of `microdollar_usage_metadata` and derived usage tables, by owner | Full | It reads the warehouse, not PostgreSQL. The external sync that loads the warehouse must read v2 before `C`. |
-| Outside the repo | Warehouse sync or CDC; PostHog saved queries (`apps/web/src/scripts/posthog/audit-microdollar-usage.ts` searches them); the production-only `microdollar_usage_with_metadata` view (mentioned in `services/sts/sql/harden-runtime-db-roles.sql`) | n/a | n/a | Inventory them before Phase 2 and switch them to read v2 as well before `C`. See the open questions. |
+| Outside the repo | A logical-replication publication with a column list over both tables; the production-only `microdollar_usage_with_metadata` view (mentioned in `services/sts/sql/harden-runtime-db-roles.sql`); PostHog saved queries (`apps/web/src/scripts/posthog/audit-microdollar-usage.ts` searches them) | n/a | n/a | The publication and the view reference `cache_discount`, `machine_id`, `http_ip_id`, `vercel_ip_country_id` and `session_id`, among others. Their replication slots are currently inactive. Confirm with the owners whether they are still used, then switch them to v2 before `C` or retire them. |
 
 `softDeleteUser` (`apps/web/src/lib/user/index.ts`) keeps ledger rows as billing
 records and touches neither table. The only usage-derived erasure is nulling
@@ -381,10 +376,9 @@ Both are existence checks. They become flags backfilled once from the old table.
 | Foreign key | Status | Plan |
 |---|---|---|
 | `microdollar_usage_daily_repairs.usage_id` → `microdollar_usage(id)` `ON DELETE CASCADE` | Live | **Drop it in Phase 1**, before any v2 row exists. Otherwise the repair enqueue for a v2 usage id violates it. No reader joins on it: the drain uses the repair row's own `kilo_user_id`, `organization_id` and `usage_date`. The only effect is that sales demo resets leave orphan repair rows. The drain re-sums those days and deletes them, which is harmless. |
-| `model_experiment_request.usage_id` | Table dropped (`0262_drop_model_experiment_tables.sql`) | None. |
-| `cost_insight_rollup_repairs.usage_id` | Table dropped (`0204_drop_cost_insight_tables.sql`) | None. |
 
-Logical references with no FK keep working, because the id is preserved:
+It is the only foreign key that references the table. Logical references with
+no FK keep working, because the id is preserved:
 
 - `enkrypt_usage_v2.microdollar_usage_id`
 - `api_request_log_2.id`
@@ -624,7 +618,7 @@ guarantee and the age bound.
   - On PostgreSQL 15, `ANALYZE` on a parent re-samples every partition, up
     to `300 × default_statistics_target` pages each, within one shared weekly
     720 s budget and a 300 s per-statement cap.
-  - Phase 1 must measure both parents on staging. `auto_routing_decision_v2`
+  - Phase 1 must estimate both parents from production catalog statistics. `auto_routing_decision_v2`
     holds only auto-routed rows, so the ledger dominates. The cost grows by one
     partition a month.
   - If it outgrows the budget, there are two options:
@@ -665,7 +659,7 @@ These PRs change no schema:
 - Optionally, drop `idx_microdollar_usage_organization_id` and `idx_created_at`
   on the old table with `DROP INDEX CONCURRENTLY`. That cuts write cost now.
 
-- **Verification.** Compare each moved reader's output with the raw query for sample users and organizations on staging, including the partial current day.
+- **Verification.** Compare each moved reader's output with the raw query for sample users and organizations, read-only on a production replica, including the partial current day.
 - **Rollback.** Revert the individual PRs.
 
 ### Phase 1: schema
@@ -679,7 +673,7 @@ One migration PR:
 - Extend `schema.test.ts` with the partition key, primary key names, storage
   parameters and pruning (`EXPLAIN`).
 
-- **Verification.** Apply on staging. Measure row bytes with `pg_column_size` and the weekly `ANALYZE` duration. Confirm that the previous release still works, since nothing writes v2.
+- **Verification.** Apply locally and in CI on PostgreSQL 15. Confirm that the previous release still works, since nothing writes v2. After the production deploy, check the first weekly `ANALYZE` run's duration.
 - **Rollback.** A migration that drops the empty tables.
 
 ### Phase 2: dual-table readers and the routing writer
@@ -690,13 +684,12 @@ One migration PR:
 | 2b: writer | `C` set to a sentinel far in the future. The v2 insert path, the advisory lock and the cross-table pre-check. Every post-insert effect gated on insertion. The age bound, log-only at first and then enforced. Routing for sales demo seeding and the dev route. |
 | 2c: backfill | A resumable `has_usage` backfill script, run before `C`. |
 
-- **Verification.** Unit and integration tests with rows on both sides of `C`: rollup totals; spend alerts; balance recomputation order across tables (same timestamp text format); duplicates with the same and with a different `created_at`; the old-table pre-check; an unresolved organization fails the write. On staging, set `C` in the past and compare an hour's `usage_hourly` against the raw sum of both tables.
+- **Verification.** Unit and integration tests with rows on both sides of `C`: rollup totals; spend alerts; balance recomputation order across tables (same timestamp text format); duplicates with the same and with a different `created_at`; the old-table pre-check; an unresolved organization fails the write. Locally, set `C` in the past and compare an hour's `usage_hourly` against the raw sum of both tables.
 - **Rollback.** Revert. v2 is empty in production.
 
 ### Phase 3: cutover
 
-One PR sets `C` to the first day of a month at least a week out, and staging
-goes first.
+One PR sets `C` to the first day of a month at least a week out.
 
 **Verification after `C`:**
 
@@ -733,20 +726,28 @@ Wait until `C + W`.
    cover DLQ replay and sales demo backdating. Records older than `W` are
    rejected, including grader payloads settled late. Is that acceptable for the
    benchmark grader, or should grader settlement get its own expiry?
-2. **External consumers.** Which warehouse sync or CDC reads
-   `microdollar_usage*` today, including the source of the user data export
-   warehouse? Does the production-only `microdollar_usage_with_metadata` view
-   still have users?
+2. **External consumers.** Is the logical-replication feed over these tables,
+   or the production-only `microdollar_usage_with_metadata` view, still used?
+   What loads the warehouse behind the user data export? The answer decides
+   whether `machine_id` can move to R2, and which consumers must switch to v2.
 3. **Profile `all` before `USAGE_HOURLY_START`.** Backfill the rollup further
    back, or redefine `all`?
 4. **Organization deletion.** Are organizations ever hard-deleted while usage
    for them can still arrive? This determines whether an unresolved organization
    can fail the write forever.
-5. **`ANALYZE` budget.** If the staging measurement exceeds the weekly budget,
+5. **`ANALYZE` budget.** If the estimate exceeds the weekly budget,
    which mitigation is preferred?
 6. **Routing candidates.** Does anyone need `routing_candidates` for longer
    than the 30-day R2 retention? If not, it moves to the R2 provider-metadata
    object and leaves PostgreSQL.
-7. **Generation id retention.** Moving `message_id` to R2 limits it to 30 days
-   for requests without an `api_request_log_2` row. Does any support,
-   billing-dispute or provider-reconciliation process need it longer?
+7. **Abuse-investigation signals.** `http_ip_id`, the Vercel location ids,
+   `ja4_digest_id`, `http_user_agent_id`, `system_prompt_length`, `max_tokens`,
+   `has_tools`, `system_prompt_kind_id` and `is_byok` are read only by the admin
+   raw-usage view (and the user agent by the request-log detail view). Should
+   they move to the 30-day R2 record? That would shorten retention of IP and
+   location data but limit abuse investigations to 30 days.
+8. **Partition key.** Partitioning by the UUIDv7 `id` instead of `created_at`
+   would make deduplication a plain primary key on `id` and make id lookups hit
+   one partition. It costs every sender minting time-based v7 ids, larger
+   time-leading indexes, and counting each request at its start time instead of
+   its completion time. Is that acceptable to billing?

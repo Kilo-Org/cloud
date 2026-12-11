@@ -235,11 +235,21 @@ export async function executeReadOnlyQuery(
 
   let wireLimit: WireByteLimitHandle | null = null;
   const hardDeadline = armHardTransportDeadline(client, hardBudgetMs);
+  const deadlineMs = startedAt + timeoutMs;
+  const remainingOrTimeout = (): number | null => {
+    const rem = deadlineMs - Date.now();
+    return rem > 0 ? rem : null;
+  };
   try {
     await client.connect();
+    const afterConnectMs = remainingOrTimeout();
+    if (afterConnectMs === null) {
+      const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
+      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+    }
     wireLimit = attachWireByteLimit(client, MAX_SINGLE_FETCH_WIRE_BYTES);
     await client.query('BEGIN TRANSACTION READ ONLY');
-    await client.query(`SET LOCAL statement_timeout = '${timeoutMs}ms'`);
+    await client.query(`SET LOCAL statement_timeout = '${Math.max(1, afterConnectMs)}ms'`);
     await client.query(`SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'`);
     await client.query('SET LOCAL search_path = public');
 
@@ -251,31 +261,40 @@ export async function executeReadOnlyQuery(
     const alias = `_irp_${[...randBytes].map(b => b.toString(16).padStart(2, '0')).join('')}`;
     const guardedSql = `SELECT ${alias}.* FROM (\n${normalized.sql}\n) AS ${alias} WHERE CAST((CASE WHEN pg_catalog.octet_length(${alias}::text) > ${MAX_SINGLE_ROW_WIRE_BYTES} THEN 'IRP_ROW_TOO_LARGE' ELSE '1' END) AS integer) = 1`;
 
+    const beforeDeclareMs = remainingOrTimeout();
+    if (beforeDeclareMs === null) {
+      const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
+      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+    }
+    await client.query(`SET LOCAL statement_timeout = '${Math.max(1, beforeDeclareMs)}ms'`);
     await client.query({
       name: 'irp_declare_cursor',
       text: `DECLARE ${CURSOR_NAME} NO SCROLL CURSOR FOR ${guardedSql}`,
       values: [...(input.params ?? [])],
     });
 
-    const deadlineMs = startedAt + timeoutMs;
     let columns: Array<{ name: string; dataTypeId: number }> | null = null;
     const rows: unknown[][] = [];
     let truncated = false;
     let approxBytes = 0;
 
     while (rows.length <= maxRows) {
-      const remainingMs = deadlineMs - Date.now();
-      if (remainingMs <= 0) {
+      const remainingBeforeSetMs = remainingOrTimeout();
+      if (remainingBeforeSetMs === null) {
         const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
         return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
       }
-      await client.query(`SET LOCAL statement_timeout = '${Math.max(1, remainingMs)}ms'`);
+      await client.query(`SET LOCAL statement_timeout = '${Math.max(1, remainingBeforeSetMs)}ms'`);
+      // Re-check deadline after SET LOCAL so a stalled SET cannot push FETCH past `timeoutMs`.
+      if (remainingOrTimeout() === null) {
+        const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
+        return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+      }
 
       // When we already collected `maxRows`, fetch 1 lookahead row separately so an oversized
       // lookahead row sets `truncated: true` instead of aborting the valid prefix with 413.
       const isLookaheadOnly = rows.length === maxRows;
       const batchSize = isLookaheadOnly ? 1 : Math.min(FETCH_BATCH_ROWS, maxRows - rows.length);
-
       // Reset the per-FETCH wire byte counter before each batch so multi-batch queries smoothly
       // reach the 2 MiB JSON cap and return `ok` + `truncated: true` without aborting the prefix.
       wireLimit.reset();

@@ -222,4 +222,43 @@ describe('secret-crud confirmation page and start', () => {
     expect(response.status).toBe(401);
     expect(calls).toEqual([]);
   });
+
+  it('limits STS ledger lookups per signed-in account, before the approver check (B3-25)', async () => {
+    const accountId = `oauth/lookup-${crypto.randomUUID()}`;
+    const { deps } = fakeSignIn({ readSession: async () => ({ ...session(), accountId }) });
+    let lookups = 0;
+    deps.secretCrudChallenge = async () => {
+      lookups += 1;
+      return { ...CANONICAL, approverSub: 'oauth/someone-else' };
+    };
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      const response = await handleSecretCrudConfirmPage(
+        new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+          headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+        }),
+        deps
+      );
+      statuses.push(response.status);
+      if (attempt === 10) expect(response.headers.get('Retry-After')).not.toBeNull();
+    }
+    expect(statuses.slice(0, 10).every(status => status === 400)).toBe(true);
+    expect(statuses[10]).toBe(429);
+    expect(lookups).toBe(10);
+    // The start shares the account's window: it answers 429 without a lookup too.
+    const start = await handleSecretCrudConfirmStart(
+      new Request(`${ORIGIN}/confirm/secret-crud/start`, {
+        method: 'POST',
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ requestId: REQUEST_ID, nonce: NONCE }),
+      }),
+      deps
+    );
+    expect(start.status).toBe(429);
+    expect(lookups).toBe(10);
+  });
 });

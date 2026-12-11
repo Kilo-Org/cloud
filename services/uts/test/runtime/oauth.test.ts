@@ -696,6 +696,25 @@ describe('token endpoint: refresh_token', () => {
     });
   });
 
+  it('answers 429 with Retry-After when a third-party token rotated moments ago (B3-28)', async () => {
+    const grants = fakeGrants({
+      refreshThirdParty: async () => ({ outcome: 'slow_down', retryAfterSeconds: 17 }),
+    });
+    const feed = recordingPublisher('published');
+    const response = await call(
+      formRequest('/token', {
+        grant_type: 'refresh_token',
+        refresh_token: randomCredential(),
+        client_id: THIRD_PARTY,
+      }),
+      oauthDeps(grants.access, { publish: feed.publish })
+    );
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('17');
+    expect(await errorOf(response)).toBe('temporarily_unavailable');
+    expect(feed.batches).toEqual([]);
+  });
+
   it('answers 503 for a retryable store failure or a signer that does not answer', async () => {
     const failing = fakeGrants({
       refreshThirdParty: async () => {

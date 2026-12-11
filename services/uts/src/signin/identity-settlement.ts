@@ -13,6 +13,7 @@ import { recordBrowserSignIn } from '../notices/sign-in';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { proofMatches, ssoAuthorityForDomain } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
+import { subjectNotRevoked } from '../bff/session-queries';
 import type { AccountRefusal, SignedIn } from './providers/store';
 import type { AuthMethod, NetworkContext } from './store';
 import { claimAccountDeniedAudit } from './rate-store';
@@ -80,10 +81,17 @@ export async function ssoRequiredForDomain(
   sso: SsoAuthority | null,
   email: string | null
 ): Promise<boolean> {
-  if (email === null) return false;
+  return email === null ? false : requiresSso(await liveDomainAuthority(sso, email));
+}
+
+async function liveDomainAuthority(sso: SsoAuthority | null, email: string) {
   if (sso === null) throw authorityUnavailable();
   const authority = await ssoAuthorityForDomain(sso, ssoDomain(email));
   if (authority.kind === 'unavailable') throw authorityUnavailable();
+  return authority;
+}
+
+function requiresSso(authority: OrgAuthority) {
   if (authority.kind === 'misconfigured') return true;
   return authority.kind === 'ok' && authority.enforcement === 'required';
 }
@@ -101,6 +109,11 @@ export type SsoDecision = {
   checkedDomain: string;
   /** Whether the organization whose policy holds that domain requires SSO. */
   required: boolean;
+  /**
+   * The live authority of that domain's organization when it requires SSO: a WorkOS sign-in is
+   * that organization's SSO only through its own WorkOS organization and connection.
+   */
+  domainAuthority?: OrgAuthority;
 };
 
 /**
@@ -190,10 +203,14 @@ export async function ssoRequiredForSignIn(
   const account = await signInAccount(db, subject);
   if (account === null) return { checkedAccountId: null, checkedDomain: '', required: false };
   const domain = ssoDomain(account.email);
+  if (domain === '' || account.email === null)
+    return { checkedAccountId: account.id, checkedDomain: domain, required: false };
+  const domainAuthority = await liveDomainAuthority(sso, account.email);
   return {
     checkedAccountId: account.id,
     checkedDomain: domain,
-    required: domain === '' ? false : await ssoRequiredForDomain(sso, account.email),
+    required: requiresSso(domainAuthority),
+    domainAuthority,
   };
 }
 
@@ -238,6 +255,14 @@ export async function openBrowserSession(
   const b = browserSessions;
   const { userAgent, clientIp, asn, country, city } = input.network;
   const tokenHash = bytes(input.sessionTokenHash);
+  // Every caller holds `lockAccount`, so this read sees a revocation that committed while the
+  // sign-in waited. Its `revoked_before` is later than this transaction's `now()`, the new
+  // session's `auth_time`, so the session would be born revoked: retry in a fresh transaction.
+  const [unrevoked] = await tx
+    .select({ id: accounts.id })
+    .from(accounts)
+    .where(and(eq(accounts.id, accountId), subjectNotRevoked(tx, accounts.id, now)));
+  if (!unrevoked) throw authorityUnavailable();
   const { rows } = await tx.execute<{ id: string; auth_time: Date }>(sql`
     insert into ${b} (${col(b.accountId)}, ${col(b.tokenHash)}, ${col(b.authTime)}, ${col(b.amr)},
       ${col(b.idleExpiresAt)}, ${col(b.expiresAt)}, ${col(b.userAgent)}, ${col(b.clientIp)},
@@ -382,16 +407,29 @@ export async function signInWithMethod(
       return { outcome: 'sso_required' };
     }
   }
-  if (identity.provider !== 'workos') {
-    // The policy decision was read before the lock. The account's mailbox is the gate, so its
-    // current domain proves the decision still applies; a change (or an account the read did not
-    // find) is a retry, never an admission on the stale answer.
-    if (sso.checkedAccountId !== accountId || ssoDomain(known.email) !== sso.checkedDomain)
-      throw authorityUnavailable();
-    if (sso.required) {
+  // The policy decision was read before the lock. The account's mailbox is the gate, so its
+  // current domain proves the decision still applies; a change (or an account the read did not
+  // find) is a retry, never an admission on the stale answer. A WorkOS sign-in checks it too, so a
+  // `required: false` read before a concurrent mailbox move never skips the check below.
+  if (sso.checkedAccountId !== accountId || ssoDomain(known.email) !== sso.checkedDomain)
+    throw authorityUnavailable();
+  if (identity.provider === 'workos' && sso.required) {
+    // The account's primary domain requires SSO: only an identity from that organization's own
+    // WorkOS organization and connection is its SSO. A WorkOS identity linked through another
+    // organization's connection is not.
+    if (
+      !proofMatches(sso.domainAuthority ?? { kind: 'absent' }, {
+        connection: identity.connectionId,
+        organization: identity.workosOrganizationId,
+      })
+    ) {
       await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
       return { outcome: 'sso_required' };
     }
+  }
+  if (identity.provider !== 'workos' && sso.required) {
+    await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
+    return { outcome: 'sso_required' };
   }
   await tx
     .update(m)

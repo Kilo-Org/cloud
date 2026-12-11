@@ -43,16 +43,6 @@ export async function exchangeWidget(
       located.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE))
   )
     return { outcome: 'invalid_grant' };
-  const requestedOrg = input.orgId;
-  const targetOrg = located.orgId ?? requestedOrg;
-  if (
-    targetOrg !== null &&
-    !selectedOrgAuthorityIsCurrent(authority, {
-      connection: located.connection,
-      organization: located.organization,
-    })
-  )
-    return { outcome: located.orgId === null ? 'org_denied' : 'invalid_grant' };
   await lockAccount(tx, located.accountId, 'key share');
   const parent = await readFirstPartyRefresh(tx, input.parentTokenHash, 'update');
   if (
@@ -85,6 +75,18 @@ export async function exchangeWidget(
     }
     return { outcome: 'dpop_mismatch' };
   }
+  // The organization check runs only after the grant proved live and the proof's key matched it:
+  // a leaked or revoked refresh token without its key must never learn an org's membership or SSO.
+  const requestedOrg = input.orgId;
+  const targetOrg = located.orgId ?? requestedOrg;
+  if (
+    targetOrg !== null &&
+    !selectedOrgAuthorityIsCurrent(authority, {
+      connection: located.connection,
+      organization: located.organization,
+    })
+  )
+    return { outcome: located.orgId === null ? 'org_denied' : 'invalid_grant' };
   // A prepared hold that began on an active account masks it as blocked while the removal is in
   // flight. The hold clears on its own, so the exchange answers a retryable 503 instead of the
   // terminal refusal that would make the app latch a widget-grant refusal. A hold that began
@@ -186,6 +188,9 @@ export async function exchangeWidget(
     outcome: 'issued',
     subjectId: parent.accountId,
     orgId,
+    // The session's SSO organization belongs to the parent's organization: a widget minted for
+    // another organization (or none) never pairs that organization with it.
+    ssoOrganizationId: parent.orgId === orgId ? parent.ssoOrganizationId : null,
     orgRole: role,
     authTime: new Date(parent.authTime),
     amr: parent.amr,

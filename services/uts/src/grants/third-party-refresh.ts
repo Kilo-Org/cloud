@@ -211,6 +211,9 @@ export async function refreshThirdParty(
   const role = orgAuthorityRole(authority);
   const chosen = selectTokenScopes(grant.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
+  // Under the family lock: a token rotated moments ago waits, and keeps working once it may.
+  if (grant.rotationRetryAfter !== null)
+    return { outcome: 'slow_down', retryAfterSeconds: grant.rotationRetryAfter };
 
   await tx.insert(thirdPartyRotatedTokens).values({
     tokenKey: sql`encode(substring(${input.tokenHash}::bytea FROM 1 FOR 16), 'hex')::uuid`,

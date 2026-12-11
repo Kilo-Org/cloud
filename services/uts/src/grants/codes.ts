@@ -309,44 +309,8 @@ export async function exchangeCode(
     );
   if (!row) return { outcome: 'invalid_grant', feedEntries: [] };
   const { code, fresh } = row;
-  if (
-    binding.kind === 'third_party' &&
-    code.clientId === clientId &&
-    code.scopes.length === 1 &&
-    code.scopes[0] === MCP_SCOPE
-  ) {
-    const proof =
-      code.browserSessionId !== null && code.orgId !== null
-        ? await selectedOrgSsoFromBrowser(
-            tx,
-            authority,
-            code.browserSessionId,
-            code.accountId,
-            new Date(code.authTime).toISOString(),
-            code.orgId
-          )
-        : null;
-    if (
-      !proof ||
-      proof.connection !== code.selectedSsoConnection ||
-      proof.organization !== code.selectedSsoOrganization ||
-      proof.activation !== code.selectedSsoActivation
-    )
-      return { outcome: 'invalid_grant', feedEntries: [] };
-  } else if (binding.kind === 'first_party' && code.clientId === clientId && code.orgId !== null) {
-    // A CLI permission-policy code keeps the strict predicate it was issued under: one live
-    // connection with a verified domain, not merely a proof that names a live one.
-    const current = isCliOrgPermissionPolicy(code.clientId, code.orgId, code.scopes)
-      ? cliOrgAuthorityIsCurrent(authority, {
-          connection: code.selectedSsoConnection,
-          organization: code.selectedSsoOrganization,
-        })
-      : selectedOrgAuthorityIsCurrent(authority, {
-          connection: code.selectedSsoConnection,
-          organization: code.selectedSsoOrganization,
-        });
-    if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
-  }
+  // Reuse detection runs before the authority checks: a consumed code replayed after the org's
+  // authority changed must still end its grant and record the reuse, not answer a quiet refusal.
   const retry = code.status === 'consumed';
   const same =
     fresh &&
@@ -384,6 +348,44 @@ export async function exchangeCode(
       };
     }
     return { outcome: 'invalid_grant', feedEntries: [] };
+  }
+  if (
+    binding.kind === 'third_party' &&
+    code.clientId === clientId &&
+    code.scopes.length === 1 &&
+    code.scopes[0] === MCP_SCOPE
+  ) {
+    const proof =
+      code.browserSessionId !== null && code.orgId !== null
+        ? await selectedOrgSsoFromBrowser(
+            tx,
+            authority,
+            code.browserSessionId,
+            code.accountId,
+            new Date(code.authTime).toISOString(),
+            code.orgId
+          )
+        : null;
+    if (
+      !proof ||
+      proof.connection !== code.selectedSsoConnection ||
+      proof.organization !== code.selectedSsoOrganization ||
+      proof.activation !== code.selectedSsoActivation
+    )
+      return { outcome: 'invalid_grant', feedEntries: [] };
+  } else if (binding.kind === 'first_party' && code.clientId === clientId && code.orgId !== null) {
+    // A CLI permission-policy code keeps the strict predicate it was issued under: one live
+    // connection with a verified domain, not merely a proof that names a live one.
+    const current = isCliOrgPermissionPolicy(code.clientId, code.orgId, code.scopes)
+      ? cliOrgAuthorityIsCurrent(authority, {
+          connection: code.selectedSsoConnection,
+          organization: code.selectedSsoOrganization,
+        })
+      : selectedOrgAuthorityIsCurrent(authority, {
+          connection: code.selectedSsoConnection,
+          organization: code.selectedSsoOrganization,
+        });
+    if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (!same) return { outcome: 'invalid_grant', feedEntries: [] };
   if (
@@ -454,22 +456,27 @@ export async function exchangeCode(
       if (code.consentId === null) return { outcome: 'invalid_grant', feedEntries: [] };
       // Withdrawal updates this row before enumerating families; hold the lock through the insert.
       const consent = alias(thirdPartyConsents, 'consent');
+      // `FOR SHARE OF` takes unqualified names, so the client is an alias too; it keeps the table
+      // name because `allowsRefreshGrant` refers to the client's columns by that name.
+      const client = alias(thirdPartyClients, 'third_party_clients');
       const [activeConsent] = await tx
         .select({
           id: consent.id,
           refreshToken: allowsRefreshGrant,
         })
         .from(consent)
-        .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, consent.clientId))
+        .innerJoin(client, eq(client.clientId, consent.clientId))
         .where(
           and(
             eq(consent.id, code.consentId),
             eq(consent.status, 'active'),
-            eq(thirdPartyClients.status, 'active'),
+            eq(client.status, 'active'),
             sql`${consent.scopes} @> ${sql.param(code.scopes)}::text[]`
           )
         )
-        .for('share', { of: consent });
+        // FOR SHARE on the client too: a concurrent block conflicts with it, and EvalPlanQual
+        // re-reads the blocked status, so no family survives under a blocked client.
+        .for('share', { of: [consent, client] });
       if (!activeConsent) return { outcome: 'invalid_grant', feedEntries: [] };
       if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
         return { outcome: 'grant_limit', feedEntries: [] };
@@ -477,6 +484,10 @@ export async function exchangeCode(
       if (!(await consumeFreshCode(tx, key, grantId))) {
         return { outcome: 'invalid_grant', feedEntries: [] };
       }
+      ssoOrganizationId =
+        code.browserSessionId === null
+          ? null
+          : await browserSessionSsoOrganization(tx, code.browserSessionId);
       const codeOrgSso =
         code.orgId !== null &&
         code.browserSessionId !== null &&

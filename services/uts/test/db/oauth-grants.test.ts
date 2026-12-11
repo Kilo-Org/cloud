@@ -954,6 +954,135 @@ describe('code exchange', () => {
     });
   });
 
+  it('detects a reused org code and ends its grant even after the authority changed (B3-17)', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'member');
+    const jkt = randomBytes(32);
+    const redirectUri = `https://${'b'.repeat(32)}.chromiumapp.org/kilo-account`;
+    const code = token();
+    const challenge = sha256(token()).toString('base64url');
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(code),
+        client: { kind: 'first_party', clientId: 'kilo-extension', dpopJkt: jkt },
+        accountId,
+        browserSessionId: null,
+        redirectUri,
+        audiences: ['kilo-api'],
+        scopes: [...KILO_EXTENSION_ORG_AGENT_SCOPES],
+        orgId,
+        codeChallenge: challenge,
+        authTime: new Date(),
+        amr: ['passkey'],
+      })
+    ).toMatchObject({ outcome: 'issued' });
+    const exchange = (grantId: string) =>
+      grants.exchangeCode({
+        environment,
+        codeHash: sha256(code),
+        clientId: 'kilo-extension',
+        redirectUri,
+        codeChallenge: challenge,
+        binding: { kind: 'first_party', proof: proofOf(jkt), clientClass: 'desktop', device },
+        grantId,
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      });
+    const grantId = randomUUID();
+    expect(await exchange(grantId)).toMatchObject({ outcome: 'issued' });
+    authorityFixture.removeMember(accountId, orgId);
+    expect(await exchange(randomUUID())).toEqual({
+      outcome: 'invalid_grant',
+      feedEntries: [feedEntry('grant', grantId)],
+      deniedAudited: true,
+    });
+    expect(
+      (await owner.query('SELECT status FROM uts.refresh_grants WHERE id = $1', [grantId])).rows
+    ).toEqual([{ status: 'revoked' }]);
+    expect((await auditRows(accountId)).at(-1)?.type).toBe('ai.kilo.uts.authorization_code.reused');
+  });
+
+  it('creates no family under a client whose block commits during the exchange (B3-06)', async () => {
+    const accountId = await insertAccount(owner);
+    const fixture = await issueThirdPartyCode(accountId);
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query(
+      `UPDATE uts.third_party_clients SET status = 'blocked' WHERE client_id = $1`,
+      [fixture.clientId]
+    );
+    let exchanged;
+    try {
+      exchanged = grants.exchangeCode(fixture.exchange);
+      // The exchange's FOR SHARE on the client waits for the uncommitted block.
+      await waitForLockWaiters(owner, pid, 1);
+      await blocker.query('COMMIT');
+    } finally {
+      await blocker.end();
+    }
+    expect(await exchanged).toMatchObject({ outcome: 'invalid_grant' });
+    expect(
+      (
+        await owner.query(
+          `SELECT 1 FROM uts.third_party_grant_families WHERE client_id = $1 AND status = 'active'`,
+          [fixture.clientId]
+        )
+      ).rowCount
+    ).toBe(0);
+  });
+
+  it('carries the SSO organization of the approving browser session onto a third-party exchange (B3-32)', async () => {
+    const accountId = await insertAccount(owner);
+    const { clientId, consentId } = await thirdPartyConsent(accountId);
+    const ssoOrganization = `org_${randomUUID()}`;
+    const authTime = new Date();
+    const session = await owner.query<{ id: string }>(
+      `INSERT INTO uts.browser_sessions
+         (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at, sso_connection_id, sso_organization_id)
+       VALUES ($1, $2, $3, '{sso}', now() + interval '1 day', now() + interval '2 days', $4, $5)
+       RETURNING id`,
+      [accountId, sha256(token()), authTime, `conn_${randomUUID()}`, ssoOrganization]
+    );
+    const code = token();
+    const challenge = sha256(token()).toString('base64url');
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(code),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId,
+        browserSessionId: session.rows[0].id,
+        redirectUri: 'https://client.example.com/callback',
+        audiences: ['mcp'],
+        scopes: ['mcp:tools.read'],
+        orgId: null,
+        codeChallenge: challenge,
+        authTime,
+        amr: ['sso'],
+      })
+    ).toEqual({ outcome: 'issued', orgRole: null });
+    expect(
+      await grants.exchangeCode({
+        environment,
+        codeHash: sha256(code),
+        clientId,
+        redirectUri: 'https://client.example.com/callback',
+        codeChallenge: challenge,
+        binding: { kind: 'third_party' },
+        grantId: randomUUID(),
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'issued', ssoOrganizationId: ssoOrganization });
+  });
+
   it('creates a third-party family whose id is the grant id, with its first token', async () => {
     const accountId = await insertAccount(owner);
     const { familyId, refreshToken } = await thirdPartyFamily(accountId);
@@ -1648,7 +1777,48 @@ describe('third-party refresh rotation', () => {
       },
     });
     expect(await eventsText(accountId)).not.toContain(first.next);
+    // A second rotation waits out the 30-second floor; past it, the new token rotates again.
+    await owner.query(
+      `UPDATE uts.third_party_refresh_tokens
+       SET issued_at = issued_at - interval '31 seconds',
+           idle_expires_at = idle_expires_at - interval '31 seconds'
+       WHERE family_id = $1`,
+      [family.familyId]
+    );
     expect((await refreshThirdParty(family.clientId, first.next).result).outcome).toBe('issued');
+  });
+
+  it('refuses a second rotation within 30 seconds without revoking the family (B3-28)', async () => {
+    const accountId = await insertAccount(owner);
+    const family = await thirdPartyFamily(accountId);
+    const first = refreshThirdParty(family.clientId, family.refreshToken);
+    expect((await first.result).outcome).toBe('issued');
+    const rotatedBefore = await owner.query(
+      'SELECT 1 FROM uts.third_party_rotated_tokens WHERE family_id = $1',
+      [family.familyId]
+    );
+    const quick = refreshThirdParty(family.clientId, first.next);
+    const answer = await quick.result;
+    expect(answer).toMatchObject({ outcome: 'slow_down' });
+    if (answer.outcome === 'slow_down') {
+      expect(answer.retryAfterSeconds).toBeGreaterThan(0);
+      expect(answer.retryAfterSeconds).toBeLessThanOrEqual(30);
+    }
+    // Nothing rotated and the family lives: the same token still holds, and no new tombstone.
+    expect(
+      (
+        await owner.query('SELECT 1 FROM uts.third_party_rotated_tokens WHERE family_id = $1', [
+          family.familyId,
+        ])
+      ).rowCount
+    ).toBe(rotatedBefore.rowCount);
+    const stored = await owner.query(
+      `SELECT family.status, token.token_hash FROM uts.third_party_grant_families AS family
+       JOIN uts.third_party_refresh_tokens AS token ON token.family_id = family.id
+       WHERE family.id = $1`,
+      [family.familyId]
+    );
+    expect(stored.rows).toEqual([{ status: 'active', token_hash: sha256(first.next) }]);
   });
 
   it('revokes the whole family and writes a feed entry when a replaced token comes back at once', async () => {
@@ -1818,9 +1988,15 @@ describe('revocation', () => {
     const family = await thirdPartyFamily(accountId);
     const child = refreshThirdParty(family.clientId, family.refreshToken);
     expect((await child.result).outcome).toBe('issued');
+    await owner.query(
+      `UPDATE uts.third_party_refresh_tokens
+       SET issued_at = issued_at - interval '31 seconds',
+           idle_expires_at = idle_expires_at - interval '31 seconds'
+       WHERE family_id = $1`,
+      [family.familyId]
+    );
     const current = refreshThirdParty(family.clientId, child.next);
     expect((await current.result).outcome).toBe('issued');
-    // A row's `xmin` and `ctid` change with every UPDATE of it.
     const versions = async (table: string, column: string) =>
       (
         await owner.query<{ version: string }>(
@@ -2184,9 +2360,15 @@ describe('third-party reuse detection', () => {
     // A thief copies the client's current token, uses it first, and keeps its own chain going.
     const stolen = refreshThirdParty(family.clientId, family.refreshToken);
     expect((await stolen.result).outcome).toBe('issued');
+    await owner.query(
+      `UPDATE uts.third_party_refresh_tokens
+       SET issued_at = issued_at - interval '31 seconds',
+           idle_expires_at = idle_expires_at - interval '31 seconds'
+       WHERE family_id = $1`,
+      [family.familyId]
+    );
     const thiefNext = refreshThirdParty(family.clientId, stolen.next);
     expect((await thiefNext.result).outcome).toBe('issued');
-    // Weeks pass: the family is 60 days old, and the row maintenance runs.
     await owner.query(
       `UPDATE uts.third_party_grant_families
        SET created_at = now() - interval '60 days', expires_at = now() + interval '30 days'
@@ -2223,6 +2405,13 @@ describe('third-party reuse detection', () => {
     expect(
       await refreshThirdParty('https://client.example.com/other', family.refreshToken).result
     ).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    await owner.query(
+      `UPDATE uts.third_party_refresh_tokens
+       SET issued_at = issued_at - interval '31 seconds',
+           idle_expires_at = idle_expires_at - interval '31 seconds'
+       WHERE family_id = $1`,
+      [family.familyId]
+    );
     expect((await refreshThirdParty(family.clientId, next.next).result).outcome).toBe('issued');
   });
 });

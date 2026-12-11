@@ -643,10 +643,16 @@ describe('email sign-up routes over the real store', () => {
     const signal = await signupSignal();
     const started = await start(methods, mail, email, signal.returnTo);
     if (started.message.code === null) throw new Error('the start sent no code');
+    if (started.cookie === undefined) throw new Error('the start set no binder cookie');
+    // The browser that started the email holds its binder, so the code follows the stored return.
     const redeemed = await handleEmailRequest(
       new Request(`${ISSUER}${UTS_EMAIL_CODE_PATH}`, {
         method: 'POST',
-        headers: { ...FORM, 'CF-Connecting-IP': '203.0.113.51', Cookie: signal.cookie },
+        headers: {
+          ...FORM,
+          'CF-Connecting-IP': '203.0.113.51',
+          Cookie: `${signal.cookie}; ${started.cookie}`,
+        },
         body: new URLSearchParams({
           email,
           code: started.message.code,
@@ -676,7 +682,9 @@ describe('email sign-up routes over the real store', () => {
       methods
     );
     expect(replay?.status).toBe(400);
-    expect(await replay?.text()).toContain('No code is waiting for this address.');
+    expect(await replay?.text()).toContain(
+      'That code is not right. If no code is waiting, request a new email.'
+    );
   });
 
   it.each([true, false])(

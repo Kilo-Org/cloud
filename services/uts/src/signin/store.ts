@@ -598,22 +598,30 @@ export function identityStoreSignIn(
       }
     },
     decideDeviceCode: async input => {
-      // A first-party decision reads the organization off the code it may still act on; a
-      // third-party code names the organization the page selected, which the consent checks.
+      // A denial reads no organization authority. An approval reads it only for a pending code
+      // this session may still act on: the first-party code's own organization, or the one a
+      // third-party page selected, so a caller-chosen org id never drives a Web read by itself.
+      const target = input.approve
+        ? await store.drizzle(db => deviceCodeAuthorityTarget(db, input))
+        : null;
       const orgId =
-        input.thirdParty !== undefined
-          ? input.thirdParty.orgId
-          : ((await store.drizzle(db => deviceCodeAuthorityTarget(db, input)))?.orgId ?? null);
-      let authority = await authorityOf(
-        input.sessionTokenHash,
-        orgId,
-        input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true
-      );
+        target === null
+          ? null
+          : input.thirdParty !== undefined
+            ? input.thirdParty.orgId
+            : target.orgId;
+      const requireSso =
+        input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true;
+      let authority = await authorityOf(input.sessionTokenHash, orgId, requireSso);
       try {
         return await store.transaction(tx => decideDeviceCode(tx, input, authority));
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
-        authority = await authorityOf(input.sessionTokenHash, error.orgId);
+        authority = await authorityOf(
+          input.sessionTokenHash,
+          error.orgId,
+          error.requireSsoAuthority
+        );
         return store.transaction(tx => decideDeviceCode(tx, input, authority));
       }
     },

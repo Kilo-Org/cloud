@@ -1,4 +1,4 @@
-import { utsScopeEntry } from '@kilocode/uts-contracts';
+import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, desc, eq, gt, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
@@ -280,7 +280,7 @@ export async function decideDeviceCode(
       locked?.reason === 'scim_mailbox_move' &&
       initial.amr.some(m => m === 'email_code' || m === 'email_link')
     ) {
-      await tx
+      const denied = await tx
         .update(c)
         .set({ status: 'denied', accountId: initial.accountId, deniedAt: now })
         .where(
@@ -288,7 +288,25 @@ export async function decideDeviceCode(
             expected,
             input.thirdParty === undefined ? sql`${c.clientId} NOT LIKE 'https://%'` : undefined
           )
+        )
+        .returning({ id: c.id, clientId: c.clientId });
+      for (const row of denied) {
+        await writeSignInAudit(
+          tx,
+          environment,
+          'ai.kilo.uts.device_code.denied',
+          3002,
+          99,
+          'success',
+          'scim_mailbox_move',
+          initial.accountId,
+          {
+            clientId: await auditClientId(row.clientId),
+            deviceCodeId: row.id,
+            sessionId: initial.id,
+          }
         );
+      }
     }
     return 'no_session';
   }
@@ -309,9 +327,6 @@ export async function decideDeviceCode(
     .where(and(pendingUserCode(userCodeHash), eq(c.id, checked.row.id)))
     .for('update');
   if (!code) return 'unknown_code';
-  if (code.orgId !== null && authority === null) {
-    throw new DeviceAuthorityPrefetchMissing(live.accountId, code.orgId, false);
-  }
   const thirdParty = identifyClient(code.clientId).kind === 'third_party';
   if (thirdParty && input.thirdParty === undefined) return 'client_denied';
   if (!thirdParty && input.thirdParty !== undefined) return 'client_denied';
@@ -332,6 +347,10 @@ export async function decideDeviceCode(
       attributes
     );
     return 'denied';
+  }
+  // Only an approval reads the organization's authority: a denial never needs it.
+  if (code.orgId !== null && authority === null) {
+    throw new DeviceAuthorityPrefetchMissing(live.accountId, code.orgId, false);
   }
   const s = stepUps;
   const [step] = await tx
@@ -362,6 +381,15 @@ export async function decideDeviceCode(
   let selectedSso: { connection: string; organization: string; activation: string } | null = null;
   if (thirdParty && input.thirdParty !== undefined) {
     const { orgId, consent: ticked, scopes } = input.thirdParty;
+    // The authority prefetch ran only if the pending code was visible before this transaction;
+    // a code that appeared since resolves the selected organization once and retries.
+    if (orgId !== null && authority === null) {
+      throw new DeviceAuthorityPrefetchMissing(
+        accountId,
+        orgId,
+        ticked.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+      );
+    }
     const [client] = await tx
       .select({ id: thirdPartyClients.clientId })
       .from(thirdPartyClients)

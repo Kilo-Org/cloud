@@ -400,7 +400,9 @@ describe('R2 read proxy', () => {
       const key = `${String(index).padStart(3, '0')}${'\\'.repeat(1021)}`;
       return `<Contents><Key>${key}</Key><Size>1</Size><ETag>&quot;object-etag&quot;</ETag><LastModified>${SAMPLE_TIME}</LastModified></Contents>`;
     }).join('');
-    const fetchImpl = vi.fn(async () => listResponse(`<IsTruncated>false</IsTruncated>${contents}`));
+    const fetchImpl = vi.fn(async () =>
+      listResponse(`<IsTruncated>false</IsTruncated>${contents}`)
+    );
     const error = { status: 'response_too_large' };
     expect(await post(PATHS.r2List, { bucket: RUNTIME }, { token, fetchImpl })).toEqual({
       status: 413,

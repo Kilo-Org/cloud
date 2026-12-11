@@ -84,9 +84,10 @@ test('r2 get writes exact bytes privately and never replaces an existing path', 
   assert.deepEqual(readFileSync(target), Buffer.of(0, 128, 255, 7));
   assert.equal(statSync(target).mode & 0o777, 0o600);
   assert.deepEqual(writes, []);
-  assert.deepEqual(stderr.mock.calls.map(call => call.arguments[0]), [
-    'wrote 4 bytes (2..6) of 9; object truncated — pass --offset/--length to fetch more\n',
-  ]);
+  assert.deepEqual(
+    stderr.mock.calls.map(call => call.arguments[0]),
+    ['wrote 4 bytes (2..6) of 9; object truncated — pass --offset/--length to fetch more\n']
+  );
 
   writeFileSync(target, 'preserve');
   symlinkSync(target, symlink);

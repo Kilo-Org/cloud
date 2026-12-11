@@ -25,7 +25,9 @@ export default {
   models_dev_id: 'opencode-go',
   ...apiKeyUpstream({
     apiUrl: 'https://opencode.ai/zen/go/v1',
-    supportedChatApis: ['chat_completions', 'messages', 'responses'],
+    // Go serves every text model over every API, translating where the model speaks another one.
+    apiUrlOverrides: { generate_content: 'https://opencode.ai/inference/go/google/v1beta' },
+    supportedChatApis: ['chat_completions', 'messages', 'responses', 'generate_content'],
     // Go translates native Gemini reasoning to reasoning_content on Chat Completions too.
     responseTransforms: ReasoningDetailsTransform.ReasoningContent,
   }),

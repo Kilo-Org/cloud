@@ -1,6 +1,7 @@
 import type { DirectByokProviderMetaId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-meta';
 import type {
   GatewayChatApiKind,
+  GatewayClientApiKind,
   Provider,
   ProviderApiUrlOverrides,
   ProviderResponseTransforms,
@@ -149,7 +150,7 @@ export type DirectByokProvider = DirectByokProviderBase &
     | {
         supportedChatApis?: undefined;
         /** The chat API clients call a model with, for providers where it varies per model. */
-        getModelChatApi(model: DirectByokModel): GatewayChatApiKind;
+        getModelChatApi(model: DirectByokModel): GatewayClientApiKind;
         /** Every chat API the upstream serves the model over; only `getModelChatApi` when unset. */
         getModelChatApis?(model: DirectByokModel): ReadonlyArray<GatewayChatApiKind>;
       }

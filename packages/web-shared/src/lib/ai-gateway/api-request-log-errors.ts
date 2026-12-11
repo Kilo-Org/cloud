@@ -250,8 +250,11 @@ export function detectToolCallArgumentErrors(
       errors = detectChatCompletionSseErrors(lines, request.body.tools);
     } else if (request.kind === 'responses') {
       errors = detectResponsesSseErrors(lines, request.body.tools);
-    } else {
+    } else if (request.kind === 'messages') {
       errors = detectMessagesSseErrors(lines, request.body.tools);
+    } else {
+      // Gemini streams function call arguments as whole JSON objects, never as text to parse.
+      errors = [];
     }
   } catch {
     return null;

@@ -1,0 +1,143 @@
+import { describe, expect, test } from '@jest/globals';
+import { parseLlmProxyPath, parseLlmProxyRequest, type LlmProxyPath } from './llm-proxy-request';
+
+function parse(pathAndQuery: string) {
+  return parseLlmProxyPath(new URL(`http://localhost:3000${pathAndQuery}`));
+}
+
+describe('parseLlmProxyPath', () => {
+  test.each([
+    ['/api/v1/chat/completions', 'chat_completions'],
+    ['/api/v1/responses', 'responses'],
+    ['/api/v1/messages', 'messages'],
+  ])('maps %s to %s', (path, kind) => {
+    expect(parse(path)).toEqual({ kind });
+  });
+
+  test.each([
+    ['/api/v1/models/gemini-4-argon:generateContent', 'gemini-4-argon', false],
+    [
+      '/api/v1/models/opencode-go/gemini-4-argon:generateContent',
+      'opencode-go/gemini-4-argon',
+      false,
+    ],
+    ['/api/v1/opencode-go/gemini-4-argon:generateContent', 'opencode-go/gemini-4-argon', false],
+    [
+      '/api/v1/models/opencode-go%2Fgemini-4-argon:generateContent',
+      'opencode-go/gemini-4-argon',
+      false,
+    ],
+    [
+      '/api/v1/models/google/gemini-3.5-flash:streamGenerateContent?alt=sse',
+      'google/gemini-3.5-flash',
+      true,
+    ],
+    [
+      '/api/v1/google/gemini-3.5-flash:streamGenerateContent?alt=sse&key=x',
+      'google/gemini-3.5-flash',
+      true,
+    ],
+    ['/api/v1/models/gemini-4-argon:generateContent?alt=sse', 'gemini-4-argon', false],
+    ['/api/v1/models/vendor/model:free:generateContent', 'vendor/model:free', false],
+  ])('maps %s to a generate_content request', (path, model, stream) => {
+    expect(parse(path)).toEqual({ kind: 'generate_content', model, stream });
+  });
+
+  test.each([
+    '/api/v1/models/gemini-4-argon:streamGenerateContent',
+    '/api/v1/models/gemini-4-argon:streamGenerateContent?alt=json',
+  ])('requires server-sent events to stream: %s', path => {
+    expect(parse(path)).toBeNull();
+  });
+
+  test.each([
+    '/api/v1/unknown',
+    '/api/v1/models/gemini-4-argon',
+    '/api/v1/models/gemini-4-argon:embedContent',
+    '/api/v1/models/gemini-4-argon:generateContent/extra',
+    '/api/v1/:generateContent',
+    '/api/v1/models/%E0%A4%A:generateContent',
+    '/v1/models/gemini-4-argon:generateContent',
+    '/api/gateway/v1/chat/completions',
+    '/api/openrouter/v1/models/gemini-4-argon:generateContent',
+    '/api/v1/chat/completions/',
+  ])('rejects %s', path => {
+    expect(parse(path)).toBeNull();
+  });
+});
+
+describe('parseLlmProxyRequest for generate_content', () => {
+  const path: LlmProxyPath = {
+    kind: 'generate_content',
+    model: 'opencode-go/gemini-4-argon',
+    stream: true,
+  };
+  const contents = [{ role: 'user', parts: [{ text: 'hi' }] }];
+
+  function ok(body: unknown, requestPath = path) {
+    const result = parseLlmProxyRequest(requestPath, JSON.stringify(body), '127.0.0.1');
+    if (!result.ok) throw new Error('expected the request to be accepted');
+    return result.request;
+  }
+
+  test('takes the model and streaming mode from the path, not the body', () => {
+    expect(ok({ model: 'other/model', stream: false, contents })).toEqual({
+      kind: 'generate_content',
+      body: { model: 'opencode-go/gemini-4-argon', stream: true, contents },
+    });
+    expect(ok({ contents }, { ...path, stream: false }).body).toMatchObject({ stream: false });
+  });
+
+  test('does not add stream_options', () => {
+    expect(ok({ contents }).body).not.toHaveProperty('stream_options');
+  });
+
+  test.each([
+    ['missing', undefined],
+    ['null', null],
+    ['a string', 'hi'],
+  ])('rejects contents that are %s', async (_name, value) => {
+    const result = parseLlmProxyRequest(path, JSON.stringify({ contents: value }), '127.0.0.1');
+    if (result.ok) throw new Error('expected the request to be rejected');
+    expect(result.response.status).toBe(400);
+  });
+
+  test('accepts a single content object, as Google does', () => {
+    expect(ok({ contents: { role: 'user', parts: { text: 'hi' } } }).body).toMatchObject({
+      contents,
+    });
+  });
+
+  test('reads snake_case fields, so the guardrails scan what the upstream receives', () => {
+    expect(ok({ contents, system_instruction: { parts: [{ text: 'sys' }] } }).body).toEqual({
+      model: 'opencode-go/gemini-4-argon',
+      stream: true,
+      contents,
+      systemInstruction: { parts: [{ text: 'sys' }] },
+    });
+  });
+
+  test.each([{ cachedContent: 'cachedContents/1' }, { cached_content: 'cachedContents/1' }])(
+    'rejects a cached prompt, which the guardrails cannot scan',
+    async body => {
+      const result = parseLlmProxyRequest(path, JSON.stringify({ contents, ...body }), '127.0.0.1');
+      if (result.ok) throw new Error('expected the request to be rejected');
+      expect(result.response.status).toBe(400);
+      expect(await result.response.json()).toMatchObject({ error_type: 'unsupported_field' });
+    }
+  );
+
+  test('rejects malformed JSON', () => {
+    const result = parseLlmProxyRequest(path, '{nope', '127.0.0.1');
+    expect(result.ok).toBe(false);
+  });
+
+  test('does not require contents on other APIs', () => {
+    const result = parseLlmProxyRequest(
+      { kind: 'chat_completions' },
+      JSON.stringify({ model: 'm', messages: [] }),
+      '127.0.0.1'
+    );
+    expect(result.ok).toBe(true);
+  });
+});

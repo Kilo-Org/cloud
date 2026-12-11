@@ -1,11 +1,14 @@
 import { NextResponse, type NextRequest, type NextResponse as NextResponseType } from 'next/server';
 import type { z } from 'zod';
 import type {
+  GatewayGenerateContentRequest,
   GatewayMessagesRequest,
   GatewayRequest,
   GatewayResponsesRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { generateContentMethod } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
+import { normalizeGenerateContentBody } from '@kilocode/web-shared/lib/ai-gateway/generate-content-body';
 import {
   providerPreferencesSchema,
   type providerPrivacySchema,
@@ -15,6 +18,7 @@ import {
   malformedJsonResponse,
   providerOptionsNotSupportedResponse,
   storeAndPreviousResponseIdIsNotSupported,
+  cachedContentIsNotSupported,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { modelDoesNotExistResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
@@ -23,7 +27,46 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 
-export type LlmProxyPath = '/chat/completions' | '/responses' | '/messages';
+/**
+ * The gateway API a request path names. Gemini's `generateContent` names the model and the
+ * streaming mode in the path rather than the body.
+ */
+export type LlmProxyPath =
+  | { kind: 'chat_completions' | 'responses' | 'messages' }
+  | { kind: 'generate_content'; model: string; stream: boolean };
+
+const API_PREFIX = '/api/v1/';
+// The method follows the last colon, so model ids such as `vendor/model:free` keep theirs.
+const GENERATE_CONTENT_PATH = /^(?:models\/)?(.+):(generateContent|streamGenerateContent)$/;
+
+/**
+ * The gateway API of a request URL, or null for any other path. Gemini clients call
+ * `<base URL>/models/<model>:generateContent`, or `<base URL>/<model>:generateContent` for a model id
+ * with a slash, which the AI SDK's Google provider sends without the `models/` prefix. A streamed
+ * request must ask for server-sent events (`?alt=sse`), the only stream format the gateway reads.
+ */
+export function parseLlmProxyPath(url: URL): LlmProxyPath | null {
+  switch (url.pathname) {
+    case '/api/v1/chat/completions':
+      return { kind: 'chat_completions' };
+    case '/api/v1/responses':
+      return { kind: 'responses' };
+    case '/api/v1/messages':
+      return { kind: 'messages' };
+  }
+  if (!url.pathname.startsWith(API_PREFIX)) return null;
+  const match = GENERATE_CONTENT_PATH.exec(url.pathname.slice(API_PREFIX.length));
+  if (!match) return null;
+  const stream = match[2] === generateContentMethod(true);
+  if (stream && url.searchParams.get('alt') !== 'sse') return null;
+  let model: string;
+  try {
+    model = decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+  return { kind: 'generate_content', model, stream };
+}
 
 export type ValidatedGatewayRequest = GatewayRequest & { body: { model: string } };
 
@@ -64,7 +107,7 @@ function hasModelId(request: GatewayRequest): request is ValidatedGatewayRequest
 }
 
 function parseBody(path: LlmProxyPath, bodyText: string): GatewayRequest {
-  if (path === '/chat/completions') {
+  if (path.kind === 'chat_completions') {
     const body = JSON.parse(bodyText) as OpenRouterChatCompletionRequest;
     // Inject or merge stream_options.include_usage = true (only when streaming)
     if (body.stream) {
@@ -72,8 +115,18 @@ function parseBody(path: LlmProxyPath, bodyText: string): GatewayRequest {
     }
     return { kind: 'chat_completions', body };
   }
-  if (path === '/messages') {
+  if (path.kind === 'messages') {
     return { kind: 'messages', body: JSON.parse(bodyText) as GatewayMessagesRequest };
+  }
+  if (path.kind === 'generate_content') {
+    const body = normalizeGenerateContentBody(
+      JSON.parse(bodyText)
+    ) as GatewayGenerateContentRequest;
+    // The path names them; a body that also names them would be ignored upstream.
+    return {
+      kind: 'generate_content',
+      body: { ...body, model: path.model, stream: path.stream },
+    };
   }
   return { kind: 'responses', body: JSON.parse(bodyText) as GatewayResponsesRequest };
 }
@@ -116,6 +169,10 @@ export function parseLlmProxyRequest(
     }
   }
 
+  if (request.kind === 'generate_content' && !Array.isArray(request.body.contents)) {
+    return reject(invalidRequestResponse());
+  }
+
   const requestPrivacy = providerPreferencesSchema.optional().safeParse(request.body.provider);
   if (!requestPrivacy.success) return reject(invalidRequestResponse());
 
@@ -130,6 +187,11 @@ export function parseLlmProxyRequest(
 
   if (request.kind === 'responses' && (request.body.store || request.body.previous_response_id)) {
     return reject(storeAndPreviousResponseIdIsNotSupported());
+  }
+
+  // A cached prompt is stored upstream, out of reach of the guardrails and the prompt accounting.
+  if (request.kind === 'generate_content' && request.body.cachedContent !== undefined) {
+    return reject(cachedContentIsNotSupported());
   }
 
   // Canonicalize once so routing, policy, and the upstream request all see the same id.

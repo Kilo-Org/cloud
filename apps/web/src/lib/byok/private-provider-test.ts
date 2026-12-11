@@ -9,7 +9,7 @@ import type {
   DirectByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type { GatewayClientApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
@@ -36,7 +36,7 @@ function testReasoningEffort(model: DirectByokModel): ReasoningEffort | undefine
 }
 
 function testRequest(
-  apiKind: GatewayChatApiKind,
+  apiKind: GatewayClientApiKind,
   model: string,
   effort: ReasoningEffort | undefined
 ): GatewayRequest {

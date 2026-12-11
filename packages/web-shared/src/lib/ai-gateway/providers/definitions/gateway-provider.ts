@@ -4,7 +4,6 @@ import type {
   ServerSecretApiKey,
   TransformRequestContext,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { GatewayChatApiKindSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
   providerApiKeyHeaderValue,
   type ProviderApiKeyFormat,
@@ -56,7 +55,8 @@ export function defineGatewayProvider<
     disableUrlSuffix: false,
     apiKey: definition.apiKey,
     apiKeyHeader: null,
-    supportedChatApis: GatewayChatApiKindSchema.options,
+    // OpenRouter and Vercel do not serve Gemini's `generateContent`.
+    supportedChatApis: ['chat_completions', 'responses', 'messages'],
     responseTransforms: null,
     async transformRequest(context: TransformRequestContext) {
       await requestTransform?.(context);

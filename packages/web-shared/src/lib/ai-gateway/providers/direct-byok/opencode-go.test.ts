@@ -2,12 +2,25 @@ import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detec
 import { applyTrackingIds } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import type OpenAI from 'openai';
 import type { GatewayRequest, OpenRouterChatCompletionRequest } from '../openrouter/types';
+import { getDirectByokModelChatApis } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getAiSdkProvider } from '../model-settings';
 import type { DirectByokTransformRequestContext } from './types';
+import { UPSTREAM_DURATION_BUDGET_MS, upstreamRequest } from '../upstream-request';
+import type { Provider } from '../types';
 import openCodeGo from './opencode-go';
 
+jest.mock('@sentry/nextjs', () => ({
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+}));
+
+jest.mock('next/server', () => ({
+  ...(jest.requireActual('next/server') as Record<string, unknown>),
+  after: jest.fn(),
+}));
+
 describe('OpenCode Go session headers', () => {
-  const requests: GatewayRequest[] = [
+  const requests: Exclude<GatewayRequest, { kind: 'generate_content' }>[] = [
     { kind: 'chat_completions', body: { model: 'qwen3.7-plus', messages: [] } },
     { kind: 'messages', body: { model: 'qwen3.7-plus', messages: [], max_tokens: 100 } },
     { kind: 'responses', body: { model: 'qwen3.7-plus', input: 'Hello' } },
@@ -251,4 +264,81 @@ describe('OpenCode Go AI SDK provider', () => {
   test('uses Chat Completions for MiniMax models that a provider does not reassign', () => {
     expect(getAiSdkProvider('minimax/minimax-m2.5')).toBeUndefined();
   });
+});
+
+describe('OpenCode Go generateContent', () => {
+  const model = {
+    id: 'gemini-4-argon',
+    name: 'Gemini',
+    context_length: 1,
+    max_completion_tokens: 1,
+  };
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  function resolve() {
+    return openCodeGo.resolveUpstream({ credential: 'test-key', model, stream: false });
+  }
+
+  test('serves every API, with Google-native requests at its own URL', async () => {
+    const upstream = await resolve();
+
+    expect(upstream.supportedChatApis).toEqual([
+      'chat_completions',
+      'messages',
+      'responses',
+      'generate_content',
+    ]);
+    expect(upstream.apiUrl).toBe('https://opencode.ai/zen/go/v1');
+    expect(upstream.apiUrlOverrides).toEqual({
+      generate_content: 'https://opencode.ai/inference/go/google/v1beta',
+    });
+  });
+
+  test('routes generateContent requests like the upstream it resolves', async () => {
+    expect(getDirectByokModelChatApis(openCodeGo, model)).toEqual(
+      (await resolve()).supportedChatApis
+    );
+  });
+
+  test.each([
+    [false, 'https://opencode.ai/inference/go/google/v1beta/models/gemini-4-argon:generateContent'],
+    [
+      true,
+      'https://opencode.ai/inference/go/google/v1beta/models/gemini-4-argon:streamGenerateContent?alt=sse',
+    ],
+  ])(
+    'sends a request (stream: %s) to %s without model and stream in the body',
+    async (stream, url) => {
+      const fetchMock = jest.fn(
+        async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('{}')
+      );
+      global.fetch = fetchMock;
+      const provider: Provider = {
+        type: 'direct-byok',
+        ...(await resolve()),
+        async transformRequest() {},
+      };
+      const contents = [{ role: 'user', parts: [{ text: 'hi' }] }];
+
+      const result = await upstreamRequest({
+        request: { kind: 'generate_content', body: { model: 'gemini-4-argon', stream, contents } },
+        search: '',
+        method: 'POST',
+        extraHeaders: {},
+        provider,
+        reasoningEffort: null,
+        durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
+      });
+
+      expect(result.type).toBe('success');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [sentUrl, init] = fetchMock.mock.calls[0];
+      expect(sentUrl).toBe(url);
+      expect(JSON.parse(init?.body as string)).toEqual({ contents });
+    }
+  );
 });

@@ -1,10 +1,22 @@
-import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import type {
+  GatewayGenerateContentRequest,
+  GatewayRequest,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 type ToolSchemaVisit = (name: string, schema: unknown, strict: boolean | null | undefined) => void;
 
+/** Every function declaration of a `generateContent` request, which has no `strict` flag. */
+function* generateContentFunctionDeclarations(body: GatewayGenerateContentRequest) {
+  for (const tool of body.tools ?? []) {
+    for (const declaration of tool.functionDeclarations ?? []) {
+      yield { declaration, schema: declaration.parametersJsonSchema ?? declaration.parameters };
+    }
+  }
+}
+
 /**
  * Calls `visit` with the name, schema and `strict` flag of every tool of `request` that declares a
- * schema, in all three request kinds. Tools of another type, such as a server tool, are skipped.
+ * schema, in every request kind. Tools of another type, such as a server tool, are skipped.
  */
 export function forEachToolSchema(request: GatewayRequest, visit: ToolSchemaVisit): void {
   switch (request.kind) {
@@ -23,6 +35,11 @@ export function forEachToolSchema(request: GatewayRequest, visit: ToolSchemaVisi
     case 'messages':
       for (const tool of request.body.tools ?? []) {
         if ('input_schema' in tool) visit(tool.name, tool.input_schema, tool.strict);
+      }
+      break;
+    case 'generate_content':
+      for (const { declaration, schema } of generateContentFunctionDeclarations(request.body)) {
+        if (schema !== undefined) visit(declaration.name, schema, undefined);
       }
       break;
   }
@@ -66,6 +83,13 @@ export function appendToolSchemaConstraints(
         if (text) tool.description = append(tool.description, text);
       }
       break;
+    case 'generate_content':
+      for (const { declaration, schema } of generateContentFunctionDeclarations(request.body)) {
+        if (schema === undefined) continue;
+        const text = constraints(declaration.name, schema, undefined);
+        if (text) declaration.description = append(declaration.description, text);
+      }
+      break;
   }
 }
 
@@ -75,7 +99,7 @@ export function appendToolSchemaConstraints(
  * whether it changed it; it runs for every tool, including one whose `strict` flag is absent, and
  * only the flag clear is gated on the flag.
  *
- * The three arms differ because their SDK types do. A Responses function tool declares `strict` as
+ * The arms differ because their SDK types do. A Responses function tool declares `strict` as
  * required, so it is set to `false`, where `null`, `false` and an absent field all mean not strict.
  * Chat Completions and Messages declare it optional, so the field is removed instead.
  */
@@ -103,6 +127,12 @@ export function clearRewrittenToolSchemaStrict(
         if (rewritten(tool.name, tool.input_schema, tool.strict) && tool.strict) {
           delete tool.strict;
         }
+      }
+      break;
+    case 'generate_content':
+      // Gemini has no strict flag; the schema is still rewritten.
+      for (const { declaration, schema } of generateContentFunctionDeclarations(request.body)) {
+        if (schema !== undefined) rewritten(declaration.name, schema, undefined);
       }
       break;
   }

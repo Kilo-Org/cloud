@@ -100,4 +100,18 @@ describe('isReasoningExplicitlyDisabled', () => {
   test.each(cases)('%j is %s', (body, expected) => {
     expect(isReasoningExplicitlyDisabled(chatRequest(body))).toBe(expected);
   });
+
+  test.each([
+    [{ thinkingBudget: 0 }, true],
+    [{ thinkingBudget: 1024 }, false],
+    [{ thinkingLevel: 'low' }, false],
+    [undefined, false],
+  ])('generateContent thinkingConfig %j is %s', (thinkingConfig, expected) => {
+    expect(
+      isReasoningExplicitlyDisabled({
+        kind: 'generate_content',
+        body: { model: 'm', contents: [], generationConfig: { thinkingConfig } },
+      })
+    ).toBe(expected);
+  });
 });

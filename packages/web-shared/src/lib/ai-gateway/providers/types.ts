@@ -59,14 +59,25 @@ export const GatewayChatApiKindSchema = z.enum([
   'chat_completions',
   'responses',
   'messages',
+  'generate_content',
 ]) satisfies z.ZodType<GatewayChatApiKind>;
+
+/**
+ * The APIs model lists can tell Kilo clients to use. Kilo clients have no `generateContent`
+ * support, so a model served over it is listed with another API it is served over.
+ */
+export type GatewayClientApiKind = Exclude<GatewayChatApiKind, 'generate_content'>;
+
+export function isGatewayClientApiKind(kind: GatewayChatApiKind): kind is GatewayClientApiKind {
+  return kind !== 'generate_content';
+}
 
 /** The `opencode.ai_sdk_provider` that tells clients to use each API. */
 export const AI_SDK_PROVIDER_FOR_CHAT_API = {
   chat_completions: undefined,
   messages: 'anthropic',
   responses: 'openai',
-} as const satisfies Record<GatewayChatApiKind, CustomLlmProvider | undefined>;
+} as const satisfies Record<GatewayClientApiKind, CustomLlmProvider | undefined>;
 
 export type ProviderApiUrlOverrides = Readonly<Partial<Record<GatewayChatApiKind, string>>>;
 

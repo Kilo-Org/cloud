@@ -29,6 +29,7 @@ import {
   AI_SDK_PROVIDER_FOR_CHAT_API,
   type BYOKResult,
   type GatewayChatApiKind,
+  type GatewayClientApiKind,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { toLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import {
@@ -550,7 +551,7 @@ export function isInferenceProviderUserByok(userByok: readonly BYOKResult[] | nu
 /** A catalog-mode direct BYOK key that serves a catalog id: its APIs, and the one clients use. */
 export type DirectByokCatalogServingKey = {
   chatApis: readonly GatewayChatApiKind[];
-  clientApi: GatewayChatApiKind;
+  clientApi: GatewayClientApiKind;
 };
 
 /** The keys that serve each catalog id, by catalog id (see `getDirectByokCatalogServing`). */

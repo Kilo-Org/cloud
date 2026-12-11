@@ -9,6 +9,8 @@ import {
 import type { OpenRouterProvider } from '@kilocode/db/schema-types';
 import {
   AI_SDK_PROVIDER_FOR_CHAT_API,
+  isGatewayClientApiKind,
+  type GatewayClientApiKind,
   type GatewayChatApiKind,
   type Provider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
@@ -115,7 +117,11 @@ export type DirectByokModelListing = OpenRouterCatalogModel & {
  * and the APIs it serves that model over, or the fixed set it serves every model over.
  */
 type DirectByokChatApiSource =
-  | { kind: 'per-model'; chatApi: GatewayChatApiKind; chatApis: ReadonlyArray<GatewayChatApiKind> }
+  | {
+      kind: 'per-model';
+      chatApi: GatewayClientApiKind;
+      chatApis: ReadonlyArray<GatewayChatApiKind>;
+    }
   | { kind: 'every-model'; chatApis: ReadonlyArray<GatewayChatApiKind> };
 
 function getDirectByokChatApiSource(
@@ -485,7 +491,13 @@ const allowEveryCatalogProvider: DirectByokCatalogServingCheck = async () => tru
 
 function servingKey({ provider, model }: DirectByokCatalogModel): DirectByokCatalogServingKey {
   const chatApis = getDirectByokModelChatApis(provider, model);
-  return { chatApis, clientApi: provider.getModelChatApi?.(model) ?? chatApis[0] };
+  return {
+    chatApis,
+    clientApi:
+      provider.getModelChatApi?.(model) ??
+      chatApis.find(isGatewayClientApiKind) ??
+      'chat_completions',
+  };
 }
 
 async function getCatalogModeServing(

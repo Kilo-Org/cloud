@@ -22,6 +22,9 @@ export function isReasoningExplicitlyDisabled(request: GatewayRequest) {
   if (request.kind === 'responses') {
     return request.body.reasoning?.effort === 'none';
   }
+  if (request.kind === 'generate_content') {
+    return request.body.generationConfig?.thinkingConfig?.thinkingBudget === 0;
+  }
   if (request.body.reasoning?.enabled === true) {
     return false;
   }

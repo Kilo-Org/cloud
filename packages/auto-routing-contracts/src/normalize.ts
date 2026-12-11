@@ -154,6 +154,13 @@ const messagesBodySchema = z.looseObject({
   messages: z.array(messageSchema),
 });
 
+const generateContentBodySchema = z.looseObject({
+  ...commonBodySchema,
+  tools: z.array(z.unknown()).optional(),
+  systemInstruction: z.looseObject({ parts: z.unknown().optional() }).optional(),
+  contents: z.array(z.looseObject({ role: z.string().optional(), parts: z.unknown().optional() })),
+});
+
 type Message = z.infer<typeof messageSchema>;
 type ProviderHintSource = {
   provider?: unknown;
@@ -224,6 +231,26 @@ export function normalizeClassifierInput(
       userPromptPrefix: userPrompts.first,
       latestUserPromptPrefix: userPrompts.latest,
       messageCount: parsed.data.messages.length,
+      ...commonFields(parsed.data, overrides),
+    };
+  }
+
+  if (apiKind === 'generate_content') {
+    const parsed = generateContentBodySchema.safeParse(body);
+    if (!parsed.success) return null;
+
+    // Gemini names the assistant `model` and holds a turn's content in `parts`.
+    const messages = parsed.data.contents.map(content => ({
+      role: content.role === 'model' ? 'assistant' : (content.role ?? 'user'),
+      content: content.parts,
+    }));
+    const userPrompts = firstAndLatestPromptPrefix(messages, 'user');
+    return {
+      apiKind,
+      systemPromptPrefix: textPrefix(parsed.data.systemInstruction?.parts),
+      userPromptPrefix: userPrompts.first,
+      latestUserPromptPrefix: userPrompts.latest,
+      messageCount: messages.length,
       ...commonFields(parsed.data, overrides),
     };
   }
@@ -635,7 +662,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export type MediaPartModality = 'image' | 'file';
 
-// Walks OpenAI chat completions, OpenAI Responses, and Anthropic Messages
+// Walks OpenAI chat completions, OpenAI Responses, Anthropic Messages, and Gemini generateContent
 // bodies looking for multimodal content parts. Returns the deduped, sorted
 // set of capability tokens the request demands. This is independent of
 // `normalizeClassifierInput` because (a) it inspects the raw gateway body
@@ -659,7 +686,13 @@ type ModalityRole = 'body' | 'message' | 'part';
 
 // Child keys per role, with the role of the records each key holds.
 const MODALITY_CHILD_ROLES: Record<ModalityRole, Record<string, ModalityRole>> = {
-  body: { messages: 'message', input: 'message', system: 'part' },
+  body: {
+    messages: 'message',
+    input: 'message',
+    system: 'part',
+    contents: 'message',
+    systemInstruction: 'message',
+  },
   message: { content: 'part', parts: 'part' },
   part: { parts: 'part' },
 };
@@ -759,6 +792,14 @@ function collectModalities(
   if ('input_file' in value) {
     out.add('file');
   }
+
+  // Gemini parts carry media as `inlineData` or `fileData`, typed by their MIME type.
+  for (const media of [value.inlineData, value.fileData]) {
+    if (!isRecord(media)) continue;
+    out.add(
+      typeof media.mimeType === 'string' && media.mimeType.startsWith('image/') ? 'image' : 'file'
+    );
+  }
 }
 
 // Routing-only token estimator. Deliberately distinct from the gateway's
@@ -814,6 +855,16 @@ function sumBodyTextChars(body: Record<string, unknown>, depth: number): number 
     }
   }
 
+  // Gemini generateContent: contents[] and systemInstruction, whose content is in `parts`
+  if (Array.isArray(body.contents)) {
+    for (const content of body.contents) {
+      total += sumMessageTextChars(content, depth + 1);
+    }
+  }
+  if (isRecord(body.systemInstruction)) {
+    total += sumMessageTextChars(body.systemInstruction, depth + 1);
+  }
+
   // Responses API: instructions (string) and input (string or array)
   if (typeof body.instructions === 'string') {
     total += body.instructions.length;
@@ -841,6 +892,18 @@ function sumMessageTextChars(msg: unknown, depth: number): number {
     }
   } else if (isRecord(content)) {
     total += sumContentPartTextChars(content, depth + 1);
+  }
+
+  // Gemini parts: text, and function call arguments and results as JSON
+  if (Array.isArray(msg.parts)) {
+    for (const part of msg.parts) {
+      if (!isRecord(part)) continue;
+      if (typeof part.text === 'string') total += part.text.length;
+      if (isRecord(part.functionCall)) total += JSON.stringify(part.functionCall.args ?? {}).length;
+      if (isRecord(part.functionResponse)) {
+        total += JSON.stringify(part.functionResponse.response ?? {}).length;
+      }
+    }
   }
 
   // OpenAI assistant tool_calls: count function.arguments strings
@@ -947,7 +1010,13 @@ function sumResponsesInputChars(input: unknown, depth: number): number {
 }
 
 function readOutputReservation(body: Record<string, unknown>): number {
-  const candidates = [body.max_tokens, body.max_completion_tokens, body.max_output_tokens];
+  const generationConfig = isRecord(body.generationConfig) ? body.generationConfig : undefined;
+  const candidates = [
+    body.max_tokens,
+    body.max_completion_tokens,
+    body.max_output_tokens,
+    generationConfig?.maxOutputTokens,
+  ];
   for (const candidate of candidates) {
     if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
       return candidate;

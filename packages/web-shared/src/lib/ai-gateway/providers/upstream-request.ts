@@ -2,17 +2,12 @@ import { fetchWithBackoff } from '../../fetchWithBackoff';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type {
-  GatewayResponsesRequest,
-  OpenRouterChatCompletionRequest,
+  GatewayRequest,
   OpenRouterGeneration,
-  GatewayMessagesRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 import { getReasoningEffortTimeoutSuggestion } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
-import type {
-  GatewayChatApiKind,
-  Provider,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { after, NextResponse } from 'next/server';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
@@ -39,7 +34,12 @@ import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
-import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
+import {
+  CHAT_API_PATHS,
+  getChatApiBody,
+  getChatApiPath,
+  getChatApiSearch,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
 
 type UpstreamFetchFailureFamily =
   | 'request_timeout'
@@ -788,10 +788,9 @@ export async function fetchUpstream({
 }
 
 export async function upstreamRequest({
-  chatApi,
+  request,
   search,
   method,
-  body,
   extraHeaders,
   provider,
   signal,
@@ -799,10 +798,9 @@ export async function upstreamRequest({
   reasoningEffort,
   durationBudgetMs,
 }: {
-  chatApi: GatewayChatApiKind;
+  request: GatewayRequest;
   search: string;
   method: string;
-  body: OpenRouterChatCompletionRequest | GatewayResponsesRequest | GatewayMessagesRequest;
   extraHeaders: Record<string, string>;
   provider: Provider;
   signal?: AbortSignal;
@@ -812,16 +810,17 @@ export async function upstreamRequest({
   /** At most `UPSTREAM_DURATION_BUDGET_MS`; less when an earlier attempt of the invocation spent part of it. */
   durationBudgetMs: number;
 }): Promise<UpstreamFetchResult> {
-  const apiUrl = provider.apiUrlOverrides[chatApi] ?? provider.apiUrl;
-  const path = provider.disableUrlSuffix ? '' : CHAT_API_PATHS[chatApi];
+  const apiUrl = provider.apiUrlOverrides[request.kind] ?? provider.apiUrl;
+  const path = provider.disableUrlSuffix ? '' : getChatApiPath(request);
+  const query = getChatApiSearch(request, search);
   return await sendUpstreamFetch({
     provider,
     apiUrl,
     path,
     resolveUrl: () =>
-      provider.disableUrlSuffix ? appendQueryString(apiUrl, search) : `${apiUrl}${path}${search}`,
+      provider.disableUrlSuffix ? appendQueryString(apiUrl, query) : `${apiUrl}${path}${query}`,
     method,
-    body,
+    body: getChatApiBody(request),
     extraHeaders,
     signal,
     vercelRequestId,

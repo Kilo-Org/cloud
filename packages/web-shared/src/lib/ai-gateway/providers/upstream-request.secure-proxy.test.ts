@@ -145,10 +145,9 @@ async function sendUpstream(
   });
 
   const result = await upstreamRequest({
-    chatApi: 'chat_completions',
     search: '?trace=1',
     method: 'POST',
-    body,
+    request: { kind: 'chat_completions', body },
     extraHeaders,
     provider,
     signal,

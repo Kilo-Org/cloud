@@ -162,10 +162,75 @@ export type MessageWithReasoning = {
   reasoning_details?: ReasoningDetailUnion[];
 };
 
+// https://ai.google.dev/api/caching#Part
+export type GeminiPart = {
+  text?: string;
+  thought?: boolean;
+  thoughtSignature?: string;
+  inlineData?: { mimeType?: string; data?: string };
+  fileData?: { mimeType?: string; fileUri?: string };
+  functionCall?: { id?: string; name?: string; args?: Record<string, unknown> };
+  functionResponse?: { id?: string; name?: string; response?: Record<string, unknown> };
+  [key: string]: unknown;
+};
+
+// https://ai.google.dev/api/caching#Content
+export type GeminiContent = { role?: string; parts?: GeminiPart[] };
+
+// https://ai.google.dev/api/caching#Tool
+export type GeminiTool = {
+  functionDeclarations?: Array<{
+    name: string;
+    description?: string;
+    parameters?: unknown;
+    parametersJsonSchema?: unknown;
+    [key: string]: unknown;
+  }>;
+  [key: string]: unknown;
+};
+
+// https://ai.google.dev/api/generate-content#ThinkingConfig
+export type GeminiThinkingConfig = {
+  includeThoughts?: boolean;
+  thinkingBudget?: number;
+  thinkingLevel?: string;
+};
+
+// https://ai.google.dev/api/generate-content#generationconfig
+export type GeminiGenerationConfig = {
+  maxOutputTokens?: number;
+  candidateCount?: number;
+  responseLogprobs?: boolean;
+  logprobs?: number;
+  thinkingConfig?: GeminiThinkingConfig;
+  [key: string]: unknown;
+};
+
+/**
+ * Gemini's `generateContent` request body
+ * (https://ai.google.dev/api/generate-content#request-body). The API names the model and the
+ * streaming mode in the URL (`models/<model>:generateContent` or `:streamGenerateContent`); the
+ * gateway carries them as `model` and `stream` like on its other APIs, and moves them back into the
+ * URL when it sends the request upstream (`getChatApiPath`).
+ */
+export type GatewayGenerateContentRequest = SharedGatewayRequestProperties & {
+  model: string;
+  stream?: boolean;
+  contents?: GeminiContent[];
+  systemInstruction?: GeminiContent;
+  tools?: GeminiTool[];
+  toolConfig?: unknown;
+  safetySettings?: unknown[];
+  generationConfig?: GeminiGenerationConfig;
+  cachedContent?: string;
+  labels?: Record<string, string>;
+};
+
 export type GatewayRequest =
   | { kind: 'chat_completions'; body: OpenRouterChatCompletionRequest }
   | { kind: 'responses'; body: GatewayResponsesRequest }
-  | { kind: 'messages'; body: GatewayMessagesRequest };
+  | { kind: 'messages'; body: GatewayMessagesRequest }
+  | { kind: 'generate_content'; body: GatewayGenerateContentRequest };
 
 export type OpenRouterGeneration = {
   data: {

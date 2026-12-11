@@ -1,4 +1,5 @@
 import type {
+  GatewayGenerateContentRequest,
   GatewayMessagesRequest,
   GatewayRequest,
   GatewayResponsesRequest,
@@ -41,8 +42,10 @@ export function normalizeToolCallIds(
     normalizeChatCompletionsToolCallIds(requestToMutate.body, normalize);
   } else if (requestToMutate.kind === 'responses') {
     normalizeResponsesToolCallIds(requestToMutate.body, normalize);
-  } else {
+  } else if (requestToMutate.kind === 'messages') {
     normalizeMessagesToolCallIds(requestToMutate.body, normalize);
+  } else {
+    normalizeGenerateContentToolCallIds(requestToMutate.body, normalize);
   }
 
   // One line per request, not per id: histories are resent every turn.
@@ -243,8 +246,10 @@ export function sanitizeBinaryToolResults(request: GatewayRequest): void {
     sanitizeChatCompletionsToolResults(request.body);
   } else if (request.kind === 'responses') {
     sanitizeResponsesToolResults(request.body);
-  } else {
+  } else if (request.kind === 'messages') {
     sanitizeMessagesToolResults(request.body);
+  } else {
+    sanitizeGenerateContentToolResults(request.body);
   }
 }
 
@@ -434,6 +439,44 @@ function sanitizeMessagesToolResults(body: GatewayMessagesRequest): void {
         }
       } else if (Array.isArray(block.content)) {
         for (const part of block.content) sanitizeTextPart(part);
+      }
+    }
+  }
+}
+
+function normalizeGenerateContentToolCallIds(
+  body: GatewayGenerateContentRequest,
+  normalize: (toolCallId: string) => string
+): void {
+  for (const content of body.contents ?? []) {
+    for (const part of content.parts ?? []) {
+      if (typeof part.functionCall?.id === 'string') {
+        part.functionCall.id = normalize(part.functionCall.id);
+      }
+      if (typeof part.functionResponse?.id === 'string') {
+        part.functionResponse.id = normalize(part.functionResponse.id);
+      }
+    }
+  }
+}
+
+/**
+ * A Gemini function response names its function itself, and carries the result as an arbitrary
+ * object; only a string `output` or `content`, the fields function results commonly use, is
+ * replaced.
+ */
+function sanitizeGenerateContentToolResults(body: GatewayGenerateContentRequest): void {
+  for (const content of body.contents ?? []) {
+    for (const part of content.parts ?? []) {
+      const functionResponse = part.functionResponse;
+      if (functionResponse?.name !== SANITIZED_TOOL_NAME || !functionResponse.response) continue;
+      const response = functionResponse.response;
+      for (const key of ['output', 'content']) {
+        const value = response[key];
+        if (typeof value === 'string' && containsNul(value)) {
+          console.warn('[sanitizeBinaryToolResults] replacing generate_content functionResponse');
+          response[key] = BINARY_DATA_REPLACEMENT;
+        }
       }
     }
   }

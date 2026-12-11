@@ -10,10 +10,88 @@ export const SentryEventIdSchema = z.string().regex(/^[0-9a-f]{32}$/);
 const Cursor = { cursor: SentryCursorSchema.optional() };
 const Limit = { limit: z.number().int().min(1).max(100).optional() };
 
+const SENTRY_ALLOWED_QUERY_KEYS: Readonly<Record<string, true>> = {
+  is: true,
+  level: true,
+  environment: true,
+  release: true,
+  firstseen: true,
+  lastseen: true,
+  age: true,
+  times_seen: true,
+  'error.type': true,
+  'error.handled': true,
+  transaction: true,
+  browser: true,
+  'browser.name': true,
+  os: true,
+  'os.name': true,
+  runtime: true,
+  'runtime.name': true,
+  handled: true,
+  mechanism: true,
+};
+
+function tokenizeSentryQuery(query: string): string[] {
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < query.length) {
+    while (i < query.length && /\s/.test(query[i])) i += 1;
+    if (i >= query.length) break;
+    let token = '';
+    let inQuote = false;
+    while (i < query.length) {
+      const ch = query[i];
+      if (inQuote) {
+        token += ch;
+        if (ch === '\\' && i + 1 < query.length) {
+          i += 1;
+          token += query[i];
+        } else if (ch === '"') {
+          inQuote = false;
+        }
+        i += 1;
+      } else if (/\s/.test(ch)) {
+        break;
+      } else {
+        if (ch === '"') inQuote = true;
+        token += ch;
+        i += 1;
+      }
+    }
+    if (token.length > 0) tokens.push(token);
+  }
+  return tokens;
+}
+
+export function isAllowedSentryQuery(query: string): boolean {
+  for (const raw of tokenizeSentryQuery(query)) {
+    const stripped = raw.replace(/^[(!+-]+/, '').replace(/[)]+$/, '');
+    const colon = stripped.indexOf(':');
+    if (colon === -1) continue;
+    const key = stripped.slice(0, colon).toLowerCase();
+    if (key.length === 0) return false;
+    if (key === 'has') {
+      const target = stripped
+        .slice(colon + 1)
+        .replace(/^"|"$/g, '')
+        .toLowerCase();
+      if (!Object.hasOwn(SENTRY_ALLOWED_QUERY_KEYS, target)) return false;
+      continue;
+    }
+    if (!Object.hasOwn(SENTRY_ALLOWED_QUERY_KEYS, key)) return false;
+  }
+  return true;
+}
+
 export const SentryProjectsListRequestSchema = z.strictObject(Cursor);
 export const SentryIssuesListRequestSchema = z.strictObject({
   project: SentryProjectSlugSchema.optional(),
-  query: z.string().max(512).optional(),
+  query: z
+    .string()
+    .max(512)
+    .refine(isAllowedSentryQuery, 'Sentry query uses a disallowed filter key')
+    .optional(),
   statsPeriod: z.enum(['1h', '24h', '7d', '14d', '30d', '90d']).optional(),
   ...Cursor,
   ...Limit,

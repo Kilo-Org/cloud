@@ -26,9 +26,15 @@ export const ANALYTICS_ENGINE_COMMANDS = {
       const output =
         opts.format === 'json'
           ? JSON.stringify(body, null, 2)
-          : (opts.format === 'csv' ? formatCsv : formatTable)(body.columns, body.rows);
+          : opts.format === 'csv'
+            ? formatCsv(body.columns, body.rows, { sanitize: Boolean(stdout.isTTY) })
+            : formatTable(body.columns, body.rows);
       stdout.write(`${output}\n`);
-      if (body.truncated) {
+      if (
+        body.truncated === true &&
+        Number.isSafeInteger(body.rowCount) &&
+        Number.isSafeInteger(body.durationMs)
+      ) {
         process.stderr.write(`(truncated at ${body.rowCount} rows; ${body.durationMs}ms)\n`);
       }
     },

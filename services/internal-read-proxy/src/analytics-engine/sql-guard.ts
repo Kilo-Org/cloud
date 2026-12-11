@@ -21,8 +21,9 @@ type Token = { kind: 'word' | 'identifier' | 'punctuation'; text: string } | { k
 function quotedEnd(sql: string, start: number, quote: string): number | undefined {
   for (let i = start + 1; i < sql.length; i++) {
     if (sql[i] === '\\') {
-      i++;
-    } else if (sql[i] === quote) {
+      return undefined;
+    }
+    if (sql[i] === quote) {
       if (sql[i + 1] === quote) i++;
       else return i + 1;
     }

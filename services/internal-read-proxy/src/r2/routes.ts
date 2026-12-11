@@ -16,9 +16,7 @@ function r2Definition<Body extends { bucket: InternalReadProxyR2Bucket }>(
   operation: InternalReadProxyOperation<'r2'>,
   bodySchema: ProxyRouteDefinition<'r2', Body>['bodySchema'],
   audit: (body: Body) => {
-    fields?:
-      | { maxKeys: number; hasPrefix: boolean; hasCursor: boolean }
-      | { offset: number; length: number };
+    fields?: Record<string, unknown>;
     preview?: string;
   },
   execute: (client: R2Client, body: Body, deadlineMs: number) => Promise<RouteResult>
@@ -76,6 +74,9 @@ export function r2Routes(
             return {
               fields: {
                 maxKeys,
+                prefix: body.prefix,
+                delimiter: body.delimiter,
+                cursor: body.cursor,
                 hasPrefix: body.prefix !== undefined,
                 hasCursor: body.cursor !== undefined,
               },
@@ -92,7 +93,7 @@ export function r2Routes(
         r2Definition(
           'head',
           InternalReadProxyR2HeadRequestSchema,
-          () => ({}),
+          body => ({ fields: { key: body.key } }),
           (client, body, deadline) => client.head(body, deadline)
         )
       ),
@@ -106,7 +107,10 @@ export function r2Routes(
           body => {
             const offset = body.offset ?? 0;
             const length = body.length ?? INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH;
-            return { fields: { offset, length }, preview: ` offset=${offset} length=${length}` };
+            return {
+              fields: { key: body.key, offset, length },
+              preview: ` offset=${offset} length=${length}`,
+            };
           },
           (client, body, deadline) => client.get(body, deadline)
         )

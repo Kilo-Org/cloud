@@ -245,4 +245,10 @@ describe('mapUpstreamStatus', () => {
     const fromDate = mapUpstreamStatus(503, inTwoMinutes);
     expect(fromDate.status === 'unavailable' && fromDate.retryAfterSeconds).toBeGreaterThan(100);
   });
+
+  it('redacts embedded URL userinfo credentials', () => {
+    const out = redactSensitive('redis connect failed: http://svc:hunter2@redis:6379/0');
+    expect(out).not.toContain('hunter2');
+    expect(out).toContain('http://[secret]@redis:6379/0');
+  });
 });

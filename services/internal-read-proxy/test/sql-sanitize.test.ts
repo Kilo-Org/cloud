@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeSingleStatementSql } from '../src/db/sql-sanitize';
+import { normalizeSingleStatementSql, redactSqlPreview } from '../src/db/sql-sanitize';
 
 describe('sql-sanitize catalog backing-function denylist', () => {
   it('rejects catalog backing functions and views by prefix or exact name', () => {
@@ -71,5 +71,18 @@ describe('sql-sanitize catalog backing-function denylist', () => {
     ]) {
       expect(normalizeSingleStatementSql(sql).ok, sql).toBe(true);
     }
+  });
+
+  it('rejects vertical-tab escape continuation smuggling, block comments in continuations, and pgsodium', () => {
+    expect(normalizeSingleStatementSql("SELECT E'a'\n\v'\\'', pg_sleep(5) -- '").ok).toBe(false);
+    expect(normalizeSingleStatementSql("SELECT * FROM pgsodium.get_named_keys('')").ok).toBe(false);
+  });
+
+  it('redacts previews in linear time on long non-ASCII whitespace runs', () => {
+    const huge = `SELECT ${'\u3000'.repeat(10_000)} FROM items`;
+    const start = performance.now();
+    const preview = redactSqlPreview(huge);
+    expect(performance.now() - start).toBeLessThan(200);
+    expect(preview.length).toBeGreaterThan(0);
   });
 });

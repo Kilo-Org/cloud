@@ -253,6 +253,13 @@ export async function handleRequest(
   if (authDeps === null) {
     return jsonResponse({ status: 'not_configured' }, 503, 30);
   }
+  if (env.REQUEST_RATE_LIMITER !== undefined) {
+    const ip = request.headers.get('cf-connecting-ip')?.trim() || 'unknown';
+    const limit = await env.REQUEST_RATE_LIMITER.limit({ key: `irp:${ip}` });
+    if (!limit.success) {
+      return jsonResponse({ status: 'rate_limited', retryAfterSeconds: 10 }, 429, 10);
+    }
+  }
 
   // --- Management endpoints (dual auth: Web STS workload token + UTS passkey staff token) ---
   if (
@@ -261,6 +268,12 @@ export async function handleRequest(
     url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevoke ||
     url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevokeAll
   ) {
+    if (
+      extractBearer(request, 'authorization') === null ||
+      extractBearer(request, 'x-uts-staff-authorization') === null
+    ) {
+      return manageResponse({ status: 'identity_rejected' });
+    }
     const bodyRead = await readBoundedJson(request);
     if (!bodyRead.ok) {
       return jsonResponse(
@@ -268,7 +281,12 @@ export async function handleRequest(
         bodyRead.status
       );
     }
-    const auth = await verifyManageRequest(request, authDeps.verifier, waitUntil);
+    const auth = await verifyManageRequest(
+      request,
+      authDeps.verifier,
+      waitUntil,
+      config.staffAccountIds
+    );
     if (!auth.ok) {
       const body: InternalReadProxyManageResult =
         auth.kind === 'unavailable'
@@ -358,6 +376,9 @@ export async function handleRequest(
 
   // --- Demotion / offboarding revocation hook (Web STS workload token only) ---
   if (url.pathname === INTERNAL_READ_PROXY_PATHS.subjectsRevoke) {
+    if (extractBearer(request, 'authorization') === null) {
+      return manageResponse({ status: 'identity_rejected' });
+    }
     const bodyRead = await readBoundedJson(request);
     if (!bodyRead.ok) {
       return jsonResponse(
@@ -512,6 +533,7 @@ export async function handleRequest(
     let connectError: RouteConnectionRefusal | undefined;
     let requestAttributes: Record<string, unknown> = {};
     let admissionAuditFailed = false;
+    let dispatchRevoked = false;
     let releasePromise: Promise<unknown> = Promise.resolve();
     try {
       let executor: RouteExecutor | RouteConnectionRefusal;
@@ -547,32 +569,51 @@ export async function handleRequest(
         }
 
         if (!admissionAuditFailed) {
-          // Bound execution strictly inside the remaining concurrency lease (2s safety margin).
-          const hardDeadlineMs = lease.expiresAtMs - 2_000;
-          if (hardDeadlineMs - Date.now() <= 1_000) {
-            const res: InternalReadProxyServiceError = { status: 'timeout' };
-            exec = {
-              result: res,
-              bytesOut: new TextEncoder().encode(JSON.stringify(res)).byteLength,
-            };
-          } else {
-            try {
-              exec = await executor({ hardDeadlineMs });
-            } catch {
-              const res: InternalReadProxyServiceError = {
-                status: 'unavailable',
-                retryAfterSeconds: 30,
-              };
+          // Re-confirm token liveness and lease right before upstream dispatch so a revocation
+          // committed while awaiting backend connect or admission audit aborts execution.
+          let dispatchCheck: { status: 'ok' | 'unauthorized' };
+          try {
+            dispatchCheck = await ledger.confirmDispatch({
+              tokenId: authToken.tokenId,
+              subject: authToken.subject,
+              service,
+              leaseId: lease.leaseId,
+              permissionGeneration: authToken.permissionGeneration,
+              ...(nowMs === undefined ? {} : { nowMs }),
+            });
+          } catch {
+            admissionAuditFailed = true;
+            dispatchCheck = { status: 'unauthorized' };
+          }
+          if (!admissionAuditFailed && dispatchCheck.status !== 'ok') {
+            dispatchRevoked = true;
+          } else if (!admissionAuditFailed) {
+            // Bound execution strictly inside the remaining concurrency lease (2s safety margin).
+            const hardDeadlineMs = lease.expiresAtMs - 2_000;
+            if (hardDeadlineMs - Date.now() <= 1_000) {
+              const res: InternalReadProxyServiceError = { status: 'timeout' };
               exec = {
                 result: res,
                 bytesOut: new TextEncoder().encode(JSON.stringify(res)).byteLength,
               };
+            } else {
+              try {
+                exec = await executor({ hardDeadlineMs });
+              } catch {
+                const res: InternalReadProxyServiceError = {
+                  status: 'unavailable',
+                  retryAfterSeconds: 30,
+                };
+                exec = {
+                  result: res,
+                  bytesOut: new TextEncoder().encode(JSON.stringify(res)).byteLength,
+                };
+              }
             }
           }
         }
       }
     } finally {
-      // Start the lease release at teardown; it overlaps the post-execution audit below.
       releasePromise = ledger
         .releaseConcurrencyLease({ subject: authToken.subject, leaseId: lease.leaseId })
         .catch(() => undefined);
@@ -605,6 +646,10 @@ export async function handleRequest(
       }
       await releasePromise;
       return serviceResponse(connectError);
+    }
+    if (dispatchRevoked) {
+      await releasePromise;
+      return jsonResponse({ status: 'unauthorized' }, 401);
     }
     if (admissionAuditFailed || exec === undefined) {
       await releasePromise;

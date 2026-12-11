@@ -178,9 +178,15 @@ export const STS_CLASS_NAMES: readonly string[] = [
 // like STS or the relay fails here instead of slipping past an exact-name list.
 const isStsName = (name: string) => name === 'sts' || name.startsWith('sts-');
 const isUtsName = (name: string) => name === 'uts' || name.startsWith('uts-');
+const isInternalReadProxyName = (name: string) =>
+  name === 'internal-read-proxy' || name.startsWith('internal-read-proxy-');
 const isAuditRelayName = (name: string) =>
   name === 'audit-relay' || name.startsWith('audit-relay-');
-const isInternalName = (name: string) => isStsName(name) || isAuditRelayName(name);
+const isInternalName = (name: string) =>
+  isStsName(name) || isAuditRelayName(name) || isInternalReadProxyName(name);
+const RESERVED_HYPERDRIVE_IDS: Readonly<Record<string, string>> = {
+  '001d353b5f8241fa888b66056e674db1': 'internal-read-proxy',
+};
 const isAuditQueue = (queue: string) => queue === 'kilo-audit' || queue.startsWith('kilo-audit-');
 const isArchiveBucket = (bucket: string) =>
   bucket === 'kilo-audit-archive' || bucket.startsWith('kilo-audit-archive-');
@@ -1096,6 +1102,16 @@ function internalReferenceProblems(block: Block): string[] {
     ) {
       problems.push(
         `${block.where}: ${object.name} binds Durable Object class ${object.class_name} of ${script}; its Durable Objects are internal`
+      );
+    }
+  }
+  for (const hd of bindings.hyperdrive ?? []) {
+    if (
+      Object.hasOwn(RESERVED_HYPERDRIVE_IDS, hd.id) &&
+      !isInternalReadProxyName(block.deployedName)
+    ) {
+      problems.push(
+        `${block.where}: hyperdrive ${hd.binding} binds reserved id ${hd.id}, which only ${RESERVED_HYPERDRIVE_IDS[hd.id]} may use`
       );
     }
   }

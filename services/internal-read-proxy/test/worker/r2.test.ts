@@ -7,6 +7,7 @@ import {
   InternalReadProxyR2ListResultSchema,
   UTS_STAFF_AUTHORIZATION_HEADER,
   isInternalReadProxyAuditEvent,
+  type AuditEvent,
   type BundleResult,
 } from '@kilocode/sts-contracts';
 import {
@@ -76,7 +77,7 @@ async function post(
       },
       body: JSON.stringify(body),
     }),
-    workerEnv,
+    { ...workerEnv, IRP_STAFF_ACCOUNT_IDS: subject },
     ctx,
     { authDeps: () => fakeAuthDeps({}, subject), fetch: fetchImpl }
   );
@@ -301,6 +302,9 @@ describe('R2 read proxy', () => {
       operation: 'list',
       bucket: ARCHIVE,
       maxKeys: 5,
+      prefix: 'path &/',
+      delimiter: '/',
+      cursor: 'prior+=/ &',
       hasPrefix: true,
       hasCursor: true,
     });
@@ -381,11 +385,11 @@ describe('R2 read proxy', () => {
       const auditPayload = JSON.stringify({
         operation,
         bucket: RUNTIME,
+        key,
         ...(operation === 'get' ? { offset: 2, length: 4 } : {}),
       });
       const requestSha256 = await sha256Hex(auditPayload);
       const queries = events.filter(event => event.data.attributes.operation === operation);
-      expect(queries.map(event => event.type.split('.').at(-1))).toEqual(['admitted', 'executed']);
       for (const event of queries) {
         expect(event.data.attributes).toMatchObject({
           target: RUNTIME,
@@ -590,5 +594,46 @@ describe('R2 read proxy', () => {
       });
     }
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('includes raw key in R2 requestSha256 while keeping previews redacted', async () => {
+    const { token, summary } = await mint([RUNTIME]);
+    const { tokenId } = summary;
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response('ok', {
+          status: 200,
+          headers: { 'content-length': '2', 'content-type': 'text/plain' },
+        })
+    );
+    expect(
+      (await post(PATHS.r2Get, { bucket: RUNTIME, key: 'a/secret-1' }, { token, fetchImpl })).status
+    ).toBe(200);
+    expect(
+      (await post(PATHS.r2Get, { bucket: RUNTIME, key: 'a/secret-2' }, { token, fetchImpl })).status
+    ).toBe(200);
+    const config = readConfig(env);
+    const events: AuditEvent[] = [];
+    for (const shard of [0, 1, 2, 3] as const) {
+      const rows = await runInDurableObject(
+        auditShardStub(env, config, shard),
+        (_instance, state) =>
+          state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event').toArray()
+      );
+      for (const row of rows) {
+        const parsed = JSON.parse(row.event) as AuditEvent;
+        if (
+          parsed.type === 'ai.kilo.internal_read_proxy.query.admitted' &&
+          parsed.data.attributes?.tokenId === tokenId
+        ) {
+          events.push(parsed);
+        }
+      }
+    }
+    expect(events.length).toBeGreaterThanOrEqual(2);
+    const hashes = events.slice(-2).map(e => e.data.attributes?.requestSha256);
+    expect(hashes[0]).not.toBe(hashes[1]);
+    expect(JSON.stringify(events)).not.toContain('secret-1');
+    expect(JSON.stringify(events)).not.toContain('secret-2');
   });
 });

@@ -144,7 +144,6 @@ const SENSITIVE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/postgres(?:ql)?:\/\/[^\s'"]+/gi, SECRET],
   // Sentry DSN: `https://<public key>@<host>/<project id>`.
   [/https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/gi, SECRET],
-  // Secret-bearing query or fragment parameters (`access_token`, `api_key`, `X-Amz-Signature`),
   // quoted values included.
   [
     /(?:([?&#])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'"]*)|(^|[;\s])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'";]*))/gi,
@@ -204,6 +203,56 @@ function redactJwts(text: string): string {
     return out;
   });
 }
+function isSchemeChar(code: number, first: boolean): boolean {
+  const alpha = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+  if (first) return alpha;
+  return alpha || (code >= 48 && code <= 57) || code === 43 || code === 45 || code === 46;
+}
+
+// Linear-time URL userinfo redactor (`scheme://user:pass@host` -> `scheme://[secret]@host`).
+// Avoids catastrophic backtracking on long identifier runs without `://`.
+function redactUrlUserinfo(text: string): string {
+  let sep = text.indexOf('://');
+  if (sep === -1) return text;
+  let out = '';
+  let cursor = 0;
+  while (sep !== -1) {
+    let schemeStart = sep;
+    while (schemeStart > cursor && isSchemeChar(text.charCodeAt(schemeStart - 1), false)) {
+      schemeStart -= 1;
+    }
+    if (schemeStart < sep && isSchemeChar(text.charCodeAt(schemeStart), true)) {
+      const afterSep = sep + 3;
+      let at = -1;
+      for (let i = afterSep; i < text.length; i += 1) {
+        const ch = text[i];
+        if (ch === '@') {
+          at = i;
+          break;
+        }
+        if (
+          ch === '/' ||
+          ch === '?' ||
+          ch === '#' ||
+          ch === ' ' ||
+          ch === '\t' ||
+          ch === '\n' ||
+          ch === '\r'
+        ) {
+          break;
+        }
+      }
+      if (at > afterSep) {
+        out += text.slice(cursor, afterSep) + SECRET + '@';
+        cursor = at + 1;
+        sep = text.indexOf('://', cursor);
+        continue;
+      }
+    }
+    sep = text.indexOf('://', sep + 3);
+  }
+  return out + text.slice(cursor);
+}
 
 /** Replaces credentials, connection strings, DSNs, secret query values, and IP addresses. */
 export function redactSensitive(text: string): string {
@@ -211,7 +260,7 @@ export function redactSensitive(text: string): string {
   for (const [pattern, replacement] of SENSITIVE_PATTERNS) {
     out = out.replace(pattern, replacement);
   }
-  return out;
+  return redactUrlUserinfo(out);
 }
 
 const MAX_REDACT_DEPTH = 32;

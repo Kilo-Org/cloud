@@ -128,7 +128,7 @@ function getSdkSettings(providerId: string, npm: string | undefined): SdkSetting
     PROVIDER_REASONING_FORMATS[providerId] ||
     'reasoning-content';
   const settings = (
-    api_kinds: SdkSettings['api_kinds'],
+    api_kinds: SdkSettings['client_api'][],
     send_max_completion_tokens = false
   ): SdkSettings => ({
     api_kinds,

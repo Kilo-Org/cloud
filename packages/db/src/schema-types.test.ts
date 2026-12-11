@@ -451,6 +451,88 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       expect(result.data).toMatchObject({ api_kinds, client_api });
     });
 
+    describe('Gemini generateContent', () => {
+      it('accepts it next to an API Kilo clients call', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({
+            api_kinds: ['chat_completions', 'generate_content'],
+            client_api: 'chat_completions',
+          })
+        );
+
+        expect(result.error).toBeUndefined();
+        expect(result.data).toMatchObject({
+          api_kinds: ['chat_completions', 'generate_content'],
+          client_api: 'chat_completions',
+        });
+      });
+
+      it('rejects it as the only supported API', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({
+            api_kinds: ['generate_content'],
+            client_api: 'chat_completions',
+          })
+        );
+
+        expect(result.error?.issues).toContainEqual(
+          expect.objectContaining({
+            path: ['api_kinds'],
+            message:
+              'Kilo clients do not call Gemini generateContent; select another supported API too',
+          })
+        );
+      });
+
+      it('rejects it as the client API', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({
+            api_kinds: ['chat_completions', 'generate_content'],
+            client_api: 'generate_content',
+          })
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.error?.issues).toContainEqual(
+          expect.objectContaining({ path: ['client_api'] })
+        );
+      });
+
+      it('rejects a base URL with a query', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({
+            base_url: 'https://llm.acme.example/v1beta?key=abc',
+            api_kinds: ['chat_completions', 'generate_content'],
+          })
+        );
+
+        expect(result.error?.issues).toContainEqual(
+          expect.objectContaining({
+            path: ['base_url'],
+            message: 'Gemini generateContent needs a base URL without a query',
+          })
+        );
+      });
+
+      it('accepts a base URL with a query for the other APIs', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({
+            base_url: 'https://llm.acme.example/v1?api-version=preview',
+          })
+        );
+
+        expect(result.error).toBeUndefined();
+      });
+
+      it('keeps the Bedrock and Vertex providers off generateContent as a stored API', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          bedrockDefinition({ api_kinds: ['generate_content'] })
+        );
+
+        expect(result.data).not.toHaveProperty('api_kinds');
+      });
+    });
+
     it('rejects an empty list of supported APIs', () => {
       expect(
         ByokPrivateProviderDefinitionSchema.safeParse(definition({ api_kinds: [] })).success

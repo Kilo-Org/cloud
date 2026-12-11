@@ -2,7 +2,11 @@
 
 import { useState, type ReactNode } from 'react';
 import { ArrowRight, ChevronRight, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
-import type { CustomLlmApiKind, ReasoningEffort, ReasoningOption } from '@kilocode/db/schema-types';
+import type {
+  ByokPrivateProviderApiKind,
+  ReasoningEffort,
+  ReasoningOption,
+} from '@kilocode/db/schema-types';
 import { cn } from '@/lib/utils';
 import { API_KIND_LABELS } from '@/lib/api-kind-labels';
 import { Badge } from '@/components/ui/badge';
@@ -118,11 +122,11 @@ export function ApiKindCheckboxes({
   onChange,
 }: {
   idPrefix: string;
-  options: readonly CustomLlmApiKind[];
-  value: CustomLlmApiKind[];
-  onChange: (kinds: CustomLlmApiKind[]) => void;
+  options: readonly ByokPrivateProviderApiKind[];
+  value: ByokPrivateProviderApiKind[];
+  onChange: (kinds: ByokPrivateProviderApiKind[]) => void;
 }) {
-  const toggle = (kind: CustomLlmApiKind, checked: boolean) => {
+  const toggle = (kind: ByokPrivateProviderApiKind, checked: boolean) => {
     const next = checked ? [...value, kind] : value.filter(k => k !== kind);
     onChange(PRIVATE_PROVIDER_API_KINDS.filter(k => next.includes(k)));
   };

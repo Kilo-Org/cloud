@@ -3497,6 +3497,21 @@ export const CustomLlmApiKindSchema = z.enum(['chat_completions', 'messages', 'r
 
 export type CustomLlmApiKind = z.infer<typeof CustomLlmApiKindSchema>;
 
+/**
+ * The APIs a standard private provider can serve: the custom LLM ones, plus Gemini's
+ * `generateContent`, which Kilo clients do not call, so it is never the client API.
+ */
+export const ByokPrivateProviderApiKindSchema = z.enum([
+  ...CustomLlmApiKindSchema.options,
+  'generate_content',
+]);
+
+export type ByokPrivateProviderApiKind = z.infer<typeof ByokPrivateProviderApiKindSchema>;
+
+export function isCustomLlmApiKind(value: string): value is CustomLlmApiKind {
+  return CustomLlmApiKindSchema.safeParse(value).success;
+}
+
 /** The API that clients use for a custom LLM, given its `opencode_settings.ai_sdk_provider`. */
 export function getCustomLlmClientApiKind(
   aiSdkProvider: CustomLlmProvider | undefined
@@ -3856,7 +3871,8 @@ export const ByokPrivateProviderBaseUrlSchema = z
  * How a private provider's requests are built. The type follows the upstream's protocol, not its
  * vendor: vendor differences are explicit settings.
  * - `standard`: a base URL that serves OpenAI's Chat Completions or Responses API or Anthropic's
- *   Messages API, such as OpenAI, Anthropic, Mistral, Azure OpenAI's v1 endpoint or a gateway.
+ *   Messages API, such as OpenAI, Anthropic, Mistral, Azure OpenAI's v1 endpoint or a gateway, and
+ *   optionally Gemini's `generateContent` API.
  * - `bedrock`: Amazon Bedrock in one region; each model picks the Bedrock endpoint it is served by.
  * - `vertex`: Google Vertex AI in one project and location; each model picks its model family.
  */
@@ -4005,14 +4021,17 @@ const ByokPrivateProviderCommonFields = {
 export const ByokPrivateProviderConnectionSchemas = {
   /**
    * Requests go to the base URL plus `/chat/completions`, `/messages` or `/responses`, with the
-   * upstream model id as `model`, or to the base URL itself with `disable_url_suffix`.
+   * upstream model id as `model`, or to the base URL itself with `disable_url_suffix`. Gemini
+   * `generateContent` requests go to `<base URL>/models/<upstream model id>:generateContent`, or
+   * `<base URL>/<upstream model id>:generateContent` for an id with a slash, such as
+   * `publishers/google/models/<model>` under a Vertex AI location.
    */
   standard: z.object({
     type: z.literal('standard'),
     credentials_type: z.enum(['api_key', 'x-api-key', 'service_account']),
     base_url: ByokPrivateProviderBaseUrlSchema,
     /** The APIs the upstream serves. */
-    api_kinds: z.array(CustomLlmApiKindSchema).min(1),
+    api_kinds: z.array(ByokPrivateProviderApiKindSchema).min(1),
     /** The API clients use; one of `api_kinds`. */
     client_api: CustomLlmApiKindSchema,
     /**
@@ -4118,9 +4137,27 @@ export const ByokPrivateProviderDefinitionSchema =
       }
     }
     if (definition.type === 'standard') {
-      const apiKinds: readonly CustomLlmApiKind[] = definition.api_kinds;
+      const apiKinds: readonly ByokPrivateProviderApiKind[] = definition.api_kinds;
       if (new Set(apiKinds).size !== apiKinds.length) {
         ctx.addIssue({ code: 'custom', path: ['api_kinds'], message: 'Duplicate supported API' });
+      }
+      if (apiKinds.includes('generate_content')) {
+        if (apiKinds.every(apiKind => apiKind === 'generate_content')) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['api_kinds'],
+            message:
+              'Kilo clients do not call Gemini generateContent; select another supported API too',
+          });
+        }
+        // The gateway sends generateContent requests without a query, and its path names the model.
+        if (definition.base_url.includes('?')) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['base_url'],
+            message: 'Gemini generateContent needs a base URL without a query',
+          });
+        }
       }
       if (!apiKinds.includes(definition.client_api)) {
         ctx.addIssue({

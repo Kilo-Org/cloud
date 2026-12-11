@@ -837,6 +837,97 @@ describe('private provider request URLs', () => {
     });
   });
 
+  describe('Gemini generateContent of a standard provider', () => {
+    const BASE_URL = 'https://llm.acme.example/v1beta';
+    const geminiDefinition = (overrides: Partial<DefinitionOf<'standard'>> = {}) =>
+      definition({
+        base_url: BASE_URL,
+        api_kinds: ['chat_completions', 'generate_content'],
+        client_api: 'chat_completions',
+        send_prompt_cache_key: true,
+        ...overrides,
+      });
+    const generateContentRequest = (): GatewayRequest => ({
+      kind: 'generate_content',
+      body: { model: `${PROVIDER_ID}/acme/coder`, contents: [], stream: false },
+    });
+
+    it('serves generateContent while clients keep Chat Completions', async () => {
+      const privateProvider = geminiDefinition();
+      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+      const model = await modelOf(privateProvider);
+
+      expect(getDirectByokModelChatApis(provider, model)).toEqual([
+        'chat_completions',
+        'generate_content',
+      ]);
+      expect(provider.getModelChatApi?.(model)).toBe('chat_completions');
+      await expect(resolve(privateProvider, API_KEY)).resolves.toMatchObject({
+        apiUrl: BASE_URL,
+        apiUrlOverrides: { generate_content: BASE_URL },
+        disableUrlSuffix: false,
+        supportedChatApis: ['chat_completions', 'generate_content'],
+      });
+    });
+
+    it.each([
+      ['gemini-2.5-flash', `${BASE_URL}/models/gemini-2.5-flash:generateContent`],
+      [
+        'publishers/google/models/gemini-2.5-flash',
+        `${BASE_URL}/publishers/google/models/gemini-2.5-flash:generateContent`,
+      ],
+    ])('sends the model %s to its generateContent URL', async (internal_id, expectedUrl) => {
+      const privateProvider = geminiDefinition({
+        models: [{ id: 'acme/coder', internal_id, ...MODEL_SIZE }],
+      });
+      const request = generateContentRequest();
+
+      await transform(privateProvider, request);
+      expect(request.body.model).toBe(internal_id);
+
+      const upstream = await resolve(privateProvider, API_KEY);
+      expect(`${upstream.apiUrlOverrides.generate_content}${getChatApiPath(request)}`).toBe(
+        expectedUrl
+      );
+    });
+
+    it('never sends a prompt cache key over generateContent', async () => {
+      const request = generateContentRequest();
+      Object.assign(request.body, { prompt_cache_key: 'client-key' });
+
+      const { body } = await transform(geminiDefinition({ send_prompt_cache_key: true }), request);
+
+      expect(body).not.toHaveProperty('prompt_cache_key');
+    });
+
+    it('keeps sending the prompt cache key over Chat Completions', async () => {
+      const { body } = await transform(
+        geminiDefinition({ send_prompt_cache_key: true }),
+        chatRequest()
+      );
+
+      expect(body.prompt_cache_key).toEqual(expect.any(String));
+    });
+
+    it('leaves the model of Chat Completions requests unchanged', async () => {
+      const request = chatRequest();
+      Object.assign(request.body, { model: 'google/gemini-2.5-flash' });
+
+      const { body } = await transform(geminiDefinition(), request);
+
+      expect(body.model).toBe('google/gemini-2.5-flash');
+    });
+
+    it('has no generateContent URL when the base URL has a query', async () => {
+      const upstream = await resolve(
+        geminiDefinition({ base_url: `${BASE_URL}?api-version=1` }),
+        API_KEY
+      );
+
+      expect(upstream.apiUrlOverrides).not.toHaveProperty('generate_content');
+    });
+  });
+
   it('does not use the base URL of another type as a full request URL', async () => {
     const upstream = await resolve(
       chatDefinition({ base_url: 'https://llm.acme.example/v1' }),

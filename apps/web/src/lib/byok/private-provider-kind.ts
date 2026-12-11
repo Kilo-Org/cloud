@@ -1,9 +1,11 @@
 import {
   BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
   ByokPrivateProviderConnectionSchemas,
-  CustomLlmApiKindSchema,
+  ByokPrivateProviderApiKindSchema,
   ByokPrivateProviderTypeSchema,
+  isCustomLlmApiKind,
   type ByokPrivateBedrockEndpoint,
+  type ByokPrivateProviderApiKind,
   type ByokPrivateProviderCredentialsType,
   type ByokPrivateProviderType,
   type ByokPrivateVertexModelFamily,
@@ -114,12 +116,20 @@ export function credentialsTypeForType(
   return types.includes(current) ? current : types[0];
 }
 
+/** The supported APIs Kilo clients can call; they do not call Gemini `generateContent`. */
+export function getClientApiKinds(
+  apiKinds: readonly ByokPrivateProviderApiKind[]
+): CustomLlmApiKind[] {
+  return apiKinds.filter(isCustomLlmApiKind);
+}
+
 /** Sets the supported APIs, keeping the client API one of them. */
 export function withApiKinds(
   form: PrivateProviderForm,
-  apiKinds: CustomLlmApiKind[]
+  apiKinds: ByokPrivateProviderApiKind[]
 ): PrivateProviderForm {
-  const clientApi = apiKinds.includes(form.client_api) ? form.client_api : apiKinds[0];
+  const clientApiKinds = getClientApiKinds(apiKinds);
+  const clientApi = clientApiKinds.includes(form.client_api) ? form.client_api : clientApiKinds[0];
   return { ...form, api_kinds: apiKinds, client_api: clientApi ?? form.client_api };
 }
 
@@ -127,7 +137,7 @@ export function withApiKinds(
 export function getModelApiKinds(
   row: PrivateModelRow,
   form: Pick<PrivateProviderForm, 'type' | 'api_kinds'>
-): CustomLlmApiKind[] {
+): ByokPrivateProviderApiKind[] {
   switch (form.type) {
     case 'standard':
       return form.api_kinds;
@@ -141,10 +151,12 @@ export function getModelApiKinds(
 /** The extra headers that mean something to these APIs; Bedrock is no Google Cloud API. */
 export function getExtraHeaderNames(
   type: ByokPrivateProviderType,
-  apiKinds: readonly CustomLlmApiKind[]
+  apiKinds: readonly ByokPrivateProviderApiKind[]
 ): string[] {
   return BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.filter(name => {
-    if (name.startsWith('openai-')) return apiKinds.some(apiKind => apiKind !== 'messages');
+    if (name.startsWith('openai-')) {
+      return apiKinds.some(apiKind => apiKind === 'chat_completions' || apiKind === 'responses');
+    }
     if (name.startsWith('anthropic-')) return apiKinds.includes('messages');
     if (name === 'x-goog-user-project') return type !== 'bedrock';
     return true;
@@ -174,7 +186,7 @@ export type ProviderFieldVisibility = {
   /** The Google Cloud project and Vertex AI location. */
   vertexLocation: boolean;
   /** The APIs to choose the supported ones from, when the type lets the user choose. */
-  apiKinds: readonly CustomLlmApiKind[] | null;
+  apiKinds: readonly ByokPrivateProviderApiKind[] | null;
   /** The credentials types to choose from, when there is a choice. */
   credentialsTypes: readonly ByokPrivateProviderCredentialsType[] | null;
   clientApi: boolean;
@@ -202,9 +214,9 @@ export function getProviderFieldVisibility(form: PrivateProviderForm): ProviderF
     baseUrl: standard,
     region: form.type === 'bedrock',
     vertexLocation: form.type === 'vertex',
-    apiKinds: standard ? CustomLlmApiKindSchema.options : null,
+    apiKinds: standard ? ByokPrivateProviderApiKindSchema.options : null,
     credentialsTypes: spec.credentialsTypes.length > 1 ? spec.credentialsTypes : null,
-    clientApi: standard && form.api_kinds.length > 1,
+    clientApi: standard && getClientApiKinds(form.api_kinds).length > 1,
     reasoningFormat: chatCompletions,
     promptCacheKey: standard && sendsPromptCacheKeyOver(form.api_kinds),
     maxCompletionTokens: chatCompletions,
@@ -218,7 +230,7 @@ export function getProviderFieldVisibility(form: PrivateProviderForm): ProviderF
 }
 
 /** Only Chat Completions and Responses requests carry a `prompt_cache_key`. */
-export function sendsPromptCacheKeyOver(apiKinds: readonly CustomLlmApiKind[]): boolean {
+export function sendsPromptCacheKeyOver(apiKinds: readonly ByokPrivateProviderApiKind[]): boolean {
   return apiKinds.some(apiKind => apiKind === 'chat_completions' || apiKind === 'responses');
 }
 
@@ -229,7 +241,7 @@ export const DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT = 'reasoning-content';
 export function countAdvancedProviderSettings(form: PrivateProviderForm): number {
   const visible = getProviderFieldVisibility(form);
   return [
-    visible.clientApi && form.client_api !== form.api_kinds[0],
+    visible.clientApi && form.client_api !== getClientApiKinds(form.api_kinds)[0],
     visible.reasoningFormat && form.reasoning_format !== DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT,
     visible.promptCacheKey && form.send_prompt_cache_key,
     visible.maxCompletionTokens && form.send_max_completion_tokens,

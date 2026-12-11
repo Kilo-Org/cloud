@@ -260,7 +260,13 @@ function createProvider(
       // after `extra_body`, so the fields it removes always stay removed.
       removeTrackingIds(body);
       // Only Chat Completions and Responses define the field.
-      if (!route.sendPromptCacheKey || request.kind === 'messages') delete body.prompt_cache_key;
+      if (
+        !route.sendPromptCacheKey ||
+        request.kind === 'messages' ||
+        request.kind === 'generate_content'
+      ) {
+        delete body.prompt_cache_key;
+      }
       if (request.kind === 'generate_content' && route.generateContent) {
         request.body.model = route.generateContent.model;
       }

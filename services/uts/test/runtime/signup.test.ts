@@ -862,7 +862,7 @@ describe('offering the card from a finished sign-in', () => {
     }
   );
 
-  it('uses the same browser signal after an email card asks for OAuth step-up', async () => {
+  it('consumes the browser JA4 signal once on email proof and falls back to live request JA4 after OAuth step-up', async () => {
     const returnTo = webReturnTo();
     const row = pending({
       provider: 'email',
@@ -880,6 +880,9 @@ describe('offering the card from a finished sign-in', () => {
       id: 'oauth-pending',
       secret: SECRET,
     }));
+    // One-shot consume semantics: email redemption already consumed the signal, so a second read
+    // during OAuth step-up returns undefined (create falls back to Cloudflare ja4Of(request)).
+    const readJa4 = vi.fn(async () => undefined);
     const { methods } = methodsWith(
       {
         readSignUp: async () => row,
@@ -891,7 +894,7 @@ describe('offering the card from a finished sign-in', () => {
         create,
         resolve: async () => ({ outcome: 'missing' }),
         turnstile: async () => 'passed',
-        signupJa4: { bind: async () => false, read: async () => 'vercel_digest' },
+        signupJa4: { bind: async () => false, read: readJa4 },
       }
     );
     const stepUp = await handleSignUpRequest(
@@ -917,8 +920,9 @@ describe('offering the card from a finished sign-in', () => {
       identity(row.email)
     );
     expect(callback.headers.get('Location')).toBe('/signin/create?id=oauth-pending');
+    expect(readJa4).toHaveBeenCalledTimes(1);
     expect(beginSignUp).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: 'google', vercelJa4: 'vercel_digest' })
+      expect.not.objectContaining({ vercelJa4: expect.anything() })
     );
   });
 

@@ -486,15 +486,19 @@ export async function exchangeCode(
       if (!(await consumeFreshCode(tx, key, grantId))) {
         return { outcome: 'invalid_grant', feedEntries: [] };
       }
-      ssoOrganizationId =
-        code.browserSessionId === null
-          ? null
-          : await browserSessionSsoOrganization(tx, code.browserSessionId);
       const codeOrgSso =
         code.orgId !== null &&
         code.browserSessionId !== null &&
         code.selectedSsoConnection !== null &&
         code.selectedSsoOrganization !== null;
+      ssoOrganizationId =
+        code.orgId !== null
+          ? codeOrgSso
+            ? code.selectedSsoOrganization
+            : null
+          : code.browserSessionId === null
+            ? null
+            : await browserSessionSsoOrganization(tx, code.browserSessionId);
       await createThirdPartyFamily(tx, {
         refreshable: activeConsent.refreshToken,
         id: grantId,

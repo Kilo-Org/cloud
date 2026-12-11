@@ -107,7 +107,11 @@ export async function bindSignupJa4(
   return result.rowCount === 1;
 }
 
-/** Consume the bound live signal once: a second proof on the same binding finds nothing. */
+/**
+ * Consume the bound live signal once: a second proof on the same binding finds nothing.
+ * On the email-to-OAuth step-up path, email redemption already consumes this signal and the later
+ * OAuth create card falls back to Cloudflare's live `ja4Of(request)` digest at POST time.
+ */
 export async function consumeSignupJa4(
   db: UtsDb,
   txHash: Uint8Array,

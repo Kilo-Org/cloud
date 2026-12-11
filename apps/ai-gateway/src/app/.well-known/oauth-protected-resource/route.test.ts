@@ -4,6 +4,7 @@ import {
   KILO_GATEWAY_ENDPOINT_PATHS,
   KILO_GATEWAY_PROFILE_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
+  UTS_THIRD_PARTY_OAUTH_DOCS_URL,
 } from '@kilocode/uts-contracts';
 
 const environments = [
@@ -43,6 +44,7 @@ test.each(environments)(
         authorization_servers: [issuer],
         scopes_supported: ['kilo-gateway:inference', 'kilo-gateway:profile.read'],
         bearer_methods_supported: ['header'],
+        resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
       });
     });
   }
@@ -70,6 +72,7 @@ test.each(environments)(
           authorization_servers: [issuer],
           scopes_supported: ['kilo-gateway:inference'],
           bearer_methods_supported: ['header'],
+          resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
         });
       }
 
@@ -81,6 +84,7 @@ test.each(environments)(
         authorization_servers: [issuer],
         scopes_supported: ['kilo-gateway:profile.read'],
         bearer_methods_supported: ['header'],
+        resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
       });
     });
   }

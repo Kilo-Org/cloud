@@ -2096,6 +2096,7 @@ describe('mint Worker wiring', () => {
       response_types_supported: ['code'],
       code_challenge_methods_supported: ['S256'],
       authorization_response_iss_parameter_supported: true,
+      service_documentation: 'https://kilo.ai/docs/gateway/oauth',
     });
     expect(deployed.dpop_signing_alg_values_supported).toBeUndefined();
     expect(deployed.device_authorization_endpoint).toBeUndefined();

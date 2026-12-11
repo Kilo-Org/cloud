@@ -1,0 +1,94 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "internal-read-proxy",
+  "account_id": "e115e769bcdd4c3d66af59d3332cb394",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-10",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "dev": {
+    "port": 8828,
+    "local_protocol": "http",
+    "ip": "127.0.0.1",
+  },
+  "rules": [
+    {
+      "type": "Text",
+      "globs": ["**/*.sql"],
+      "fallthrough": true,
+    },
+  ],
+  // Traces stay off: Durable Object SQL spans record bound token hashes and query metadata.
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": true },
+    "traces": { "enabled": false },
+  },
+  "logpush": true,
+  // Sweeps active read-proxy tokens against the 70-minute UTS revocation feed every 5 minutes
+  // so UTS-side cutoffs (e.g., mirror narrowing or native recovery) persist permanently in TokenLedgerDO.
+  "triggers": {
+    "crons": ["*/5 * * * *"],
+  },
+  "routes": [
+    {
+      "pattern": "internal-read-proxy.kiloapps.io",
+      "zone_name": "kiloapps.io",
+      "custom_domain": true,
+    },
+  ],
+  "vars": {
+    "ENVIRONMENT": "production",
+    "DO_JURISDICTION": "eu",
+    "STS_ISSUER": "https://sts.kiloapps.io",
+    "WEB_ORIGIN": "https://app.kilo.ai",
+  },
+  "services": [
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "internal-read-proxy" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "internal-read-proxy" },
+    },
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "AUDIT_QUEUE",
+        "queue": "kilo-audit-internal-read-proxy",
+      },
+    ],
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "TOKEN_LEDGER_DO",
+        "class_name": "TokenLedgerDO",
+      },
+      {
+        "name": "AUDIT_DO",
+        "class_name": "AuditDO",
+      },
+    ],
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["TokenLedgerDO", "AuditDO"],
+    },
+  ],
+  "hyperdrive": [
+    {
+      "binding": "DB_REPLICA",
+      "id": "001d353b5f8241fa888b66056e674db1",
+      "localConnectionString": "postgresql://postgres:postgres@127.0.0.1:5432/postgres",
+    },
+  ],
+}

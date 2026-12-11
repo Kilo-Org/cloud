@@ -1,0 +1,11 @@
+# Internal Read Proxy Worker (`services/internal-read-proxy`):
+# Calls Web's reverse eligibility endpoint (`web:internal-read-proxy.eligibility.read`) on every
+# query to verify the admin is still unblocked and eligible at the token's permission generation.
+workload: internal-read-proxy
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets: []
+scopes:
+  - web:internal-read-proxy.eligibility.read

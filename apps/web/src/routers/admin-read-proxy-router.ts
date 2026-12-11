@@ -185,7 +185,15 @@ export const adminReadProxyRouter = createTRPCRouter({
       if (!updated) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'user_not_found' });
       }
-      const drain = await drainPendingReadProxyRevocations(20);
+      const drain = await drainPendingReadProxyRevocations(20, {
+        ...(updated.operationId !== null ? { targetOperationId: updated.operationId } : {}),
+        deadlineMs: Date.now() + 8_000,
+      }).catch(() => ({
+        attempted: 0,
+        delivered: 0,
+        failed: 0,
+        deliveredOperationIds: [] as string[],
+      }));
       const deliveredThisRow =
         updated.operationId !== null && drain.deliveredOperationIds.includes(updated.operationId);
       await recordAdminAction(ctx, {

@@ -348,6 +348,7 @@ async function runQuery(kind, opts, fetchImpl = fetch) {
     ...(Number.isFinite(opts.timeoutMs) ? { timeoutMs: opts.timeoutMs } : {}),
   };
 
+  const clientTimeoutMs = (Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 10_000) + 15_000;
   const res = await fetchImpl(`${origin}${path}`, {
     method: 'POST',
     redirect: 'error',
@@ -357,6 +358,7 @@ async function runQuery(kind, opts, fetchImpl = fetch) {
       'user-agent': 'kilo-read-cli/1.0',
     },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(clientTimeoutMs),
   });
   const body = await res.json().catch(() => ({ status: 'invalid_response' }));
   if (!res.ok || body.status !== 'ok') {

@@ -1688,6 +1688,11 @@ export async function anonymizeCloudUserData(
     .where(eq(custom_llm_data_consents.user_numeric_id, user.user_numeric_id));
   await scrubUtsAccountImport(tx, userId);
 
+  // Revoke any active internal-read-proxy tokens BEFORE clearing `can_use_internal_read_proxy`
+  // so first-time privileged users (generation === 1) are always caught in every mode;
+  // `revokeInternalReadProxyForSubjects` deduplicates within `tx` so central hooks never double-bump.
+  await revokeInternalReadProxyForSubjects(tx, [userId], 'account_deleted');
+
   // ── 1. Anonymize the user row ────────────────────────────────────────
   await tx
     .update(kilocode_users)
@@ -1727,9 +1732,6 @@ export async function anonymizeCloudUserData(
     })
     .where(eq(kilocode_users.id, userId));
 
-  if (!webAuthorityEnabled()) {
-    await revokeInternalReadProxyForSubjects(tx, [userId], 'account_deleted');
-  }
   // user-linked identifiers they carry.
   await tx
     .delete(web_session_signout_attempts)

@@ -2,9 +2,10 @@ import 'server-only';
 import type { InternalReadProxyRevokeSubjectRequest } from '@kilocode/sts-contracts';
 import { internal_read_proxy_revocations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, lt, sql } from 'drizzle-orm';
 import { InternalReadProxyDeadlineExceededError, revokeInternalReadProxySubject } from './client';
 
+const MAX_REVOCATION_ATTEMPTS = 50;
 export type ReadProxyRevocationReason = InternalReadProxyRevokeSubjectRequest['reason'];
 
 function toRevocationReason(raw: string): ReadProxyRevocationReason {
@@ -28,23 +29,33 @@ function toRevocationReason(raw: string): ReadProxyRevocationReason {
  */
 export async function drainPendingReadProxyRevocations(
   limit = 20,
-  options: { deadlineMs?: number } = {}
+  options: { deadlineMs?: number; targetOperationId?: string } = {}
 ): Promise<{
   attempted: number;
   delivered: number;
   failed: number;
   deliveredOperationIds: string[];
 }> {
+  const orderClauses = [
+    ...(options.targetOperationId
+      ? [
+          sql`CASE WHEN ${internal_read_proxy_revocations.id} = ${options.targetOperationId} THEN 0 ELSE 1 END`,
+        ]
+      : []),
+    asc(internal_read_proxy_revocations.attempt_count),
+    asc(internal_read_proxy_revocations.created_at),
+  ];
   const pending = await db
     .select()
     .from(internal_read_proxy_revocations)
-    .where(isNull(internal_read_proxy_revocations.delivered_at))
-    .orderBy(
-      asc(internal_read_proxy_revocations.attempt_count),
-      asc(internal_read_proxy_revocations.created_at)
+    .where(
+      and(
+        isNull(internal_read_proxy_revocations.delivered_at),
+        lt(internal_read_proxy_revocations.attempt_count, MAX_REVOCATION_ATTEMPTS)
+      )
     )
+    .orderBy(...orderClauses)
     .limit(limit);
-
   let attempted = 0;
   let delivered = 0;
   let failed = 0;
@@ -73,7 +84,13 @@ export async function drainPendingReadProxyRevocations(
             attempt_count: sql`${internal_read_proxy_revocations.attempt_count} + 1`,
             last_error: null,
           })
-          .where(eq(internal_read_proxy_revocations.id, row.id));
+          .where(
+            and(
+              eq(internal_read_proxy_revocations.id, row.id),
+              isNull(internal_read_proxy_revocations.delivered_at)
+            )
+          )
+          .catch(() => undefined);
         delivered += 1;
         deliveredOperationIds.push(row.id);
       } else {
@@ -83,7 +100,13 @@ export async function drainPendingReadProxyRevocations(
             attempt_count: sql`${internal_read_proxy_revocations.attempt_count} + 1`,
             last_error: result.status,
           })
-          .where(eq(internal_read_proxy_revocations.id, row.id));
+          .where(
+            and(
+              eq(internal_read_proxy_revocations.id, row.id),
+              isNull(internal_read_proxy_revocations.delivered_at)
+            )
+          )
+          .catch(() => undefined);
         failed += 1;
       }
     } catch (error) {
@@ -99,7 +122,13 @@ export async function drainPendingReadProxyRevocations(
           attempt_count: sql`${internal_read_proxy_revocations.attempt_count} + 1`,
           last_error: msg,
         })
-        .where(eq(internal_read_proxy_revocations.id, row.id));
+        .where(
+          and(
+            eq(internal_read_proxy_revocations.id, row.id),
+            isNull(internal_read_proxy_revocations.delivered_at)
+          )
+        )
+        .catch(() => undefined);
       failed += 1;
     }
   }

@@ -290,12 +290,17 @@ export async function captureDeletedUserAuthority(
  * for accounts that hold (or previously held) read-proxy access (`can_use_internal_read_proxy` or
  * `internal_read_proxy_generation > 1`). Safe for 1,000-user bulk blocks (zero work for non-proxy users).
  */
+const readProxyRevokedInTx = new WeakMap<object, Set<string>>();
+
 export async function revokeInternalReadProxyForSubjects(
   tx: DrizzleTransaction,
   subjects: readonly string[],
   reason: 'account_blocked' | 'account_deleted' | 'permission_revoked'
 ): Promise<void> {
   if (subjects.length === 0) return;
+  const existing = readProxyRevokedInTx.get(tx);
+  const pending = existing ? subjects.filter(s => !existing.has(s)) : [...subjects];
+  if (pending.length === 0) return;
   const bumped = await tx
     .update(kilocode_users)
     .set({
@@ -303,7 +308,7 @@ export async function revokeInternalReadProxyForSubjects(
     })
     .where(
       and(
-        inArray(kilocode_users.id, subjects),
+        inArray(kilocode_users.id, pending),
         or(
           eq(kilocode_users.can_use_internal_read_proxy, true),
           gt(kilocode_users.internal_read_proxy_generation, 1)
@@ -314,14 +319,20 @@ export async function revokeInternalReadProxyForSubjects(
       id: kilocode_users.id,
       generation: kilocode_users.internal_read_proxy_generation,
     });
-  if (bumped.length === 0) return;
-  await tx.insert(internal_read_proxy_revocations).values(
-    bumped.map(row => ({
-      user_id: row.id,
-      target_generation: row.generation,
-      reason,
-    }))
-  );
+  if (bumped.length > 0) {
+    await tx.insert(internal_read_proxy_revocations).values(
+      bumped.map(row => ({
+        user_id: row.id,
+        target_generation: row.generation,
+        reason,
+      }))
+    );
+  }
+  const seen = existing ?? new Set<string>();
+  if (!existing) readProxyRevokedInTx.set(tx, seen);
+  for (const subject of pending) {
+    seen.add(subject);
+  }
 }
 
 /**

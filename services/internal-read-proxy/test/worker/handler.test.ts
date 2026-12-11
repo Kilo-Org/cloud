@@ -12,25 +12,13 @@ import {
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-<<<<<<< HEAD
 import {
   createProxyVerifier,
   verifyQueryAuthority,
   type AuthDeps,
   type WebEligibilityResult,
 } from '../../src/auth';
-import { auditShardStub, readConfig } from '../../src/env';
-||||||| b0af802808
-import { verifyQueryAuthority, type AuthDeps, type WebEligibilityResult } from '../../src/auth';
-=======
-import {
-  createProxyVerifier,
-  verifyQueryAuthority,
-  type AuthDeps,
-  type WebEligibilityResult,
-} from '../../src/auth';
-import type { Env } from '../../src/env';
->>>>>>> origin/main
+import { auditShardStub, readConfig, type Env } from '../../src/env';
 import { handleRequest, sweepActiveTokensAgainstUtsFeed } from '../../src/index';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -1071,7 +1059,6 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(denyResult).toEqual({ ok: false, kind: 'forbidden', reason: 'revoked_session' });
     expect(aborted).toBe(true);
   });
-<<<<<<< HEAD
 
   it('builds STS JWKS URL without duplicating /.well-known/jwks.json and refuses AuditDO shard mismatch', async () => {
     const fetchedUrls: string[] = [];

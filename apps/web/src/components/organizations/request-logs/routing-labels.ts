@@ -114,6 +114,18 @@ export function gatewayName(provider: string): string | null {
   return Object.hasOwn(GATEWAY_NAMES, provider) ? GATEWAY_NAMES[provider] : null;
 }
 
+const GATEWAY_REGION_NAMES: Record<string, string> = {
+  fra1: 'Frankfurt',
+  sfo1: 'San Francisco',
+};
+
+/** The Vercel region the gateway ran the request in, such as `Frankfurt (fra1)`. */
+export function gatewayRegionName(region: string): string {
+  return Object.hasOwn(GATEWAY_REGION_NAMES, region)
+    ? `${GATEWAY_REGION_NAMES[region]} (${region})`
+    : region;
+}
+
 /** A private provider is named by its provider id alone; every other BYOK provider is a key. */
 function keyLabel(providerIds: string[]): string {
   const privateProviders = providerIds.filter(isByokPrivateProviderId);

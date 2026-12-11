@@ -143,8 +143,8 @@ export function isUpstreamIdRecord(body: string): boolean {
 
 const KiloFactsEnvelopeSchema = z.object({ kilo: KiloRequestFactsSchema });
 
-/** The upstream id in an AI provider metadata object of either kind, or null. */
-export function archivedUpstreamId(body: string): string | null {
+/** The `kilo` facts in an AI provider metadata object of either kind, or null. */
+export function archivedKiloFacts(body: string): KiloRequestFacts | null {
   const parsed = KiloFactsEnvelopeSchema.safeParse(parseJson(body));
-  return (parsed.success && parsed.data.kilo.upstream_id) || null;
+  return parsed.success ? parsed.data.kilo : null;
 }

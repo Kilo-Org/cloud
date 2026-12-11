@@ -280,6 +280,7 @@ describe('requestLogs trpc router', () => {
         },
         metadata: { status: 'not-configured' },
         upstream_id: null,
+        gateway_region: null,
       });
     });
 

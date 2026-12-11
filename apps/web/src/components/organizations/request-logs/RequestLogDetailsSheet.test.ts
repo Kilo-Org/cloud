@@ -65,6 +65,7 @@ function details(): RequestLogDetails {
     },
     metadata: { status: 'not-configured' },
     upstream_id: null,
+    gateway_region: null,
   };
 }
 
@@ -123,5 +124,33 @@ describe('request-log provider response id', () => {
   it('leaves the row out when there is no provider response id', () => {
     expect(detailLabels(details())).not.toContain('Provider response ID');
     expect(detailLabels()).not.toContain('Provider response ID');
+  });
+});
+
+function detailValue(label: string, requestDetails?: RequestLogDetails) {
+  const markup = renderToStaticMarkup(
+    createElement(RequestSummary, { row, details: requestDetails })
+  );
+  const { document } = parseHTML(markup);
+  const term = Array.from(document.querySelectorAll('dt')).find(
+    element => element.textContent === label
+  );
+  return term?.nextElementSibling?.textContent;
+}
+
+describe('request-log gateway region', () => {
+  it('names a known region and keeps its id', () => {
+    expect(detailValue('Gateway region', { ...details(), gateway_region: 'sfo1' })).toBe(
+      'San Francisco (sfo1)'
+    );
+  });
+
+  it('shows an unknown region as recorded', () => {
+    expect(detailValue('Gateway region', { ...details(), gateway_region: 'iad1' })).toBe('iad1');
+  });
+
+  it('shows no region when none was archived or details have not loaded', () => {
+    expect(detailValue('Gateway region', details())).toBe('—');
+    expect(detailValue('Gateway region')).toBe('—');
   });
 });

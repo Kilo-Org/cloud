@@ -233,6 +233,39 @@ describe('getRequestLogDetails upstream_id', () => {
     await expect(upstreamIdOf(id)).resolves.toBeNull();
   });
 
+  test.each([
+    ['a routing record of a request that is not BYOK', 'vercel', false, true],
+    ['a standalone record', 'direct-byok', true, false],
+  ])('returns the gateway region from %s', async (_name, provider, isUserByok, routing) => {
+    const id = await insertRequest(provider, isUserByok);
+    archive(
+      JSON.stringify(
+        routing
+          ? { ...routingRecord, usage_id: id, kilo: { vercel_region: 'sfo1' } }
+          : {
+              schema_version: 1,
+              usage_id: id,
+              created_at: '2026-12-10T12:00:00.000Z',
+              kilo: { upstream_id: 'gen-upstream', vercel_region: 'sfo1' },
+            }
+      ),
+      id
+    );
+
+    const details = await getRequestLogDetails({ kind: 'personal', kiloUserId: user.id }, id);
+
+    expect(details?.gateway_region).toBe('sfo1');
+  });
+
+  test('returns no gateway region when none was archived', async () => {
+    const id = await insertRequest('direct-byok', true);
+    archiveUpstreamId(id);
+
+    const details = await getRequestLogDetails({ kind: 'personal', kiloUserId: user.id }, id);
+
+    expect(details?.gateway_region).toBeNull();
+  });
+
   test('returns no upstream id for a record that holds only the Vercel request id', async () => {
     const id = await insertRequest('direct-byok', true);
     archive(

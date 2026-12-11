@@ -2,7 +2,7 @@ import { after } from 'next/server';
 import { KiloRoutingDecisionRecordSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
 import {
   createUpstreamIdArchive,
-  archivedUpstreamId,
+  archivedKiloFacts,
   isUpstreamIdRecord,
   UpstreamIdRecordSchema,
 } from '@kilocode/web-shared/lib/r2/upstream-id';
@@ -332,7 +332,7 @@ describe('isUpstreamIdRecord', () => {
   });
 });
 
-describe('archivedUpstreamId', () => {
+describe('archivedKiloFacts', () => {
   const routing = {
     schema_version: 1,
     usage_id: USAGE_ID,
@@ -345,14 +345,18 @@ describe('archivedUpstreamId', () => {
     created_at: '2026-12-10T12:00:00.000Z',
   };
 
-  test('reads the upstream id of a routing record', () => {
-    const body = { ...routing, kilo: { upstream_id: 'gen-routing', vercel_request_id: 'fra1::a' } };
-    expect(archivedUpstreamId(JSON.stringify(body))).toBe('gen-routing');
+  test('reads the facts of a routing record', () => {
+    const kilo = {
+      upstream_id: 'gen-routing',
+      vercel_request_id: 'fra1::a',
+      vercel_region: 'fra1',
+    };
+    expect(archivedKiloFacts(JSON.stringify({ ...routing, kilo }))).toEqual(kilo);
   });
 
-  test('reads the upstream id of a standalone record', () => {
-    const body = { ...standalone, kilo: { upstream_id: 'gen-standalone' } };
-    expect(archivedUpstreamId(JSON.stringify(body))).toBe('gen-standalone');
+  test('reads the facts of a standalone record', () => {
+    const kilo = { upstream_id: 'gen-standalone', vercel_region: 'sfo1' };
+    expect(archivedKiloFacts(JSON.stringify({ ...standalone, kilo }))).toEqual(kilo);
   });
 
   test.each([
@@ -360,13 +364,9 @@ describe('archivedUpstreamId', () => {
     ['an empty body', ''],
     ['a record without kilo', JSON.stringify(routing)],
     ['a top-level upstream id', JSON.stringify({ ...routing, upstream_id: 'gen-old' })],
-    [
-      'kilo without an upstream id',
-      JSON.stringify({ ...routing, kilo: { vercel_request_id: 'x' } }),
-    ],
-    ['an empty upstream id', JSON.stringify({ ...routing, kilo: { upstream_id: '' } })],
     ['a non-string upstream id', JSON.stringify({ ...routing, kilo: { upstream_id: 1 } })],
+    ['a non-string region', JSON.stringify({ ...routing, kilo: { vercel_region: 1 } })],
   ])('is null for %s', (_name, body) => {
-    expect(archivedUpstreamId(body)).toBeNull();
+    expect(archivedKiloFacts(body)).toBeNull();
   });
 });

@@ -35,7 +35,7 @@ import { CLAUDE_BILLING_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { readAiProviderMetadata } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
-import { archivedUpstreamId, isUpstreamIdRecord } from '@kilocode/web-shared/lib/r2/upstream-id';
+import { archivedKiloFacts, isUpstreamIdRecord } from '@kilocode/web-shared/lib/r2/upstream-id';
 import { and, desc, eq, gt, inArray, isNull, lte, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
@@ -145,27 +145,38 @@ function ranOnCallersProviderAccount(provider: string | null, isUserByok: boolea
   );
 }
 
-/** The routing details and upstream response id archived for a request. */
-async function readArchivedRequestLog(
-  usageId: string
-): Promise<{ metadata: RequestLogMetadata; upstreamId: string | null }> {
+type ArchivedRequestLog = {
+  metadata: RequestLogMetadata;
+  upstreamId: string | null;
+  /** The region the gateway function ran in, such as `fra1`. */
+  gatewayRegion: string | null;
+};
+
+/** The routing details and Kilo's own facts archived for a request. */
+async function readArchivedRequestLog(usageId: string): Promise<ArchivedRequestLog> {
   try {
     const object = await readAiProviderMetadata(usageId, LOG_SOURCE);
-    if (object.status !== 'found') return { metadata: { status: object.status }, upstreamId: null };
-    const upstreamId = archivedUpstreamId(object.body);
+    if (object.status !== 'found') {
+      return { metadata: { status: object.status }, upstreamId: null, gatewayRegion: null };
+    }
+    const kilo = archivedKiloFacts(object.body);
+    const facts = {
+      upstreamId: kilo?.upstream_id || null,
+      gatewayRegion: kilo?.vercel_region || null,
+    };
     // Requests without a routing decision, such as embeddings, archive only their upstream id.
-    if (isUpstreamIdRecord(object.body)) return { metadata: { status: 'not-found' }, upstreamId };
+    if (isUpstreamIdRecord(object.body)) return { metadata: { status: 'not-found' }, ...facts };
     const routing = parseRoutingDetails(object.body);
     return {
       metadata: routing ? { status: 'available', routing } : { status: 'unreadable' },
-      upstreamId,
+      ...facts,
     };
   } catch (error) {
     console.error(`[${LOG_SOURCE}] failed to read AI provider metadata`, {
       usageId,
       errorType: error instanceof Error ? error.name : 'unknown',
     });
-    return { metadata: { status: 'unreadable' }, upstreamId: null };
+    return { metadata: { status: 'unreadable' }, upstreamId: null, gatewayRegion: null };
   }
 }
 
@@ -409,5 +420,6 @@ export async function getRequestLogDetails(scope: RequestLogScope, usageId: stri
     upstream_id: ranOnCallersProviderAccount(request.provider, isUserByok)
       ? archived.upstreamId
       : null,
+    gateway_region: archived.gatewayRegion,
   };
 }

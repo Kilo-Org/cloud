@@ -344,8 +344,8 @@ describe('enqueueUserDeletionTargets', () => {
   });
 
   it('cancels a pending request for a hold-enrolled account without throwing on outbox enqueue', async () => {
-    const previousCopy = process.env.UTS_WEB_AUTHORITY_COPY;
-    process.env.UTS_WEB_AUTHORITY_COPY = 'on';
+    const previousCopy = process.env.UTS_WEB_ACCOUNT_COPY;
+    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
     try {
       const admin = await insertTestUser({
         is_admin: true,
@@ -375,8 +375,8 @@ describe('enqueueUserDeletionTargets', () => {
         .where(eq(uts_web_authority_outbox.subject, user.id));
       expect(outbox).toEqual([]);
     } finally {
-      if (previousCopy === undefined) delete process.env.UTS_WEB_AUTHORITY_COPY;
-      else process.env.UTS_WEB_AUTHORITY_COPY = previousCopy;
+      if (previousCopy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+      else process.env.UTS_WEB_ACCOUNT_COPY = previousCopy;
     }
   });
 });

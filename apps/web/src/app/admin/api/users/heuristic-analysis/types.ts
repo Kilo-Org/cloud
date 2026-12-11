@@ -1,4 +1,5 @@
 import type { MicrodollarUsageView } from '@kilocode/db/schema';
+import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
 
 export type ApiResponse = GroupedDataResponse | PaginatedRawDataResponse;
 export type UsageForTableDisplay = MicrodollarUsageView & {
@@ -37,8 +38,8 @@ export type GroupedDataResponse = {
   data: GroupedData[];
   /** True when the groups exceeded the server cap and only the first ones were returned. */
   truncated: boolean;
-  /** Exclusive end, as an ISO string, of the built usage the groups cover; null when nothing is built. */
-  usageThrough: string | null;
+  /** The built usage window the groups are read from; null when nothing is built. */
+  coverage: UsageCoverage | null;
   classificationPerformed?: boolean;
 };
 

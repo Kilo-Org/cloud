@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { readProfileUsage } from '@/lib/profile-usage';
-import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
+import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
 import { timedUsageQuery } from '@/lib/usage-query';
 import type {
   GroupByDimension,
@@ -29,9 +29,9 @@ function isOtherDimension(dimension: string): dimension is OtherDimension {
   return (OTHER_DIMENSIONS as readonly string[]).includes(dimension);
 }
 
-function capGroups(groups: GroupedData[], usageThrough: string | null): GroupedDataResponse {
+function capGroups(groups: GroupedData[], coverage: UsageCoverage | null): GroupedDataResponse {
   const truncated = groups.length > MAX_GROUPS;
-  return { data: truncated ? groups.slice(0, MAX_GROUPS) : groups, truncated, usageThrough };
+  return { data: truncated ? groups.slice(0, MAX_GROUPS) : groups, truncated, coverage };
 }
 
 /** A `YYYY-MM-DD` UTC day, or a `DATE` the driver parsed as local midnight. */
@@ -74,7 +74,7 @@ async function readGroups({
   timeDimension: TimeDimension;
   otherDimensions: readonly OtherDimension[];
   since: string | null;
-}): Promise<{ groups: GroupedData[]; usageThrough: string | null }> {
+}): Promise<{ groups: GroupedData[]; coverage: UsageCoverage | null }> {
   // This screen is used to handle support tickets, which take days to resolve, so it reads only
   // the usage rollups and never raw `microdollar_usage`. The newest few hours, which the rollups
   // have not built yet, are missing. That lag is acceptable here, and in exchange the read puts
@@ -142,7 +142,7 @@ async function readGroups({
           0
         )
     );
-  return { groups: sorted, usageThrough: coverage?.endDate ?? null };
+  return { groups: sorted, coverage };
 }
 
 export async function GET(request: NextRequest): Promise<NextResponse<HeuristicAnalysisResponse>> {
@@ -177,13 +177,13 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
       );
     }
 
-    const { groups, usageThrough } = await readGroups({
+    const { groups, coverage } = await readGroups({
       userId,
       timeDimension,
       otherDimensions,
       since: timeWindowSince(timeWindow, Date.now()),
     });
-    return NextResponse.json(capGroups(groups, usageThrough));
+    return NextResponse.json(capGroups(groups, coverage));
   } catch (error) {
     console.error('Error in grouped heuristic analysis:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });

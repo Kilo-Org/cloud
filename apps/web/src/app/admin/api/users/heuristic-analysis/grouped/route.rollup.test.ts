@@ -261,7 +261,7 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
             data: expected,
           });
           expect(actual.truncated).toBe(false);
-          expect(actual.usageThrough).toBe(iso(builtUntil));
+          expect(actual.coverage).toEqual({ startDate: iso(builtFrom), endDate: iso(builtUntil) });
           compared++;
         }
       }
@@ -339,7 +339,7 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
     expect(await routeGroups(userId, 'day,model', 'all')).toEqual({
       data: [],
       truncated: false,
-      usageThrough: null,
+      coverage: null,
     });
   });
 });

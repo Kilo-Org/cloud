@@ -1522,12 +1522,28 @@ async function provisionGitLabProjectAccessToken(
   const userToken = await getValidGitLabToken(integration, actor, signal);
   // Minting needs the connection's own credential to hold Maintainer on the project, so a caller
   // can never widen the connection to a project it does not administer.
-  const accessLevel = await fetchGitLabProjectAccessLevel(
-    userToken,
-    projectIdStr,
-    instanceUrl,
-    signal
-  );
+  let accessLevel: number | null;
+  try {
+    accessLevel = await fetchGitLabProjectAccessLevel(userToken, projectIdStr, instanceUrl, signal);
+  } catch (error) {
+    // A provider 401 while enrolling means the connection's own credential must be replaced
+    // before enabling can succeed. Only enrolment answers it here, and only for 401: a 403 is a
+    // role verdict that keeps its existing classification, and the runtime webhook path keeps
+    // its own answers unchanged.
+    if (enrollment && error instanceof GitLabAuthenticationError && error.statusCode === 401) {
+      logExceptInTest('[getOrCreateProjectAccessToken] GitLab rejected the connection credential', {
+        projectId,
+        status: error.statusCode,
+      });
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message:
+          'GitLab rejected the connected credential. Reconnect the GitLab integration and try again.',
+        cause: error,
+      });
+    }
+    throw error;
+  }
   signal?.throwIfAborted();
   if (accessLevel === null || accessLevel < GITLAB_ACCESS_LEVELS.MAINTAINER) {
     throw new TRPCError({

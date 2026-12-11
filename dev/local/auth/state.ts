@@ -1,4 +1,10 @@
-import { createHash, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes,
+} from 'node:crypto';
 import {
   existsSync,
   linkSync,
@@ -153,6 +159,67 @@ export function resolveSharedSecret(
   return envValue ?? fileValue;
 }
 
+const GITHUB_APP_PLAIN_SECRETS = [
+  'GITHUB_APP_CLIENT_SECRET',
+  'GITHUB_APP_WEBHOOK_SECRET',
+  'GITHUB_LITE_APP_CLIENT_SECRET',
+  'GITHUB_LITE_APP_WEBHOOK_SECRET',
+] as const;
+
+const GITHUB_APP_KEY_SECRETS = ['GITHUB_APP_PRIVATE_KEY', 'GITHUB_LITE_APP_PRIVATE_KEY'] as const;
+
+function nonEmptyValue(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  return value.trim() === '' ? undefined : value;
+}
+
+function normalizePemValue(value: string | undefined): string | undefined {
+  const text = nonEmptyValue(value);
+  return text === undefined ? undefined : text.replaceAll('\\n', '\n');
+}
+
+function toPkcs8Pem(name: string, pem: string): string {
+  try {
+    return createPrivateKey(pem).export({ format: 'pem', type: 'pkcs8' }).toString();
+  } catch {
+    throw new Error(
+      `${name} is not a valid PEM private key. Fix or clear it in the local env file.`
+    );
+  }
+}
+
+/**
+ * Resolves optional GitHub App secrets from local env files/process env for the local STS bundle.
+ * Empty values are treated as unset so the bundle falls back to synthetic keys. Private keys are
+ * normalized to PKCS#8 so both Node (`apps/web`) and Workers (`git-token-service`) accept them.
+ */
+export function resolveLocalGitHubAppSecrets(
+  fileVars: Record<string, string>,
+  env: Record<string, string | undefined>
+): Record<string, string | undefined> {
+  const result: Record<string, string | undefined> = {};
+  for (const name of GITHUB_APP_PLAIN_SECRETS) {
+    const fileValue = nonEmptyValue(fileVars[name]);
+    const envValue = nonEmptyValue(env[name]);
+    result[name] = resolveSharedSecret(
+      name,
+      fileValue === undefined ? {} : { [name]: fileValue },
+      envValue === undefined ? {} : { [name]: envValue }
+    );
+  }
+  for (const name of GITHUB_APP_KEY_SECRETS) {
+    const fileValue = normalizePemValue(fileVars[name]);
+    const envValue = normalizePemValue(env[name]);
+    const resolved = resolveSharedSecret(
+      name,
+      fileValue === undefined ? {} : { [name]: fileValue },
+      envValue === undefined ? {} : { [name]: envValue }
+    );
+    result[name] = resolved === undefined ? undefined : toPkcs8Pem(name, resolved);
+  }
+  return result;
+}
+
 function localAppSecrets(): Record<string, string | undefined> {
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   const vars: Record<string, string> = {};
@@ -176,6 +243,7 @@ function localAppSecrets(): Record<string, string | undefined> {
     ),
     OPENROUTER_API_KEY:
       openRouterKey === 'sk-or-v1-your-openrouter-key' ? undefined : openRouterKey,
+    ...resolveLocalGitHubAppSecrets(vars, process.env),
   };
 }
 

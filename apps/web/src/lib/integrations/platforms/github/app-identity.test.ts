@@ -6,8 +6,18 @@ import {
 
 const originalStandardAppId = process.env.GITHUB_APP_ID;
 const originalLiteAppId = process.env.GITHUB_LITE_APP_ID;
+const originalStandardBotUserId = process.env.GITHUB_APP_BOT_USER_ID;
+const originalLiteBotUserId = process.env.GITHUB_LITE_APP_BOT_USER_ID;
+const originalNodeEnv = process.env.NODE_ENV;
 
-function restore(name: 'GITHUB_APP_ID' | 'GITHUB_LITE_APP_ID', value: string | undefined): void {
+type EnvKey =
+  | 'GITHUB_APP_ID'
+  | 'GITHUB_LITE_APP_ID'
+  | 'GITHUB_APP_BOT_USER_ID'
+  | 'GITHUB_LITE_APP_BOT_USER_ID'
+  | 'NODE_ENV';
+
+function restore(name: EnvKey, value: string | undefined): void {
   if (value === undefined) delete process.env[name];
   else process.env[name] = value;
 }
@@ -25,6 +35,9 @@ function failureReason(run: () => unknown): GitHubAppIdentityFailure | null {
 afterEach(() => {
   restore('GITHUB_APP_ID', originalStandardAppId);
   restore('GITHUB_LITE_APP_ID', originalLiteAppId);
+  restore('GITHUB_APP_BOT_USER_ID', originalStandardBotUserId);
+  restore('GITHUB_LITE_APP_BOT_USER_ID', originalLiteBotUserId);
+  restore('NODE_ENV', originalNodeEnv);
 });
 
 describe('getGitHubAppBotUserId', () => {
@@ -73,5 +86,38 @@ describe('getGitHubAppBotUserId', () => {
     process.env.GITHUB_APP_ID = '2193792';
     expect(getGitHubAppBotUserId('standard')).toBe('240665456');
     expect(getGitHubAppBotUserId('standard')).not.toBe('280893899');
+  });
+
+  it('allows numeric GITHUB_APP_BOT_USER_ID for a personal dev app in development only', () => {
+    process.env.GITHUB_APP_ID = '9999999';
+    process.env.GITHUB_APP_BOT_USER_ID = '123456789';
+
+    process.env.NODE_ENV = 'production';
+    expect(failureReason(() => getGitHubAppBotUserId('standard'))).toBe('app_id_unknown');
+
+    process.env.NODE_ENV = 'test';
+    expect(failureReason(() => getGitHubAppBotUserId('standard'))).toBe('app_id_unknown');
+
+    process.env.NODE_ENV = 'development';
+    expect(getGitHubAppBotUserId('standard')).toBe('123456789');
+  });
+
+  it('allows numeric GITHUB_LITE_APP_BOT_USER_ID for a personal lite dev app in development', () => {
+    process.env.NODE_ENV = 'development';
+    process.env.GITHUB_LITE_APP_ID = '8888888';
+    process.env.GITHUB_LITE_APP_BOT_USER_ID = '987654321';
+
+    expect(getGitHubAppBotUserId('lite')).toBe('987654321');
+  });
+
+  it('rejects non-numeric bot user ids and cross-type app ids even in development', () => {
+    process.env.NODE_ENV = 'development';
+    process.env.GITHUB_APP_ID = '9999999';
+    process.env.GITHUB_APP_BOT_USER_ID = 'my-dev-app[bot]';
+    expect(failureReason(() => getGitHubAppBotUserId('standard'))).toBe('app_id_unknown');
+
+    process.env.GITHUB_APP_ID = '2745442';
+    process.env.GITHUB_APP_BOT_USER_ID = '123456789';
+    expect(failureReason(() => getGitHubAppBotUserId('standard'))).toBe('app_id_unknown');
   });
 });

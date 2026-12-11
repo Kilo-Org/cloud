@@ -22,8 +22,11 @@
  * the old `kiloconnect[bot]` login now names a different bot user than the
  * production app's.
  *
- * A missing, malformed, or unlisted app id fails closed. The caller leaves the
- * thread unresolved and never falls back to a login.
+ * A missing, malformed, or unlisted app id fails closed. In development only
+ * (`NODE_ENV === 'development'`), an unlisted app id may supply its numeric
+ * `GITHUB_APP_BOT_USER_ID` (or `GITHUB_LITE_APP_BOT_USER_ID`) so a personal
+ * dev GitHub App works locally. The caller leaves the thread unresolved and
+ * never falls back to a login.
  */
 import { getGitHubAppId, type GitHubAppType } from './app-selector';
 
@@ -61,6 +64,23 @@ export function getGitHubAppBotUserId(appType: GitHubAppType = 'standard'): stri
   if (appId === '') throw new GitHubAppIdentityError('app_id_missing');
   if (!/^\d+$/.test(appId)) throw new GitHubAppIdentityError('app_id_invalid');
   const botUserId = VERIFIED_GITHUB_APP_BOT_USER_IDS[appType][appId];
-  if (!botUserId) throw new GitHubAppIdentityError('app_id_unknown');
-  return botUserId;
+  if (botUserId) return botUserId;
+
+  const otherAppType: GitHubAppType = appType === 'lite' ? 'standard' : 'lite';
+  if (VERIFIED_GITHUB_APP_BOT_USER_IDS[otherAppType][appId]) {
+    throw new GitHubAppIdentityError('app_id_unknown');
+  }
+
+  if (process.env.NODE_ENV === 'development') {
+    const configuredBotUserId = (
+      appType === 'lite'
+        ? process.env.GITHUB_LITE_APP_BOT_USER_ID
+        : process.env.GITHUB_APP_BOT_USER_ID
+    )?.trim();
+    if (configuredBotUserId && /^\d+$/.test(configuredBotUserId)) {
+      return configuredBotUserId;
+    }
+  }
+
+  throw new GitHubAppIdentityError('app_id_unknown');
 }

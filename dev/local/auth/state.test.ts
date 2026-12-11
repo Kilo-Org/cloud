@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import { test } from 'node:test';
 
-import { resolveSharedSecret } from './state.js';
+import { resolveLocalGitHubAppSecrets, resolveSharedSecret } from './state.js';
 
 void test('resolveSharedSecret uses the env file value when the environment is unset', () => {
   assert.equal(
@@ -40,6 +41,64 @@ void test('resolveSharedSecret refuses a conflicting environment value without p
       const message = String((error as Error).message);
       assert.match(message, /NEXTAUTH_SECRET is set in the environment and differs/);
       assert.doesNotMatch(message, /file-value-secret|env-value-secret/);
+      return true;
+    }
+  );
+});
+
+void test('resolveLocalGitHubAppSecrets forwards non-empty secrets and converts PKCS#1 keys to PKCS#8', () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pkcs1 = privateKey.export({ format: 'pem', type: 'pkcs1' }).toString();
+  const escapedPkcs1 = pkcs1.replaceAll('\n', '\\n');
+
+  const resolved = resolveLocalGitHubAppSecrets(
+    {
+      GITHUB_APP_PRIVATE_KEY: escapedPkcs1,
+      GITHUB_APP_CLIENT_SECRET: 'client-secret-1',
+      GITHUB_APP_WEBHOOK_SECRET: 'webhook-secret-1',
+      GITHUB_LITE_APP_PRIVATE_KEY: '',
+      GITHUB_LITE_APP_CLIENT_SECRET: '   ',
+    },
+    {}
+  );
+
+  assert.equal(
+    resolved.GITHUB_APP_PRIVATE_KEY,
+    privateKey.export({ format: 'pem', type: 'pkcs8' }).toString()
+  );
+  assert.equal(resolved.GITHUB_APP_CLIENT_SECRET, 'client-secret-1');
+  assert.equal(resolved.GITHUB_APP_WEBHOOK_SECRET, 'webhook-secret-1');
+  assert.equal(resolved.GITHUB_LITE_APP_PRIVATE_KEY, undefined);
+  assert.equal(resolved.GITHUB_LITE_APP_CLIENT_SECRET, undefined);
+  assert.equal(resolved.GITHUB_LITE_APP_WEBHOOK_SECRET, undefined);
+});
+
+void test('resolveLocalGitHubAppSecrets accepts matching escaped file PEM and multiline env PEM', () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pkcs1 = privateKey.export({ format: 'pem', type: 'pkcs1' }).toString();
+
+  const resolved = resolveLocalGitHubAppSecrets(
+    { GITHUB_APP_PRIVATE_KEY: pkcs1.replaceAll('\n', '\\n') },
+    { GITHUB_APP_PRIVATE_KEY: pkcs1 }
+  );
+
+  assert.equal(
+    resolved.GITHUB_APP_PRIVATE_KEY,
+    privateKey.export({ format: 'pem', type: 'pkcs8' }).toString()
+  );
+});
+
+void test('resolveLocalGitHubAppSecrets rejects invalid PEM without printing the secret', () => {
+  assert.throws(
+    () =>
+      resolveLocalGitHubAppSecrets(
+        { GITHUB_APP_PRIVATE_KEY: 'not-a-valid-pem-secret-payload' },
+        {}
+      ),
+    error => {
+      const message = String((error as Error).message);
+      assert.match(message, /GITHUB_APP_PRIVATE_KEY is not a valid PEM private key/);
+      assert.doesNotMatch(message, /not-a-valid-pem-secret-payload/);
       return true;
     }
   );

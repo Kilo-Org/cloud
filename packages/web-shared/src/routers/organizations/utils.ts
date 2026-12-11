@@ -818,7 +818,7 @@ function groupRolesByOrganization(rows: CallerRoleRow[]): Map<string, Organizati
  *
  * This batch path never consults a support grant. Grants are resolved per
  * organization by {@link resolveOrganizationAccess} against the procedure
- * allowlist, and no procedure that gates on this helper is on that allowlist.
+ * allowlist, even when a procedure also accepts a batch of organizations.
  */
 export async function getOrganizationsAccessRoles(
   ctx: TRPCContext,

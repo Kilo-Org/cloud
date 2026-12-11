@@ -229,6 +229,13 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     target: 'none',
   },
   adminEntry('trpc.organizations', 'organizations.*', support),
+  {
+    id: 'trpc.usageAnalytics',
+    surface: 'trpc',
+    route: 'usageAnalytics.*',
+    read: 'support_read',
+    target: 'organization',
+  },
   adminEntry('trpc.organizations.admin', 'organizations.admin.*', support),
   adminEntry('trpc.organizations.sso', 'organizations.sso.*', support),
   {

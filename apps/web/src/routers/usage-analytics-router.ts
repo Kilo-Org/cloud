@@ -1126,7 +1126,12 @@ export const usageAnalyticsRouter = createTRPCRouter({
       // tenant check, the role map and the visibility query, so a spelled-up id resolves exactly
       // as the lowercase id it names.
       const organizationIds = input.organizationIds.map(id => id.toLowerCase());
-      const accessByOrg = await getOrganizationsAccessRoles(ctx, organizationIds);
+      // A support grant can authorize labels for one organization. Aggregate
+      // lookups still require membership in every organization with grants enabled.
+      const accessByOrg =
+        organizationIds.length === 1
+          ? new Map([[organizationIds[0], await ensureOrganizationAccess(ctx, organizationIds[0])]])
+          : await getOrganizationsAccessRoles(ctx, organizationIds);
 
       // Require access to every requested org. Roles come from memberships,
       // plus the platform-admin elevation the helper documents.

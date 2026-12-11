@@ -166,6 +166,13 @@ function writeEntries(entries: readonly WriteEntry[]): SupportAllowEntry[] {
 const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.withMembers'],
   ['organizations.usageStats'],
+  ['usageAnalytics.getCoverage'],
+  ['usageAnalytics.getSummary', 'billing'],
+  ['usageAnalytics.getTimeseries', 'billing'],
+  ['usageAnalytics.getBreakdown', 'billing'],
+  ['usageAnalytics.getTable', 'billing'],
+  ['usageAnalytics.getBenchmarkCharges', 'billing'],
+  ['usageAnalytics.resolveOrgUsers', 'billing'],
   ['organizations.creditTransactions'],
   ['organizations.creditTransactionsPage'],
   ['organizations.getCreditBlocks'],
@@ -224,7 +231,10 @@ const REST_READS: readonly ReadEntry[] = [
   ['/api/organizations/[id]/browser-policy'],
 ];
 
-const SERVER_COMPONENT_READS: readonly ReadEntry[] = [['/organizations/[id]']];
+const SERVER_COMPONENT_READS: readonly ReadEntry[] = [
+  ['/organizations/[id]'],
+  ['/organizations/[id]/usage-details'],
+];
 
 const ORGANIZATION_WRITES: readonly WriteEntry[] = [
   ['organizations.settings.updateAllowLists', 'manage'],

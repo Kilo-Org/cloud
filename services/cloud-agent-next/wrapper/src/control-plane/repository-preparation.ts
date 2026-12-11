@@ -99,7 +99,9 @@ export function managedGitHubPreparationGitArgs(
  * limit, or a remote HTTP 5xx. Every other failure is a decision about access,
  * the repository or the branch, which the same request cannot change.
  */
-function isRetryableRemoteFailure(subtype: WorkspaceFailureSubtype | undefined): boolean {
+function isRetryableRemoteFailure(
+  subtype: WorkspaceFailureSubtype | undefined
+): subtype is 'git_network_failed' | 'git_rate_limited' | 'git_remote_server_error' {
   return (
     subtype === 'git_network_failed' ||
     subtype === 'git_rate_limited' ||
@@ -197,6 +199,21 @@ export function createRepositoryPreparation(
   const { runGit, runSetup, sleep, mkdir, hasGit, log } = deps;
   const headCommitTimeoutSubtype = deps.headCommitTimeoutSubtype ?? 'workspace_setup_unknown';
 
+  /**
+   * The only evidence that a transient remote refusal recovered is the retry
+   * itself, so name the operation, the attempt and the failure class. Every
+   * value is bounded; no URL, ref, path or token enters the line.
+   */
+  function logRemoteRetry(
+    operation: 'clone' | 'fetch',
+    attempt: number,
+    subtype: WorkspaceFailureSubtype
+  ): void {
+    log(
+      `control-plane remote git retry operation=${operation} attempt=${attempt + 1} of=${CLONE_RETRY_ATTEMPTS} subtype=${subtype}`
+    );
+  }
+
   /** Runs a git command that talks to the remote; a retryable remote failure retries with backoff. */
   async function runNetworkGit(
     args: string[],
@@ -210,13 +227,9 @@ export function createRepositoryPreparation(
       last = await runGit(args, options);
       if (last.exitCode === 0) return last;
       const failure = gitOperationError(last, 'clone', redact);
-      if (!isRetryableRemoteFailure(failure.subtype) || attempt === CLONE_RETRY_ATTEMPTS)
-        return last;
-      // The retry is the only evidence that a transient refusal recovered, so
-      // name the attempt and the branch class; neither is user or repository data.
-      log(
-        `control-plane remote git retry attempt=${attempt + 1} of=${CLONE_RETRY_ATTEMPTS} subtype=${failure.subtype}`
-      );
+      const { subtype } = failure;
+      if (!isRetryableRemoteFailure(subtype) || attempt === CLONE_RETRY_ATTEMPTS) return last;
+      logRemoteRetry('fetch', attempt, subtype);
       await sleep(CLONE_RETRY_BACKOFF_MS[attempt - 1] ?? 0, signal);
     }
     return last as ExecResult;
@@ -298,7 +311,9 @@ export function createRepositoryPreparation(
           break;
         }
         lastError = gitOperationError(cloned, 'clone', redact, gitRoute);
-        if (!isRetryableRemoteFailure(lastError.subtype) || attempt === CLONE_RETRY_ATTEMPTS) break;
+        const { subtype } = lastError;
+        if (!isRetryableRemoteFailure(subtype) || attempt === CLONE_RETRY_ATTEMPTS) break;
+        logRemoteRetry('clone', attempt, subtype);
         await sleep(CLONE_RETRY_BACKOFF_MS[attempt - 1] ?? 0, signal);
       }
       if (lastError) throw lastError;

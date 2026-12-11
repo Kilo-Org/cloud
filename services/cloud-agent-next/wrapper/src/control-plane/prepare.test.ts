@@ -1734,6 +1734,42 @@ describe('createPreparationManager', () => {
       }
     );
 
+    it('retries a remote 5xx review-ref fetch before checkout', async () => {
+      const harness = createHarness();
+      let fetches = 0;
+      harness.setGit(args => {
+        if (args[0] === 'fetch') {
+          fetches += 1;
+          return fetches === 1
+            ? result(
+                128,
+                "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 503"
+              )
+            : result(0);
+        }
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(fetches).toBe(2);
+      expect(harness.gitCalls.filter(args => args[0] === 'checkout')).toEqual([
+        ['checkout', '--progress', '-B', 'refs/pull/12/head', 'FETCH_HEAD'],
+      ]);
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+      expect(
+        harness.logs.some(line =>
+          line.includes('operation=fetch attempt=2 of=3 subtype=git_remote_server_error')
+        )
+      ).toBe(true);
+    });
+
     it('adds review checkout diagnostics to a ready review preparation', async () => {
       const harness = createHarness();
 
@@ -2208,6 +2244,11 @@ describe('createPreparationManager', () => {
     expect(clones).toBe(3);
     expect(lastFrame(harness.frames)?.type).toBe('session.ready');
     expect(harness.logs.some(line => line.includes('attempts=3'))).toBe(true);
+    expect(
+      harness.logs.some(line =>
+        line.includes('operation=clone attempt=2 of=3 subtype=git_remote_server_error')
+      )
+    ).toBe(true);
   });
 
   it('names a persistent remote 5xx clone refusal instead of an unknown setup failure', async () => {

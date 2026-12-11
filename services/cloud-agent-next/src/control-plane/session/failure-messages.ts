@@ -119,6 +119,7 @@ export function messageFailureText(reason: string): string {
 const SPECIFIC_WORKSPACE_SUBTYPE_MESSAGES: ReadonlySet<WorkspaceFailureSubtype> = new Set([
   'commit_read_timeout',
   'git_ip_allow_list_blocked',
+  'git_remote_server_error',
 ]);
 
 export function specificWorkspaceSubtypeMessage(

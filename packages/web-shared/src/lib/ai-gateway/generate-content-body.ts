@@ -60,8 +60,22 @@ function isRecordList(value: unknown): value is Record<string, unknown>[] {
   return Array.isArray(value) && value.every(isRecord);
 }
 
+function isPart(part: Record<string, unknown>): boolean {
+  const { functionCall, functionResponse } = part;
+  if (functionCall !== undefined && !isRecord(functionCall)) return false;
+  if (functionResponse === undefined) return true;
+  return (
+    isRecord(functionResponse) &&
+    (functionResponse.parts === undefined ||
+      (isRecordList(functionResponse.parts) && functionResponse.parts.every(isPart)))
+  );
+}
+
 function isContent(value: unknown): boolean {
-  return isRecord(value) && (value.parts === undefined || isRecordList(value.parts));
+  return (
+    isRecord(value) &&
+    (value.parts === undefined || (isRecordList(value.parts) && value.parts.every(isPart)))
+  );
 }
 
 /**

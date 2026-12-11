@@ -98,6 +98,11 @@ describe('parseLlmProxyRequest for generate_content', () => {
     ['a string', 'hi'],
     ['a list with a non-object', [null]],
     ['a turn whose parts are a string', [{ role: 'user', parts: 'hi' }]],
+    [
+      'a function response whose parts are not objects',
+      [{ role: 'user', parts: [{ functionResponse: { name: 'read', parts: ['x'] } }] }],
+    ],
+    ['a function call that is not an object', [{ role: 'model', parts: [{ functionCall: 'x' }] }]],
   ])('rejects contents that are %s', async (_name, value) => {
     const result = parseLlmProxyRequest(path, JSON.stringify({ contents: value }), '127.0.0.1');
     if (result.ok) throw new Error('expected the request to be rejected');

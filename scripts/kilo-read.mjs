@@ -16,6 +16,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { ANALYTICS_ENGINE_COMMANDS } from './kilo-read/analytics-engine.mjs';
 
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
@@ -445,6 +446,7 @@ const DB_COMMANDS = {
  * `scripts/kilo-read/<service>.mjs`, and spreads them in here with one line.
  */
 export const COMMANDS = {
+  ...ANALYTICS_ENGINE_COMMANDS,
   ...DB_COMMANDS,
 };
 

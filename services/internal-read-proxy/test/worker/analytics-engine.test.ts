@@ -1,0 +1,303 @@
+import {
+  AuditEventSchema,
+  INTERNAL_READ_PROXY_PATHS,
+  InternalReadProxyAeSqlResultSchema,
+  InternalReadProxyManageResultSchema,
+  UTS_STAFF_AUTHORIZATION_HEADER,
+  isInternalReadProxyAuditEvent,
+  type BundleResult,
+} from '@kilocode/sts-contracts';
+import {
+  createExecutionContext,
+  env,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from 'cloudflare:test';
+import { describe, expect, it, vi } from 'vitest';
+import { auditShardStub, readConfig, type Env } from '../../src/env';
+import { handleRequest } from '../../src/index';
+import { sha256Hex } from '../../src/token-ledger';
+import { fakeAuthDeps } from './fake-auth';
+
+const SECRET = 'IRP_CF_AE_READ_TOKEN';
+const UPSTREAM_TOKEN = 'fixture-ae-token';
+const VALID_SQL = 'SELECT blob1 FROM o11y_api_metrics';
+const MAX_BYTES = 2 * 1024 * 1024;
+const config = readConfig(env);
+
+function sts(token: string | null): NonNullable<Env['STS']> {
+  return {
+    async getBundle(): Promise<BundleResult> {
+      return {
+        status: 'ok',
+        workload: 'internal-read-proxy',
+        environment: 'development',
+        etag: '"0123456789abcdef"',
+        stale: false,
+        fetchedAt: new Date().toISOString(),
+        secrets: token === null ? {} : { [SECRET]: { value: token, version: 1 } },
+        missing: token === null ? [SECRET] : [],
+      };
+    },
+    async mintTokens() {
+      throw new Error('Tests inject authority; they do not mint STS tokens');
+    },
+  };
+}
+
+async function post(
+  path: string,
+  body: unknown,
+  fetchImpl: typeof fetch,
+  token?: string,
+  secret = sts(UPSTREAM_TOKEN)
+) {
+  const ctx = createExecutionContext();
+  const response = await handleRequest(
+    new Request(`https://internal-read-proxy.test${path}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token ?? 'fake-sts'}`,
+        [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    }),
+    { ...env, STS: secret },
+    ctx,
+    { authDeps: () => fakeAuthDeps(), fetch: fetchImpl }
+  );
+  await waitOnExecutionContext(ctx);
+  return response;
+}
+
+async function mintToken(fetchImpl: typeof fetch) {
+  const response = await post(
+    INTERNAL_READ_PROXY_PATHS.tokensMint,
+    { service: 'analytics-engine', name: 'Analytics Engine test', permissionGeneration: 1 },
+    fetchImpl
+  );
+  const result = InternalReadProxyManageResultSchema.parse(await response.json());
+  if (result.status !== 'minted') throw new Error(`expected a token; got ${result.status}`);
+  return result;
+}
+
+async function query(body: unknown, fetchImpl: typeof fetch, secret?: NonNullable<Env['STS']>) {
+  const { token, summary } = await mintToken(fetchImpl);
+  const response = await post(
+    INTERNAL_READ_PROXY_PATHS.analyticsEngineSql,
+    body,
+    fetchImpl,
+    token,
+    secret
+  );
+  const text = await response.text();
+  return {
+    status: response.status,
+    body: InternalReadProxyAeSqlResultSchema.parse(JSON.parse(text)),
+    bytes: new TextEncoder().encode(text).byteLength,
+    tokenId: summary.tokenId,
+  };
+}
+
+describe('Analytics Engine data plane', () => {
+  it('sends one bounded read, transposes columns, redacts cells, truncates, and audits metadata', async () => {
+    const sql =
+      "select blob1 AS score, blob2 AS note FROM `o11y_api_metrics` WHERE blob3 = 'private-é-value';";
+    const credential = ['xaat', 'fixture_token_value'].join('-');
+    const ip = '192.0.2.17';
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [
+          { name: 'score', type: 'Int64' },
+          { name: 'note', type: 'String' },
+        ],
+        data: [{ note: `${credential} from ${ip}`, score: 9 }, { score: 10, note: 'omitted' }],
+        rows: 2,
+      })
+    );
+    const result = await query({ sql, maxRows: 1, timeoutMs: 1_000 }, fetchImpl);
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      status: 'ok',
+      columns: [
+        { name: 'score', type: 'Int64' },
+        { name: 'note', type: 'String' },
+      ],
+      rows: [[9, '[secret] from [ip]']],
+      rowCount: 1,
+      truncated: true,
+      durationMs: expect.any(Number),
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0] ?? [];
+    expect(url).toBe(
+      'https://api.cloudflare.com/client/v4/accounts/e115e769bcdd4c3d66af59d3332cb394/analytics_engine/sql'
+    );
+    expect(init).toMatchObject({
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        authorization: `Bearer ${UPSTREAM_TOKEN}`,
+        'content-type': 'text/plain; charset=utf-8',
+        'user-agent': 'kilo-internal-read-proxy/1.0',
+      },
+      body: `${sql.slice(0, -1)} FORMAT JSON`,
+      signal: expect.any(AbortSignal),
+    });
+
+    const events = [];
+    for (const shard of [0, 1, 2, 3] as const) {
+      const entries = await runInDurableObject(
+        auditShardStub(env, config, shard),
+        (_instance, state) =>
+          state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq').toArray()
+      );
+      for (const { event } of entries) {
+        const parsed = AuditEventSchema.parse(JSON.parse(event));
+        if (parsed.data.attributes.tokenId === result.tokenId) events.push(parsed);
+      }
+    }
+    const admitted = events.find(event => event.type === 'ai.kilo.internal_read_proxy.query.admitted');
+    const executed = events.find(event => event.type === 'ai.kilo.internal_read_proxy.query.executed');
+    const attributes = {
+      service: 'analytics-engine',
+      operation: 'sql',
+      target: 'o11y_api_metrics',
+      tokenId: result.tokenId,
+      requestSha256: await sha256Hex(sql),
+      requestLength: new TextEncoder().encode(sql).byteLength,
+      requestPreview: 'select blob1 AS score, blob2 AS note FROM ? WHERE blob3 = ?;',
+    };
+    expect(admitted?.data.attributes).toEqual(attributes);
+    expect(executed?.data.attributes).toEqual({
+      ...attributes,
+      resultStatus: 'ok',
+      durationMs: expect.any(Number),
+      rowCount: 1,
+      truncated: true,
+      bytesOut: result.bytes,
+    });
+    for (const event of events) expect(isInternalReadProxyAuditEvent(event)).toBe(true);
+    for (const privateValue of ['private-é-value', credential, ip, UPSTREAM_TOKEN]) {
+      expect(JSON.stringify(events)).not.toContain(privateValue);
+    }
+  });
+
+  it('filters SHOW TABLES before applying maxRows without disclosing hidden names or counts', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [{ name: 'name', type: 'String' }],
+        data: [{ name: 'hidden_prefix' }, { name: 'kiloclaw_events' }, { name: 'hidden_suffix' }],
+      })
+    );
+    const result = await query({ sql: 'sHoW TABLES ;', maxRows: 1 }, fetchImpl);
+    expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe('sHoW TABLES FORMAT JSON');
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      rows: [['kiloclaw_events']],
+      rowCount: 1,
+      truncated: false,
+    });
+  });
+
+  it('scans nested queries without mistaking quoted keywords, escapes, or expression commas for syntax', async () => {
+    const sql = String.raw`SELECT count() AS n FROM (
+      SELECT blob1 AS "format", blob2 FROM "o11y_session_metrics"
+      WHERE blob1 IN ('it\'s JOIN ; --', 'it''s FORMAT /* */')
+    ) AS src GROUP BY "format", blob2`;
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({ meta: [{ name: 'n', type: 'UInt64' }], data: [] })
+    );
+    const result = await query({ sql }, fetchImpl);
+    expect(result.body).toMatchObject({ status: 'ok', rowCount: 0, rows: [], truncated: false });
+    expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(`${sql} FORMAT JSON`);
+  });
+
+  it.each([
+    'SELECT * FROM other_dataset',
+    'SELECT * FROM o11y_api_metrics JOIN other_dataset ON 1 = 1',
+    'SELECT * FROM o11y_api_metrics AS api, other_dataset',
+    'SELECT * FROM o11y_api_metrics AS WHERE, other_dataset',
+    'SELECT * FROM (SELECT * FROM other_dataset) AS nested',
+    'SELECT * FROM (other_dataset)',
+    'SELECT * FROM system.tables',
+    'SELECT * FROM o11y_api_metrics.other_dataset',
+    'SELECT * FROM `other_dataset`',
+    'SELECT * FROM "other_dataset"',
+    "SELECT * FROM url('https://example.test/data')",
+    'SELECT * FROM o11y_api_metrics()',
+    'SELECT * FROM o11y_api_metrics WHERE blob1 IN other_dataset',
+    'SELECT 1 FORMAT CSV',
+    'SELECT 1 -- comment',
+    'SELECT /* comment */ 1',
+    'SELECT 1 # comment',
+    'SELECT 1; SELECT 2',
+    'SELECT 1;;',
+    'INSERT INTO o11y_api_metrics VALUES (1)',
+    'DROP TABLE o11y_api_metrics',
+    "SHOW TABLES LIKE 'o11y%'",
+    `SELECT '${['kilo', 'irp', 'placeholder'].join('_')}'`,
+    `SELECT '${['xaat', 'placeholder'].join('-')}'`,
+    `SELECT '${['sntrys', 'placeholder'].join('_')}'`,
+    `SELECT '${['postgres:', '//example.test'].join('')}'`,
+  ])('refuses disallowed SQL without dispatching upstream (case %#)', async sql => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const result = await query({ sql }, fetchImpl);
+    expect(result.status).toBe(400);
+    expect(result.body.status).toBe('invalid_request');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('returns not_configured when the STS bundle lacks the credential', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const result = await query({ sql: VALID_SQL }, fetchImpl, sts(null));
+    expect(result.status).toBe(503);
+    expect(result.body).toEqual({ status: 'not_configured' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('does not disclose upstream errors or redirects', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      new Response('private backend details', {
+        status: 302,
+        headers: { location: 'https://redirect.example.test' },
+      })
+    );
+    const result = await query({ sql: VALID_SQL }, fetchImpl);
+    expect(result.status).toBe(503);
+    expect(result.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a streamed upstream response beyond 2 MiB', async () => {
+    const cancel = vi.fn();
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array(MAX_BYTES));
+            controller.enqueue(new Uint8Array(1));
+          },
+          cancel,
+        })
+      )
+    );
+    const result = await query({ sql: VALID_SQL }, fetchImpl);
+    expect(result.status).toBe(413);
+    expect(result.body).toEqual({ status: 'response_too_large' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a response that grows beyond 2 MiB during redaction', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [{ name: 'blob1', type: 'String' }],
+        data: [{ blob1: '?key=x '.repeat(190_000) }],
+      })
+    );
+    const result = await query({ sql: VALID_SQL }, fetchImpl);
+    expect(result.status).toBe(413);
+    expect(result.body).toEqual({ status: 'response_too_large' });
+  });
+});

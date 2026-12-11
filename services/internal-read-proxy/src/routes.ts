@@ -8,6 +8,7 @@ import {
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
 import type { z } from 'zod';
+import { analyticsEngineRoute } from './analytics-engine/query';
 import { executeReadOnlyExplain, executeReadOnlyQuery } from './db/query';
 import { redactSqlPreview } from './db/sql-sanitize';
 import type { Env } from './env';
@@ -33,6 +34,7 @@ export type RouteExecutor = (options: { hardDeadlineMs: number }) => Promise<Rou
 export type RouteDeps = {
   executeQuery?: typeof executeReadOnlyQuery;
   executeExplain?: typeof executeReadOnlyExplain;
+  fetch?: typeof fetch;
 };
 
 export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> = {
@@ -48,14 +50,19 @@ export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> 
   connect(
     env: Env,
     deps: RouteDeps,
-    body: Body
+    body: Body,
+    ctx: Pick<ExecutionContext, 'waitUntil'>
   ): Promise<RouteExecutor | InternalReadProxyServiceError>;
 };
 
 /** A validated request bound to its route. */
 export type RouteRequest = {
   buildAuditMetadata(): Promise<RouteAuditMetadata>;
-  connect(env: Env, deps: RouteDeps): Promise<RouteExecutor | InternalReadProxyServiceError>;
+  connect(
+    env: Env,
+    deps: RouteDeps,
+    ctx: Pick<ExecutionContext, 'waitUntil'>
+  ): Promise<RouteExecutor | InternalReadProxyServiceError>;
 };
 
 export type ProxyRoute = {
@@ -79,7 +86,7 @@ function defineRoute<S extends InternalReadProxyKnownService, Body>(
       const body = parsed.data;
       return {
         buildAuditMetadata: () => route.buildAuditMetadata(body),
-        connect: (env, deps) => route.connect(env, deps, body),
+        connect: (env, deps, ctx) => route.connect(env, deps, body, ctx),
       };
     },
   };
@@ -99,6 +106,7 @@ const DB_REPLICA_UNAVAILABLE: InternalReadProxyServiceError = {
 };
 
 const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
+  [INTERNAL_READ_PROXY_PATHS.analyticsEngineSql, defineRoute(analyticsEngineRoute)],
   [
     INTERNAL_READ_PROXY_PATHS.dbQuery,
     defineRoute({

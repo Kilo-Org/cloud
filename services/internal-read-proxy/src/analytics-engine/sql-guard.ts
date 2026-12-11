@@ -1,0 +1,144 @@
+import { INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS } from '@kilocode/sts-contracts';
+
+type Dataset = (typeof INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS)[number];
+const ALLOWED_DATASETS = Object.fromEntries(
+  INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS.map(dataset => [dataset, true])
+);
+const CREDENTIAL_PREFIX = /kilo_irp_|xaat-|xapt-|sntry[su]_|postgres(?:ql)?:\/\//i;
+const FORBIDDEN_KEYWORD = /^(?:FORMAT|INTO|SETTINGS|WITH|UNION|INTERSECT|EXCEPT|SAMPLE|FINAL)$/;
+const SINGLE_EXPRESSION_CLAUSE = /^(?:WHERE|PREWHERE|HAVING|LIMIT|OFFSET)$/;
+const WORD = /\w+/y;
+
+export function isAllowedAeDataset(value: unknown): value is Dataset {
+  return typeof value === 'string' && Object.hasOwn(ALLOWED_DATASETS, value);
+}
+
+type Token =
+  | { kind: 'word' | 'identifier' | 'punctuation'; text: string }
+  | { kind: 'literal' };
+
+function quotedEnd(sql: string, start: number, quote: string): number | undefined {
+  for (let i = start + 1; i < sql.length; i++) {
+    if (sql[i] === '\\') {
+      i++;
+    } else if (sql[i] === quote) {
+      if (sql[i + 1] === quote) i++;
+      else return i + 1;
+    }
+  }
+  return undefined;
+}
+
+function lex(sql: string): { tokens: Token[]; previewSql: string } | null {
+  const tokens: Token[] = [];
+  const previewParts: string[] = [];
+  let previewStart = 0;
+  for (let i = 0; i < sql.length; ) {
+    const char = sql.charAt(i);
+    if (' \t\r\n'.includes(char)) {
+      i++;
+      continue;
+    }
+    if (sql.startsWith('--', i) || sql.startsWith('/*', i) || sql.startsWith('//', i)) {
+      return null;
+    }
+    if (char === "'" || char === '`' || char === '"') {
+      const end = quotedEnd(sql, i, char);
+      if (end === undefined) return null;
+      tokens.push(
+        char === "'"
+          ? { kind: 'literal' }
+          : { kind: 'identifier', text: sql.slice(i + 1, end - 1) }
+      );
+      previewParts.push(sql.slice(previewStart, i), '?');
+      previewStart = end;
+      i = end;
+      continue;
+    }
+    if ('(),.;[]+-*/%<>=!|&^~?:'.includes(char)) {
+      tokens.push({ kind: 'punctuation', text: char });
+      i++;
+      continue;
+    }
+    // Reject unknown token syntax rather than hiding potential clause boundaries from the walk.
+    WORD.lastIndex = i;
+    const word = WORD.exec(sql);
+    if (word === null) return null;
+    tokens.push({ kind: 'word', text: word[0] });
+    i = WORD.lastIndex;
+  }
+  previewParts.push(sql.slice(previewStart));
+  return { tokens, previewSql: previewParts.join('') };
+}
+
+function keyword(token: Token | undefined): string | undefined {
+  return token?.kind === 'word' ? token.text.toUpperCase() : undefined;
+}
+
+function punctuation(token: Token | undefined): string | undefined {
+  return token?.kind === 'punctuation' ? token.text : undefined;
+}
+
+function relation(tokens: Token[], index: number): Dataset | 'derived' | null {
+  const token = tokens[index];
+  const next = tokens[index + 1];
+  if (punctuation(token) === '(') return keyword(next) === 'SELECT' ? 'derived' : null;
+  if (token?.kind !== 'word' && token?.kind !== 'identifier') return null;
+  if (!isAllowedAeDataset(token.text)) return null;
+  const suffix = punctuation(next);
+  return suffix === '(' || suffix === '.' ? null : token.text;
+}
+
+type GuardedSql = {
+  normalizedSql: string;
+  previewSql: string;
+} & ({ kind: 'select'; target?: Dataset } | { kind: 'catalog'; target: 'catalog' });
+
+export function guardAeSql(sql: string): GuardedSql | null {
+  if (CREDENTIAL_PREFIX.test(sql) || sql.includes('\0')) return null;
+  const trailingSemicolon = sql.endsWith(';');
+  const normalizedSql = trailingSemicolon ? sql.slice(0, -1).trimEnd() : sql;
+  const lexed = lex(normalizedSql);
+  if (lexed === null) return null;
+  const { tokens } = lexed;
+  const previewSql = trailingSemicolon ? `${lexed.previewSql};` : lexed.previewSql;
+  const first = keyword(tokens[0]);
+  if (first === 'SHOW' && tokens.length === 2 && keyword(tokens[1]) === 'TABLES') {
+    return { kind: 'catalog', target: 'catalog', normalizedSql, previewSql };
+  }
+  if (first !== 'SELECT' || tokens.length === 1) return null;
+
+  const frames: { close: ')' | ']' | null; clause: 'list' | 'from' | 'scalar' }[] = [];
+  let frame: (typeof frames)[number] = { close: null, clause: 'list' };
+  let target: Dataset | undefined;
+  for (let i = 1; i < tokens.length; i++) {
+    const token = tokens[i];
+    const word = keyword(token);
+    const symbol = punctuation(token);
+    if (symbol === ';' || (word !== undefined && FORBIDDEN_KEYWORD.test(word))) return null;
+    if (symbol === ',' && frame.clause === 'scalar') return null;
+    // The documented IN operator takes a list, not an implicit table name.
+    if (word === 'IN' && punctuation(tokens[i + 1]) !== '(') return null;
+    if (word === 'FROM' || word === 'JOIN' || (symbol === ',' && frame.clause === 'from')) {
+      const source = relation(tokens, i + 1);
+      if (source === null) return null;
+      if (source !== 'derived') target ??= source;
+      frame.clause = 'from';
+    } else if (word === 'GROUP' || word === 'ORDER') {
+      if (keyword(tokens[i + 1]) !== 'BY' || keyword(tokens[i - 1]) === 'AS') return null;
+      frame.clause = 'list';
+    } else if (word !== undefined && SINGLE_EXPRESSION_CLAUSE.test(word)) {
+      if (keyword(tokens[i - 1]) === 'AS') return null;
+      frame.clause = 'scalar';
+    } else if (symbol === '(' || symbol === '[') {
+      frames.push(frame);
+      frame = { close: symbol === '(' ? ')' : ']', clause: 'list' };
+    } else if (symbol === ')' || symbol === ']') {
+      const parent = frames.pop();
+      if (frame.close !== symbol || parent === undefined) return null;
+      frame = parent;
+    }
+  }
+  if (frames.length > 0) return null;
+  return { kind: 'select', normalizedSql, previewSql, ...(target === undefined ? {} : { target }) };
+}

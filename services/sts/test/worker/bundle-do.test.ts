@@ -1424,8 +1424,7 @@ describe('bundle delivered key index (B2-M01)', () => {
     expect(await indexRows(stub)).toHaveLength(3);
   });
 
-  it('cascades index rows on prune and preserves unrelayed hits', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('cascades index rows on watermark-guarded prune and preserves unrelayed hits', async () => {
     let stub = getBundleStub(env, config, 'o11y');
     await seedWatermark(stub, 1);
     const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60 * 1000;
@@ -1436,9 +1435,6 @@ describe('bundle delivered key index (B2-M01)', () => {
     stub = await restart(stub);
     expect(await indexRows(stub)).toHaveLength(2);
     await runInDurableObject(stub, async (instance, state) => {
-      vi.spyOn(AuditLog.prototype, 'relay').mockImplementationOnce(async () => {
-        throw new Error('queue down');
-      });
       await instance.alarm();
       expect(
         state.storage.sql
@@ -1449,5 +1445,100 @@ describe('bundle delivered key index (B2-M01)', () => {
     expect(await indexRows(stub)).toEqual([{ seq: 2, key: 'UNRELAYED_KEY', own_folder: 1 }]);
     expect((await stub.secretCrudDeliveryTail('UNRELAYED_KEY', 0)).deliveriesNamingKey).toBe(1);
     expect((await stub.secretCrudDeliveryTail('PRUNED_KEY', 0)).deliveriesNamingKey).toBe(0);
+    // Empty-range indexed tail (sinceMs past every retained row, watermark >= high seq) answers cleanly.
+    await seedWatermark(stub, 2);
+    const emptyTail = await stub.secretCrudDeliveryTail('UNRELAYED_KEY', Date.now() + 60_000);
+    expect(emptyTail).toMatchObject({
+      deliveriesNamingKey: 0,
+      unrelayedCount: 0,
+      scannedAll: true,
+      producerHighSeq: 2,
+    });
+  });
+  it('fails closed on a malformed delivery row, rolls back the slice without advancing checkpoint, and backs off alarm retry', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    await seedDeliveries(stub, [
+      { attributes: { secrets: ['GOOD_KEY:1'], sources: ['own'] }, createdAt: now },
+      { attributes: { secrets: 'not-an-array' }, createdAt: now },
+    ]);
+    stub = await restart(stub);
+    expect(await checkpoint(stub)).toBe(0);
+    expect(await indexRows(stub)).toEqual([]);
+    const tail = await stub.secretCrudDeliveryTail('MISSING_KEY', 0);
+    expect(tail.scannedAll).toBe(false);
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.deleteAlarm();
+      const before = Date.now();
+      await instance.alarm();
+      const scheduled = await state.storage.getAlarm();
+      expect(scheduled).not.toBeNull();
+      expect(scheduled! - before).toBeGreaterThanOrEqual(55_000);
+    });
+  });
+
+  it('fails closed when a delivery row records a mismatched secretCount', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let stub = getBundleStub(env, config, 'o11y');
+    await seedDeliveries(stub, [
+      {
+        attributes: { secretCount: 2, secrets: ['ONLY_ONE:1'], sources: ['own'] },
+        createdAt: Date.now(),
+      },
+    ]);
+    stub = await restart(stub);
+    expect(await checkpoint(stub)).toBe(0);
+    const tail = await stub.secretCrudDeliveryTail('MISSING_KEY', 0);
+    expect(tail.scannedAll).toBe(false);
+  });
+
+  it('does not advance checkpoint past an unindexed gap on live delivery and catches up cleanly on backfill', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    // Seed a raw unindexed delivery row (simulating a pre-index rollback row), leaving checkpoint at 0.
+    await seedDeliveries(stub, [
+      { attributes: { secrets: ['GAP_KEY:1'], sources: ['own'] }, createdAt: Date.now() },
+    ]);
+    expect(await checkpoint(stub)).toBe(0);
+    expect((await read(stub)).status).toBe('ok');
+    // Live delivery writes its own index row at seq 2 without skipping seq 1 in the checkpoint.
+    expect(await checkpoint(stub)).toBe(0);
+    expect(await indexRows(stub)).toEqual([{ seq: 2, key: 'O11Y_CF_AE_API_TOKEN', own_folder: 1 }]);
+    // Backfill indexes seq 1 (idempotently skipping seq 2) and advances checkpoint to 2.
+    const fresh = await restart(stub);
+    expect(await checkpoint(fresh)).toBe(2);
+    expect((await fresh.secretCrudDeliveryTail('GAP_KEY', 0)).deliveriesNamingKey).toBe(1);
+    expect((await fresh.secretCrudDeliveryTail('O11Y_CF_AE_API_TOKEN', 0)).deliveriesNamingKey).toBe(
+      1
+    );
+  });
+
+  it('does not bypass relay retry backoff while backfill alarms run every second', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    await read(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      const relaySpy = vi.spyOn(AuditLog.prototype, 'relay').mockRejectedValueOnce(new Error('down'));
+      const backfillSpy = vi
+        .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
+        .mockReturnValue({ done: false, checkpoint: 0 });
+      try {
+        await state.storage.deleteAlarm();
+        // First alarm attempts relay, fails, records 60s relay backoff, and schedules 1s backfill.
+        await instance.alarm();
+        expect(relaySpy).toHaveBeenCalledTimes(1);
+        const nextAlarm = await state.storage.getAlarm();
+        expect(nextAlarm).not.toBeNull();
+        expect(nextAlarm! - Date.now()).toBeLessThan(5_000);
+        // Immediate backfill alarm must NOT invoke relay again while relay backoff is active.
+        await instance.alarm();
+        expect(relaySpy).toHaveBeenCalledTimes(1);
+      } finally {
+        relaySpy.mockRestore();
+        backfillSpy.mockRestore();
+      }
+    });
   });
 });

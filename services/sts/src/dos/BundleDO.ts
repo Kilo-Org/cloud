@@ -25,6 +25,7 @@ import {
   STALE_AFTER_MS,
   REFRESHER_CHECK_INTERVAL_MS,
   RELAY_DELAY_MS,
+  RELAY_RETRY_MS,
 } from '../constants';
 import { createEncryptionKey, openJson, sealJson } from '../crypto/aes';
 import { loadOrCreateKey } from '../crypto/key-store';
@@ -67,7 +68,8 @@ const REVALIDATION_AUDIT_KEY_PREFIX = 'revalidation-audit:';
 const DELIVERED_KEY_BACKFILL_ROWS = 500;
 const DELIVERED_KEY_BACKFILL_SLICES_PER_ALARM = 20;
 const DELIVERED_KEY_BACKFILL_RETRY_MS = 1_000;
-
+const DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS = RELAY_RETRY_MS;
+const RELAY_NEXT_AT_KEY = 'audit-relay-next-at';
 const BundleKeysSchema = z.strictObject({
   sealKey: z.string().min(1),
   etagKey: z.string().min(1),
@@ -115,14 +117,24 @@ export class BundleDO extends DurableObject<Env> {
           DELIVERED_KEY_BACKFILL_ROWS
         );
         if (!done) {
-          await scheduleAlarmAt(this.ctx.storage, Date.now() + DELIVERED_KEY_BACKFILL_RETRY_MS);
+          const now = Date.now();
+          if (
+            this.#audit.unrelayedCount() > 0 &&
+            this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY) === undefined
+          ) {
+            this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, now + RELAY_DELAY_MS);
+          }
+          await scheduleAlarmAt(this.ctx.storage, now + DELIVERED_KEY_BACKFILL_RETRY_MS);
         }
       } catch (error) {
         console.warn('sts: delivered-key backfill failed; the alarm retries it', {
           reason: errorName(error),
         });
         try {
-          await scheduleAlarmAt(this.ctx.storage, Date.now() + DELIVERED_KEY_BACKFILL_RETRY_MS);
+          await scheduleAlarmAt(
+            this.ctx.storage,
+            Date.now() + DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS
+          );
         } catch {
           // The next delivery or alarm still runs the backfill again.
         }
@@ -325,16 +337,25 @@ export class BundleDO extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     const row = this.#readBundle();
+    const startNow = Date.now();
+    const nextRelayAt = this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY);
     let relayFailed = false;
+    let relaySkippedUntil: number | null = null;
     if (row !== null) {
-      try {
-        await this.#audit.relay(this.#stream(row.workload));
-      } catch (error) {
-        relayFailed = true;
-        console.warn('sts: bundle audit relay failed; rows stay for the next alarm', {
-          workload: row.workload,
-          reason: errorName(error),
-        });
+      if (nextRelayAt !== undefined && startNow < nextRelayAt) {
+        relaySkippedUntil = nextRelayAt;
+      } else {
+        try {
+          await this.#audit.relay(this.#stream(row.workload));
+          if (nextRelayAt !== undefined) this.ctx.storage.kv.delete(RELAY_NEXT_AT_KEY);
+        } catch (error) {
+          relayFailed = true;
+          this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, Date.now() + RELAY_RETRY_MS);
+          console.warn('sts: bundle audit relay failed; rows stay for the next alarm', {
+            workload: row.workload,
+            reason: errorName(error),
+          });
+        }
       }
     }
     const now = Date.now();
@@ -345,7 +366,7 @@ export class BundleDO extends DurableObject<Env> {
         .run();
     }
     this.#audit.pruneIfDue(now);
-    let backfillPending = false;
+    let backfillState: 'done' | 'more' | 'failed' = 'done';
     try {
       let result = this.#audit.backfillDeliveredKeys(
         this.ctx.storage.kv,
@@ -361,14 +382,14 @@ export class BundleDO extends DurableObject<Env> {
           DELIVERED_KEY_BACKFILL_ROWS
         );
       }
-      backfillPending = !result.done;
+      backfillState = result.done ? 'done' : 'more';
     } catch (error) {
-      backfillPending = true;
+      backfillState = 'failed';
       console.warn('sts: delivered-key backfill failed; the alarm retries it', {
         reason: errorName(error),
       });
     }
-    await this.#scheduleNextAlarm(Date.now(), relayFailed, backfillPending);
+    await this.#scheduleNextAlarm(Date.now(), relayFailed, backfillState, relaySkippedUntil);
   }
 
   /**
@@ -681,7 +702,8 @@ export class BundleDO extends DurableObject<Env> {
   async #scheduleNextAlarm(
     now: number,
     relayFailed: boolean,
-    backfillPending = false
+    backfillState: 'done' | 'more' | 'failed' = 'done',
+    relaySkippedUntil: number | null = null
   ): Promise<void> {
     const counters =
       this.#db
@@ -689,12 +711,21 @@ export class BundleDO extends DurableObject<Env> {
         .from(schema.deliveryCounter)
         .limit(1)
         .get() !== undefined;
+    const backfillAt =
+      backfillState === 'more'
+        ? now + DELIVERED_KEY_BACKFILL_RETRY_MS
+        : backfillState === 'failed'
+          ? now + DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS
+          : null;
+    const relayAt = relaySkippedUntil ?? this.#audit.nextAlarmAt(now, relayFailed);
+    const pruneAt = counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null;
+    if (backfillAt !== null && relayAt !== null && backfillAt < relayAt) {
+      this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, relayAt);
+    }
+    const candidates = [backfillAt, relayAt, pruneAt].filter((at): at is number => at !== null);
     await scheduleAlarmAt(
       this.ctx.storage,
-      backfillPending
-        ? now + DELIVERED_KEY_BACKFILL_RETRY_MS
-        : (this.#audit.nextAlarmAt(now, relayFailed) ??
-            (counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null))
+      candidates.length > 0 ? Math.min(...candidates) : null
     );
   }
 }

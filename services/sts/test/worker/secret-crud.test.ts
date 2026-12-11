@@ -2282,11 +2282,20 @@ describe('secret-crud serve flow', () => {
     await runInDurableObject(seedStub, (_instance, state) => state.abort('test restart')).catch(
       () => undefined
     );
+    const expectedHighSeq = extraRefKey === null ? 6_000 : 6_001;
     const freshStub = getBundleStub(env, config, 'fly-app');
     // First RPC re-instantiates the object: its startup slice indexes 500 rows and
-    // schedules the alarm; the alarm's bounded slices finish the remaining 5,500.
+    // schedules the alarm; the alarm's bounded slices finish the remaining 5,500+.
     await freshStub.secretCrudDeliveryTail('__warm__', NOW);
     expect(await runDurableObjectAlarm(freshStub)).toBe(true);
+    const warmed = await freshStub.secretCrudDeliveryTail('__warm__', NOW);
+    expect(warmed.scannedAll).toBe(true);
+    expect(warmed.producerHighSeq).toBe(expectedHighSeq);
+    await runInDurableObject(freshStub, (_instance, state) => {
+      expect(state.storage.kv.get<number>('bundle-delivered-key-index-v1-through-seq')).toBe(
+        expectedHighSeq
+      );
+    });
     return freshStub;
   }
 

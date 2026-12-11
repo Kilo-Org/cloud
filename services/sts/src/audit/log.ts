@@ -5,7 +5,7 @@ import {
   type AuditEvent,
   type AuditRelayStore,
 } from '@kilocode/sts-contracts';
-import { and, asc, between, count, desc, eq, gt, lt, or, sql } from 'drizzle-orm';
+import { and, asc, between, count, desc, eq, gt, lt, lte, or, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import {
   AUDIT_RETENTION_MS,
@@ -48,6 +48,13 @@ export function projectBundleDeliveredKeys(event: AuditEvent): Array<BundleDeliv
   const record = attributes as Record<string, unknown>;
   const secrets: unknown = record.secrets;
   if (!Array.isArray(secrets)) throw new Error('malformed bundle.delivered audit attributes');
+  const secretCount: unknown = record.secretCount;
+  if (
+    secretCount !== undefined &&
+    (typeof secretCount !== 'number' || !Number.isInteger(secretCount) || secretCount !== secrets.length)
+  ) {
+    throw new Error('malformed bundle.delivered audit attributes');
+  }
   const sourcesRaw: unknown = record.sources;
   if (sourcesRaw !== undefined && !Array.isArray(sourcesRaw)) {
     throw new Error('malformed bundle.delivered audit attributes');
@@ -296,36 +303,29 @@ export class AuditLog {
     }
     let deliveriesNamingKey = 0;
     let unrelayed = 0;
+    let allWellFormed = true;
     for (const row of rows) {
       if (row.seq > watermark) unrelayed += 1;
       if (row.event.type !== 'ai.kilo.sts.bundle.delivered') continue;
-      const attributes = row.event.data.attributes;
-      const secrets = attributes.secrets;
-      const sources = attributes.sources;
-      // `secrets` and `sources` are index-aligned (bundleDeliveredEvent): for an own-folder
-      // target only a direct shared fallback (`source === 'shared'`, the resolver serving
-      // `/shared/<key>` for a name this folder never held) is excluded. A `ref:/shared/...`
-      // source is this folder's local alias row being read and counts, as do missing and
-      // 'unknown' sources (fail closed). For a `/shared` target either array naming the
-      // key counts, as before.
-      const namesKey =
-        Array.isArray(secrets) &&
-        secrets.some((name, index) => {
-          if (!String(name).startsWith(`${key}:`)) return false;
-          if (!ownFolderOnly) return true;
-          const source = Array.isArray(sources) ? sources[index] : undefined;
-          return source !== 'shared';
-        });
-      const referencesShared =
-        !ownFolderOnly &&
-        Array.isArray(sources) &&
-        sources.some(source => source === `ref:/shared/${key}`);
-      if (namesKey || referencesShared) deliveriesNamingKey += 1;
+      try {
+        const projected = projectBundleDeliveredKeys(row.event);
+        if (
+          projected.some(
+            entry => entry.key === key && (!ownFolderOnly || entry.ownFolder === 1)
+          )
+        ) {
+          deliveriesNamingKey += 1;
+        }
+      } catch {
+        // Fail closed on any malformed delivery row so the delete gate never treats an
+        // unreadable delivery record as zero reads.
+        allWellFormed = false;
+      }
     }
     return {
       deliveriesNamingKey,
       unrelayed,
-      scannedAll: rows.length <= 5_000 && contiguous,
+      scannedAll: rows.length <= 5_000 && contiguous && allWellFormed,
       producerHighSeq,
       scannedFromSeq,
       scannedMaxSeq,
@@ -385,19 +385,22 @@ export class AuditLog {
       .innerJoin(auditEvent, eq(bundleDeliveredKey.seq, auditEvent.seq))
       .where(and(...conditions))
       .get();
-    const hole = this.storage.sql
-      .exec<{ hole: number }>(
-        'SELECT NOT EXISTS (SELECT 1 FROM audit_event WHERE seq BETWEEN ? AND ? AND seq <= ? AND created_at <= ?) AS hole',
-        scannedFromSeq,
-        scannedMaxSeq,
-        watermark,
-        sinceMs
+    const holeRow = this.db
+      .select({ seq: auditEvent.seq })
+      .from(auditEvent)
+      .where(
+        and(
+          between(auditEvent.seq, scannedFromSeq, scannedMaxSeq),
+          lte(auditEvent.seq, watermark),
+          lte(auditEvent.createdAt, sinceMs)
+        )
       )
-      .one().hole;
+      .limit(1)
+      .get();
     return {
       deliveriesNamingKey: counted?.n ?? 0,
       unrelayed: this.unrelayedCount(),
-      scannedAll: hole === 1,
+      scannedAll: holeRow === undefined,
       producerHighSeq,
       scannedFromSeq,
       scannedMaxSeq,

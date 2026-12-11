@@ -34,6 +34,12 @@ import {
   type DeletionRefusalCode as RefusalCode,
 } from '@/lib/user/deletion-queue/deletion-intake';
 import { ACTIVE_REQUEST_STATUSES } from '@/lib/user/deletion-queue/deletion-types';
+import {
+  enqueueUserAuthority,
+  userAuthorityActor,
+  webAuthorityEnabled,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 export type EnqueueActor = {
   kiloUserId: string | null;
@@ -303,7 +309,8 @@ export async function cancelPendingDeletionRequest(params: {
   requestId: string;
   actorKiloUserId: string;
 }): Promise<{ cancelled: true } | { cancelled: false; code: 'not_pending' | 'not_found' }> {
-  return db.transaction(async tx => {
+  const authority = webAuthorityEnabled();
+  const cancel = async (tx: DrizzleTransaction) => {
     const [request] = await tx
       .select()
       .from(user_deletion_requests)
@@ -334,8 +341,27 @@ export async function cancelPendingDeletionRequest(params: {
     });
 
     await scrubControlPlanePii(tx, request.id, UserDeletionRequestStatus.Cancelled);
+    // A sign-in that raced this request may have blocked the account's UTS copy. A cancelled
+    // deletion lifts that block, unless Web itself still blocks the account. Repeating it is safe.
+    if (authority && request.user_id) {
+      const [user] = await tx
+        .select({ blockedAt: kilocode_users.blocked_at })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, request.user_id))
+        .for('update');
+      if (user && user.blockedAt === null) {
+        await enqueueUserAuthority(tx, request.user_id, {
+          kind: 'unblock',
+          body: {
+            actor: userAuthorityActor(params.actorKiloUserId, 'account-deletion'),
+            reason: 'access_unblock',
+          },
+        });
+      }
+    }
     return { cancelled: true as const };
-  });
+  };
+  return authority ? withWebAuthorityWriter(cancel) : db.transaction(cancel);
 }
 
 export async function scrubControlPlanePii(

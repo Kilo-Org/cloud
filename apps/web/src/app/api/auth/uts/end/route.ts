@@ -175,24 +175,37 @@ export async function POST(request: Request): Promise<Response> {
         });
         if (auth.sessionCheckUnavailable)
           return retry(auth.sessionCheckUnavailable.retryAfterSeconds);
-        if (!auth.user || auth.browserSessionFamily !== 'uts') return refused();
+        const { revokeAllBrowsers } = body.data;
+        const endThroughHandle = async () => {
+          const outcome = await endBrowserSession(
+            setup,
+            cookieHeader,
+            true,
+            revokeAllBrowsers ? 'all' : 'this'
+          );
+          if (outcome.kind === 'retry') return retry(outcome.retryAfterSeconds);
+          if (!outcome.othersEnded) return retry();
+          return outcome.setCookies;
+        };
+        if (!auth.user) {
+          // A sign-out everywhere whose pepper rotation committed but whose UTS end did not: the
+          // rotation ended every Web session of the account, so Web refuses this cookie as
+          // stale. The handle itself still proves the browser at UTS and ends only its own
+          // subject's sessions, so the retry finishes through it.
+          if (!revokeAllBrowsers || auth.credentialsRejected !== true) return refused();
+          const finished = await endThroughHandle();
+          return finished instanceof Response ? finished : ended(finished);
+        }
+        if (auth.browserSessionFamily !== 'uts') return refused();
         if (body.data.expectedUserId !== undefined && auth.user.id !== body.data.expectedUserId)
           return sessionChanged();
-        const { revokeAllBrowsers } = body.data;
-        if (revokeAllBrowsers && auth.webSessionPepper === undefined) return refused();
-        const outcome = await endBrowserSession(
-          setup,
-          cookieHeader,
-          true,
-          revokeAllBrowsers ? 'all' : 'this'
-        );
-        if (outcome.kind === 'retry') return retry(outcome.retryAfterSeconds);
-        if (!outcome.othersEnded) return retry();
-        // UTS confirmed the end; rotating the pepper also ends every bridge session and revokes
-        // every step-up proof bound to the account's web sessions, as the sibling paths do.
         if (revokeAllBrowsers) {
-          const pepper = auth.webSessionPepper ?? null;
-          const settled =
+          if (auth.webSessionPepper === undefined) return refused();
+          // The pepper rotates first, as on the scoped path: it ends every bridge session and
+          // revokes every step-up proof before UTS is asked, and a failure here leaves the UTS
+          // handle untouched for a retry.
+          const pepper = auth.webSessionPepper;
+          const rotated =
             rollback && selected.kind === 'initial'
               ? await endInitialBrowserSession(
                   cookieHeader,
@@ -204,15 +217,17 @@ export async function POST(request: Request): Promise<Response> {
                   false
                 )
               : await revokeCurrentWebSessions(auth.user.id, pepper);
-          if (!settled) return retry();
+          if (!rotated) return retry();
         }
+        const finished = await endThroughHandle();
+        if (finished instanceof Response) return finished;
         await recordAuthEvent(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
           action: 'auth.sign_out',
           outcome: 'success',
           method: 'uts',
           userId: auth.user.id,
         }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
-        return ended(outcome.setCookies);
+        return ended(finished);
       }
       const setCookies = retiredNextAuthSessionCookies(cookieHeader);
       if (setCookies.length === 0) return refused();

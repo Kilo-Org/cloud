@@ -23,7 +23,12 @@ import {
   loadWebAccountMirror,
   type WebMirrorSnapshotResult,
 } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
-import { readUserAuthorityVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  enqueueUserAuthority,
+  readUserAuthorityVersion,
+  userAuthorityActor,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { deletionFenceVerdict } from '@/lib/user/deletion-queue/deletion-identity-fence';
 
 /** The result of pushing one account's current mirror snapshot to UTS. */
@@ -217,5 +222,15 @@ export async function deliverSnapshot(
       reason: result.outcome === 'refused' ? result.error : result.outcome,
     };
   const after = await ready();
+  if (after === 'deletion_requested') {
+    // The copy already landed active in UTS, which would let the next sign-in resolve there
+    // without asking Web. Block it there before refusing; cancelling the deletion unblocks it.
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(tx, subject, {
+        kind: 'revoke',
+        body: { actor: userAuthorityActor(null, 'account-deletion'), reason: 'access_block' },
+      })
+    );
+  }
   return after === 'ready' ? { outcome: 'ready', accountId: subject } : settle(after);
 }

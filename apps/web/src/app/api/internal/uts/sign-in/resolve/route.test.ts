@@ -438,6 +438,16 @@ it('refuses a sign-in whose deletion request lands while UTS imports the copy', 
     outcome: 'refused',
   });
   expect(mockSend).toHaveBeenCalledTimes(1);
+  // The copy already landed active in UTS, so Web blocks it there before refusing.
+  expect(
+    await db
+      .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, fixture.id))
+  ).toContainEqual({
+    kind: 'revoke',
+    body: expect.objectContaining({ actor: 'system:account-deletion', reason: 'access_block' }),
+  });
 });
 
 async function seedWorkosSignup(domainSuffix = 'example.test') {

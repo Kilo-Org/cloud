@@ -13,6 +13,7 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { IncomingMessage, ServerResponse } from 'node:http';
+import { createHash } from 'node:crypto';
 import { Socket } from 'node:net';
 import { NextRequest, NextResponse } from 'next/server';
 import { headers } from 'next/headers';
@@ -1302,23 +1303,42 @@ export async function getUserFromSessionForCredentialIssuance(
 const freshStaffSessionReads = new WeakMap<Headers, Promise<GetAuthResponse>>();
 
 /**
+ * How long a confirmed staff session answers a read-only staff request without asking the issuer
+ * again. A polling admin page then spends at most twelve of the handle's sixty reads a minute; a
+ * write and every operation proof always ask.
+ */
+const FRESH_STAFF_READ_REUSE_MS = 5_000;
+const FRESH_STAFF_READ_REUSE_LIMIT = 10_000;
+/** Each confirmed session (by its user and the hashed cookie that carried it) until it expires. */
+const confirmedStaffSessions = new Map<string, number>();
+
+/**
  * Whether the issuer still holds the UTS browser session a staff request authenticated with, as
  * `admitStaff`'s `freshSession`. The request's own session read can trail the issuer by its cache
  * window, so every staff admission asks the issuer, and every admission of one HTTP request shares
- * that one read instead of spending the issuer's per-handle allowance once per procedure. Only a
- * UTS session has an issuer to ask, and a request without a cookie has no browser session behind
- * it.
+ * that one read instead of spending the issuer's per-handle allowance once per procedure. A failed
+ * read is not shared, so another procedure of the request asks again. Only a UTS session has an
+ * issuer to ask, and a request without a cookie has no browser session behind it.
  */
 export async function freshStaffSessionRefusal(params: {
   userId: string;
   credential: PrivilegedCredentialKind | undefined;
   headers: Headers;
+  readOnly?: boolean;
 }): Promise<StaffRefusal | null> {
-  if (params.credential !== 'uts_session' || !params.headers.has('cookie')) return null;
-  let read = freshStaffSessionReads.get(params.headers);
+  const { headers } = params;
+  const cookie = headers.get('cookie');
+  if (params.credential !== 'uts_session' || cookie === null) return null;
+  const confirmation = createHash('sha256').update(`${params.userId}\0${cookie}`).digest('base64');
+  if (params.readOnly && (confirmedStaffSessions.get(confirmation) ?? 0) > Date.now()) return null;
+  let read = freshStaffSessionReads.get(headers);
   if (read === undefined) {
-    read = getUserFromSessionForCredentialIssuance({ requestHeaders: params.headers });
-    freshStaffSessionReads.set(params.headers, read);
+    const started = getUserFromSessionForCredentialIssuance({ requestHeaders: headers });
+    freshStaffSessionReads.set(headers, started);
+    started.catch(() => {
+      if (freshStaffSessionReads.get(headers) === started) freshStaffSessionReads.delete(headers);
+    });
+    read = started;
   }
   const fresh = await read;
   if (fresh.sessionCheckUnavailable) {
@@ -1327,8 +1347,18 @@ export async function freshStaffSessionRefusal(params: {
       retryAfterSeconds: fresh.sessionCheckUnavailable.retryAfterSeconds,
     };
   }
-  if (!fresh.user) return { kind: 'session_ended' };
-  return fresh.user.id === params.userId ? null : { kind: 'reauth' };
+  if (!fresh.user) {
+    confirmedStaffSessions.delete(confirmation);
+    return { kind: 'session_ended' };
+  }
+  if (fresh.user.id !== params.userId) return { kind: 'reauth' };
+  if (confirmedStaffSessions.size >= FRESH_STAFF_READ_REUSE_LIMIT) confirmedStaffSessions.clear();
+  confirmedStaffSessions.set(confirmation, Date.now() + FRESH_STAFF_READ_REUSE_MS);
+  return null;
+}
+
+export function resetFreshStaffSessionReadsForTest(): void {
+  confirmedStaffSessions.clear();
 }
 
 /**
@@ -1407,11 +1437,12 @@ export async function requireStaffAuthorityForRequest(
       actionClass: params.actionClass,
       proof: { kind: 'request', target: params.target, authorize: params.authorize },
       // `auth` came from the request's shared session read; staff authority asks the issuer.
-      freshSession: () =>
+      freshSession: readOnly =>
         freshStaffSessionRefusal({
           userId: auth.user.id,
           credential: auth.credential,
           headers: headersList,
+          readOnly,
         }),
     });
   let activePasskeyAt = auth.utsPasskeyVerifiedAt;

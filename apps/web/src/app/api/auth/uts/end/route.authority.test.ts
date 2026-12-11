@@ -309,50 +309,93 @@ test('a browser holding only the bare UTS session cookie can sign out through it
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
 });
 
-test('a bare UTS session cookie signing out everywhere rotates the pepper after UTS ends the rest', async () => {
+describe('a bare UTS session cookie signing out everywhere', () => {
   const bare = '__Host-kilo-web-session=bare-handle';
-  const order: string[] = [];
-  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
-  jest.mocked(getUserFromAuth).mockResolvedValue({
+  const cleared = ['__Host-kilo-web-session=; Path=/; Max-Age=0'];
+  const signedIn = {
     user: oldUser,
     browserSessionFamily: 'uts',
     webSessionPepper: null,
     authFailedResponse: null,
-  } as never);
-  jest.mocked(endBrowserSession).mockImplementation(async () => {
-    order.push('uts');
-    return {
-      kind: 'ended',
-      setCookies: ['__Host-kilo-web-session=; Path=/; Max-Age=0'],
-      othersEnded: true,
-    };
+  } as never;
+  // What Web answers for the same cookie once its pepper binding rotated.
+  const staleBinding = {
+    user: null,
+    credentialsRejected: true,
+    authFailedResponse: new Response(null, { status: 401 }),
+  } as never;
+  let order: string[];
+
+  beforeEach(() => {
+    order = [];
+    jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+    jest.mocked(getUserFromAuth).mockResolvedValue(signedIn);
+    jest.mocked(endBrowserSession).mockImplementation(async () => {
+      order.push('uts');
+      return { kind: 'ended', setCookies: cleared, othersEnded: true };
+    });
+    // revokeWebSessions rotates web_session_pepper and revokes every step-up proof in one unit.
+    jest.mocked(revokeWebSessions).mockImplementation(async userId => {
+      order.push('pepper');
+      return { userId } as never;
+    });
   });
-  // revokeWebSessions rotates web_session_pepper and revokes every step-up proof in one unit.
-  jest.mocked(revokeWebSessions).mockImplementation(async userId => {
-    order.push('pepper');
-    return { userId } as never;
+
+  test('rotates the pepper before UTS ends the other sessions', async () => {
+    const response = await call({ action: 'prepare', revokeAllBrowsers: true }, bare);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: 'ended' });
+    expect(response.headers.getSetCookie()).toEqual(cleared);
+    expect(endBrowserSession).toHaveBeenCalledWith(expect.anything(), bare, true, 'all');
+    expect(revokeWebSessions).toHaveBeenCalledWith(oldUser.id, expect.anything());
+    expect(order).toEqual(['pepper', 'uts']);
   });
 
-  const response = await call({ action: 'prepare', revokeAllBrowsers: true }, bare);
+  test('a failed rotation leaves the UTS handle untouched, and the retry finishes', async () => {
+    jest.mocked(getUserFromAuth).mockResolvedValueOnce({
+      user: oldUser,
+      browserSessionFamily: 'uts',
+      webSessionPepper: 'pepper-that-moved',
+      authFailedResponse: null,
+    } as never);
+    const failed = await call({ action: 'prepare', revokeAllBrowsers: true }, bare);
+    expect(failed.status).toBe(503);
+    expect(await failed.json()).toEqual({ status: 'retry' });
+    expect(endBrowserSession).not.toHaveBeenCalled();
+    expect(revokeWebSessions).not.toHaveBeenCalled();
 
-  expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ status: 'ended' });
-  expect(endBrowserSession).toHaveBeenCalledWith(expect.anything(), bare, true, 'all');
-  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
-  expect(revokeWebSessions).toHaveBeenCalledWith(oldUser.id, expect.anything());
-  expect(order).toEqual(['uts', 'pepper']);
+    const retried = await call({ action: 'prepare', revokeAllBrowsers: true }, bare);
+    expect(retried.status).toBe(200);
+    expect(order).toEqual(['pepper', 'uts']);
+  });
 
-  // A pepper that moved since this request authenticated is not rotated again; the browser retries.
-  jest.mocked(getUserFromAuth).mockResolvedValueOnce({
-    user: oldUser,
-    browserSessionFamily: 'uts',
-    webSessionPepper: 'stale-pepper',
-    authFailedResponse: null,
-  } as never);
-  const stale = await call({ action: 'prepare', revokeAllBrowsers: true }, bare);
-  expect(stale.status).toBe(503);
-  expect(await stale.json()).toEqual({ status: 'retry' });
-  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+  test('an unconfirmed UTS end after the rotation finishes through the handle on retry', async () => {
+    jest
+      .mocked(endBrowserSession)
+      .mockResolvedValueOnce({ kind: 'retry', reason: 'uts_unavailable', retryAfterSeconds: 4 });
+    const failed = await call({ action: 'prepare', revokeAllBrowsers: true }, bare);
+    expect(failed.status).toBe(503);
+    expect(failed.headers.get('Retry-After')).toBe('4');
+    // Bridge sessions and step-up proofs already ended with the rotation.
+    expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+
+    // Web now refuses the cookie as stale; the handle still ends its subject's UTS sessions.
+    jest.mocked(getUserFromAuth).mockResolvedValueOnce(staleBinding);
+    const retried = await call({ action: 'prepare', revokeAllBrowsers: true }, bare);
+    expect(retried.status).toBe(200);
+    expect(await retried.json()).toEqual({ status: 'ended' });
+    expect(retried.headers.getSetCookie()).toEqual(cleared);
+    expect(endBrowserSession).toHaveBeenLastCalledWith(expect.anything(), bare, true, 'all');
+    expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+  });
+
+  test('a stale cookie never ends sessions for a plain sign-out', async () => {
+    jest.mocked(getUserFromAuth).mockResolvedValueOnce(staleBinding);
+    const response = await call({ action: 'prepare', revokeAllBrowsers: false }, bare);
+    expect(response.status).toBe(409);
+    expect(endBrowserSession).not.toHaveBeenCalled();
+  });
 });
 
 test('a generation that already holds its live sign-out receipts refuses another prepare', async () => {

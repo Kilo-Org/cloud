@@ -96,6 +96,7 @@ import {
   getUserFromSessionForCredentialIssuance,
   getUserFromSessionForStepUp,
   requireStaffAuthorityForRequest,
+  resetFreshStaffSessionReadsForTest,
 } from './server';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
@@ -642,6 +643,10 @@ describe('staff authority', () => {
 
   const staffRouter = createTRPCRouter({
     ping: adminProcedure.query(() => 'ok'),
+    write: adminProcedure
+      .meta({ adminAudit: { kind: 'exempt', reason: 'fresh read fixture' } })
+      .mutation(() => 'ok'),
+    stepUp: createTRPCRouter({ getStatus: adminProcedure.query(() => 'status') }),
     // An organization helper's staff branch: no `adminProcedure` admission upstream.
     organization: baseProcedure.query(async ({ ctx }) => {
       const admission = await requireStaffAuthority(ctx, {
@@ -656,7 +661,7 @@ describe('staff authority', () => {
     createCallerFactory(staffRouter)(
       await createTRPCContext({
         req: new Request('http://localhost:3000/api/trpc/ping,organization', {
-          headers: { cookie, 'x-http-method': 'GET' },
+          headers: { cookie, 'x-http-method': 'GET', 'sec-fetch-site': 'same-origin' },
         }),
       })
     );
@@ -664,6 +669,13 @@ describe('staff authority', () => {
     fetchSpy.mock.calls.filter(([input]: [RequestInfo | URL]) =>
       new URL(input instanceof Request ? input.url : String(input)).pathname.endsWith(READ_PATH)
     ).length;
+  /** Ends every UTS session, then lets the read-only confirmation lapse as five seconds would. */
+  const endSessions = () => {
+    for (const session of uts.sessions.values()) session.ended = true;
+    resetFreshStaffSessionReadsForTest();
+  };
+
+  beforeEach(() => resetFreshStaffSessionReadsForTest());
 
   test('adminProcedure asks the issuer, so a session UTS just ended is refused on tRPC', async () => {
     delete process.env.ADMIN_STEP_UP_ENABLED;
@@ -673,7 +685,7 @@ describe('staff authority', () => {
     const before = await staffRequest(cookie);
     await expect(before.ping()).resolves.toBe('ok');
 
-    for (const session of uts.sessions.values()) session.ended = true;
+    endSessions();
 
     // The next request still authenticates from the shared read; its staff admission does not.
     const after = await staffRequest(cookie);
@@ -687,7 +699,7 @@ describe('staff authority', () => {
     requestWith(cookie);
     await expect((await staffRequest(cookie)).organization()).resolves.toBe(admin.id);
 
-    for (const session of uts.sessions.values()) session.ended = true;
+    endSessions();
 
     const after = await staffRequest(cookie);
     await expect(after.organization()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
@@ -700,7 +712,7 @@ describe('staff authority', () => {
     requestWith(cookie);
     expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(admin.id);
 
-    for (const session of uts.sessions.values()) session.ended = true;
+    endSessions();
 
     // The route's own read reuses the shared answer inside its window.
     const auth = await getUserFromAuth({ adminOnly: false });
@@ -727,6 +739,55 @@ describe('staff authority', () => {
     await expect(caller.organization()).resolves.toBe(admin.id);
 
     expect(issuerReads()).toBe(1);
+  });
+
+  test('a read reuses a confirmation for five seconds, while a write always asks the issuer', async () => {
+    delete process.env.ADMIN_STEP_UP_ENABLED;
+    const admin = await insertTestUser({ is_admin: true });
+    const cookie = await signInThroughUts(admin);
+    requestWith(cookie);
+    await expect((await staffRequest(cookie)).ping()).resolves.toBe('ok');
+
+    for (const session of uts.sessions.values()) session.ended = true;
+    fetchSpy.mockClear();
+
+    // A polling read inside the window reuses the confirmation without spending an issuer read.
+    await expect((await staffRequest(cookie)).ping()).resolves.toBe('ok');
+    expect(issuerReads()).toBe(0);
+    // A write asks the issuer, finds the session ended and forgets the confirmation.
+    await expect((await staffRequest(cookie)).write()).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    await expect(staffRequest(cookie).then(c => c.ping())).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  test('stepUp.getStatus refuses an ended session but answers while the issuer is unreachable', async () => {
+    delete process.env.ADMIN_STEP_UP_ENABLED;
+    const admin = await insertTestUser({ is_admin: true });
+    const cookie = await signInThroughUts(admin);
+    requestWith(cookie);
+
+    const unreachable = await staffRequest(cookie);
+    uts.failNext(READ_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
+    await expect(unreachable.stepUp.getStatus()).resolves.toBe('status');
+
+    const ended = await staffRequest(cookie);
+    endSessions();
+    await expect(ended.stepUp.getStatus()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  test('a failed fresh read is not shared with the next procedure of the same request', async () => {
+    delete process.env.ADMIN_STEP_UP_ENABLED;
+    const admin = await insertTestUser({ is_admin: true });
+    const cookie = await signInThroughUts(admin);
+    requestWith(cookie);
+    const caller = await staffRequest(cookie);
+
+    jest.mocked(UserLookup.findUserById).mockRejectedValueOnce(new Error('primary read failed'));
+    await expect(caller.ping()).rejects.toBeInstanceOf(TRPCError);
+    await expect(caller.ping()).resolves.toBe('ok');
   });
 
   test('step-up accepts only a proof bound to this UTS session', async () => {

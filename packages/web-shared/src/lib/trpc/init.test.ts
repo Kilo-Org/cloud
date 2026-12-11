@@ -16,7 +16,10 @@ import {
   UNSCOPED_TARGET,
   type AdminAccessEvent,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
-import { staffRefusalKind } from '@kilocode/web-shared/lib/admin/admin-guard';
+import {
+  staffRefusalKind,
+  staffRefusalTrpcError,
+} from '@kilocode/web-shared/lib/admin/admin-guard';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -381,6 +384,27 @@ describe('adminProcedure origin check', () => {
     const error = await caller.write().catch((caught: unknown) => caught);
 
     expect(staffRefusalKind(error)).toBe('cross_origin');
+  });
+});
+
+describe('staffRefusalKind for issuer session refusals', () => {
+  test.each([
+    [{ kind: 'session_ended' } as const, 'UNAUTHORIZED', 'session_ended'],
+    [
+      { kind: 'session_unavailable', retryAfterSeconds: 7 } as const,
+      'SERVICE_UNAVAILABLE',
+      'session_unavailable',
+    ],
+  ])('names %j and keeps its %s status', (refusal, code, kind) => {
+    const error = staffRefusalTrpcError(refusal);
+
+    expect(error.code).toBe(code);
+    expect(staffRefusalKind(error)).toBe(kind);
+  });
+
+  test('does not claim an ordinary sign-out or outage of the request context', () => {
+    expect(staffRefusalKind(new TRPCError({ code: 'UNAUTHORIZED' }))).toBeNull();
+    expect(staffRefusalKind(new TRPCError({ code: 'SERVICE_UNAVAILABLE' }))).toBeNull();
   });
 });
 

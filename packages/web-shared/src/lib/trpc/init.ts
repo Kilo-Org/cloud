@@ -871,11 +871,12 @@ export async function requireStaffAuthority(
         method,
         actionClass: params.actionClass,
         proof: { kind: 'request', target: params.target, authorize: params.authorize },
-        freshSession: () =>
+        freshSession: readOnly =>
           freshStaffSessionRefusal({
             userId: ctx.user.id,
             credential: ctx.credential,
             headers: headersList,
+            readOnly,
           }),
       });
     let result = await run(ctx.utsPasskeyVerifiedAt);
@@ -1041,11 +1042,12 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
           proof,
           // The context reused the shared UTS session read, which can trail the issuer by its
           // cache window; every admission of this HTTP request shares one fresh issuer read.
-          freshSession: () =>
+          freshSession: readOnly =>
             freshStaffSessionRefusal({
               userId: ctx.user.id,
               credential: ctx.credential,
               headers: headersList,
+              readOnly,
             }),
         });
       let result = await run(ctx.utsPasskeyVerifiedAt);

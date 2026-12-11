@@ -30,6 +30,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/step-up-guard';
 import { AuthContextError } from '@kilocode/web-shared/lib/trpc/transport';
 import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
 
 /**
  * How the admission treats the passkey step-up for one request.
@@ -88,10 +89,11 @@ export type StaffAdmissionRequest = {
   /**
    * Asks the session's issuer whether it still holds the browser session, after the network,
    * credential and origin checks and before the primary row or any proof is read. A request's
-   * session read can trail the issuer by its cache window; staff authority never does. A
-   * `bootstrap` proof skips it: it grants nothing, and its mint asks the issuer itself.
+   * session read can trail the issuer by its cache window; staff authority never does. It is told
+   * whether the request only reads, so a read may reuse a confirmation a few seconds old while a
+   * write always asks again.
    */
-  freshSession?: () => Promise<StaffRefusal | null>;
+  freshSession?: (readOnly: boolean) => Promise<StaffRefusal | null>;
 };
 
 export type StaffAdmission = {
@@ -149,6 +151,13 @@ function isAppOriginStaffRequest(request: StaffAdmissionRequest): boolean {
   return headers.get('sec-fetch-site') === 'same-origin';
 }
 
+/** Whether a staff request only reads: a tRPC query or a safe HTTP method, never an operation. */
+function isReadOnlyStaffRequest(request: StaffAdmissionRequest): boolean {
+  if (isOperationStepUpClass(request.actionClass)) return false;
+  if (request.surface === 'trpc') return request.method === 'query';
+  return request.method !== null && SAFE_HTTP_METHODS[request.method.toUpperCase()] === true;
+}
+
 /**
  * The one admission for staff authority. Ordinary requests never call it.
  *
@@ -195,9 +204,16 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
     return refused({ kind: 'cross_origin' });
   }
 
-  if (request.proof.kind !== 'bootstrap' && request.freshSession) {
-    const sessionRefusal = await request.freshSession();
-    if (sessionRefusal) return refused(sessionRefusal);
+  if (request.freshSession) {
+    const sessionRefusal = await request.freshSession(isReadOnlyStaffRequest(request));
+    // An ended session never reads step-up state. Only the issuer being unreachable lets the
+    // `bootstrap` status read answer, since it grants nothing.
+    if (
+      sessionRefusal &&
+      !(request.proof.kind === 'bootstrap' && sessionRefusal.kind === 'session_unavailable')
+    ) {
+      return refused(sessionRefusal);
+    }
   }
 
   const current = request.primaryUser ?? (await findUserById(request.user.id, db));
@@ -287,11 +303,25 @@ export class StaffRefusalCause extends Error {
 type StaffRefusalKind = Exclude<StaffRefusal['kind'], 'step_up'> | 'different_operation';
 
 /**
+ * The issuer no longer holds the staff request's session. It is the context's own sign-out
+ * cause, so the formatter still tells the client to sign in again (`data.authRequired`).
+ */
+class StaffSessionEndedCause extends AuthContextError {}
+
+/** The issuer could not be asked; it keeps the retryable 503 with `Retry-After`. */
+class StaffSessionUnavailableCause extends SessionCheckUnavailableError {}
+
+/**
  * Which staff admission refusal a tRPC error is, or null when it is not one.
  * A step-up refusal from any guard reports `step_up`.
  */
 export function staffRefusalKind(error: unknown): StaffRefusalKind | 'step_up' | null {
-  if (!(error instanceof TRPCError) || error.code !== 'FORBIDDEN') return null;
+  if (!(error instanceof TRPCError)) return null;
+  if (error.code === 'UNAUTHORIZED' && error.cause instanceof StaffSessionEndedCause)
+    return 'session_ended';
+  if (error.code === 'SERVICE_UNAVAILABLE' && error.cause instanceof StaffSessionUnavailableCause)
+    return 'session_unavailable';
+  if (error.code !== 'FORBIDDEN') return null;
   if (error.cause instanceof StepUpRequiredError) return 'step_up';
   if (error.cause instanceof StaffRefusalCause) return error.cause.kind;
   return null;
@@ -342,13 +372,13 @@ export function staffRefusalTrpcError(refusal: StaffRefusal): TRPCError {
       return new TRPCError({
         code: 'UNAUTHORIZED',
         message: 'User not authenticated - no user to set on context',
-        cause: new AuthContextError(),
+        cause: new StaffSessionEndedCause(),
       });
     case 'session_unavailable':
       return new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message: 'The browser session could not be checked; retry later',
-        cause: new SessionCheckUnavailableError(refusal.retryAfterSeconds),
+        cause: new StaffSessionUnavailableCause(refusal.retryAfterSeconds),
       });
     case 'step_up':
       return new TRPCError({ code: 'FORBIDDEN', message: refusal.message, cause: refusal.cause });

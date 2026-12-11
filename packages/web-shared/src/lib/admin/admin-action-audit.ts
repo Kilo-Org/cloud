@@ -206,29 +206,40 @@ function withoutNul(text: string): string {
 const MAX_METADATA_DEPTH = 32;
 
 /**
- * Drops NUL from every string of plain metadata. A `Date`, a `Buffer` or any other class instance
- * keeps its own value and JSON form; only plain objects and arrays are walked. A cycle or nesting
- * past {@link MAX_METADATA_DEPTH} becomes a marker, so the walk always ends.
+ * The JSON-safe form of one metadata value, with NUL dropped from every string. A `bigint` and a
+ * `Date` become strings, bytes become base64, and any other class instance is read through its
+ * own `toJSON` (or its own fields), as `JSON.stringify` would, except that a value that throws
+ * while being read becomes a marker. A cycle or nesting past {@link MAX_METADATA_DEPTH} becomes a
+ * marker too, so the walk always ends.
  */
 function stripNulDeep(value: unknown, ancestors = new WeakSet<object>(), depth = 0): unknown {
   if (typeof value === 'string') return withoutNul(value);
+  if (typeof value === 'bigint') return value.toString();
   if (value === null || typeof value !== 'object') return value;
-  if (!Array.isArray(value)) {
-    const prototype: unknown = Object.getPrototypeOf(value);
-    if (prototype !== Object.prototype && prototype !== null) return value;
-  }
   if (ancestors.has(value)) return '[circular]';
   if (depth >= MAX_METADATA_DEPTH) return '[truncated]';
   ancestors.add(value);
   try {
+    if (value instanceof Date) return value.toISOString();
+    if (value instanceof Uint8Array) return Buffer.from(value).toString('base64');
     if (Array.isArray(value)) {
       return value.map((item: unknown) => stripNulDeep(item, ancestors, depth + 1));
+    }
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null && 'toJSON' in value) {
+      const { toJSON } = value;
+      if (typeof toJSON === 'function') {
+        const json: unknown = toJSON.call(value);
+        return stripNulDeep(json, ancestors, depth + 1);
+      }
     }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
       out[withoutNul(k)] = stripNulDeep(v, ancestors, depth + 1);
     }
     return out;
+  } catch {
+    return '[unserializable]';
   } finally {
     ancestors.delete(value);
   }
@@ -249,6 +260,8 @@ function storedMetadata(entry: AdminActionEntry): Record<string, unknown> | null
     for (const [k, v] of Object.entries(metadata)) {
       if (v !== undefined) out[withoutNul(k)] = stripNulDeep(v);
     }
+    // The stored row, the emitted event and every bulk comparison serialize it; prove that works.
+    JSON.stringify(out);
     return out;
   } catch {
     return { metadataUnreadable: true };

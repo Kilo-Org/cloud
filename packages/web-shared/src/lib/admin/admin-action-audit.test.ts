@@ -166,7 +166,7 @@ describe('recordAdminAction', () => {
     ]);
   });
 
-  test('keeps a Date and records cyclic metadata instead of failing the action', async () => {
+  test('stores a Date as its ISO string and records cyclic metadata instead of failing', async () => {
     const ctx = ctxFor();
     const at = new Date('2026-01-02T03:04:05.000Z');
     const cyclic: Record<string, unknown> = { note: 'x\u0000y' };
@@ -190,7 +190,48 @@ describe('recordAdminAction', () => {
         metadata: { at: at.toISOString(), cyclic: { note: 'xy', self: '[circular]' } },
       }),
     ]);
-    expect(events[0]?.metadata).toEqual({ at, cyclic: { note: 'xy', self: '[circular]' } });
+    expect(events[0]?.metadata).toEqual({
+      at: at.toISOString(),
+      cyclic: { note: 'xy', self: '[circular]' },
+    });
+  });
+
+  test('records a bulk action whose metadata holds a bigint and a throwing toJSON', async () => {
+    class Opaque {
+      toJSON(): never {
+        throw new Error('not serializable');
+      }
+    }
+    const ctx = ctxFor();
+
+    await expect(
+      recordAdminActions(ctx, [
+        {
+          action: 'user.api_key.reset',
+          target: userActionTarget('target-user-1'),
+          message: 'Reset API key',
+          metadata: { credits: BigInt('12345678901234567890'), opaque: new Opaque() },
+        },
+        {
+          action: 'user.api_key.reset',
+          target: userActionTarget('target-user-2'),
+          message: 'Reset API key',
+          metadata: { credits: BigInt(1) },
+        },
+      ])
+    ).resolves.toBe(true);
+
+    const rows = await db
+      .select({ metadata: admin_action_audit_logs.metadata })
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, ctx.user.id));
+    expect(rows.map(row => row.metadata)).toEqual(
+      expect.arrayContaining([
+        { credits: '12345678901234567890', opaque: '[unserializable]' },
+        { credits: '1' },
+      ])
+    );
+    expect(events).not.toHaveLength(0);
   });
 
   test('still emits the log event, flagged unpersisted, when the insert fails', async () => {

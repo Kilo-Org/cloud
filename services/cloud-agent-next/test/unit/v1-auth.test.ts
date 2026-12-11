@@ -829,12 +829,12 @@ it('refuses deleted sandbox, chat or message data during HTTP replay', async () 
     [`${SANDBOX}/chats`, TURN, 'chat-1'],
     [`${CHAT}/messages`, TURN, 'message-1'],
   ] as const) {
-    mocks.claim.mockResolvedValue({
-      kind: 'replay',
-      status: 201,
-      body: { id: resourceId },
-      resourceId,
-    });
+    mocks.claim.mockImplementation(
+      async (_env: Env, request: { beforeReplay?: (id: string | null) => Promise<void> }) => {
+        await request.beforeReplay?.(resourceId ?? null);
+        return { kind: 'replay', status: 201, body: { id: resourceId }, resourceId };
+      }
+    );
     mocks.findWorkspace.mockResolvedValue(null);
     mocks.getTurn.mockResolvedValue(null);
     if (resourceId === 'chat-1') {

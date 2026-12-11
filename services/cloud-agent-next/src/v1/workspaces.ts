@@ -7,6 +7,7 @@ import { getV1WorkspaceControl } from './workspace-peer.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { getPgDb } from '../db/pg.js';
 import { mergeExplicitProfileConfiguration } from '@kilocode/cloud-agent-profile';
+import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import {
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
@@ -613,15 +614,16 @@ const DEFAULT_BRANCH_TIMEOUT_MS = 5_000;
 
 /**
  * The GitLab API URL of one project. The canonical clone URL names the instance
- * for a self-hosted environment; the public path names gitlab.com.
+ * for a self-hosted environment; the public path names gitlab.com. A clone URL
+ * that does not parse refuses the lookup: a credential must never be sent to a
+ * fallback origin it was not minted for.
  */
 function gitlabApiUrl(repository: { fullName: string; cloneUrl?: string | null }): string {
   const cloneUrl = repository.cloneUrl ?? repositoryUrl('gitlab', repository.fullName);
   const parsed = URL.parse(cloneUrl);
-  const path = (parsed?.pathname ?? `/${repository.fullName}`)
-    .replace(/^\/+/, '')
-    .replace(/\.git$/, '');
-  return `${parsed?.origin ?? 'https://gitlab.com'}/api/v4/projects/${encodeURIComponent(path)}`;
+  if (parsed === null) throw invalid('invalid_repository', 'The GitLab repository URL is invalid');
+  const path = parsed.pathname.replace(/^\/+/, '').replace(/\.git$/, '');
+  return `${parsed.origin}/api/v4/projects/${encodeURIComponent(path)}`;
 }
 
 /**
@@ -710,12 +712,23 @@ async function gitCredential(
         'Connect the repository integration for this account before creating the sandbox'
       );
     }
+    const cloneUrl = repository.cloneUrl ?? repositoryUrl('gitlab', repository.fullName);
     const token = await env.GIT_TOKEN_SERVICE.getGitLabToken({
       userId: auth.principal.userId,
-      repositoryUrl: repository.cloneUrl ?? repositoryUrl('gitlab', repository.fullName),
+      repositoryUrl: cloneUrl,
       ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
     });
-    if (token.success) return token.token;
+    if (token.success) {
+      // The token service may return the connection's instance even when it was
+      // asked for another repository URL. Refuse a clone URL that is not on the
+      // token's instance instead of sending an instance credential elsewhere.
+      if (!parseGitLabCloneUrl(cloneUrl, token.instanceUrl).success)
+        throw forbidden(
+          'repository_not_authorized',
+          'The repository is not on the connected GitLab instance'
+        );
+      return token.token;
+    }
     throw forbidden(
       'repository_not_authorized',
       'Connect the repository integration for this account before creating the sandbox'

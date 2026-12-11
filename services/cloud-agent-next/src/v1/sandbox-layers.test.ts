@@ -215,6 +215,9 @@ describe('one environment-backed sandbox', () => {
   });
 
   it('keeps every repository of a multi-repository environment under /workspace', async () => {
+    const resolveGitCredential = vi.fn(
+      async (repository: { fullName: string }) => `token-for-${repository.fullName}`
+    );
     const layers = await resolveSandboxLayers(
       deps({
         loadEnvironment: async () => multiRepositoryEnvironment(),
@@ -223,6 +226,7 @@ describe('one environment-backed sandbox', () => {
           allocation: 'cloudflare-containers-standard-3',
           binding: { kind: 'cloudflare-containers' },
         }),
+        resolveGitCredential,
       }),
       {
         worktreeId: WORKTREE_ID,
@@ -254,11 +258,16 @@ describe('one environment-backed sandbox', () => {
       { fullName: 'acme/web', branch: 'trunk' },
       { fullName: 'acme/api', branch: 'trunk' },
     ]);
-    // Both members are on the launch host, so the launch `git` credential is the
-    // only record for that host: a second record would make the helper answer
-    // nothing for every repository of the host.
-    expect(layers.launchCredential).toBe('git-token');
-    expect(layers.hostCredentials).toEqual([]);
+    // Both members are on one host, but each keeps its own repository-scoped
+    // token: the wrapper writes the matching record for the root it clones.
+    expect(layers.launchCredential).toBe('token-for-acme/web');
+    expect(layers.hostCredentials).toEqual([
+      {
+        url: 'https://github.com/acme/api',
+        token: 'token-for-acme/api',
+        platform: 'github',
+      },
+    ]);
     expect(layers.environment?.repositories?.map(member => member.branch)).toEqual([
       'trunk',
       'trunk',
@@ -413,6 +422,57 @@ describe('one environment-backed sandbox', () => {
     ]);
   });
 
+  it('refuses a secondary repository host an allowlist cannot name', async () => {
+    const gitlabCloneUrl = 'https://192.0.2.10/group/api';
+    const reference: EnvironmentReference = {
+      environmentId: ENVIRONMENT_ID,
+      owner: OWNER,
+      configurationRevision: 3,
+      repositories: [
+        {
+          identity: { platform: 'github', repoFullName: 'acme/web' },
+          repoFullName: 'acme/web',
+          leaf: 'web',
+        },
+        {
+          identity: { platform: 'gitlab', cloneUrl: gitlabCloneUrl },
+          repoFullName: 'group/api',
+          leaf: 'api',
+        },
+      ],
+    };
+    const members = reference.repositories ?? [];
+    const failure = await resolveSandboxLayers(
+      deps({
+        loadEnvironment: async () => ({
+          environment: {
+            layer: { envVars: {}, setupCommands: [], repositories: members },
+            reference,
+            sandboxAllocation: null,
+            egressMode: 'allowlist',
+            egressAllowlist: [],
+            egressRequiredHosts: [],
+          },
+          repositories: [
+            {
+              identity: { platform: 'github', repoFullName: 'acme/web' },
+              repoFullName: 'acme/web',
+              cloneUrl: null,
+            },
+            {
+              identity: { platform: 'gitlab', cloneUrl: gitlabCloneUrl },
+              repoFullName: 'group/api',
+              cloneUrl: gitlabCloneUrl,
+            },
+          ],
+        }),
+      }),
+      { worktreeId: WORKTREE_ID, environmentId: ENVIRONMENT_ID }
+    ).catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({ status: 400, code: 'invalid_repository' });
+  });
+
   it('applies a branch override only to a repository the environment contains', async () => {
     const resolveDefaultBranch = vi.fn(async () => 'trunk');
     const layers = await resolveSandboxLayers(deps({ resolveDefaultBranch }), {
@@ -439,6 +499,25 @@ describe('one environment-backed sandbox', () => {
       status: 400,
       code: 'repositories_not_in_environment',
     });
+  });
+
+  it('refuses an override with another platform or a duplicate repository', async () => {
+    const wrongPlatform = await resolveSandboxLayers(deps(), {
+      worktreeId: WORKTREE_ID,
+      environmentId: ENVIRONMENT_ID,
+      repositories: [{ platform: 'gitlab', fullName: 'acme/widgets' }],
+    }).catch((error: unknown) => error);
+    expect(wrongPlatform).toMatchObject({ status: 400, code: 'invalid_repository' });
+
+    const duplicate = await resolveSandboxLayers(deps(), {
+      worktreeId: WORKTREE_ID,
+      environmentId: ENVIRONMENT_ID,
+      repositories: [
+        { platform: 'github', fullName: 'acme/widgets', branch: 'one' },
+        { platform: 'github', fullName: 'ACME/widgets', branch: 'two' },
+      ],
+    }).catch((error: unknown) => error);
+    expect(duplicate).toMatchObject({ status: 400, code: 'invalid_repository' });
   });
 
   it('refuses a Bitbucket environment repository', async () => {
@@ -769,6 +848,25 @@ describe('the by-id environment load', () => {
       environment
     );
     expect(recordSecretRead).toHaveBeenCalledWith({ ownerType: 'user', ownerId: 'user-1' });
+
+    // The refreshed read is the one the caller uses, so a non-AWS edit between
+    // the two loads is not pinned stale.
+    const refreshed: SandboxEnvironment = {
+      ...environment,
+      environment: {
+        ...environment.environment,
+        sandboxAllocation: 'cloudflare-containers-standard-4',
+      },
+    };
+    const used = await protectEnvironmentSecrets(
+      {
+        env: { ENVIRONMENT_BUILD: { getByName: () => ({ recordSecretRead }) } } as never,
+        reload: async () => refreshed,
+      },
+      OWNER,
+      environment
+    );
+    expect(used).toBe(refreshed);
 
     const failure = await protectEnvironmentSecrets(
       {

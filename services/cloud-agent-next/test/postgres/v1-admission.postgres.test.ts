@@ -446,7 +446,7 @@ it('replays a large environment create receipt from R2 without a second create',
       http('POST', '/v1/sandboxes', { environmentId: environment.id }, 'many-repositories');
     const created = await create();
     expect(created.status).toBe(201);
-    const body = (await created.json()) as { repositories: unknown[] };
+    const body = (await created.json()) as { id: string; repositories: unknown[] };
     expect(body.repositories).toHaveLength(60);
 
     const replay = await create();
@@ -462,6 +462,18 @@ it('replays a large environment create receipt from R2 without a second create',
       responseArtifactSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
     expect(ledger.canonical_result).not.toHaveProperty('responseBody');
+
+    // The sandbox deletion owns the artifact's expiry. Once both are gone, a
+    // replay authorizes the stored resource first and answers 404, not 503.
+    await client.db
+      .update(cloud_agent_worktrees)
+      .set({ deletion_started_at: now })
+      .where(eq(cloud_agent_worktrees.worktree_id, `worktree_${body.id}`));
+    artifacts.clear();
+    const deleted = await create();
+    expect(deleted.status).toBe(404);
+    expect(register).toHaveBeenCalledOnce();
+    expect(putArtifact).toHaveBeenCalledOnce();
   } finally {
     await client.db
       .delete(cloud_agent_environments)

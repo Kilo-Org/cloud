@@ -7,6 +7,7 @@ import {
   agent_environment_profile_repo_bindings,
   agent_environment_profiles,
   agent_environment_profile_vars,
+  cli_sessions_v2,
   cloud_agent_environment_vars,
   cloud_agent_environments,
   cloud_agent_worktrees,
@@ -21,7 +22,8 @@ import type { V1WorkspaceControl, V1WorkspaceSummary } from '../../src/v1/worksp
 import { resolvePlacement } from '../../src/v1/admission.js';
 import type { V1Auth } from '../../src/v1/auth.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
-import { resolveChatLayers } from '../../src/v1/chats.js';
+import { createChat, resolveChatLayers } from '../../src/v1/chats.js';
+import { requireSandbox, publicSandboxId } from '../../src/v1/workspaces.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import { registerCloudAgentWorkspace } from '../../../session-ingest/src/services/workspace-registration';
 
@@ -91,15 +93,28 @@ const register = vi.fn((input: Parameters<typeof registerCloudAgentWorkspace>[1]
   registerCloudAgentWorkspace(env as never, input)
 );
 const recordSecretRead = vi.fn(async () => undefined);
+const getGitLabToken = vi.fn(async ({ repositoryUrl }: { repositoryUrl: string }) => ({
+  success: true as const,
+  token: 'fixture-git-value',
+  instanceUrl: new URL(repositoryUrl).origin,
+  glabIsOAuth2: false,
+}));
+const createSessionForCloudAgent = vi.fn(async () => ({
+  status: 'ready' as const,
+  cloudAgentSessionId: `workspace_${randomUUID()}`,
+}));
 
 const env = {
   HYPERDRIVE: { connectionString },
   SANDBOX_V1_ENABLED_IDS: userId,
   SANDBOX_V1_MANAGED_COMPUTE_IDS: userId,
-  SESSION_INGEST: { registerCloudAgentWorkspace: register },
+  SESSION_INGEST: {
+    registerCloudAgentWorkspace: register,
+    createSessionForCloudAgent,
+  },
   GIT_TOKEN_SERVICE: {
     getTokenForRepo: async () => ({ success: true, token: 'fixture-git-value' }),
-    getGitLabToken: async () => ({ success: true, token: 'fixture-git-value' }),
+    getGitLabToken,
   },
   CLOUD_AGENT_WORKSPACE: {
     idFromName: (name: string) => name,
@@ -402,9 +417,11 @@ it('creates a multi-repository environment sandbox with one root per repository'
     token: 'fixture-git-value',
     platform: 'github',
   });
-  // Both members are on the launch host, so the launch token is the only record
-  // for example.com: a second record would make the helper answer nothing.
-  expect(prepared.credentials?.gitCredentials).toBeUndefined();
+  // Each root keeps its own repository credential; only the launch repository
+  // is the separate `git` entry.
+  expect(prepared.credentials?.gitCredentials).toEqual([
+    { url: 'https://github.com/acme/api', token: 'fixture-git-value', platform: 'github' },
+  ]);
 });
 
 it('labels each member platform and includes a self-hosted root host in egress', async () => {
@@ -435,8 +452,8 @@ it('labels each member platform and includes a self-hosted root host in egress',
   expect(spec.placement.egressAllowlist).toEqual(
     expect.arrayContaining(['registry.example.com', 'gitlab.example.com'])
   );
-  // The launch repository keeps its `git` credential; only the other host needs
-  // a credential record, so no host has two records.
+  // The launch repository keeps its `git` credential; every other repository
+  // keeps its own entry, which the wrapper selects by URL for that root.
   const prepared = preparedSpec();
   expect(prepared.credentials?.git).toEqual({
     token: 'fixture-git-value',
@@ -463,6 +480,59 @@ it('labels each member platform and includes a self-hosted root host in egress',
       branch: 'release',
     },
   ]);
+});
+
+it('refuses a GitLab token minted for another instance than the clone URL', async () => {
+  const environmentId = await insertEnvironment({
+    repositories: [
+      {
+        platform: 'gitlab',
+        repoFullName: 'group/api',
+        gitlabCloneUrl: 'https://gitlab.com/group/api',
+      },
+    ],
+  });
+  getGitLabToken.mockResolvedValueOnce({
+    success: true,
+    token: 'fixture-git-value',
+    instanceUrl: 'https://gitlab.example.com',
+    glabIsOAuth2: false,
+  });
+
+  const response = await http('POST', '/v1/sandboxes', { environmentId });
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({
+    error: { code: 'repository_not_authorized' },
+  });
+  expect(register).not.toHaveBeenCalled();
+  expect(createSessionForCloudAgent).not.toHaveBeenCalled();
+});
+
+it('refuses an oversized chat profile bundle before any chat side effect', async () => {
+  const profileId = await insertProfile({
+    name: 'Oversized profile',
+    vars: { LONG_VALUE: 'x'.repeat(300) },
+  });
+  const created = await http('POST', '/v1/sandboxes', { profileId });
+  expect(created.status).toBe(201);
+  const [row] = await client.db
+    .select()
+    .from(cloud_agent_worktrees)
+    .where(eq(cloud_agent_worktrees.kilo_user_id, userId));
+  if (row === undefined) throw new Error('Sandbox row missing');
+  const handle = await requireSandbox(env, auth, publicSandboxId(row.worktree_id));
+
+  await expect(
+    createChat(env, auth, handle, { prompt: 'hello', model: 'test-model' })
+  ).rejects.toMatchObject({
+    status: 400,
+    code: 'chat_not_created',
+    options: { details: { reason: 'invalid_profile' } },
+  });
+  expect(createSessionForCloudAgent).not.toHaveBeenCalled();
+  expect(
+    await client.db.select().from(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, userId))
+  ).toEqual([]);
 });
 
 it('merges the environment below the profile and records its setup command count', async () => {

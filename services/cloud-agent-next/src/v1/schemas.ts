@@ -36,6 +36,10 @@ export const repositorySchema = z
       .regex(
         /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/,
         'expected a repository path with at least owner/name'
+      )
+      .refine(
+        value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
+        'repository path segments must not be . or ..'
       ),
     branch: z.string().min(1).max(256).optional(),
   })

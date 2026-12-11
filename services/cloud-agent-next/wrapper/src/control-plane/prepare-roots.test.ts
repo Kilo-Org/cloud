@@ -12,8 +12,10 @@ import {
   type ControlPlaneRouteSpec,
   type ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';
+import { CONTROL_GIT_CREDENTIAL_RECORD_PATH } from '../../../src/shared/runtime-environment.js';
 import type { ExecResult, ProcessOptions } from '../utils.js';
 import { createPreparationManager, type PrepareRuntimePort } from './prepare.js';
+import { directoryHome } from './workspace-home.js';
 import { prepareRoots } from './workspace-roots.js';
 import type { WorkspaceStamp } from './workspace-stamp.js';
 
@@ -117,9 +119,14 @@ function rootsHarness(
   const frames: ControlPlaneWrapperFrame[] = [];
   const logs: string[] = [];
   const gitCalls: GitCall[] = [];
+  const cloneCredentialRecords: Array<{ url: string; body: string }> = [];
   const setups: Array<{ command: string; directory: string }> = [];
   const repos = new Set(options.repos ?? []);
   const stamps = new Map(Object.entries(options.stamps ?? {}));
+  const credentialFile = path.join(
+    directoryHome(CWD, '/tmp/roots-test/home'),
+    CONTROL_GIT_CREDENTIAL_RECORD_PATH
+  );
   const restoreOptions_: Array<Record<string, unknown>> = [];
   const runtime: PrepareRuntimePort = {
     ensure: async () =>
@@ -150,6 +157,10 @@ function rootsHarness(
     runGit: async (args: string[], gitOptions?: ProcessOptions) => {
       gitCalls.push({ args, cwd: gitOptions?.cwd });
       if (args.includes('clone')) {
+        cloneCredentialRecords.push({
+          url: args.at(-2) ?? '',
+          body: await fs.readFile(credentialFile, 'utf8').catch(() => ''),
+        });
         await delay(options.cloneDelayMs?.(args.at(-2) ?? ''), gitOptions?.signal);
         const failure = options.failClone?.(args.at(-2) ?? '');
         if (failure) return failure;
@@ -206,6 +217,7 @@ function rootsHarness(
     frames,
     logs,
     gitCalls,
+    cloneCredentialRecords,
     setups,
     repos,
     stamps,
@@ -533,6 +545,24 @@ describe('preparing a route with several git roots', () => {
     for (const call of [...granted.gitCalls, ...ungranted.gitCalls]) {
       expect(call.args.join(' ')).not.toContain('kcp1.');
     }
+  });
+
+  it('gives each private root on one host its own repository token for its clone', async () => {
+    const harness = rootsHarness();
+    const spec = rootSpec({ git: { url: API_URL, token: 'launch-token', platform: 'github' } });
+    await harness.manager.prepare(spec, {
+      sessionId: spec.sessionId,
+      git: { token: 'launch-token', platform: 'github' },
+      gitCredentials: [{ url: WEB_URL, token: 'web-token', platform: 'github' }],
+      kilo: { token: 'kilo-token' },
+    });
+
+    // The launch repository and the second repository share one host. Each
+    // clone must see the record for its own repository, never the launch token.
+    expect(harness.cloneCredentialRecords).toEqual([
+      { url: API_URL, body: expect.stringContaining('password=launch-token') },
+      { url: WEB_URL, body: expect.stringContaining('password=web-token') },
+    ]);
   });
 
   it('gives all roots one clone budget, so a slow second clone times out within it', async () => {

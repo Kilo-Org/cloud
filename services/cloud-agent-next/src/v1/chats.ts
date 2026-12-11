@@ -44,6 +44,7 @@ import type { ChatInfo } from './schemas.js';
 import type { V1Auth } from './auth.js';
 import type { SessionEnvironmentReference } from '../environment-build/reference.js';
 import type { SessionProfileBundle } from '../session-profile.js';
+import { SessionProfileBundleSchema } from '../persistence/schemas.js';
 import { getPgDb } from '../db/pg.js';
 import {
   mergeExplicitProfileConfiguration,
@@ -54,6 +55,16 @@ import {
 import { environmentOwner, loadChatEnvironment } from './sandbox-layers.js';
 
 type SessionStub = ReturnType<typeof getSandboxSessionStub>;
+
+/** The stored profile bundle's limits; a chat refuses an unstoreable bundle first. */
+function assertChatProfileBundle(profile: SessionProfileBundle | undefined): void {
+  if (profile === undefined) return;
+  if (!SessionProfileBundleSchema.safeParse(profile).success) {
+    throw invalid('chat_not_created', 'The chat session was refused', {
+      reason: 'invalid_profile',
+    });
+  }
+}
 
 function sessionStub(env: Env, userId: string, sessionId: string): SessionStub {
   return getSandboxSessionStub(env, userId, sessionId);
@@ -273,6 +284,10 @@ export async function createChat(
   // A profile or environment the workspace was created with is pinned here, so a
   // chat merges the same configuration and the workspace pin cannot conflict.
   const layers = await resolveChatLayers(env, auth, spec);
+  // The profile bundle is stored with the session metadata. Refuse one the store
+  // cannot hold before the chat writes ownership, runtime authorization or any
+  // other side effect.
+  assertChatProfileBundle(layers.profile);
   const initialMessageId = input.messageId ?? createMessageId();
   // A reclaimed create uses the same ownership row and initial turn.
   const kiloSessionId =

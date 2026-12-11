@@ -153,45 +153,6 @@ export function cloneUrlOf(repository: {
   return `https://github.com/${repository.fullName}`;
 }
 
-/** The host a clone URL names, for one credential record. */
-function gitHostOf(url: string): string | undefined {
-  try {
-    return new URL(url).host.toLowerCase();
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The Git credential for every repository host except the launch repository's.
- * The wrapper writes one record for each host, and its credential helper answers
- * only when exactly one record names the host. A host may therefore appear once,
- * and the launch host is left to the `git` credential, so no host receives the
- * launch token twice. Repositories of one host share that host's token, which is
- * the same contract the session credential projection uses (one alias per host).
- */
-function hostCredentialsFor(
-  repositories: readonly ResolvedRepository[],
-  launch: ResolvedRepository | undefined
-): Array<{ url: string; token: string; platform: 'github' | 'gitlab' }> {
-  if (launch === undefined) return [];
-  const seen = new Set<string>();
-  const launchHost = gitHostOf(launch.cloneUrl);
-  if (launchHost !== undefined) seen.add(launchHost);
-  const credentials: Array<{ url: string; token: string; platform: 'github' | 'gitlab' }> = [];
-  for (const repository of repositories) {
-    const host = gitHostOf(repository.cloneUrl);
-    if (host === undefined || seen.has(host)) continue;
-    seen.add(host);
-    credentials.push({
-      url: repository.cloneUrl,
-      token: repository.credential,
-      platform: repository.platform,
-    });
-  }
-  return credentials;
-}
-
 /**
  * The environment's saved allocation as one provider and size this API offers.
  * An allocation the API cannot express is refused instead of silently running on
@@ -224,10 +185,18 @@ function environmentEgress(
   egressAllowlist?: string[];
 } {
   if (environment.egressMode !== 'allowlist') return {};
-  const repositoryHosts = repositories.flatMap(repository => {
-    if (!URL.canParse(repository.cloneUrl)) return [];
-    const parsed = egressDomainSchema.safeParse(new URL(repository.cloneUrl).hostname);
-    return parsed.success ? [parsed.data] : [];
+  const repositoryHosts = repositories.map(repository => {
+    const host = URL.canParse(repository.cloneUrl)
+      ? new URL(repository.cloneUrl).hostname
+      : undefined;
+    const parsed = host === undefined ? null : egressDomainSchema.safeParse(host);
+    if (parsed === null || !parsed.success) {
+      throw invalid(
+        'invalid_repository',
+        'The repository host cannot be added to the sandbox allowlist'
+      );
+    }
+    return parsed.data;
   });
   const allowlist =
     mergeRequiredHosts(environment.egressAllowlist ?? [], [
@@ -269,6 +238,18 @@ function environmentRepositorySources(
       throw invalid(
         'repositories_not_in_environment',
         `The environment does not contain the repository ${repository.fullName}`
+      );
+    }
+    if (match.identity.platform !== repository.platform) {
+      throw invalid(
+        'invalid_repository',
+        `The repository ${repository.fullName} is not a ${repository.platform} repository`
+      );
+    }
+    if (overrides.has(match.repoFullName.toLowerCase())) {
+      throw invalid(
+        'invalid_repository',
+        `The repository ${repository.fullName} is listed more than once`
       );
     }
     overrides.set(match.repoFullName.toLowerCase(), repository.branch);
@@ -373,7 +354,7 @@ export async function loadSandboxEnvironment(
 ): Promise<SandboxEnvironment | null> {
   const loaded = environmentFromLoad(await loadEnvironmentForSandbox(db, { owner, environmentId }));
   if (loaded === null) return null;
-  await protectEnvironmentSecrets(
+  return await protectEnvironmentSecrets(
     {
       env,
       reload: async id =>
@@ -382,7 +363,6 @@ export async function loadSandboxEnvironment(
     owner,
     loaded
   );
-  return loaded;
 }
 
 /** The launchable environment of one by-id load, or the refusal the caller decides. */
@@ -405,15 +385,16 @@ export type EnvironmentSecretProtection = {
  * The fail-closed AWS secret-read protection. The marker must commit before the
  * reference is accepted, and the environment read again must still name the same
  * parameters; otherwise the create refuses instead of starting with a reference
- * the cleanup may already have deleted.
+ * the cleanup may already have deleted. The refreshed read is the one the caller
+ * uses, so an edit between the two loads is not pinned stale.
  */
 export async function protectEnvironmentSecrets(
   deps: EnvironmentSecretProtection,
   owner: EnvironmentOwner,
   environment: SandboxEnvironment
-): Promise<void> {
+): Promise<SandboxEnvironment> {
   const before = awsNetworkSecretReferences(environment.environment.layer);
-  if (before === '[]') return;
+  if (before === '[]') return environment;
   try {
     await recordEnvironmentSecretRead(
       deps.env,
@@ -434,6 +415,7 @@ export async function protectEnvironmentSecrets(
       'The environment changed while the sandbox was being prepared; retry'
     );
   }
+  return refreshed;
 }
 
 /**
@@ -650,6 +632,16 @@ export async function resolveSandboxLayers(
     setupCommands: profile?.setupCommands ?? [],
     startCommands: profile?.startCommands ?? [],
     launchCredential: launchRepository?.credential ?? null,
-    hostCredentials: roots === null ? [] : hostCredentialsFor(resolved, launchRepository),
+    // Every non-launch repository keeps its own token, including several on one
+    // host. The wrapper selects the matching record for the root it clones or
+    // fetches, so the launch token is never reused for another repository.
+    hostCredentials:
+      roots === null
+        ? []
+        : resolved.slice(1).map(repository => ({
+            url: repository.cloneUrl,
+            token: repository.credential,
+            platform: repository.platform,
+          })),
   };
 }

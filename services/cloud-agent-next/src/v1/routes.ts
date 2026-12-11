@@ -276,16 +276,22 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
               operation: 'sandboxes.create',
               key,
               intent: body,
+              // The stored answer may be an R2 artifact. Check the sandbox still
+              // exists for this caller before the artifact is read, so a delete
+              // replays the route's 404 rather than an unavailable artifact.
+              beforeReplay: async resourceId => {
+                if (resourceId === null) return;
+                const { loadWorkspaceForOwner } = await import('./admission.js');
+                const row = await loadWorkspaceForOwner(
+                  c.env,
+                  auth.principal,
+                  `worktree_${resourceId}`
+                );
+                if (row === null || row.deletionStartedAt !== null)
+                  throw notFound('No such sandbox');
+              },
             });
-      if (claim !== null && claim.kind === 'replay') {
-        const replayed = claim.body as { id?: unknown } | null;
-        if (typeof replayed?.id === 'string') {
-          const { loadWorkspaceForOwner } = await import('./admission.js');
-          const row = await loadWorkspaceForOwner(c.env, auth.principal, `worktree_${replayed.id}`);
-          if (row === null || row.deletionStartedAt !== null) throw notFound('No such sandbox');
-        }
-        return replayResponse(claim);
-      }
+      if (claim !== null && claim.kind === 'replay') return replayResponse(claim);
       try {
         const info = await createSandbox(c.env, auth, {
           ...(body.provider === undefined ? {} : { provider: body.provider }),

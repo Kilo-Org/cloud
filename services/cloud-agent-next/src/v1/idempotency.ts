@@ -30,6 +30,12 @@ export type IdempotencyRequest = {
   activeForMs?: number;
   /** The canonical client intent, before any server-resolved default. */
   intent: unknown;
+  /**
+   * Called with the stored resource id before a settled answer is read. A route
+   * owns access to the resource, so it refuses a deleted or foreign resource
+   * before any stored artifact is fetched.
+   */
+  beforeReplay?: (resourceId: string | null) => Promise<void>;
 };
 
 export type IdempotencyClaim =
@@ -134,6 +140,9 @@ export async function claimIdempotency(
       const parsed = replayReceipt.safeParse(claim.row.canonical_result);
       if (!parsed.success) throw replayUnavailable();
       const receipt = parsed.data;
+      // Authorize the stored resource before the stored answer is read: a
+      // deleted sandbox answers 404 even when its artifact is already gone.
+      await request.beforeReplay?.(receipt.responseResourceId);
       const body =
         'responseArtifactKey' in receipt
           ? await readArtifact(env, receipt.responseArtifactKey, receipt.responseArtifactSha256)

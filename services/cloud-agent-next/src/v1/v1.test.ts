@@ -160,8 +160,14 @@ describe('the /v1 repository path contract', () => {
     ).toEqual([{ platform: 'gitlab', fullName: 'group/subgroup/project', branch: 'release' }]);
   });
 
-  it('refuses an empty path segment or a leading slash', () => {
-    for (const fullName of ['group//project', '/group/project', 'group/project/']) {
+  it('refuses an empty path segment, a dot segment or a leading slash', () => {
+    for (const fullName of [
+      'group//project',
+      '/group/project',
+      'group/project/',
+      'group/../project',
+      'group/..',
+    ]) {
       expect(() =>
         createSandboxSchema.parse({
           environmentId,

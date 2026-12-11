@@ -680,9 +680,7 @@ describe('scoped workspace folder tool visibility', () => {
     const folderId = '77777777-7777-4777-8777-777777777777';
     expect(names(await rpc('tools/list', {}))).toEqual(published);
 
-    status(false);
-    expect(names(await rpc('tools/list', {}))).toEqual(otherNames);
-
+    // The grant expires at the server; the Cloud Agent credential stays valid.
     const denied = () =>
       Response.json(
         {
@@ -694,15 +692,22 @@ describe('scoped workspace folder tool visibility', () => {
         { status: 403 }
       );
     fetchImpl.mockResolvedValueOnce(denied()).mockResolvedValueOnce(denied());
-    await expect(run('list_folders', {})).rejects.toThrow('Workspace authority denied');
-    await expect(
-      run('assign_workspace_to_folder', { cloudAgentSessionId: childId, worktreeId, folderId })
-    ).rejects.toThrow('Workspace authority denied');
+    const cachedList = await rpc('tools/call', { name: 'list_folders', arguments: {} });
+    expect(cachedList.error.message).toContain('Workspace authority denied');
+    const cachedAssign = await rpc('tools/call', {
+      name: 'assign_workspace_to_folder',
+      arguments: { cloudAgentSessionId: childId, worktreeId, folderId },
+    });
+    expect(cachedAssign.error.message).toContain('Workspace authority denied');
     const paths = fetchImpl.mock.calls.map(call => new URL(new Request(...call).url).pathname);
     expect(paths.slice(-2)).toEqual([
       '/api/trpc/workspaceFolders.list',
       '/api/trpc/workspaceFolders.moveWorktree',
     ]);
+
+    // A fresh list after the grant expired hides both tools.
+    status(false);
+    expect(names(await rpc('tools/list', {}))).toEqual(otherNames);
   });
 
   it.each([

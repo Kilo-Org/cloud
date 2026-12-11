@@ -325,6 +325,15 @@ it('reports an expired but unrevoked sidebar grant as not allowed', async () => 
     expect(
       await sidebarGrant(store, environment, { action: 'status', parent }, undefined, null)
     ).toEqual({ allowed: false });
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'derive', parent, operation: { type: 'list' } },
+        undefined,
+        null
+      )
+    ).toBeNull();
     const [row] = (
       await owner.query<{ ended: boolean; expired: boolean }>(
         `SELECT ended_at IS NULL AS ended, expires_at <= now() AS expired

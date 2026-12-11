@@ -33,6 +33,8 @@ let mockRequestsLoading = false;
 let mockRequestsError: string | null = null;
 let mockDevListError: string | null = null;
 let mockProdListError: string | null = null;
+let mockUtsStepUp: { issuer: string; sessionId: string } | null = null;
+let mockReauthFromSearch = false;
 const mockMutationErrors: Record<string, string> = {};
 let mockExecuteDeleteError = 'recent_reads_in_axiom';
 let mockDeferredWriteError: Error | null = null;
@@ -122,7 +124,7 @@ jest.mock('@tanstack/react-query', () => ({
     }
     if (kind === 'stepUpStatus') {
       return {
-        data: { utsStepUp: null },
+        data: { utsStepUp: mockUtsStepUp },
         isLoading: false,
         isError: false,
         error: null,
@@ -238,7 +240,7 @@ jest.mock('@/components/admin/step-up/StepUpSignInAgainButton', () => {
         'data-revoke-all-browsers': String(props.revokeAllBrowsers ?? 'default'),
         'data-callback-path': props.callbackPath ?? '',
       }),
-    reauthRequiredFromSearch: () => false,
+    reauthRequiredFromSearch: () => mockReauthFromSearch,
     scrubbedReauthUrl: (pathname: string) => pathname,
   };
 });
@@ -293,6 +295,8 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockRequestsError = null;
     mockDevListError = null;
     mockProdListError = null;
+    mockUtsStepUp = null;
+    mockReauthFromSearch = false;
     for (const kind of Object.keys(mockMutationErrors)) delete mockMutationErrors[kind];
     mockActors = {};
     mockViewerSub = 'sub-requester';
@@ -1661,5 +1665,45 @@ describe('AdminSecretsPage production creation guidance', () => {
 
     expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('no longer pending'));
     expect(mockToastError).not.toHaveBeenCalledWith('request_not_pending');
+  });
+
+  it('offers direct UTS passkey verification on step-up error and hides it on reauth_required return', () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { hash: '', search: '', pathname: '/admin/secrets', assign },
+    });
+    mockUtsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
+    mockRequestsError = 'uts_step_up_required';
+    renderPage();
+    goProduction();
+
+    const verifyBtn = buttonByText('Verify with passkey');
+    act(() => verifyBtn.click());
+    expect(assign).toHaveBeenCalledWith(
+      `https://uts.kiloapps.io/signin/passkey/step-up?return_to=%2Fadmin%2Fsecrets%3Ftab%3Dproduction&session_id=${sessionId}`
+    );
+  });
+
+  it('hides direct UTS passkey verification on ?reauth_required=1 return', () => {
+    mockUtsStepUp = {
+      issuer: 'https://uts.kiloapps.io',
+      sessionId: '11111111-1111-4111-8111-111111111111',
+    };
+    mockReauthFromSearch = true;
+    Object.defineProperty(window, 'history', {
+      configurable: true,
+      value: { replaceState: jest.fn() },
+    });
+    renderPage();
+
+    expect(container.textContent).not.toContain('verify with your passkey');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        button => button.textContent?.trim() === 'Verify with passkey'
+      )
+    ).toBe(false);
+    expect(container.querySelector('[data-testid="step-up-reauth-button"]')).not.toBeNull();
   });
 });

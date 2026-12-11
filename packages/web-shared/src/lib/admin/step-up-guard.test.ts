@@ -13,7 +13,10 @@ import {
   type AdminStepUpState,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { stepUpOperationSchema } from '@kilocode/web-shared/lib/admin/step-up-binding';
-import type { runStepUpGuard as RunStepUpGuard } from './step-up-guard';
+import type {
+  freshUtsSessionStepUpState as FreshUtsSessionStepUpState,
+  runStepUpGuard as RunStepUpGuard,
+} from './step-up-guard';
 
 const mockEvaluateStepUp = (
   jest.requireMock('@kilocode/web-shared/lib/admin/step-up-store') as {
@@ -27,9 +30,10 @@ const mockReportStepUpFailure = (
 ).reportStepUpFailure;
 
 let runStepUpGuard!: typeof RunStepUpGuard;
+let freshUtsSessionStepUpState!: typeof FreshUtsSessionStepUpState;
 
 beforeAll(async () => {
-  ({ runStepUpGuard } = await import('./step-up-guard'));
+  ({ runStepUpGuard, freshUtsSessionStepUpState } = await import('./step-up-guard'));
 });
 
 function params(overrides: Partial<Parameters<typeof RunStepUpGuard>[0]> = {}) {
@@ -354,5 +358,26 @@ describe('runStepUpGuard', () => {
     );
     expect(nonUtsCause).toMatchObject({ code: 'MFA_REQUIRED' });
     expect(mockEvaluateStepUp).toHaveBeenCalledTimes(2);
+  });
+
+  it('pins exact skew and max-age boundaries on freshUtsSessionStepUpState', () => {
+    const now = new Date('2026-12-11T12:00:00.000Z');
+    const maxAgeMs = 30 * 60 * 1000;
+
+    // Exactly +60s future skew is accepted; +60_001ms is rejected.
+    expect(
+      freshUtsSessionStepUpState(new Date(now.getTime() + 60_000), 'platform_read', now)
+    ).not.toBeNull();
+    expect(
+      freshUtsSessionStepUpState(new Date(now.getTime() + 60_001), 'platform_read', now)
+    ).toBeNull();
+
+    // Exactly maxAgeMs old is accepted; maxAgeMs + 1ms is rejected.
+    expect(
+      freshUtsSessionStepUpState(new Date(now.getTime() - maxAgeMs), 'platform_read', now)
+    ).not.toBeNull();
+    expect(
+      freshUtsSessionStepUpState(new Date(now.getTime() - maxAgeMs - 1), 'platform_read', now)
+    ).toBeNull();
   });
 });

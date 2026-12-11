@@ -524,6 +524,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     ...(utsPasskeyVerifiedAt !== undefined && { utsPasskeyVerifiedAt }),
     ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
     ...(utsBrowserSession !== undefined && { utsBrowserSession }),
+    userBearerFamily,
     ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
     ...(organizationId !== undefined && { organizationId }),
     ...(signedOrganizationId !== undefined && { signedOrganizationId }),

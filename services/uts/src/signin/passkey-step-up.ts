@@ -72,10 +72,22 @@ function recoveryHref(deps: SignInDeps, returnTo: string): string {
   return origin === null ? recovery : `${origin}${recovery}`;
 }
 
+function signInCallbackPath(returnTo: string): string {
+  try {
+    const parsed = new URL(returnTo, 'https://example.invalid');
+    if (parsed.pathname.startsWith('/admin/')) {
+      return `${parsed.pathname}${parsed.search}`;
+    }
+  } catch {
+    // Fall through to the default secrets callback path.
+  }
+  return '/admin/secrets';
+}
+
 function recoveryPage(deps: SignInDeps, returnTo: string): Response {
   const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
   const adminPath = recoveryAdminPath(returnTo);
-  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent(adminPath)}`;
+  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent(signInCallbackPath(returnTo))}`;
   const signInHref = origin === null ? signIn : `${origin}${signIn}`;
   const pageLabel = adminPath === '/admin/read-proxy' ? 'admin read-proxy' : 'admin secrets';
   return page(

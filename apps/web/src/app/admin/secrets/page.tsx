@@ -224,12 +224,13 @@ export default function AdminSecretsPage() {
           >
             <strong>Sign in again to continue</strong>
             <p className="text-sm">
-              Your current browser session cannot reach the secrets service. Verify with your
-              passkey, or sign out of this browser and sign in to Kilo again with a fresh session —
-              your other browsers stay signed in — then return here and retry.
+              Your current browser session cannot reach the secrets service. Sign out of this
+              browser and sign in to Kilo again with a fresh session — your other browsers stay
+              signed in — then return here and retry.
             </p>
             <UtsStepUpButton
               forceSignInAgain={reauthFromReturn}
+              verifyHint="Or verify with your passkey directly without signing out:"
               callbackPath={
                 tab === 'production' ? '/admin/secrets?tab=production' : '/admin/secrets'
               }

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { UTS_PASSKEY_STEP_UP_PATH } from '@kilocode/uts-contracts';
@@ -61,16 +61,26 @@ export function UtsStepUpButton({
   callbackPath,
   forceSignInAgain = false,
   label = 'Verify with passkey',
+  verifyHint,
 }: {
   size?: 'sm' | 'default';
   className?: string;
   callbackPath?: string;
   forceSignInAgain?: boolean;
   label?: string;
+  verifyHint?: string;
 }) {
   const trpc = useTRPC();
   const pathname = usePathname();
   const [isRedirecting, setIsRedirecting] = useState(false);
+  const [redirectError, setRedirectError] = useState<string | null>(null);
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) setIsRedirecting(false);
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
   const statusQuery = useQuery({
     ...trpc.stepUp.getStatus.queryOptions(),
     enabled: !forceSignInAgain,
@@ -81,26 +91,40 @@ export function UtsStepUpButton({
   if (utsStepUp !== null) {
     const returnPath = callbackPath ?? currentAdminReturnPath(pathname);
     return (
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          size={size}
-          className={className}
-          disabled={isRedirecting}
-          onClick={() => {
-            setIsRedirecting(true);
-            navigateToUtsStepUp(
-              buildUtsPasskeyStepUpUrl(utsStepUp.issuer, returnPath, utsStepUp.sessionId)
-            );
-          }}
-        >
-          {isRedirecting ? 'Redirecting...' : label}
-        </Button>
-        <StepUpSignInAgainButton
-          size={size}
-          revokeAllBrowsers={false}
-          callbackPath={callbackPath}
-        />
+      <div className="flex flex-col gap-1.5">
+        {verifyHint ? <p className="text-xs font-medium">{verifyHint}</p> : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size={size}
+            className={className}
+            disabled={isRedirecting}
+            onClick={() => {
+              setRedirectError(null);
+              setIsRedirecting(true);
+              try {
+                navigateToUtsStepUp(
+                  buildUtsPasskeyStepUpUrl(utsStepUp.issuer, returnPath, utsStepUp.sessionId)
+                );
+              } catch {
+                setIsRedirecting(false);
+                setRedirectError('Could not open passkey verification. Try again.');
+              }
+            }}
+          >
+            {isRedirecting ? 'Redirecting...' : label}
+          </Button>
+          <StepUpSignInAgainButton
+            size={size}
+            revokeAllBrowsers={false}
+            callbackPath={callbackPath}
+          />
+        </div>
+        {redirectError ? (
+          <p className="text-xs text-destructive" role="alert">
+            {redirectError}
+          </p>
+        ) : null}
       </div>
     );
   }

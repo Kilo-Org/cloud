@@ -1360,21 +1360,46 @@ export async function requireStaffAuthorityForRequest(
   }
 ): Promise<GetAuthResponse> {
   const headersList = params.requestHeaders ?? (await headers());
-  const admitted = await admitStaff({
-    user: auth.user,
-    credential: auth.credential,
-    webSessionId: auth.webSessionId,
-    webSessionPepper: auth.webSessionPepper,
-    utsPasskeyVerifiedAt: auth.utsPasskeyVerifiedAt,
-    headers: headersList,
-    surface: params.surface ?? 'rest',
-    route: routeFromHeaders(headersList),
-    method: methodFromHeaders(headersList, params.requestMethod),
-    actionClass: params.actionClass,
-    proof: { kind: 'request', target: params.target, authorize: params.authorize },
-  });
+  const run = (passkeyAt: Date | undefined) =>
+    admitStaff({
+      user: auth.user,
+      credential: auth.credential,
+      webSessionId: auth.webSessionId,
+      webSessionPepper: auth.webSessionPepper,
+      utsPasskeyVerifiedAt: passkeyAt,
+      headers: headersList,
+      surface: params.surface ?? 'rest',
+      route: routeFromHeaders(headersList),
+      method: methodFromHeaders(headersList, params.requestMethod),
+      actionClass: params.actionClass,
+      proof: { kind: 'request', target: params.target, authorize: params.authorize },
+    });
+  let activePasskeyAt = auth.utsPasskeyVerifiedAt;
+  let admitted = await run(activePasskeyAt);
+  if (
+    !admitted.ok &&
+    admitted.refusal.kind === 'step_up' &&
+    auth.browserSessionFamily === 'uts' &&
+    auth.webSessionId &&
+    !isOperationStepUpClass(params.actionClass) &&
+    freshUtsSessionStepUpState(activePasskeyAt, params.actionClass) === null
+  ) {
+    const refreshed = await refreshUtsPasskeyVerifiedAt(
+      headersList,
+      auth.user.id,
+      auth.webSessionId
+    );
+    if (freshUtsSessionStepUpState(refreshed, params.actionClass) !== null) {
+      activePasskeyAt = refreshed ?? undefined;
+      admitted = await run(activePasskeyAt);
+    }
+  }
   if (!admitted.ok) return staffRefusalAuthFailure(admitted.refusal, auth);
-  return { ...auth, user: admitted.admission.user };
+  return {
+    ...auth,
+    user: admitted.admission.user,
+    ...(activePasskeyAt === undefined ? {} : { utsPasskeyVerifiedAt: activePasskeyAt }),
+  };
 }
 
 /** The REST answer for a refused staff admission. */
@@ -2076,13 +2101,42 @@ export async function refreshUtsPasskeyVerifiedAt(
 ): Promise<Date | null> {
   const cookieHeader = headersList.get('cookie');
   if (!cookieHeader) return null;
-  const loaded = await loadBrowserSessionSetup('existing');
-  if (loaded === null) return null;
-  const read = await loaded.bff.readBrowserSession(loaded.setup, cookieHeader);
-  if (read.status !== 'active') return null;
-  const { session } = read;
-  if (session.subject !== expectedUserId || session.session_id !== expectedSessionId) return null;
-  return session.amr.includes('passkey') ? new Date(session.auth_time * 1000) : null;
+  const scoped = await resolveScopedBrowserSession(
+    { adminOnly: false },
+    db,
+    cookieHeader,
+    true,
+    true
+  );
+  if (scoped !== null) {
+    const { auth } = scoped;
+    if (
+      auth.user &&
+      auth.user.id === expectedUserId &&
+      auth.webSessionId === expectedSessionId &&
+      auth.browserSessionFamily === 'uts'
+    ) {
+      return auth.utsPasskeyVerifiedAt ?? null;
+    }
+    return null;
+  }
+  const bare = await resolveUtsBrowserSession(
+    { adminOnly: false },
+    db,
+    cookieHeader,
+    undefined,
+    true
+  );
+  if (
+    bare !== null &&
+    bare.auth.user &&
+    bare.auth.user.id === expectedUserId &&
+    bare.auth.webSessionId === expectedSessionId &&
+    bare.auth.browserSessionFamily === 'uts'
+  ) {
+    return bare.auth.utsPasskeyVerifiedAt ?? null;
+  }
+  return null;
 }
 
 async function resolveUserFromAuth(

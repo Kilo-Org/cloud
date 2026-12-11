@@ -947,9 +947,20 @@ export async function readBrowserSession(
   if (stored.status === 'invalid') {
     return { status: 'ended', wellFormedHandle: stored.handles.length > 0 };
   }
+  const key = sessionReadKey(setup, stored.cookie.handle);
+  // Any shared read already in flight started before this authoritative read; mark it so it
+  // cannot later overwrite our fresher cache entry with pre-step-up `amr`/`auth_time`.
+  const olderPending = sessionReadLoads.get(key);
+  if (olderPending !== undefined) {
+    olderPending.invalidated = true;
+    sessionReadLoads.delete(key);
+  }
+  const epochBefore = sessionReadInvalidationEpoch;
   const read = await readIssuerSession(setup, stored.cookie.handle);
   if (read.status === 'active') {
-    rememberSessionRead(sessionReadKey(setup, stored.cookie.handle), read.session, read.readAt);
+    if (sessionReadInvalidationEpoch === epochBefore) {
+      rememberSessionRead(key, read.session, read.readAt);
+    }
     return {
       status: 'active',
       handle: stored.cookie.handle,
@@ -959,7 +970,7 @@ export async function readBrowserSession(
   }
   if (read.status === 'ended') {
     // This read is authoritative: a cached answer for the handle must not outlive it.
-    invalidateSessionRead(sessionReadKey(setup, stored.cookie.handle));
+    invalidateSessionRead(key);
     return { status: 'ended', wellFormedHandle: true };
   }
   return read;
@@ -1007,6 +1018,7 @@ const sessionReadCache = new Map<string, SessionReadCacheEntry>();
 const sessionReadLoads = new Map<string, PendingSessionRead>();
 
 let countedIssuerRefusalWarnings = 0;
+let sessionReadInvalidationEpoch = 0;
 
 /** Test seam: counted refusal warnings written since the last reset. */
 export function countedIssuerRefusalWarningsForTest(): number {
@@ -1018,6 +1030,7 @@ export function resetBrowserSessionReadCacheForTest(): void {
   sessionReadCache.clear();
   sessionReadLoads.clear();
   countedIssuerRefusalWarnings = 0;
+  sessionReadInvalidationEpoch = 0;
 }
 
 /**
@@ -1026,6 +1039,7 @@ export function resetBrowserSessionReadCacheForTest(): void {
  * ended or touched here is not accepted again from a read that started before the change.
  */
 function invalidateSessionRead(key: string): void {
+  sessionReadInvalidationEpoch += 1;
   sessionReadCache.delete(key);
   const pending = sessionReadLoads.get(key);
   if (pending !== undefined) {

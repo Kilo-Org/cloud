@@ -925,6 +925,9 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     deliverCloudAgentLiveState(this.env, this.ctx, {
       kiloUserId: input.kiloUserId,
       organizationId: accessible.organizationId,
+      // The legacy RPC carries no registration identity. It only serves the pre-cutover sender,
+      // which sends no roster frame; the HTTP route passes the verified workspace.
+      worktreeId: null,
       update: input.update,
     });
   }

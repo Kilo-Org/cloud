@@ -2,7 +2,6 @@ import {
   INTERNAL_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   InternalReadProxyEligibilityResponseSchema,
-  JWKS_PATH,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
@@ -112,7 +111,7 @@ export function createProxyVerifier(env: Env, config: ProxyConfig): Verifier<fal
       environment: config.environment,
       sts: {
         issuer: config.stsIssuer,
-        jwks: httpJwksSource(`${config.stsIssuer}${JWKS_PATH}`),
+        jwks: httpJwksSource(config.stsIssuer),
       },
       uts: {
         issuer: utsIssuer,

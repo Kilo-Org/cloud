@@ -22,10 +22,16 @@ export const CREDENTIAL_SCOPE_OPTIONS = [
 
 export type CredentialScope = (typeof CREDENTIAL_SCOPE_OPTIONS)[number];
 
+export type SandboxCredentialAccess = {
+  personal: boolean;
+  organizations: Array<{ id: string; name: string }>;
+};
+
 export const CreateCredentialSchema = z.strictObject({
   name: z.string().trim().min(1).max(100),
   expires_in_days: z.int().min(1).max(UTS_CREDENTIAL_MAX_LIFETIME_DAYS).optional(),
   scope: z.enum(CREDENTIAL_SCOPE_OPTIONS).optional(),
+  org: z.uuid().optional(),
 });
 
 export const CredentialSecretSchema = z.strictObject({ token: CreatedPatSchema.shape.token });

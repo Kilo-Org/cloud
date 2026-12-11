@@ -19,7 +19,10 @@ import { parseBotKey, parsePat } from '@kilocode/verify';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { z } from 'zod';
 import { NEXTAUTH_URL, SANDBOX_V1_ENABLED_IDS } from '@kilocode/web-shared/lib/config.server';
-import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  loadEffectiveMembershipRowsForUser,
+  loadEffectiveMembershipRowsWithOrganization,
+} from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
 import {
@@ -37,6 +40,7 @@ import {
   CREDENTIAL_SESSION_HEADER,
   CreateCredentialSchema,
   type CredentialRow,
+  type SandboxCredentialAccess,
 } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
 import {
   browserReservationIsLive,
@@ -56,11 +60,36 @@ type Target = { kind: 'pat' } | { kind: 'bot'; orgId: string };
 type Operation = { action: 'list' | 'create' } | { action: 'revoke' | 'keep'; id: string };
 
 /**
- * `SANDBOX_V1_ENABLED_IDS`: a comma-separated list of Kilo user ids, or `*`. Empty or absent
- * admits nobody, so the sandbox capabilities stay off until an operator names callers.
+ * Whether the sandbox rollout independently admits this user, without an organization.
  */
 export function sandboxV1Enabled(userId: string): boolean {
   return sandboxV1AllowlistAdmits(readSandboxV1Allowlist(SANDBOX_V1_ENABLED_IDS), userId, null);
+}
+
+export async function getSandboxCredentialAccess(userId: string): Promise<SandboxCredentialAccess> {
+  const allowlist = readSandboxV1Allowlist(SANDBOX_V1_ENABLED_IDS);
+  const personal = sandboxV1AllowlistAdmits(allowlist, userId, null);
+  if (!personal) {
+    let hasOrganizationId = false;
+    for (const id of allowlist.ids) {
+      if (UUID.safeParse(id).success) {
+        hasOrganizationId = true;
+        break;
+      }
+    }
+    if (!hasOrganizationId) return { personal, organizations: [] };
+  }
+  const rows = await loadEffectiveMembershipRowsForUser(userId);
+  const organizations = new Map<string, { id: string; name: string }>();
+  for (const row of rows) {
+    if (sandboxV1AllowlistAdmits(allowlist, userId, row.organizationId)) {
+      organizations.set(row.organizationId, {
+        id: row.organizationId,
+        name: row.organization.name,
+      });
+    }
+  }
+  return { personal, organizations: Array.from(organizations.values()) };
 }
 
 function credentialError(status: number, error: string, retryAfterSeconds?: number | null) {
@@ -131,7 +160,8 @@ async function accountAnswer(
   response: Response,
   target: Target,
   operation: Operation,
-  expectedScope: string
+  expectedScope: string,
+  expectedOrg: string | null
 ) {
   if (response.status === 204 && (operation.action === 'revoke' || operation.action === 'keep')) {
     return browserSessionResponse({ status: 204 });
@@ -178,7 +208,7 @@ async function accountAnswer(
     if (
       parsed.success &&
       parsed.data.scope === expectedScope &&
-      parsed.data.org === (target.kind === 'pat' ? null : target.orgId) &&
+      parsed.data.org === expectedOrg &&
       parsed.data.token.endsWith(parsed.data.last_four) &&
       (target.kind === 'pat' ? parsePat(parsed.data.token).ok : parseBotKey(parsed.data.token).ok)
     ) {
@@ -295,6 +325,7 @@ export async function manageAccountCredential(
 
   let body: string | undefined;
   let expectedScope = KILO_GATEWAY_INFERENCE_SCOPE;
+  let expectedOrg: string | null = target.kind === 'bot' ? target.orgId : null;
   if (operation.action === 'create') {
     if (
       request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json'
@@ -311,10 +342,21 @@ export async function manageAccountCredential(
     if (target.kind === 'bot' && expectedScope !== KILO_GATEWAY_INFERENCE_SCOPE) {
       return credentialError(403, 'credential_access_denied');
     }
-    // The `/v1` sandbox capabilities follow their own rollout allowlist. A caller outside it is
-    // refused here, before UTS is called, so the browser cannot mint a credential the API would
-    // not serve.
-    if (
+    if (input.data.org !== undefined) {
+      if (target.kind !== 'pat' || !isSandboxV1Scope(expectedScope)) {
+        return credentialError(403, 'credential_access_denied');
+      }
+      const allowlist = readSandboxV1Allowlist(SANDBOX_V1_ENABLED_IDS);
+      if (!sandboxV1AllowlistAdmits(allowlist, session.userId, input.data.org)) {
+        return credentialError(403, 'credential_access_denied');
+      }
+      const rows = await loadEffectiveMembershipRowsWithOrganization(
+        session.userId,
+        input.data.org
+      );
+      if (rows.length === 0) return credentialError(403, 'credential_access_denied');
+      expectedOrg = input.data.org;
+    } else if (
       target.kind === 'pat' &&
       isSandboxV1Scope(expectedScope) &&
       !sandboxV1Enabled(session.userId)
@@ -335,7 +377,7 @@ export async function manageAccountCredential(
 
   const tokenTarget: AccountTokenTarget =
     target.kind === 'pat'
-      ? { scope: UTS_PATS_MANAGE_SCOPE }
+      ? { scope: UTS_PATS_MANAGE_SCOPE, ...(expectedOrg === null ? {} : { org: expectedOrg }) }
       : { scope: UTS_BOT_KEYS_MANAGE_SCOPE, org: target.orgId };
   const mint = await mintFromRequestSession({
     session: session.session,
@@ -369,7 +411,7 @@ export async function manageAccountCredential(
       redirect: 'error',
       signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
     });
-    const answer = await accountAnswer(response, target, operation, expectedScope);
+    const answer = await accountAnswer(response, target, operation, expectedScope, expectedOrg);
     if (answer.ok && (operation.action === 'create' || operation.action === 'list')) {
       const changed = await stillCurrent(session);
       if (changed !== null) return changed;

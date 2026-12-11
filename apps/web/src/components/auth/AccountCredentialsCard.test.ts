@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
 import type * as CardModule from './AccountCredentialsCard';
 
 // @swc/jest compiles the card's JSX for the classic runtime, which reads React from scope.
@@ -27,6 +28,50 @@ jest.mock('@tanstack/react-query', () => ({
   useQuery: () => mockQueryResult,
   useQueryClient: () => mockQueryClient,
 }));
+
+jest.mock('@/components/ui/select', () => {
+  function SelectContent({ children }: { children?: React.ReactNode }) {
+    return children;
+  }
+  function SelectTrigger({ children }: { children?: React.ReactNode }) {
+    return children;
+  }
+  function Select({
+    value,
+    onValueChange,
+    children,
+  }: {
+    value: string;
+    onValueChange: (value: string) => void;
+    children: React.ReactNode;
+  }) {
+    const parts = React.Children.toArray(children) as React.ReactElement<{
+      children?: React.ReactNode;
+      'aria-labelledby'?: string;
+    }>[];
+    const trigger = parts.find(part => part.type === SelectTrigger);
+    const content = parts.find(part => part.type === SelectContent);
+    return React.createElement(
+      'select',
+      {
+        value,
+        'aria-labelledby': trigger?.props['aria-labelledby'],
+        onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
+          onValueChange(event.target.value),
+      },
+      React.createElement(
+        'option',
+        { value: '', disabled: true },
+        'Select an account or organization'
+      ),
+      content?.props.children
+    );
+  }
+  function SelectItem({ value, children }: { value: string; children: React.ReactNode }) {
+    return React.createElement('option', { value }, children);
+  }
+  return { Select, SelectContent, SelectTrigger, SelectItem, SelectValue: () => null };
+});
 
 jest.mock('@/components/ui/alert-dialog', () => {
   const Context = React.createContext(false);
@@ -341,6 +386,116 @@ describe('AccountCredentialsCard last used', () => {
 });
 
 describe('AccountCredentialsCard create panel', () => {
+  const orgs = [
+    { id: '33333333-3333-4333-8333-333333333333', name: 'First organization' },
+    { id: '44444444-4444-4444-8444-444444444444', name: 'Second organization' },
+  ];
+
+  function select(container: HTMLElement, label: string, value: string) {
+    const field = Array.from(container.querySelectorAll('select')).find(element => {
+      const id = element.getAttribute('aria-labelledby');
+      return id && container.ownerDocument.getElementById(id)?.textContent === label;
+    });
+    if (!field) throw new Error(`select not found: ${label}`);
+    act(() => reactProps(field).onChange?.({ target: { value } }));
+  }
+
+  async function submit(container: HTMLElement) {
+    const name = container.querySelector<HTMLInputElement>('input[name="name"]');
+    act(() => reactProps(name!).onChange?.({ target: { value: 'CI' } }));
+    const form = container.querySelector('form');
+    act(() => reactProps(form!).onSubmit?.({ preventDefault() {} }));
+    await flush();
+  }
+
+  it('requires an org-only user to choose among eligible organizations and binds the request', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
+    const mounted = mountCard({ sandboxAccess: { personal: false, organizations: orgs } });
+    try {
+      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.use);
+      expect(mounted.container.textContent).toContain('First organization');
+      expect(mounted.container.textContent).toContain('Second organization');
+      expect(mounted.container.textContent).not.toContain('Personal account');
+      expect(button(mounted.container, 'Create token').disabled).toBe(true);
+      select(mounted.container, 'Account or organization', orgs[1].id);
+      expect(button(mounted.container, 'Create token').disabled).toBe(false);
+      await submit(mounted.container);
+      const request = mockFetch.mock.calls[0][1] as { body: string };
+      expect(JSON.parse(request.body)).toEqual({
+        name: 'CI',
+        expires_in_days: 90,
+        scope: SANDBOX_V1_SCOPES.use,
+        org: orgs[1].id,
+      });
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('defaults a single eligible organization and shows its binding on listed tokens', async () => {
+    mockQueryResult.data = { status: 'ready', keys: [{ ...ROW, org: orgs[0].id }] };
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
+    const mounted = mountCard({ sandboxAccess: { personal: false, organizations: [orgs[0]] } });
+    try {
+      expect(mounted.container.textContent).toContain('Organization: First organization');
+      act(() => button(mounted.container, 'New token').click());
+      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.read);
+      await submit(mounted.container);
+      const request = mockFetch.mock.calls[0][1] as { body: string };
+      expect(JSON.parse(request.body)).toMatchObject({
+        scope: SANDBOX_V1_SCOPES.read,
+        org: orgs[0].id,
+      });
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('keeps personal sandbox and inference requests unbound', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
+    const mounted = mountCard({ sandboxAccess: { personal: true, organizations: orgs } });
+    try {
+      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.read);
+      expect(mounted.container.textContent).toContain('Personal account');
+      await submit(mounted.container);
+      let request = mockFetch.mock.calls[0][1] as { body: string };
+      expect(JSON.parse(request.body)).toEqual({
+        name: 'CI',
+        expires_in_days: 90,
+        scope: SANDBOX_V1_SCOPES.read,
+      });
+      act(() => button(mounted.container, 'Done').click());
+      act(() => button(mounted.container, 'New token').click());
+      select(mounted.container, 'Account or organization', orgs[1].id);
+      select(mounted.container, 'Scope', 'kilo-gateway:inference');
+      expect(mounted.container.textContent).not.toContain('Account or organization');
+      await submit(mounted.container);
+      request = mockFetch.mock.calls[1][1] as { body: string };
+      expect(JSON.parse(request.body)).toEqual({
+        name: 'CI',
+        expires_in_days: 90,
+        scope: 'kilo-gateway:inference',
+      });
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('does not offer sandbox scopes to ineligible users or organization bots', () => {
+    for (const props of [
+      { sandboxAccess: { personal: false, organizations: [] } },
+      { orgId: orgs[0].id, sandboxAccess: { personal: true, organizations: orgs } },
+    ]) {
+      const mounted = mountCard(props);
+      try {
+        expect(mounted.container.querySelector('select')).toBeNull();
+        expect(mounted.container.textContent).not.toContain('Sandboxes:');
+      } finally {
+        mounted.cleanup();
+      }
+    }
+  });
+
   it('opens from the header and syncs the 30d, 90d, 180d and 1y presets with the days input', () => {
     mockQueryResult.data = { status: 'ready', keys: [ROW] };
     const mounted = mountCard();

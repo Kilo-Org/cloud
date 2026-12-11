@@ -121,6 +121,9 @@ The local Worker binds `FeedReader` on `uts-feed-local` as `session-sync-local`;
 
 An organization owner or admin can set `organizations.settings.localSessionSync` to `deny`.
 Absent or `allow` keeps the current behavior and never forces a member's client to upload.
+The policy is scoped strictly per organization (matching `browserControl` and `data_collection`):
+turning sync off on a parent organization does not disable sync for child organizations; each
+organization manages its own setting.
 The policy applies only to local producers writing to that organization tenant:
 
 | Request | Gated |
@@ -138,7 +141,10 @@ trip:
 - **Worker grants (`POST /v1/auth/exchange`):** exchange reads the policy once and stamps
   `localSessionSync` (`allow`, `deny`, or `unavailable`) into the five-minute signed grant.
   Exchange still succeeds when the policy is `deny` or `unavailable`, so reads and deletion keep
-  working. Write routes verify the claim in memory with zero Postgres queries per upload packet.
+  working. Normal `allow` and `deny` grants are verified in memory on write routes with zero
+  Postgres queries per upload packet. Only an `unavailable` grant re-checks the view live on write
+  retries, so repairing a malformed policy recovers on the next retry instead of waiting up to five
+  minutes.
 - **Direct UTS tokens:** each data request already runs the account query; write routes read and
   enforce the live policy in that same statement.
 

@@ -340,6 +340,10 @@ describe('local session sync policy against the account database', () => {
     const invalidA = await exchangedGrant(user, a);
     if (!invalidA.ok) throw new Error('Exchange must still issue a read-usable grant');
     expect((await verifyGrant(invalidA.token, noDbEnv))?.localSessionSync).toBe('unavailable');
+    expect(await authorizeRoute(invalidA.token, true, env)).toEqual({
+      status: 503,
+      code: 'organization_session_sync_policy_unavailable',
+    });
     expect(await authorizeRoute(invalidA.token, true, noDbEnv)).toEqual({
       status: 503,
       code: 'organization_session_sync_policy_unavailable',
@@ -349,7 +353,19 @@ describe('local session sync policy against the account database', () => {
       code: undefined,
     });
 
+    // An unavailable grant re-checks live on write retry so repairing the policy recovers immediately.
+    await setPolicy(a, { localSessionSync: 'deny' });
+    expect(await authorizeRoute(invalidA.token, true, env)).toEqual({
+      status: 403,
+      code: 'organization_session_sync_disabled',
+    });
+
     await setPolicy(a, { localSessionSync: 'allow' });
+    expect(await authorizeRoute(invalidA.token, true, env)).toEqual({
+      status: 200,
+      code: undefined,
+    });
+
     const reenabledA = await exchangedGrant(user, a);
     if (!reenabledA.ok) throw new Error('Expected exchange success after re-enabling');
     expect(await authorizeRoute(reenabledA.token, true, noDbEnv)).toEqual({

@@ -57,6 +57,10 @@ async function fixture(credential: 'exchanged grant' | 'direct UTS') {
           rows: [[null, null, null, false, true, policy === 'unavailable' ? null : policy]],
         };
       }
+      if (org && sql.includes('from "organization_local_session_sync_policy"')) {
+        const policy = policies.get(org);
+        return { rows: [[policy === 'unavailable' ? null : policy]] };
+      }
       if (org && sql.includes('worker_sso_policy_parent_organizations')) {
         return { rows: [[org, null, [], null, null, null, [], null, null, null]] };
       }
@@ -167,7 +171,8 @@ describe.each(['exchanged grant', 'direct UTS'] as const)(
           if (policy === 'unavailable')
             expect(Number(response.headers.get('retry-after'))).toBeGreaterThan(0);
         }
-        if (credential === 'exchanged grant') expect(getWorkerDb).not.toHaveBeenCalled();
+        if (credential === 'exchanged grant' && policy === 'deny')
+          expect(getWorkerDb).not.toHaveBeenCalled();
 
         expect((await activeA.state(fresh)).status).toBe(404);
         expect(await readJson(activeA.state(id))).toEqual(before);
@@ -187,14 +192,27 @@ describe.each(['exchanged grant', 'direct UTS'] as const)(
           expect((await other.putBlob(fresh, hash, bytes)).status).toBe(201);
         }
 
+        // An 'unavailable' grant re-checks live on retry so repairing the policy recovers
+        // without waiting for re-exchange; a 'deny' grant updates on its next exchange.
+        if (credential === 'exchanged grant' && policy === 'unavailable') {
+          f.setPolicy('deny');
+          const repairedToDeny = await activeA.apply(id, update);
+          expect(repairedToDeny.status).toBe(403);
+          expect(await repairedToDeny.json()).toMatchObject({
+            error: { code: 'organization_session_sync_disabled' },
+          });
+        }
+
         f.setPolicy('allow');
-        const recoveredA = credential === 'exchanged grant' ? await f.refreshA() : f.a;
-        if (credential === 'exchanged grant') getWorkerDb.mockClear();
+        const recoveredA =
+          credential === 'exchanged grant' && policy === 'deny' ? await f.refreshA() : activeA;
+        if (credential === 'exchanged grant' && policy === 'deny') getWorkerDb.mockClear();
         expect((await recoveredA.register(fresh, sourceID)).status).toBe(201);
         expect((await recoveredA.apply(id, update)).status).toBe(200);
         expect((await status(recoveredA, id, sourceID)).status).toBe(200);
         expect((await recoveredA.putBlob(id, hash, bytes)).status).toBe(201);
-        if (credential === 'exchanged grant') expect(getWorkerDb).not.toHaveBeenCalled();
+        if (credential === 'exchanged grant' && policy === 'deny')
+          expect(getWorkerDb).not.toHaveBeenCalled();
         expect(await readJson(recoveredA.state(id))).toMatchObject({
           position: 2,
           status: { value: 'busy' },

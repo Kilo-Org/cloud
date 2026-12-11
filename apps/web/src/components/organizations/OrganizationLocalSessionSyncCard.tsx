@@ -3,10 +3,33 @@
 import { useId } from 'react';
 import { CloudUpload } from 'lucide-react';
 import { useUpdateOrganizationLocalSessionSync } from '@/app/api/organizations/hooks';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import { useOrganizationReadOnly } from '@/lib/organizations/use-organization-read-only';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
+
+export type LocalSessionSyncCardValues = {
+  enabled: boolean;
+  unreadable: boolean;
+};
+
+/**
+ * Resolves the stored setting for display. An unrecognized value fails closed in
+ * session-sync with a retryable 503 rather than a clean 403 deny, so flag it
+ * explicitly instead of rendering a normal Off switch.
+ */
+export function localSessionSyncCardValues(value: unknown): LocalSessionSyncCardValues {
+  if (value === undefined || value === 'allow') {
+    return { enabled: true, unreadable: false };
+  }
+  if (value === 'deny') {
+    return { enabled: false, unreadable: false };
+  }
+  return { enabled: false, unreadable: true };
+}
 
 type Props = {
   organizationId: string;
@@ -21,7 +44,13 @@ export function OrganizationLocalSessionSyncCard({
 }: Props) {
   const id = useId();
   const update = useUpdateOrganizationLocalSessionSync();
-  const enabled = localSessionSync === undefined || localSessionSync === 'allow';
+  const isTrialReadOnly = useOrganizationReadOnly(organizationId);
+  const { enabled, unreadable } = localSessionSyncCardValues(localSessionSync);
+  const controlsDisabled = readonly || isTrialReadOnly || update.isPending;
+  const describedBy = update.error
+    ? `${id}-help ${id}-status ${id}-error`
+    : `${id}-help ${id}-status`;
+
   return (
     <Card>
       <CardHeader>
@@ -30,16 +59,50 @@ export function OrganizationLocalSessionSyncCard({
           Local session sync
         </CardTitle>
       </CardHeader>
-      <CardContent className="space-y-2">
+      <CardContent className="space-y-3">
+        {unreadable ? (
+          <Alert variant="destructive">
+            <AlertTitle>Stored local session sync setting is invalid</AlertTitle>
+            <AlertDescription className="space-y-3">
+              <p>
+                Local session uploads for this organization are failing with a retryable error until
+                a valid setting is saved. Choose a policy below to repair it.
+              </p>
+              {!readonly && !isTrialReadOnly ? (
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={update.isPending}
+                    onClick={() => update.mutate({ organizationId, localSessionSync: 'deny' })}
+                  >
+                    Keep local sync off
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={update.isPending}
+                    onClick={() => update.mutate({ organizationId, localSessionSync: 'allow' })}
+                  >
+                    Allow local sync
+                  </Button>
+                </div>
+              ) : null}
+            </AlertDescription>
+          </Alert>
+        ) : null}
         <div className="flex min-h-11 items-center justify-between gap-4">
           <Label htmlFor={id} className="min-h-11 leading-snug">
             Allow members to sync local v2 sessions to Kilo Cloud
           </Label>
           <Switch
             id={id}
-            aria-describedby={`${id}-help ${id}-status`}
+            aria-describedby={describedBy}
+            aria-invalid={Boolean(update.error)}
             checked={enabled}
-            disabled={readonly || update.isPending}
+            disabled={controlsDisabled || unreadable}
             onCheckedChange={checked =>
               update.mutate({ organizationId, localSessionSync: checked ? 'allow' : 'deny' })
             }
@@ -47,7 +110,9 @@ export function OrganizationLocalSessionSyncCard({
         </div>
         <p id={`${id}-help`} className="text-muted-foreground text-sm">
           When off, new local v2 sessions and updates from members’ devices won’t sync to Kilo Cloud
-          for this organization. Previously synced sessions are kept.
+          for this organization. Previously synced sessions are kept. Changes apply within 5 minutes
+          for active clients. Hosted Cloud Agent sessions are not affected, and child organizations
+          manage this setting separately.
         </p>
         <p id={`${id}-status`} role="status" className="text-muted-foreground text-sm empty:hidden">
           {readonly
@@ -59,7 +124,7 @@ export function OrganizationLocalSessionSyncCard({
                 : null}
         </p>
         {update.error && (
-          <p role="alert" className="text-destructive text-sm">
+          <p id={`${id}-error`} role="alert" className="text-destructive text-sm">
             Local session sync was not saved. {update.error.message}
           </p>
         )}

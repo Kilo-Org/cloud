@@ -43,7 +43,10 @@ import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
 import { clientGeoHashKey, readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
-import { localSessionSyncPolicyQuery } from './local-session-sync-policy';
+import {
+  localSessionSyncPolicyQuery,
+  readLocalSessionSyncPolicy,
+} from './local-session-sync-policy';
 import type { UtsTicketRedeemer } from './live/uts-ticket';
 
 export type { Principal };
@@ -825,7 +828,21 @@ async function verifySyncToken(
   if (!credential || !localWrite || credential.principal.tenant.type !== 'organization')
     return credential;
   // Grants minted before this rollout omit the claim; the web toggle stays off during deploy.
-  return localWritePolicyDecision(credential.localSessionSync ?? 'allow') ?? credential;
+  if (credential.localSessionSync !== 'unavailable') {
+    return localWritePolicyDecision(credential.localSessionSync ?? 'allow') ?? credential;
+  }
+  // A 503 tells the client to retry the write rather than re-exchange the grant; re-check live so
+  // repairing a bad policy recovers on the next retry instead of failing for up to five minutes.
+  try {
+    const live = await readLocalSessionSyncPolicy(env, credential.principal.tenant.id);
+    return localWritePolicyDecision(live) ?? credential;
+  } catch (error) {
+    console.error('Session sync auth dependency failure', {
+      operation: 'authorize',
+      errorClass: error instanceof Error ? error.name : typeof error,
+    });
+    return localWritePolicyDecision('unavailable');
+  }
 }
 
 /** Verifies the credential and retains its hard expiry for downstream delegation. */

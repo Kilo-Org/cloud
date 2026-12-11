@@ -192,11 +192,13 @@ export function OrganizationDashboard({
               />
             )}
             {organizationData && showLocalSessionSync && (
-              <OrganizationLocalSessionSyncCard
-                organizationId={organizationId}
-                localSessionSync={organizationData.settings.localSessionSync}
-                readonly={!(canManageOrganization(currentRole) || isKiloAdmin)}
-              />
+              <LockableContainer>
+                <OrganizationLocalSessionSyncCard
+                  organizationId={organizationId}
+                  localSessionSync={organizationData.settings.localSessionSync}
+                  readonly={!(canManageOrganization(currentRole) || isKiloAdmin)}
+                />
+              </LockableContainer>
             )}
           </div>
           <div className="space-y-8 lg:col-span-2">

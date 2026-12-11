@@ -16,6 +16,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { sentryCommands } from './kilo-read/sentry.mjs';
 
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
@@ -254,6 +255,7 @@ export function formatTable(columns, rows) {
 export function parseCliArgs(argv) {
   const args = [...argv];
   const command = args.shift();
+  const valueFlags = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].valueFlags : undefined;
   const opts = {
     // Unset unless `--service` is given: `login` defaults to `db`, data commands use their own.
     service: undefined,
@@ -267,7 +269,10 @@ export function parseCliArgs(argv) {
   };
   while (args.length > 0) {
     const arg = args.shift();
-    if (arg === '--service') opts.service = args.shift();
+    if (valueFlags?.has(arg)) {
+      opts.positional.push(arg);
+      if (args.length > 0) opts.positional.push(args.shift());
+    } else if (arg === '--service') opts.service = args.shift();
     else if (arg === '--json') opts.format = 'json';
     else if (arg === '--csv') opts.format = 'csv';
     else if (arg === '--table') opts.format = 'table';
@@ -446,6 +451,7 @@ const DB_COMMANDS = {
  */
 export const COMMANDS = {
   ...DB_COMMANDS,
+  ...sentryCommands(formatTable),
 };
 
 export async function main(

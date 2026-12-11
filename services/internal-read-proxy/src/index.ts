@@ -459,7 +459,7 @@ export async function handleRequest(
     if (coverage.status !== 'ok') {
       return jsonResponse({ status: 'unauthorized' }, 401);
     }
-    const executor = await routeRequest.connect(env, deps);
+    const executor = await routeRequest.connect(env, deps, waitUntil);
     if (typeof executor !== 'function') return serviceResponse(executor);
 
     const requestAttributes = await routeRequest.buildAuditMetadata();

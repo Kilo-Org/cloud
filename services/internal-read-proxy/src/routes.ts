@@ -11,6 +11,7 @@ import type { z } from 'zod';
 import { executeReadOnlyExplain, executeReadOnlyQuery } from './db/query';
 import { redactSqlPreview } from './db/sql-sanitize';
 import type { Env } from './env';
+import { sentryRoutes } from './sentry/routes';
 import { sha256Hex } from './token-ledger';
 
 /** Request metadata every `query.*` audit event of a route carries after `operation`. */
@@ -33,6 +34,7 @@ export type RouteExecutor = (options: { hardDeadlineMs: number }) => Promise<Rou
 export type RouteDeps = {
   executeQuery?: typeof executeReadOnlyQuery;
   executeExplain?: typeof executeReadOnlyExplain;
+  fetch?: typeof fetch;
 };
 
 export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> = {
@@ -48,14 +50,19 @@ export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> 
   connect(
     env: Env,
     deps: RouteDeps,
-    body: Body
+    body: Body,
+    waitUntil: (promise: Promise<unknown>) => void
   ): Promise<RouteExecutor | InternalReadProxyServiceError>;
 };
 
 /** A validated request bound to its route. */
 export type RouteRequest = {
   buildAuditMetadata(): Promise<RouteAuditMetadata>;
-  connect(env: Env, deps: RouteDeps): Promise<RouteExecutor | InternalReadProxyServiceError>;
+  connect(
+    env: Env,
+    deps: RouteDeps,
+    waitUntil: (promise: Promise<unknown>) => void
+  ): Promise<RouteExecutor | InternalReadProxyServiceError>;
 };
 
 export type ProxyRoute = {
@@ -79,7 +86,7 @@ function defineRoute<S extends InternalReadProxyKnownService, Body>(
       const body = parsed.data;
       return {
         buildAuditMetadata: () => route.buildAuditMetadata(body),
-        connect: (env, deps) => route.connect(env, deps, body),
+        connect: (env, deps, waitUntil) => route.connect(env, deps, body, waitUntil),
       };
     },
   };
@@ -133,6 +140,7 @@ const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
       },
     }),
   ],
+  ...sentryRoutes(defineRoute),
 ]);
 
 /** The data-plane route registered at exactly `pathname`. */

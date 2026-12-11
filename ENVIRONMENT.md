@@ -671,7 +671,7 @@ The proxy accepts only STS service tokens. Non-secret configuration is set on th
 
 Until all four values reach the worker it logs `APNs Live Activity credentials missing` and skips Live Activity pushes. Every other glanceable delivery, including the Expo aggregate push, keeps working.
 
-The key is team-scoped for all topics and valid in both the sandbox and production APNs environments. A backup of the `.p8` lives in Infisical; Apple never serves it a second time.
+The key is team-scoped for all topics and valid in both the sandbox and production APNs environments. A backup of the `.p8` lives in Infisical (`kilo` project, `/workloads/notifications/NOTIFICATIONS_APNS_PRIVATE_KEY`); Apple never serves it a second time.
 
 ### KiloClaw Controller
 

@@ -594,6 +594,10 @@ export const LOGPUSH_EXCEPTIONS: ReadonlyMap<string, string> = new Map([
     'services/pages/wrangler.jsonc',
     '2026-11-28, M309: Pages Kilo handoff code/state POST-body hold',
   ],
+  [
+    'services/uts/wrangler.jsonc',
+    '2026-12-11, B4-43: Workers Trace Events Logpush ignores redact_query_string and exports raw OAuth callback codes',
+  ],
 ]);
 
 /**

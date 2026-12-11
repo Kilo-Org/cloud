@@ -1210,11 +1210,13 @@ resolve that answered `retry`) log `uts.signin.lazy_import_failed` with the step
 fixed error category (`timeout`, `network`, `invalid_json`, `invalid_schema`) and the elapsed
 time, and never the token, the sign-in input or an error's own message.
 
-**Secrets in request URLs.** A request URL can reach request logs (Logpush keeps the full URL of
-each request), so no sign-in route asks for a reusable secret in one: the email link's token
-rides in the fragment and the form body, and `verification_uri_complete` puts the device user
-code in the fragment (RFC 8628 section 3.3.1 allows any URI). A continuation's `flow` id is in a
-URL but is not a secret: it only names a cookie that the browser holds. These values still
+**Secrets in request URLs.** Workers Trace Events Logpush is explicitly disabled (`logpush: false`
+in `services/uts/wrangler.jsonc`) because it ignores `observability.redact_query_string: true` and
+exports raw `Event.Request.URL` query strings. Workers Observability logs stay on with
+`redact_query_string: true`, and no sign-in route asks for a reusable secret in a URL: the email
+link's token rides in the fragment and the form body, and `verification_uri_complete` puts the
+device user code in the fragment (RFC 8628 section 3.3.1 allows any URI). A continuation's `flow`
+id is in a URL but is not a secret: it only names a cookie that the browser holds. These values still
 arrive in a URL:
 
 * A provider or SSO callback's `code` and `state`, by protocol. A callback `code` is single-use
@@ -1225,12 +1227,13 @@ arrive in a URL:
 * `/authorize`'s `state`, the client's own value (RFC 6749 section 4.1.1), which UTS only returns
   to the client's redirect URI.
 * The user code of a `verification_uri_complete` issued in the query form (`/device?user_code=`)
-  before the fragment form, in the first request of that link only, which reaches Logpush once.
-  RFC 8628 section 3.3.1 puts the code in the URI, so this is the residual of links already
-  issued; they live 10 minutes. The 303 stops the code from spreading: the next URL, every return
-  path and every `Referer` hold no code. A sign-in page rendered from such a link before the
-  fragment form named `/device?user_code=` as its return path; its provider link's first request
-  carries it once, and a return path accepted now keeps a query only for `/authorize`. A flow or
+  before the fragment form, in the first request of that link only (Workers Logs redact query
+  strings, and Logpush is off). RFC 8628 section 3.3.1 puts the code in the URI, so this is the
+  residual of links already issued; they live 10 minutes. The 303 stops the code from spreading:
+  the next URL, every return path and every `Referer` hold no code. A sign-in page rendered from
+  such a link before the fragment form named `/device?user_code=` as its return path; its provider
+  link's first request carries it once, and a return path accepted now keeps a query only for
+  `/authorize`. A flow or
   email row that stored that path finishes with a continuation (`/device?flow=`), never with the
   stored path.
 * The token of an emailed link in the query form (`/signin/email/link?token=`, issued before the
@@ -2509,7 +2512,9 @@ partition alerts, OAuth, sign-in and provider sign-in row maintenance and the la
 (`src/audit/maintenance.ts`), then one notice sweep. Each step logs its own failure and the next
 step still runs, so a partition call that gives up still leaves the kept-partition alerts and the
 runway check to run. It does nothing while `IDENTITY_STORE` is unbound. Its error log lines are
-the alert signals for an Axiom monitor:
+recorded in Workers Observability Logs (with `logpush: false`, they are not exported to
+`cloudflare-logpush`; configure an OTel destination with `redact_query_string: true` before
+pointing an Axiom monitor at them):
 
 | Log event | Meaning |
 |---|---|

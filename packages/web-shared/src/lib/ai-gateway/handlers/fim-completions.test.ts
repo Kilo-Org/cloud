@@ -936,10 +936,12 @@ describe('POST /api/fim/completions', () => {
       jest.spyOn(fakeR2, 'send');
     });
 
-    async function fim(upstream: Response, stream = false) {
+    async function fim(upstream: Response, stream = false, headers: Record<string, string> = {}) {
       mockedFetch.mockResolvedValue(upstream);
       const { handleFimCompletionsRequest } = await import('./fim-completions');
-      const response = await handleFimCompletionsRequest(makeRequest(undefined, stream) as never);
+      const response = await handleFimCompletionsRequest(
+        makeRequest(undefined, stream, headers) as never
+      );
       const text = await response.text();
       await flushAfter();
       return { response, text };
@@ -949,6 +951,15 @@ describe('POST /api/fim/completions', () => {
       expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
       return mockedLogMicrodollarUsage.mock.calls[0][1].usageId;
     }
+
+    it('archives the x-vercel-id of the request next to the upstream id', async () => {
+      await fim(makeUpstreamResponse(), false, { 'x-vercel-id': 'fra1::sfo1::fim-request-id' });
+
+      expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')?.kilo).toEqual({
+        upstream_id: 'fim-test',
+        vercel_request_id: 'fra1::sfo1::fim-request-id',
+      });
+    });
 
     it('answers a JSON body with the usage id the row records and archives the upstream id', async () => {
       const { response, text } = await fim(makeUpstreamResponse());
@@ -964,7 +975,7 @@ describe('POST /api/fim/completions', () => {
         schema_version: 1,
         usage_id: usageId,
         created_at: expect.any(String),
-        upstream_id: 'fim-test',
+        kilo: { upstream_id: 'fim-test' },
       });
     });
 
@@ -998,7 +1009,7 @@ describe('POST /api/fim/completions', () => {
       );
       expect(text).not.toContain('cmpl-upstream');
       expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
-        upstream_id: 'cmpl-upstream',
+        kilo: { upstream_id: 'cmpl-upstream' },
       });
       expect(mockedLogMicrodollarUsage.mock.calls[0][0]).toMatchObject({
         messageId: 'cmpl-upstream',
@@ -1071,7 +1082,7 @@ describe('POST /api/fim/completions', () => {
         schema_version: 1,
         usage_id: usageId,
         created_at: expect.any(String),
-        upstream_id: 'cmpl-upstream',
+        kilo: { upstream_id: 'cmpl-upstream' },
       });
     });
 
@@ -1086,7 +1097,7 @@ describe('POST /api/fim/completions', () => {
       expect(response.status).toBe(200);
       expect(text).toBe('<html>not json</html>');
       expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')).toMatchObject({
-        upstream_id: 'cmpl-from-header',
+        kilo: { upstream_id: 'cmpl-from-header' },
       });
     });
 
@@ -1139,7 +1150,7 @@ describe('POST /api/fim/completions', () => {
         error: { message: 'Upstream request failed' },
       });
       expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
-        upstream_id: 'cmpl-failed',
+        kilo: { upstream_id: 'cmpl-failed' },
       });
     });
 
@@ -1156,7 +1167,7 @@ describe('POST /api/fim/completions', () => {
       expect(response.status).toBe(429);
       expect(text).toBe(sseChunk({ id: usageId, error: { message: 'Upstream request failed' } }));
       expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
-        upstream_id: 'cmpl-upstream',
+        kilo: { upstream_id: 'cmpl-upstream' },
       });
     });
 

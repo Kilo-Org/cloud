@@ -218,13 +218,16 @@ function enableGatewaySettings() {
     .mockResolvedValue({ ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: ['org-123'] });
 }
 
-async function transcribe() {
+async function transcribe(headers: Record<string, string> = {}) {
   const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
   return await handleAudioTranscriptionsRequest(
-    makeRequest({
-      model: 'openai/gpt-4o-mini-transcribe',
-      input_audio: { data: 'UklGRiQA', format: 'wav' },
-    }) as never
+    makeRequest(
+      {
+        model: 'openai/gpt-4o-mini-transcribe',
+        input_audio: { data: 'UklGRiQA', format: 'wav' },
+      },
+      headers
+    ) as never
   );
 }
 
@@ -802,13 +805,24 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       return jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[1].usageId;
     }
 
-    async function transcribeWith(upstream: Response) {
+    async function transcribeWith(upstream: Response, headers: Record<string, string> = {}) {
       mockedFetch.mockResolvedValue(upstream);
-      const response = await transcribe();
+      const response = await transcribe(headers);
       const text = await response.text();
       await runAfterCallbacks(jest.mocked(after).mock.calls);
       return { response, text };
     }
+
+    it('archives the x-vercel-id of the request next to the upstream id', async () => {
+      await transcribeWith(makeUpstreamResponse(upstreamBody), {
+        'x-vercel-id': 'fra1::sfo1::transcription-request-id',
+      });
+
+      expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')?.kilo).toEqual({
+        upstream_id: upstreamBody.id,
+        vercel_request_id: 'fra1::sfo1::transcription-request-id',
+      });
+    });
 
     it('answers with the usage id the accounting records and archives the upstream id', async () => {
       const { text } = await transcribeWith(makeUpstreamResponse(upstreamBody));
@@ -822,7 +836,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
         schema_version: 1,
         usage_id: usageId,
         created_at: expect.any(String),
-        upstream_id: upstreamBody.id,
+        kilo: { upstream_id: upstreamBody.id },
       });
     });
 
@@ -847,7 +861,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       expect(JSON.parse(text)).not.toHaveProperty('id');
       expect(response.headers.has('x-generation-id')).toBe(false);
       expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
-        upstream_id: 'gen-from-header',
+        kilo: { upstream_id: 'gen-from-header' },
       });
     });
 
@@ -867,7 +881,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
       expect(text).toBe('<html>not json</html>');
       expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
-        upstream_id: 'gen-from-accounting',
+        kilo: { upstream_id: 'gen-from-accounting' },
       });
     });
 
@@ -882,7 +896,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       await transcribeWith(makeUpstreamResponse(upstreamBody));
 
       expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
-        upstream_id: upstreamBody.id,
+        kilo: { upstream_id: upstreamBody.id },
       });
     });
 
@@ -893,7 +907,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       await transcribeWith(upstream);
 
       expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
-        upstream_id: upstreamBody.id,
+        kilo: { upstream_id: upstreamBody.id },
       });
     });
 
@@ -908,7 +922,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       expect(response.status).toBe(200);
       expect(text).toBe('hello world');
       expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
-        upstream_id: 'gen-plain-text',
+        kilo: { upstream_id: 'gen-plain-text' },
       });
     });
 
@@ -931,7 +945,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       expect(usageId).toMatch(USAGE_ID_PATTERN);
       expect(JSON.parse(text)).toEqual({ id: usageId, error: { message: 'bad audio' } });
       expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
-        upstream_id: 'gen-failed',
+        kilo: { upstream_id: 'gen-failed' },
       });
     });
 

@@ -738,7 +738,7 @@ describe('handleSystemOneRequest', () => {
         schema_version: 1,
         usage_id: usageId,
         created_at: expect.any(String),
-        upstream_id: upstreamBody.id,
+        kilo: { upstream_id: upstreamBody.id },
       });
     });
 
@@ -757,7 +757,9 @@ describe('handleSystemOneRequest', () => {
       const usageId = recordedUsageId();
       expect(body.id).toBe(usageId);
       expect(JSON.stringify(body)).not.toContain('gen_vercel_systemone');
-      expect(archivedUpstreamIdRecord(fakeR2, usageId)?.upstream_id).toBe('gen_vercel_systemone');
+      expect(archivedUpstreamIdRecord(fakeR2, usageId)?.kilo.upstream_id).toBe(
+        'gen_vercel_systemone'
+      );
     });
 
     it('answers normally when the archive upload fails', async () => {
@@ -775,6 +777,21 @@ describe('handleSystemOneRequest', () => {
       expect(errorExceptInTest).toHaveBeenCalledTimes(1);
     });
 
+    it('archives the x-vercel-id of the request next to the upstream id', async () => {
+      enableUpstreamIdArchive();
+
+      const response = await handleSystemOneRequest(
+        makeRequest(requestBody, { 'x-vercel-id': 'fra1::sfo1::systemone-request-id' })
+      );
+      await response.json();
+      await runDeferred();
+
+      expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId())?.kilo).toEqual({
+        upstream_id: upstreamBody.id,
+        vercel_request_id: 'fra1::sfo1::systemone-request-id',
+      });
+    });
+
     it('archives the header id of a body without an id under the id its row records', async () => {
       enableUpstreamIdArchive();
       mockedFetch.mockImplementation(async () =>
@@ -790,7 +807,7 @@ describe('handleSystemOneRequest', () => {
       expect(response.status).toBe(502);
       await runDeferred();
       expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId())).toMatchObject({
-        upstream_id: 'gen-header',
+        kilo: { upstream_id: 'gen-header' },
       });
     });
 
@@ -821,7 +838,7 @@ describe('handleSystemOneRequest', () => {
       await runDeferred();
 
       expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId())).toMatchObject({
-        upstream_id: upstreamBody.id,
+        kilo: { upstream_id: upstreamBody.id },
       });
     });
 
@@ -1516,7 +1533,7 @@ describe('handleSystemOneRequest', () => {
       expect(response.status).toBe(status);
       expect(await response.json()).toEqual({ id: usageId, error: 'upstream failure' });
       expect(archivedUpstreamIdRecord(fakeR2, usageId)).toMatchObject({
-        upstream_id: 'gen-failed',
+        kilo: { upstream_id: 'gen-failed' },
       });
       expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
         expect.objectContaining({ hasError: true, status_code: status, cost_mUsd: 0 }),
@@ -1546,7 +1563,7 @@ describe('handleSystemOneRequest', () => {
 
     expect(await response.json()).toEqual({ error: 'upstream failure' });
     expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId())).toMatchObject({
-      upstream_id: 'gen-vercel',
+      kilo: { upstream_id: 'gen-vercel' },
     });
   });
 

@@ -170,10 +170,10 @@ const allowedModelDecision = {
   decision: { allowed: true },
 } satisfies Awaited<ReturnType<typeof resolveOrganizationMemberModelDecision>>;
 
-function makeRequest(fields: Record<string, unknown> = {}) {
+function makeRequest(fields: Record<string, unknown> = {}, headers: Record<string, string> = {}) {
   return new NextRequest('http://localhost:3000/api/gateway/embeddings', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '127.0.0.1' },
+    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '127.0.0.1', ...headers },
     body: JSON.stringify({ model, input: 'hello world', ...fields }),
   });
 }
@@ -1471,7 +1471,23 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         schema_version: 1,
         usage_id: usageId,
         created_at: expect.any(String),
+        kilo: { upstream_id: upstreamBody.id },
+      });
+    });
+
+    it('archives the x-vercel-id of the request next to the upstream id', async () => {
+      mockedFetch.mockResolvedValue(Response.json(upstreamBody));
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(
+        makeRequest({}, { 'x-vercel-id': 'fra1::sfo1::embeddings-request-id' })
+      );
+      await response.json();
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+
+      expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')?.kilo).toEqual({
         upstream_id: upstreamBody.id,
+        vercel_request_id: 'fra1::sfo1::embeddings-request-id',
       });
     });
 
@@ -1489,7 +1505,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect(json).not.toHaveProperty('id');
       expect(response.headers.has('x-generation-id')).toBe(false);
       expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')).toMatchObject({
-        upstream_id: 'gen-from-header',
+        kilo: { upstream_id: 'gen-from-header' },
       });
     });
 
@@ -1513,7 +1529,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       const usageId = jest.mocked(processTokenData).mock.calls[0]?.[1].usageId;
       expect(usageId).toMatch(USAGE_ID_PATTERN);
       expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
-        upstream_id: 'gen-from-header',
+        kilo: { upstream_id: 'gen-from-header' },
       });
     });
 
@@ -1529,7 +1545,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
       expect(json).not.toHaveProperty('id');
       expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')).toMatchObject({
-        upstream_id: 'gen-from-accounting',
+        kilo: { upstream_id: 'gen-from-accounting' },
       });
     });
 
@@ -1570,7 +1586,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         error: { message: 'bad input' },
       });
       expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
-        upstream_id: 'gen-failed',
+        kilo: { upstream_id: 'gen-failed' },
       });
     });
 
@@ -1596,7 +1612,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         error_type: ProxyErrorType.context_length_exceeded,
       });
       expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
-        upstream_id: 'gen-overflow',
+        kilo: { upstream_id: 'gen-overflow' },
       });
     });
 

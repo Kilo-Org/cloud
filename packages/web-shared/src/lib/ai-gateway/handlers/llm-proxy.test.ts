@@ -2528,7 +2528,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
           usage_id: usageId,
           created_at: expect.any(String),
           ...decision,
-          upstream_id: UPSTREAM_ID,
+          kilo: { upstream_id: UPSTREAM_ID },
         });
       }
     );
@@ -2562,7 +2562,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
         usage_id: usageId,
         created_at: expect.any(String),
         ...decision,
-        upstream_id: UPSTREAM_ID,
+        kilo: { upstream_id: UPSTREAM_ID },
       });
     });
 
@@ -2584,7 +2584,8 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
       const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
       expect(
-        JSON.parse(fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? '').upstream_id
+        JSON.parse(fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? '').kilo
+          .upstream_id
       ).toBe(UPSTREAM_ID);
     });
 
@@ -2600,8 +2601,48 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
       const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
       expect(
-        JSON.parse(fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? '').upstream_id
+        JSON.parse(fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? '').kilo
+          .upstream_id
       ).toBe(UPSTREAM_ID);
+    });
+
+    it('archives the x-vercel-id of the request under kilo', async () => {
+      upstream(false);
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      await readBody(
+        await handleLlmProxyRequest(
+          makeRequest(makeBody(), { 'x-vercel-id': 'fra1::sfo1::archive-request-id' }) as never
+        )
+      );
+      await runAfterTasks();
+
+      const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+      expect(
+        JSON.parse(fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? '').kilo
+      ).toEqual({ upstream_id: UPSTREAM_ID, vercel_request_id: 'fra1::sfo1::archive-request-id' });
+    });
+
+    it('archives the x-vercel-id even when no upstream id was captured', async () => {
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: new Response('<html>not json</html>', {
+          headers: { 'content-type': 'application/json' },
+        }),
+      });
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      await readBody(
+        await handleLlmProxyRequest(
+          makeRequest(makeBody(), { 'x-vercel-id': 'fra1::sfo1::archive-request-id' }) as never
+        )
+      );
+      await runAfterTasks();
+
+      const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+      expect(
+        JSON.parse(fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? '').kilo
+      ).toEqual({ vercel_request_id: 'fra1::sfo1::archive-request-id' });
     });
 
     it.each([false, true])(
@@ -2653,7 +2694,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       const archived = JSON.parse(
         fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? ''
       );
-      expect(archived.upstream_id).toBe(UPSTREAM_ID);
+      expect(archived.kilo.upstream_id).toBe(UPSTREAM_ID);
     });
   });
 

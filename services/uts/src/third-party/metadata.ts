@@ -337,9 +337,11 @@ export async function fetchClientMetadata(
     return { kind: 'unavailable', reason: 'fetch failed or timed out' };
   }
   const cacheSeconds = cacheSecondsOf(response.headers.get('Cache-Control'));
-  if (response.status === 304 && etag !== null) {
+  if (response.status === 304) {
     await response.body?.cancel();
-    return { kind: 'not_modified', cacheSeconds };
+    return etag !== null
+      ? { kind: 'not_modified', cacheSeconds }
+      : { kind: 'refused', reason: 'unexpected 304' };
   }
   if (response.status !== 200) {
     await response.body?.cancel();

@@ -2351,8 +2351,14 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
     expect(publicClientRefusalDescription('status 404')).toBe(
       'client_id metadata document returned HTTP 404'
     );
+    expect(publicClientRefusalDescription('status 204')).toBe(
+      'client_id metadata document returned HTTP 204'
+    );
+    expect(publicClientRefusalDescription('unexpected 304')).toContain('304');
     expect(publicClientRefusalDescription('client id has no path')).toContain('non-root path');
     expect(publicClientRefusalDescription('blocked')).toBe('unknown client');
+    expect(publicClientRefusalDescription('toString')).toBe('unknown client');
+    expect(publicClientRefusalDescription('__proto__')).toBe('unknown client');
     expect(publicClientRefusalDescription('some unexpected internal failure')).toBe(
       'unknown client'
     );
@@ -2372,7 +2378,7 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
         throw new Error('unexpected handoff');
       },
       clients: async () => ({ kind: 'refused', reason }) as ClientResolution,
-      web: { keys: async () => ({ status: 'off' as const }) },
+      web: { keys: async () => ({ status: 'unconfigured' as const }) },
       attestation: { kind: 'refused' as const },
     });
 
@@ -2394,6 +2400,18 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
     expect(await redirectedHtml.text()).toContain(
       'client_id metadata document redirected; redirects are not followed'
     );
+
+    const rootPathJson = await handleAuthorize(
+      new Request(authUrl('https://client.example.com/'), {
+        headers: { Accept: 'application/json' },
+      }),
+      refusedDeps('blocked')
+    );
+    expect(rootPathJson.status).toBe(401);
+    await expect(rootPathJson.json()).resolves.toEqual({
+      error: 'invalid_client',
+      error_description: 'client_id URL must include a non-root path',
+    });
 
     const blockedJson = await handleAuthorize(
       new Request(authUrl(CLIENT_ID), { headers: { Accept: 'application/json' } }),
@@ -2422,7 +2440,7 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
         }),
       }),
       {
-        ...deviceDeps(fakeSignIn().access, testScopes),
+        ...deviceDeps(fakeSignIn().deps),
         thirdParty: {
           clients: async () => ({ kind: 'refused', reason: 'not JSON' }),
           store: fakeStore().access,
@@ -2435,6 +2453,29 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
       error_description: 'client_id metadata document must have an application/json Content-Type',
     });
 
+    const deviceRootPath = await handleDeviceAuthorization(
+      new Request(`${ORIGIN}/device_authorization`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: 'https://client.example.com/',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        }),
+      }),
+      {
+        ...deviceDeps(fakeSignIn().deps),
+        thirdParty: {
+          clients: async () => ({ kind: 'refused', reason: 'blocked' }),
+          store: fakeStore().access,
+        },
+      }
+    );
+    expect(deviceRootPath.status).toBe(401);
+    await expect(deviceRootPath.json()).resolves.toEqual({
+      error: 'invalid_client',
+      error_description: 'client_id URL must include a non-root path',
+    });
+
     const deviceBlocked = await handleDeviceAuthorization(
       new Request(`${ORIGIN}/device_authorization`, {
         method: 'POST',
@@ -2445,7 +2486,7 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
         }),
       }),
       {
-        ...deviceDeps(fakeSignIn().access, testScopes),
+        ...deviceDeps(fakeSignIn().deps),
         thirdParty: {
           clients: async () => ({ kind: 'refused', reason: 'blocked' }),
           store: fakeStore().access,
@@ -2456,6 +2497,22 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
     await expect(deviceBlocked.json()).resolves.toEqual({
       error: 'invalid_client',
       error_description: 'unknown client',
+    });
+  });
+
+  it('classifies unsolicited 304 without an ETag as unexpected 304 instead of redirected', async () => {
+    const store = fakeStore({ readClient: async () => null });
+    const resolve = thirdPartyClients({
+      store: store.access,
+      fetcher: async () => new Response(null, { status: 304 }),
+      now: () => 1_000,
+      failures: new Map(),
+      fetchRetryAfter: () => null,
+      budget: clientMetadataFetchBudget(),
+    });
+    expect(await resolve(CLIENT_ID, '203.0.113.10')).toEqual({
+      kind: 'refused',
+      reason: 'unexpected 304',
     });
   });
 });

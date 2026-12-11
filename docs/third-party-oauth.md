@@ -485,9 +485,13 @@ code exchange; when you never received the response, send the user through autho
 Because the identity store commits before the response is signed, a signer failure after that commit
 has already consumed the authorization code or rotated the refresh token. UTS answers
 `400 invalid_grant` for such post-commit signing failures so your app knows to re-authorize rather
-than replay the spent credential. Likewise, never retry an `authorization_code` or `refresh_token`
-request whose response was lost over the network: if the store committed, replaying the old
-credential is reuse and revokes the family.
+than replay the spent credential. An ambiguous `503` (for example a database disconnect during
+`COMMIT`) or a response lost over the network still does not make a retry safe, because the store
+may have already committed the consumption or rotation. Do not retry `authorization_code` or
+`refresh_token` on `503` or after a lost response: re-authorize the user instead. (An explicit
+`429 temporarily_unavailable` with `Retry-After` on `/token` means the refresh token rotated within
+the last 30 seconds and was left unrotated; waiting and retrying with that same current token is
+safe.)
 
 ## 5. Call the AI Gateway
 

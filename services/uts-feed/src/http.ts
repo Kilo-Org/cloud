@@ -56,6 +56,7 @@ function keySetHeaders(
   return {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': `Age, Retry-After, ${UTS_JWKS_OLDEST_AGE_HEADER}, ${UTS_JWKS_OLDEST_READ_AT_HEADER}, ${UTS_JWKS_INCOMPLETE_SIGNERS_HEADER}`,
     'Cache-Control': `max-age=${maxAge}, stale-if-error=${staleIfError}`,
     Age: String(age),
     [UTS_JWKS_OLDEST_AGE_HEADER]: String(Math.floor(oldestAgeMs / 1000)),
@@ -89,6 +90,7 @@ async function keySet(env: Env, ctx: ExecutionContext): Promise<Response> {
       // Reached only when the isolate holds no usable set; the next read may start this late.
       return errorResponse('temporarily_unavailable', 503, {
         'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': 'Retry-After',
         'Retry-After': String(KEY_SET_READ_GUARD_MS / 1000),
       });
     case 'misconfigured':

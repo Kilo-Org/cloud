@@ -783,6 +783,12 @@ describe('incomplete signers and missing feed keys', () => {
     const ok = await get(mint, T0);
     expect(ok.status).toBe(200);
     expect(ok.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const exposed = ok.headers.get('Access-Control-Expose-Headers') ?? '';
+    expect(exposed).toContain('Age');
+    expect(exposed).toContain('Kilo-Key-Set-Oldest-Age');
+    expect(exposed).toContain('Kilo-Key-Set-Oldest-Read-At');
+    expect(exposed).toContain('Kilo-Key-Set-Incomplete-Signers');
+    expect(exposed).toContain('Retry-After');
 
     const preflight = await handleRequest(
       jwksRequest({ method: 'OPTIONS' }),

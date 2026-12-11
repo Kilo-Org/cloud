@@ -495,7 +495,8 @@ export function decideGatewayProfileUtsAccess(result: VerifyResult) {
     actor !== null ||
     claims.req !== undefined ||
     'bot_user' in claims ||
-    claims.automation_runtime === true
+    claims.automation_runtime === true ||
+    !isInteractiveUserUtsGrant(claims)
   ) {
     return insufficientScope('non_user_grant', KILO_GATEWAY_PROFILE_READ_SCOPE);
   }
@@ -514,23 +515,16 @@ export function decideGatewayProfileUtsAccess(result: VerifyResult) {
       kind: 'uts-cimd',
       subject,
       organizationId: org,
-      ...(isInteractiveUserUtsGrant(claims) ? { interactiveSso: interactiveSsoOf(claims) } : {}),
-    } as const;
-  }
-  if (org !== null && claims.sid !== undefined && isInteractiveUserUtsGrant(claims)) {
-    return {
-      kind: 'uts',
-      subject,
-      boundOrganizationId: org,
       interactiveSso: interactiveSsoOf(claims),
     } as const;
   }
-  if (org !== null) {
+  if (org !== null && claims.sid === undefined) {
     return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'org_in_token' } as const;
   }
   return {
     kind: 'uts',
     subject,
-    ...(isInteractiveUserUtsGrant(claims) ? { interactiveSso: interactiveSsoOf(claims) } : {}),
+    boundOrganizationId: org,
+    interactiveSso: interactiveSsoOf(claims),
   } as const;
 }

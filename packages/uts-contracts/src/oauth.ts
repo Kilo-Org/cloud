@@ -146,6 +146,20 @@ export function gatewayProtectedResourceScopes(path: string): readonly string[] 
   return null;
 }
 
+/**
+ * The exact scopes permitted by a registered gateway endpoint resource URL in `environment`, or
+ * null when `resource` is not a path-specific gateway endpoint resource.
+ */
+export function endpointScopesOfResource(
+  resource: string,
+  environment: UtsEnvironment
+): readonly string[] | null {
+  const gatewayOrigin = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
+  if (gatewayOrigin === null || !resource.startsWith(gatewayOrigin)) return null;
+  const path = resource.slice(gatewayOrigin.length);
+  return gatewayProtectedResourceScopes(path);
+}
+
 /** The resource origin of `audience` in `environment`, or null when the table names none. */
 export function resourceOriginOf(environment: UtsEnvironment, audience: string): string | null {
   const found = Object.entries(UTS_RESOURCE_ORIGINS[environment]).find(

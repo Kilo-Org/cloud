@@ -543,10 +543,13 @@ function oauthCorsPreflight(policy: OAuthCorsPolicy): Response {
   });
 }
 
-function withOAuthCorsHeaders(response: Response): Response {
+function withOAuthCorsHeaders(response: Response, policy: OAuthCorsPolicy): Response {
   const headers = new Headers(response.headers);
   headers.set('Access-Control-Allow-Origin', '*');
   headers.set('Access-Control-Expose-Headers', 'Retry-After, WWW-Authenticate, DPoP-Nonce');
+  if (response.status === 405 && headers.has('Allow')) {
+    headers.set('Allow', policy.methods);
+  }
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -570,23 +573,30 @@ export async function handleRequest(
   ctx: ExecutionContext,
   options: MintOptions | null = null
 ): Promise<Response> {
+  const config = readConfig(env);
   const { pathname } = new URL(request.url);
   const cors = oauthCorsPolicy(pathname);
   if (cors !== null && request.method === 'OPTIONS') {
+    if (
+      pathname !== UTS_AUTHORIZATION_SERVER_METADATA_PATH &&
+      identityStoreBinding(env).kind === 'unprovisioned'
+    ) {
+      return withOAuthCorsHeaders(jsonResponse({ error: 'not_found' }, 404), cors);
+    }
     return oauthCorsPreflight(cors);
   }
-  const response = await handleMintRequest(request, pathname, env, ctx, options);
-  return cors === null ? response : withOAuthCorsHeaders(response);
+  const response = await handleMintRequest(request, pathname, config, env, ctx, options);
+  return cors === null ? response : withOAuthCorsHeaders(response, cors);
 }
 
 async function handleMintRequest(
   request: Request,
   pathname: string,
+  config: UtsConfig,
   env: Env,
   ctx: ExecutionContext,
   options: MintOptions | null
 ): Promise<Response> {
-  const config = readConfig(env);
   const favicon = serveUtsFavicon(request.method, pathname);
   if (favicon !== null) return favicon;
   if (pathname === '/') {

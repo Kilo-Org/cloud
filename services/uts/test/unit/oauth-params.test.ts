@@ -2,6 +2,8 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_ENDPOINT_PATHS,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_PATH,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   UTS_RESOURCE_ORIGINS,
   UTS_SCOPE_REGISTRY,
@@ -19,6 +21,7 @@ import {
   paramsOf,
   parseScopes,
   readForm,
+  resourceTargetMismatch,
   targetMismatch,
 } from '../../src/oauth/params';
 import { s256Challenge } from '../../src/oauth/pkce';
@@ -337,10 +340,45 @@ describe('request parameters', () => {
     expect(protectedResourceMetadataFor('development', 'kilo-gateway', 'Kilo AI gateway')).toEqual({
       resource: 'http://localhost:3010',
       authorization_servers: ['http://localhost:8800'],
-      scopes_supported: ['kilo-gateway:inference'],
+      scopes_supported: [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE],
       bearer_methods_supported: ['header'],
       resource_name: 'Kilo AI gateway',
     });
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_INFERENCE_SCOPE],
+        [`https://ai-gateway.kilo.ai${KILO_GATEWAY_PROFILE_PATH}`],
+        'production'
+      )
+    ).toBe(true);
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_PROFILE_READ_SCOPE],
+        ['https://ai-gateway.kilo.ai/api/v1/chat/completions'],
+        'production'
+      )
+    ).toBe(true);
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_PROFILE_READ_SCOPE],
+        [`https://ai-gateway.kilo.ai${KILO_GATEWAY_PROFILE_PATH}`],
+        'production'
+      )
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE],
+        ['https://ai-gateway.kilo.ai'],
+        'production'
+      )
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE],
+        ['urn:kilo:service:kilo-gateway'],
+        'production'
+      )
+    ).toBe(false);
     expect(protectedResourceMetadataFor('production', 'kilo-mcp', 'Kilo MCP')).toEqual({
       resource: 'https://mcp.kiloapps.io/mcp',
       authorization_servers: ['https://uts.kiloapps.io'],

@@ -58,7 +58,7 @@ test('refuses the retired staging target in vercel.mjs and next.config.mjs with 
 });
 
 test('emits wildcard CORS headers on public gateway routes and excludes internal routes', async () => {
-  const { pathToRegexp } = await import('next/dist/compiled/path-to-regexp');
+  const { pathToRegexp } = await import('next/dist/compiled/path-to-regexp/index.js');
   const { default: nextConfig } = await import('./next.config.mjs');
   const rules = await nextConfig.headers();
   const headersForPath = pathname => {
@@ -87,8 +87,15 @@ test('emits wildcard CORS headers on public gateway routes and excludes internal
     const headers = headersForPath(pathname);
     assert.equal(headers['access-control-allow-origin'], '*', pathname);
     assert.equal(headers['access-control-allow-methods'], 'GET, POST, OPTIONS', pathname);
-    assert.equal(headers['access-control-allow-headers'], '*, Authorization', pathname);
+    assert.equal(
+      headers['access-control-allow-headers'],
+      'Authorization, Content-Type, Accept, X-KiloCode-OrganizationId, *',
+      pathname
+    );
     assert.match(headers['access-control-expose-headers'] ?? '', /WWW-Authenticate/, pathname);
+    assert.match(headers['access-control-expose-headers'] ?? '', /x-kilo-resolved-model/, pathname);
+    assert.match(headers['access-control-expose-headers'] ?? '', /retry-after-ms/, pathname);
+    assert.match(headers['access-control-expose-headers'] ?? '', /request-id/, pathname);
     assert.equal(headers['access-control-allow-credentials'], undefined, pathname);
   }
 

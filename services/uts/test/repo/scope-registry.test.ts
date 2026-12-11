@@ -750,6 +750,7 @@ describe('the UTS scope registry', () => {
       .map(([scope]) => scope);
     expect(consentable).toEqual([
       KILO_GATEWAY_INFERENCE_SCOPE,
+      KILO_GATEWAY_PROFILE_READ_SCOPE,
       KILO_MCP_CATALOG_READ_SCOPE,
       KILO_MCP_CATALOG_INVOKE_SCOPE,
       KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,

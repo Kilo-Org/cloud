@@ -38,7 +38,11 @@ import {
 import { requestNetwork } from '../signin/network';
 import { isMailDomain } from '../signin/email/address';
 import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
-import { type ThirdPartyClients, publicClientRefusalDescription } from '../third-party/clients';
+import {
+  type ThirdPartyClients,
+  publicClientRefusalDescription,
+  publicUnknownClientDescription,
+} from '../third-party/clients';
 import {
   type ThirdPartyRedirectKind,
   isAllowedThirdPartyRedirect,
@@ -55,7 +59,13 @@ import {
 } from './clients';
 import { jktOfParameter } from './dpop';
 import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
-import { audiencesOfResources, paramsOf, parseScopes, targetMismatch } from './params';
+import {
+  audiencesOfResources,
+  paramsOf,
+  parseScopes,
+  resourceTargetMismatch,
+  targetMismatch,
+} from './params';
 import { CodeChallengeSchema } from './pkce';
 import { prefersHtml } from '../http-negotiation';
 import { appOriginOf, escapeHtml, page } from '../signin/pages';
@@ -420,7 +430,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       request,
       appOriginOf(deps.config.environment),
       'invalid_client',
-      'unknown client',
+      publicUnknownClientDescription(clientId),
       401
     );
   }
@@ -493,7 +503,11 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   }
   if (resources.length > 0) {
     const named = audiencesOfResources(resources, deps.config.environment);
-    if (named === null || targetMismatch(scopes, named)) {
+    if (
+      named === null ||
+      targetMismatch(scopes, named) ||
+      resourceTargetMismatch(scopes, resources, deps.config.environment)
+    ) {
       return refuse(
         'invalid_target',
         'each resource must name a Kilo service that a scope belongs to'

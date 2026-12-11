@@ -1,6 +1,6 @@
 const mockVerifyGatewayProfileUtsBearer = jest.fn();
 const mockFindUserById = jest.fn();
-const mockGetBalanceAndOrgSettings = jest.fn();
+const mockFindOrganizationMemberBalanceRow = jest.fn();
 const mockReadInteractiveOrganizationAccess = jest.fn();
 const mockOrgRows = jest.fn();
 
@@ -25,8 +25,10 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   readDb: { select: jest.fn(() => mockSelectChain) },
 }));
 
-jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
-  getBalanceAndOrgSettings: (...args: unknown[]) => mockGetBalanceAndOrgSettings(...args),
+jest.mock('@kilocode/worker-utils/account-access', () => ({
+  ...jest.requireActual('@kilocode/worker-utils/account-access'),
+  findOrganizationMemberBalanceRow: (...args: unknown[]) =>
+    mockFindOrganizationMemberBalanceRow(...args),
 }));
 
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
@@ -64,6 +66,8 @@ const baseUser = {
   id: USER_ID,
   google_user_name: 'Ada Lovelace',
   google_user_email: 'ada@example.test',
+  total_microdollars_acquired: 14_250_000,
+  microdollars_used: 0,
   is_admin: true,
   is_super_admin: true,
   can_view_sessions: true,
@@ -199,6 +203,39 @@ describe('decideGatewayProfileUtsAccess', () => {
       status: 403,
       error: 'insufficient_scope',
     });
+
+    const workflowGrant: VerifyResult = {
+      ok: true,
+      issuerKind: 'uts',
+      credential: 'access_token',
+      caller: {
+        kind: 'user',
+        subject: USER_ID,
+        org: ORG_A,
+        clientId: 'https://client.example.com/oauth/client.json',
+        sessionId: 'grant-1',
+        actor: null,
+      },
+      claims: {
+        iss: 'https://uts.kiloapps.io',
+        aud: 'kilo-gateway',
+        sub: USER_ID,
+        client_id: 'https://client.example.com/oauth/client.json',
+        iat: now,
+        exp: now + 600,
+        jti: 'jti-4',
+        scope: KILO_GATEWAY_PROFILE_READ_SCOPE,
+        org: ORG_A,
+        sid: 'grant-1',
+        workflow_grant: true,
+        env: 'production',
+      },
+    };
+    expect(decideGatewayProfileUtsAccess(workflowGrant)).toMatchObject({
+      kind: 'refused',
+      status: 403,
+      error: 'insufficient_scope',
+    });
   });
 });
 
@@ -216,8 +253,21 @@ describe('handleGatewayProfileRequest', () => {
     };
     mockFindUserById.mockResolvedValue(baseUser);
     mockReadInteractiveOrganizationAccess.mockResolvedValue('allowed');
-    mockGetBalanceAndOrgSettings.mockResolvedValue({ balance: 14.25 });
-    mockOrgRows.mockResolvedValue([{ id: ORG_A, name: 'Acme Corp' }]);
+    mockFindOrganizationMemberBalanceRow.mockResolvedValue({
+      total_microdollars_acquired: 50_000_000,
+      microdollars_used: 50_000_000,
+      require_seats: false,
+      microdollar_limit: null,
+      microdollar_usage: null,
+    });
+    mockOrgRows.mockResolvedValue([
+      {
+        id: ORG_A,
+        name: 'Acme Corp',
+        total_microdollars_acquired: 50_000_000,
+        microdollars_used: 12_500_000,
+      },
+    ]);
   });
 
   afterEach(() => {
@@ -268,7 +318,6 @@ describe('handleGatewayProfileRequest', () => {
       organizationId: ORG_A,
       interactiveSso: { amr: ['sso'] },
     });
-    mockGetBalanceAndOrgSettings.mockResolvedValue({ balance: 0 });
     const response = await handleGatewayProfileRequest(
       profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
     );
@@ -287,6 +336,18 @@ describe('handleGatewayProfileRequest', () => {
         credits: 0,
         isDepleted: true,
       },
+    });
+
+    // Inherited parent member or billing_manager has no direct non-billing balance row,
+    // so the endpoint falls back to the organization's own read-only balance rather than 0.
+    mockFindOrganizationMemberBalanceRow.mockResolvedValue(null);
+    const inheritedResponse = await handleGatewayProfileRequest(
+      profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
+    );
+    expect(inheritedResponse.status).toBe(200);
+    await expect(inheritedResponse.json()).resolves.toMatchObject({
+      organization: { id: ORG_A, name: 'Acme Corp' },
+      balance: { credits: 37.5, isDepleted: false },
     });
   });
 
@@ -320,6 +381,22 @@ describe('handleGatewayProfileRequest', () => {
     );
     expect(personalWithOrg.status).toBe(403);
     await expect(personalWithOrg.json()).resolves.toMatchObject({ error: 'org_mismatch' });
+
+    // First-party personal tokens are also strictly pinned to personal scope (no header org selection).
+    mockVerifyGatewayProfileUtsBearer.mockResolvedValue({
+      kind: 'uts',
+      subject: USER_ID,
+      boundOrganizationId: null,
+      interactiveSso: { amr: ['sso'] },
+    });
+    const firstPartyPersonalWithOrg = await handleGatewayProfileRequest(
+      profileRequest({
+        authorization: `Bearer ${UTS_JWT_SAMPLE}`,
+        [ORGANIZATION_ID_HEADER]: ORG_A,
+      })
+    );
+    expect(firstPartyPersonalWithOrg.status).toBe(403);
+    await expect(firstPartyPersonalWithOrg.json()).resolves.toMatchObject({ error: 'org_mismatch' });
   });
 
   test('returns 403 org_mismatch if the bound organization row no longer exists', async () => {
@@ -341,10 +418,10 @@ describe('handleGatewayProfileRequest', () => {
     mockVerifyGatewayProfileUtsBearer.mockResolvedValue({
       kind: 'uts-cimd',
       subject: USER_ID,
-      organizationId: null,
-      interactiveSso: { amr: ['pwd'] },
+      organizationId: ORG_A,
+      interactiveSso: { amr: ['sso'] },
     });
-    mockGetBalanceAndOrgSettings.mockRejectedValue(new Error('replica down'));
+    mockFindOrganizationMemberBalanceRow.mockRejectedValue(new Error('replica down'));
     const response = await handleGatewayProfileRequest(
       profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
     );

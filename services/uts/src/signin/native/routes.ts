@@ -24,7 +24,7 @@ import { attestEmailStart, type AttestationService } from '../../attest/gate';
 import type { UtsConfig } from '../../env';
 import type { GrantsAccess } from '../../grants/store';
 import { classifyFailure } from '../../oauth/errors';
-import { audiencesOfResources, targetMismatch } from '../../oauth/params';
+import { audiencesOfResources, resourceTargetMismatch, targetMismatch } from '../../oauth/params';
 import { jktOfParameter } from '../../oauth/dpop';
 import {
   clientServedIn,
@@ -362,7 +362,11 @@ export function scopeRefusal(
     return refusal('invalid_target', 'the request names too many audiences');
   if (body.resource !== undefined && body.resource.length > 0) {
     const named = audiencesOfResources(body.resource, deps.config.environment);
-    if (named === null || targetMismatch(scopes, named)) {
+    if (
+      named === null ||
+      targetMismatch(scopes, named) ||
+      resourceTargetMismatch(scopes, body.resource, deps.config.environment)
+    ) {
       return refusal(
         'invalid_target',
         'each resource must name a Kilo service that a scope belongs to'

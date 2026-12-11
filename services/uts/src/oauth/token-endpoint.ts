@@ -5,6 +5,7 @@ import {
   UTS_MAX_TOKENS_PER_CALL,
   UTS_REFRESH_TOKEN_TYPE_URN,
   UTS_TOKEN_PATH,
+  endpointScopesOfResource,
   type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -33,7 +34,14 @@ import {
 import { type SignerAccess, accessTokenClaims, tokenResponseBody } from '../token/mint';
 import { type ClientIdentity, type FirstPartyClient, requestClient } from './clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
-import { type Params, audiencesOfResources, parseScopes, readForm, targetMismatch } from './params';
+import {
+  type Params,
+  audiencesOfResources,
+  parseScopes,
+  readForm,
+  resourceTargetMismatch,
+  targetMismatch,
+} from './params';
 import { CodeVerifierSchema, s256Challenge } from './pkce';
 import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
 import { type TokenRefusals, auditTokenRefusal } from './refusals';
@@ -283,8 +291,33 @@ export function tokenSelection(
   let resources: string[] | null = null;
   if (resourceValues.length > 0) {
     resources = audiencesOfResources(resourceValues, deps.config.environment);
-    if (resources === null || (scopes !== null && targetMismatch(scopes, resources))) {
+    if (
+      resources === null ||
+      (scopes !== null &&
+        (targetMismatch(scopes, resources) ||
+          resourceTargetMismatch(scopes, resourceValues, deps.config.environment)))
+    ) {
       return grantError('invalid_target');
+    }
+    // When `scope` is omitted and every resource is a path-specific gateway endpoint, constrain
+    // selection to those endpoints' advertised scopes so an inference-only grant never mints for
+    // `/api/v1/profile` (or vice versa).
+    if (scopes === null) {
+      const endpointLists = resourceValues.map(resource =>
+        endpointScopesOfResource(resource, deps.config.environment)
+      );
+      if (endpointLists.every((list): list is readonly string[] => list !== null)) {
+        const derived = [...new Set(endpointLists.flat())];
+        if (derived.length > UTS_MAX_TOKENS_PER_CALL) return grantError('invalid_scope');
+        if (clientScopeRefusal(derived, client, deps.scopes) !== null) {
+          return oauthError(
+            'invalid_scope',
+            400,
+            'a requested scope is not registered for this client'
+          );
+        }
+        scopes = derived;
+      }
     }
   }
   return { scopes, resources };

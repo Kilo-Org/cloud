@@ -2709,6 +2709,25 @@ describe('CORS on stateless OAuth discovery and machine endpoints', () => {
       formRequest('/token', { grant_type: 'refresh_token' }, { Origin: 'https://app.example.com' })
     );
     expect(tokenErr.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const tokenGet = await fetchMint(new Request(`${config.endpoints.issuer}/token`));
+    expect(tokenGet.status).toBe(405);
+    expect(tokenGet.headers.get('Allow')).toBe('POST, OPTIONS');
+    expect(tokenGet.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const metadataPost = await fetchMint(
+      new Request(`${config.endpoints.issuer}/.well-known/oauth-authorization-server`, {
+        method: 'POST',
+      })
+    );
+    expect(metadataPost.status).toBe(405);
+    expect(metadataPost.headers.get('Allow')).toBe('GET, OPTIONS');
+
+    const unprovisionedPreflight = await fetchMint(
+      new Request(`${config.endpoints.issuer}/token`, { method: 'OPTIONS' }),
+      { ...env, IDENTITY_STORE: undefined }
+    );
+    expect(unprovisionedPreflight.status).toBe(404);
   });
 
   it('never sets CORS headers on cookie-bearing, sign-in, account, or internal endpoints', async () => {

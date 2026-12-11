@@ -49,10 +49,14 @@ const nextConfig = {
     const corsHeaders = [
       { key: 'Access-Control-Allow-Origin', value: '*' },
       { key: 'Access-Control-Allow-Methods', value: 'GET, POST, OPTIONS' },
-      { key: 'Access-Control-Allow-Headers', value: '*, Authorization' },
+      {
+        key: 'Access-Control-Allow-Headers',
+        value: 'Authorization, Content-Type, Accept, X-KiloCode-OrganizationId, *',
+      },
       {
         key: 'Access-Control-Expose-Headers',
-        value: 'Retry-After, WWW-Authenticate, x-should-retry, x-request-id',
+        value:
+          'Retry-After, retry-after-ms, WWW-Authenticate, x-should-retry, x-request-id, request-id, x-kilo-resolved-model',
       },
       { key: 'Access-Control-Max-Age', value: '86400' },
     ];

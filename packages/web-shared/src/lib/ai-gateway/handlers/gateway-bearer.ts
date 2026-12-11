@@ -475,36 +475,19 @@ export async function resolveGatewayProfileAccount(headers: Headers) {
   const bearer = await verifyGatewayProfileUtsBearer(authorization, ipAddress(headers) ?? null);
   if (bearer.kind === 'refused') return refuse(bearer);
 
+  // Resolve the profile organization solely from the signed `org` claim for both third-party and
+  // first-party tokens so a personal token can never select an organization via header.
+  const organizationId =
+    (bearer.kind === 'uts-cimd' ? bearer.organizationId : bearer.boundOrganizationId)?.toLowerCase() ??
+    undefined;
   const requested = requestedOrganizationId(headers);
-  if (bearer.kind === 'uts-cimd') {
-    const organizationId = bearer.organizationId?.toLowerCase();
-    if (requested !== null && requested.toLowerCase() !== organizationId) {
-      return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
-    }
-    return getGatewayUtsAccount(
-      bearer.subject,
-      organizationId,
-      undefined,
-      bearer.interactiveSso === undefined
-        ? undefined
-        : { ...bearer.interactiveSso, tokenOrganizationId: organizationId ?? null }
-    );
-  }
-  const bound = bearer.boundOrganizationId?.toLowerCase();
-  if (bound !== undefined && requested !== null && requested.toLowerCase() !== bound) {
+  if (requested !== null && requested.toLowerCase() !== organizationId) {
     return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
   }
-  return getGatewayUtsAccount(
-    bearer.subject,
-    bound ?? requested?.toLowerCase(),
-    undefined,
-    bearer.interactiveSso === undefined
-      ? undefined
-      : {
-          ...bearer.interactiveSso,
-          ...(bound !== undefined ? { tokenOrganizationId: bound } : {}),
-        }
-  );
+  return getGatewayUtsAccount(bearer.subject, organizationId, undefined, {
+    ...bearer.interactiveSso,
+    tokenOrganizationId: organizationId ?? null,
+  });
 }
 
 export async function refuseVerifiedLegacyGatewayOrganization(organizationId: string | undefined) {

@@ -77,7 +77,13 @@ export const AXIOM_COMMANDS = {
     async run(opts, client, stdout, { readQueryText, writeTabularResult }) {
       const { maxRows, timeoutMs, startTime, endTime } = opts;
       const apl = await readQueryText(opts, USAGE);
-      const body = await client.post('/v1/axiom/apl', { apl, startTime, endTime, maxRows, timeoutMs });
+      const body = await client.post('/v1/axiom/apl', {
+        apl,
+        startTime,
+        endTime,
+        maxRows,
+        timeoutMs,
+      });
       writeTabularResult(body, opts, stdout);
       if (
         body.truncated === true &&

@@ -67,11 +67,7 @@ test('all Sentry operations send only the Sentry token and their own parsed payl
     [['issue', '00032'], 'issues/get', { issueId: '00032' }],
     [['issue', 'WEB-1'], 'issues/get', { shortId: 'WEB-1' }],
     [['issue', '-WEB-1'], 'issues/get', { shortId: '-WEB-1' }],
-    [
-      ['issues', '--query', '-is:resolved'],
-      'issues/list',
-      { query: '-is:resolved' },
-    ],
+    [['issues', '--query', '-is:resolved'], 'issues/list', { query: '-is:resolved' }],
     [
       ['events', '32', '--cursor', '0:7:0', '--limit', '2'],
       'issues/events',

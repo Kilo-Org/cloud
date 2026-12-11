@@ -50,14 +50,10 @@ test('parseCliArgs parses sql, params, formats, and limits', () => {
 });
 
 test('parseCliArgs accepts negative --param values, -p negatives, and SQL starting with a -- comment', () => {
-  assert.deepEqual(
-    parseCliArgs(['sql', 'SELECT $1::int AS n', '--param', '-1']).opts.params,
-    ['-1']
-  );
-  assert.deepEqual(
-    parseCliArgs(['sql', 'SELECT $1::int AS n', '-p', '-1']).opts.params,
-    ['-1']
-  );
+  assert.deepEqual(parseCliArgs(['sql', 'SELECT $1::int AS n', '--param', '-1']).opts.params, [
+    '-1',
+  ]);
+  assert.deepEqual(parseCliArgs(['sql', 'SELECT $1::int AS n', '-p', '-1']).opts.params, ['-1']);
   assert.deepEqual(parseCliArgs(['explain', 'SELECT $1', '--param', '-1']).opts.params, ['-1']);
   assert.deepEqual(parseCliArgs(['explain', 'SELECT $1', '-p', '-1']).opts.params, ['-1']);
   const commented = '-- recent users\nSELECT 1';

@@ -212,6 +212,8 @@ const rotatedBundle: UtsSecrets = {
 };
 const pepper = (id: string, bundle: UtsSecrets = cachedBundle) =>
   delegationPepper(async () => bundle, id);
+/** The feed publish of the personal runtime store: every revoked lease's entries. */
+const runtimePublish = vi.fn<BotRuntime['publish']>().mockResolvedValue('published');
 
 beforeAll(async () => {
   db = await TestDatabase.create();
@@ -318,7 +320,15 @@ async function exchange(
         keys: async () => ({ status: 'found', key }),
         windows: newExchangeWindows(),
         now: () => now * 1000,
-        ...(enabled ? { runtime: { store, pepper: (id: string) => pepper(id, bundle) } } : {}),
+        ...(enabled
+          ? {
+              runtime: {
+                store,
+                pepper: (id: string) => pepper(id, bundle),
+                publish: runtimePublish,
+              },
+            }
+          : {}),
       },
     }
   );
@@ -338,11 +348,12 @@ async function act(
   options: {
     workload?: string;
     time?: number;
-    bundle?: UtsSecrets;
+    publish?: BotRuntime['publish'];
     windows?: ExchangeWindows;
     store?: RuntimeDelegations;
     operation?: 'renew' | 'revoke';
     botRuntime?: BotRuntime;
+    bundle?: typeof cachedBundle;
     disabled?: boolean;
   } = {}
 ) {
@@ -362,7 +373,11 @@ async function act(
           : { status: 'invalid' },
       runtime: options.disabled
         ? undefined
-        : { store: options.store ?? store, pepper: id => pepper(id, options.bundle) },
+        : {
+            store: options.store ?? store,
+            pepper: id => pepper(id, options.bundle),
+            publish: options.publish ?? runtimePublish,
+          },
       ...(options.botRuntime === undefined ? {} : { botRuntime: options.botRuntime }),
       sign,
       now: () => (options.time ?? now + 90) * 1000,
@@ -1045,6 +1060,16 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
       )
     ).rows
   ).toEqual([]);
+  // Only the personal lease the Cloud Agent store held publishes a `runtime_lease` entry; the bot
+  // runtime ids revoked through the same route add none.
+  expect(
+    (
+      await owner.query(
+        `SELECT subject_id FROM uts.revocations WHERE kind = 'runtime_lease' AND subject_id = ANY($1::text[])`,
+        [[ordinary.id, id, botOnlyId, grant, stoppedId, otherEnvId]]
+      )
+    ).rows
+  ).toEqual([{ subject_id: ordinary.id }]);
   await invalidGrant(await register({ jti: stoppedId, sessionId: `workspace_${stoppedId}` }));
   await owner.query('UPDATE uts.bot_runtime_stops SET expires_at = now() WHERE id = $1', [
     stoppedId,
@@ -1568,6 +1593,55 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
 });
 
 describe('Cloud Agent runtime delegation', () => {
+  it('publishes a revoked lease as runtime_lease and republishes it on a repeated revoke', async () => {
+    const { id } = await issue();
+    runtimePublish.mockClear();
+    expect((await act(id, { operation: 'revoke' })).status).toBe(204);
+    const entry = expect.objectContaining({ kind: 'runtime_lease', id });
+    expect(runtimePublish.mock.calls).toEqual([[[entry]]]);
+    const reader = await db.connect('uts_app_a');
+    try {
+      const feed = await readFeedEntries(new IdentityStore(reader), { kind: 'all' });
+      if (feed.status !== 'read') throw new Error(feed.status);
+      const list = RevocationListWireSchema.parse(JSON.parse(serializeList(feed.entries).text));
+      expect(list.revoked_sids).toContain(id);
+    } finally {
+      await reader.end();
+    }
+    const [first] = runtimePublish.mock.calls;
+    runtimePublish.mockClear();
+    expect((await act(id, { operation: 'revoke' })).status).toBe(204);
+    expect(runtimePublish.mock.calls).toEqual([first]);
+    await invalidGrant(await act(id));
+  });
+
+  it('answers 503 when no feed object took the revoked lease, and a retry publishes it', async () => {
+    const { id } = await issue();
+    const unpublished = vi.fn<BotRuntime['publish']>().mockResolvedValue('unpublished');
+    const refused = await act(id, { operation: 'revoke', publish: unpublished });
+    expect(refused.status).toBe(503);
+    expect(unpublished).toHaveBeenCalledWith([
+      expect.objectContaining({ kind: 'runtime_lease', id }),
+    ]);
+    runtimePublish.mockClear();
+    expect((await act(id, { operation: 'revoke' })).status).toBe(204);
+    expect(runtimePublish).toHaveBeenCalledWith([
+      expect.objectContaining({ kind: 'runtime_lease', id }),
+    ]);
+  });
+
+  it('adds no runtime_lease entry for an id the store does not hold', async () => {
+    const id = randomUUID();
+    runtimePublish.mockClear();
+    expect((await act(id, { operation: 'revoke' })).status).toBe(204);
+    expect(runtimePublish).not.toHaveBeenCalled();
+    const rows = await owner.query(
+      `SELECT 1 FROM uts.revocations WHERE kind = 'runtime_lease' AND subject_id = $1`,
+      [id]
+    );
+    expect(rows.rowCount).toBe(0);
+  });
+
   it.each([false, true])(
     'renews after the subject token expires, organization-bound: %s',
     async bound => {

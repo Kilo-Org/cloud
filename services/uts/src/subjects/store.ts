@@ -7,6 +7,7 @@ import {
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
   type CredentialRemovalRequest,
+  type MembershipRemovedRequest,
   type SubjectOperation,
   type UtsEnvironment,
   type WebMirrorImportRequest,
@@ -29,6 +30,7 @@ import {
 import { syncCredentialRemoval } from './credential-removal';
 import { authorityHold, cancelHold } from './hold-store';
 import { syncPrimaryEmail } from './mailbox-sync';
+import { syncMembershipRemoval } from './membership-removal';
 import { freshReadiness } from './readiness-store';
 import { applySubjectOperation } from './revoke-store';
 import { advanceWebInvalidationFloor } from './web-invalidation-floor';
@@ -109,6 +111,8 @@ export type EmailSyncInput = SyncCommon & {
 
 export type CredentialRemovalInput = Caller & { request: CredentialRemovalRequest };
 
+export type MembershipRemovalInput = Caller & { request: MembershipRemovedRequest };
+
 export type SyncRow =
   | {
       outcome: 'applied' | 'already_applied' | 'no_subject';
@@ -144,6 +148,7 @@ export type SubjectStore = {
   ): Promise<MirrorImportRow>;
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
+  syncMembershipRemoval(input: MembershipRemovalInput): Promise<SyncRow>;
   authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
   cancelHold(
     input: Caller & { request: AuthorityHoldCancelRequest }
@@ -359,6 +364,9 @@ export function identityStoreSubjects(
         return result;
       });
     },
+
+    // A membership change moves no account authority Web copies, so it advances no floor.
+    syncMembershipRemoval: input => store.transaction(tx => syncMembershipRemoval(tx, input)),
 
     authorityHold: input => authorityHold(store, input, requireFreshHold),
     cancelHold: input => cancelHold(store, input),

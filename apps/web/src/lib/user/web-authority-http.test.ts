@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -12,6 +12,7 @@ import {
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
+import { UTS_AUTHORITY_SCOPE } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUserAndGoogleAuth } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -96,6 +97,51 @@ function receiverPg(subject: string, query: string) {
     { input: query, encoding: 'utf8', env: { ...process.env, PGPASSWORD: 'uts-local-superuser' } }
   ).trim();
 }
+
+describe('the membership-removed sender', () => {
+  it('posts the removal to the authority path with the authority sync scope', async () => {
+    const operation_id = randomUUID();
+    const subject = randomUUID();
+    const scopes: string[] = [];
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ outcome: 'applied', operation_id }));
+    try {
+      const send = createWebAuthoritySender({
+        issuer: 'http://127.0.0.1:8800',
+        mint: async scope => {
+          scopes.push(scope);
+          return 'synthetic';
+        },
+      });
+      const body = {
+        actor: 'user:owner-1',
+        org_id: randomUUID(),
+        change: 'removed',
+        notify: ['owner-1'],
+      };
+      const row = { kind: 'membership-removed', operation_id, subject, source_version: 4 };
+      await expect(send({ ...row, body, attempts: 1 })).resolves.toEqual({ state: 'done' });
+      expect(scopes).toEqual([UTS_AUTHORITY_SCOPE]);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const [url, init] = fetch.mock.calls[0] ?? [];
+      expect(url).toEqual(new URL('http://127.0.0.1:8800/internal/authority/membership-removed'));
+      expect(JSON.parse(String(init?.body))).toEqual({
+        ...body,
+        subject,
+        operation_id,
+        source_version: 4,
+      });
+      // The body is exact: a key the contract does not name is never delivered.
+      await expect(
+        send({ ...row, body: { ...body, role: 'member' }, attempts: 1 })
+      ).resolves.toEqual({ state: 'dead', reason: 'invalid_event' });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+});
 
 proof('Web primary to local UTS receiver', () => {
   const flag = process.env.UTS_WEB_AUTHORITY_OUTBOX;
@@ -473,5 +519,19 @@ proof('Web primary to local UTS receiver', () => {
       mailbox_move: 'unconfirmed',
       mailbox_action: 'confirm_with_existing_method',
     });
+  });
+
+  it('delivers a membership removal for a subject the receiver does not hold', async () => {
+    const user = await setupUser();
+    await expect(
+      send({
+        kind: 'membership-removed',
+        body: { actor, org_id: randomUUID(), change: 'removed', notify: [] },
+        operation_id: randomUUID(),
+        subject: user.id,
+        source_version: 1,
+        attempts: 1,
+      })
+    ).resolves.toEqual({ state: 'done' });
   });
 });

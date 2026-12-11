@@ -685,7 +685,12 @@ Cloud Agent Next STS token for `uts` with scope `uts:delegation-renew`. Renewal 
 exchange response without a new delegation ID and never extends past the session deadline. A
 missing, expired, ended or ineligible delegation returns `invalid_grant`. On session end, send
 the same body and STS credential to `POST /internal/delegations/revoke`; it returns `204` even
-when the delegation is already gone. Revoke stops further renewal, not tokens already issued.
+when the delegation is already gone. Revoke stops further renewal and writes a `runtime_lease`
+feed entry for the delegation id (20 minutes, in `revoked_sids`) that it publishes before it
+answers; a repeated revoke publishes the live entry again, and a revoke no feed object took
+answers `503`. A verifier refuses a token whose `dlg` claim names a revoked delegation
+(`revoked_session`); UTS accepts the claim on personal Cloud Agent gateway inference tokens but
+does not emit it yet.
 Each operation has a separate per-isolate budget by caller and by delegation. A `429` response
 includes `Retry-After` and identifies which budget was exceeded.
 
@@ -999,9 +1004,16 @@ organization a request names against the subject itself.
   its id and `uts.credential_reference` of the hash, never by its value, its hash or its name.
 - A refused gate writes at most one `ai.kilo.uts.gate.refused` row per grant, or per browser
   session, per minute.
-- `uts.remove_org_member` applies a membership-removed event: it revokes the member's org-bound
-  PATs and grants, flags the bot keys the member created (they stop 7 days later unless an admin
-  keeps them) and gives each owner and admin one notice; a stale event changes nothing.
+- `POST /internal/authority/membership-removed` (scope `uts:authority.sync`, workload `web`)
+  applies Web's membership change for one organization, `{ subject, org_id, change, notify }`.
+  `removed` revokes the member's PATs, first-party and third-party grants, workflow grants,
+  sandbox grants and runtime delegations bound to that organization, and publishes their feed
+  entries; credentials of other organizations and personal ones stay. `removed` and `demoted`
+  both flag the bot keys the member created in that organization (they stop 7 days later unless
+  an admin keeps them), and each account in `notify` UTS holds, other than the member, gets one
+  `bot_key_flagged` notice. UTS keeps no membership state, so nothing is version-compared. A
+  repeat answers `already_applied`, the same `operation_id` with another body answers `400`, and
+  an account UTS does not hold answers `no_subject`.
 - `uts.open_tier_a_gate_pass` opens a tier A pass for the sign-in method and email actions: a
   sign-in within 10 minutes with the account's strongest method, the emailed code (and the code to
   the new address for an email change, which must be another address), and no method added in the
@@ -1583,7 +1595,8 @@ statement wrote.
 - `/internal/accounts/import`: `uts:accounts.import`;
 - `/internal/accounts/check`: `uts:accounts.read`, one `{ app_user_id }` answered `{ exists }` from
   the read replica's `uts_read.accounts` view, never cached and never echoing the id;
-- `/internal/authority/email`: `uts:authority.sync`.
+- `/internal/authority/email`, `/internal/authority/credential-removal` and
+  `/internal/authority/membership-removed`: `uts:authority.sync`.
 
 Production admits the web app on exactly the two identity-import scopes above
 (`uts:accounts.import`, `uts:accounts.read`). This change opens no additional `/internal/` route.

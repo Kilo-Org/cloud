@@ -92,7 +92,11 @@ export async function handleRuntimeDelegation(
     if (delegationWait !== null) return slowDown('delegation', delegationWait);
     const input = { id, actor: caller.workload, environment: deps.config.environment };
     if (operation === 'revoke') {
-      if (runtime !== undefined) await runtime.store.revoke(input);
+      if (runtime !== undefined) {
+        const entries = await runtime.store.revoke(input);
+        if (entries.length !== 0 && (await runtime.publish(entries)) !== 'published')
+          return temporarilyUnavailable();
+      }
       if (deps.botRuntime !== undefined) {
         const revoked = await deps.botRuntime.store.revoke(input);
         if (

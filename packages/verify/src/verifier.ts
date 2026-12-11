@@ -84,6 +84,8 @@ const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   workflow_source: z.uuid().optional(),
   sandbox_grant: z.literal(true).optional(),
   target: z.string().min(1).max(512).optional(),
+  /** The personal runtime delegation (lease) a Cloud Agent gateway token was minted from. */
+  dlg: z.uuid().optional(),
 })
   .refine(
     claims =>
@@ -726,7 +728,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (
       (claims.sid !== undefined && list.revokedSids.has(claims.sid)) ||
       (claims.workflow_root !== undefined && list.revokedSids.has(claims.workflow_root)) ||
-      (claims.workflow_source !== undefined && list.revokedSids.has(claims.workflow_source))
+      (claims.workflow_source !== undefined && list.revokedSids.has(claims.workflow_source)) ||
+      (claims.dlg !== undefined && list.revokedSids.has(claims.dlg))
     ) {
       return failures.invalidToken('revoked_session');
     }

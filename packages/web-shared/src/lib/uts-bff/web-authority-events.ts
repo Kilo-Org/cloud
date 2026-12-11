@@ -1,6 +1,7 @@
 import {
   CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
+  MembershipRemovedRequestSchema,
   SubjectOperationRequestSchema,
   UTS_SUBJECT_OPERATIONS,
   type SubjectOperation,
@@ -28,6 +29,7 @@ export const webAuthorityPayloads = {
   }),
   email: EmailSyncRequestSchema.omit(common),
   'credential-removal': CredentialRemovalRequestSchema.omit(common),
+  'membership-removed': MembershipRemovedRequestSchema.omit(common),
 };
 
 type WebAuthorityKind = keyof typeof webAuthorityPayloads;

@@ -3,6 +3,7 @@ import {
   BotRuntimeClaimFields,
   isPersonalRuntimeControlScope,
   isValidBotRuntimeBinding,
+  isValidRuntimeDelegationClaim,
   isValidSessionIngestRuntimeClaims,
   SessionIngestRootSessionIdSchema,
   UtsEnvironmentSchema,
@@ -89,6 +90,7 @@ export const SignableClaimsSchema = z
     workflow_source: z.uuid().optional(),
     automation_runtime: z.literal(true).optional(),
     target: UtsWorkGrantTargetSchema.optional(),
+    dlg: z.uuid().optional(),
     ...BotRuntimeClaimFields,
   })
   .refine(claims => claims.scope.startsWith(`${claims.aud}:`), 'scope must belong to the audience')
@@ -150,6 +152,10 @@ export const SignableClaimsSchema = z
     );
   }, 'an automation lease requires one bound workspace and requesting worker')
   .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
+  .refine(
+    isValidRuntimeDelegationClaim,
+    'a delegation id belongs to a personal runtime lease token'
+  )
   .refine(
     claims => claims.exp - claims.iat <= UTS_MAX_TOKEN_LIFETIME_SECONDS,
     'lifetime over the UTS maximum'

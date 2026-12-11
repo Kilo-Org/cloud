@@ -70,6 +70,33 @@ const ActorSchema: z.ZodType<Actor> = z.strictObject({
 
 const NumericDateSchema = z.number().int().positive();
 
+/** The claims `isValidRuntimeDelegationClaim` reads. */
+type RuntimeDelegationClaims = {
+  aud: string;
+  scope: string;
+  act?: { sub: string } | undefined;
+  req?: string | undefined;
+  workflow_root?: string | undefined;
+  dlg?: string | undefined;
+};
+
+/**
+ * `dlg` names the personal Cloud Agent runtime delegation (lease) a gateway inference token was
+ * minted from, so the feed's `runtime_lease` entry for that lease refuses the token. Only a
+ * renewable personal delegation carries it: never a bot runtime or workflow lease (`workflow_root`)
+ * or a token with a requesting worker (`req`).
+ */
+export function isValidRuntimeDelegationClaim(claims: RuntimeDelegationClaims): boolean {
+  return (
+    claims.dlg === undefined ||
+    (claims.act?.sub === 'cloud-agent-next' &&
+      claims.aud === 'kilo-gateway' &&
+      claims.scope === 'kilo-gateway:inference' &&
+      claims.req === undefined &&
+      claims.workflow_root === undefined)
+  );
+}
+
 /**
  * The claims of a UTS access token, exactly (design 5.3, RFC 9068): `iss exp aud sub client_id iat
  * jti scope org act req target sid auth_time amr env bot_user root_session_id`, one audience and
@@ -127,6 +154,8 @@ export const UtsAccessTokenClaimsSchema = z
     workflow_source: z.uuid().optional(),
     automation_runtime: z.literal(true).optional(),
     target: UtsWorkGrantTargetSchema.optional(),
+    /** The personal runtime delegation the token came from (`isValidRuntimeDelegationClaim`). */
+    dlg: z.uuid().optional(),
     ...BotRuntimeClaimFields,
   })
   .refine(
@@ -160,6 +189,10 @@ export const UtsAccessTokenClaimsSchema = z
     claims =>
       (claims.scope === 'sts:secret-crud.approve') === (claims.decision_binding !== undefined),
     'a decision binding belongs exactly to the secret-crud approve scope'
+  )
+  .refine(
+    isValidRuntimeDelegationClaim,
+    'a delegation id belongs to a personal runtime lease token'
   );
 export type UtsAccessTokenClaims = z.infer<typeof UtsAccessTokenClaimsSchema>;
 

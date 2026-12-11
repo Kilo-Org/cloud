@@ -93,12 +93,22 @@ function audit(
   });
 }
 
-async function revokePats(
+/**
+ * Which of the subject's credentials a revocation reaches: only those an email-proven gate pass
+ * created (`proof`), only those bound to one organization (`orgId`), or every one.
+ */
+type CredentialScope = { proof?: 'email'; orgId?: string };
+
+/** When a bot key flagged now stops, unless an admin keeps it: 7 days, as UTC ISO text. */
+export const botKeyStopsAt = sql<string>`to_char((now() + interval '168 hours') AT TIME ZONE 'UTC',
+  'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
+
+export async function revokePats(
   tx: UtsDb,
   subject: string,
   reason: Reason,
   environment?: string,
-  proofScope?: 'email'
+  { proof, orgId }: CredentialScope = {}
 ) {
   const p = personalAccessTokens;
   const ended = await tx
@@ -108,7 +118,8 @@ async function revokePats(
       and(
         eq(p.accountId, subject),
         eq(p.status, 'active'),
-        proofScope === 'email' ? emailProvenPass(p.gatePassId) : undefined
+        orgId === undefined ? undefined : eq(p.orgId, orgId),
+        proof === 'email' ? emailProvenPass(p.gatePassId) : undefined
       )
     )
     .returning({ id: p.id, hash: p.tokenHash });
@@ -129,19 +140,24 @@ async function revokePats(
         activityId: 4,
         outcome: 'success',
         actor: { kind: 'system', id: 'uts' },
-        attributes: { patId: id, patRef: base64url(hash).slice(0, 8), reason },
+        attributes: {
+          patId: id,
+          patRef: base64url(hash).slice(0, 8),
+          reason,
+          ...(orgId === undefined ? {} : { org: orgId }),
+        },
       });
     }
   }
   return ended.length;
 }
 
-async function flagBotKeys(
+export async function flagBotKeys(
   tx: UtsDb,
   subject: string,
   environment: string,
   reason: string,
-  proofScope?: 'email'
+  { proof, orgId }: CredentialScope = {}
 ) {
   const keys = orgBotKeys;
   const flagged = await tx
@@ -151,16 +167,15 @@ async function flagBotKeys(
       and(
         eq(keys.createdBy, subject),
         eq(keys.status, 'active'),
-        proofScope === 'email' ? emailProvenPass(keys.gatePassId) : undefined
+        orgId === undefined ? undefined : eq(keys.orgId, orgId),
+        proof === 'email' ? emailProvenPass(keys.gatePassId) : undefined
       )
     )
     .returning({ id: keys.id, org: keys.orgId, tokenHash: keys.tokenHash });
   if (!flagged.length) return 0;
   const {
     rows: [{ stops_at: stopsAt }],
-  } = await tx.execute<{ stops_at: string }>(sql`
-    SELECT to_char((now() + interval '168 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS stops_at
-  `);
+  } = await tx.execute<{ stops_at: string }>(sql`SELECT ${botKeyStopsAt} AS stops_at`);
   for (const { id, org, tokenHash } of flagged) {
     await writeAuditEvent(tx, {
       environment,
@@ -220,8 +235,8 @@ async function revokeEmailConsents(tx: UtsDb, subject: string) {
 export async function revokeEmailCredentials(tx: UtsDb, subject: string, environment: string) {
   const reason = 'scim_mailbox_move';
   return {
-    revokedEmailPats: await revokePats(tx, subject, reason, environment, 'email'),
-    flaggedEmailBotKeys: await flagBotKeys(tx, subject, environment, reason, 'email'),
+    revokedEmailPats: await revokePats(tx, subject, reason, environment, { proof: 'email' }),
+    flaggedEmailBotKeys: await flagBotKeys(tx, subject, environment, reason, { proof: 'email' }),
     revokedEmailCiTrustPolicies: await revokeCiTrustPolicies(tx, subject, 'email'),
     revokedEmailConsents: await revokeEmailConsents(tx, subject),
   };

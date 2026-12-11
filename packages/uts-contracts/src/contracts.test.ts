@@ -52,7 +52,9 @@ import {
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
   AccountImportRequestSchema,
+  AuthorityKindSchema,
   aaguidOrNull,
+  MembershipRemovedRequestSchema,
   reasonAllowed,
   SsoDomainSchema,
   SubjectOperationRequestSchema,
@@ -60,6 +62,8 @@ import {
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_SUBJECT_OPERATIONS,
 } from './subjects';
+import { AuthorityHoldPrepareSchema } from './authority-holds';
+import { UtsAccessTokenClaimsSchema } from './token';
 import {
   decodeBase64Url,
   encodeBase64Url,
@@ -1086,6 +1090,94 @@ describe('subject operation contracts', () => {
       '.example.com',
     ]) {
       expect(SsoDomainSchema.safeParse(domain).success, domain).toBe(false);
+    }
+  });
+});
+
+describe('the membership-removed authority sync', () => {
+  const request = {
+    operation_id: '00000000-0000-4000-8000-000000000002',
+    actor: 'user:owner-1',
+    source_version: 3,
+    subject: 'oauth/google:1',
+    org_id: '11111111-1111-4111-8111-111111111111',
+    change: 'removed',
+    notify: ['oauth/google:2'],
+  };
+
+  it('is an authority kind whose body names one org, its change and who to notify', () => {
+    expect(AuthorityKindSchema.safeParse('membership-removed').success).toBe(true);
+    expect(MembershipRemovedRequestSchema.safeParse(request).success).toBe(true);
+    expect(
+      MembershipRemovedRequestSchema.safeParse({ ...request, change: 'demoted', notify: [] })
+        .success
+    ).toBe(true);
+  });
+
+  it('refuses an extra key, another change, a non-UUID org and more than 64 notified accounts', () => {
+    expect(MembershipRemovedRequestSchema.safeParse({ ...request, role: 'admin' }).success).toBe(
+      false
+    );
+    expect(MembershipRemovedRequestSchema.safeParse({ ...request, change: 'added' }).success).toBe(
+      false
+    );
+    expect(MembershipRemovedRequestSchema.safeParse({ ...request, org_id: 'org-1' }).success).toBe(
+      false
+    );
+    const notify = Array.from({ length: 65 }, (_, index) => `oauth/google:${index}`);
+    expect(MembershipRemovedRequestSchema.safeParse({ ...request, notify }).success).toBe(false);
+    expect(
+      MembershipRemovedRequestSchema.safeParse({ ...request, notify: notify.slice(0, 64) }).success
+    ).toBe(true);
+  });
+
+  it('can be a held effect', () => {
+    const prepare = {
+      intent_id: '22222222-2222-4222-8222-222222222222',
+      subject: request.subject,
+      predecessor_version: 2,
+      mutation_digest: 'a'.repeat(64),
+      effects: [{ kind: 'membership-removed', body: request }],
+    };
+    expect(AuthorityHoldPrepareSchema.safeParse(prepare).success).toBe(true);
+    expect(
+      AuthorityHoldPrepareSchema.safeParse({
+        ...prepare,
+        effects: [{ kind: 'membership-removed', body: { ...request, extra: 1 } }],
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('the runtime delegation claim (dlg)', () => {
+  const lease = {
+    iss: 'http://localhost:8800',
+    aud: 'kilo-gateway',
+    scope: 'kilo-gateway:inference',
+    sub: 'owner-1',
+    client_id: 'kilo-extension',
+    act: { sub: 'cloud-agent-next' },
+    sid: '0f1e2d3c-4b5a-4968-8776-655443322110',
+    jti: '9f1e2d3c-4b5a-4968-8776-655443322110',
+    dlg: '1f1e2d3c-4b5a-4968-8776-655443322110',
+    iat: 1_800_000_000,
+    exp: 1_800_000_300,
+    env: 'development',
+  };
+
+  it('admits a delegation id on a personal Cloud Agent gateway inference token', () => {
+    expect(UtsAccessTokenClaimsSchema.safeParse(lease).success).toBe(true);
+  });
+
+  it('refuses a delegation id on any other token or that is not a UUID', () => {
+    for (const overrides of [
+      { act: { sub: 'kilo-mcp' } },
+      { act: undefined },
+      { aud: 'kilo-api', scope: 'kilo-api:cloud-agent.sessions.write' },
+      { req: 'cloud-agent-next' },
+      { dlg: 'lease-1' },
+    ]) {
+      expect(UtsAccessTokenClaimsSchema.safeParse({ ...lease, ...overrides }).success).toBe(false);
     }
   });
 });

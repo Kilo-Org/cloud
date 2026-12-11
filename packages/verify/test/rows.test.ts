@@ -653,6 +653,24 @@ describe('row 10: revocation for UTS tokens; STS tokens skip the feed', () => {
       expected: invalid('revoked_session'),
     },
     {
+      name: 'a token whose runtime delegation (dlg) is revoked is refused',
+      setup: h => {
+        h.feed.list.revokedSids = new Set(['5f0c9a52-8a9e-4c4b-9d0e-2f6f3b1a7c11']);
+      },
+      token: h => sign(h.uts, utsClaims({ dlg: '5f0c9a52-8a9e-4c4b-9d0e-2f6f3b1a7c11' })),
+      route: uts,
+      expected: invalid('revoked_session'),
+    },
+    {
+      name: 'a token whose runtime delegation (dlg) is live is accepted',
+      setup: h => {
+        h.feed.list.revokedSids = new Set(['0b8d7f6e-1c2a-4e3b-8f9a-6d5c4b3a2f10']);
+      },
+      token: h => sign(h.uts, utsClaims({ dlg: '5f0c9a52-8a9e-4c4b-9d0e-2f6f3b1a7c11' })),
+      route: uts,
+      expected: OK,
+    },
+    {
       name: 'a revoked kid is refused even with a cached key',
       setup: h => {
         h.feed.list.revokedKids = new Set([h.uts.kid]);

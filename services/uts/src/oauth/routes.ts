@@ -370,6 +370,7 @@ export function oauthService(
               runtime: {
                 store: runtimeDelegations(binding.connectionString, ctx, ports),
                 pepper: (id: string) => delegationPepper(secrets, id),
+                publish,
               },
             },
       secretDeps: () => {

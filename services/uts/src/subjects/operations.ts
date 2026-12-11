@@ -11,6 +11,7 @@ import {
   type AuthorityKind,
   CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
+  MembershipRemovedRequestSchema,
   type SubjectOperation,
   SubjectOperationRequestSchema,
   type SubjectOperationResult,
@@ -239,6 +240,13 @@ async function syncOf(
       if (!parsed.success) return null;
       const request = parsed.data;
       const row = await deps.subjects(store => store.syncCredentialRemoval({ ...caller, request }));
+      return { operationId: request.operation_id, row };
+    }
+    case 'membership-removed': {
+      const parsed = MembershipRemovedRequestSchema.safeParse(body);
+      if (!parsed.success) return null;
+      const request = parsed.data;
+      const row = await deps.subjects(store => store.syncMembershipRemoval({ ...caller, request }));
       return { operationId: request.operation_id, row };
     }
     case 'email':

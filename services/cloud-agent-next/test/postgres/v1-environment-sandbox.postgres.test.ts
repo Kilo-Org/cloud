@@ -140,12 +140,14 @@ const app = new Hono<HonoContext>();
 registerV1Routes(app);
 const ctx = { waitUntil() {}, passThroughOnException() {}, props: {} };
 
-function http(method: string, path: string, body?: unknown) {
+function http(method: string, path: string, body?: unknown, key?: string) {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (key !== undefined) headers['idempotency-key'] = key;
   return app.request(
     `https://example.test${path}`,
     {
       method,
-      headers: { 'content-type': 'application/json' },
+      headers,
       body: typeof body === 'string' ? body : JSON.stringify(body),
     },
     env,
@@ -154,6 +156,7 @@ function http(method: string, path: string, body?: unknown) {
 }
 
 let defaultBranchAnswer: { status: number; branch?: string } = { status: 200, branch: 'trunk' };
+let branchLookupUrls: string[] = [];
 const originalFetch = globalThis.fetch;
 
 async function insertEnvironment(input: {
@@ -272,9 +275,15 @@ beforeAll(async () => {
     const url = new URL(
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     );
-    if (url.hostname !== 'api.github.com' && url.hostname !== 'gitlab.com') {
+    if (
+      url.hostname !== 'api.github.com' &&
+      url.hostname !== 'gitlab.com' &&
+      url.hostname !== 'gitlab.example.com' &&
+      url.hostname !== 'example.com'
+    ) {
       throw new Error(`Unexpected outbound request ${url.toString()}`);
     }
+    branchLookupUrls.push(url.toString());
     return defaultBranchAnswer.status === 200
       ? Response.json({ default_branch: defaultBranchAnswer.branch ?? 'trunk' })
       : new Response('unavailable', { status: defaultBranchAnswer.status });
@@ -296,6 +305,7 @@ beforeEach(async () => {
   readSummary.mockReset();
   vi.mocked(resolvePlacement).mockResolvedValue(managed);
   defaultBranchAnswer = { status: 200, branch: 'trunk' };
+  branchLookupUrls = [];
 });
 
 afterAll(async () => {
@@ -480,6 +490,47 @@ it('labels each member platform and includes a self-hosted root host in egress',
       branch: 'release',
     },
   ]);
+});
+
+it('resumes a mixed-platform environment create from the adopted placement', async () => {
+  const gitlabCloneUrl = 'https://gitlab.example.com/group/api';
+  const environmentId = await insertEnvironment({
+    repositories: [
+      { platform: 'github', repoFullName: 'acme/web' },
+      { platform: 'gitlab', repoFullName: 'group/api', gitlabCloneUrl },
+    ],
+  });
+  establishFromWorkspace.mockRejectedValueOnce(
+    new Error('Workspace authority temporarily unavailable')
+  );
+  const request = () => http('POST', '/v1/sandboxes', { environmentId }, 'mixed-adopt');
+  expect((await request()).status).toBeGreaterThanOrEqual(500);
+
+  const retried = await request();
+  expect(retried.status, await retried.clone().text()).toBe(201);
+  expect(await retried.json()).toMatchObject({
+    repositories: [
+      { platform: 'github', fullName: 'acme/web' },
+      { platform: 'gitlab', fullName: 'group/api' },
+    ],
+  });
+});
+
+it('reads the default branch from a prefixed GitLab instance', async () => {
+  const gitlabCloneUrl = 'https://example.com/gitlab/acme/widgets';
+  const environmentId = await insertEnvironment({
+    repositories: [{ platform: 'gitlab', repoFullName: 'acme/widgets', gitlabCloneUrl }],
+  });
+  getGitLabToken.mockResolvedValueOnce({
+    success: true,
+    token: 'fixture-git-value',
+    instanceUrl: 'https://example.com/gitlab',
+    glabIsOAuth2: false,
+  });
+
+  const response = await http('POST', '/v1/sandboxes', { environmentId });
+  expect(response.status, await response.clone().text()).toBe(201);
+  expect(branchLookupUrls).toContain('https://example.com/gitlab/api/v4/projects/acme%2Fwidgets');
 });
 
 it('refuses a GitLab token minted for another instance than the clone URL', async () => {

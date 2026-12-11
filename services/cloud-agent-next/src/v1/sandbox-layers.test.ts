@@ -165,7 +165,7 @@ function deps(overrides: Partial<SandboxLayerDeps> = {}): SandboxLayerDeps {
         ? {}
         : { networkSecrets: args.environment.networkSecrets }),
     }),
-    resolveGitCredential: async () => 'git-token',
+    resolveGitCredential: async () => ({ token: 'git-token' }),
     resolveDefaultBranch: async () => 'trunk',
     decryptSecrets: async () => ({ SERVICE_TOKEN: 'decrypted' }),
     ...overrides,
@@ -215,9 +215,9 @@ describe('one environment-backed sandbox', () => {
   });
 
   it('keeps every repository of a multi-repository environment under /workspace', async () => {
-    const resolveGitCredential = vi.fn(
-      async (repository: { fullName: string }) => `token-for-${repository.fullName}`
-    );
+    const resolveGitCredential = vi.fn(async (repository: { fullName: string }) => ({
+      token: `token-for-${repository.fullName}`,
+    }));
     const layers = await resolveSandboxLayers(
       deps({
         loadEnvironment: async () => multiRepositoryEnvironment(),
@@ -316,9 +316,9 @@ describe('one environment-backed sandbox', () => {
         },
       ],
     };
-    const resolveGitCredential = vi.fn(async (repository: { platform: string }) =>
-      repository.platform === 'gitlab' ? 'gitlab-token' : 'github-token'
-    );
+    const resolveGitCredential = vi.fn(async (repository: { platform: string }) => ({
+      token: repository.platform === 'gitlab' ? 'gitlab-token' : 'github-token',
+    }));
     const layers = await resolveSandboxLayers(
       deps({ loadEnvironment: async () => environment, resolveGitCredential }),
       { worktreeId: WORKTREE_ID, environmentId: ENVIRONMENT_ID }

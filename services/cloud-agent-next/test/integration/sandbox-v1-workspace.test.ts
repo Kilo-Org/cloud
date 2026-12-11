@@ -1353,7 +1353,7 @@ describe('sandbox v1 workspace spec', () => {
         binding: { kind: 'cloudflare-containers' as const },
       }),
       mergeProfile: async () => ({ resolvedProfileId: profileId, envVars: { PROFILE_VAR: 'x' } }),
-      resolveGitCredential: async () => 'git-token',
+      resolveGitCredential: async () => ({ token: 'git-token' }),
       resolveDefaultBranch: async () => 'trunk',
       decryptSecrets: async () => ({}),
     });

@@ -218,6 +218,7 @@ function rootsHarness(
     logs,
     gitCalls,
     cloneCredentialRecords,
+    credentialFile,
     setups,
     repos,
     stamps,
@@ -563,6 +564,21 @@ describe('preparing a route with several git roots', () => {
       { url: API_URL, body: expect.stringContaining('password=launch-token') },
       { url: WEB_URL, body: expect.stringContaining('password=web-token') },
     ]);
+  });
+
+  it('keeps the launch record when only the offered credential carries the token', async () => {
+    const harness = rootsHarness();
+    const spec = rootSpec({ git: { url: API_URL, platform: 'github' } });
+    await harness.manager.prepare(spec, {
+      sessionId: spec.sessionId,
+      git: { token: 'offered-token', platform: 'github' },
+      gitCredentials: [],
+      kilo: { token: 'kilo-token' },
+    });
+
+    // The wire spec has no token; the restore after preparation must still keep
+    // the token the offered credential supplied for the launch root.
+    expect(await fs.readFile(harness.credentialFile, 'utf8')).toContain('password=offered-token');
   });
 
   it('gives all roots one clone budget, so a slow second clone times out within it', async () => {

@@ -365,6 +365,72 @@ describe('starting a pinned environment or profile workspace', () => {
     });
   });
 
+  it('rebuilds a mixed-platform environment with each member platform', async () => {
+    const mixedEnvironment = {
+      environmentId,
+      owner: { type: 'user' as const, id: 'user-1' },
+      configurationRevision: 1,
+      repositories: [
+        {
+          identity: { platform: 'github' as const, repoFullName: 'acme/web' },
+          repoFullName: 'acme/web',
+          leaf: 'web',
+          branch: 'main',
+        },
+        {
+          identity: {
+            platform: 'gitlab' as const,
+            cloneUrl: 'https://gitlab.example.com/acme/api',
+          },
+          repoFullName: 'acme/api',
+          leaf: 'api',
+          branch: 'main',
+        },
+      ],
+    };
+    const spec: WorkspaceSpecRecord['spec'] = {
+      ...pinnedSpec(),
+      repositories: [
+        { fullName: 'acme/web', branch: 'main' },
+        { fullName: 'acme/api', branch: 'main' },
+      ],
+      environment: mixedEnvironment,
+    };
+    vi.mocked(resolveSandboxLayers).mockResolvedValue({
+      ...layers(),
+      environment: mixedEnvironment,
+      repositories: spec.repositories.map(repository => ({
+        fullName: repository.fullName,
+        branch: repository.branch ?? 'main',
+      })),
+    });
+    const wake = vi
+      .fn()
+      .mockResolvedValueOnce({
+        generation: '',
+        preparing: false,
+        error: { code: 'layers_required', message: 'Needs its layers', retryable: true },
+      })
+      .mockResolvedValueOnce({ generation: 'generation-4', preparing: true });
+
+    await expect(startSandbox(managedEnv, auth, startHandle(spec, wake))).resolves.toEqual({
+      generation: 'generation-4',
+      status: 'starting',
+    });
+
+    // Each repository keeps its pinned member platform; using the launch
+    // platform for all of them would refuse the GitLab member.
+    expect(resolveSandboxLayers).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        repositories: [
+          { platform: 'github', fullName: 'acme/web', branch: 'main' },
+          { platform: 'gitlab', fullName: 'acme/api', branch: 'main' },
+        ],
+      })
+    );
+  });
+
   it('keeps the existing wake path for a plain sandbox', async () => {
     const wake = vi.fn(async () => ({ generation: 'generation-2', preparing: true }));
     const plain = pinnedSpec({ mode: 'repository', environmentId: null });

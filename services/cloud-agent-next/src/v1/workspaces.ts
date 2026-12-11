@@ -8,6 +8,7 @@ import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { getPgDb } from '../db/pg.js';
 import { mergeExplicitProfileConfiguration } from '@kilocode/cloud-agent-profile';
 import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
+import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import {
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
@@ -37,8 +38,10 @@ import {
   sizeOf,
 } from './admission.js';
 import type {
+  SandboxGitCredential,
   SandboxLayerDeps,
   SandboxLayers,
+  SandboxRepositoryInput,
   SandboxRepositoryRequest,
 } from './sandbox-layers.js';
 import {
@@ -527,7 +530,7 @@ export async function createSandbox(
           ...(spec.environmentId === null ? {} : { environmentId: spec.environmentId }),
           ...(spec.profileId === null ? {} : { profileId: spec.profileId }),
           repositories: spec.repositories.map(repository => ({
-            platform: adoptedRepositoryPlatform(spec, prior?.gitUrl ?? null),
+            platform: adoptedRepositoryPlatform(spec, repository, prior?.gitUrl ?? null),
             fullName: repository.fullName,
             ...(repository.branch === undefined ? {} : { branch: repository.branch }),
           })),
@@ -552,16 +555,25 @@ export async function createSandbox(
 }
 
 /**
- * The platform of a workspace's repository when a repeat create must resolve it
- * again. The environment records it; otherwise the recorded Git URL does.
+ * The platform of one pinned repository when a repeat create or a fresh-disk
+ * wake must resolve its layers again. The environment records each member's own
+ * platform; a repository without an environment falls back to the launch URL.
  */
 function adoptedRepositoryPlatform(
   spec: WorkspaceSpecPayload,
+  repository: { fullName: string },
   gitUrl: string | null
-): 'github' | 'gitlab' {
-  const identity = spec.environment?.repository;
-  if (identity !== undefined) {
-    return identity.platform === 'github' ? 'github' : 'gitlab';
+): SandboxRepositoryInput['platform'] {
+  const environment = spec.environment;
+  if (environment !== null) {
+    if (environment.repositories !== undefined) {
+      const member = environment.repositories.find(
+        candidate => candidate.repoFullName.toLowerCase() === repository.fullName.toLowerCase()
+      );
+      if (member !== undefined) return member.identity.platform;
+    } else if (environment.repository !== undefined) {
+      return environment.repository.platform;
+    }
   }
   if (gitUrl === null) return 'github';
   try {
@@ -618,12 +630,14 @@ const DEFAULT_BRANCH_TIMEOUT_MS = 5_000;
  * that does not parse refuses the lookup: a credential must never be sent to a
  * fallback origin it was not minted for.
  */
-function gitlabApiUrl(repository: { fullName: string; cloneUrl?: string | null }): string {
+function gitlabApiUrl(
+  repository: { fullName: string; cloneUrl?: string | null },
+  instanceUrl: string | undefined
+): string {
   const cloneUrl = repository.cloneUrl ?? repositoryUrl('gitlab', repository.fullName);
-  const parsed = URL.parse(cloneUrl);
-  if (parsed === null) throw invalid('invalid_repository', 'The GitLab repository URL is invalid');
-  const path = parsed.pathname.replace(/^\/+/, '').replace(/\.git$/, '');
-  return `${parsed.origin}/api/v4/projects/${encodeURIComponent(path)}`;
+  const parsed = parseGitLabCloneUrl(cloneUrl, instanceUrl);
+  if (!parsed.success) throw invalid('invalid_repository', 'The GitLab repository URL is invalid');
+  return `${parsed.instanceOrigin}/api/v4/projects/${encodeURIComponent(parsed.projectPath)}`;
 }
 
 /**
@@ -632,7 +646,7 @@ function gitlabApiUrl(repository: { fullName: string; cloneUrl?: string | null }
  */
 async function repositoryDefaultBranch(
   repository: SandboxRepositoryRequest,
-  credential: string
+  credential: SandboxGitCredential
 ): Promise<string> {
   if (repository.platform === 'bitbucket') {
     throw invalid(
@@ -643,12 +657,12 @@ async function repositoryDefaultBranch(
   const github = repository.platform === 'github';
   const url = github
     ? `https://api.github.com/repos/${repository.fullName}`
-    : gitlabApiUrl(repository);
+    : gitlabApiUrl(repository, credential.instanceUrl);
   let response: Response;
   try {
     response = await fetch(url, {
       headers: {
-        authorization: `Bearer ${credential}`,
+        authorization: `Bearer ${credential.token}`,
         accept: github ? 'application/vnd.github+json' : 'application/json',
         ...(github ? { 'x-github-api-version': '2022-11-28' } : {}),
       },
@@ -692,7 +706,7 @@ async function gitCredential(
   env: Env,
   auth: V1Auth,
   repository: SandboxRepositoryRequest
-): Promise<string> {
+): Promise<SandboxGitCredential> {
   if (repository.platform === 'bitbucket') {
     throw invalid(
       'unsupported_repository_platform',
@@ -706,7 +720,7 @@ async function gitCredential(
         userId: auth.principal.userId,
         ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
       });
-      if (result.success) return result.token;
+      if (result.success) return { token: result.token };
       throw forbidden(
         'repository_not_authorized',
         'Connect the repository integration for this account before creating the sandbox'
@@ -722,12 +736,18 @@ async function gitCredential(
       // The token service may return the connection's instance even when it was
       // asked for another repository URL. Refuse a clone URL that is not on the
       // token's instance instead of sending an instance credential elsewhere.
-      if (!parseGitLabCloneUrl(cloneUrl, token.instanceUrl).success)
+      if (!parseGitLabCloneUrl(cloneUrl, token.instanceUrl).success) {
+        logControlDiagnostic(
+          'cloud_agent_sandbox_v1_git_credential_refused',
+          { reason: 'gitlab_instance_mismatch' },
+          'warn'
+        );
         throw forbidden(
           'repository_not_authorized',
           'The repository is not on the connected GitLab instance'
         );
-      return token.token;
+      }
+      return { token: token.token, instanceUrl: token.instanceUrl };
     }
     throw forbidden(
       'repository_not_authorized',
@@ -901,14 +921,14 @@ export async function startSandbox(
       sessionId !== undefined &&
       (repository?.platform === 'github' || repository?.platform === 'gitlab')
     ) {
-      const token = await gitCredential(env, auth, {
+      const credential = await gitCredential(env, auth, {
         platform: repository.platform,
         fullName: repository.fullName,
       });
       result = await handle.control.wakeWorkspaceSandbox({
         credentials: {
           sessionId: workspaceAnchorSessionIdSchema.parse(sessionId),
-          git: { token, platform: repository.platform },
+          git: { token: credential.token, platform: repository.platform },
         },
       });
     }
@@ -941,7 +961,7 @@ async function rebuiltWake(
       ...(pinnedSpec.environmentId == null ? {} : { environmentId: pinnedSpec.environmentId }),
       ...(pinnedSpec.profileId == null ? {} : { profileId: pinnedSpec.profileId }),
       repositories: pinnedSpec.repositories.map(repository => ({
-        platform: adoptedRepositoryPlatform(pinnedSpec, handle.row.gitUrl),
+        platform: adoptedRepositoryPlatform(pinnedSpec, repository, handle.row.gitUrl),
         fullName: repository.fullName,
         ...(repository.branch === undefined ? {} : { branch: repository.branch }),
       })),

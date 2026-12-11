@@ -53,6 +53,7 @@ import {
   type MergeProfileConfigurationResult,
 } from '@kilocode/cloud-agent-profile';
 import { environmentOwner, loadChatEnvironment } from './sandbox-layers.js';
+import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 
 type SessionStub = ReturnType<typeof getSandboxSessionStub>;
 
@@ -60,6 +61,11 @@ type SessionStub = ReturnType<typeof getSandboxSessionStub>;
 function assertChatProfileBundle(profile: SessionProfileBundle | undefined): void {
   if (profile === undefined) return;
   if (!SessionProfileBundleSchema.safeParse(profile).success) {
+    logControlDiagnostic(
+      'cloud_agent_sandbox_v1_chat_refused',
+      { reason: 'invalid_profile' },
+      'warn'
+    );
     throw invalid('chat_not_created', 'The chat session was refused', {
       reason: 'invalid_profile',
     });

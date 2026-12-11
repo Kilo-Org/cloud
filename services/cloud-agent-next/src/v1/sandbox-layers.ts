@@ -65,9 +65,18 @@ export type SandboxLayerDeps = {
   loadEnvironment(environmentId: string): Promise<SandboxEnvironment | null>;
   resolvePlacement(input: { provider?: V1Provider; size?: V1Size }): Promise<V1ResolvedPlacement>;
   mergeProfile(args: MergeProfileConfigurationArgs): Promise<MergeProfileConfigurationResult>;
-  resolveGitCredential(repository: SandboxRepositoryRequest): Promise<string>;
-  resolveDefaultBranch(repository: SandboxRepositoryRequest, credential: string): Promise<string>;
+  resolveGitCredential(repository: SandboxRepositoryRequest): Promise<SandboxGitCredential>;
+  resolveDefaultBranch(
+    repository: SandboxRepositoryRequest,
+    credential: SandboxGitCredential
+  ): Promise<string>;
   decryptSecrets(encrypted: Record<string, unknown>): Promise<Record<string, string>>;
+};
+
+/** The Git token of one repository and, for GitLab, the instance that minted it. */
+export type SandboxGitCredential = {
+  token: string;
+  instanceUrl?: string;
 };
 
 export type SandboxLayerInput = {
@@ -283,14 +292,14 @@ async function resolveRepositories(
       cloneUrl: source.cloneUrl,
       ...(source.branch === undefined ? {} : { branch: source.branch }),
     };
-    const credential = await deps.resolveGitCredential(request);
-    const branch = source.branch ?? (await deps.resolveDefaultBranch(request, credential));
+    const resolvedCredential = await deps.resolveGitCredential(request);
+    const branch = source.branch ?? (await deps.resolveDefaultBranch(request, resolvedCredential));
     resolved.push({
       platform,
       fullName: source.fullName,
       cloneUrl: cloneUrlOf({ platform, fullName: source.fullName, cloneUrl: source.cloneUrl }),
       branch,
-      credential,
+      credential: resolvedCredential.token,
     });
   }
   return resolved;

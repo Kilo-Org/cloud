@@ -1216,7 +1216,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       env: Record<string, string>;
       runSetup: RunSetupCommand;
       runGit: (args: string[], options?: ProcessOptions) => Promise<ExecResult>;
-    }
+    },
+    /** The launch credential offered with this prepare, when the spec carries none. */
+    offeredGit?: ControlPlaneSessionCredentialsPayload['git']
   ): Promise<{
     outcome: ControlPlaneWorkspaceOutcome;
     deferredStamps: Array<{ directory: string; commit: string; workspacePrepared?: false }> | null;
@@ -1272,11 +1274,18 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     // record, and every stage that ends preparation restores this set.
     const writeHostCredentialRecords = async (): Promise<void> => {
       if (!spec.git) return;
+      // The wire spec may strip the launch token; the offered credential is the
+      // same fallback `aliasForRoot` uses for the launch root.
+      const launchGit = spec.git;
       try {
         await writeGitCredentialRecords({
           home,
           credentials: hostCredentialEntries(
-            { url: spec.git.url, token: spec.git.token, platform: spec.git.platform },
+            {
+              url: launchGit.url,
+              token: launchGit.token ?? offeredGit?.token,
+              platform: launchGit.platform ?? offeredGit?.platform,
+            },
             additionalGit
           ),
         });
@@ -2005,7 +2014,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
               return false;
             }
           },
-          preparedRoots
+          preparedRoots,
+          deps.emit,
+          spec.kilo?.scopeId,
+          undefined,
+          credentials?.git
         );
         workspace = preparedWorkspace.outcome;
         workspaceCommandFailures = preparedWorkspace.commandFailures;
@@ -2331,7 +2344,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
                 throw sandboxIsolationError();
               }
             },
-          }
+          },
+          credentials?.git
         );
         if (routeSpec.workspaceSnapshot !== undefined) {
           for (const root of roots) {

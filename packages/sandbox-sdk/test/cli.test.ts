@@ -19,6 +19,7 @@ import {
   me,
   mock,
   output,
+  processId,
   sandbox,
   sandboxPath,
   startFrame,
@@ -96,7 +97,12 @@ void test('cleanup commands use the supplied ID even when metadata reads are ref
     { args: ['rm', 'sandbox-1'], method: 'DELETE', path: sandboxPath, result: lifecycle },
     { args: ['chat', 'interrupt', 'chat-1'], method: 'POST', path: `${chatPath}/interrupt` },
     { args: ['chat', 'stop', 'chat-1'], method: 'POST', path: `${chatPath}/stop` },
-    { args: ['chat', 'rm', 'chat-1'], method: 'DELETE', path: chatPath },
+    {
+      args: ['chat', 'rm', 'chat-1'],
+      method: 'DELETE',
+      path: chatPath,
+      result: { deleted: true, cleanup: 'complete' },
+    },
     {
       args: ['chat', 'interactions', 'reject', 'chat-1', 'question-1'],
       method: 'POST',
@@ -108,7 +114,7 @@ void test('cleanup commands use the supplied ID even when metadata reads are ref
     await t.test(args.join(' '), async () => {
       const { fetch, calls } = mock(call => {
         if (call.method === 'GET') return fail(403, 'access_denied', undefined, false);
-        return Response.json(result, { status: body === '' ? 202 : 200 });
+        return Response.json(result, { status: path.startsWith(sandboxPath) ? 202 : 200 });
       });
       const command = cli(fetch);
       assert.equal(await command.run([...args, '--json']), 0, command.stderr.join(''));
@@ -138,7 +144,7 @@ void test('human exec separates output streams and propagates the command exit c
   assert.equal(await machine.run(['exec', 'sandbox-1', '--json', '--', 'echo', 'hello']), 0);
   assert.equal(machine.stderr.join(''), '');
   assert.deepEqual(JSON.parse(machine.stdout.join('')), {
-    pid: 'process-1',
+    pid: processId,
     exitCode: 7,
     signal: null,
     stdout: 'hello\n',
@@ -222,7 +228,13 @@ void test('device login stores one private grant and refreshes separate use and 
       }
       if (call.url.pathname === '/v1/me') return Response.json(me);
       if (call.url.pathname === '/v1/environments/environment-1/builds/build-1/logs')
-        return Response.json({ items: [] });
+        return Response.json({
+          buildId: '00000000-0000-4000-8000-000000000020',
+          lines: [],
+          nextCursor: 0,
+          truncated: false,
+          complete: true,
+        });
       return fail(400, 'unexpected');
     });
     const env = { XDG_CONFIG_HOME: home, KILO_SANDBOX_ISSUER: uts };

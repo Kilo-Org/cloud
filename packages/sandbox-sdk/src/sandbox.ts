@@ -7,13 +7,13 @@ import { pollInterval, validateInput, within, type Transport } from './transport
 import {
   input,
   wire,
+  type ChangeScope,
   type ExecOptions,
   type PageQuery,
   type PreviewInput,
   type RequestOptions,
   type SandboxInfo,
   type SpawnOptions,
-  type StartSandboxInput,
   type UpdateSandboxInput,
   type WaitOptions,
 } from './types.js';
@@ -59,8 +59,7 @@ export function sandboxHandle(transport: Transport, initial: SandboxInfo) {
       );
       return info;
     },
-    start: (body: StartSandboxInput & RequestOptions = {}) =>
-      within(body, op => readiness.start(op, body)),
+    start: (options: RequestOptions = {}) => within(options, op => readiness.start(op)),
     waitReady(options: WaitOptions = {}) {
       return within(options, op =>
         readiness.wait(op, pollInterval(options.pollIntervalMs), 'wake-if-stopped')
@@ -78,11 +77,15 @@ export function sandboxHandle(transport: Transport, initial: SandboxInfo) {
     changes(options: RequestOptions = {}) {
       return within(options, op => transport.json(op, routes.changes, wire.changes, { params }));
     },
-    changeFile(path: string, revision: string, options: RequestOptions = {}) {
+    changeFile(
+      path: string,
+      revision: number,
+      options: RequestOptions & { scope?: ChangeScope } = {}
+    ) {
       return within(options, async op => {
         const response = await transport.request(op, routes.changeFile, {
           params,
-          query: { path, revision },
+          query: { path, revision, scope: options.scope },
           accept: 'application/octet-stream',
         });
         return new Uint8Array(await op.run(() => response.arrayBuffer()));

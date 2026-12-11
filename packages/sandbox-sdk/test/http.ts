@@ -5,7 +5,8 @@ export const sandboxId = 'sandbox-1';
 export const sandboxPath = '/v1/sandboxes/sandbox-1';
 export const chatId = 'chat-1';
 export const chatPath = '/v1/chats/chat-1';
-export const processPath = `${sandboxPath}/processes/process-1`;
+export const processId = '00000000-0000-4000-8000-000000000002';
+export const processPath = `${sandboxPath}/processes/${processId}`;
 
 export const sandbox: SandboxInfo = {
   id: sandboxId,
@@ -16,6 +17,9 @@ export const sandbox: SandboxInfo = {
   workspaceMode: 'blank',
   repositories: [],
   label: null,
+  environmentId: null,
+  profileId: null,
+  errorCode: null,
   idleTimeoutSeconds: 300,
   createdAt: null,
   updatedAt: null,
@@ -35,13 +39,12 @@ export const me = {
   sandboxApiEnabled: true,
 };
 export const lifecycle = {
-  operationId: 'operation-1',
+  operationId: '00000000-0000-4000-8000-000000000001',
   generation: 'generation-1',
   status: 'starting',
-  retryAfterSeconds: 0,
 };
 export const processInfo = {
-  pid: 'process-1',
+  pid: processId,
   status: 'exited',
   exitCode: 7,
   signal: null,
@@ -74,7 +77,7 @@ export function fail(
         code,
         message: 'Mock refusal',
         retryable,
-        details,
+        details: details ?? null,
       },
     },
     { status, headers: { 'retry-after': '0' } }
@@ -156,5 +159,5 @@ export function output(seq: number, text: string, target = 'stdout') {
   return { type: 'output', ...chunk(seq, text, target) };
 }
 
-export const startFrame = { type: 'start', pid: 'process-1' };
+export const startFrame = { type: 'start', pid: processId };
 export const exitFrame = { type: 'exit', exitCode: 7 };

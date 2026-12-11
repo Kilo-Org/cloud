@@ -337,7 +337,7 @@ export function createTransport(options: ClientOptions) {
   return { request, json };
 }
 
-export async function readJson<Schema extends z.ZodType>(
+async function readJson<Schema extends z.ZodType>(
   op: Operation,
   response: Response,
   schema: Schema

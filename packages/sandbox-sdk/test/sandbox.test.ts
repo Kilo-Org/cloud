@@ -10,6 +10,7 @@ import {
   mock,
   output,
   exitFrame,
+  processId,
   sandbox,
   sandboxId,
   sandboxPath,
@@ -86,6 +87,18 @@ void test('503 startup replays buffered streamed file uploads and never sends an
   assert.ok(puts.every(call => call.headers.get('content-type') === 'application/octet-stream'));
 });
 
+void test('file lists retain fractional modification timestamps', async () => {
+  const listing = {
+    entries: [{ name: 'file.txt', path: '/file.txt', type: 'file', size: 5, mtimeMs: 1234.5 }],
+    nextCursor: null,
+  };
+  const { client } = mock(call =>
+    Response.json(call.url.pathname === `${sandboxPath}/files/list` ? listing : sandbox)
+  );
+  const box = await client.sandboxes.get(sandboxId);
+  assert.deepEqual(await box.files.list(), listing);
+});
+
 void test('an unknown outcome for an append, signal or interaction reply never repeats the mutation', async () => {
   const { client, calls } = mock(call => {
     if (call.url.pathname === sandboxPath) return Response.json(sandbox);
@@ -96,7 +109,7 @@ void test('an unknown outcome for an append, signal or interaction reply never r
   const session = await client.chats.get('chat-1');
   for (const action of [
     () => box.files.write('file.txt', 'hello', { fileMode: 'append' }),
-    () => box.processes.signal('process-1'),
+    () => box.processes.signal(processId),
     () => session.interactions.reply('question-1', { answers: [['yes']] }),
   ]) {
     await assert.rejects(action, { code: 'network_error', retryable: true });
@@ -236,7 +249,7 @@ void test('scope resolver selects read, use and config and adds organization on 
       if (call.url.pathname === sandboxPath) return Response.json(sandbox);
       if (call.url.pathname.endsWith('/files')) return new Response('file contents');
       if (call.url.pathname === '/v1/profiles')
-        return Response.json({ id: 'profile-1', name: 'Test profile' });
+        return Response.json({ id: '00000000-0000-4000-8000-000000000003' });
       return fail(400, 'unexpected', undefined, false);
     },
     { organizationId: 'org-1', token: scope => Promise.resolve(`fixture-${scope}`) }
@@ -255,10 +268,16 @@ void test('scope resolver selects read, use and config and adds organization on 
 });
 
 void test('resolver can prefer a config credential on endpoints shared by multiple scopes', async () => {
-  const { client, calls } = mock(() => Response.json({ items: [] }), {
-    scope: sandboxScopes.config,
-    token: scope => scope,
-  });
+  const { client, calls } = mock(
+    call =>
+      Response.json(
+        call.url.pathname === '/v1/sandboxes' ? { items: [], nextCursor: null } : { items: [] }
+      ),
+    {
+      scope: sandboxScopes.config,
+      token: scope => scope,
+    }
+  );
   await client.environments.list();
   await client.sandboxes.list();
   assert.deepEqual(
@@ -284,4 +303,33 @@ void test('default API origin is public and an environment override can include 
     else process.env.KILO_SANDBOX_URL = old;
   }
   assert.deepEqual(urls, ['https://api.kilo.ai/v1/me', 'http://127.0.0.1:1234/v1/me']);
+});
+
+void test('start sends no body and change reads send the file revision and scope', async () => {
+  const { client, calls } = mock(call => {
+    if (call.url.pathname === sandboxPath) return Response.json(sandbox);
+    if (call.url.pathname.endsWith('/start')) return Response.json(lifecycle, { status: 202 });
+    if (call.url.pathname.endsWith('/changes')) {
+      return Response.json({
+        revision: 2,
+        files: [{ path: 'src/fixture.ts', scope: 'against-base-branch', revision: 1 }],
+        truncated: false,
+      });
+    }
+    return new Response('content');
+  });
+  const box = await client.sandboxes.get(sandboxId);
+  assert.deepEqual(await box.start(), lifecycle);
+  const file = (await box.changes()).files[0];
+  assert.ok(file);
+  assert.equal(
+    new TextDecoder().decode(await box.changeFile(file.path, file.revision, { scope: file.scope })),
+    'content'
+  );
+  assert.equal(calls[1]?.body, '');
+  assert.deepEqual(Object.fromEntries(calls[3]?.url.searchParams ?? []), {
+    path: 'src/fixture.ts',
+    revision: '1',
+    scope: 'against-base-branch',
+  });
 });

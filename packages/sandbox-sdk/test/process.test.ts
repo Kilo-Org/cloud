@@ -7,6 +7,7 @@ import {
   fail,
   mock,
   output,
+  processId,
   processInfo,
   processPath,
   sandbox,
@@ -16,13 +17,16 @@ import {
   stream,
 } from './http.js';
 
-void test('exec streams UTF-8 output and resumes from the first missing sequence without duplicates', async () => {
+void test('exec resumes split UTF-8 after both the stream and the first recovery response disconnect', async () => {
   const first = { ...output(0, ''), data: Buffer.from([0xe2, 0x82]).toString('base64') };
   const last = { ...output(1, ''), data: Buffer.from([0xac]).toString('base64') };
   const steps = [
     Response.json(sandbox),
     stream([startFrame, first], true),
-    stream([{ type: 'heartbeat' }, first, last, output(2, 'error', 'stderr'), exitFrame]),
+    droppedJson(200),
+    Response.json({ chunks: [first, last, chunk(2, 'error', 'stderr')] }),
+    Response.json(processInfo),
+    Response.json({ chunks: [] }),
   ];
   const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
   const box = await client.sandboxes.get(sandboxId);
@@ -38,7 +42,7 @@ void test('exec streams UTF-8 output and resumes from the first missing sequence
     ['stderr', 'error'],
   ]);
   assert.deepEqual(result, {
-    pid: 'process-1',
+    pid: processId,
     exitCode: 7,
     signal: null,
     timedOut: false,
@@ -51,8 +55,14 @@ void test('exec streams UTF-8 output and resumes from the first missing sequence
   assert.ok(calls[1]?.headers.get('idempotency-key'));
   assert.equal(calls[1]?.headers.get('accept'), 'application/x-ndjson');
   assert.equal(calls[2]?.url.pathname, `${processPath}/output`);
-  assert.equal(calls[2]?.url.searchParams.get('from'), '1');
-  assert.equal(calls[1]?.signal, calls[2]?.signal);
+  assert.equal(calls[3]?.url.pathname, `${processPath}/output`);
+  assert.deepEqual(
+    calls
+      .filter(call => call.url.pathname.endsWith('/output'))
+      .map(call => call.url.searchParams.get('from')),
+    ['1', '1', '3']
+  );
+  assert.ok(calls.slice(1).every(call => call.signal === calls[1]?.signal));
 });
 
 void test('an HTTP 200 without exit recovers via JSON output and confirmed terminal process status', async () => {
@@ -80,9 +90,13 @@ void test('an HTTP 200 without exit recovers via JSON output and confirmed termi
 });
 
 void test('repeated HTTP 200 output without an exit frame fails at the deadline', async () => {
-  const { client } = mock(call =>
-    call.url.pathname === sandboxPath ? Response.json(sandbox) : stream([startFrame])
-  );
+  const { client } = mock(call => {
+    if (call.url.pathname === sandboxPath) return Response.json(sandbox);
+    if (call.url.pathname === `${sandboxPath}/exec`) return stream([startFrame]);
+    if (call.url.pathname === processPath)
+      return Response.json({ ...processInfo, status: 'running', exitCode: null, endedAt: null });
+    return Response.json({ chunks: [] });
+  });
   const box = await client.sandboxes.get(sandboxId);
   await assert.rejects(box.exec(['test'], { timeoutMs: 60, pollIntervalMs: 5 }), {
     code: 'deadline_exceeded',
@@ -133,11 +147,11 @@ void test('process creation preserves a generated key across wake and an ambiguo
     if (call.method === 'GET') return Response.json(sandbox);
     if (++posts === 1) return fail(503, 'sandbox_starting', { dispatched: false });
     if (posts === 2) throw new TypeError('Connection closed');
-    return Response.json({ pid: 'process-1', status: 'running' }, { status: 201 });
+    return Response.json({ pid: processId, status: 'running', replayed: false }, { status: 201 });
   });
   const box = await client.sandboxes.get(sandboxId);
   const process = await box.spawn(['test'], { detached: true });
-  assert.equal(process.pid, 'process-1');
+  assert.equal(process.pid, processId);
   const requests = calls.filter(call => call.method === 'POST');
   const keys = requests.map(call => call.headers.get('idempotency-key'));
   assert.equal(keys.length, 3);
@@ -147,7 +161,7 @@ void test('process creation preserves a generated key across wake and an ambiguo
 });
 
 void test('process creation replays the same request after the response body disconnects', async () => {
-  const created = { pid: 'process-1', status: 'running' };
+  const created = { pid: processId, status: 'running', replayed: false };
   const steps = [Response.json(sandbox), droppedJson(201), Response.json(created, { status: 201 })];
   const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
   const box = await client.sandboxes.get(sandboxId);
@@ -179,7 +193,7 @@ void test('a write without an idempotency key does not retry a response body dis
     call.method === 'GET' ? Response.json(sandbox) : droppedJson(200)
   );
   const box = await client.sandboxes.get(sandboxId);
-  await assert.rejects(box.processes.signal('process-1', 'TERM'), { code: 'network_error' });
+  await assert.rejects(box.processes.signal(processId, 'TERM'), { code: 'network_error' });
   assert.equal(calls.length, 2);
   assert.equal(calls[1]?.headers.get('idempotency-key'), null);
 });
@@ -187,7 +201,7 @@ void test('a write without an idempotency key does not retry a response body dis
 void test('a process handle waits for exit, retrieves output, and can send a signal', async () => {
   const steps = [
     Response.json(sandbox),
-    Response.json({ pid: 'process-1', status: 'running' }, { status: 201 }),
+    Response.json({ pid: processId, status: 'running', replayed: false }, { status: 201 }),
     Response.json({ ...processInfo, status: 'running', exitCode: null, endedAt: null }),
     Response.json(processInfo),
     Response.json({ chunks: [chunk(3, 'ok')] }),

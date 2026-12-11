@@ -1,12 +1,6 @@
 import { routes } from './endpoints.js';
-import {
-  SandboxError,
-  isWakeRefusal,
-  validateInput,
-  type Operation,
-  type Transport,
-} from './transport.js';
-import { input, sandboxScopes, wire, type SandboxInfo, type StartSandboxInput } from './types.js';
+import { SandboxError, isWakeRefusal, type Operation, type Transport } from './transport.js';
+import { sandboxScopes, wire, type SandboxInfo } from './types.js';
 
 export function sandboxReadiness(
   transport: Transport,
@@ -21,11 +15,9 @@ export function sandboxReadiness(
     return info;
   }
 
-  function start(op: Operation, body: StartSandboxInput) {
-    const json = body.freshDisk === undefined ? undefined : validateInput(input.start, body);
+  function start(op: Operation) {
     return transport.json(op, routes.start, wire.lifecycle, {
       params,
-      json,
       acceptsDeferred: true,
     });
   }
@@ -63,7 +55,7 @@ export function sandboxReadiness(
             'sandbox_not_ready'
           );
         }
-        await start(op, {});
+        await start(op);
         wakeIssued = true;
       }
       await op.sleep(interval);

@@ -29,10 +29,7 @@ export const flags = {
   size: { type: 'string' },
   repo: { type: 'string' },
   branch: { type: 'string' },
-  environment: { type: 'string' },
-  profile: { type: 'string' },
   label: { type: 'string' },
-  'fresh-disk': { type: 'boolean' },
   wait: { type: 'boolean' },
   cwd: { type: 'string' },
   'timeout-seconds': { type: 'string' },
@@ -41,6 +38,7 @@ export const flags = {
   'file-mode': { type: 'string' },
   path: { type: 'string' },
   revision: { type: 'string' },
+  'change-scope': { type: 'string' },
   model: { type: 'string' },
   agent: { type: 'string' },
   effort: { type: 'string' },
@@ -142,8 +140,6 @@ async function createSandbox(context: CommandContext) {
       ? {
           provider: str(values, 'provider'),
           size: str(values, 'size'),
-          environmentId: str(values, 'environment'),
-          profileId: str(values, 'profile'),
           label: str(values, 'label'),
           repositories:
             repository === undefined
@@ -266,20 +262,9 @@ export const commands = {
     },
   },
   create: {
-    usage:
-      'create [--provider PROVIDER] [--size SIZE] [--repo OWNER/NAME | --environment ID] [--input FILE]',
+    usage: 'create [--provider PROVIDER] [--size SIZE] [--repo OWNER/NAME] [--input FILE]',
     argc: 0,
-    flags: [
-      'input',
-      'provider',
-      'size',
-      'repo',
-      'branch',
-      'environment',
-      'profile',
-      'label',
-      ...writeFlag,
-    ],
+    flags: ['input', 'provider', 'size', 'repo', 'branch', 'label', ...writeFlag],
     async run(context) {
       return { value: await createSandbox(context) };
     },
@@ -300,16 +285,13 @@ export const commands = {
     },
   },
   start: {
-    usage: 'start SANDBOX [--fresh-disk] [--wait]',
+    usage: 'start SANDBOX [--wait]',
     argc: 1,
-    flags: ['fresh-disk', 'wait'],
+    flags: ['wait'],
     async run(context) {
       const { values, request } = context;
       const sandbox = await getSandbox(context);
-      const started = await sandbox.start({
-        ...request,
-        freshDisk: values['fresh-disk'] === true ? true : undefined,
-      });
+      const started = await sandbox.start(request);
       return { value: values.wait ? await sandbox.waitReady(request) : started };
     },
   },
@@ -409,17 +391,20 @@ export const commands = {
     },
   },
   changes: {
-    usage: 'changes SANDBOX [--path PATH --revision REVISION]',
+    usage: 'changes SANDBOX [--path PATH --revision REVISION [--change-scope SCOPE]]',
     argc: 1,
-    flags: ['path', 'revision'],
+    flags: ['path', 'revision', 'change-scope'],
     async run(context) {
       const path = str(context.values, 'path');
-      const revision = str(context.values, 'revision');
+      const revision = integer(context.values, 'revision');
+      const scope = str(context.values, 'change-scope');
+      if (scope !== undefined && scope !== 'uncommitted' && scope !== 'against-base-branch')
+        usageError('Invalid --change-scope.');
       const sandbox = await getSandbox(context);
-      if (path === undefined && revision === undefined)
+      if (path === undefined && revision === undefined && scope === undefined)
         return { value: await sandbox.changes(context.request) };
       if (!path || !revision) usageError('--path and --revision must be used together.');
-      const bytes = await sandbox.changeFile(path, revision, context.request);
+      const bytes = await sandbox.changeFile(path, revision, { ...context.request, scope });
       if (context.values.json)
         return {
           value: {
@@ -434,25 +419,28 @@ export const commands = {
     },
   },
   'chat new': {
-    usage: 'chat new SANDBOX PROMPT [--model MODEL]',
+    usage: 'chat new SANDBOX PROMPT --model MODEL',
     argc: 2,
     flags: messageFlags,
     async run(context) {
       const { chat, initialTurn } = await (
         await getSandbox(context)
       ).chats.create(message(context), idempotent(context));
-      return { value: { chat: chat.info, ...(initialTurn === undefined ? {} : { initialTurn }) } };
+      return { value: { chat: chat.info, initialTurn } };
     },
   },
   'chat ls': {
-    usage: 'chat ls [SANDBOX]',
+    usage: 'chat ls [SANDBOX | --limit N]',
     argc: [0, 1],
-    flags: pagingFlags,
+    flags: ['limit'],
     async run(context) {
+      const limit = integer(context.values, 'limit');
+      if (context.args.length && limit !== undefined)
+        usageError('--limit is for the global chat list.');
       return {
         value: context.args.length
-          ? await (await getSandbox(context)).chats.list(page(context))
-          : await context.client.chats.list(page(context)),
+          ? await (await getSandbox(context)).chats.list(context.request)
+          : await context.client.chats.list({ ...context.request, limit }),
       };
     },
   },
@@ -464,7 +452,7 @@ export const commands = {
     },
   },
   'chat send': {
-    usage: 'chat send CHAT PROMPT [--model MODEL]',
+    usage: 'chat send CHAT PROMPT --model MODEL',
     argc: 2,
     flags: messageFlags,
     async run(context) {
@@ -540,8 +528,11 @@ export const commands = {
   'chat rm': {
     usage: 'chat rm CHAT',
     argc: 1,
-    async run({ client, args, request }) {
-      return { value: await client.chats.delete(operand(args), request) };
+    flags: writeFlag,
+    async run(context) {
+      return {
+        value: await context.client.chats.delete(operand(context.args), idempotent(context)),
+      };
     },
   },
   'chat interactions ls': {
@@ -576,9 +567,8 @@ export const commands = {
   'envs ls': {
     usage: 'envs ls',
     argc: 0,
-    flags: pagingFlags,
-    async run(context) {
-      return { value: await context.client.environments.list(page(context)) };
+    async run({ client, request }) {
+      return { value: await client.environments.list(request) };
     },
   },
   'envs get': {
@@ -619,8 +609,7 @@ export const commands = {
     usage: 'envs rm ENVIRONMENT',
     argc: 1,
     async run({ client, args, request }) {
-      await client.environments.delete(operand(args), request);
-      return { value: { deleted: true } };
+      return { value: await client.environments.delete(operand(args), request) };
     },
   },
   'envs build': {
@@ -628,7 +617,7 @@ export const commands = {
     argc: 1,
     flags: ['revision', ...writeFlag],
     async run(context) {
-      const revision = integer(context.values, 'revision', 0);
+      const revision = integer(context.values, 'revision');
       if (revision === undefined) usageError('--revision is required.');
       return {
         value: await context.client.environments.build(
@@ -640,10 +629,16 @@ export const commands = {
     },
   },
   'envs build-status': {
-    usage: 'envs build-status ENVIRONMENT',
-    argc: 1,
+    usage: 'envs build-status ENVIRONMENT [BUILD]',
+    argc: [1, 2],
     async run({ client, args, request }) {
-      return { value: await client.environments.buildStatus(operand(args), request) };
+      const environment = operand(args);
+      const build = args[1];
+      return {
+        value: build
+          ? await client.environments.getBuild(environment, build, request)
+          : await client.environments.buildStatus(environment, request),
+      };
     },
   },
   'envs build-logs': {
@@ -655,7 +650,11 @@ export const commands = {
         value: await context.client.environments.buildLogs(
           operand(context.args),
           operand(context.args, 1),
-          page(context)
+          {
+            ...context.request,
+            cursor: integer(context.values, 'cursor', 0),
+            limit: integer(context.values, 'limit'),
+          }
         ),
       };
     },
@@ -664,16 +663,16 @@ export const commands = {
     usage: 'envs cancel-build ENVIRONMENT BUILD',
     argc: 2,
     async run({ client, args, request }) {
-      const value = await client.environments.cancelBuild(operand(args), operand(args, 1), request);
-      return { value: value ?? { accepted: true } };
+      return {
+        value: await client.environments.cancelBuild(operand(args), operand(args, 1), request),
+      };
     },
   },
   'profiles ls': {
     usage: 'profiles ls',
     argc: 0,
-    flags: pagingFlags,
-    async run(context) {
-      return { value: await context.client.profiles.list(page(context)) };
+    async run({ client, request }) {
+      return { value: await client.profiles.list(request) };
     },
   },
   'profiles get': {
@@ -714,8 +713,7 @@ export const commands = {
     usage: 'profiles rm PROFILE',
     argc: 1,
     async run({ client, args, request }) {
-      await client.profiles.delete(operand(args), request);
-      return { value: { deleted: true } };
+      return { value: await client.profiles.delete(operand(args), request) };
     },
   },
 } satisfies Record<string, Command>;

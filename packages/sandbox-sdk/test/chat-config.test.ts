@@ -19,7 +19,7 @@ void test('chat and message creation replay with one key per intent', async () =
     null,
     Response.json({ chat, initialTurn: { messageId: 'message-1' } }, { status: 201 }),
     fail(409, 'idempotency_in_progress'),
-    Response.json({ messageId: 'message-2', delivery: 'queued' }, { status: 202 }),
+    Response.json({ messageId: 'message-2', delivery: 'queued' }, { status: 200 }),
   ];
   const { client, calls } = mock(() => {
     const step = steps.shift();
@@ -55,7 +55,7 @@ void test('chat creation replays a disconnected success response with the same k
   const steps = [Response.json(sandbox), droppedJson(201), Response.json(created, { status: 201 })];
   const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
   const box = await client.sandboxes.get(sandboxId);
-  const result = await box.chats.create({ prompt: 'Hello' });
+  const result = await box.chats.create({ prompt: 'Hello', model: 'test/model' });
   assert.deepEqual(result.chat.info, chat);
   assert.deepEqual(result.initialTurn, created.initialTurn);
   const [, initial, replay] = calls;
@@ -68,10 +68,10 @@ void test('chat creation replays a disconnected success response with the same k
 
 void test('chat send replays a disconnected accepted response with the same key', async () => {
   const sent = { messageId: 'message-1', delivery: 'queued' };
-  const steps = [Response.json(chat), droppedJson(202), Response.json(sent, { status: 202 })];
+  const steps = [Response.json(chat), droppedJson(200), Response.json(sent, { status: 200 })];
   const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
   const session = await client.chats.get(chat.id);
-  assert.deepEqual(await session.send('Hello'), sent);
+  assert.deepEqual(await session.send('Hello', { model: 'test/model' }), sent);
   const [, initial, replay] = calls;
   assert.equal(calls.length, 3);
   assert.ok(initial?.headers.get('idempotency-key'));
@@ -80,6 +80,8 @@ void test('chat send replays a disconnected accepted response with the same key'
   assert.equal(replay?.signal, initial.signal);
 });
 
+const event = (type: string) => ({ entityId: 'message-1', type, timestamp: '1', data: {} });
+
 void test('chat long-poll follows opaque cursors and drains backlog without waiting', async () => {
   const { client, calls } = mock(call => {
     if (call.url.pathname === chatPath) return Response.json(chat);
@@ -87,7 +89,7 @@ void test('chat long-poll follows opaque cursors and drains backlog without wait
     switch (cursor) {
       case 'saved/+':
         return Response.json({
-          items: [{ type: 'one' }],
+          items: [event('one')],
           cursor: 'next',
           hasMore: true,
           chatStatus: 'running',
@@ -96,7 +98,7 @@ void test('chat long-poll follows opaque cursors and drains backlog without wait
         return Response.json({ items: [], cursor: 'final', hasMore: false, chatStatus: 'running' });
       default:
         return Response.json({
-          items: [{ type: 'two' }],
+          items: [event('two')],
           cursor: 'done',
           hasMore: false,
           chatStatus: 'idle',
@@ -107,7 +109,7 @@ void test('chat long-poll follows opaque cursors and drains backlog without wait
   const seen = [];
   for await (const item of session.events({ cursor: 'saved/+', follow: true, limit: 2 }))
     seen.push(item);
-  assert.deepEqual(seen, [{ type: 'one' }, { type: 'two' }]);
+  assert.deepEqual(seen, [event('one'), event('two')]);
   assert.deepEqual(
     calls.slice(1).map(call => call.url.searchParams.get('cursor')),
     ['saved/+', 'next', 'final']
@@ -128,7 +130,7 @@ void test('an expired chat cursor returns a typed error with the replacement cur
       call.url.pathname === chatPath
         ? chat
         : {
-            items: [{ type: 'reset' }],
+            items: [event('reset')],
             cursor: 'fresh',
             cursorExpired: true,
             hasMore: false,
@@ -155,8 +157,12 @@ void test('waiting for a turn, fetching digest/tool output, and handling interac
     Response.json(turn('queued')),
     Response.json(turn('running')),
     Response.json(turn()),
-    Response.json({ text: 'See part/assistant-1/part-1' }),
-    Response.json({ content: 'output', truncated: false }),
+    Response.json({
+      messageId: 'message-1',
+      text: 'See part/assistant-1/part-1',
+      truncated: false,
+    }),
+    Response.json({ content: 'output', truncated: false, totalBytes: 6 }),
     Response.json({ items: [interaction] }),
     Response.json({ replied: true }),
     Response.json({ rejected: true }),
@@ -182,50 +188,131 @@ void test('waiting for a turn, fetching digest/tool output, and handling interac
 });
 
 void test('config routes use the config scope only for management and log access', async () => {
-  const value = { id: 'resource-1', name: 'Test configuration' };
-  const build = { buildId: 'build-1', status: 'queued' };
+  const id = '00000000-0000-4000-8000-000000000010';
+  const buildId = '00000000-0000-4000-8000-000000000020';
+  const name = 'Test configuration';
+  const time = '2026-01-01T00:00:00.000Z';
+  const identity = { id, name, createdAt: time, updatedAt: time };
+  const env = {
+    ...identity,
+    repositories: [{ platform: 'github', repoFullName: 'o/r' }],
+    configurationRevision: 1,
+    sandboxAllocation: null,
+  };
+  const profile = { ...identity, description: null, isDefault: false };
+  const build = {
+    buildId,
+    revision: 1,
+    trigger: 'manual',
+    state: 'queued',
+    outcome: null,
+    step: null,
+    failureReason: null,
+    failureDetail: null,
+    sourceCommit: null,
+    sourceBranch: null,
+    setupDurationMs: null,
+    createdAt: 1,
+    finishedAt: null,
+    cleanup: 'not_started',
+    logTruncated: false,
+  };
+  const current = {
+    environmentId: id,
+    supported: true,
+    unsupportedReason: null,
+    configurationRevision: 1,
+    activeBuild: build,
+    latestBuild: build,
+    published: null,
+    automaticBackoff: null,
+    sessionPreparationBudgetMs: 1000,
+  };
+  const success = { success: true };
   const steps = [
-    Response.json({ items: [value], nextCursor: null }),
-    Response.json(value),
-    Response.json(value, { status: 201 }),
-    Response.json(value),
-    Response.json(build, { status: 202 }),
+    Response.json({ items: [{ ...env, plainVarCount: 0, secretCount: 0, commandCount: 0 }] }),
+    Response.json({
+      ...env,
+      plainVars: [],
+      commands: [],
+      startCommands: [],
+      secretKeys: [],
+      egressMode: null,
+      egressAllowlist: null,
+      egressRequiredHosts: [],
+      isDraft: false,
+    }),
+    Response.json({ id }, { status: 201 }),
+    Response.json({ ...success, configurationRevision: 2 }),
+    Response.json({ buildId, status: 'accepted', created: true }, { status: 202 }),
+    Response.json(current),
     Response.json(build),
-    Response.json({ items: [{ text: 'preparing' }], nextCursor: 'next' }),
-    new Response(null, { status: 204 }),
-    new Response(null, { status: 204 }),
-    Response.json({ items: [value] }),
-    Response.json(value),
-    Response.json(value, { status: 201 }),
-    Response.json(value),
-    new Response(null, { status: 204 }),
+    Response.json({
+      buildId,
+      lines: [{ seq: 4, text: 'preparing' }],
+      nextCursor: 5,
+      truncated: false,
+      complete: false,
+    }),
+    Response.json({ status: 'canceled' }),
+    Response.json(success),
+    Response.json({
+      items: [
+        {
+          ...profile,
+          varCount: 0,
+          commandCount: 0,
+          mcpServerCount: 0,
+          skillCount: 0,
+          agentCount: 0,
+          kiloCommandCount: 0,
+          instructionCount: 0,
+        },
+      ],
+    }),
+    Response.json({
+      ...profile,
+      lastUsedAt: null,
+      vars: [],
+      commands: [],
+      mcpServers: [],
+      skills: [],
+      agents: [],
+      kiloCommands: [],
+      instructions: [],
+    }),
+    Response.json({ id }, { status: 201 }),
+    Response.json(success),
+    Response.json(success),
   ];
   const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'), {
     token: scope => scope,
   });
   const { environments, profiles } = client;
-  await environments.list({ limit: 2, cursor: 'saved/+' });
-  await environments.get('resource-1');
-  await environments.create({ name: value.name });
-  await environments.update('resource-1', { name: 'Updated' });
-  assert.equal(
-    (await environments.build('resource-1', { expectedRevision: 0 })).buildId,
-    'build-1'
+  assert.equal((await environments.list()).items[0]?.id, id);
+  assert.equal((await environments.get(id)).name, name);
+  assert.deepEqual(
+    await environments.create({ name, repository: { platform: 'gitlab', projectPath: 'o/r' } }),
+    { id }
   );
-  assert.deepEqual(await environments.buildStatus('resource-1'), build);
   assert.equal(
-    (await environments.buildLogs('resource-1', 'build-1', { cursor: 'last' })).nextCursor,
-    'next'
+    (await environments.update(id, { secrets: [{ key: 'EXAMPLE', delete: true }] }))
+      .configurationRevision,
+    2
   );
-  await environments.cancelBuild('resource-1', 'build-1');
-  await environments.delete('resource-1');
-  await profiles.list();
-  await profiles.get('resource-1');
-  await profiles.create({ name: value.name });
-  await profiles.update('resource-1', { description: null });
-  await profiles.delete('resource-1');
-  const environment = '/v1/environments/resource-1';
-  const profile = '/v1/profiles/resource-1';
+  assert.equal((await environments.build(id, { expectedRevision: 1 })).buildId, buildId);
+  assert.deepEqual(await environments.buildStatus(id), current);
+  assert.deepEqual(await environments.getBuild(id, buildId), build);
+  assert.equal((await environments.buildLogs(id, buildId, { cursor: 4 })).nextCursor, 5);
+  assert.deepEqual(await environments.cancelBuild(id, buildId), { status: 'canceled' });
+  assert.deepEqual(await environments.delete(id), success);
+  assert.equal((await profiles.list()).items[0]?.id, id);
+  assert.equal((await profiles.get(id)).name, name);
+  assert.deepEqual(await profiles.create({ name }), { id });
+  assert.deepEqual(await profiles.update(id, { description: 'Updated' }), success);
+  assert.deepEqual(await profiles.delete(id), success);
+  const environment = `/v1/environments/${id}`;
+  const profilesPath = `/v1/profiles/${id}`;
   assert.deepEqual(
     calls.map(call => `${call.method} ${call.url.pathname}`),
     [
@@ -235,27 +322,27 @@ void test('config routes use the config scope only for management and log access
       `PATCH ${environment}`,
       `POST ${environment}/builds`,
       `GET ${environment}/builds/current`,
-      `GET ${environment}/builds/build-1/logs`,
-      `POST ${environment}/builds/build-1/cancel`,
+      `GET ${environment}/builds/${buildId}`,
+      `GET ${environment}/builds/${buildId}/logs`,
+      `POST ${environment}/builds/${buildId}/cancel`,
       `DELETE ${environment}`,
       'GET /v1/profiles',
-      `GET ${profile}`,
+      `GET ${profilesPath}`,
       'POST /v1/profiles',
-      `PATCH ${profile}`,
-      `DELETE ${profile}`,
+      `PATCH ${profilesPath}`,
+      `DELETE ${profilesPath}`,
     ]
   );
   assert.deepEqual(
+    calls.map(call => call.headers.get('authorization')),
     calls.map(
-      (call, index) =>
-        call.headers.get('authorization') ===
-        `Bearer ${[0, 1, 5, 9, 10].includes(index) ? sandboxScopes.read : sandboxScopes.config}`
-    ),
-    Array.from({ length: 14 }, () => true)
+      (_, i) =>
+        `Bearer ${[0, 1, 5, 6, 10, 11].includes(i) ? sandboxScopes.read : sandboxScopes.config}`
+    )
   );
-  assert.equal(calls[0]?.url.searchParams.get('cursor'), 'saved/+');
-  assert.equal(calls[4]?.body, '{"expectedRevision":0}');
-  assert.equal(calls[6]?.url.searchParams.get('cursor'), 'last');
+  assert.equal(calls[0]?.url.search, '');
+  assert.equal(calls[4]?.body, '{"expectedRevision":1}');
+  assert.equal(calls[7]?.url.searchParams.get('cursor'), '4');
 });
 
 void test('message wake and replay uses the same key and the use scope to check readiness', async () => {
@@ -263,7 +350,7 @@ void test('message wake and replay uses the same key and the use scope to check 
     Response.json(chat),
     fail(503, 'sandbox_starting', { dispatched: false }),
     Response.json(sandbox),
-    Response.json({ messageId: 'message-2', delivery: 'queued' }, { status: 202 }),
+    Response.json({ messageId: 'message-2', delivery: 'queued' }, { status: 200 }),
   ];
   const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'), {
     token: scope => scope,
@@ -283,5 +370,19 @@ void test('message wake and replay uses the same key and the use scope to check 
     calls
       .slice(1)
       .every(call => call.headers.get('authorization') === `Bearer ${sandboxScopes.use}`)
+  );
+});
+
+void test('chat lists have distinct query contracts and both return summary records', async () => {
+  const summary = { id: chat.id, kiloSessionId: chat.kiloSessionId, status: 'idle' };
+  const { client, calls } = mock(call =>
+    Response.json(call.url.pathname === sandboxPath ? sandbox : { items: [summary] })
+  );
+  const box = await client.sandboxes.get(sandboxId);
+  assert.deepEqual(await box.chats.list(), { items: [summary] });
+  assert.deepEqual(await client.chats.list({ limit: 2 }), { items: [summary] });
+  assert.deepEqual(
+    calls.slice(1).map(call => call.url.pathname + call.url.search),
+    [`${sandboxPath}/chats`, '/v1/chats?limit=2']
   );
 });

@@ -19,7 +19,6 @@ import {
   type EventsOptions,
   type InteractionReply,
   type MessageOptions,
-  type PageQuery,
   type RequestOptions,
   type WaitOptions,
   type WriteOptions,
@@ -38,9 +37,13 @@ export function chatCleanup(transport: Transport, chatId: string) {
         transport.json(op, routes.chatStop, wire.action, { params, acceptsDeferred: true })
       );
     },
-    delete(options: RequestOptions = {}) {
+    delete(options: WriteOptions = {}) {
       return within(options, op =>
-        transport.json(op, routes.chatDelete, wire.action, { params, acceptsDeferred: true })
+        transport.json(op, routes.chatDelete, wire.chatDeleted, {
+          params,
+          idempotencyKey: options.idempotencyKey ?? globalThis.crypto.randomUUID(),
+          acceptsDeferred: true,
+        })
       );
     },
     rejectInteraction: (interactionId: string, options: RequestOptions = {}) =>
@@ -68,7 +71,7 @@ export function chatHandle(transport: Transport, initial: ChatInfo) {
       info = await within(options, op => transport.json(op, routes.chat, wire.chat, { params }));
       return info;
     },
-    send(text: string, options: MessageOptions & WriteOptions = {}) {
+    send(text: string, options: MessageOptions & WriteOptions) {
       const json = validateInput(input.message, { ...options, prompt: text });
       const idempotencyKey = options.idempotencyKey ?? globalThis.crypto.randomUUID();
       const readiness = sandboxReadiness(transport, info.sandboxId);
@@ -78,7 +81,6 @@ export function chatHandle(transport: Transport, initial: ChatInfo) {
             params,
             json,
             idempotencyKey,
-            acceptsDeferred: true,
           })
         )
       );
@@ -196,18 +198,12 @@ export function chatCollection(
             idempotencyKey,
           })
         );
-        return {
-          chat: chatHandle(transport, chat),
-          ...(initialTurn === undefined ? {} : { initialTurn }),
-        };
+        return { chat: chatHandle(transport, chat), initialTurn };
       });
     },
-    list(options: RequestOptions & PageQuery = {}) {
+    list(options: RequestOptions = {}) {
       return within(options, op =>
-        transport.json(op, routes.sandboxChats, wire.chats, {
-          params,
-          query: { cursor: options.cursor, limit: options.limit },
-        })
+        transport.json(op, routes.sandboxChats, wire.workspaceChats, { params })
       );
     },
   };

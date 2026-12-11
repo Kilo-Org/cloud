@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { configInput } from './config-types.js';
 
 export const sandboxScopes = {
   read: 'cloud-agent-next:sandboxes.v1.read',
@@ -27,26 +28,29 @@ export type FileWriteQuery = { fileMode?: 'create' | 'overwrite' | 'append'; mod
 export type EventQuery = PageQuery & { wait?: number };
 export type EventsOptions = RequestOptions & PageQuery & { follow?: boolean };
 export type DigestQuery = { max?: number };
+export type ChatListQuery = Pick<PageQuery, 'limit'>;
+export type BuildLogQuery = { cursor?: number; limit?: number };
 
 const provider = z.enum(['aws-ec2', 'vercel', 'kilo-managed']);
 const size = z.enum(['small', 'medium', 'large']);
 const persistence = z.enum(['durable', 'ephemeral']);
 const repository = z.object({
-  platform: z.enum(['github', 'gitlab', 'bitbucket']),
-  fullName: z.string(),
-  branch: z.string().optional(),
+  platform: z.enum(['github', 'gitlab']),
+  fullName: z
+    .string()
+    .min(3)
+    .max(500)
+    .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/),
+  branch: z.string().min(1).max(256).optional(),
 });
-const sandboxInput = z.object({
+const sandboxInput = z.strictObject({
   provider: provider.optional(),
   size: size.optional(),
-  repositories: z.array(repository).optional(),
-  environmentId: z.string().optional(),
-  profileId: z.string().optional(),
-  idleTimeoutSeconds: z.number().int().optional(),
-  label: z.string().optional(),
+  repositories: z.array(repository).max(1).optional(),
+  idleTimeoutSeconds: z.int().min(60).max(1800).optional(),
+  label: z.string().min(1).max(200).optional(),
 });
-const sandboxUpdate = z.object({ label: z.string().nullable().optional() });
-const startInput = z.object({ freshDisk: z.boolean().optional() });
+const sandboxUpdate = z.strictObject({ label: z.string().min(1).max(200).nullable() });
 const sandbox = z.object({
   id: z.string(),
   status: z.enum([
@@ -59,43 +63,48 @@ const sandbox = z.object({
     'failed',
     'deleted',
   ]),
-  provider,
+  provider: provider.nullable(),
   size: size.nullable(),
-  persistence,
-  workspaceMode: z.enum(['blank', 'repository', 'environment']),
+  persistence: persistence.nullable(),
+  workspaceMode: z.enum(['blank', 'repository', 'environment']).nullable(),
   repositories: z.array(
     z.object({ platform: z.string(), fullName: z.string(), branch: z.string().nullable() })
   ),
   label: z.string().nullable(),
+  environmentId: z.uuid().nullable(),
+  profileId: z.uuid().nullable(),
   idleTimeoutSeconds: z.number().int().nullable(),
   createdAt: z.string().nullable(),
   updatedAt: z.string().nullable(),
   deletionState: z.enum(['active', 'deleting', 'deleted']),
+  errorCode: z.literal('quota_exceeded').nullable(),
 });
 const lifecycle = z.object({
-  operationId: z.string(),
-  retryAfterSeconds: z.number().nonnegative(),
+  operationId: z.uuid(),
   generation: z.string(),
   status: z.string(),
 });
 const previewInput = z.object({
-  port: z.number().int(),
-  path: z.string().optional(),
-  label: z.string().optional(),
+  port: z.int().min(1024).max(65535),
+  path: z
+    .string()
+    .max(1024)
+    .regex(/^\/(?!\/)/)
+    .optional(),
+  label: z.string().min(1).max(63).optional(),
 });
 const preview = z.object({ url: z.string(), expiresAt: z.string() });
+const changeScope = z.enum(['uncommitted', 'against-base-branch']);
 const changes = z.object({
-  revision: z.string(),
+  revision: z.int().positive(),
   files: z.array(
     z.object({
       path: z.string(),
-      status: z.string(),
-      additions: z.number().int().nullable(),
-      deletions: z.number().int().nullable(),
+      scope: changeScope.optional(),
+      revision: z.int().positive(),
     })
   ),
   truncated: z.boolean(),
-  diff: z.string().optional(),
 });
 const audit = z.object({
   at: z.number().int(),
@@ -107,23 +116,25 @@ const fileEntry = z.object({
   name: z.string(),
   path: z.string(),
   type: z.enum(['file', 'directory', 'symlink', 'other']),
-  size: z.number().int().nullable(),
-  mtimeMs: z.number().int().nullable(),
+  size: z.number().nullable(),
+  mtimeMs: z.number().nullable(),
 });
 
 const command = z.object({
-  argv: z.array(z.string()).min(1),
-  cwd: z.string().optional(),
-  env: z.record(z.string(), z.string()).optional(),
-  stdin: z.string().optional(),
+  argv: z.array(z.string().min(1).max(8192)).min(1).max(256),
+  cwd: z.string().min(1).max(1024).optional(),
+  env: z.record(z.string().max(256), z.string().max(8192)).optional(),
+  stdin: z
+    .string()
+    .max(64 * 1024)
+    .optional(),
   timeoutSeconds: z.number().int().min(1).max(86400).optional(),
 });
 const processInput = command.extend({ detached: z.boolean().optional() });
 const processStart = z.object({
-  pid: z.string().min(1),
+  pid: z.uuid(),
   status: z.enum(['starting', 'running']),
-  replayed: z.boolean().optional(),
-  generation: z.string().optional(),
+  replayed: z.boolean(),
 });
 const process = z.object({
   pid: z.string().min(1),
@@ -132,7 +143,6 @@ const process = z.object({
   signal: z.string().nullable(),
   startedAt: z.number().int().nullable(),
   endedAt: z.number().int().nullable(),
-  timedOut: z.boolean().optional(),
 });
 const processSignal = z.enum(['TERM', 'KILL', 'INT']);
 const processChunk = z.object({
@@ -173,12 +183,12 @@ const execResult = z.object({
 });
 
 const messageOptions = z.object({
-  agent: z.string().optional(),
-  model: z.string().optional(),
-  effort: z.string().optional(),
+  agent: z.string().min(1).max(100).optional(),
+  model: z.string().min(1).max(200),
+  effort: z.string().max(50).optional(),
   unattendedMode: z.enum(['pause', 'fail']).optional(),
 });
-const message = messageOptions.extend({ prompt: z.string().min(1) });
+const message = messageOptions.extend({ prompt: z.string().min(1).max(200_000) });
 const chat = z.object({
   id: z.string(),
   sandboxId: z.string(),
@@ -186,7 +196,9 @@ const chat = z.object({
   status: z.enum(['idle', 'running', 'needs_input', 'failed']),
   createdAt: z.string().nullable(),
 });
-const chatListEntry = chat.partial({ sandboxId: true, createdAt: true });
+const workspaceChat = chat
+  .pick({ id: true, kiloSessionId: true })
+  .extend({ status: z.literal('idle') });
 const initialTurn = z.object({ messageId: z.string().nullable() });
 const sentTurn = initialTurn.extend({ delivery: z.string() });
 const turn = z.object({
@@ -198,24 +210,33 @@ const turn = z.object({
   assistant: z.object({ messageId: z.string(), text: z.string().nullable() }).nullable(),
   chatTotalCostMicrodollars: z.number().int().nullable(),
   pendingInteractionsCount: z.number().int().nonnegative(),
-  pullRequest: z.object({ url: z.string() }).optional(),
 });
-const digest = z.object({ text: z.string(), truncated: z.boolean().optional() });
+const digest = z.object({ messageId: z.string(), text: z.string(), truncated: z.boolean() });
 const tool = z.object({
-  content: z.string().nullable(),
+  content: z.string(),
   truncated: z.boolean(),
-  totalBytes: z.number().int().optional(),
-  unavailableReason: z.string().optional(),
+  totalBytes: z.int().nonnegative(),
+  unavailableReason: z.enum(['running', 'not_stored']).optional(),
 });
-const chatEvent = z.record(z.string(), z.unknown());
+const chatEvent = z.object({
+  entityId: z.string().nullable(),
+  type: z.string(),
+  timestamp: z.string(),
+  data: z.unknown(),
+});
 const events = z.object({
   items: z.array(chatEvent),
   cursor: z.string(),
-  cursorExpired: z.boolean().optional(),
+  cursorExpired: z.literal(true).optional(),
   hasMore: z.boolean(),
   chatStatus: z.enum(['idle', 'running', 'needs_input']),
 });
-const interactionReply = z.object({ answers: z.array(z.array(z.string())).min(1) });
+const interactionReply = z.object({
+  answers: z
+    .array(z.array(z.string().max(10_000)))
+    .min(1)
+    .max(50),
+});
 const interaction = z.object({
   id: z.string(),
   kind: z.enum(['question', 'permission']),
@@ -240,31 +261,10 @@ export const errorEnvelope = z.object({
     code: z.string(),
     message: z.string(),
     retryable: z.boolean(),
-    details: z.record(z.string(), z.unknown()).nullish(),
+    details: z.record(z.string(), z.unknown()).nullable(),
   }),
 });
 
-// The config routes are provisional until their public OpenAPI schemas land.
-const environmentInput = z.looseObject({
-  name: z.string(),
-  repositories: z.array(repository).optional(),
-  plainVars: z.record(z.string(), z.string()).optional(),
-  commands: z.array(z.string()).optional(),
-  startCommands: z.array(z.string()).optional(),
-});
-const profileInput = z.looseObject({
-  name: z.string(),
-  description: z.string().nullable().optional(),
-});
-const environment = z.looseObject({
-  id: z.string(),
-  name: z.string(),
-  configurationRevision: z.number().int().optional(),
-});
-const profile = z.looseObject({ id: z.string(), name: z.string() });
-const build = z.looseObject({ buildId: z.string(), status: z.string().optional() });
-const buildRequest = z.object({ expectedRevision: z.number().int().nonnegative() });
-const buildLog = z.record(z.string(), z.unknown());
 const action = z.record(z.string(), z.unknown());
 const page = <Item extends z.ZodType>(item: Item) =>
   z.object({ items: z.array(item), nextCursor: z.string().nullable().optional() });
@@ -274,7 +274,7 @@ export const wire = {
   me,
   options,
   sandbox,
-  sandboxPage: page(sandbox),
+  sandboxPage: z.object({ items: z.array(sandbox), nextCursor: z.uuid().nullable() }),
   lifecycle,
   preview,
   changes,
@@ -283,42 +283,35 @@ export const wire = {
   fileList: z.object({ entries: z.array(fileEntry), nextCursor: z.string().nullable() }),
   processStart,
   process,
-  processList: page(process),
+  processList: z.object({ items: z.array(process) }),
   processOutput: z.object({ chunks: z.array(processChunk) }),
   signal: z.union([z.object({ delivered: z.literal(true) }), lifecycle]),
   chat,
-  chats: page(chatListEntry),
-  chatCreated: z.object({ chat, initialTurn: initialTurn.optional() }),
+  chats: z.object({ items: z.array(workspaceChat) }),
+  workspaceChats: z.object({ items: z.array(workspaceChat) }),
+  chatCreated: z.object({ chat, initialTurn }),
+  chatDeleted: z.union([
+    z.object({ deleted: z.literal(true), cleanup: z.literal('complete') }),
+    lifecycle,
+  ]),
   sentTurn,
   turn,
   digest,
   tool,
   events,
-  interactions: page(interaction),
+  interactions: z.object({ items: z.array(interaction) }),
   action,
-  environment,
-  environments: page(environment),
-  profile,
-  profiles: page(profile),
-  build,
-  currentBuild: build.nullable(),
-  buildLogs: page(buildLog),
 };
 export const input = {
   sandbox: sandboxInput,
   sandboxUpdate,
-  start: startInput,
   preview: previewInput,
   command,
   process: processInput,
   processSignal: z.object({ signal: processSignal }),
   message,
   interactionReply,
-  environment: environmentInput,
-  environmentUpdate: environmentInput.partial(),
-  profile: profileInput,
-  profileUpdate: profileInput.partial(),
-  build: buildRequest,
+  ...configInput,
 };
 
 export type Me = z.infer<typeof me>;
@@ -326,7 +319,7 @@ export type SandboxOptions = z.infer<typeof options>;
 export type SandboxInfo = z.infer<typeof sandbox>;
 export type CreateSandboxInput = z.input<typeof sandboxInput>;
 export type UpdateSandboxInput = z.input<typeof sandboxUpdate>;
-export type StartSandboxInput = z.input<typeof startInput>;
+export type ChangeScope = z.infer<typeof changeScope>;
 export type PreviewInput = Omit<z.input<typeof previewInput>, 'port'>;
 export type CommandOptions = Omit<z.input<typeof command>, 'argv'>;
 export type ExecOptions = CommandOptions &
@@ -348,8 +341,8 @@ export type Turn = z.infer<typeof turn>;
 export type CreateChatInput = z.input<typeof message>;
 export type MessageOptions = z.input<typeof messageOptions>;
 export type InteractionReply = z.input<typeof interactionReply>;
-export type EnvironmentInput = z.input<typeof environmentInput>;
-export type EnvironmentUpdate = Partial<EnvironmentInput>;
-export type ProfileInput = z.input<typeof profileInput>;
-export type ProfileUpdate = Partial<ProfileInput>;
-export type BuildInput = z.input<typeof buildRequest>;
+export type EnvironmentInput = z.input<typeof configInput.environment>;
+export type EnvironmentUpdate = z.input<typeof configInput.environmentUpdate>;
+export type ProfileInput = z.input<typeof configInput.profile>;
+export type ProfileUpdate = z.input<typeof configInput.profileUpdate>;
+export type BuildInput = z.input<typeof configInput.build>;

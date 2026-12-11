@@ -4,7 +4,6 @@ import {
   invalidResponse,
   parseResponse,
   pollInterval,
-  readJson,
   validateInput,
   within,
   type Operation,
@@ -339,24 +338,14 @@ export function execute(
         );
       }
 
-      // The draft output endpoint supports JSON pages. A streaming output endpoint can also resume
-      // directly and provide the terminal frame.
       const processId = pid;
       const params = { sandboxId, pid: processId };
       let terminal: ProcessExit | undefined;
       for (;;) {
-        const response = await transport.request(op, routes.processOutput, {
+        const page = await transport.json(op, routes.processOutput, wire.processOutput, {
           params,
           query: { from: result.next() },
-          accept: `${ndjson}, application/json`,
         });
-        if (response.headers.get('content-type')?.includes(ndjson)) {
-          const exit = terminalOrRecover(await streamFrames(op, response, consume));
-          if (exit) return op.run(() => result.result(processId, exit));
-          await op.sleep(interval);
-          continue;
-        }
-        const page = await readJson(op, response, wire.processOutput);
         const previous = result.next();
         for (const chunk of page.chunks) await op.run(() => result.chunk(chunk));
 
@@ -378,7 +367,6 @@ export function execute(
             type: 'exit',
             exitCode: info.exitCode,
             signal: info.signal,
-            timedOut: info.timedOut,
           });
         } else if (page.chunks.length === 0 || result.next() === previous) {
           await op.sleep(interval);

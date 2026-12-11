@@ -37,16 +37,23 @@ dispatch. Uploads accept text, bytes, blobs, and streams up to 10 MiB. The SDK
 buffers streams before uploading so it can replay the same bytes after startup.
 
 Exec retries admission with the same idempotency key. If the response stream
-drops, it resumes from the next output sequence. The result keeps up to 1 MiB
+drops, it reads the durable JSON output page from the next output sequence. The result keeps up to 1 MiB
 each of stdout and stderr. Use `onOutput` to receive all available output.
 Check `truncated` and `outputGaps` to see what the returned result omits.
 Canceling the SDK request stops the wait. Use `spawn` and the returned
 process handle to signal a durable process.
 
-Use `chat.waitTurn(messageId)` to wait for a turn result. Use `chat.events`
+Supply a model when creating a chat or sending a message. Use
+`chat.waitTurn(messageId)` to wait for a turn result. Use `chat.events`
 to drain the event feed or follow it until the chat is idle. An expired cursor
 raises `SandboxError` with code `cursor_expired`. Its `details.cursor` is the
 server's replacement cursor.
+
+Use `sandbox.changes()` to list captured file revisions. Pass a file's path,
+revision, and scope to `sandbox.changeFile(path, revision, { scope })`.
+Environment build log cursors are numbers. Use
+`client.environments.getBuild(environmentId, buildId)` to read an immutable
+build record.
 
 ## CLI
 

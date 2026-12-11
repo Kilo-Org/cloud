@@ -1,39 +1,36 @@
-import { z } from 'zod';
+import { configWire } from './config-types.js';
 import { routes } from './endpoints.js';
 import { validateInput, within, type Transport } from './transport.js';
 import {
   input,
-  wire,
   type BuildInput,
   type EnvironmentInput,
   type EnvironmentUpdate,
-  type PageQuery,
+  type BuildLogQuery,
   type ProfileInput,
   type ProfileUpdate,
   type RequestOptions,
   type WriteOptions,
 } from './types.js';
 
-function page(options: PageQuery) {
-  return { cursor: options.cursor, limit: options.limit };
-}
-
 export function configCollections(transport: Transport) {
   return {
     environments: {
-      list(options: PageQuery & RequestOptions = {}) {
+      list(options: RequestOptions = {}) {
         return within(options, op =>
-          transport.json(op, routes.environments, wire.environments, { query: page(options) })
+          transport.json(op, routes.environments, configWire.environments)
         );
       },
       get(environmentId: string, options: RequestOptions = {}) {
         return within(options, op =>
-          transport.json(op, routes.environment, wire.environment, { params: { environmentId } })
+          transport.json(op, routes.environment, configWire.environment, {
+            params: { environmentId },
+          })
         );
       },
       create(body: EnvironmentInput, options: WriteOptions = {}) {
         return within(options, op =>
-          transport.json(op, routes.environmentCreate, wire.environment, {
+          transport.json(op, routes.environmentCreate, configWire.environmentCreated, {
             json: validateInput(input.environment, body),
             idempotencyKey: options.idempotencyKey ?? globalThis.crypto.randomUUID(),
           })
@@ -41,7 +38,7 @@ export function configCollections(transport: Transport) {
       },
       update(environmentId: string, body: EnvironmentUpdate, options: RequestOptions = {}) {
         return within(options, op =>
-          transport.json(op, routes.environmentUpdate, wire.environment, {
+          transport.json(op, routes.environmentUpdate, configWire.environmentUpdated, {
             params: { environmentId },
             json: validateInput(input.environmentUpdate, body),
           })
@@ -49,14 +46,14 @@ export function configCollections(transport: Transport) {
       },
       delete(environmentId: string, options: RequestOptions = {}) {
         return within(options, op =>
-          transport.json(op, routes.environmentDelete, wire.action.or(z.undefined()), {
+          transport.json(op, routes.environmentDelete, configWire.success, {
             params: { environmentId },
           })
         );
       },
       build(environmentId: string, body: BuildInput, options: WriteOptions = {}) {
         return within(options, op =>
-          transport.json(op, routes.build, wire.build, {
+          transport.json(op, routes.build, configWire.build, {
             params: { environmentId },
             json: validateInput(input.build, body),
             idempotencyKey: options.idempotencyKey ?? globalThis.crypto.randomUUID(),
@@ -66,40 +63,50 @@ export function configCollections(transport: Transport) {
       },
       buildStatus(environmentId: string, options: RequestOptions = {}) {
         return within(options, op =>
-          transport.json(op, routes.buildStatus, wire.currentBuild, { params: { environmentId } })
+          transport.json(op, routes.buildStatus, configWire.currentBuild, {
+            params: { environmentId },
+          })
         );
       },
-      buildLogs(environmentId: string, buildId: string, options: PageQuery & RequestOptions = {}) {
+      getBuild(environmentId: string, buildId: string, options: RequestOptions = {}) {
         return within(options, op =>
-          transport.json(op, routes.buildLogs, wire.buildLogs, {
+          transport.json(op, routes.buildById, configWire.buildById, {
             params: { environmentId, buildId },
-            query: page(options),
+          })
+        );
+      },
+      buildLogs(
+        environmentId: string,
+        buildId: string,
+        options: BuildLogQuery & RequestOptions = {}
+      ) {
+        return within(options, op =>
+          transport.json(op, routes.buildLogs, configWire.buildLogs, {
+            params: { environmentId, buildId },
+            query: { cursor: options.cursor, limit: options.limit },
           })
         );
       },
       cancelBuild(environmentId: string, buildId: string, options: RequestOptions = {}) {
         return within(options, op =>
-          transport.json(op, routes.cancelBuild, wire.action.or(z.undefined()), {
+          transport.json(op, routes.cancelBuild, configWire.buildCanceled, {
             params: { environmentId, buildId },
-            acceptsDeferred: true,
           })
         );
       },
     },
     profiles: {
-      list(options: PageQuery & RequestOptions = {}) {
-        return within(options, op =>
-          transport.json(op, routes.profiles, wire.profiles, { query: page(options) })
-        );
+      list(options: RequestOptions = {}) {
+        return within(options, op => transport.json(op, routes.profiles, configWire.profiles));
       },
       get(profileId: string, options: RequestOptions = {}) {
         return within(options, op =>
-          transport.json(op, routes.profile, wire.profile, { params: { profileId } })
+          transport.json(op, routes.profile, configWire.profile, { params: { profileId } })
         );
       },
       create(body: ProfileInput, options: WriteOptions = {}) {
         return within(options, op =>
-          transport.json(op, routes.profileCreate, wire.profile, {
+          transport.json(op, routes.profileCreate, configWire.profileCreated, {
             json: validateInput(input.profile, body),
             idempotencyKey: options.idempotencyKey ?? globalThis.crypto.randomUUID(),
           })
@@ -107,7 +114,7 @@ export function configCollections(transport: Transport) {
       },
       update(profileId: string, body: ProfileUpdate, options: RequestOptions = {}) {
         return within(options, op =>
-          transport.json(op, routes.profileUpdate, wire.profile, {
+          transport.json(op, routes.profileUpdate, configWire.success, {
             params: { profileId },
             json: validateInput(input.profileUpdate, body),
           })
@@ -115,7 +122,7 @@ export function configCollections(transport: Transport) {
       },
       delete(profileId: string, options: RequestOptions = {}) {
         return within(options, op =>
-          transport.json(op, routes.profileDelete, wire.action.or(z.undefined()), {
+          transport.json(op, routes.profileDelete, configWire.success, {
             params: { profileId },
           })
         );

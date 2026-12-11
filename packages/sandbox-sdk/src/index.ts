@@ -6,6 +6,7 @@ import { createTransport, validateInput, within } from './transport.js';
 import {
   input,
   wire,
+  type ChatListQuery,
   type ClientOptions,
   type CreateSandboxInput,
   type PageQuery,
@@ -69,10 +70,10 @@ export function createClient(options: ClientOptions) {
           )
         );
       },
-      list(options: PageQuery & RequestOptions = {}) {
+      list(options: ChatListQuery & RequestOptions = {}) {
         return within(options, op =>
           transport.json(op, routes.chats, wire.chats, {
-            query: { cursor: options.cursor, limit: options.limit },
+            query: { limit: options.limit },
           })
         );
       },
@@ -80,7 +81,7 @@ export function createClient(options: ClientOptions) {
         chatCleanup(transport, chatId).interrupt(options),
       stop: (chatId: string, options?: RequestOptions) =>
         chatCleanup(transport, chatId).stop(options),
-      delete: (chatId: string, options?: RequestOptions) =>
+      delete: (chatId: string, options?: WriteOptions) =>
         chatCleanup(transport, chatId).delete(options),
       rejectInteraction: (chatId: string, interactionId: string, options?: RequestOptions) =>
         chatCleanup(transport, chatId).rejectInteraction(interactionId, options),

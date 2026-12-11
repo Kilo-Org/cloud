@@ -759,7 +759,7 @@ describe('getProvider routing decision', () => {
     const user = await insertTestUser();
     jest
       .mocked(checkOpenAiChatGptByok)
-      .mockResolvedValue({ kind: 'reconnect', message: 'Reconnect ChatGPT' });
+      .mockResolvedValue({ kind: 'unservable', reason: 'reconnect' });
 
     const decision = await routeAndRecord({
       requestedModel: MODEL,
@@ -768,15 +768,17 @@ describe('getProvider routing decision', () => {
       organizationId: undefined,
     });
 
-    expect(decision.steps.slice(-2)).toEqual([
-      { step: 'chatgpt', outcome: 'rejected', reason: 'reconnect' },
-      {
-        step: 'kilo-credits-fallback',
-        outcome: 'refused',
-        reasons: [{ route: 'chatgpt', reason: 'reconnect' }],
-      },
-    ]);
-    expect(decision.result).toEqual({ kind: 'chatgpt-reconnect' });
+    expect(decision.steps).toContainEqual({
+      step: 'chatgpt',
+      outcome: 'skipped',
+      reason: 'reconnect',
+    });
+    expect(decision.steps.at(-1)).toEqual({
+      step: 'kilo-credits-fallback',
+      outcome: 'refused',
+      reasons: [{ route: 'chatgpt', reason: 'reconnect' }],
+    });
+    expect(decision.result).toEqual({ kind: 'byok-kilo-credits-fallback-refused' });
   });
 
   test('records the Kilo-paid fallback with its spend bound and provider exclusions', async () => {
@@ -1189,7 +1191,7 @@ describe('getProvider route order with a ChatGPT connection', () => {
             status === 'connected'
               ? chatGptProvider
               : status === 'reconnect'
-                ? { kind: 'reconnect', message: 'Reconnect ChatGPT' }
+                ? { kind: 'unservable', reason: 'reconnect' }
                 : null
           );
 
@@ -1209,7 +1211,7 @@ describe('getProvider route order with a ChatGPT connection', () => {
             'direct-byok',
             'zai-coding',
             0,
-            status === 'unavailable' ? 'selected' : 'unreached',
+            status === 'connected' ? 'unreached' : 'selected',
             {
               priority: 0,
             }
@@ -1217,9 +1219,12 @@ describe('getProvider route order with a ChatGPT connection', () => {
           candidate('vercel-byok', 'moonshotai', 1, 'unreached', { priority: 1 }),
           candidate('gateway-byok', 'openrouter', 2, 'unreached', { priority: 2 }),
         ]);
-        if (status === 'unavailable') {
+        if (status !== 'connected') {
+          // A connection that must be reconnected lets the owner's serving key take the request.
           expect(decision.steps.slice(2)).toEqual([
-            CHATGPT_UNAVAILABLE,
+            status === 'unavailable'
+              ? CHATGPT_UNAVAILABLE
+              : { step: 'chatgpt', outcome: 'skipped', reason: 'reconnect' },
             {
               step: 'byok-key',
               outcome: 'selected',
@@ -1230,11 +1235,10 @@ describe('getProvider route order with a ChatGPT connection', () => {
           expect(decision.result).toMatchObject({ route: 'direct-byok', payer: 'owner-byok-key' });
           expect(decryptApiKey).toHaveBeenCalledTimes(1);
         } else {
-          expect(decision.result).toMatchObject(
-            status === 'connected'
-              ? { route: 'chatgpt', payer: 'chatgpt-subscription' }
-              : { kind: 'chatgpt-reconnect' }
-          );
+          expect(decision.result).toMatchObject({
+            route: 'chatgpt',
+            payer: 'chatgpt-subscription',
+          });
           expect(decryptApiKey).not.toHaveBeenCalled();
         }
       }

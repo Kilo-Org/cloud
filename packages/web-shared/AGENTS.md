@@ -141,7 +141,8 @@ Deliberate limitations until users ask:
 loads. Off, a request that an enabled BYOK route (key, ChatGPT, Claude billing) was configured
 for but could not serve is refused; on, it continues on Kilo's route. Auto-model requests always
 may fall back. Routes the owner turned off do not count, and failover between the owner's own
-routes ignores the setting.
+routes ignores the setting. Only the owner turns a route off: a terminal ChatGPT failure marks
+the connection errored and leaves `is_enabled` alone, so the setting still governs it.
 
 ## Providers Kilo does not route to
 

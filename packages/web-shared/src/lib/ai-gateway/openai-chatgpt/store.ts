@@ -338,8 +338,9 @@ export type OpenAiChatGptStoredConnectionUnreadable = {
 };
 
 /**
- * The owner's row exists but is disabled: turned off by a person, or disabled after OpenAI
- * rejected its tokens. It is never decrypted, so the two are not told apart.
+ * The owner's row exists but is turned off, which a person does through the connection card's
+ * switch. It is never decrypted. A terminal failure no longer turns the row off, but rows it
+ * turned off earlier read the same until their owner reconnects.
  */
 export type OpenAiChatGptStoredConnectionDisabled = { kind: 'disabled' };
 
@@ -385,6 +386,19 @@ export async function getOpenAiChatGptStoredConnectionFromPrimary(
   owner: OpenAiChatGptOwner
 ): Promise<OpenAiChatGptStoredConnection | null> {
   return await getStoredConnection(db, owner);
+}
+
+/**
+ * Whether the owner has an enabled row on the primary, whatever its payload holds. The status
+ * router asks this only when the payload did not open: an enabled row without a usable payload,
+ * such as one whose refused credential was cleared during a KMS outage, still blocks the requests
+ * it would serve, so it must be reported as needing a reconnect rather than as no connection.
+ */
+export async function hasEnabledOpenAiChatGptConnectionRow(
+  owner: OpenAiChatGptOwner
+): Promise<boolean> {
+  const row = await readOpenAiChatGptConnectionRow(db, owner);
+  return row?.is_enabled === true;
 }
 
 async function getStoredConnection(
@@ -480,10 +494,10 @@ export type SetOpenAiChatGptConnectionEnabledResult = 'updated' | 'no_connection
  * keeps its credential and connector, and routing skips it until it is turned
  * back on.
  *
- * Turning a row on requires a connected payload, checked under the row lock: a
- * terminal failure also disables the row, and re-enabling it would route
- * requests to a credential OpenAI already rejected. Turning a row off needs no
- * check, so it never waits on the KMS service.
+ * Turning a row on requires a connected payload, checked under the row lock: an
+ * errored payload holds no usable credential, so only a reconnect can make it
+ * serve again. Turning a row off needs no check, so it never waits on the KMS
+ * service.
  */
 export async function setOpenAiChatGptConnectionEnabled(
   owner: OpenAiChatGptOwner,
@@ -680,8 +694,14 @@ export async function clearOpenAiChatGptUsageLimit(
 /**
  * Records a terminal connection failure and clears the stored token set: the
  * access and refresh tokens are dropped because OpenAI has already rejected
- * them, the row is disabled so no request retries the dead credential, and the
- * status fields tell the UI to show the reconnect message.
+ * them, and the status fields tell the UI to show the reconnect message.
+ *
+ * `is_enabled` is left alone. It is the owner's "Use for requests" choice, and a
+ * connection the owner turned off does not count as configured for the
+ * Kilo-credits fallback setting. Disabling the row here would let every later
+ * request spend Kilo credits although the owner never chose that. The `error`
+ * status alone keeps routing from using the dead credential, and each request
+ * the connection would have served is reported as needing a reconnect.
  *
  * The caller passes the connection it decided on, and the database to write
  * through. The refresh path calls this inside the transaction that holds the
@@ -708,7 +728,7 @@ export async function markOpenAiChatGptConnectionErrored(
 
   await fromDb
     .update(openai_chatgpt_connections)
-    .set({ ...sealOpenAiChatGptConnection(errored, sealingKey), is_enabled: false })
+    .set(sealOpenAiChatGptConnection(errored, sealingKey))
     .where(openAiChatGptOwnerWhere(owner));
 }
 
@@ -733,8 +753,11 @@ export type OpenAiChatGptRefusal = {
  *
  * OpenAI says the refused account fails every later request, so the refusal must take
  * effect even while the KMS service is unavailable. When the payload cannot be decrypted or
- * a data key cannot be created, a row still holding the refused credential is deleted: it
- * then reads as disconnected instead of showing the refusal reason, and holds no tokens.
+ * a data key cannot be created, the refused credential is cleared from a row still holding it:
+ * the row then holds no tokens and reads as disconnected instead of showing the refusal reason.
+ * The row itself is kept, enabled: deleting it would leave no configured route, and the request
+ * would then run on Kilo credits whatever the owner's fallback setting says. An enabled row
+ * without a payload is refused as not connected until the owner reconnects.
  */
 export async function markOpenAiChatGptNotEligible(
   owner: OpenAiChatGptOwner,
@@ -745,7 +768,7 @@ export async function markOpenAiChatGptNotEligible(
     OPENAI_CHATGPT_ELIGIBILITY_KMS_ACTOR
   ).catch((error: unknown) => {
     console.error(
-      '[openai-chatgpt] no data key for the refusal; deleting the refused credential: %s (%s)',
+      '[openai-chatgpt] no data key for the refusal; clearing the refused credential: %s (%s)',
       error instanceof Error ? error.name : 'UnknownError',
       openAiChatGptOwnerKey(owner)
     );
@@ -758,14 +781,17 @@ export async function markOpenAiChatGptNotEligible(
     const storedKeyId = row.encrypted_connection_envelope?.key_id ?? null;
     if (refusal.credentialKeyId !== null && storedKeyId !== refusal.credentialKeyId) return;
 
-    const deleteRefusedCredential = () =>
-      tx.delete(openai_chatgpt_connections).where(openAiChatGptOwnerWhere(owner));
+    const clearRefusedCredential = () =>
+      tx
+        .update(openai_chatgpt_connections)
+        .set({ encrypted_connection_envelope: null })
+        .where(openAiChatGptOwnerWhere(owner));
 
     // The key id already names the refused credential, and without a data key the refusal
-    // cannot be sealed, so the row is deleted either way: decrypting it would only hold the
+    // cannot be sealed, so the credential is cleared either way: decrypting it would only hold the
     // row lock across another KMS round trip, which during an outage waits out its budget.
     if (!sealingKey && refusal.credentialKeyId !== null) {
-      await deleteRefusedCredential();
+      await clearRefusedCredential();
       return;
     }
 
@@ -775,19 +801,19 @@ export async function markOpenAiChatGptNotEligible(
       const matched = refusal.credentialKeyId !== null;
       console.error(
         matched
-          ? '[openai-chatgpt] refusal: stored connection unreadable; deleting the refused credential: %s (%s)'
+          ? '[openai-chatgpt] refusal: stored connection unreadable; clearing the refused credential: %s (%s)'
           : '[openai-chatgpt] refusal not applied: stored connection unreadable: %s (%s)',
         causeNameOf(read.cause),
         openAiChatGptOwnerKey(owner)
       );
-      if (matched) await deleteRefusedCredential();
+      if (matched) await clearRefusedCredential();
       return;
     }
     const { connection } = read;
     if (!connection || connection.access_token !== refusal.accessToken) return;
 
     if (!sealingKey) {
-      await deleteRefusedCredential();
+      await clearRefusedCredential();
       return;
     }
     await markOpenAiChatGptConnectionErrored(tx, owner, connection, refusal.message, sealingKey);

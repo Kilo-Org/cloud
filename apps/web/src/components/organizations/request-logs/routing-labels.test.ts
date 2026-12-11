@@ -258,6 +258,7 @@ describe('describeStep for the ChatGPT connection', () => {
 
 describe('describeStep for the ChatGPT connection skipped for the fallback reasons', () => {
   test.each([
+    ['reconnect', 'The ChatGPT connection must be reconnected.'],
     ['not-connected', 'The ChatGPT connection is not connected.'],
     ['refresh-failed', 'The ChatGPT connection could not be refreshed.'],
     ['connector-gone', 'The account that connected the ChatGPT connection is gone.'],

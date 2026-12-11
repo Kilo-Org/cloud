@@ -12,6 +12,7 @@ import {
   clearOpenAiChatGptConnection,
   readOpenAiChatGptUsageLimit,
   getOpenAiChatGptStoredConnectionFromPrimary,
+  hasEnabledOpenAiChatGptConnectionRow,
   openAiChatGptSharedServicesOwner,
   setOpenAiChatGptConnectionEnabled,
   type OpenAiChatGptOwner,
@@ -95,7 +96,8 @@ async function resolveOwner(
 }
 
 /**
- * An absent row is `disconnected`; an errored row is `error` with its message;
+ * An absent row is `disconnected`; an errored row is `error` with its message, and so is an
+ * enabled row whose payload is missing or does not parse, without a message;
  * a live shared-services row whose connector account is gone is
  * `reconnect_required`, because only an organization owner or admin can
  * reconnect it. A `connected` row carries `enabled`, which is false when a
@@ -112,7 +114,11 @@ async function resolveOwner(
 async function readStatus(owner: OpenAiChatGptOwner): Promise<OpenAiChatGptStatus> {
   const stored = await getOpenAiChatGptStoredConnectionFromPrimary(owner);
   if (!stored) {
-    return { state: 'disconnected' };
+    // Routing refuses an enabled row whose payload is missing or unparseable, so the card must
+    // offer Reconnect and Disconnect instead of a plain Connect that hides the refusal.
+    return (await hasEnabledOpenAiChatGptConnectionRow(owner))
+      ? { state: 'error' }
+      : { state: 'disconnected' };
   }
   const { connection } = stored;
 

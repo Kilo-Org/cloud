@@ -196,6 +196,7 @@ export async function POST(request: Request): Promise<Response> {
           // new revocation and only republishes that handle's committed batch), refusing cleanly
           // if UTS does not confirm a replay so a dead handle never loops 503.
           if (!revokeAllBrowsers || auth.credentialsRejected !== true) return refused();
+          if (cookieValues(cookieHeader, setup.cookies.session).length !== 1) return refused();
           const handleSession = await readBrowserSession(setup, cookieHeader);
           if (handleSession.status === 'unavailable') return retry(handleSession.retryAfterSeconds);
           if (
@@ -203,7 +204,6 @@ export async function POST(request: Request): Promise<Response> {
             (handleSession.status === 'ended' && !handleSession.wellFormedHandle)
           )
             return refused();
-          // An unlocked `ended` read cannot prove which account owns the handle (an idle-expired
           // handle could also be concurrently renewed before end-all locks it), so refuse when the
           // caller bound the request to expectedUserId; unbound retries still replay confirmation.
           if (handleSession.status === 'ended' && body.data.expectedUserId !== undefined)

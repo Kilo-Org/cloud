@@ -443,6 +443,14 @@ describe('a bare UTS session cookie signing out everywhere', () => {
     const malformed = await call({ action: 'prepare', revokeAllBrowsers: true }, bare);
     expect(malformed.status).toBe(409);
     expect(endBrowserSession).toHaveBeenCalledTimes(2);
+
+    jest.mocked(getUserFromAuth).mockResolvedValueOnce(staleBinding);
+    const duplicated = await call(
+      { action: 'prepare', revokeAllBrowsers: true },
+      `${bare}; ${bare}`
+    );
+    expect(duplicated.status).toBe(409);
+    expect(endBrowserSession).toHaveBeenCalledTimes(2);
   });
 
   test('a stale retry on a live handle belonging to another account answers session_changed without ending it', async () => {

@@ -558,6 +558,15 @@ describe('Sentry internal read proxy', () => {
         '{"[redacted-header]":"[secret]","status":"failed"}'
       );
     }
+    for (const raw of [
+      `token: Bearer ${marker}`,
+      `authorization=Bearer ${marker}`,
+      `"token": Bearer ${marker}`,
+      `('cookie', '${marker}')`,
+    ]) {
+      const scrubbed = Event.parse({ eventID: EVENT_ID, message: raw }).message ?? '';
+      expect(scrubbed).not.toContain(marker);
+    }
   });
 
   it('redacts encoded and internationalized email addresses but preserves numeric release versions', () => {

@@ -36,24 +36,44 @@ function secretValueEnd(text: string, start: number): number {
     }
     return text.length;
   }
-  // Unquoted scalar credential value (e.g. `token: abc123` or `"token": 12345` or `('cookie', raw)`).
-  let cursor = start;
-  while (cursor < text.length) {
-    const char = text[cursor];
-    if (
-      char === '\r' ||
-      char === '\n' ||
-      char === ',' ||
-      char === '}' ||
-      char === ']' ||
-      char === ')' ||
-      char === ';' ||
-      char === ' ' ||
-      char === '\t'
-    ) {
-      break;
+  // Unquoted scalar credential value (e.g. `token: abc123`, `token: Bearer abc123`, or `('cookie', raw)`).
+  const scanToken = (from: number): number => {
+    let pos = from;
+    while (pos < text.length) {
+      const char = text[pos];
+      if (
+        char === '\r' ||
+        char === '\n' ||
+        char === ',' ||
+        char === '}' ||
+        char === ']' ||
+        char === ')' ||
+        char === ';' ||
+        char === ' ' ||
+        char === '\t'
+      ) {
+        break;
+      }
+      pos++;
     }
-    cursor++;
+    return pos;
+  };
+  let cursor = scanToken(start);
+  const firstToken = text.slice(start, cursor).toLowerCase();
+  if (
+    firstToken === 'bearer' ||
+    firstToken === 'basic' ||
+    firstToken === 'token' ||
+    firstToken === 'digest' ||
+    firstToken === 'apikey' ||
+    firstToken === 'key'
+  ) {
+    let ws = cursor;
+    while (ws < text.length && (text[ws] === ' ' || text[ws] === '\t')) ws++;
+    if (ws > cursor) {
+      const nextEnd = scanToken(ws);
+      if (nextEnd > ws) cursor = nextEnd;
+    }
   }
   return cursor;
 }
@@ -111,10 +131,12 @@ function isRealEmailDomain(domain: string, encodedAt: boolean): boolean {
 const Text = z.string().transform(value =>
   redactSensitive(
     redactQuotedSecrets(
-      value
-        .replace(CookieHeader, '[secret]')
-        .replace(CredentialHeader, '[secret]')
-        .replace(AuthorizationHeader, 'Authorization: [secret]')
+      redactSensitive(
+        value
+          .replace(CookieHeader, '[secret]')
+          .replace(CredentialHeader, '[secret]')
+          .replace(AuthorizationHeader, 'Authorization: [secret]')
+      )
     )
   ).replace(Email, address => {
     const at = address.indexOf('@');

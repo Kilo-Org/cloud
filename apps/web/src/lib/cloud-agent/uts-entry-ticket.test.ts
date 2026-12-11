@@ -9,7 +9,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: (...args: unknown[]) => getUserFromAuth(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  browserSessionSetup: () => ({ client: { mintAccountTicket } }),
+  existingBrowserSessionSetup: () => ({ client: { mintAccountTicket } }),
 }));
 jest.mock('@/lib/cloud-agent/stream-ticket', () => ({
   signStreamTicket: (...args: unknown[]) => signStreamTicket(...args),

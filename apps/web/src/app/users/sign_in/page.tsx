@@ -2,7 +2,8 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import { hasUtsBrowserCookie } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { utsStartPath } from '@/lib/auth/uts-start-path';
@@ -67,10 +68,10 @@ export default async function SignInPage({
   const localSignOut = params[SIGN_OUT_SCOPE_PARAM] === LOCAL_SIGN_OUT_SCOPE;
   const headersList = await headers();
   const cookieHeader = headersList.get('cookie');
-  const entry = await utsSignInEntry(cookieHeader, params.uts === '1');
+  const surface = servesUtsBrowserSignIn();
   if (params.signup === 'true') {
     // The rollback surface keeps NextAuth's own create form and inline error recovery.
-    if (entry.surface === 'nextauth') return NextAuthSignInPage({ searchParams });
+    if (!surface) return NextAuthSignInPage({ searchParams });
     if (params.error === undefined) return SignUpPage({ searchParams });
     const error = typeof params.error === 'string' ? params.error : 'SIGN-IN-UNFINISHED';
     const stepUpMethods = params[SIGNUP_STEP_UP_METHODS_PARAM];
@@ -94,7 +95,7 @@ export default async function SignInPage({
       </AuthPageLayout>
     );
   }
-  if (entry.surface === 'nextauth') {
+  if (!surface) {
     const nextAuthPage = await NextAuthSignInPage({ searchParams });
     // The rollback surface renders NextAuth's own form; the notice sits above it, outside its
     // layout, so the form itself is unchanged.
@@ -108,11 +109,12 @@ export default async function SignInPage({
     );
   }
 
-  // The family binding chooses the UTS surface; only the live read may redirect a signed-in
-  // browser into the app. A bound but dead handle renders the UTS entry below: the next sign-in
-  // rotates it, and the previous handle is retired by the authority publication on success. No
-  // GET clears a cookie. An explicit reauth or the `?uts=1` opt-in skips the redirect.
-  if (entry.alreadySignedIn && params.reauth === undefined && params.uts !== '1') {
+  // Only a browser that carries a UTS cookie can name a session, so only it pays for the read.
+  // A live session returns to the app; an explicit reauth or the `?uts=1` opt-in skips the
+  // redirect. A bound but dead handle renders the UTS entry below: the next sign-in rotates it,
+  // and the previous handle is retired by the authority publication on success. No GET clears a
+  // cookie.
+  if (hasUtsBrowserCookie(cookieHeader) && params.reauth === undefined && params.uts !== '1') {
     const state = await getBrowserSessionState();
     if (state.status === 'signed_in') redirect(getSignInCallbackUrl(params));
   }

@@ -20,7 +20,7 @@ export const KID_REVOCATION_MIN_LIFETIME_MS = KID_REMOVAL_RECEIPT_MS;
 export type StaffSession = { accountId: string };
 
 /**
- * The approving operator's browser session, read like `liveWebSession`: by its id, active and
+ * The approving operator's browser session, read like `readWebSession`: by its id, active and
  * unexpired, its account active and not revoked since the handle was issued. The key that signed
  * the operator's own token must not be revoked either: a compromised signing key cannot authorize
  * removing another. With `requireStepUp`, it also needs a passkey sign-in within the last 10

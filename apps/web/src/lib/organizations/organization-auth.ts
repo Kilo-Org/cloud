@@ -1,6 +1,6 @@
 import 'server-only';
 import { headers } from 'next/headers';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import type { KiloApiUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
@@ -82,6 +82,7 @@ type AuthorizedOrgData = {
   webSessionId?: string;
   webSessionPepper?: string | null;
   browserSessionFamily?: 'uts';
+  utsBrowserSession?: GetAuthResponse['utsBrowserSession'];
   browserSessionSsoOrganization?: string;
 };
 const UUIDSchema = z.uuid();
@@ -127,6 +128,7 @@ function browserSession(auth: Awaited<ReturnType<typeof getUserFromAuth>>) {
     ...(auth.browserSessionFamily === undefined
       ? {}
       : { browserSessionFamily: auth.browserSessionFamily }),
+    ...(auth.utsBrowserSession === undefined ? {} : { utsBrowserSession: auth.utsBrowserSession }),
     ...(auth.browserSessionSsoOrganization === undefined
       ? {}
       : { browserSessionSsoOrganization: auth.browserSessionSsoOrganization }),

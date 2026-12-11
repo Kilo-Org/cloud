@@ -1,12 +1,9 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { decodeJwt } from 'jose';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { KILO_WEB_CLIENT_ID, UtsAccessTokenClaimsSchema } from '@kilocode/uts-contracts';
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
-import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -41,16 +38,6 @@ async function isLegacySource(request: Request): Promise<boolean> {
   } catch {
     // An unverifiable bearer is not a legacy source; the issuer rejects it with 401.
     return false;
-  }
-}
-
-/** The minted token's claims, read without verifying the signature: only the mint's binding is
- * checked here, and the Worker verifies the signature. */
-function mintedClaims(token: string) {
-  try {
-    return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
-  } catch {
-    return undefined;
   }
 }
 
@@ -113,20 +100,12 @@ async function postUtsTokenHandler(request: Request) {
     return errorResponse(400, 'organizationId does not match the organization header');
   }
   const org = input.data.organizationId ?? headerOrg?.data;
-  const sessionDeadline = Math.floor(Date.parse(utsBrowserSession.expiresAt) / 1000);
-  if (!Number.isFinite(sessionDeadline)) {
-    return errorResponse(503, 'Cloud Agent token issuance is unavailable');
-  }
-
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
-  if (setup === null) {
-    return errorResponse(503, 'Cloud Agent token issuance is unavailable');
-  }
-
   const scope = 'cloud-agent-next:sessions.read';
-  const minted = await setup.client.mintAccountToken(utsBrowserSession.handle, {
-    scope,
-    ...(org === undefined ? {} : { org }),
+  const minted = await mintFromRequestSession({
+    session: utsBrowserSession,
+    userId: user.id,
+    webSessionId,
+    target: { scope, ...(org === undefined ? {} : { org }) },
   });
   if (minted.kind === 'invalid_session') {
     return errorResponse(401, 'A live browser session is required');
@@ -138,40 +117,16 @@ async function postUtsTokenHandler(request: Request) {
       minted.retryAfterSeconds === null ? {} : { 'Retry-After': String(minted.retryAfterSeconds) }
     );
   }
-  if (minted.kind !== 'ok') {
-    if (minted.httpStatus === 403) {
-      return errorResponse(403, 'The account cannot act in this organization');
-    }
-    if (minted.httpStatus === 401) {
-      return errorResponse(401, 'A live browser session is required');
-    }
-    return errorResponse(503, 'Cloud Agent token issuance is unavailable');
-  }
-
-  const claims = mintedClaims(minted.value);
-  const now = Math.floor(Date.now() / 1000);
-  if (
-    claims?.iss !== setup.issuer ||
-    claims.env !== setup.environment ||
-    claims.client_id !== KILO_WEB_CLIENT_ID ||
-    claims.aud !== CLOUD_AGENT_NEXT_AUDIENCE ||
-    claims.scope !== scope ||
-    claims.sid !== webSessionId ||
-    claims.sub !== user.id ||
-    claims.org !== org ||
-    claims.act !== undefined ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined ||
-    claims.exp <= now ||
-    claims.exp > sessionDeadline
-  ) {
-    return errorResponse(503, 'Cloud Agent token issuance is unavailable');
+  if (minted.kind === 'refused') {
+    return minted.reason === 'denied'
+      ? errorResponse(403, 'The account cannot act in this organization')
+      : errorResponse(503, 'Cloud Agent token issuance is unavailable');
   }
 
   return NextResponse.json(
     {
-      token: minted.value,
-      expiresAt: new Date(claims.exp * 1000).toISOString(),
+      token: minted.token,
+      expiresAt: minted.expiresAt,
       scope,
     },
     { headers: responseHeaders }

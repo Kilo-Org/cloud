@@ -23,6 +23,10 @@ import {
   type BrowserSessionRetirement,
 } from './web-browser-retirement';
 import { webAccountCopyEnabled } from './account-import-config';
+import {
+  hasScopedBrowserAuthorityCookie,
+  SCOPED_AUTHORITY_COOKIE_PREFIX,
+} from './browser-session-config';
 import { enqueueUserAuthority, withWebAuthorityWriter } from './web-authority-outbox';
 
 const COOKIE_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
@@ -33,10 +37,11 @@ const LEGACY_BOOTSTRAP_COOKIE_SUFFIX = '-bootstrap';
 const INITIAL_BINDING_LIFETIME_SECONDS = 600 + PROOF_LIFETIME_SECONDS;
 const LEGACY_BINDING_LIFETIME_SECONDS = 15 * 60;
 const BINDING_LIFETIME_SECONDS = 400 * 24 * 60 * 60;
-const SESSION_COOKIE_PREFIX = 'kilo-web-authority-';
+const SESSION_COOKIE_PREFIX = SCOPED_AUTHORITY_COOKIE_PREFIX;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const BINDING_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-binding(?=[-=;\s]|$)/i;
+// Per-pair form for the cookie parser; the exported detector matches a whole header.
 const SESSION_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-authority-/i;
 const MAX_COOKIE_HEADER_LENGTH = 32 * 1024;
 const MAX_BINDING_CANDIDATES = 8;
@@ -100,7 +105,7 @@ export function hasBrowserBinding(cookieHeader: string | null): boolean {
 }
 
 export function hasScopedBrowserAuthority(cookieHeader: string | null): boolean {
-  return cookieHeader !== null && SESSION_MARKER.test(cookieHeader);
+  return hasScopedBrowserAuthorityCookie(cookieHeader);
 }
 
 function initialBrowserBinding(
@@ -120,11 +125,30 @@ function initialBrowserBinding(
   return { authority, binding, expiry };
 }
 
-export async function createBrowserBinding(secure: boolean): Promise<string> {
-  const { authority, binding, expiry } = initialBrowserBinding();
-  await db.insert(web_browser_authorities).values(authority);
+/**
+ * The binding row and its cookie together: one `INSERT ... RETURNING` so a caller that needs the
+ * row (its generation, binding hash and expiry) does not read it back or guess it.
+ */
+export async function createBrowserBindingWithAuthority(
+  secure: boolean
+): Promise<{ authority: BrowserAuthority; cookie: string }> {
+  const { authority, binding } = initialBrowserBinding();
+  const [inserted] = await db.insert(web_browser_authorities).values(authority).returning();
+  if (inserted === undefined) throw new Error('Browser binding was not created');
   // An absolute deadline prevents late delivery from restarting an inert browser cookie's TTL.
-  return bindingCookie(secure, authority.binding_hash, binding, expiry);
+  return {
+    authority: inserted,
+    cookie: bindingCookie(
+      secure,
+      inserted.binding_hash,
+      binding,
+      new Date(inserted.binding_expires_at)
+    ),
+  };
+}
+
+export async function createBrowserBinding(secure: boolean): Promise<string> {
+  return (await createBrowserBindingWithAuthority(secure)).cookie;
 }
 
 type VerifiedBrowserBindingSession = {
@@ -1223,7 +1247,7 @@ export async function retireBrowserAuthority(
   operation: string,
   secure: boolean,
   cookieHeader: string | null,
-  settlement: 'issuer_expiry' | 'confirmed' | 'rollout_refusal'
+  settlement: 'issuer_expiry' | 'confirmed'
 ): Promise<readonly string[] | null> {
   const parsed = cookieHeader === null ? null : parseBrowserAuthorityCookies(cookieHeader, secure);
   if (!parsed?.bindings.has(expected.binding_hash)) return null;
@@ -1239,7 +1263,7 @@ export async function retireBrowserAuthority(
       credential_hash: null,
       expires_at: deadline(COOKIE_LIFETIME_SECONDS),
       ...idleReservation,
-      last_end_hash: settlement === 'rollout_refusal' ? UTS_ROLLOUT_REFUSED : hash(operation),
+      last_end_hash: hash(operation),
     })
     .where(
       and(
@@ -1247,25 +1271,10 @@ export async function retireBrowserAuthority(
         settlement === 'issuer_expiry'
           ? lte(web_browser_authorities.expires_at, sql`now()`)
           : undefined,
-        settlement === 'rollout_refusal'
-          ? and(
-              or(
-                and(
-                  eq(web_browser_authorities.state, 'live'),
-                  eq(web_browser_authorities.family, 'uts')
-                ),
-                and(
-                  eq(web_browser_authorities.state, 'ended'),
-                  eq(web_browser_authorities.last_end_hash, UTS_BROWSER_START_RECOVERY)
-                )
-              ),
-              eq(web_browser_authorities.reservation_action, 'issue'),
-              gt(web_browser_authorities.reservation_expires_at, sql`now()`)
-            )
-          : or(
-              eq(web_browser_authorities.reservation_action, 'end'),
-              eq(web_browser_authorities.reservation_action, 'end_all')
-            )
+        or(
+          eq(web_browser_authorities.reservation_action, 'end'),
+          eq(web_browser_authorities.reservation_action, 'end_all')
+        )
       )
     )
     .returning({ generation: web_browser_authorities.generation });
@@ -1273,19 +1282,9 @@ export async function retireBrowserAuthority(
   return observedPredecessors(parsed.credentials, secure);
 }
 
-// Probe the owning connection. Only an entirely absent pair permits skipping cleanup.
-async function browserAuthoritySchemaExists(connection: DrizzleConnection): Promise<boolean> {
-  const { rows } = await connection.execute<{ absent: boolean }>(sql`
-    SELECT to_regclass('web_browser_authorities') IS NULL
-      AND to_regclass('web_browser_continuations') IS NULL AS absent
-  `);
-  return rows[0]?.absent !== true;
-}
-
 export async function cleanupExpiredBrowserAuthorityRows(now: Date): Promise<void> {
   const cutoff = now.toISOString();
   await db.transaction(async tx => {
-    if (!(await browserAuthoritySchemaExists(tx))) return;
     await tx
       .delete(web_browser_authorities)
       .where(
@@ -1301,7 +1300,6 @@ export async function deleteUserBrowserAuthorities(
   connection: DrizzleTransaction,
   userId: string
 ): Promise<void> {
-  if (!(await browserAuthoritySchemaExists(connection))) return;
   // The deletion caller holds the user row, as publication does before touching authority.
   const retired = await connection
     .update(web_browser_authorities)

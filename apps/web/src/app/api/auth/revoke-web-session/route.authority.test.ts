@@ -15,10 +15,15 @@ jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/web-session-revocation'),
   revokeWebSessions: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session');
+  const setup = jest.fn();
+  return {
+    ...actual,
+    browserSessionSetup: setup,
+    existingBrowserSessionSetup: () => setup(undefined, undefined, 'existing'),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   endInitialBrowserSession: jest.fn(),

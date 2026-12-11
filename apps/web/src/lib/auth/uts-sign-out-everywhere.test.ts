@@ -19,7 +19,7 @@ describe('requiresUtsSignOutConfirmation', () => {
     expect(requiresUtsSignOutConfirmation()).toBe(false);
   });
 
-  it('requires UTS sign-out confirmation (failing closed) on retired staging with UTS_BROWSER_SESSIONS=on', () => {
+  it('does not treat the retired staging label alone as a UTS copy to confirm', () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       VERCEL: '1',
@@ -29,6 +29,6 @@ describe('requiresUtsSignOutConfirmation', () => {
       UTS_WEB_ACCOUNT_COPY: undefined,
       UTS_WEB_AUTHORITY_EVENTS: undefined,
     });
-    expect(requiresUtsSignOutConfirmation()).toBe(true);
+    expect(requiresUtsSignOutConfirmation()).toBe(false);
   });
 });

@@ -7,10 +7,13 @@ import {
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_ENDPOINTS,
+  UtsAccessTokenClaimsSchema,
+  audienceOfScope,
   firstPartyClient,
   isKiloWebLoopbackRedirect,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
+import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import type { User } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -29,9 +32,11 @@ import {
   utsBrowserSessionEnvironment,
   utsBrowserSessionServingEnvironment,
   type BrowserSessionCookieNames,
+  type RequestSessionMintSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   createKiloWebClient,
+  type AccountTokenTarget,
   type BrowserSession,
   type KiloWebClient,
   type KiloWebOutcome,
@@ -158,6 +163,98 @@ export function browserSessionSetup(
       signingKey: kiloWebSigningKeyProvider(environment, runtime),
       fetch: fetchImpl,
     }),
+  };
+}
+
+/** The setup for serving an already-established session, without new issuance. */
+export function existingBrowserSessionSetup(
+  runtime: Readonly<Record<string, string | undefined>> = process.env,
+  fetchImpl?: typeof fetch
+): BrowserSessionSetup | null {
+  return browserSessionSetup(runtime, fetchImpl, 'existing');
+}
+
+export type MintFromRequestSessionInput = {
+  /** Null or absent when the request's auth was not a scoped UTS browser session. */
+  session: RequestSessionMintSession | undefined;
+  userId: string;
+  webSessionId: string;
+  target: AccountTokenTarget;
+  /** The setup the caller already built; the existing-session setup is the default. */
+  setup?: BrowserSessionSetup | null;
+};
+
+/**
+ * `issued`: the one canonical UTS account token for this session. `invalid_session`: the handle
+ * names no live session (or this auth carried no scoped UTS session). `retryable`: UTS or the key
+ * asked for a retry. `refused`: UTS refused the target (`denied`), or no usable token came back
+ * (`unavailable`).
+ */
+export type MintFromRequestSessionOutcome =
+  | { kind: 'issued'; token: string; expiresAt: string }
+  | { kind: 'invalid_session' }
+  | { kind: 'retryable'; retryAfterSeconds: number | null }
+  | { kind: 'refused'; reason: 'denied' | 'unavailable' };
+
+function claimsOf(token: string) {
+  try {
+    return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The one mint from an already-resolved request session. It re-reads neither the authority nor
+ * the issuer's session: the auth boundary resolved both. Every result proves the same claims —
+ * this issuer and environment, the `kilo-web` client, the target's audience and scope, the very
+ * web session and account, no delegation or bot marking, and a lifetime the issuer capped at the
+ * session's own deadline. A caller maps the outcome to its response; no caller re-verifies claims.
+ */
+export async function mintFromRequestSession(
+  input: MintFromRequestSessionInput
+): Promise<MintFromRequestSessionOutcome> {
+  const setup = input.setup === undefined ? existingBrowserSessionSetup() : input.setup;
+  if (setup === null) return { kind: 'refused', reason: 'unavailable' };
+  const session = input.session;
+  if (session === undefined || session.generation === null || session.reservationLive) {
+    return { kind: 'invalid_session' };
+  }
+  const minted = await setup.client.mintAccountTokenWithDeadline(session.handle, input.target);
+  if (minted.kind === 'invalid_session') return { kind: 'invalid_session' };
+  if (minted.kind === 'retryable') {
+    return { kind: 'retryable', retryAfterSeconds: minted.retryAfterSeconds };
+  }
+  if (minted.kind !== 'ok') {
+    return { kind: 'refused', reason: minted.httpStatus === 403 ? 'denied' : 'unavailable' };
+  }
+  const claims = claimsOf(minted.value.token);
+  const now = Math.floor(Date.now() / 1000);
+  if (
+    claims === undefined ||
+    claims.iss !== setup.issuer ||
+    claims.env !== setup.environment ||
+    claims.client_id !== KILO_WEB_CLIENT_ID ||
+    claims.aud !== audienceOfScope(input.target.scope) ||
+    claims.scope !== input.target.scope ||
+    claims.org !== input.target.org ||
+    claims.sid !== input.webSessionId ||
+    claims.sub !== input.userId ||
+    claims.act !== undefined ||
+    claims.req !== undefined ||
+    claims.bot_user !== undefined ||
+    claims.exp <= now ||
+    // An issuer rolled back before it sent `session_deadline` omits it; the BFF then bounds the
+    // token by the session's own hard expiry alone.
+    (minted.value.sessionDeadline !== null && claims.exp > minted.value.sessionDeadline) ||
+    claims.exp > session.expiresAt
+  ) {
+    return { kind: 'refused', reason: 'unavailable' };
+  }
+  return {
+    kind: 'issued',
+    token: minted.value.token,
+    expiresAt: new Date(claims.exp * 1000).toISOString(),
   };
 }
 
@@ -406,6 +503,7 @@ function browserSignInRedirect(
   query: URLSearchParams
 ) {
   return {
+    state: transaction.state,
     location: `${setup.issuer}${UTS_AUTHORIZE_PATH}?${query}`,
     setCookie: cookie(
       setup,
@@ -437,14 +535,13 @@ export async function startBrowserRecovery(
   setup: BrowserSessionSetup,
   returnTo: string | null,
   hint?: SignInRoutingHint,
-  connectionId?: string | null,
   mode?: 'signup'
 ) {
   const { transaction, query, codeChallenge, startedAt } = prepareBrowserSignIn(
     setup,
     returnTo,
     hint,
-    connectionId,
+    undefined,
     mode
   );
   const signed = await setup.client.signRecoveryRequest({
@@ -503,8 +600,9 @@ type Failure = Exclude<KiloWebOutcome<never>, { kind: 'ok' }>;
  * answers a repeat of the exchange inside the code's 60 seconds with the same session and handle);
  * the transaction and the browser's cookies stay. `restart`: this callback cannot complete the
  * pending sign-in; a forged one (wrong `state` or `iss`) leaves the transaction in place. `failed`:
- * the sign-in is over. Only `signed_in` sets the session cookie and retires the NextAuth session
- * cookies, so a failed or retried sign-in never signs the browser out of the session it holds.
+ * the sign-in is over. Only `signed_in` returns the session credential and the cookies the caller
+ * retires (the transaction and the NextAuth ones), so a failed or retried sign-in never signs the
+ * browser out of the session it holds.
  */
 export type BrowserCallbackOutcome =
   | {
@@ -512,7 +610,10 @@ export type BrowserCallbackOutcome =
       location: string;
       userId: string;
       expiresAt: string;
+      /** The bare session cookie value (`handle.pepperBinding`); publish it under the cookie name the caller uses for a scoped authority. */
+      credential: string;
       priorHandlesToEnd?: string[];
+      /** Cleanup cookies only (transaction + retired NextAuth); the session cookie itself is `credential`, published with a lifetime the caller derives from `expiresAt`. */
       setCookies: string[];
     }
   | {
@@ -760,17 +861,11 @@ export async function completeBrowserSignIn(
     location: `${setup.appOrigin}${transaction.return_to}`,
     userId: admission.userId,
     expiresAt: new Date(session.expires_at * 1000).toISOString(),
+    credential: `${handle}.${browserSessionPepperBinding(admission.pepper)}`,
     ...(priorHandles.length > 0 ? { priorHandlesToEnd: priorHandles } : {}),
-    setCookies: [
-      cookie(
-        setup,
-        setup.cookies.session,
-        `${handle}.${browserSessionPepperBinding(admission.pepper)}`,
-        maxAge
-      ),
-      clearTransaction,
-      ...retiredNextAuthSessionCookies(cookieHeader),
-    ],
+    // Cleanup only: the caller publishes `credential` under the cookie name that matches its
+    // authority, so this never serializes a bare session cookie it must drop again.
+    setCookies: [clearTransaction, ...retiredNextAuthSessionCookies(cookieHeader)],
   };
 }
 

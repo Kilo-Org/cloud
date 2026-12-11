@@ -82,6 +82,20 @@ export function sessionCheckResponseHeaders(errors: readonly TRPCError[]): Recor
 export type BrowserSessionCookieNames = { session: string; transaction: string };
 
 /**
+ * The scoped UTS session facts a request's auth read already resolved: the opaque handle, its hard
+ * expiry in Unix seconds, the authority generation it was read from, and whether that generation
+ * still holds a live reservation (a mutation in flight). This module defines it so the auth
+ * boundary, the tRPC context and the BFF share one shape without loading the UTS client.
+ */
+export type RequestSessionMintSession = {
+  handle: string;
+  /** Unix seconds: the hard expiry of the session the handle names. */
+  expiresAt: number;
+  generation: string | null;
+  reservationLive: boolean;
+};
+
+/**
  * Over HTTPS both cookies carry the `__Host-` prefix, so the browser accepts them only Secure, on
  * `Path=/`, without `Domain`, from a secure origin: a sibling subdomain or a plain-HTTP response
  * cannot plant or overwrite them. Local development runs on plain-HTTP localhost.
@@ -106,7 +120,11 @@ export function hasNextAuthSessionCookie(header: string | null): boolean {
   if (header === null) return false;
   return header.split(';').some(pair => {
     const separator = pair.indexOf('=');
-    return separator !== -1 && NEXTAUTH_SESSION_COOKIE.test(pair.slice(0, separator).trim());
+    return (
+      separator !== -1 &&
+      pair.slice(separator + 1).trim() !== '' &&
+      NEXTAUTH_SESSION_COOKIE.test(pair.slice(0, separator).trim())
+    );
   });
 }
 
@@ -137,10 +155,21 @@ export function hasUtsSessionCookie(header: string | null): boolean {
 }
 
 /** The generation-addressed authority cookie the callback publishes beside the session cookie. */
-const SCOPED_AUTHORITY_COOKIE_PREFIX = 'kilo-web-authority-';
+export const SCOPED_AUTHORITY_COOKIE_PREFIX = 'kilo-web-authority-';
+
+const SCOPED_AUTHORITY_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-authority-/i;
 
 function cookieNamePrefix(environment: UtsEnvironment): string {
   return `${environment === 'development' ? '' : '__Host-'}${SCOPED_AUTHORITY_COOKIE_PREFIX}`;
+}
+
+/**
+ * Whether the request carries any scoped authority cookie, whichever deployment serves it. The
+ * authority reader uses this before it knows which environment's setup applies; the serving
+ * check below narrows it to this deployment's exact name.
+ */
+export function hasScopedBrowserAuthorityCookie(header: string | null): boolean {
+  return header !== null && SCOPED_AUTHORITY_MARKER.test(header);
 }
 
 /**

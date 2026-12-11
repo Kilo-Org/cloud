@@ -1,6 +1,5 @@
 import {
   UTS_AUTHORIZE_PATH,
-  UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_GRANT_TYPES,
@@ -104,8 +103,7 @@ async function exchangeWebCode(
   params: Params,
   deps: WebClientDeps,
   auth: Extract<ClientAuthentication, { status: 'authenticated' }>,
-  keys: ClientKeys,
-  inspect?: true
+  keys: ClientKeys
 ): Promise<Response> {
   const code = required(params, 'code');
   if (code instanceof Response) return code;
@@ -158,13 +156,11 @@ async function exchangeWebCode(
       codeChallenge,
       assertion: auth.assertion,
       ...(recovery === undefined ? {} : { recovery }),
-      ...(inspect === undefined ? {} : { inspect }),
       handleHash: await sha256(handle),
       ...selection,
     })
   );
   if (result.outcome === 'assertion_replay') return invalidClient();
-  if (result.outcome === 'inspected') return jsonResponse({ subject: result.subject }, 200);
   // A prepared hold masks the account of a valid code: the same callback can complete once it
   // aborts, and the code was not consumed, so the browser keeps its transaction and retries.
   if (result.outcome === 'account_held') {
@@ -196,9 +192,6 @@ export async function handleWebClientToken(
     if (auth.status === 'unavailable' || keys.status !== 'ready') return webClientUnavailable();
     if (auth.status === 'refused') return invalidClient();
     switch (grantType) {
-      case UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE:
-        if (auth.recovery !== undefined) return grantError('invalid_grant');
-        return await exchangeWebCode(request, params, deps, auth, keys.keys, true);
       case UTS_GRANT_TYPES.authorizationCode:
         if (
           auth.recovery !== undefined ||

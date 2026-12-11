@@ -17,6 +17,7 @@ import {
   hasBrowserBinding,
   hasScopedBrowserAuthority,
   readBrowserAuthority,
+  type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   browserSessionCookieNames,
@@ -300,10 +301,12 @@ async function handlerInner(
     if (action === 'providers') return nextAuthHttpHandler(request, context);
     return withLegacyBrowserAttempt(request, nextauth, () => nextAuthHttpHandler(request, context));
   }
+  let authorityRead: Promise<BrowserAuthorityRead> | undefined;
+  const browserAuthority = () =>
+    (authorityRead ??= readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://')));
   const scoped =
     hasScopedBrowserAuthority(cookie) ||
-    (hasBrowserBinding(cookie) &&
-      (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !== 'initial');
+    (hasBrowserBinding(cookie) && (await browserAuthority()).kind !== 'initial');
   // A sign-up magic link sent before this deployment cannot finish on the retired bridge: restart
   // at the create entry without settling anything. The client that exchanges it expects JSON `url`.
   // The old signup bridge admitted an `ended` authority, and an orphan authority cookie reads as
@@ -312,9 +315,7 @@ async function handlerInner(
     const retired = await retiredSignupEmailLink(request);
     if (retired !== null) {
       const held = hasScopedBrowserAuthority(cookie) || hasBrowserBinding(cookie);
-      const selected = held
-        ? await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))
-        : null;
+      const selected = held ? await browserAuthority() : null;
       if (
         selected === null ||
         selected.kind === 'initial' ||

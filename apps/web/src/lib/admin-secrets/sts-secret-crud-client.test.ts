@@ -7,7 +7,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  browserSessionSetup: () => ({
+  existingBrowserSessionSetup: () => ({
     client: { mintAccountToken: (...args: unknown[]) => mockMintAccountToken(...args) },
   }),
 }));

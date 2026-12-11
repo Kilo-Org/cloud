@@ -21,24 +21,6 @@ export async function acceptClientAssertion(
   return accepted !== undefined;
 }
 
-export async function liveWebSession(db: UtsDb, handleHash: Uint8Array) {
-  const [live] = await db
-    .select({ session: browserSessions })
-    .from(browserSessions)
-    .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
-    .where(
-      and(
-        eq(browserSessions.handleHash, byteaParameter(handleHash)),
-        eq(browserSessions.status, 'active'),
-        gt(browserSessions.idleExpiresAt, sql`now()`),
-        gt(browserSessions.expiresAt, sql`now()`),
-        eq(accounts.status, 'active'),
-        subjectNotRevoked(db, browserSessions.accountId, browserSessions.handleIssuedAt)
-      )
-    );
-  return live?.session ?? null;
-}
-
 export function subjectNotRevoked(db: UtsDb, subject: SQLWrapper, issued: SQLWrapper) {
   const cutoff = alias(accounts, 'subject_cutoff');
   return and(
@@ -70,6 +52,12 @@ export type BrowserSessionState = {
   accountActive: boolean;
   /** A prepared hold that saved an active account masks the account as blocked. */
   accountHeld: boolean;
+  /** Transaction `now()::text` from the same snapshot, for a caller's mint time. */
+  at: string;
+  /** `last_seen_at` is older than five minutes from that same `now()`, in SQL. */
+  needsTouch: boolean;
+  /** A passkey sign-in within ten minutes of that same `now()`, in SQL. */
+  freshPasskey: boolean;
 };
 
 const sessionRow = alias(browserSessions, 'session_row');
@@ -102,6 +90,9 @@ export async function webSessionState(
           AND h.state = 'prepared'
           AND h.saved_status = 'active'
       ))`,
+      at: sql<string>`now()::text`,
+      needsTouch: sql<boolean>`(${sessionRow.lastSeenAt} < now() - interval '5 minutes') IS TRUE`,
+      freshPasskey: sql<boolean>`((${sessionRow.handleAmr} @> array['passkey']::uts.auth_method[]) IS TRUE AND (${sessionRow.handleAuthTime} > now() - interval '10 minutes') IS TRUE)`,
     })
     .from(sessionRow)
     .innerJoin(accounts, eq(accounts.id, sessionRow.accountId))

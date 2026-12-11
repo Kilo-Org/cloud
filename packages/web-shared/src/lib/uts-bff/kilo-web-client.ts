@@ -16,7 +16,6 @@ import {
   DeviceRevokeSchema,
   SessionHandleSchema,
   UTS_AUTHORIZE_PATH,
-  UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   type BrowserInheritedMembership,
@@ -235,11 +234,6 @@ export type KiloWebClient = {
     codeChallenge: string;
     freshAfterMs: number;
   }): Promise<KiloWebOutcome<string>>;
-  inspectCode(input: {
-    code: string;
-    codeVerifier: string;
-    redirectUri: string;
-  }): Promise<KiloWebOutcome<{ subject: string }>>;
   exchangeCode(input: {
     code: string;
     codeVerifier: string;
@@ -254,7 +248,8 @@ export type KiloWebClient = {
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
   /**
    * The same mint, with the browser session deadline (Unix seconds) the issuer capped the
-   * access token at. `null` when the issuer does not send it yet.
+   * access token at, or null when an issuer rolled back before it sent one. A missing deadline is
+   * not malformed: a deployment mid-rollback still answers this call.
    */
   mintAccountTokenWithDeadline(
     handle: string,
@@ -289,7 +284,13 @@ export type KiloWebClient = {
   revokeDevice(handle: string, sid: string): Promise<KiloWebOutcome<null>>;
 };
 
-const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
+/**
+ * The `token` answer. `session_deadline` stays optional for deploy skew: an issuer rolled back
+ * before it sent the deadline ignores `include_session_deadline` and answers without it.
+ */
+const BrowserMintResponseSchema = BrowserSessionTokenSchema.extend({
+  session_deadline: z.number().int().positive().optional(),
+});
 
 /**
  * The order of a session's times, and its liveness by this server's clock. `auth_time` may be
@@ -613,18 +614,6 @@ export function createKiloWebClient(config: {
         return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
       }
     },
-
-    inspectCode: ({ code, codeVerifier, redirectUri }) =>
-      call(
-        UTS_TOKEN_PATH,
-        {
-          grant_type: UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
-          code,
-          redirect_uri: redirectUri,
-          code_verifier: codeVerifier,
-        },
-        z.object({ subject: z.string().min(1).max(255) })
-      ),
 
     async exchangeCode({ code, codeVerifier, redirectUri, recovery }) {
       const answer = await call(

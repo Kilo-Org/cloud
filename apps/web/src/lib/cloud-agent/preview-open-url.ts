@@ -11,8 +11,8 @@ import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import {
-  browserSessionSetup,
   decodeBrowserSessionCookie,
+  existingBrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
@@ -22,6 +22,7 @@ import {
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
 const PREVIEW_OPEN_PATH = '/preview/open';
+const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
 /** The browser-facing Worker origin, with the WebSocket scheme mapped to HTTP. */
 function browserWorkerUrl(): URL {
@@ -62,7 +63,7 @@ export async function issuePreviewOpen(entry: PreviewEntry, path?: string) {
   if (!target.success)
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid preview target' });
 
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (setup === null) throw unavailable;
   const auth = await getUserFromSessionForCredentialIssuance();
   if (auth.sessionCheckUnavailable) throw unavailable;
@@ -70,32 +71,41 @@ export async function issuePreviewOpen(entry: PreviewEntry, path?: string) {
     code: 'UNAUTHORIZED',
     message: 'Sign in again to open this preview',
   });
+  const session = auth.utsBrowserSession;
   if (
     auth.user?.id !== entry.userId ||
     auth.browserSessionFamily !== 'uts' ||
-    auth.webSessionPepper === undefined
+    auth.webSessionPepper === undefined ||
+    session === undefined ||
+    session.reservationLive
   ) {
     throw refused;
   }
-  const selected = await readBrowserAuthority(
-    (await headers()).get('cookie'),
-    NEXTAUTH_URL.startsWith('https://')
-  );
-  if (selected.kind === 'unavailable') throw unavailable;
-  if (
-    selected.kind !== 'current' ||
-    selected.authority.family !== 'uts' ||
-    selected.authority.user_id !== entry.userId ||
-    browserReservationIsLive(selected.authority)
-  ) {
-    throw refused;
-  }
-  const credential = decodeBrowserSessionCookie(selected.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, auth.webSessionPepper))
-    throw refused;
 
   const requestedAt = Math.floor(Date.now() / 1000);
-  const issued = await setup.client.mintAccountTicket(credential.handle, {
+  // The auth boundary resolved this session, but a sign-out reservation or a reissued binding that
+  // landed since then must still block the ticket: the primary authority has to name this very
+  // live session now, and the mint uses the handle that authority carries.
+  const current = await readBrowserAuthority((await headers()).get('cookie'), SECURE_BROWSER);
+  if (current.kind === 'unavailable') throw unavailable;
+  if (
+    current.kind !== 'current' ||
+    current.authority.family !== 'uts' ||
+    current.authority.user_id !== entry.userId ||
+    browserReservationIsLive(current.authority)
+  ) {
+    throw refused;
+  }
+  const currentSession = decodeBrowserSessionCookie(current.credential);
+  if (
+    !currentSession ||
+    currentSession.handle !== session.handle ||
+    !isBrowserSessionBindingCurrent(currentSession.binding, auth.webSessionPepper)
+  ) {
+    throw refused;
+  }
+
+  const issued = await setup.client.mintAccountTicket(currentSession.handle, {
     scope: UTS_PREVIEW_TICKET_SCOPE,
     purpose: 'preview',
     resource: UTS_PREVIEW_TICKET_AUDIENCE,

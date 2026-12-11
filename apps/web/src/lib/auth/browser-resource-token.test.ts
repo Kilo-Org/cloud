@@ -6,7 +6,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'https://app.kilo.ai',
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  browserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
+  existingBrowserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
   decodeBrowserSessionCookie: (...args: unknown[]) => mockDecodeBrowserSessionCookie(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
@@ -50,13 +50,13 @@ function claims(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function issuedWith(overrides: Record<string, unknown> = {}, sessionDeadline?: number) {
+function issuedWith(overrides: Record<string, unknown> = {}, sessionDeadline?: number | null) {
   const tokenClaims = claims(overrides);
   const mint = jest.fn(async () => ({
     kind: 'ok',
     value: {
       token: tokenWith(tokenClaims),
-      sessionDeadline: sessionDeadline ?? tokenClaims.exp,
+      sessionDeadline: sessionDeadline === undefined ? tokenClaims.exp : sessionDeadline,
     },
   }));
   return { mint, token: tokenWith(tokenClaims), tokenClaims };
@@ -167,12 +167,8 @@ it('refuses a token that outlives the session deadline', async () => {
   });
 });
 
-it('refuses a mint answer without a session deadline', async () => {
-  const tokenClaims = claims();
-  const mint = jest.fn(async () => ({
-    kind: 'ok',
-    value: { token: tokenWith(tokenClaims), sessionDeadline: null },
-  }));
+it('refuses a mint whose issuer omits the session deadline', async () => {
+  const { mint } = issuedWith({}, null);
   mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
 
   await expect(mintBrowserResourceToken(INPUT)).resolves.toMatchObject({

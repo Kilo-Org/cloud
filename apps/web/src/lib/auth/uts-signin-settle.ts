@@ -16,8 +16,13 @@ import {
   hasPendingDeletionRequest,
   isBlockedAccount,
 } from '@kilocode/web-shared/lib/user/account-status';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
+import {
+  loadWebAccountMirror,
+  type WebMirrorSnapshotResult,
+} from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { readUserAuthorityVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 /** The result of pushing one account's current mirror snapshot to UTS. */
@@ -25,6 +30,12 @@ export type MirrorSettlement =
   | { outcome: 'ready'; accountId: string }
   | { outcome: 'retry' }
   | { outcome: 'refused'; reason: string };
+
+/** Every answer a settlement can give; `answerFor` may add the caller's own. */
+export type MirrorAnswer =
+  | MirrorSettlement
+  | { outcome: 'sso_required' }
+  | { outcome: 'mailbox_unverified'; reason: string };
 
 export async function pendingAuthority(executor: DrizzleConnection, subject: string) {
   const intent = await executor.query.uts_web_authority_intents.findFirst({
@@ -45,14 +56,71 @@ export async function pendingAuthority(executor: DrizzleConnection, subject: str
   return pending !== undefined;
 }
 
-/** Whether the organization that claims the account's primary email domain requires SSO. */
-export async function ssoRequiredFor(userId: string) {
-  const user = await db.query.kilocode_users.findFirst({
-    where: eq(users.id, userId),
-    columns: { google_user_email: true },
-  });
-  const domain = user && getLowerDomainFromEmail(getDeliveredEmailAddress(user.google_user_email));
+/** Whether the organization that claims the address's domain requires SSO. */
+export async function ssoRequiredForEmail(email: string) {
+  const domain = getLowerDomainFromEmail(getDeliveredEmailAddress(email));
   return !!domain && (await resolveSsoAuthorityForDomain(domain)).status === 'required';
+}
+
+/** The caller's source read, after its own proof refresh; a refusal stops the settlement. */
+type MirrorRead =
+  | WebMirrorSnapshotResult
+  | { outcome: 'retry' }
+  | { outcome: 'refused'; reason: string };
+
+/**
+ * Settles one account's mirror copy: the owner's own status, the SSO its domain requires, the
+ * copy's deferrals, the active snapshot, and the delivery that confirms it. `load` lets a caller
+ * improve a refusal before it counts (a live mailbox proof); `answerFor` answers for the snapshot
+ * only that caller can judge (a passkey credential, a sign-in identity), and `null` delivers it.
+ */
+export async function settleMirror<A extends { outcome: string } = never>(input: {
+  subject: string;
+  /** Whether an SSO-required domain answers before the copy. */
+  sso: boolean;
+  /** The identity the delivered snapshot must still carry. */
+  expected?: { provider: string; subject: string };
+  load?: () => Promise<MirrorRead>;
+  answerFor?: (snapshot: Exclude<WebMirrorImportRequest, { status: 'deleted' }>) => A | null;
+  /** Answers the mailbox step a caller names; `null` refuses the address as any other refusal. */
+  mailboxStep?: (source: {
+    outcome: 'unverified_primary_email';
+    reason: string;
+  }) => MirrorAnswer | null | Promise<MirrorAnswer | null>;
+}): Promise<MirrorAnswer | A> {
+  const owner = await db.query.kilocode_users.findFirst({
+    where: eq(users.id, input.subject),
+    columns: { google_user_email: true, blocked_at: true, blocked_reason: true },
+  });
+  if (owner) {
+    if (isGoneOrDeletingBlockedReason(owner.blocked_reason))
+      return { outcome: 'refused', reason: 'account_deleted' };
+    if (isBlockedAccount(owner)) return { outcome: 'refused', reason: 'account_blocked' };
+    if (input.sso && (await ssoRequiredForEmail(owner.google_user_email)))
+      return { outcome: 'sso_required' };
+  }
+  const source = input.load ? await input.load() : await loadWebAccountMirror(input.subject);
+  if (source.outcome === 'retry' || source.outcome === 'refused') return source;
+  if (source.outcome === 'temporarily_unavailable' || source.outcome === 'budget_exhausted')
+    return { outcome: 'retry' };
+  if (source.outcome === 'unsupported_snapshot' && source.reason === 'authority_effect_pending')
+    return { outcome: 'retry' };
+  if (source.outcome !== 'snapshot') {
+    // This sign-in proves the identity but not the account's primary mailbox: one email
+    // confirmation finishes the move, so it is a step, not a refusal.
+    if (source.outcome === 'unverified_primary_email' && input.mailboxStep) {
+      const answer = await input.mailboxStep(source);
+      if (answer !== null) return answer;
+    }
+    return { outcome: 'refused', reason: source.reason };
+  }
+  const snapshot = source.snapshot;
+  // The authority version can mark the account deleted before its row carries the reason.
+  if (snapshot.status !== 'active')
+    return { outcome: 'refused', reason: `account_${snapshot.status}` };
+  const answer = input.answerFor?.(snapshot) ?? null;
+  if (answer !== null) return answer;
+  return deliverSnapshot(input.subject, snapshot, input.expected);
 }
 
 /**
@@ -113,9 +181,11 @@ export async function deliverSnapshot(
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' }
     );
-  if (!(await ready())) return { outcome: 'retry' };
   const operator = webMirrorAccountOperator();
   if (!operator) return { outcome: 'retry' };
+  // A sign-out or authority change between the snapshot and the copy must refuse the delivery
+  // before it lands; the same check after it confirms nothing moved under the delivery.
+  if (!(await ready())) return { outcome: 'retry' };
   const { result } = await operator.deliverAccountImport(snapshot);
   if (
     result.outcome === 'unavailable' ||

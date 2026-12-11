@@ -192,6 +192,89 @@ describe('AWS stack proxy DO', () => {
     );
   });
 
+  it('refuses a signing request for a grant row it does not hold', async () => {
+    const sandbox = grant();
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    await link.prove();
+    await proxy.grant(stack, sandbox);
+    await link.next('grant');
+    link.send({
+      type: 'git_sign',
+      id: crypto.randomUUID(),
+      sandboxId: sandbox.sandboxId,
+      allocationId: crypto.randomUUID(),
+      handle: 'handle-token',
+      commit: { base64: Buffer.from('tree commit').toString('base64') },
+    });
+    expect(await link.next('git_sign_result')).toMatchObject({
+      result: { kind: 'deny', status: 403 },
+    });
+  });
+
+  it('refuses a malformed commit without reaching the session or the signer', async () => {
+    const sandbox = grant();
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    await link.prove();
+    await proxy.grant(stack, sandbox);
+    await link.next('grant');
+    link.send({
+      type: 'git_sign',
+      id: crypto.randomUUID(),
+      sandboxId: sandbox.sandboxId,
+      allocationId: sandbox.allocationId,
+      handle: 'handle-token',
+      commit: { base64: Buffer.from('not a commit object').toString('base64') },
+    });
+    expect(await link.next('git_sign_result')).toMatchObject({
+      result: { kind: 'deny', status: 400 },
+    });
+  });
+
+  it('refuses a signing request over the in-flight body limit and frees its slot', async () => {
+    const sandbox = grant();
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    await link.prove();
+    await proxy.grant(stack, sandbox);
+    await link.next('grant');
+    const bodyDecisions = (value?: number) =>
+      runInDurableObject(proxy, instance => {
+        const field = instance as unknown as { bodyDecisions: number };
+        if (value !== undefined) field.bodyDecisions = value;
+        return field.bodyDecisions;
+      });
+
+    await bodyDecisions(AWS_STACK_PROXY_MAX_BODY_DECISIONS);
+    link.send({
+      type: 'git_sign',
+      id: crypto.randomUUID(),
+      sandboxId: sandbox.sandboxId,
+      allocationId: sandbox.allocationId,
+      handle: 'handle-token',
+      commit: { base64: Buffer.from('not a commit object').toString('base64') },
+    });
+    expect(await link.next('git_sign_result')).toMatchObject({
+      result: { kind: 'deny', status: 503 },
+    });
+    await bodyDecisions(AWS_STACK_PROXY_MAX_BODY_DECISIONS - 1);
+    link.send({
+      type: 'git_sign',
+      id: crypto.randomUUID(),
+      sandboxId: sandbox.sandboxId,
+      allocationId: sandbox.allocationId,
+      handle: 'handle-token',
+      commit: { base64: Buffer.from('not a commit object').toString('base64') },
+    });
+    expect(await link.next('git_sign_result')).toMatchObject({
+      result: { kind: 'deny', status: 400 },
+    });
+    await vi.waitFor(async () =>
+      expect(await bodyDecisions()).toBe(AWS_STACK_PROXY_MAX_BODY_DECISIONS - 1)
+    );
+  });
+
   it('reports a revoke as done only after the proxy acknowledges it', async () => {
     const sandbox = grant();
     await proxy.configure(stack);

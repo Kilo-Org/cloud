@@ -4,6 +4,7 @@ import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress
 import {
   AWS_STACK_PROXY_FRESHNESS_MS,
   AWS_STACK_PROXY_HEARTBEAT_MS,
+  AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
   AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES,
   AWS_STACK_PROXY_PROTOCOL_VERSION,
   AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS,
@@ -40,7 +41,7 @@ const PROTOCOL_ERROR = 4400;
 
 type Reply = Extract<
   AwsStackProxyWorkerMessage,
-  { type: 'audit_result' | 'scm_result' | 'secret_result' }
+  { type: 'audit_result' | 'scm_result' | 'secret_result' | 'git_sign_result' }
 >;
 
 /** A request the link contract cannot carry. It fails alone; the link and other grants stay up. */
@@ -76,10 +77,11 @@ export function workerOrigin(value: string): URL {
 }
 
 /**
- * GraphQL bodies are the only sandbox payload the proxy buffers. Four in flight at the 6 MiB
- * policy cap hold about 88 MiB at peak (body, base64 string and JSON frame per request), which
- * the proxy host serves next to normal traffic. A burst above this fails that request fast
- * instead of queueing, so the buffered bytes stay bounded process-wide.
+ * Sandbox payloads the proxy buffers are GitHub GraphQL bodies for an SCM decision and raw commit
+ * objects for a signing request. Four in flight at the 6 MiB policy cap hold about 88 MiB at peak
+ * (body, base64 string and JSON frame per request), which the proxy host serves next to normal
+ * traffic. A burst above this fails that request fast instead of queueing, so the buffered bytes
+ * stay bounded process-wide. A commit object is at most 1 MiB, well below that peak.
  */
 export const MAX_BODY_CARRYING_DECISIONS = 4;
 /** A stalled body read would hold its decision slot until the request's 120 s deadline. */
@@ -115,6 +117,11 @@ type DecisionBody =
  */
 function logBodyRefusal(reason: 'in_flight_limit' | BodyReadFailure): void {
   console.warn(JSON.stringify({ event: 'aws_stack_proxy_graphql_body_refused', reason }));
+}
+
+/** One body-free event per refused signing request, so operators can count these separately. */
+function logGitSignRefusal(reason: 'in_flight_limit'): void {
+  console.warn(JSON.stringify({ event: 'aws_stack_proxy_git_sign_refused', reason }));
 }
 
 function isGitHubGraphqlPost(request: Request, target: URL): boolean {
@@ -328,7 +335,8 @@ export function createStackLink(input: {
           return;
         case 'audit_result':
         case 'scm_result':
-        case 'secret_result': {
+        case 'secret_result':
+        case 'git_sign_result': {
           const entry = pending.get(message.id);
           if (entry?.kind === message.type) entry.resolve(message);
           return;
@@ -373,6 +381,7 @@ export function createStackLink(input: {
       }
     },
     grants,
+    gitSign,
   };
 
   /** One request and its reply on the current link, bounded in count and time. */
@@ -493,6 +502,60 @@ export function createStackLink(input: {
       signal,
     };
     return input.upstream(new Request(target, options));
+  }
+
+  /**
+   * Signs one raw commit object for a sandbox through the Worker. The link carries the commit
+   * bytes and the sandbox runtime handle; the Worker answers with SSHSIG armor. Only an admitted
+   * request reaches the signer, so a refusal here is final for that commit.
+   */
+  async function gitSign(
+    grant: AwsStackProxyGrant,
+    handle: string,
+    commitBytes: Uint8Array<ArrayBuffer>,
+    signal: AbortSignal
+  ): Promise<Response> {
+    if (
+      commitBytes.byteLength === 0 ||
+      commitBytes.byteLength > AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES
+    )
+      return new Response(null, { status: 400 });
+    if (bodyDecisions >= MAX_BODY_CARRYING_DECISIONS) {
+      logGitSignRefusal('in_flight_limit');
+      return new Response(null, { status: 503 });
+    }
+    bodyDecisions += 1;
+    try {
+      const reply = await ask(
+        'git_sign_result',
+        id => ({
+          type: 'git_sign',
+          id,
+          sandboxId: grant.sandboxId,
+          allocationId: grant.allocationId,
+          handle,
+          commit: {
+            base64: Buffer.from(
+              commitBytes.buffer,
+              commitBytes.byteOffset,
+              commitBytes.byteLength
+            ).toString('base64'),
+          },
+        }),
+        signal
+      ).catch((error: unknown) => {
+        if (error instanceof UnsendableRequest) return undefined;
+        throw error;
+      });
+      const result = reply?.result ?? { kind: 'deny' as const, status: 400 as const };
+      if (result.kind === 'deny') return new Response(null, { status: result.status });
+      return new Response(result.signature, {
+        status: 200,
+        headers: { 'content-type': 'text/plain; charset=utf-8' },
+      });
+    } finally {
+      bodyDecisions -= 1;
+    }
   }
 
   /**

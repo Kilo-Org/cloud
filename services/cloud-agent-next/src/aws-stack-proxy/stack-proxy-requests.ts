@@ -1,3 +1,5 @@
+import { validateGitCommitForSigning } from '@kilocode/encryption';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   awsStackProxyWorkerMessageSchema,
   type AwsStackProxyGrant,
@@ -11,11 +13,19 @@ import type {
   AwsNetworkSecretRequest,
 } from '../egress/aws-network-secret-admission.js';
 import { logger } from '../logger.js';
+import { verifyRuntimeCredentialProxyHandle } from '../runtime-credential-proxy.js';
+import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { redeemScmCapabilityHeaders } from '../scm-broker/managed-forwarding.js';
 import type { ControlPlaneScmForwardAdmissionResult } from '../shared/control-plane-protocol.js';
+import { isControlSession } from '../session-identity.js';
 import type { Env } from '../types.js';
 
-type ProxyRequest = Extract<AwsStackProxyMessage, { type: 'audit' | 'scm' | 'secret' }>;
+type ProxyRequest = Extract<
+  AwsStackProxyMessage,
+  { type: 'audit' | 'scm' | 'secret' | 'git_sign' }
+>;
+type GitSignRequest = Extract<AwsStackProxyMessage, { type: 'git_sign' }>;
+type GitSignReply = Extract<AwsStackProxyWorkerMessage, { type: 'git_sign_result' }>;
 type ScmDecision = Extract<AwsStackProxyWorkerMessage, { type: 'scm_result' }>['result'];
 
 /**
@@ -116,16 +126,145 @@ async function decideScm(
   };
 }
 
+type GitSignOutcome =
+  | 'cloud_agent_git_commit_sign_signed'
+  | 'cloud_agent_git_commit_sign_denied'
+  | 'cloud_agent_git_commit_sign_failed';
+
+/** One structured line per signing outcome. Never the handle, the commit or a user id. */
+function logGitSign(fields: {
+  outcome: GitSignOutcome;
+  reason: string;
+  sandboxId: string;
+  sessionId?: string;
+  provider?: string;
+}): void {
+  const line = logger.withFields({
+    logTag: fields.outcome,
+    reason: fields.reason,
+    transport: 'aws-stack-proxy',
+    sandboxId: fields.sandboxId,
+    ...(fields.sessionId === undefined ? {} : { sessionId: fields.sessionId }),
+    ...(fields.provider === undefined ? {} : { provider: fields.provider }),
+  });
+  if (fields.outcome === 'cloud_agent_git_commit_sign_signed')
+    line.info('Personal commit signing request signed');
+  else line.warn('Personal commit signing request failed');
+}
+
 /**
- * Answers one audit or SCM request from the stack proxy. A request without a matching grant, or one
- * whose owner fails, gets a refusal; the link and the stack's other grants are unaffected.
+ * Signs one raw commit object for an AWS sandbox. The grant row is the proof; the Session DO
+ * checks the handle and fence, and the Sandbox DO authenticates the proof against the live EC2
+ * workspace before its unanimity and daily quota gates. Malformed bytes fail before either.
+ */
+async function answerGitSign(
+  env: Env,
+  grant: AwsStackProxyGrant | undefined,
+  message: GitSignRequest,
+  ctx?: SecretsExecutionContext
+): Promise<GitSignReply> {
+  const deny = (
+    status: 400 | 401 | 403 | 429 | 503,
+    reason: string,
+    sessionId?: string
+  ): GitSignReply => {
+    logGitSign({
+      outcome:
+        status === 503
+          ? 'cloud_agent_git_commit_sign_failed'
+          : 'cloud_agent_git_commit_sign_denied',
+      reason,
+      sandboxId: message.sandboxId,
+      ...(sessionId === undefined ? {} : { sessionId }),
+    });
+    return { type: 'git_sign_result', id: message.id, result: { kind: 'deny', status } };
+  };
+
+  if (grant === undefined) return deny(403, 'grant_missing');
+  if (grant.build !== undefined) return deny(403, 'provider_unsupported');
+  let commitBytes: Uint8Array;
+  try {
+    commitBytes = decodeBase64(message.commit.base64);
+  } catch {
+    return deny(400, 'malformed_payload');
+  }
+  // A malformed commit or a tag object must cost no session read and no quota.
+  const validation = validateGitCommitForSigning(commitBytes);
+  if (!validation.ok) return deny(400, validation.reason);
+  let claims;
+  try {
+    claims = await verifyRuntimeCredentialProxyHandle(env, message.handle, ctx);
+  } catch {
+    return deny(503, 'session_authorization_unavailable');
+  }
+  if (claims === null || !('userId' in claims) || !isControlSession(claims.sessionId))
+    return deny(401, 'handle_invalid');
+  const proof: AwsEgressProof = { instanceId: grant.instanceId, allocationId: grant.allocationId };
+  let authorization;
+  try {
+    authorization = await getSandboxSessionStub(
+      env,
+      claims.userId,
+      claims.sessionId
+    ).authorizeAwsGitCommitSigning(message.handle, proof, grant.sandboxId);
+  } catch {
+    return deny(503, 'session_authorization_unavailable', claims.sessionId);
+  }
+  if (authorization.type === 'unavailable')
+    return deny(503, 'sandbox_authorization_unavailable', claims.sessionId);
+  if (authorization.type === 'denied') {
+    const status =
+      authorization.reason === 'quota_exceeded'
+        ? 429
+        : authorization.reason === 'handle_invalid'
+          ? 401
+          : 403;
+    return deny(status, authorization.reason, claims.sessionId);
+  }
+  let result: Awaited<ReturnType<Env['GIT_COMMIT_SIGNER']['signGitCommit']>>;
+  try {
+    result = await env.GIT_COMMIT_SIGNER.signGitCommit({
+      capability: authorization.capability,
+      outboundContainerId: authorization.outboundContainerId,
+      commitBytes,
+    });
+  } catch {
+    return deny(503, 'signer_unavailable', claims.sessionId);
+  }
+  if (!result.success) {
+    return deny(
+      result.reason === 'signing_unavailable' ? 503 : 403,
+      result.reason,
+      claims.sessionId
+    );
+  }
+  logGitSign({
+    outcome: 'cloud_agent_git_commit_sign_signed',
+    reason: 'signed',
+    sandboxId: authorization.sandboxId,
+    sessionId: claims.sessionId,
+    provider: authorization.provider,
+  });
+  return {
+    type: 'git_sign_result',
+    id: message.id,
+    result: { kind: 'signed', signature: result.signature },
+  };
+}
+
+/**
+ * Answers one audit, SCM or signing request from the stack proxy. A request without a matching
+ * grant, or one whose owner fails, gets a refusal; the link and the stack's other grants are
+ * unaffected.
  */
 export async function answerStackProxyRequest(
   env: Env,
   grant: AwsStackProxyGrant | undefined,
-  message: ProxyRequest
+  message: ProxyRequest,
+  ctx?: SecretsExecutionContext
 ): Promise<AwsStackProxyWorkerMessage> {
   const fields = { sandboxId: message.sandboxId, allocationId: message.allocationId };
+  if (message.type === 'git_sign') return answerGitSign(env, grant, message, ctx);
   if (message.type === 'audit') {
     let accepted = false;
     try {

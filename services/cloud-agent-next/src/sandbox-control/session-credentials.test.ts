@@ -742,7 +742,7 @@ describe('personal commit signing grants', () => {
   }
 
   async function signedGrant(options: {
-    provider?: 'vercel' | 'aws-ec2';
+    provider?: 'vercel' | 'aws-ec2' | 'cloudflare';
     signing?: typeof identity | null;
     additional?: Array<{ signing?: typeof identity | null }>;
   }): Promise<SessionCredentialGrant> {
@@ -798,8 +798,9 @@ describe('personal commit signing grants', () => {
     ).toBeNull();
   });
 
-  it('refuses a provider that does not prove the runtime origin', async () => {
-    expect(grantGitSigning(await signedGrant({ provider: 'aws-ec2' }))).toBeNull();
+  it('keeps the identity for an AWS grant and refuses a provider with no egress proof', async () => {
+    expect(grantGitSigning(await signedGrant({ provider: 'aws-ec2' }))).toEqual(identity);
+    expect(grantGitSigning(await signedGrant({ provider: 'cloudflare' }))).toBeNull();
   });
 
   it('requires every live route to agree on the identity', async () => {
@@ -919,7 +920,7 @@ describe('personal commit signing grants', () => {
     expect(renewed.signing).toBeUndefined();
   });
 
-  it('drops the identity for an installation authorization or a provider without the proof', async () => {
+  it('drops the identity for an installation authorization or a provider with no egress proof', async () => {
     const issue = vi.fn().mockResolvedValue({
       success: true,
       capability: `${CURRENT_CAPABILITY_PREFIX.github}synthetic`,
@@ -950,6 +951,16 @@ describe('personal commit signing grants', () => {
       gitAuthor: { name: 'user-1', email: identity.email },
       gitSigning: identity,
     });
+    const unproven = await refreshScmCapability(
+      { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: personal } as never },
+      { userId: 'user-1', sandboxId, provider: 'cloudflare' },
+      githubRepository,
+      'allocation-binding',
+      1_000
+    );
+    expect(unproven.signing).toBeUndefined();
+
+    // An AWS sandbox keeps the identity: its stack proxy proves egress at signing time.
     const aws = await refreshScmCapability(
       { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: personal } as never },
       { userId: 'user-1', sandboxId, provider: 'aws-ec2' },
@@ -957,6 +968,6 @@ describe('personal commit signing grants', () => {
       'allocation-binding',
       1_000
     );
-    expect(aws.signing).toBeUndefined();
+    expect(aws.signing).toEqual(identity);
   });
 });

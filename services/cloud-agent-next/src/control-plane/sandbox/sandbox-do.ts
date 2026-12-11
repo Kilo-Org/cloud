@@ -12,7 +12,11 @@ import {
 } from '../../uts-socket-revocation.js';
 import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
 import type { AwsEgressProof } from '../../egress/aws-egress-identity.js';
-import { awsStackProxyGrantSchema } from '@kilocode/worker-utils/aws-stack-proxy';
+import {
+  awsStackProxyGitSignUrl,
+  awsStackProxyGrantSchema,
+  awsStackProxySupportsGitSigning,
+} from '@kilocode/worker-utils/aws-stack-proxy';
 import type {
   AwsNetworkSecretDecision,
   AwsNetworkSecretRequest,
@@ -3679,15 +3683,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   /**
    * Authorizes one personal commit-signing attempt for a routed session. The
-   * caller is the Worker facade behind the strict origin gate: the request must
-   * prove it left this allocation's egress, the wrapper must have negotiated
-   * signing, every live route must agree on one personal identity, and the
-   * sandbox must still have attempts left for the current UTC day.
+   * caller is the Worker facade behind the strict origin gate, or the stack
+   * proxy for an AWS sandbox: the request must prove it left this allocation's
+   * egress, the wrapper must have negotiated signing, every live route must
+   * agree on one personal identity, and the sandbox must still have attempts
+   * left for the current UTC day.
    */
   async authorizeGitCommitSigning(input: {
     sessionId: string;
     fence: ControlRuntimeCredentialProxyFence;
+    /** The runtime proxy origin header, for a provider that stamps one. */
     originProof?: string;
+    /** The stack proxy grant row, for an AWS EC2 sandbox. */
+    awsProof?: AwsEgressProof;
   }): Promise<GitCommitSigningAuthorization> {
     await this.initialized;
     return this.enqueue<GitCommitSigningAuthorization>(async () => {
@@ -3711,20 +3719,38 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
       // The strict gate: no rollout allowlist, no local-facade bypass and no
       // unmarked-allocation fallback. An unsupported provider fails closed.
-      if (!PROVIDER_DESCRIPTORS[provider].addsRuntimeProxyOriginProof) {
-        return deny('provider_unsupported');
+      switch (PROVIDER_DESCRIPTORS[provider].commitSigningProof) {
+        case null:
+          return deny('provider_unsupported');
+        case 'aws-stack-proxy': {
+          // The stack proxy names the instance and allocation; the live EC2
+          // workspace, its granted allocation and the connection record must
+          // all still match it. There is no header or facade fallback.
+          if (input.awsProof === undefined) return deny('origin_unverified');
+          try {
+            await this.awsEgressAdmission.identity.authenticate(
+              await this.awsEgressAdmission.identity.readContext(),
+              input.awsProof
+            );
+          } catch {
+            return deny('origin_unverified');
+          }
+          break;
+        }
+        case 'runtime-proxy-origin': {
+          const origin = await runtimeProxyOriginStatus({
+            storage: this.ctx.storage.kv,
+            env: this.env,
+            ctx: this.ctx,
+            owner: { userId: (await this.requireOwner()) ?? undefined },
+            provider,
+            allocationId: fence.allocationId,
+            outboundId: this.outboundContainerIdFor(),
+            presented: typeof input.originProof === 'string' ? input.originProof : undefined,
+          });
+          if (origin !== 'verified') return deny('origin_unverified');
+        }
       }
-      const origin = await runtimeProxyOriginStatus({
-        storage: this.ctx.storage.kv,
-        env: this.env,
-        ctx: this.ctx,
-        owner: { userId: (await this.requireOwner()) ?? undefined },
-        provider,
-        allocationId: fence.allocationId,
-        outboundId: this.outboundContainerIdFor(),
-        presented: typeof input.originProof === 'string' ? input.originProof : undefined,
-      });
-      if (origin !== 'verified') return deny('origin_unverified');
       const socket = this.boundWrapperSocket(state);
       if (socket === null || !this.wrapperSupportsGitSigning(socket)) {
         return deny('wrapper_unsupported');
@@ -6686,10 +6712,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * The workspace's signing identity, or null. Every live route must hold a
    * grant whose managed roots agree on one personal identity: the runtime, HOME
    * and Git configuration are shared, so a partial or mixed workspace signs
-   * nothing. The facade URL is the same value the shim posts to.
+   * nothing. The endpoint is the same value the shim posts to: the Worker facade
+   * for a provider that stamps its origin, or the stack proxy for an EC2 sandbox
+   * whose proxy is new enough to answer a signing request.
    */
   private async workspaceGitSigning(): Promise<ControlPlaneGitSigning | null> {
-    const signUrl = gitCommitSigningFacadeUrl(this.env.WORKER_URL);
+    const signUrl =
+      this.currentProvider() === 'aws-ec2'
+        ? await this.awsGitSignUrl()
+        : gitCommitSigningFacadeUrl(this.env.WORKER_URL);
     if (signUrl === null) return null;
     const grants = (await listRoutes(this.db))
       .filter(route => route.state !== 'failed' && route.grant !== null)
@@ -6698,6 +6729,29 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return signing === null
       ? null
       : { publicKey: signing.publicKey, email: signing.email, signUrl };
+  }
+
+  /**
+   * The stack proxy's signing endpoint for this sandbox, or null when its proxy
+   * cannot answer `git_sign`. An older proxy keeps working for egress but fails
+   * closed for signing, so no runtime is configured to post where nothing listens.
+   */
+  private async awsGitSignUrl(): Promise<string | null> {
+    try {
+      const context = await this.awsEgressAdmission.identity.readContext();
+      const installation = context.ec2?.config.installation;
+      if (installation === undefined) return null;
+      const status = await this.env.AWS_STACK_PROXY.getByName(installation).status();
+      if (!status.connected) return null;
+      if (
+        typeof status.protocolVersion !== 'number' ||
+        !awsStackProxySupportsGitSigning(status.protocolVersion)
+      )
+        return null;
+      return awsStackProxyGitSignUrl();
+    } catch {
+      return null;
+    }
   }
 
   /**

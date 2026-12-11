@@ -1,6 +1,9 @@
 import { once } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
-import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy';
+import {
+  AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
+  type AwsStackProxyGrant,
+} from '@kilocode/worker-utils/aws-stack-proxy';
 import { createVmEndpointServer } from './vm-endpoints.js';
 
 const grant: AwsStackProxyGrant = {
@@ -12,10 +15,17 @@ const grant: AwsStackProxyGrant = {
   audit: true,
   interceptedHosts: [],
 };
+const handle = 'header.payload.signature';
 
 async function serve(granted: boolean) {
   const launch = vi.fn(async (_grant: AwsStackProxyGrant) => Response.json({ argv: ['wrapper'] }));
   const stopped = vi.fn(async (_grant: AwsStackProxyGrant) => {});
+  const gitSign = vi.fn(
+    async (_grant: AwsStackProxyGrant, _handle: string, _commitBytes: Uint8Array<ArrayBuffer>) =>
+      new Response('-----BEGIN SSH SIGNATURE-----\narmor\n-----END SSH SIGNATURE-----\n', {
+        status: 200,
+      })
+  );
   const lookup = vi.fn((source: string | undefined) =>
     granted && source?.endsWith('127.0.0.1') ? grant : undefined
   );
@@ -24,14 +34,18 @@ async function serve(granted: boolean) {
     certificateAuthority: () => '-----BEGIN CERTIFICATE-----\n',
     launch,
     stopped,
+    gitSign,
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing server address');
-  const call = (path: string, method = 'GET') =>
-    fetch(`http://127.0.0.1:${address.port}${path}`, { method });
-  return { server, call, launch, stopped };
+  const call = (
+    path: string,
+    method = 'GET',
+    init: { body?: BodyInit; headers?: Record<string, string> } = {}
+  ) => fetch(`http://127.0.0.1:${address.port}${path}`, { method, ...init });
+  return { server, call, launch, stopped, gitSign };
 }
 
 describe('stack proxy VM endpoints', () => {
@@ -63,6 +77,91 @@ describe('stack proxy VM endpoints', () => {
       expect(f.stopped).toHaveBeenCalledWith(grant, expect.anything());
       expect((await f.call('/stopped')).status).toBe(405);
       expect((await f.call('/launch', 'POST')).status).toBe(405);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('forwards one signed commit for the source grant and the presented bearer', async () => {
+    const f = await serve(true);
+    try {
+      const body = 'tree ' + 'a'.repeat(40) + '\n\nmessage\n';
+      const response = await f.call('/git-sign', 'POST', {
+        headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/octet-stream' },
+        body,
+      });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain('BEGIN SSH SIGNATURE');
+      expect(f.gitSign).toHaveBeenCalledOnce();
+      const [forwardedGrant, forwardedHandle, bytes] = f.gitSign.mock.calls[0];
+      expect(forwardedGrant).toEqual(grant);
+      expect(forwardedHandle).toBe(handle);
+      expect(new TextDecoder().decode(bytes)).toBe(body);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('refuses a signing request without a grant, without a bearer, or with a foreign method', async () => {
+    const denied = await serve(false);
+    try {
+      const response = await denied.call('/git-sign', 'POST', {
+        headers: { authorization: `Bearer ${handle}` },
+        body: 'commit',
+      });
+      expect(response.status).toBe(403);
+      expect(denied.gitSign).not.toHaveBeenCalled();
+    } finally {
+      denied.server.close();
+    }
+    const granted = await serve(true);
+    try {
+      expect((await granted.call('/git-sign', 'POST', { body: 'commit' })).status).toBe(401);
+      expect(
+        (await granted.call('/git-sign', 'GET', { headers: { authorization: `Bearer ${handle}` } }))
+          .status
+      ).toBe(405);
+      expect(
+        (
+          await granted.call('/git-sign', 'POST', {
+            headers: { authorization: 'Basic abc' },
+            body: 'commit',
+          })
+        ).status
+      ).toBe(401);
+      expect(granted.gitSign).not.toHaveBeenCalled();
+    } finally {
+      granted.server.close();
+    }
+  });
+
+  it('refuses a declared body over the commit cap without reading it', async () => {
+    const f = await serve(true);
+    try {
+      const response = await f.call('/git-sign', 'POST', {
+        headers: { authorization: `Bearer ${handle}` },
+        body: new Uint8Array(AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES + 1),
+      });
+      expect(response.status).toBe(413);
+      expect(f.gitSign).not.toHaveBeenCalled();
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('refuses an empty body and maps a link refusal to its status', async () => {
+    const f = await serve(true);
+    try {
+      expect(
+        (await f.call('/git-sign', 'POST', { headers: { authorization: `Bearer ${handle}` } }))
+          .status
+      ).toBe(400);
+      f.gitSign.mockResolvedValueOnce(new Response(null, { status: 429 }));
+      const denied = await f.call('/git-sign', 'POST', {
+        headers: { authorization: `Bearer ${handle}` },
+        body: 'commit',
+      });
+      expect(denied.status).toBe(429);
     } finally {
       f.server.close();
     }

@@ -880,6 +880,7 @@ describe('the UTS configs themselves', () => {
         vars: z
           .object({
             BOT_TOKEN_POLICIES: z.string().optional(),
+            UTS_ENVIRONMENT: z.string().optional(),
           })
           .optional(),
       })
@@ -926,13 +927,25 @@ describe('the UTS configs themselves', () => {
         })),
       ])
     );
-    for (const block of [
-      mint,
-      experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig,
-      experimental_readRawConfig({ config: join(repoRoot, MINT_TEST_CONFIG) }).rawConfig,
-    ]) {
+    const dev = experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig;
+    const testConfig = experimental_readRawConfig({
+      config: join(repoRoot, MINT_TEST_CONFIG),
+    }).rawConfig;
+    for (const block of [mint, dev, testConfig]) {
       const loaded = botTokenPolicies(VarsSchema.parse(block).vars ?? {}, utsScopeEntry);
       expect(loaded.status).not.toBe('misconfigured');
+      // Cloudflare Workers rejects any plain-text var binding above 5,120 bytes (API code 10054).
+      const allVars = z
+        .object({ vars: z.record(z.string(), z.unknown()).optional() })
+        .loose()
+        .parse(block).vars;
+      for (const [key, value] of Object.entries(allVars ?? {})) {
+        if (typeof value === 'string') {
+          expect(Buffer.byteLength(value, 'utf8'), `var ${key} exceeds 5120B`).toBeLessThanOrEqual(
+            5120
+          );
+        }
+      }
     }
   });
 

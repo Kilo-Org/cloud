@@ -46,6 +46,9 @@ let mockDeferredWriteError: Error | null = null;
 let mockPendingWriteOnError: ((error: Error, variables: unknown) => void) | null = null;
 let mockPendingWriteOnSuccess: ((data: unknown, variables: unknown) => void) | null = null;
 let mockPendingWriteVariables: unknown = null;
+let mockDeferDevExport = false;
+let mockPendingDevExportOnSuccess: ((data: unknown, variables: unknown) => void) | null = null;
+let mockPendingDevExportVariables: unknown = null;
 let mockActors: Record<string, { name: string; email: string }> = {};
 let mockViewerSub = 'sub-requester';
 let mockDevSecrets: Array<{
@@ -185,6 +188,10 @@ jest.mock('@tanstack/react-query', () => ({
           new Error(mockMutationErrors[options.__mockKind] ?? 'mutation failed'),
           variables
         );
+      } else if (options.__mockKind === 'devExport' && mockDeferDevExport) {
+        mockPendingDevExportOnSuccess =
+          (options.onSuccess as ((data: unknown, variables: unknown) => void) | undefined) ?? null;
+        mockPendingDevExportVariables = variables;
       } else if (options.__mockKind === 'devExport' && mockDevExportResult !== null) {
         const onSuccess = options.onSuccess as
           | ((data: unknown, variables: unknown) => void)
@@ -309,6 +316,9 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockReauthFromSearch = false;
     for (const kind of Object.keys(mockMutationErrors)) delete mockMutationErrors[kind];
     mockDevExportResult = null;
+    mockDeferDevExport = false;
+    mockPendingDevExportOnSuccess = null;
+    mockPendingDevExportVariables = null;
     mockActors = {};
     mockViewerSub = 'sub-requester';
     mockDevSecrets = [];
@@ -1910,5 +1920,49 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(partialAlerts).toContain('Unrepresentable values were skipped: DOLLAR_KEY.');
     expect(container.textContent).not.toContain('secret-alpha-val');
     expect(container.textContent).not.toContain('good-val');
+  });
+
+  it('skips downloading and warns when the dev folder list changes while an export is in flight', () => {
+    mockDevSecrets = [
+      { folder: '/shared', key: 'SHARED_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/web', key: 'WEB_KEY', version: 1, updatedAt: null },
+    ];
+    mockDeferDevExport = true;
+    const createObjectURL = jest.fn(() => 'blob:stale-export');
+    Object.defineProperty(globalThis, 'URL', {
+      configurable: true,
+      value: { createObjectURL, revokeObjectURL: jest.fn() },
+    });
+    renderPage();
+
+    act(() => buttonByText('Download .env.local').click());
+    expect(mockPendingDevExportOnSuccess).not.toBeNull();
+
+    // Dev inventory refetches and drops `/workloads/web` before the export response arrives.
+    mockDevSecrets = [{ folder: '/shared', key: 'SHARED_KEY', version: 1, updatedAt: null }];
+    act(() => {
+      root?.render(createElement(Page));
+    });
+
+    act(() => {
+      mockPendingDevExportOnSuccess?.(
+        {
+          folders: [
+            { folder: '/shared', entries: [{ key: 'SHARED_KEY', value: 's' }] },
+            { folder: '/workloads/web', entries: [{ key: 'WEB_KEY', value: 'w' }] },
+          ],
+        },
+        mockPendingDevExportVariables
+      );
+    });
+
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    const alerts = Array.from(container.querySelectorAll('[role="alert"]'))
+      .map(el => el.textContent ?? '')
+      .join('\n');
+    expect(alerts).toContain(
+      'Dev folders changed while exporting — click Download .env.local again.'
+    );
   });
 });

@@ -233,7 +233,7 @@ Fail-closed and caching rules:
 | PAT: bounded bookkeeping (10,000 found and 10,000 "no such PAT" instance entries held apart, so misses never evict a found entry, and 10,000 failure records, oldest first; 1,000 pending lookups; 10,000 tracked addresses, oldest first) | `pat.ts` | bounded bookkeeping |
 | Bot key: the PAT resolver's bounds (one lookup per hash, the per-address limit, 1,000 pending lookups, the retry wait, a 30 s "no such bot key" entry); a found key is never cached | `verifyBotKey`, `createCredentialResolver` | `bot-key.test.ts` |
 | Record checks: validation before any fetch; the held feed with its refresh and the 60 s head-age limit (503 when unavailable); token record `kid` first, then `revoked_sids`, `revoked_before >= issuedAt`, `blocked_accounts`; no grant | `checkBrowserSession`, `checkUtsTokenRecord`, `checkRecord` | `records.test.ts` |
-| No promise shared across requests: owner + pollers; each call goes to its owner's `waitUntil` the moment it starts | `flight.ts` | `runtime.test.ts` (real workerd: concurrent cold requests, one call each; `warm`); `cold-bootstrap.test.ts` |
+| No promise shared across requests: owner + pollers, `waitUntil` hand-off | `flight.ts` | `runtime.test.ts` (real workerd: concurrent cold requests, one call each; `warm`) |
 | A request cancelled mid-call does not stall others: after 1 s without its heartbeat, a key-set, feed or bootstrap call counts as failed (with its retry wait); a PAT lookup lets the next request make its own | `flight.ts` `abandoned` | `runtime.test.ts` races; the cancellation tests in each test file |
 
 Error responses: no credential is 401 with `WWW-Authenticate: Bearer resource_metadata="…"` (or a

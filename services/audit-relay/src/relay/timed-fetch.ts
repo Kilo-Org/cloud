@@ -22,7 +22,7 @@ export async function timedFetch<T>(
   );
   try {
     return await consume(
-      await http(url, { ...init, redirect: 'error', signal: controller.signal })
+      await http(url, { ...init, redirect: 'manual', signal: controller.signal })
     );
   } finally {
     clearTimeout(timer);

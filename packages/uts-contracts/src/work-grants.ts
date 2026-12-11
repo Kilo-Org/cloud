@@ -32,10 +32,12 @@ const SecurityAttemptTargetSchema = z
 export const UtsInstallationTargetSchema = z
   .templateLiteral(['installation:', z.uuid()])
   .refine(lowercase);
-export const BotRuntimeSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
+export const BotRuntimeSessionIdSchema = z
+  .templateLiteral(['workspace_', z.uuid()])
+  .refine(lowercase);
 export const BotRuntimeIssueSchema = z.strictObject({
   launch_token: z.string().min(1).max(4096),
-  session_id: BotRuntimeSessionIdSchema.refine(id => id === id.toLowerCase()),
+  session_id: BotRuntimeSessionIdSchema,
   session_deadline: z.number().int().positive().max(253402300799),
   request_id: z.uuid().optional(),
 });

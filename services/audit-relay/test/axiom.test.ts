@@ -54,7 +54,7 @@ describe('ingestAuditEvents', () => {
     await timedFetch(http, 'https://example.test/', { redirect: 'follow' }, 1_000, 'probe', () =>
       Promise.resolve(null)
     );
-    expect(redirects).toEqual(['error', 'error']);
+    expect(redirects).toEqual(['manual', 'manual']);
   });
 
   it('treats a network failure as transient', async () => {

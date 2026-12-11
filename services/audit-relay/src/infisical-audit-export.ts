@@ -332,6 +332,7 @@ async function ensureDailyPart(
         throw error;
       }
       if (!isPermanentWindowFailure(error)) throw error;
+      delete progress.hours[label];
       sliceProgress = { hourStart: hourIso, slices: {}, gaps: [] };
       hourSlices[label] = sliceProgress;
     }
@@ -641,19 +642,30 @@ async function fetchSlicedHour(
     const recorded = progress.slices[label];
     if (recorded !== undefined) {
       if (!recorded.posted) {
-        const logs = await readArchivedPart(
-          env,
-          recorded.key,
-          recorded.digest,
-          'hourly_slice_digest_mismatch',
-          budget
-        );
-        if (
-          (await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget)) === 'ok'
-        )
-          axiom = 'ok';
-        recorded.posted = true;
-        await checkpoint(true);
+        try {
+          const logs = await readArchivedPart(
+            env,
+            recorded.key,
+            recorded.digest,
+            'hourly_slice_digest_mismatch',
+            budget
+          );
+          if (
+            (await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget)) ===
+            'ok'
+          )
+            axiom = 'ok';
+          recorded.posted = true;
+          await checkpoint(true);
+        } catch (error) {
+          if (!isPermanentWindowFailure(error)) throw error;
+          if (gapWindow === 'hourly' && hourlyGapCapacityReached(cursor, progress.hourStart))
+            throw error;
+          progress.gaps = addGap(progress.gaps, sliceIso);
+          recorded.posted = true;
+          logGap(gapWindow, sliceStart, error);
+          await checkpoint(true);
+        }
       }
       continue;
     }
@@ -693,12 +705,22 @@ async function fetchSlicedHour(
     bytes += fetched.bytes;
     progress.slices[label] = entry;
     await checkpoint(true);
-    if (
-      (await postAxiom(env, entry.key, entry.digest, fetched.logs, cursor, http, budget)) === 'ok'
-    )
-      axiom = 'ok';
-    entry.posted = true;
-    await checkpoint(true);
+    try {
+      if (
+        (await postAxiom(env, entry.key, entry.digest, fetched.logs, cursor, http, budget)) === 'ok'
+      )
+        axiom = 'ok';
+      entry.posted = true;
+      await checkpoint(true);
+    } catch (error) {
+      if (!isPermanentWindowFailure(error)) throw error;
+      if (gapWindow === 'hourly' && hourlyGapCapacityReached(cursor, progress.hourStart))
+        throw error;
+      progress.gaps = addGap(progress.gaps, sliceIso);
+      entry.posted = true;
+      logGap(gapWindow, sliceStart, error);
+      await checkpoint(true);
+    }
   }
   const entries = Object.entries(progress.slices)
     .sort(([left], [right]) => left.localeCompare(right))
@@ -836,11 +858,14 @@ async function deliverHour(
     return await deliverHourWhole(env, token, baseUrl, hour, cursor, http, budget);
   } catch (error) {
     if (isBudget(error)) {
+      cursor.pendingHourly = null;
       cursor.hourlyProgress = { hourStart: hour.toISOString(), slices: {}, gaps: [] };
       await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
       throw error;
     }
     if (isPermanentWindowFailure(error)) {
+      cursor.pendingHourly = null;
+      await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
       return deliverHourSliced(env, token, baseUrl, hour, cursor, http, budget);
     }
     throw error;

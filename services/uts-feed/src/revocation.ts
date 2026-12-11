@@ -261,14 +261,12 @@ async function coalesceHttpsRead<T extends HeadRead | ListRead>(
     }
     if (slots.size >= maxSlots) return UPSTREAM_BUSY;
   }
+  if (!(await allowHttpsFill(config, options))) return UPSTREAM_BUSY;
   const slot: ReadSlot<T> = { deadline: now + HTTPS_READ_DEADLINE_MS };
   slots.set(key, slot);
   const pending = (async () => {
-    const value = (await allowHttpsFill(config, options))
-      ? await read(slot.deadline)
-      : UPSTREAM_BUSY;
+    const value = await read(slot.deadline);
     slot.result = { value, until: Date.now() + HTTPS_RESULT_MS };
-    // Joined waiters still hold this slot, but new requests must re-read failures and large lists.
     if (
       (value.status !== 'ok' ||
         ('bytes' in value && value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)) &&

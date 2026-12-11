@@ -103,18 +103,19 @@ describe('environmentSecretPins', () => {
   });
 
   it('matches a live pin when the caller path uses another case', async () => {
+    const placedEnvironmentId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
     pins.mockResolvedValue({
-      environmentId: environmentId.toUpperCase(),
+      environmentId: placedEnvironmentId,
       parameters: ['/kilo/i/secrets/a'],
     });
     const result = await collectEnvironmentSecretPins(
       env,
       dbOf([{ version: 2, runtimeLocations: placed('sbx-placed-1') }]),
       owner,
-      environmentId.toUpperCase()
+      placedEnvironmentId.toUpperCase()
     );
     expect(result).toEqual({ safe: true, parameters: ['/kilo/i/secrets/a'] });
-    expect(recentRead).toHaveBeenCalledWith(expect.anything(), owner, environmentId);
+    expect(recentRead).toHaveBeenCalledWith(expect.anything(), owner, placedEnvironmentId);
   });
 
   it('protects every candidate when a chat-owned workspace exists', async () => {

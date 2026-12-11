@@ -23,7 +23,7 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const UNAVAILABLE: InternalReadProxyServiceError = { status: 'unavailable', retryAfterSeconds: 10 };
 const encoder = new TextEncoder();
-const decoder = new TextDecoder('utf-8', { fatal: true });
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
 const UpstreamResultSchema = z.object({
   meta: z.array(InternalReadProxyAeColumnSchema),

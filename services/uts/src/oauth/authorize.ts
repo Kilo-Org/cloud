@@ -38,7 +38,11 @@ import {
 import { requestNetwork } from '../signin/network';
 import { isMailDomain } from '../signin/email/address';
 import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
-import type { ThirdPartyClients } from '../third-party/clients';
+import {
+  type ThirdPartyClients,
+  publicClientRefusalDescription,
+  publicUnknownClientDescription,
+} from '../third-party/clients';
 import {
   type ThirdPartyRedirectKind,
   isAllowedThirdPartyRedirect,
@@ -55,7 +59,13 @@ import {
 } from './clients';
 import { jktOfParameter } from './dpop';
 import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
-import { audiencesOfResources, paramsOf, parseScopes, targetMismatch } from './params';
+import {
+  audiencesOfResources,
+  paramsOf,
+  parseScopes,
+  resourceTargetMismatch,
+  targetMismatch,
+} from './params';
 import { CodeChallengeSchema } from './pkce';
 import { prefersHtml } from '../http-negotiation';
 import { appOriginOf, escapeHtml, page } from '../signin/pages';
@@ -211,6 +221,10 @@ function directError(
       ? 'This sign-in request uses a method Kilo does not accept. Open it from the app that started sign-in, or return to Kilo and start again.'
       : (DIRECT_ERROR_COPY[error] ??
         'This sign-in request cannot continue. Return to Kilo and start sign-in again from the app.');
+  const detail =
+    error === 'invalid_client' && description !== 'unknown client'
+      ? `\n<p>${escapeHtml(description)}</p>`
+      : '';
   const home =
     appOrigin === null
       ? ''
@@ -218,7 +232,7 @@ function directError(
   const response = page(
     'Sign-in request',
     'message',
-    `<p>${escapeHtml(explanation)}</p>${home}`,
+    `<p>${escapeHtml(explanation)}</p>${detail}${home}`,
     status
   );
   for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
@@ -368,7 +382,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         request,
         appOriginOf(deps.config.environment),
         'invalid_client',
-        'unknown client',
+        publicClientRefusalDescription(resolved.reason),
         401
       );
     const record = resolved.client;
@@ -416,7 +430,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       request,
       appOriginOf(deps.config.environment),
       'invalid_client',
-      'unknown client',
+      publicUnknownClientDescription(clientIdParam.value),
       401
     );
   }
@@ -489,7 +503,11 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   }
   if (resources.length > 0) {
     const named = audiencesOfResources(resources, deps.config.environment);
-    if (named === null || targetMismatch(scopes, named)) {
+    if (
+      named === null ||
+      targetMismatch(scopes, named) ||
+      resourceTargetMismatch(scopes, resources, deps.config.environment)
+    ) {
       return refuse(
         'invalid_target',
         'each resource must name a Kilo service that a scope belongs to'

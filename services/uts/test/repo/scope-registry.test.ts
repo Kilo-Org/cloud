@@ -13,6 +13,7 @@ import {
   KILO_API_PROFILE_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
@@ -243,6 +244,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:cloud-agent.repositories.read',
       'latency-ingest:telemetry.write',
       KILO_GATEWAY_INFERENCE_SCOPE,
+      KILO_GATEWAY_PROFILE_READ_SCOPE,
     ]);
     const extension = { kind: 'first_party', clientId: 'kilo-extension' } as const;
     expect(clientScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], extension, utsScopeEntry)).toBeNull();
@@ -317,12 +319,25 @@ describe('the UTS scope registry', () => {
     expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
   });
 
-  it('allows first-party inference, PATs and CIMD consent for the AI gateway scope', () => {
+  it('allows first-party inference, PATs and CIMD consent for the AI gateway scopes', () => {
     expect(
       Object.entries(UTS_SCOPE_REGISTRY)
         .filter(([, entry]) => entry.audience === 'kilo-gateway' && entry.issuance === 'grant')
         .map(([scope]) => scope)
-    ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE]);
+    ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE]);
+    expect(
+      clientScopeRefusal(
+        [KILO_GATEWAY_PROFILE_READ_SCOPE],
+        { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
+        utsScopeEntry
+      )
+    ).toBeNull();
+    expect(
+      orgScopeRefusal([KILO_GATEWAY_PROFILE_READ_SCOPE], null, null, utsScopeEntry)
+    ).toBeNull();
+    expect(credentialScopeCheck(KILO_GATEWAY_PROFILE_READ_SCOPE, null)).toEqual({
+      status: 'not_pat_eligible',
+    });
     for (const clientId of ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-pi', 'kilo-web']) {
       expect(
         clientScopeRefusal(
@@ -736,6 +751,7 @@ describe('the UTS scope registry', () => {
       .map(([scope]) => scope);
     expect(consentable).toEqual([
       KILO_GATEWAY_INFERENCE_SCOPE,
+      KILO_GATEWAY_PROFILE_READ_SCOPE,
       KILO_MCP_CATALOG_READ_SCOPE,
       KILO_MCP_CATALOG_INVOKE_SCOPE,
       KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,

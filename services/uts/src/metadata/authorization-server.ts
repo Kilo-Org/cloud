@@ -2,7 +2,6 @@ import {
   type AuthorizationServerMetadata,
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
-  UTS_DPOP_ALGORITHMS,
   UTS_GRANT_TYPES,
   UTS_INTROSPECT_PATH,
   UTS_REVOKE_PATH,
@@ -55,7 +54,9 @@ export function authorizationServerMetadata(
     ...(webClientReady ? { token_endpoint_auth_signing_alg_values_supported: ['EdDSA'] } : {}),
     revocation_endpoint_auth_methods_supported: ['none'],
     introspection_endpoint_auth_methods_supported: ['none'],
-    dpop_signing_alg_values_supported: [...UTS_DPOP_ALGORITHMS],
+    // First-party clients enforce DPoP out-of-band, while third-party clients are refused when
+    // they send DPoP. Leaving `dpop_signing_alg_values_supported` out keeps generic OAuth 2.1 SDKs
+    // from auto-enabling DPoP from public discovery metadata.
     authorization_response_iss_parameter_supported: true,
     client_id_metadata_document_supported: true,
   };

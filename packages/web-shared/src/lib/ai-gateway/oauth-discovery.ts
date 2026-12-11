@@ -1,8 +1,10 @@
 import 'server-only';
 import {
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
   gatewayEndpointResource,
+  gatewayProtectedResourceScopes,
 } from '@kilocode/uts-contracts';
 import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
 
@@ -25,22 +27,23 @@ export function handleGatewayProtectedResourceMetadata(request: Request): Respon
     return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
   }
   const { pathname } = new URL(request.url);
-  const resource =
-    pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH
-      ? discovery.resource
-      : pathname.startsWith(ENDPOINT_METADATA_PREFIX)
-        ? gatewayEndpointResource(
-            discovery.transport.environment,
-            pathname.slice(UTS_PROTECTED_RESOURCE_METADATA_PATH.length)
-          )
-        : null;
-  if (resource === null) {
+  let resource: string | null = null;
+  let scopesSupported: readonly string[] | null = null;
+  if (pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH) {
+    resource = discovery.resource;
+    scopesSupported = [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE];
+  } else if (pathname.startsWith(ENDPOINT_METADATA_PREFIX)) {
+    const endpointPath = pathname.slice(UTS_PROTECTED_RESOURCE_METADATA_PATH.length);
+    resource = gatewayEndpointResource(discovery.transport.environment, endpointPath);
+    scopesSupported = gatewayProtectedResourceScopes(endpointPath);
+  }
+  if (resource === null || scopesSupported === null) {
     return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
   }
   return Response.json({
     resource,
     authorization_servers: [discovery.transport.issuer],
-    scopes_supported: [KILO_GATEWAY_INFERENCE_SCOPE],
+    scopes_supported: [...scopesSupported],
     bearer_methods_supported: ['header'],
   });
 }

@@ -40,6 +40,63 @@ export type ThirdPartyClients = (
   address: string | null
 ) => Promise<ClientResolution>;
 
+const PUBLIC_CLIENT_REFUSAL_DESCRIPTIONS = new Map<string, string>([
+  ['client id too long', 'client_id URL exceeds 2048 characters'],
+  ['client id not a URL', 'client_id must be a valid HTTPS URL'],
+  ['client id not HTTPS', 'client_id must use the https scheme'],
+  ['client id not in canonical form', 'client_id URL must be in canonical form'],
+  ['client id carries credentials', 'client_id URL must not include user info'],
+  ['client id names a port', 'client_id URL must not specify a port'],
+  ['client id has a query or fragment', 'client_id URL must not include a query or fragment'],
+  ['client id has no path', 'client_id URL must include a non-root path'],
+  ['client id names an IP address', 'client_id host must be a domain name, not an IP address'],
+  [
+    'client id does not name a domain',
+    'client_id host must be a public domain name with at least two labels',
+  ],
+  ['client id names a private host', 'client_id host must be publicly reachable'],
+  ['client id names a Kilo host', 'client_id host must not use a Kilo domain'],
+  ['redirected', 'client_id metadata document redirected; redirects are not followed'],
+  ['not JSON', 'client_id metadata document must have an application/json Content-Type'],
+  ['body too large', 'client_id metadata document exceeds 8 KiB'],
+  ['body is not UTF-8', 'client_id metadata document must be valid UTF-8'],
+  ['body is not JSON', 'client_id metadata document is not valid JSON'],
+  ['document does not validate', 'client_id metadata document failed schema validation'],
+  [
+    'document names another client id',
+    'client_id metadata document client_id does not match the document URL',
+  ],
+  ['unexpected 304', 'client_id metadata document returned 304 without a cached copy'],
+]);
+
+const REFUSED_CLIENT_HTTP_STATUS = /^status ([124]\d\d)$/;
+
+/**
+ * Maps an internal CIMD refusal reason to a safe public `error_description`. Blocked clients and
+ * any unrecognized reason collapse to `'unknown client'` so block status is never disclosed.
+ */
+export function publicClientRefusalDescription(reason: string): string {
+  const mapped = PUBLIC_CLIENT_REFUSAL_DESCRIPTIONS.get(reason);
+  if (mapped !== undefined) return mapped;
+  const statusMatch = REFUSED_CLIENT_HTTP_STATUS.exec(reason);
+  if (statusMatch !== null) {
+    return `client_id metadata document returned HTTP ${statusMatch[1]}`;
+  }
+  return 'unknown client';
+}
+
+/**
+ * Returns a public diagnostic for a URL-shaped `client_id` rejected before metadata fetch, or
+ * `'unknown client'` for non-URL client IDs (such as typos of first-party IDs).
+ */
+export function publicUnknownClientDescription(clientId: string): string {
+  if (!clientId.includes('://') && clientId.length <= 2048) return 'unknown client';
+  const problem = clientIdUrlProblem(clientId);
+  return problem === null
+    ? 'unknown client'
+    : publicClientRefusalDescription(`client id ${problem}`);
+}
+
 /** After a failed fetch, the client id waits this long before the next fetch in the isolate. */
 export const FAILED_FETCH_PAUSE_MS = 60_000;
 /** Each further consecutive failure doubles the pause, up to this ceiling. */

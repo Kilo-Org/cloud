@@ -104,7 +104,9 @@ import {
 import {
   audienceOfResource,
   gatewayEndpointResource,
+  gatewayProtectedResourceScopes,
   KILO_GATEWAY_ENDPOINT_PATHS,
+  KILO_GATEWAY_PROFILE_PATH,
   resourceOriginOf,
 } from './oauth';
 import { KILO_PI_CLIENT_ID, firstPartyClient, isKiloWebLoopbackRedirect } from './clients';
@@ -113,6 +115,7 @@ import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   utsScopeEntry,
 } from './scopes';
@@ -253,6 +256,7 @@ describe('the AI gateway resource', () => {
       }
     }
     expect(utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE)?.audience).toBe('kilo-gateway');
+    expect(utsScopeEntry(KILO_GATEWAY_PROFILE_READ_SCOPE)?.audience).toBe('kilo-gateway');
   });
 
   it.each([
@@ -279,6 +283,21 @@ describe('the AI gateway resource', () => {
       expect(gatewayEndpointResource(environment, '/api/v1/systemone')).toBe(
         `${origin}/api/v1/systemone`
       );
+      expect(gatewayEndpointResource(environment, KILO_GATEWAY_PROFILE_PATH)).toBe(
+        `${origin}${KILO_GATEWAY_PROFILE_PATH}`
+      );
+      expect(audienceOfResource(`${origin}${KILO_GATEWAY_PROFILE_PATH}`, environment)).toBe(
+        'kilo-gateway'
+      );
+      expect(gatewayProtectedResourceScopes(KILO_GATEWAY_PROFILE_PATH)).toEqual([
+        KILO_GATEWAY_PROFILE_READ_SCOPE,
+      ]);
+      expect(gatewayProtectedResourceScopes('/api/v1/chat/completions')).toEqual([
+        KILO_GATEWAY_INFERENCE_SCOPE,
+      ]);
+      expect(
+        gatewayProtectedResourceScopes('/api/v1/internal/benchmark/case-inference')
+      ).toBeNull();
       expect(gatewayEndpointResource(environment, '/api/v1/chat/completions/')).toBeNull();
     }
   );

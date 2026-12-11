@@ -18,8 +18,9 @@ Agents cannot mint tokens. Before querying a service:
    - Each service uses its own scoped token (`kilo_irp_<service>_...`).
    - For `r2`, specify which buckets you need so the human binds them at mint time.
 2. Have the human store it with `node scripts/kilo-read.mjs login --service <service>` (writes
-   `0600` to `~/.config/kilo-read/<service>`) or export `KILO_READ_<SERVICE>_TOKEN` (`KILO_READ_TOKEN`
-   also works for `db`; local loopback uses `KILO_READ_LOCAL_<SERVICE>_TOKEN`).
+   `0600` to `~/.config/kilo-read/token-<service>`, or `token-<service>.local` for loopback) or
+   export `KILO_READ_<SERVICE>_TOKEN` (`KILO_READ_TOKEN` also works for `db`; local loopback uses
+   `KILO_READ_LOCAL_<SERVICE>_TOKEN`).
 3. Never echo tokens, pass them as CLI arguments, write them into tracked files, or paste them into
    public text.
 

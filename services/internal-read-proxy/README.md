@@ -12,9 +12,10 @@ Base URL: `https://internal-read-proxy.kiloapps.io` (local dev: `http://127.0.0.
    `https://app.kilo.ai/admin/read-proxy`. For `r2`, the human selects the allowed buckets at mint
    time.
 2. **Load the token.** Have the human run `node scripts/kilo-read.mjs login --service <service>`
-   (saves `0600` under `~/.config/kilo-read/<service>`) or set `KILO_READ_<SERVICE>_TOKEN` in the
-   environment (`KILO_READ_TOKEN` also serves `db`; loopback uses `KILO_READ_LOCAL_<SERVICE>_TOKEN`).
-   Never print tokens, pass them as CLI flags, or commit them.
+   (saves `0600` under `~/.config/kilo-read/token-<service>`, or `token-<service>.local` for
+   loopback) or set `KILO_READ_<SERVICE>_TOKEN` in the environment (`KILO_READ_TOKEN` also serves
+   `db`; loopback uses `KILO_READ_LOCAL_<SERVICE>_TOKEN`). Never print tokens, pass them as CLI
+   flags, or commit them.
 3. **Query via CLI or HTTP.** Run `node scripts/kilo-read.mjs --help` for CLI flags, or send
    authenticated `POST` requests with `Authorization: Bearer <token>` and `Content-Type: application/json`.
 

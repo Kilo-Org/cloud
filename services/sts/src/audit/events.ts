@@ -756,10 +756,14 @@ export function deployTokenUnexpectedRouteEvent(input: {
   });
 }
 
+/**
+ * A Workers Custom Domain added, repointed or removed since the previous list, while no token
+ * live since then intended its Worker. A removed domain has no `service`, only `previousService`.
+ */
 export function deployTokenUnexpectedDomainEvent(input: {
   environment: StsEnvironment;
   hostname: string;
-  service: string;
+  service: string | null;
   previousService: string | null;
   firstListOfDomains: boolean;
   tokenIds: string[];
@@ -778,7 +782,7 @@ export function deployTokenUnexpectedDomainEvent(input: {
       environment: input.environment,
       provider: 'cloudflare',
       hostname: input.hostname.slice(0, 256),
-      service: input.service.slice(0, 256),
+      ...(input.service === null ? { removed: true } : { service: input.service.slice(0, 256) }),
       ...(input.previousService === null
         ? {}
         : { previousService: input.previousService.slice(0, 256) }),

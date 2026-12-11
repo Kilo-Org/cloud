@@ -383,17 +383,15 @@ function isDependencyFailure(error: unknown): boolean {
 /**
  * Verifies provider workload tokens and maps them to a policy. Each policy's own fields decide the
  * issuer and the claim bindings, so an unlisted identity can never match. The audience is the one
- * the verifier is built with: this STS's issuer. Discovery (where used) and key sets are cached for the
- * isolate. A failed lookup is not cached (design 7), except a discovery document whose `jwks_uri`
- * leaves the issuer's HTTPS origin: that answer is deterministic, so it is refused for 30 s without
- * fetching discovery again.
+ * the verifier is built with: this STS's issuer. Only two things are cached for the isolate: a
+ * finished key set per issuer, and for 30 s the refusal of a discovery document whose `jwks_uri`
+ * leaves the issuer's HTTPS origin (a deterministic answer). Any other failed lookup is not cached
+ * (design 7), so the next request recovers.
  *
- * Concurrent cold discoveries for one issuer share one in-flight promise (single-flight): the
- * pending promise is stored before it is awaited and dropped as soon as it settles. workerd never
- * settles a promise whose creating request ended first, so a request that joins another request's
- * discovery waits for at most one provider timeout of its own. jose's key set holds plain data and,
- * on Workers, makes each request that needs a reload fetch for itself rather than share a pending
- * fetch.
+ * No promise is shared across requests: workerd ties a promise to the request that created it, so
+ * a request awaiting another request's pending discovery stalls or fails when that request ends
+ * first. Concurrent cold requests each discover for themselves. jose's key set holds plain data
+ * and, on Workers, makes each request that needs a reload fetch for itself as well.
  */
 const UNTRUSTED_JWKS_URI_CACHE_MS = 30_000;
 

@@ -34,7 +34,13 @@ export const defaultMintAuthority: MintAuthority = {
   scopes: STS_SCOPE_REGISTRY,
 };
 
-const DEFAULT_MINT_RATE_LIMIT = 600;
+/**
+ * A best-effort, per-isolate circuit breaker on one workload's mints, not a fleet-wide limit:
+ * each isolate counts only the calls it serves. 30,000 a minute (500/s) sits above the documented
+ * bursts of the largest single workload (about 211 calls/s per signer shard), so it trips only on
+ * a runaway caller.
+ */
+const DEFAULT_MINT_RATE_LIMIT = 30_000;
 const DEFAULT_MINT_RATE_WINDOW_MS = 60_000;
 const workloadMintBuckets = new Map<string, { windowStart: number; count: number }>();
 
@@ -58,6 +64,7 @@ function consumeWorkloadMintBudget(
   entry.count += 1;
   return true;
 }
+
 /** An identified caller: a Worker binding's props, or a provider token that verified. */
 export type MintCaller = {
   channel: TokenDenial['channel'];
@@ -141,6 +148,8 @@ export async function serveMint(
         rateWindowMs
       )
     ) {
+      // The policy refusals of this call are still audited, as on a failed signer hop.
+      recordRefusals(env, config, caller, decisions, waitUntil);
       return { status: 'unavailable', retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS };
     }
     const shard = pickTokenSignerShard();

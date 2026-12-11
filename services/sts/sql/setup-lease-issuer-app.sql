@@ -520,7 +520,7 @@ BEGIN
     RAISE EXCEPTION 'max_prepared_transactions must be 0 so revocation cannot be bypassed by prepared transactions';
   END IF;
 
-  IF pg_catalog.has_database_privilege('PUBLIC', pg_catalog.current_database(), 'CREATE') THEN
+  IF pg_catalog.has_database_privilege('public', pg_catalog.current_database(), 'CREATE') THEN
     RAISE EXCEPTION 'PUBLIC holds CREATE on database %', pg_catalog.current_database();
   END IF;
 

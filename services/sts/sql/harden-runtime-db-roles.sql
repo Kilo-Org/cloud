@@ -644,6 +644,7 @@ ORDER BY r.rolname;
           SELECT 1 FROM kilo_watch_columns w
           WHERE w.table_name = v_relname AND w.column_name = v_col
         );
+        v_has := pg_catalog.has_column_privilege(v_oid, v_rel, v_col, 'SELECT');
         IF v_allowed AND NOT v_has THEN
           RAISE EXCEPTION 'reporting role % is missing SELECT on %.%', v_readonly, v_rel::regclass, v_col;
         END IF;

@@ -276,6 +276,8 @@ type FakeCloudflare = {
   setScriptsStatus: (status: number) => void;
   /** Answers every route list with this status. */
   setRoutesStatus: (status: number) => void;
+  /** Answers the Custom Domains list with this status. */
+  setDomainsStatus: (status: number) => void;
   /** Adds this permission group (named) to every token the fake makes. */
   addGroup: (group: { id: string; name: string } | null) => void;
   /** Changes the policies of every token the fake makes, as Cloudflare would return them. */
@@ -305,6 +307,7 @@ function installFakes(github: TestProvider): FakeCloudflare {
   let listStatus = 200;
   let scriptsStatus = 200;
   let routesStatus = 200;
+  let domainsStatus = 200;
   let extraGroup: { id: string; name: string } | null = null;
   let editPolicies: ((policies: FakePolicy[]) => void) | null = null;
   let expirySkewMs = 0;
@@ -447,6 +450,7 @@ function installFakes(github: TestProvider): FakeCloudflare {
       return Response.json({ success: true, errors: [], messages: [], result: scripts });
     }
     if (method === 'GET' && path === `/accounts/${ACCOUNT_ID}/workers/domains`) {
+      if (domainsStatus !== 200) return new Response('refused', { status: domainsStatus });
       return Response.json({ success: true, errors: [], messages: [], result: domains });
     }
     const routesPath = /^\/zones\/([0-9a-f]{32})\/workers\/routes$/.exec(path);
@@ -498,6 +502,9 @@ function installFakes(github: TestProvider): FakeCloudflare {
     },
     setRoutesStatus: status => {
       routesStatus = status;
+    },
+    setDomainsStatus: status => {
+      domainsStatus = status;
     },
     addGroup: group => {
       extraGroup = group;
@@ -2933,6 +2940,178 @@ describe('window check', () => {
       'notifications-preview',
     ]);
     for (const attributes of flagged) expect(attributes).not.toHaveProperty('scriptEnvironment');
+  });
+
+  it('audits Custom Domains added, repointed or removed since the previous list, and only warns when the list is refused', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    cloudflare.domains.push(
+      { id: 'domain-own', hostname: 'bouncer.example.invalid', service: 'bouncer' },
+      { id: 'domain-site', hostname: 'www.example.invalid', service: 'site-worker' },
+      { id: 'domain-old', hostname: 'old.example.invalid', service: 'old-worker' }
+    );
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    // No earlier list: every domain outside the intended Workers counts, once.
+    expect(
+      (await deployTokenEvents('unexpected_domain')).map(event => event.data.attributes)
+    ).toEqual([
+      expect.objectContaining({ hostname: 'www.example.invalid', firstListOfDomains: true }),
+      expect.objectContaining({ hostname: 'old.example.invalid', firstListOfDomains: true }),
+    ]);
+
+    // The next deploy repoints a domain, removes one, and adds one to an intended Worker.
+    const second = issued((await mint()).result);
+    cloudflare.domains.splice(
+      0,
+      cloudflare.domains.length,
+      { id: 'domain-own', hostname: 'bouncer.example.invalid', service: 'evil-worker' },
+      { id: 'domain-site', hostname: 'www.example.invalid', service: 'site-worker' },
+      { id: 'domain-watch', hostname: 'watch.example.invalid', service: 'bouncer-watch' }
+    );
+    expect((await revoke(second.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    const flagged = (await deployTokenEvents('unexpected_domain')).map(
+      event => event.data.attributes
+    );
+    expect(flagged.slice(2)).toEqual([
+      expect.objectContaining({
+        hostname: 'bouncer.example.invalid',
+        service: 'evil-worker',
+        previousService: 'bouncer',
+        firstListOfDomains: false,
+        // Only the token live since the previous list, not the one checked before it.
+        tokenIds: [second.tokenId],
+      }),
+      expect.objectContaining({
+        hostname: 'old.example.invalid',
+        removed: true,
+        previousService: 'old-worker',
+        tokenIds: [second.tokenId],
+      }),
+    ]);
+    expect(flagged[3]).not.toHaveProperty('service');
+
+    // A refused domain list leaves the script and route check whole: the window is checked, no
+    // credential hold starts, and the next list still compares against the last good one.
+    const third = issued((await mint()).result);
+    cloudflare.setDomainsStatus(403);
+    expect((await revoke(third.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await windowCheckOf(third.tokenId)).toMatchObject({ window_check: 'checked' });
+    expect(await credentialHold()).toBeUndefined();
+    expect(await deployTokenEvents('script_check_failed')).toEqual([]);
+    expect(await deployTokenEvents('unexpected_domain')).toHaveLength(4);
+    expect(warn).toHaveBeenCalledWith(
+      'sts: deploy token window check skipped Custom Domains',
+      expect.anything()
+    );
+  });
+
+  it('audits a Worker deleted since the previous complete script list, but not from a list that dropped scripts', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const old = cloudflareIso(Date.now() - 10 * 60_000);
+    cloudflare.scripts.push(
+      { id: 'bouncer', modified_on: old },
+      { id: 'bouncer-watch', modified_on: old },
+      { id: 'stale-worker', modified_on: old }
+    );
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await deployTokenEvents('unexpected_script')).toEqual([]);
+
+    // Two Workers are gone, but the list dropped an unreadable script: no deletion is reported,
+    // and the complete list before it stays the baseline.
+    const second = issued((await mint()).result);
+    cloudflare.scripts.splice(
+      0,
+      cloudflare.scripts.length,
+      { id: 'bouncer', modified_on: old },
+      { modified_on: old }
+    );
+    expect((await revoke(second.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await deployTokenEvents('unexpected_script')).toEqual([]);
+
+    // A complete list: the deleted Worker no token intended counts; the intended one does not.
+    const third = issued((await mint()).result);
+    cloudflare.scripts.splice(0, cloudflare.scripts.length, { id: 'bouncer', modified_on: old });
+    expect((await revoke(third.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    const flagged = (await deployTokenEvents('unexpected_script')).map(
+      event => event.data.attributes
+    );
+    expect(flagged).toEqual([
+      expect.objectContaining({
+        script: 'stale-worker',
+        // The tokens live since the baseline list, not the one checked before it.
+        tokenIds: [second.tokenId, third.tokenId],
+        unexpectedInCheck: 1,
+      }),
+    ]);
+  });
+
+  it('expects a route only for its own (script, pattern) tuple, reads a Worker named like an Object member safely, and drops the tuples with the row', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const tweaked: CloudflareDeployGrant = {
+      ...bouncerGrant(),
+      intendedScripts: ['constructor', 'beta'],
+      intendedRoutes: ['alpha.example.invalid/*', 'beta.example.invalid/*'],
+      intendedRoutesByScript: {
+        constructor: ['alpha.example.invalid/*'],
+        beta: ['beta.example.invalid/*'],
+      },
+    };
+    const stub = getDeployTokenStub(env, config);
+    DeployTokenDO.policyIndexOverride = grantIndex(tweaked);
+    const minted = await stub.mint({
+      environment: 'development',
+      caller: CALLER,
+      grant: tweaked,
+      requestedAt: Date.now(),
+    });
+    DeployTokenDO.policyIndexOverride = authority.policies;
+    if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+    const tupleKeys = async () =>
+      await runInDurableObject(stub, (_instance, state) =>
+        [...state.storage.kv.list({ prefix: 'slot_routes_by_script:' })].map(([key]) => key)
+      );
+    expect(await tupleKeys()).toHaveLength(1);
+
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-beta', pattern: 'beta.example.invalid/*', script: 'beta' },
+      { id: 'route-constructor', pattern: 'alpha.example.invalid/*', script: 'constructor' },
+      // Both halves are intended, but not as one tuple.
+      { id: 'route-crossed', pattern: 'alpha.example.invalid/*', script: 'beta' },
+      { id: 'route-proto', pattern: 'proto.example.invalid/*', script: '__proto__' },
+    ]);
+    expect(
+      await stub.revoke({ environment: 'development', caller: CALLER, tokenId: minted.tokenId })
+    ).toEqual({ status: 'revoked' });
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await windowCheckOf(minted.tokenId)).toMatchObject({ window_check: 'checked' });
+    expect(
+      (await deployTokenEvents('unexpected_route')).map(event => event.data.attributes.routeId)
+    ).toEqual(['route-crossed', 'route-proto']);
+
+    // The retention prune removes the row, and its tuples with it.
+    advanceClock(DEPLOY_TOKEN_ROW_RETENTION_MS + 60_000);
+    await alarmNow();
+    expect(await windowCheckOf(minted.tokenId)).toBeUndefined();
+    expect(await tupleKeys()).toEqual([]);
   });
 });
 

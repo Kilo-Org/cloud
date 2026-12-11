@@ -742,7 +742,9 @@ async function serveSecretCrudRoutes(
           requesterSub: staff.sub,
           now: now(),
         });
-        if (!entitled.ok) return await settleFailed(settlement, refused(entitled.reason));
+        // A refusal of the live claim already failed the row inside the ledger, so the key is
+        // free again; a frozen or foreign claim has nothing this attempt may settle.
+        if (!entitled.ok) return refused(entitled.reason);
         mutationOutcome = 'unknown';
         const written = await client.writeSecretForCrud({
           environmentSlug: prodSlug,
@@ -995,7 +997,8 @@ async function serveSecretCrudRoutes(
           requesterSub: staff.sub,
           now: now(),
         });
-        if (!entitled.ok) return release(refused(entitled.reason));
+        // As for a write: the ledger failed the claim with the refusal, so no release is owed.
+        if (!entitled.ok) return refused(entitled.reason);
         mutationOutcome = 'unknown';
         const deleted = await client.deleteSecretForCrud({
           environmentSlug: prodSlug,

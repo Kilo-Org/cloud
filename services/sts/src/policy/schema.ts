@@ -1107,8 +1107,8 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
     identity.environment !== 'production' ||
     !sameList(policy.environments, ['production']) ||
     !sameList(identity.refs, [GITHUB_PRODUCTION_REF]) ||
-    (identity.directWorkflow !== undefined &&
-      !(policy.workload === 'ci-deploy-bouncer' && identity.directWorkflow === true)) ||
+    // Only the bouncer deploy runs as its own top-level workflow; it must say so (below).
+    (policy.workload !== 'ci-deploy-bouncer' && identity.directWorkflow !== undefined) ||
     identity.jobWorkflowEvents !== undefined ||
     identity.legacySubject !== undefined ||
     identity.repoContextRef !== undefined
@@ -1118,6 +1118,7 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
   if (policy.workload === 'ci-deploy-bouncer') {
     return (
       identity.repository === 'Kilo-Org/bouncer' &&
+      identity.directWorkflow === true &&
       identity.repositoryId === '1395255492' &&
       sameList(identity.jobWorkflowRefs, [
         'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main',
@@ -1297,6 +1298,15 @@ function cloudflareDeployProblems(
         problems.push(
           `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutesByScript for ${script} contains a duplicate`
         );
+      }
+      // `intendedRoutes` stays the grant's whole route list, so the Workers Routes Write gate
+      // below sees every tuple's pattern, and a tuple can only narrow a declared route.
+      for (const pattern of patterns) {
+        if (!entry.intendedRoutes.includes(pattern)) {
+          problems.push(
+            `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutesByScript for ${script} names ${pattern}, which intendedRoutes does not`
+          );
+        }
       }
     }
   }

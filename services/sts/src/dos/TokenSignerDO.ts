@@ -137,9 +137,19 @@ export class TokenSignerDO extends DurableObject<Env> {
   #servicingAlarm = false;
   /** The note of the latest change, while it is in flight; `getJwks` answers only after it. */
   #notifying: Promise<void> | null = null;
+  /** The policies and scope registry each mint is re-checked against (a subclass may swap them). */
+  readonly #policies: PolicyIndex;
+  readonly #scopes: StsScopeRegistry;
+
+  /** The deployed policies; the local dev stack's subclass serves its local policies instead. */
+  static readonly policies: PolicyIndex = policyIndex;
+  /** The deployed scope registry; the local dev stack's subclass adds its local scopes. */
+  static readonly scopes: StsScopeRegistry = STS_SCOPE_REGISTRY;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.#policies = new.target.policies;
+    this.#scopes = new.target.scopes;
     const config = readConfig(env);
     this.#config = config;
     let shard = 0;
@@ -165,12 +175,15 @@ export class TokenSignerDO extends DurableObject<Env> {
       await migrate(drizzle(ctx.storage, { schema }), migrations);
     });
   }
-  /** Test-only policy index override (production uses compiled policyIndex). */
+  /** Test-only policy index override; replaces `policies` when set. */
   static policyIndexOverride: PolicyIndex | null = null;
-  /** Test-only scope registry override (production uses compiled STS_SCOPE_REGISTRY). */
+  /** Test-only scope registry override; replaces `scopes` when set. */
   static scopeRegistryOverride: StsScopeRegistry | null = null;
-  /** Backpressure cap on unrelayed audit rows per signer shard before refusing mints. */
-  static maxUnrelayedRows = 10_000;
+  /**
+   * Backpressure cap on unrelayed audit rows per signer shard before refusing mints: about 20
+   * minutes of a shard's peak 211 rows/s, far below what a Durable Object holds.
+   */
+  static maxUnrelayedRows = 250_000;
 
   async mint(raw: TokenSignRequest): Promise<TokenSignResult> {
     const input = TokenSignRequestSchema.parse(raw);
@@ -190,8 +203,8 @@ export class TokenSignerDO extends DurableObject<Env> {
       );
       if (!relayOnly) return { status: 'unavailable' };
     } else {
-      const activePolicies = TokenSignerDO.policyIndexOverride ?? policyIndex;
-      const activeScopes = TokenSignerDO.scopeRegistryOverride ?? STS_SCOPE_REGISTRY;
+      const activePolicies = TokenSignerDO.policyIndexOverride ?? this.#policies;
+      const activeScopes = TokenSignerDO.scopeRegistryOverride ?? this.#scopes;
       const rawPolicy = activePolicies.get(this.#config.environment, input.workload);
       const policy =
         rawPolicy === null ? null : effectivePolicy(rawPolicy, this.#config.environment);
@@ -205,7 +218,8 @@ export class TokenSignerDO extends DurableObject<Env> {
         );
       if (!granted) return { status: 'unavailable' };
     }
-    if (this.#audit.unrelayedCount() >= TokenSignerDO.maxUnrelayedRows) {
+    const cap = TokenSignerDO.maxUnrelayedRows;
+    if (this.#audit.unrelayedCount(cap) >= cap) {
       return { status: 'unavailable' };
     }
     await this.#advanceIfDue();

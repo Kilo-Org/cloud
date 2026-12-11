@@ -35,6 +35,7 @@ import {
   applyReject,
   applyReleaseDeleteClaim,
   applyReleaseExecution,
+  approversStillAllowed,
   EXECUTING_GRACE_MS,
   expireIfStale,
   toView,
@@ -950,27 +951,50 @@ export class SecretCrudDO extends DurableObject<Env> {
   }
 
   /**
-   * Re-checks requester staff membership and approver allowlist immediately before dispatching an
-   * irreversible Infisical write or delete (closes the TOCTOU window during Infisical/Axiom I/O).
+   * Re-checks a claimed execution immediately before the Worker dispatches its irreversible
+   * Infisical write or delete, closing the window the Infisical and Axiom reads left open since
+   * the claim: the claim must still be live (inside `EXECUTING_GRACE_MS`), the requester still
+   * staff, every approver still a super-admin, and this object's own compiled policies must still
+   * allow the target. A refusal of a live claim fails the row in the same call, so the key is not
+   * locked until the executing grace runs out. The CRUD freeze refuses without a write: no
+   * ledger mutation lands while it holds.
    */
   async stillEntitled(params: {
     requestId: string;
     requesterSub: string;
     now: number;
   }): Promise<{ ok: true } | { ok: false; reason: SecretCrudRefusalReason }> {
-    const reason = this.#staffRefusal(params.requesterSub);
-    if (reason !== null) return { ok: false, reason };
-    const row = this.#get(params.requestId);
+    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
+    // The later of the caller's clock and this object's own, as at the claim.
+    const now = Math.max(params.now, Date.now());
+    const row = await this.#load(params.requestId, now);
     if (row === null) return { ok: false, reason: 'not_found' };
     if (row.requesterSub !== params.requesterSub) return { ok: false, reason: 'not_requester' };
     if (row.status !== 'executing') return { ok: false, reason: 'request_not_awaiting_write' };
-    const superAdmins = this.#superAdmins();
-    for (const approverSub of [row.approver1Sub, row.approver2Sub]) {
-      if (approverSub !== null && !superAdmins.includes(approverSub)) {
-        return { ok: false, reason: 'approver_revoked' };
-      }
+    const reason = this.#entitlementRefusal(row);
+    if (reason === null) return { ok: true };
+    const next = applyFailed(row, reason, now);
+    await this.#commitAudit(
+      [this.#rowRecord('failed', row.requesterSub, next, 'failure', { refusalReason: reason })],
+      () => this.#save(next)
+    );
+    return { ok: false, reason };
+  }
+
+  /** Why a live claim may no longer run: access or policy changed since it was claimed. */
+  #entitlementRefusal(row: SecretChangeRow): SecretCrudRefusalReason | null {
+    const staff = this.#staffRefusal(row.requesterSub);
+    if (staff !== null) return staff;
+    if (!approversStillAllowed(row, this.#superAdmins())) return 'approver_revoked';
+    const policies = this.#policies();
+    if (row.operation === 'delete') {
+      const refs = checkZeroPolicyRefs(policies, row.folder, row.key);
+      return refs.ok ? null : refs.reason;
     }
-    return { ok: true };
+    const write = checkProductionWriteTarget(policies, row.folder, row.key);
+    if (!write.ok) return write.reason;
+    const literal = checkLiteralWriteTarget(policies, row.folder, row.key);
+    return literal.ok ? null : literal.reason;
   }
 
   /**

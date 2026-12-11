@@ -49,13 +49,13 @@ beforeEach(async () => {
     all: () => [probePolicy],
   } as unknown as PolicyIndex;
   TokenSignerDO.policyIndexOverride = overrideIndex;
-  TokenSignerDO.maxUnrelayedRows = 10_000;
+  TokenSignerDO.maxUnrelayedRows = 250_000;
 });
 
 afterEach(() => {
   TokenSignerDO.policyIndexOverride = null;
   TokenSignerDO.scopeRegistryOverride = null;
-  TokenSignerDO.maxUnrelayedRows = 10_000;
+  TokenSignerDO.maxUnrelayedRows = 250_000;
   vi.restoreAllMocks();
 });
 function entries(count: number): MintRequest['tokens'] {

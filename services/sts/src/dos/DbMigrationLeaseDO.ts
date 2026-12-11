@@ -451,7 +451,12 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       // Its confirmed drop retries above: giving up would report a role that is gone, and a drop
       // now would only repeat the write that already succeeded.
       if (this.#pendingDropFor(row.slot) !== null) continue;
-      if (now >= row.expiresAt + DB_MIGRATION_LEASE_DROP_CLEANUP_MS) {
+      // A caller's drop of a lease already given up on (`unconfirmed`) is not given up on again:
+      // that would only repeat the `unconfirmed` audit, so it keeps retrying on its backoff.
+      if (
+        row.state !== 'unconfirmed' &&
+        now >= row.expiresAt + DB_MIGRATION_LEASE_DROP_CLEANUP_MS
+      ) {
         // The snapshot is stale after earlier drops in this alarm: only a row that still owes a
         // drop, and that no drop in flight owns, may be given up on.
         if (this.#dropping.has(row.leaseId)) continue;
@@ -707,7 +712,6 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
    * a failure is recorded as an owed retry, but never on a row whose drop another attempt ended.
    */
   async #dropNow(slot: number): Promise<'done' | 'retry'> {
-    const now = Date.now();
     const row = this.#rowForSlot(slot);
     if (row === undefined || row.state === 'dropped') {
       this.#clearRevoker(slot);
@@ -733,7 +737,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     const caller = this.#dropCaller(row);
     const resolved = await this.#resolveConnection(row.target);
     if (resolved.status !== 'ok') {
-      return await this.#recordDropFailure(slot, caller, cause, now, resolved.detail);
+      return await this.#recordDropFailure(slot, caller, cause, resolved.detail);
     }
     // The instant this attempt asks Postgres, not the instant it answers: a `gone` proves nothing
     // for a create still in flight, and this attempt's own wait says nothing about that create.
@@ -768,7 +772,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     if (dropped.status === 'auth_failed' && resolved.targetConfig.mode === 'direct') {
       this.#passwords.get(resolved.targetConfig.passwordSecret)?.invalidate();
     }
-    return await this.#recordDropFailure(slot, caller, cause, now, dropped.detail);
+    return await this.#recordDropFailure(slot, caller, cause, dropped.detail);
   }
 
   /**
@@ -901,7 +905,6 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     slot: number,
     caller: DbMigrationLeaseAuditCaller,
     cause: DbMigrationLeaseDropCause,
-    now: number,
     detail: string
   ): Promise<'retry'> {
     // Re-read: a drop this attempt joined may have ended the row while the call ran.
@@ -914,7 +917,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       return 'retry';
     }
     const attempts = row.dropAttempts + 1;
-    const retryAt = now + dropBackoffMs(attempts);
+    // From when the failure is known, not when the attempt began: a slow call must not leave the
+    // retry already due.
+    const retryAt = Date.now() + dropBackoffMs(attempts);
     console.warn('sts: db migration lease drop failed; scheduled for retry', {
       workload: row.workload,
       target: row.target,

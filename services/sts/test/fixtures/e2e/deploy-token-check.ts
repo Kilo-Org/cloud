@@ -191,6 +191,9 @@ const server = createServer((request, response) => {
     if (request.method === 'GET' && path === `/zones/${ZONE}/workers/routes`) {
       return json({ success: true, errors: [], messages: [], result: routes });
     }
+    if (request.method === 'GET' && path === `/accounts/${ACCOUNT}/workers/domains`) {
+      return json({ success: true, errors: [], messages: [], result: [] });
+    }
     json({ success: false }, 404);
   })();
 });

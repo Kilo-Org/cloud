@@ -59,15 +59,21 @@ export class AuditLog {
     this.db.insert(auditEvent).values({ event, createdAt: Date.now() }).run();
   }
 
-  /** Number of audit rows currently waiting past the relay watermark. */
-  unrelayedCount(): number {
-    const row = this.db
-      .select({ n: count() })
+  /**
+   * The audit rows waiting past the relay watermark, counted up to `limit`: a backlog costs at
+   * most `limit` index steps, never a full-table scan.
+   */
+  unrelayedCount(limit: number): number {
+    const backlog = this.db
+      .select({ seq: auditEvent.seq })
       .from(auditEvent)
       .where(gt(auditEvent.seq, this.watermark()))
-      .get();
+      .limit(limit)
+      .as('backlog');
+    const row = this.db.select({ n: count() }).from(backlog).get();
     return row?.n ?? 0;
   }
+
   /** Sends every unrelayed row as batches of `stream`; throws when the queue refuses one. */
   async relay(stream: string): Promise<number> {
     return await relayAudit({

@@ -148,6 +148,9 @@ export function valueReferencesSecret(params: {
     // trailing dot names an empty key, not the target.
     const referencedKey = rawSegments[rawSegments.length - 1];
     if (referencedKey === undefined || referencedKey.length === 0) continue;
+    // Segments come from a split on `.`, so none holds `.` (no `..` can reach here). A segment
+    // with a backslash or an outer slash has no resolution this check can trust: it counts,
+    // conservatively, as a reference to the target key whatever folder it seems to name.
     const folderParts: string[] = [];
     for (const rawSeg of rawSegments.slice(0, -1)) {
       if (rawSeg.length === 0) continue;
@@ -155,10 +158,6 @@ export function valueReferencesSecret(params: {
         if (referencedKey === targetKey) return true;
       }
       for (const piece of rawSeg.split('/')) {
-        if (piece === '..') {
-          if (referencedKey === targetKey) return true;
-          continue;
-        }
         if (piece.length > 0) folderParts.push(piece);
       }
     }

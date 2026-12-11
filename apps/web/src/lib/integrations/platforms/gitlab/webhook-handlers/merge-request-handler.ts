@@ -49,6 +49,11 @@ import {
   getValidGitLabProjectAccessToken,
 } from '@/lib/integrations/gitlab-service';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import {
+  logAutomatedReviewAdmissionSkipped,
+  readAutomatedReviewAdmission,
+} from '@/lib/code-reviews/core/organization-admission';
+import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { GitLabCredentialActor } from '../credential-broker-client';
 
 const SUPERSEDED_BY_NEW_PUSH_REASON = 'Superseded by new push';
@@ -491,6 +496,28 @@ export async function handleMergeRequestCodeReview(
           sessionId: existingReview.session_id,
         },
         { status: 200 }
+      );
+    }
+
+    // An access-blocked organization cannot run a new review's session, so this
+    // delivery stops before a review row or commit status exists. It runs after
+    // the merge-head migration, superseded cancellation, provider status
+    // cleanup and the duplicate-head check above, so existing maintenance is
+    // kept and an already-reviewed head is not counted as an entitlement skip.
+    // The next merge-request event re-evaluates the current plan state.
+    const admission = await readAutomatedReviewAdmission(owner, 'gitlab');
+    if (admission === 'access_blocked') {
+      logAutomatedReviewAdmissionSkipped('gitlab');
+      return NextResponse.json(
+        { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
+        { status: 200 }
+      );
+    }
+    if (admission === 'check_failed') {
+      // The lookup error can carry the organization id, so the response is generic.
+      return NextResponse.json(
+        { message: 'Could not check code review admission' },
+        { status: 503 }
       );
     }
 

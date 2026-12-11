@@ -1,5 +1,6 @@
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import { BuiltinAgentSettingsSchema } from '@kilocode/cloud-agent-profile';
+import type * as OrganizationAdmission from '../../session/organization-admission.js';
 import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { TRPCError } from '@trpc/server';
 import jwt from 'jsonwebtoken';
@@ -21,6 +22,7 @@ const {
   assertRepositoryAccessMock,
   assertEnvironmentRepositoriesAccessMock,
   assertOrganizationMembershipMock,
+  assertOrganizationAutomationAdmittedMock,
   parentSpawnContextMock,
   parentMetadataMock,
   balanceMock,
@@ -36,6 +38,7 @@ const {
   assertRepositoryAccessMock: vi.fn(),
   assertEnvironmentRepositoriesAccessMock: vi.fn(),
   assertOrganizationMembershipMock: vi.fn(),
+  assertOrganizationAutomationAdmittedMock: vi.fn(),
   parentSpawnContextMock: vi.fn(),
   parentMetadataMock: vi.fn(),
   balanceMock: vi.fn(),
@@ -70,6 +73,14 @@ vi.mock('../../session/validate-repository-access.js', () => ({
 vi.mock('./organization-membership.js', () => ({
   assertOrganizationMembership: assertOrganizationMembershipMock,
 }));
+
+vi.mock('../../session/organization-admission.js', async importActual => {
+  const actual = await importActual<typeof OrganizationAdmission>();
+  return {
+    ...actual,
+    assertOrganizationAutomationAdmitted: assertOrganizationAutomationAdmittedMock,
+  };
+});
 
 // The workspace records its policy from the chat that created it; the fake
 // derives it from that chat's metadata through the production helper.
@@ -165,6 +176,57 @@ describe('session creation preflight', () => {
     });
     parentMetadataMock.mockResolvedValue(parentMetadata());
     balanceMock.mockResolvedValue({ success: true });
+  });
+
+  it('checks organization access for an automation caller and not for an interactive create', async () => {
+    const creation = request({
+      options: { kilocodeOrganizationId: 'org-1', createdOnPlatform: 'cloud-agent-web' },
+    });
+
+    await preflightSessionCreation(
+      creation,
+      { ...context, internalServiceWorkload: 'kilo-code-review-worker' },
+      'prepareSession'
+    );
+
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(db, context.userId, 'org-1');
+    expect(assertOrganizationAutomationAdmittedMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        origin: 'code-review',
+        procedure: 'prepareSession',
+      })
+    );
+
+    assertOrganizationAutomationAdmittedMock.mockClear();
+
+    // The web app admits its interactive creates under the `web` STS workload;
+    // that caller keeps its existing path on the same route the organization UI uses.
+    await preflightSessionCreation(
+      creation,
+      { ...context, internalServiceWorkload: 'web' },
+      'prepareSession'
+    );
+
+    expect(assertOrganizationAutomationAdmittedMock).not.toHaveBeenCalled();
+  });
+
+  it('stops an automation create before registration when the organization is access-blocked', async () => {
+    const creation = request({ options: { kilocodeOrganizationId: 'org-1' } });
+    assertOrganizationAutomationAdmittedMock.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Organization trial has expired.' })
+    );
+
+    await expect(
+      preflightSessionCreation(
+        creation,
+        { ...context, internalServiceWorkload: 'cloudflare-webhook-agent-ingest' },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization trial has expired.',
+    });
   });
 
   it('checks current parent authority and billing using trusted runtime credentials, not the scoped bearer', async () => {

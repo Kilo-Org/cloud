@@ -29,6 +29,14 @@ export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
   'Session registration could not be confirmed.';
 
 /**
+ * The organization subscription gate's sentence for a trial that passed its
+ * enforcement window without a replacing entitlement. The mobile app maps this
+ * exact text to the plan-refusal copy, and Cloud Agent automation returns it
+ * when it refuses to start a run for the access-blocked organization.
+ */
+export const ORGANIZATION_TRIAL_EXPIRED_MESSAGE = 'Organization trial has expired.';
+
+/**
  * The Worker's answer for a Cloud Agent session it could not authorize because the
  * secret that seals the runtime authorization could not be read from the secret store.
  * The read is retryable, so the Worker answers SERVICE_UNAVAILABLE and the caller may

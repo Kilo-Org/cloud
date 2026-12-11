@@ -54,6 +54,10 @@ function statementMatching(statements: Statement[], pattern: RegExp): Statement 
   return match;
 }
 
+function warnings(spy: { mock: { calls: unknown[][] } }) {
+  return spy.mock.calls.map(([line]) => line as Record<string, unknown>);
+}
+
 afterEach(async () => {
   vi.restoreAllMocks();
   await reset();
@@ -131,9 +135,125 @@ describe('Session Sync binding-only authorization', () => {
         'resolveRuntimeCredentialProxyGrant'
       ).mockRejectedValue(new Error('storage unavailable'));
     });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(
       f.service.authorizeUpload({ handle: f.handle, sessionID: f.kiloSessionId })
     ).rejects.toThrow('storage unavailable');
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_upload_authorization_failed',
+      step: 'grant_resolution',
+      errorName: 'Error',
+    });
+  });
+  it('names the owner lookup and its database code when that read fails', async () => {
+    const f = await fixture();
+    getPgDb.mockReturnValue(
+      drizzle(async () => {
+        throw Object.assign(new Error('synthetic database fault'), { code: '57P01' });
+      })
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // Drizzle wraps a driver fault and keeps the driver error as its cause.
+    await expect(
+      f.service.authorizeUpload({ handle: f.handle, sessionID: 'ses_syntheticchild' })
+    ).rejects.toThrow(/Failed query/);
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_upload_authorization_failed',
+      step: 'ownership_owner_lookup',
+      errorName: 'Error',
+      code: '57P01',
+    });
+  });
+  it('reports the interrupted step once when the authorization budget expires', async () => {
+    const f = await fixture();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      let queryStarted: (() => void) | undefined;
+      const started = new Promise<void>(resolve => {
+        queryStarted = resolve;
+      });
+      let rejectQuery: ((error: unknown) => void) | undefined;
+      getPgDb.mockReturnValue(
+        drizzle(
+          () =>
+            new Promise<{ rows: unknown[][] }>((_resolve, reject) => {
+              queryStarted?.();
+              rejectQuery = reject;
+            })
+        )
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const pending = f.service.authorizeUpload({
+        handle: f.handle,
+        sessionID: 'ses_syntheticchild',
+      });
+      const timedOut = expect(pending).rejects.toThrow(
+        'Cloud Agent upload authorization timed out'
+      );
+      await started;
+      await vi.advanceTimersByTimeAsync(4_600);
+      await timedOut;
+      // The interrupted query rejects after the timeout; it must not add a second line.
+      rejectQuery?.(new Error('synthetic late failure'));
+      await vi.advanceTimersByTimeAsync(0);
+      const failures = warnings(warn).filter(
+        line => line['event'] === 'session_sync_upload_authorization_failed'
+      );
+      expect(failures).toEqual([
+        {
+          event: 'session_sync_upload_authorization_failed',
+          step: 'deadline',
+          pendingStep: 'ownership_owner_lookup',
+        },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('omits the interrupted step when the budget is spent between steps', async () => {
+    const f = await fixture();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      let queryStarted: (() => void) | undefined;
+      const started = new Promise<void>(resolve => {
+        queryStarted = resolve;
+      });
+      let resolveQuery: ((value: { rows: unknown[][] }) => void) | undefined;
+      getPgDb.mockReturnValue(
+        drizzle(
+          () =>
+            new Promise<{ rows: unknown[][] }>(resolve => {
+              queryStarted?.();
+              resolveQuery = resolve;
+            })
+        )
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const pending = f.service.authorizeUpload({
+        handle: f.handle,
+        sessionID: 'ses_syntheticchild',
+      });
+      const expired = expect(pending).rejects.toThrow('Native session ownership lookup timed out');
+      await started;
+      // Past the 4 s ownership budget but before the outer 4.5 s timeout: the query completes and
+      // the next step never starts, so no operation was interrupted.
+      await vi.advanceTimersByTimeAsync(4_100);
+      resolveQuery?.({ rows: [] });
+      await vi.advanceTimersByTimeAsync(0);
+      await expired;
+      const failures = warnings(warn).filter(
+        line => line['event'] === 'session_sync_upload_authorization_failed'
+      );
+      expect(failures).toEqual([
+        {
+          event: 'session_sync_upload_authorization_failed',
+          step: 'deadline',
+          errorName: 'Error',
+        },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('forwards the committed hosted producer allocation and epoch', async () => {
     const f = await fixture();
@@ -180,10 +300,6 @@ describe('Session Sync presence runner authorization', () => {
         error
       );
     });
-  }
-
-  function warnings(spy: { mock: { calls: unknown[][] } }) {
-    return spy.mock.calls.map(([line]) => line as Record<string, unknown>);
   }
 
   it('reports a receiver without the grant method as retryable skew, not a dependency failure', async () => {
@@ -409,5 +525,71 @@ describe('Session Sync descendant authorization', () => {
     await expect(
       f.service.authorizeUpload({ handle: f.handle, sessionID: childId })
     ).rejects.toThrow('Native session ownership is not available');
+  });
+
+  it('names the lineage RPC step when the root ancestry check fails', async () => {
+    const f = await fixture();
+    postgres({});
+    await runInDurableObject(f.stub, instance => {
+      vi.spyOn(Object.getPrototypeOf(instance), 'hasSessionSyncDescendant').mockRejectedValue(
+        new Error('synthetic lineage fault')
+      );
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(
+      f.service.authorizeUpload({ handle: f.handle, sessionID: childId })
+    ).rejects.toThrow('synthetic lineage fault');
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_upload_authorization_failed',
+      step: 'ownership_lineage',
+      errorName: 'Error',
+    });
+  });
+
+  it('names the lineage RPC step when the stored-root ancestry check fails', async () => {
+    const f = await fixture();
+    postgres({ roots: [[memberCloudSessionId, f.kiloSessionId]] });
+    let checks = 0;
+    await runInDurableObject(f.stub, instance => {
+      vi.spyOn(Object.getPrototypeOf(instance), 'hasSessionSyncDescendant').mockImplementation(
+        async () => {
+          checks += 1;
+          if (checks === 1) return false;
+          throw new Error('synthetic lineage fault');
+        }
+      );
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(
+      f.service.authorizeUpload({ handle: f.handle, sessionID: childId })
+    ).rejects.toThrow('synthetic lineage fault');
+    expect(checks).toBe(2);
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_upload_authorization_failed',
+      step: 'ownership_lineage',
+      errorName: 'Error',
+    });
+  });
+
+  it('names unproven ownership apart from a lineage RPC failure', async () => {
+    const f = await fixture();
+    postgres({});
+    await spyDescendant(f, false);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(
+      f.service.authorizeUpload({ handle: f.handle, sessionID: childId })
+    ).rejects.toThrow('Native session ownership is not available');
+    // The rejection is the designed retry for a capture that arrives before the ancestry event;
+    // it must not read like a lineage dependency failure.
+    const failures = warnings(warn).filter(
+      line => line['event'] === 'session_sync_upload_authorization_failed'
+    );
+    expect(failures).toEqual([
+      {
+        event: 'session_sync_upload_authorization_failed',
+        step: 'ownership_unproven',
+        errorName: 'Error',
+      },
+    ]);
   });
 });

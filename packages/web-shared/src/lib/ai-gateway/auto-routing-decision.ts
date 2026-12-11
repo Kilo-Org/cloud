@@ -23,9 +23,10 @@ import {
   KILO_AUTO_FRONTIER_MODEL,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
+import type { DecisionRoutingUsage } from '@kilocode/usage-contracts';
 import { autoRoutingCredential } from './auto-routing-sender';
 
-export type DecisionRoutingUsage = ReturnType<typeof toRoutingUsageMetadata>;
+export type { DecisionRoutingUsage } from '@kilocode/usage-contracts';
 
 export const EFFICIENT_DECISION_TIMEOUT_MS = 5_000;
 

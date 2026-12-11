@@ -2,6 +2,7 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { USER_DELETION_DEFAULT_ITERABLE_API_BASE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import type { DeletionHandler } from '@/lib/user/deletion-queue/handlers/common';
 import {
   classifyResponse,
@@ -31,9 +32,10 @@ const TRANSIENT_SECRET_READ_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Iterable serves separate US and EU projects, so the region base is configured
- * explicitly. Only the two project origins are accepted, on the default HTTPS
- * port. Loopback HTTP is accepted for the local deletion-provider mock only.
+ * Iterable serves separate US and EU projects. The US project is the default;
+ * ITERABLE_API_BASE overrides it for the EU project or the local mock. Only the
+ * two project origins are accepted, on the default HTTPS port. Loopback HTTP is
+ * accepted for the local deletion-provider mock only.
  */
 export function resolveIterableApiBase(input: string): string | null {
   const trimmed = input.trim().replace(/\/+$/, '');
@@ -56,6 +58,12 @@ export function resolveIterableApiBase(input: string): string | null {
   const loopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
   if (url.protocol !== 'http:' || !loopback || process.env.NODE_ENV === 'production') return null;
   return `${url.protocol}//${url.host}`;
+}
+
+/** The configured override, or the US project origin when it is unset or blank. */
+function iterableApiBase(): string {
+  const configured = getEnvVariable('ITERABLE_API_BASE').trim();
+  return configured || USER_DELETION_DEFAULT_ITERABLE_API_BASE;
 }
 
 /** The stable code a failed Iterable step records, if the outcome is a failure. */
@@ -107,7 +115,7 @@ export const handleIterable: DeletionHandler = async ({ request, context }) => {
   const apiKeyOrOutcome = await readIterableApiKey();
   if (typeof apiKeyOrOutcome !== 'string') return reportIterableFailure(apiKeyOrOutcome);
 
-  const apiBase = resolveIterableApiBase(getEnvVariable('ITERABLE_API_BASE'));
+  const apiBase = resolveIterableApiBase(iterableApiBase());
   if (!apiKeyOrOutcome || !apiBase) return reportIterableFailure(configurationMissing());
 
   const result = await deletionFetch(context, `${apiBase}/api/users/forget`, {

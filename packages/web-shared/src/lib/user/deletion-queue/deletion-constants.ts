@@ -31,4 +31,5 @@ export const USER_DELETION_PYLON_REPLY_HTML =
 export const USER_DELETION_PYLON_API_BASE = 'https://api.usepylon.com';
 export const USER_DELETION_CUSTOMERIO_TRACK_BASE = 'https://track.customer.io';
 export const USER_DELETION_DEFAULT_POSTHOG_HOST = 'https://us.posthog.com';
+export const USER_DELETION_DEFAULT_ITERABLE_API_BASE = 'https://api.iterable.com';
 export const USER_DELETION_SUBSTACK_PAGE_SIZE = 50;

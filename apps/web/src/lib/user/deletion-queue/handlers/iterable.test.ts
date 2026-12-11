@@ -179,11 +179,47 @@ describe('handleIterable', () => {
     });
   });
 
+  it.each([undefined, '   '])(
+    'uses the US project origin when ITERABLE_API_BASE is %p',
+    async value => {
+      if (value === undefined) delete process.env.ITERABLE_API_BASE;
+      else process.env.ITERABLE_API_BASE = value;
+      const fetchSpy = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 202 }));
+
+      const outcome = await handleIterable(handlerInput());
+
+      expect(outcome).toEqual({ kind: 'succeeded' });
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'https://api.iterable.com/api/users/forget',
+        expect.objectContaining({ method: 'POST' })
+      );
+    }
+  );
+
+  it('accepts a configured default origin with a trailing slash', async () => {
+    process.env.ITERABLE_API_BASE = 'https://api.iterable.com/';
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 202 }));
+
+    const outcome = await handleIterable(handlerInput());
+
+    expect(outcome).toEqual({ kind: 'succeeded' });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://api.iterable.com/api/users/forget',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+
   it.each([
-    ['ITERABLE_API_BASE', ''],
-    ['ITERABLE_API_BASE', 'http://api.iterable.com'],
-  ])('fails closed when %s is %j', async (name, value) => {
-    process.env[name] = value;
+    'not a url',
+    'http://api.iterable.com',
+    'https://api.example.com',
+    'https://api.iterable.com/api',
+  ])('fails closed when ITERABLE_API_BASE is %j', async value => {
+    process.env.ITERABLE_API_BASE = value;
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
     const outcome = await handleIterable({

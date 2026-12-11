@@ -1,57 +1,81 @@
-# Internal Read Proxy (`services/internal-read-proxy`)
+# Internal Read Proxy
 
-Standalone Cloudflare Worker giving eligible Kilo admins and their agents short-lived, scoped,
-audited read-only access to internal systems: the application PostgreSQL read replica (`db`),
-then Axiom, Sentry, R2, and Analytics Engine through read-only upstream credentials.
+Self-serve, read-only proxy for querying internal Kilo services with short-lived, per-service
+tokens.
 
-## Services
+- **Production URL:** `https://internal-read-proxy.kiloapps.io`
+- **Local dev URL:** `http://127.0.0.1:8828` (override the CLI target with `KILO_READ_ORIGIN` or `--origin`)
+- **Bot instructions:** Once you have minted and saved a token below, point your agent at the sibling skill [`SKILL.md`](./SKILL.md).
 
-- **Known vs enabled:** `INTERNAL_READ_PROXY_KNOWN_SERVICES` (`packages/sts-contracts`) lists every
-  service the token format, ledgers, audit streams (`ledger:<service>`), and revocation know.
-  `INTERNAL_READ_PROXY_SERVICES` lists the enabled ones: only those mint tokens (others answer
-  `403 forbidden: service_not_enabled`) and serve data-plane routes. Today only `db` is enabled.
-  Each upstream service (`axiom`, `sentry`, `r2`, `analytics-engine`) ships in its own follow-up
-  change that adds its route, wires its `readProxySecret` call and CLI command, and enables it;
-  until then nothing in this Worker reads the `IRP_*` secrets.
-- **One ledger per service:** each service has its own `TokenLedgerDO` (`<env>:ledger:<service>`),
-  bound to its own audit stream; a call naming another service fails instead of crossing streams.
-  Listing and revoke-all without a `service`, revoke by `tokenId`, demotion revocation, and the
-  UTS feed sweep cover every known service, so disabling a service never strands a live token.
-- **Routes:** `src/routes.ts` maps each data-plane path to its service, operation, body schema,
-  audit metadata, and backend. A request must carry a `kilo_irp_<service>_` token of the route's
-  service. Follow-up service PRs will read their upstream credentials (`IRP_*`, granted by
-  `services/sts/policy/internal-read-proxy.yaml`) through `readProxySecret` and answer
-  `503 not_configured` when a secret is missing.
-- **CLI:** `scripts/kilo-read.mjs` reads `KILO_READ_<SERVICE>_TOKEN` (`KILO_READ_TOKEN` still serves
-  `db`) or the token saved by `kilo-read login --service <service>`, and refuses a token of another
-  service. Follow-up service PRs will add `scripts/kilo-read/<service>.mjs` modules and spread them
-  into `COMMANDS`.
+## Prerequisites
 
-## Security model
+- A Kilo admin account with the **Read Proxy** permission.
+- A registered passkey (used for admin step-up when viewing, minting, or revoking tokens).
 
-- **Isolation:** Separate Worker (`internal-read-proxy.kiloapps.io`) with EU-jurisdiction Durable
-  Objects and `observability.traces.enabled: false`. Holds no primary read-write database, billing,
-  or `apps/web` runtime secrets.
-- **Token custody:** `TokenLedgerDO` stores SHA-256 digests of `kilo_irp_<service>_<43 base64url>`
-  tokens (never plaintext). TTL choices: 1d / 7d (default) / 30d (max). Cap: 2 active tokens per
-  admin per service. Rate limit: 60 requests/min per token.
-- **Dual-auth management:** Mint, list, and revoke require both `web`'s STS workload token
-  (`internal-read-proxy:tokens.manage`) and the admin's live UTS staff token
-  (`internal-read-proxy:staff.manage`, verified via `UTS_FEED` `feed: 'refresh'` with fresh
-  WebAuthn passkey step-up <= 10 minutes).
-- **Live query authorization:** Every query verifies the token digest + rate limit in
-  `TokenLedgerDO`, refreshes the signed `UTS_FEED` (`checkUtsPatRecord` to catch blocked accounts
-  without breaking 7-day tokens on browser sign-out), and verifies live admin eligibility and
-  `permissionGeneration` via `web`'s STS-authenticated reverse callback.
-- **Database guardrails:** Connects through a caching-disabled Hyperdrive binding
-  (`caching.disabled: true`, `origin_connection_limit: 5`, `supabase-ca`, `verify-full`) using the
-  least-privilege `kilocode_internal_read_proxy` role (`services/sts/sql/setup-internal-read-proxy.sql`).
-  Every query runs inside `BEGIN TRANSACTION READ ONLY` + `SET LOCAL statement_timeout` (default
-  15s, max 30s) + `SET LOCAL lock_timeout = '5s'` using Postgres extended-protocol cursor execution
-  (`DECLARE ... NO SCROLL CURSOR` + `FETCH <maxRows + 1>`) with a 1,000-row cap, 2 MB UTF-8
-  response cap, and `ROLLBACK` in `finally`.
-- **Audit trail:** Fail-closed audit appends in `TokenLedgerDO` (mint/revoke/demotion) and sharded
-  `AuditDO` (`0..3`, pre-execution admission + post-execution outcome) relayed through dedicated
-  queue `kilo-audit-internal-read-proxy` -> `services/audit-relay` -> EU R2 + Axiom `kilo-audit`.
-  Logs `sqlSha256`, `sqlLength`, and literal-redacted `sqlPreview` (<= 512 chars), never raw
-  tokens or result rows.
+## 1. Mint a token
+
+1. Open `https://app.kilo.ai/admin/read-proxy` and complete the passkey check.
+2. Select one target service (`db`, `axiom`, `sentry`, `r2`, or `analytics-engine`), give the token
+   a descriptive name, and pick a TTL (`1`, `7`, or `30` days).
+   - For `r2`, select the specific bucket(s) the token may read; bucket scope is fixed at mint time.
+3. Click **Mint Token** (completing the passkey check if prompted) and copy the token
+   (`kilo_irp_<service>_...`). It is shown once.
+   - Each admin can hold up to **2 active tokens per service**.
+
+## 2. Save the token locally
+
+For yourself or an agent running on this machine, save the token with `0600` permissions:
+
+```sh
+node scripts/kilo-read.mjs login --service <service>
+```
+
+`login` prompts without echo (or reads from stdin) and writes `~/.config/kilo-read/token-<service>`
+(`$XDG_CONFIG_HOME/kilo-read/token-<service>`, or `token-<service>.local` for loopback origins).
+
+Alternatively, export the service environment variable (see table below; local loopback origins use
+`KILO_READ_LOCAL_<SERVICE>_TOKEN`, or `KILO_READ_LOCAL_TOKEN` for `db`). Never commit tokens or pass
+them as CLI flags.
+
+## 3. Query services
+
+| Service | Env var | CLI commands (`node scripts/kilo-read.mjs`) | HTTP paths (`POST`) |
+|---|---|---|---|
+| `db` | `KILO_READ_DB_TOKEN` (`KILO_READ_TOKEN`) | `sql`, `explain` | `/v1/db/query`, `/v1/db/explain` |
+| `axiom` | `KILO_READ_AXIOM_TOKEN` | `apl` | `/v1/axiom/apl` |
+| `sentry` | `KILO_READ_SENTRY_TOKEN` | `sentry` | `/v1/sentry/projects/list`, `/v1/sentry/issues/list`, `/v1/sentry/issues/get`, `/v1/sentry/issues/events`, `/v1/sentry/events/get` |
+| `r2` | `KILO_READ_R2_TOKEN` | `r2` | `/v1/r2/list`, `/v1/r2/head`, `/v1/r2/get` |
+| `analytics-engine` | `KILO_READ_ANALYTICS_ENGINE_TOKEN` | `ae` | `/v1/analytics-engine/sql` |
+
+Examples (run `node scripts/kilo-read.mjs --help` for all flags):
+
+```sh
+node scripts/kilo-read.mjs sql "SELECT count(*) FROM kilocode_users"
+node scripts/kilo-read.mjs apl "['kilo-audit'] | summarize count()" --since 1h
+node scripts/kilo-read.mjs sentry projects
+node scripts/kilo-read.mjs r2 ls cloud-agent-runtime --limit 10
+node scripts/kilo-read.mjs ae "SHOW TABLES"
+```
+
+For raw HTTP requests, send `POST` with `Authorization: Bearer <token>` and
+`Content-Type: application/json`.
+
+## 4. Revoke tokens
+
+Revoke any active token from its row at `https://app.kilo.ai/admin/read-proxy`. Revocation, admin
+demotion, or account block invalidates tokens immediately.
+
+## Source Map
+
+Read the source directly for exact request/response schemas, allowlists, rate limits, and error
+codes:
+
+| Area | Location |
+|---|---|
+| Bot skill (post-setup usage) | `services/internal-read-proxy/SKILL.md` |
+| API contracts, paths, allowlists, and limits | `packages/sts-contracts/src/internal-read-proxy.ts`, `packages/sts-contracts/src/internal-read-proxy-{axiom,sentry,r2,analytics-engine}.ts` |
+| R2 bucket catalog | `packages/sts-contracts/src/internal-read-proxy-r2-buckets.ts` |
+| CLI entrypoint and per-service commands | `scripts/kilo-read.mjs`, `scripts/kilo-read/` |
+| Worker routing, auth, and service backends | `services/internal-read-proxy/src/routes.ts`, `services/internal-read-proxy/src/{db,axiom,sentry,r2,analytics-engine}/` |
+| Admin UI and token management router | `apps/web/src/app/admin/read-proxy/page.tsx`, `apps/web/src/routers/admin-read-proxy-router.ts` |
+| Postgres read-only role and table grants | `services/sts/sql/setup-internal-read-proxy.sql` |

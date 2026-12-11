@@ -6,6 +6,7 @@ import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
 } from '@kilocode/web-shared/lib/service-sender-auth';
+import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
@@ -47,7 +48,11 @@ async function awsSetupHeaders(base: string): Promise<Record<string, string>> {
 }
 
 /** Call only with ownership from auth context and ciphertext loaded from that owner's row. */
-export async function awsSetupRequest<T>(input: AwsSetupRequest, schema: z.ZodType<T>): Promise<T> {
+export async function awsSetupRequest<T>(
+  input: AwsSetupRequest,
+  schema: z.ZodType<T>,
+  options: { markRetryableOutage?: boolean } = {}
+): Promise<T> {
   try {
     const base = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
     if (!base) throw new Error('AWS setup service unavailable');
@@ -67,6 +72,8 @@ export async function awsSetupRequest<T>(input: AwsSetupRequest, schema: z.ZodTy
     if (!response.ok) {
       const error = z.object({ error: z.string() }).safeParse(body);
       if (error.success && knownError(error.data.error)) {
+        const retryableOutage =
+          options.markRetryableOutage === true && error.data.error === 'byoc_aws_setup_unavailable';
         throw new TRPCError({
           // Kilo's own setup outage is worth another request; every other code names a stack,
           // role or trust-policy problem the customer must fix first.
@@ -75,6 +82,9 @@ export async function awsSetupRequest<T>(input: AwsSetupRequest, schema: z.ZodTy
               ? 'SERVICE_UNAVAILABLE'
               : 'PRECONDITION_FAILED',
           message: AWS_SETUP_ERRORS[error.data.error],
+          // Only a pending-draft check asks for this marker. Other actions keep the base error,
+          // so the browser shows their failure at once instead of polling it away.
+          ...(retryableOutage ? { cause: new UpstreamApiError(error.data.error) } : {}),
         });
       }
       throw new Error('AWS setup request failed');

@@ -55,13 +55,15 @@ export function draftStep(input: {
 
 /**
  * A check that fails because Kilo's own AWS setup path is unavailable can pass on a later poll.
- * The setup service returns the fixed `byoc_aws_setup_unavailable` code for its own outage and
- * the web transport reports that as `SERVICE_UNAVAILABLE`; every other code names a stack, role,
- * trust-policy or secret problem that another poll cannot change.
+ * Only the pending-draft check carries the setup service's `byoc_aws_setup_unavailable` code as
+ * `upstreamCode`; every other failure, including a `SERVICE_UNAVAILABLE` from missing
+ * configuration, transport or an unparsable answer, needs the customer to act or a reload, so it
+ * stops the poll and shows its message.
  */
 export function isRetryableCheckFailure(error: unknown): boolean {
-  const code = (error as { data?: { code?: unknown } } | null | undefined)?.data?.code;
-  return code === 'SERVICE_UNAVAILABLE';
+  const upstreamCode = (error as { data?: { upstreamCode?: unknown } } | null | undefined)?.data
+    ?.upstreamCode;
+  return upstreamCode === 'byoc_aws_setup_unavailable';
 }
 
 /** Portal sign-in needs the portal URL and role name that build the console shortcut. */

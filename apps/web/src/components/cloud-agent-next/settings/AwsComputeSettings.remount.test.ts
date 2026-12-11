@@ -450,7 +450,7 @@ describe('AWS compute settings discard refresh', () => {
 describe('AWS compute settings check window', () => {
   const outage = {
     message: 'AWS setup is unavailable. Try again later.',
-    data: { code: 'SERVICE_UNAVAILABLE' },
+    data: { code: 'SERVICE_UNAVAILABLE', upstreamCode: 'byoc_aws_setup_unavailable' },
   };
 
   it('spends no check window before the user opens Connect', async () => {
@@ -580,6 +580,42 @@ describe('AWS compute settings check window', () => {
 
     await advance(60 * 1000);
     expect(validate.mutate).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows an unmarked service failure on Connect at once and stops polling', async () => {
+    jest.useFakeTimers();
+    const validate = mutation({ isIdle: true });
+    let current = data({ validate });
+    mockData.mockImplementation(() => current);
+
+    renderPanel();
+    await openStep('4. Connect');
+    await advance(1);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
+
+    current = data({ validate: { ...validate, isIdle: false, isPending: true } });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+    // A missing configuration or transport failure shares SERVICE_UNAVAILABLE but carries no
+    // Worker outage code, so it is not retried.
+    current = data({
+      validate: {
+        ...validate,
+        isIdle: false,
+        isError: true,
+        error: {
+          message: 'AWS setup is unavailable. Try again later.',
+          data: { code: 'SERVICE_UNAVAILABLE' },
+        },
+      },
+    });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+
+    expect(domDocument.body.textContent).toContain('Connection check did not pass');
+    expect(domDocument.body.textContent).toContain('AWS setup is unavailable. Try again later.');
+    await advance(60 * 1000);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
   });
 
   it('ends the window when the 20 minutes run out', async () => {

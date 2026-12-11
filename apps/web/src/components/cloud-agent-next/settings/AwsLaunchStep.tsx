@@ -63,9 +63,9 @@ export function AwsLaunchStep({
         </ChecklistItem>
         <ChecklistItem number={3}>
           Click <strong className="text-foreground font-medium">Create stack</strong>, then return
-          here and select{' '}
-          <strong className="text-foreground font-medium">I created the stack</strong>. Kilo checks
-          the stack automatically.
+          here. Kilo checks the stack automatically. If this step is still open, for example after a
+          middle-click, select{' '}
+          <strong className="text-foreground font-medium">I created the stack</strong>.
         </ChecklistItem>
       </ol>
 

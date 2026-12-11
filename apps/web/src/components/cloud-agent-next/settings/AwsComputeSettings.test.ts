@@ -740,6 +740,8 @@ describe('AWS launch step', () => {
     expect(markup).toContain('Leave all parameters as-is.');
     expect(markup).toContain('IAM acknowledgement');
     expect(markup).toContain('Create stack');
+    expect(markup).toContain('Kilo checks the stack automatically.');
+    expect(markup).toContain('If this step is still open');
     expect(markup).toContain('Sign in &amp; launch stack in AWS');
     expect(markup).toContain('Launch without portal');
     expect(markup).toContain('I created the stack');
@@ -890,8 +892,18 @@ describe('AWS connect step', () => {
 
 describe('AWS setup transitions', () => {
   it('retries only a check that failed because Kilo could not check', () => {
-    expect(isRetryableCheckFailure({ data: { code: 'SERVICE_UNAVAILABLE' } })).toBe(true);
+    expect(
+      isRetryableCheckFailure({
+        data: { code: 'SERVICE_UNAVAILABLE', upstreamCode: 'byoc_aws_setup_unavailable' },
+      })
+    ).toBe(true);
+    expect(isRetryableCheckFailure({ data: { code: 'SERVICE_UNAVAILABLE' } })).toBe(false);
     expect(isRetryableCheckFailure({ data: { code: 'PRECONDITION_FAILED' } })).toBe(false);
+    expect(
+      isRetryableCheckFailure({
+        data: { code: 'PRECONDITION_FAILED', upstreamCode: 'byoc_aws_stack_failed' },
+      })
+    ).toBe(false);
     expect(isRetryableCheckFailure({ message: 'AWS setup is unavailable.' })).toBe(false);
     expect(isRetryableCheckFailure(null)).toBe(false);
     expect(isRetryableCheckFailure(undefined)).toBe(false);

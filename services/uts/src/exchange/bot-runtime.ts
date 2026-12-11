@@ -240,6 +240,7 @@ export function botRuntimeDelegations(
         store.drizzle(async db => {
           const sourceRow = alias(workSources, 'source_row');
           const parentGrant = alias(workflowGrants, 'parent_grant');
+          const principalAccount = alias(accounts, 'principal_account');
           const [row] = await db
             .select({
               automationSource: leases.automationSource,
@@ -261,6 +262,13 @@ export function botRuntimeDelegations(
             )
             .innerJoin(workflowGrants, eq(workflowGrants.id, leases.workGrantId))
             .innerJoin(accounts, eq(accounts.id, workflowGrants.accountId))
+            .innerJoin(
+              principalAccount,
+              eq(
+                principalAccount.id,
+                sql`coalesce(${leases.automationSource}->>'subject', ${workflowGrants.accountId})`
+              )
+            )
             .leftJoin(sourceRow, eq(sourceRow.grantId, leases.workGrantId))
             .leftJoin(parentGrant, eq(parentGrant.id, sourceRow.parentGrantId))
             .where(
@@ -271,13 +279,14 @@ export function botRuntimeDelegations(
                 gt(leases.deadline, sql`clock_timestamp()`),
                 eq(workflowGrants.status, 'active'),
                 eq(accounts.status, 'active'),
+                eq(principalAccount.status, 'active'),
                 or(
                   isNull(accounts.revokedBefore),
-                  sql`${accounts.revokedBefore} < ${leases.launchIssuedAt}`
+                  sql`${accounts.revokedBefore} < least(${leases.launchIssuedAt}, ${workflowGrants.createdAt})`
                 ),
                 or(
-                  isNull(accounts.revokedBefore),
-                  sql`${accounts.revokedBefore} < ${workflowGrants.createdAt}`
+                  isNull(principalAccount.revokedBefore),
+                  sql`${principalAccount.revokedBefore} < least(${leases.launchIssuedAt}, ${workflowGrants.createdAt})`
                 ),
                 or(isNull(sourceRow.parentGrantId), eq(parentGrant.status, 'active')),
                 notExists(
@@ -290,8 +299,8 @@ export function botRuntimeDelegations(
                     .where(
                       and(
                         eq(revocations.kind, 'subject'),
-                        eq(revocations.subjectId, accounts.id),
-                        sql`${revocations.revokedAt} >= ${leases.launchIssuedAt}`
+                        sql`${revocations.subjectId} in (${accounts.id}, ${principalAccount.id})`,
+                        sql`${revocations.revokedBefore} >= least(${leases.launchIssuedAt}, ${workflowGrants.createdAt})`
                       )
                     )
                 )

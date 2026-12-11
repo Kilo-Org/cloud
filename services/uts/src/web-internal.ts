@@ -42,6 +42,13 @@ export async function postWeb(
 ): Promise<WebPost> {
   const origin = resourceOriginOf(config.environment, 'kilo-api');
   if (origin === null) return { status: 'unavailable', reason: 'no_origin' };
+  if (!call.path.startsWith('/') || call.path.startsWith('//')) {
+    return { status: 'request_failed', reason: 'network' };
+  }
+  const url = new URL(call.path, origin);
+  if (url.origin !== origin) {
+    return { status: 'request_failed', reason: 'network' };
+  }
   if (!canMint(binding)) return { status: 'unavailable', reason: 'no_binding' };
   let read;
   try {
@@ -55,13 +62,6 @@ export async function postWeb(
       reason: read.reason,
       ...(read.deniedReason === undefined ? {} : { deniedReason: read.deniedReason }),
     };
-  }
-  if (!call.path.startsWith('/') || call.path.startsWith('//')) {
-    return { status: 'request_failed', reason: 'network' };
-  }
-  const url = new URL(call.path, origin);
-  if (url.origin !== origin) {
-    return { status: 'request_failed', reason: 'network' };
   }
   const headers = new Headers(call.headers);
   headers.set('authorization', `Bearer ${read.token}`);

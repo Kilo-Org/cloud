@@ -25,6 +25,18 @@ import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 export const FAILURE_BACKOFF_MS = 30_000;
 
+const coldDefaultGetters = new WeakSet<(...args: never[]) => unknown>();
+
+/**
+ * Whether `getter` (created by `createCachedFetch`) is currently serving its
+ * default fallback because no fetch has succeeded yet. Returns `false` once a
+ * fetch succeeds (even if a later refresh fails and serves the last-known-good
+ * value) and for plain test doubles.
+ */
+export function isCachedFetchColdDefault(getter: (...args: never[]) => unknown): boolean {
+  return coldDefaultGetters.has(getter);
+}
+
 /**
  * One cache entry: either a value a successful fetch stored, or the fallback
  * served until a failed refresh's backoff window passes.
@@ -90,7 +102,7 @@ export function createCachedFetch<T>(
   let cached: CacheWrite<T> | null = null;
   let inFlight: Promise<T> | null = null;
 
-  return async function get(): Promise<T> {
+  async function get(): Promise<T> {
     const nowMs = now();
     if (cached?.state === 'fresh' && nowMs - cached.at < ttlMs) {
       return cached.value;
@@ -106,6 +118,7 @@ export function createCachedFetch<T>(
       try {
         const value = await fetcher();
         cached = { value, state: 'fresh', at: now() };
+        coldDefaultGetters.delete(get);
         return value;
       } catch (error) {
         // A failure keeps serving what the entry already served: a value a
@@ -133,6 +146,9 @@ export function createCachedFetch<T>(
           retryAfterMs: now() + failureBackoffMs,
           served,
         };
+        if (served === 'default') {
+          coldDefaultGetters.add(get);
+        }
         if (onRefreshFailure) {
           try {
             // The fallback is already stored, so a report that throws or rejects
@@ -155,5 +171,7 @@ export function createCachedFetch<T>(
     } finally {
       inFlight = null;
     }
-  };
+  }
+
+  return get;
 }

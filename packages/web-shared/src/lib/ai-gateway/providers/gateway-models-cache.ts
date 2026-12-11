@@ -219,33 +219,35 @@ export async function getCachedVercelLanguageModelEndpointsForModel(
   return endpointsByModel.get(vercelModelId) ?? null;
 }
 
+// Derived per metadata snapshot like `vercelInferenceProviderIdsByModel` so a cold-start failure's
+// empty fallback is never cached in a second TTL window past the underlying 30s failure backoff.
 function createModelIdsFetcher(
-  name: string,
   fetchModels: () => Promise<GatewayModelMap>,
   selectModelIds: (models: GatewayModelMap) => string[]
 ) {
-  return createCachedFetch<ReadonlySet<string>>(
-    async () => new Set(selectModelIds(await fetchModels())),
-    TTL_MS,
-    new Set<string>(),
-    { name }
-  );
+  const idsBySnapshot = new WeakMap<GatewayModelMap, ReadonlySet<string>>();
+  return async function getModelIds(): Promise<ReadonlySet<string>> {
+    const models = await fetchModels();
+    let ids = idsBySnapshot.get(models);
+    if (ids === undefined) {
+      ids = new Set(selectModelIds(models));
+      idsBySnapshot.set(models, ids);
+    }
+    return ids;
+  };
 }
 
 export const getVercelLanguageModelIdsFromDatabase = createModelIdsFetcher(
-  'vercelLanguageModelIds',
   getVercelModelsMetadataFromDatabase,
   getVercelLanguageModelIds
 );
 
 export const getOpenRouterChatModelIdsFromDatabase = createModelIdsFetcher(
-  'openRouterChatModelIds',
   getOpenRouterModelsMetadataFromDatabase,
   getOpenRouterChatModelIds
 );
 
 export const getOpenRouterSystemOneModelIdsFromDatabase = createModelIdsFetcher(
-  'openRouterSystemOneModelIds',
   getOpenRouterModelsMetadataFromDatabase,
   getSystemOneModelIds
 );

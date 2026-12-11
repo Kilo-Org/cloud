@@ -18,6 +18,7 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { legacyOpenRouterAliases } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-openrouter-model-ids';
 import type * as MapModelIdToVercelModule from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import type * as RoutingConfigModule from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 
 const originalFriendliApiKey = process.env.FRIENDLI_API_KEY;
 const originalOpenAiApiKey = process.env.OPENAI_API_KEY;
@@ -2003,5 +2004,96 @@ describe('getNonChatGatewayOptions', () => {
         dataRegion: null,
       })
     ).resolves.toMatchObject({ kind: 'routable', gateway: { only: ['openai'] } });
+  });
+});
+
+describe('shouldRouteToVercel cold-default fail-closed', () => {
+  it('throws GatewayRoutingConfigUnavailableError when Vercel model metadata failed cold', async () => {
+    jest.resetModules();
+    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
+    const coldVercelModels = createCachedFetch(
+      async () => {
+        throw new Error('STS unavailable');
+      },
+      300_000,
+      {},
+      { name: 'gatewayModels[vercel]' }
+    );
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+      getVercelModelsMetadataFromDatabase: coldVercelModels,
+      getVercelLanguageModelIdsFromDatabase: async () => {
+        await coldVercelModels();
+        return new Set<string>();
+      },
+      getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => null),
+      getCachedVercelLanguageModelEndpointsForModel: jest.fn(async () => null),
+      getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({})),
+      isValidOpenRouterModelId: jest.fn(async () => true),
+      resolveOpenRouterModelAlias: jest.fn(async (id: string) => id),
+    }));
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => {
+      const actual = jest.requireActual<typeof RoutingConfigModule>(
+        '@kilocode/web-shared/lib/ai-gateway/providers/routing-config'
+      );
+      return {
+        ...actual,
+        getRuntimeGatewayRoutingConfig: jest.fn(async () => ({
+          vercelOptOutModels: new Set<string>(),
+        })),
+      };
+    });
+    const { shouldRouteToVercel } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel');
+    const { GatewayRoutingConfigUnavailableError } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/routing-config');
+
+    await expect(
+      shouldRouteToVercel(
+        { requestedModel: 'google/gemini-4-neon', boundedSpending: false },
+        async () => undefined
+      )
+    ).rejects.toBeInstanceOf(GatewayRoutingConfigUnavailableError);
+  });
+
+  it('throws GatewayRoutingConfigUnavailableError when runtime routing config failed cold', async () => {
+    jest.resetModules();
+    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
+    const coldRoutingConfig = createCachedFetch(
+      async () => {
+        throw new Error('STS unavailable');
+      },
+      60_000,
+      { vercelOptOutModels: new Set<string>() },
+      { name: 'runtimeGatewayRoutingConfig' }
+    );
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => {
+      const actual = jest.requireActual<typeof RoutingConfigModule>(
+        '@kilocode/web-shared/lib/ai-gateway/providers/routing-config'
+      );
+      return {
+        ...actual,
+        getRuntimeGatewayRoutingConfig: coldRoutingConfig,
+      };
+    });
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+      getVercelModelsMetadataFromDatabase: jest.fn(async () => ({})),
+      getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set(['google/gemini-4-neon'])),
+      getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => null),
+      getCachedVercelLanguageModelEndpointsForModel: jest.fn(async () => null),
+      getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({})),
+      isValidOpenRouterModelId: jest.fn(async () => true),
+      resolveOpenRouterModelAlias: jest.fn(async (id: string) => id),
+    }));
+    const { shouldRouteToVercel } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel');
+    const { GatewayRoutingConfigUnavailableError } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/routing-config');
+
+    await expect(
+      shouldRouteToVercel(
+        { requestedModel: 'google/gemini-4-neon', boundedSpending: false },
+        async () => undefined
+      )
+    ).rejects.toBeInstanceOf(GatewayRoutingConfigUnavailableError);
   });
 });

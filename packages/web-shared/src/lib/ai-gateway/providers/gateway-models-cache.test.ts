@@ -10,6 +10,8 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 
 import { ai_gateway_config, ai_gateway_metadata_cache } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
+import type * as CachedFetchModule from '@kilocode/web-shared/lib/cached-fetch';
+import { FAILURE_BACKOFF_MS } from '@kilocode/web-shared/lib/cached-fetch';
 import * as drizzle from '@kilocode/web-shared/lib/drizzle';
 import { db, readDb, sql } from '@kilocode/web-shared/lib/drizzle';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
@@ -934,5 +936,39 @@ describe('isValidOpenRouterModelId', () => {
 
     await expect(resolveOpenRouterModelAlias('vendor/model')).resolves.toBe('vendor/model');
     expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('getVercelLanguageModelIdsFromDatabase cold-failure recovery', () => {
+  it('recovers after the 30s failure backoff instead of caching an empty set for 5 minutes', async () => {
+    // Store an unusable catalog so the cold metadata fetch fails cleanly inside the isolated module.
+    await storeRows([listRow(vercelGatewayModelsSource.url, [])]);
+    let coldCache: typeof GatewayModelsCache | undefined;
+    let coldCachedFetch: typeof CachedFetchModule | undefined;
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('@kilocode/web-shared/lib/drizzle', () => drizzle);
+      // Module boundary test: load fresh cache and its paired cold-default registry together.
+      coldCachedFetch = await import('@kilocode/web-shared/lib/cached-fetch');
+      coldCache =
+        await import('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache');
+    });
+    if (!coldCache || !coldCachedFetch) throw new Error('isolated modules did not load');
+
+    const emptyIds = await coldCache.getVercelLanguageModelIdsFromDatabase();
+    expect(emptyIds.size).toBe(0);
+    expect(
+      coldCachedFetch.isCachedFetchColdDefault(coldCache.getVercelModelsMetadataFromDatabase)
+    ).toBe(true);
+
+    // Populate Vercel models and advance past the 30s failure backoff (well short of the 5m TTL).
+    await clearStoredMetadata();
+    await storeVercelModels([gatewayModel({ id: 'google/gemini-4-neon', type: 'language' })]);
+    clockOffsetMs += FAILURE_BACKOFF_MS + 1;
+
+    const recoveredIds = await coldCache.getVercelLanguageModelIdsFromDatabase();
+    expect(recoveredIds.has('google/gemini-4-neon')).toBe(true);
+    expect(
+      coldCachedFetch.isCachedFetchColdDefault(coldCache.getVercelModelsMetadataFromDatabase)
+    ).toBe(false);
   });
 });

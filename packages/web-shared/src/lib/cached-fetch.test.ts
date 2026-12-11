@@ -1,6 +1,11 @@
 import { describe, test, expect, jest } from '@jest/globals';
 
-import { createCachedFetch, FAILURE_BACKOFF_MS, type RefreshFailureInfo } from './cached-fetch';
+import {
+  createCachedFetch,
+  FAILURE_BACKOFF_MS,
+  isCachedFetchColdDefault,
+  type RefreshFailureInfo,
+} from './cached-fetch';
 
 /** A clock the test advances by hand, so nothing depends on elapsed time. */
 function createClock(start = 0) {
@@ -361,5 +366,45 @@ describe('createCachedFetch', () => {
 
     await expect(get()).resolves.toBe('default');
     await new Promise(resolve => setImmediate(resolve));
+  });
+
+  test('tracks cold-default state across failure, recovery, and warm last-known-good fallback', async () => {
+    const clock = createClock(0);
+    const fetcher = jest
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new Error('cold db down'))
+      .mockResolvedValueOnce('loaded')
+      .mockRejectedValueOnce(new Error('later blip'));
+    const get = createCachedFetch(fetcher, 60_000, 'default', {
+      name: 'cold-default-test',
+      now: clock.now,
+    });
+
+    expect(isCachedFetchColdDefault(get)).toBe(false);
+    // Cold failure marks the getter as serving its default fallback.
+    await expect(get()).resolves.toBe('default');
+    expect(isCachedFetchColdDefault(get)).toBe(true);
+
+    // After the backoff window, a successful fetch clears cold-default state.
+    clock.advanceBy(FAILURE_BACKOFF_MS);
+    await expect(get()).resolves.toBe('loaded');
+    expect(isCachedFetchColdDefault(get)).toBe(false);
+
+    // A later refresh failure serves the warm last-known-good value, not a cold default.
+    clock.advanceBy(60_000);
+    await expect(get()).resolves.toBe('loaded');
+    expect(isCachedFetchColdDefault(get)).toBe(false);
+  });
+
+  test('does not mark cold-default when the first fetch succeeds with an empty value', async () => {
+    const clock = createClock(0);
+    const fetcher = jest.fn<() => Promise<string>>().mockResolvedValueOnce('');
+    const get = createCachedFetch(fetcher, 60_000, '', {
+      name: 'empty-success-test',
+      now: clock.now,
+    });
+
+    await expect(get()).resolves.toBe('');
+    expect(isCachedFetchColdDefault(get)).toBe(false);
   });
 });

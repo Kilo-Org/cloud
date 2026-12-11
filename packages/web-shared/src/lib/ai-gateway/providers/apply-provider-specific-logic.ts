@@ -29,8 +29,10 @@ import {
   applyMoonshotModelSettings,
   isKimiModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/moonshotai';
+import { isCachedFetchColdDefault } from '@kilocode/web-shared/lib/cached-fetch';
 import { resolvePreferredProviderOrder } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type {
   ByokOnlyProvidersConfig,
@@ -359,9 +361,19 @@ export async function applyProviderSpecificLogic({
 
   // Kilo's provider order and exclusions only shape routes Kilo pays for, never a user's own keys.
   if (payer === 'kilo' && isGatewayBackend(provider.type)) {
+    const [preferredProviderOrderConfig, byokOnlyProvidersConfig] = await Promise.all([
+      getPreferredProviderOrderConfig(),
+      getByokOnlyProvidersConfig(),
+    ]);
+    if (isCachedFetchColdDefault(getPreferredProviderOrderConfig)) {
+      throw new GatewayRoutingConfigUnavailableError('preferredProviderOrderConfig');
+    }
+    if (isCachedFetchColdDefault(getByokOnlyProvidersConfig)) {
+      throw new GatewayRoutingConfigUnavailableError('byokOnlyProvidersConfig');
+    }
     applyPreferredProvider(
-      await getPreferredProviderOrderConfig(),
-      await getByokOnlyProvidersConfig(),
+      preferredProviderOrderConfig,
+      byokOnlyProvidersConfig,
       requestedModel,
       requestToMutate.body,
       isNonTrialEnterprise

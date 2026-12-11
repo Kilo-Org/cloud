@@ -20,6 +20,7 @@ import type {
   VercelProviderConfig,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
+  getVercelModelIdOverrides,
   mapModelIdToVercel,
   mapVercelModelIdToOpenRouter,
   resolveVercelModelId,
@@ -30,13 +31,18 @@ import {
   getCachedVercelLanguageModelEndpointsForModel,
   getOpenRouterModelsMetadataFromDatabase,
   getVercelLanguageModelIdsFromDatabase,
+  getVercelModelsMetadataFromDatabase,
   isValidOpenRouterModelId,
   type VercelEndpointRoutingInfo,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { getOpenRouterAliasTarget } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { AnthropicProviderOptions } from '@ai-sdk/anthropic';
 import type { GatewayProviderOptions } from '@ai-sdk/gateway';
-import { getRuntimeGatewayRoutingConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
+import { isCachedFetchColdDefault } from '@kilocode/web-shared/lib/cached-fetch';
+import {
+  GatewayRoutingConfigUnavailableError,
+  getRuntimeGatewayRoutingConfig,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 
 /**
  * Whether Vercel serves any of `openRouterInferenceProviders`. Tri-state because Vercel's
@@ -147,6 +153,21 @@ export type VercelRoutingInput = {
   openRouterDisabled?: boolean;
 };
 
+function assertKiloVercelRoutingConfigLoaded(requestedModel: string): void {
+  if (isCachedFetchColdDefault(getVercelModelsMetadataFromDatabase)) {
+    throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
+  }
+  if (isCachedFetchColdDefault(getVercelModelIdOverrides)) {
+    throw new GatewayRoutingConfigUnavailableError('vercelModelIdOverrides');
+  }
+  if (
+    requestedModel.startsWith('~') &&
+    isCachedFetchColdDefault(getOpenRouterModelsMetadataFromDatabase)
+  ) {
+    throw new GatewayRoutingConfigUnavailableError('gatewayModels[openrouter]');
+  }
+}
+
 export async function shouldRouteToVercel(
   { requestedModel, boundedSpending, openRouterDisabled = false }: VercelRoutingInput,
   getRoutingProviderConfig: () => Promise<OpenRouterProviderConfig | undefined>
@@ -158,17 +179,34 @@ export async function shouldRouteToVercel(
     return false;
   }
 
-  if (!openRouterDisabled && !(await isVercelRoutingEnabledForModel(requestedModel))) {
-    // The model is opted out, so both halves of the decision need the config. Read it once, so
-    // neither half can observe a different snapshot than the other.
-    const provider = await getRoutingProviderConfig();
-    if (!(await allowsOnlyVercelProviders(requestedModel, provider))) {
-      return false;
+  if (!openRouterDisabled) {
+    const enabled = await isVercelRoutingEnabledForModel(requestedModel);
+    if (isCachedFetchColdDefault(getRuntimeGatewayRoutingConfig)) {
+      throw new GatewayRoutingConfigUnavailableError('runtimeGatewayRoutingConfig');
     }
-    return await canRouteToVercel(requestedModel, provider);
+    if (!enabled) {
+      // The model is opted out, so both halves of the decision need the config. Read it once, so
+      // neither half can observe a different snapshot than the other.
+      const provider = await getRoutingProviderConfig();
+      const onlyVercel = await allowsOnlyVercelProviders(requestedModel, provider);
+      if (isCachedFetchColdDefault(getOpenRouterModelsMetadataFromDatabase)) {
+        throw new GatewayRoutingConfigUnavailableError('gatewayModels[openrouter]');
+      }
+      if (!onlyVercel) {
+        if (isCachedFetchColdDefault(getVercelModelsMetadataFromDatabase)) {
+          throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
+        }
+        return false;
+      }
+      const canRoute = await canRouteToVercel(requestedModel, provider);
+      assertKiloVercelRoutingConfigLoaded(requestedModel);
+      return canRoute;
+    }
   }
 
-  return await canRouteToVercel(requestedModel, await getRoutingProviderConfig());
+  const canRoute = await canRouteToVercel(requestedModel, await getRoutingProviderConfig());
+  assertKiloVercelRoutingConfigLoaded(requestedModel);
+  return canRoute;
 }
 
 /**

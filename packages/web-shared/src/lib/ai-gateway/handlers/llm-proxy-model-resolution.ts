@@ -26,6 +26,7 @@ import {
   type BuiltInRoutingOutcome,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
 import type { AutoFreeStickiness } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import { gatewaySessionId } from '@kilocode/web-shared/lib/ai-gateway/session-cache';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import { ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import { decideCustomRouter } from '@kilocode/web-shared/lib/ai-gateway/auto-model/custom-router';
@@ -489,7 +490,7 @@ async function resolveAutoModelId(
     {
       model: autoModel,
       modeHeader: ctx.headers.mode,
-      sessionId: ctx.headers.taskId,
+      sessionId: gatewaySessionId(ctx.request, ctx.headers.taskId),
       apiKind: ctx.request.kind,
       clientIp: ctx.ipAddress,
       efficientDecision:

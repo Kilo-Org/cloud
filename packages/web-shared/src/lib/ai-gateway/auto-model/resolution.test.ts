@@ -751,7 +751,7 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
   describe('session stickiness', () => {
     const user = { id: 'user-1' } as User;
     const userPromise = Promise.resolve(user);
-    const stickyKey = autoFreeStickyKey('task-1', 'user:user-1');
+    const stickyKey = autoFreeStickyKey('task-1', 'user-1');
     const freeParams = {
       ...baseParams,
       model: KILO_AUTO_FREE_MODEL.id,

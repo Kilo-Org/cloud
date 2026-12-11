@@ -351,7 +351,7 @@ export async function resolveAutoModel(
     const stickyPromise = sessionId
       ? userPromise
           .then(async user => {
-            const key = autoFreeStickyKey(sessionId, user ? `user:${user.id}` : `ip:${clientIp}`);
+            const key = autoFreeStickyKey(sessionId, user?.id ?? `ip:${clientIp}`);
             return { key, model: await readAutoFreeStickyModel(key) };
           })
           .catch(() => null)

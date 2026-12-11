@@ -5623,7 +5623,7 @@ describe('kilo-auto/efficient classifier billing', () => {
 
   describe('kilo-auto/free session stickiness', () => {
     const stickiness = {
-      key: autoFreeStickyKey('task-1', 'user:user-123'),
+      key: autoFreeStickyKey('task-1', 'user-123'),
       model: 'vendor/model:free',
     };
 
@@ -5668,6 +5668,21 @@ describe('kilo-auto/efficient classifier billing', () => {
       await handleLlmProxyRequest(request);
 
       expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(stickiness.key);
+    });
+
+    it('falls back to the client prompt cache key as the session without a task id', async () => {
+      const actualResolution = jest.requireActual<typeof AutoModelResolution>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+      );
+      mockedApplyResolvedAutoModel.mockImplementation(actualResolution.applyResolvedAutoModel);
+
+      await handleLlmProxyRequest(
+        makeRequest({ ...makeBody('kilo-auto/free'), prompt_cache_key: 'client-key' })
+      );
+
+      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(
+        autoFreeStickyKey('client-key', 'user-123')
+      );
     });
   });
 

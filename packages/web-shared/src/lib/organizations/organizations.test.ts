@@ -1671,6 +1671,21 @@ describe('Organizations', () => {
         expect(await roleOf(organization.id, member.id)).toBe('owner');
         await expect(authorityRows(member.id)).resolves.toEqual([]);
       });
+
+      test('membership-removed: an enrolled subject promotion succeeds even when UTS_WEB_AUTHORITY_HOLD is off', async () => {
+        const { member, organization } = await memberWithRole('member');
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'user', subject: member.id, source_version: 40, hold_required: true });
+        process.env.UTS_WEB_AUTHORITY_HOLD = 'off';
+
+        await expect(
+          updateUserRoleInOrganization(organization.id, member.id, 'admin')
+        ).resolves.toEqual({ success: true, updated: 'membership' });
+
+        expect(await roleOf(organization.id, member.id)).toBe('admin');
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+      });
     });
   });
 

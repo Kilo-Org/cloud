@@ -15,7 +15,10 @@ import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
-import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
+import {
+  bumpOrganizationGroupPolicyRevision,
+  lockOrganizationGroupPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { lockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   enqueueMembershipRemoved,
@@ -189,6 +192,7 @@ export async function removeUserFromOrganization(
         subject: userId,
         async plan(tx) {
           await lockOrganizationMembershipMutation(tx, organizationId, userId);
+          await lockOrganizationGroupPolicy(tx, organizationId);
           const [membership] = await tx
             .select({
               role: organization_memberships.role,

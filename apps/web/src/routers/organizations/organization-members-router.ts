@@ -1,4 +1,4 @@
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { AUTHORITY_HOLD_CHUNK_SIZE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
 import {
   organizationMembershipRemoval,
@@ -785,9 +785,17 @@ export const organizationsMembersRouter = createTRPCRouter({
                   const removing: string[] = [];
                   const effects: UserAuthorityEvent[] = [];
                   for (const childOrganizationId of childIds) {
+                    const existingMembership = existingMemberships.has(childOrganizationId);
+                    if (selectedChildOrganizationIds.has(childOrganizationId)) {
+                      if (!existingMembership) {
+                        // Lock policy in sorted childIds order for adds too so the held apply
+                        // transaction never acquires policy(removed) before policy(added).
+                        await lockOrganizationGroupPolicy(tx, childOrganizationId);
+                      }
+                      continue;
+                    }
                     if (
-                      selectedChildOrganizationIds.has(childOrganizationId) ||
-                      !existingMemberships.has(childOrganizationId) ||
+                      !existingMembership ||
                       !(await lockRemovableMembership(tx, childOrganizationId))
                     ) {
                       continue;
@@ -801,6 +809,12 @@ export const organizationsMembersRouter = createTRPCRouter({
                     );
                   }
                   if (effects.length === 0) return null;
+                  if (effects.length > AUTHORITY_HOLD_CHUNK_SIZE) {
+                    throw new TRPCError({
+                      code: 'PRECONDITION_FAILED',
+                      message: `Cannot remove more than ${AUTHORITY_HOLD_CHUNK_SIZE} child organization memberships in a single request`,
+                    });
+                  }
                   return {
                     mutation: ['set-child-memberships', organizationId, memberId, ...removing],
                     effects,

@@ -224,14 +224,13 @@ export async function runHeldWebAuthorityMutation<Result>(
   mutation: SourceMutation<Result>,
   suppliedTransport?: WebAuthorityHoldTransport
 ): Promise<Result | null> {
-  if (!webAuthorityHoldEnabled()) throw new WebAuthorityHoldUnavailable();
-  const transport = suppliedTransport ?? configuredTransport();
-  if (!transport) throw new WebAuthorityHoldUnavailable();
-  if (suppliedTransport && !(await transport.ready())) throw new WebAuthorityHoldUnavailable();
   const lease = randomUUID();
   const reservation = await withWebAuthorityWriter(async tx => {
     const plan = await mutation.plan(tx);
     if (!plan) return null;
+    if (!webAuthorityHoldEnabled()) throw new WebAuthorityHoldUnavailable();
+    const transport = suppliedTransport ?? configuredTransport();
+    if (!transport) throw new WebAuthorityHoldUnavailable();
     const [version] = await tx
       .select({
         hold_required: uts_web_authority_versions.hold_required,
@@ -287,7 +286,7 @@ export async function runHeldWebAuthorityMutation<Result>(
           )
         );
       if (reclaimed.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
-      return { request: previous, batchDigest: existing.batch_digest };
+      return { request: previous, batchDigest: existing.batch_digest, transport };
     }
     const planned = HoldPlanSchema.safeParse({
       intent_id: randomUUID(),
@@ -317,11 +316,19 @@ export async function runHeldWebAuthorityMutation<Result>(
       })
       .onConflictDoNothing();
     if (reserved.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
-    return { request: planned, batchDigest: null };
+    return { request: planned, batchDigest: null, transport };
   });
   if (!reservation) return null;
-  const { request, batchDigest } = reservation;
+  const { request, batchDigest, transport } = reservation;
   const owns = intentOwner(request.intent_id, lease);
+  if (suppliedTransport && !(await transport.ready())) {
+    if (!batchDigest) {
+      await db
+        .delete(uts_web_authority_intents)
+        .where(and(owns, leaseIsCurrent, eq(uts_web_authority_intents.phase, 'reserved')));
+    }
+    throw new WebAuthorityHoldUnavailable();
+  }
   const prepared = batchDigest
     ? await transport.command('status', {
         intent_id: request.intent_id,

@@ -70,7 +70,10 @@ function parseAction(input, action, args) {
       ids.push(...args.slice(i + 1));
       break;
     }
-    if (!arg.startsWith('-') || (input === 'issue' && /^-[A-Z0-9_-]{0,99}-[A-Z0-9]{1,24}$/.test(arg))) {
+    if (
+      !arg.startsWith('-') ||
+      (input === 'issue' && /^-[A-Z0-9_-]{0,99}-[A-Z0-9]{1,24}$/.test(arg))
+    ) {
       ids.push(arg);
       continue;
     }

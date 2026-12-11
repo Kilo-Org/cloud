@@ -94,7 +94,10 @@ test('Sentry honors the end-of-options separator before a short ID', async t => 
   const cli = proxy({ status: 'ok' });
   await cli.run('--json', 'issue', '--', '-WEB-1');
   await assert.rejects(cli.run('issue', '--', '-WEB-1', '--json'), /requires exactly one/);
-  assert.deepEqual(cli.requests.map(request => request.payload), [{ shortId: '-WEB-1' }]);
+  assert.deepEqual(
+    cli.requests.map(request => request.payload),
+    [{ shortId: '-WEB-1' }]
+  );
 });
 
 test('Sentry table output sanitizes project names and shows a next-page cursor with the saved token', async t => {

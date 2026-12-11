@@ -491,6 +491,27 @@ describe('FeedReader entrypoint', () => {
   });
 
   it.each([
+    { caller: 'notifications', answer: { status: 'ok', revoked: [] } },
+    { caller: 'session-sync', answer: { status: 'refused' } },
+  ])('serves production widgetRevocations to $caller only if it reads them', async args => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const status = vi.fn(async () => ({ status: 'ok', revoked: [] }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: args.caller } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'production',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: { ...VERSION, id: `reader-widget-${args.caller}` },
+    });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual(
+      args.answer
+    );
+    expect(status).toHaveBeenCalledTimes(args.answer.status === 'ok' ? 1 : 0);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it.each([
     'o11y',
     'web',
     'ai-gateway',

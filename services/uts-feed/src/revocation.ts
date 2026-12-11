@@ -47,7 +47,15 @@ export const FEED_RETRY_AFTER_SECONDS = 5;
 
 export type FeedUnavailable = { status: 'unavailable'; retryAfterSeconds?: number };
 
-export type HttpsReadOptions = { limiter: RateLimit | undefined };
+/**
+ * One admitted HTTPS read: the upstream limiter, and the STS workload and feed route the read is
+ * charged to, so one workload's misses never spend another workload's or route's fills.
+ */
+export type HttpsReadOptions = {
+  limiter: RateLimit | undefined;
+  workload: string;
+  route: 'head' | 'list' | 'bootstrap';
+};
 
 export type HeadRead =
   | { status: 'ok'; head: string; listHash: string; issuedAt: number }
@@ -172,7 +180,11 @@ const HTTPS_POLL_MS = 20;
 const UNAVAILABLE = { status: 'unavailable' } as const;
 const UPSTREAM_BUSY = { status: 'unavailable', retryAfterSeconds: 10 } as const;
 
-type ReadSlot<T> = { deadline: number; result?: { value: T | FeedUnavailable; until: number } };
+type ReadSlot<T> = {
+  deadline: number;
+  abandoned?: boolean;
+  result?: { value: T | FeedUnavailable; until: number };
+};
 type HttpsReadState = {
   environment: UtsEnvironment;
   cacheSegment: string;
@@ -196,20 +208,28 @@ function httpsStateFor(config: FeedConfig): HttpsReadState {
   return httpsState;
 }
 
-/** One charge per cache fill, which calls each feed object at most once before RPC retries. */
+/**
+ * One charge per cache fill, which calls each feed object at most once before RPC retries. Each
+ * workload and route has its own bucket.
+ */
 async function allowHttpsFill(config: FeedConfig, options: HttpsReadOptions): Promise<boolean> {
   if (config.environment !== 'production') return true;
   try {
     if (options.limiter === undefined) throw new Error('missing HTTPS upstream limiter');
-    return (await options.limiter.limit({ key: 'feed-reads' })).success;
+    return (await options.limiter.limit({ key: `${options.workload}:${options.route}` })).success;
   } catch {
     console.error(JSON.stringify({ event: 'uts_feed.https.upstream_limiter_unavailable' }));
     return false;
   }
 }
 
-async function waitForHttpsRead<T>(slot: ReadSlot<T>): Promise<T | FeedUnavailable> {
+const RETRY_WAIT = Symbol('retry-https-read');
+
+async function waitForHttpsRead<T>(
+  slot: ReadSlot<T>
+): Promise<T | FeedUnavailable | typeof RETRY_WAIT> {
   while (Date.now() < slot.deadline) {
+    if (slot.abandoned) return RETRY_WAIT;
     const result = slot.result;
     if (result !== undefined) return result.value;
     await scheduler.wait(HTTPS_POLL_MS);
@@ -227,48 +247,56 @@ async function coalesceHttpsRead<T extends HeadRead | ListRead>(
   ctx: ExecutionContext,
   read: (deadline: number) => Promise<T>
 ): Promise<T | FeedUnavailable> {
-  const now = Date.now();
-  const held = slots.get(key);
-  const result = held?.result;
-  if (
-    result !== undefined &&
-    now < result.until &&
-    (!('issuedAt' in result.value) || servable(result.value.issuedAt, now))
-  ) {
-    return result.value;
-  }
-  if (held !== undefined && held.result === undefined && now < held.deadline) {
-    return await waitForHttpsRead(held);
-  }
-  if (held === undefined && slots.size >= maxSlots) {
-    // Never evict an active fill to admit a different hash.
-    for (const [otherKey, slot] of slots) {
-      if (slot.result !== undefined || now >= slot.deadline) {
-        slots.delete(otherKey);
-        break;
-      }
-    }
-    if (slots.size >= maxSlots) return UPSTREAM_BUSY;
-  }
-  const slot: ReadSlot<T> = { deadline: now + HTTPS_READ_DEADLINE_MS };
-  slots.set(key, slot);
-  const pending = (async () => {
-    const value = (await allowHttpsFill(config, options))
-      ? await read(slot.deadline)
-      : UPSTREAM_BUSY;
-    slot.result = { value, until: Date.now() + HTTPS_RESULT_MS };
-    // Joined waiters still hold this slot, but new requests must re-read failures and large lists.
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const now = Date.now();
+    const held = slots.get(key);
+    const result = held?.result;
     if (
-      (value.status !== 'ok' ||
-        ('bytes' in value && value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)) &&
-      slots.get(key) === slot
+      result !== undefined &&
+      now < result.until &&
+      (!('issuedAt' in result.value) || servable(result.value.issuedAt, now))
     ) {
-      slots.delete(key);
+      return result.value;
     }
-    return value;
-  })();
-  ctx.waitUntil(pending);
-  return await pending;
+    if (held !== undefined && !held.abandoned && held.result === undefined && now < held.deadline) {
+      const waited = await waitForHttpsRead(held);
+      if (waited === RETRY_WAIT) continue;
+      return waited;
+    }
+    if (held === undefined && slots.size >= maxSlots) {
+      // Never evict an active fill to admit a different hash.
+      for (const [otherKey, slot] of slots) {
+        if (slot.abandoned || slot.result !== undefined || now >= slot.deadline) {
+          slots.delete(otherKey);
+          break;
+        }
+      }
+      if (slots.size >= maxSlots) return UPSTREAM_BUSY;
+    }
+    // Reserve the slot synchronously before awaiting the limiter so concurrent misses coalesce.
+    const slot: ReadSlot<T> = { deadline: now + HTTPS_READ_DEADLINE_MS };
+    slots.set(key, slot);
+    const pending = (async () => {
+      if (!(await allowHttpsFill(config, options))) {
+        slot.abandoned = true;
+        if (slots.get(key) === slot) slots.delete(key);
+        return UPSTREAM_BUSY;
+      }
+      const value = await read(slot.deadline);
+      slot.result = { value, until: Date.now() + HTTPS_RESULT_MS };
+      if (
+        (value.status !== 'ok' ||
+          ('bytes' in value && value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)) &&
+        slots.get(key) === slot
+      ) {
+        slots.delete(key);
+      }
+      return value;
+    })();
+    ctx.waitUntil(pending);
+    return await pending;
+  }
+  return UPSTREAM_BUSY;
 }
 
 async function headFromObjects(

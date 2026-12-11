@@ -52,8 +52,7 @@ test('all Sentry operations send only the Sentry token and their own parsed payl
         'issues',
         '--project',
         'web',
-        '--query',
-        '--json',
+        '--query=--json',
         '--period',
         '7d',
         '--cursor',
@@ -66,7 +65,6 @@ test('all Sentry operations send only the Sentry token and their own parsed payl
     ],
     [['issue', '00032'], 'issues/get', { issueId: '00032' }],
     [['issue', 'WEB-1'], 'issues/get', { shortId: 'WEB-1' }],
-    [['issue', '-WEB-1'], 'issues/get', { shortId: '-WEB-1' }],
     [
       ['events', '32', '--cursor', '0:7:0', '--limit', '2'],
       'issues/events',
@@ -140,10 +138,7 @@ test('Sentry refuses missing IDs, mismatched flags, and unsafe service overrides
   await assert.rejects(cli.run('projects', '--cursor'), /requires a value/);
   await assert.rejects(cli.run('projects', '--service', 'db'), /queries the "sentry" service/);
   for (const flag of ['--file', '-f', '--max-rows', '--timeout-ms', '--param', '-p']) {
-    await assert.rejects(
-      cli.run('issues', flag, 'filters.txt'),
-      /Unknown option for sentry issues/
-    );
+    await assert.rejects(cli.run('issues', flag, 'filters.txt'), /Unknown option/);
   }
   assert.equal(cli.requests.length, 0);
 });
@@ -167,5 +162,5 @@ test('Sentry --file exits nonzero without fetching', () => {
     { encoding: 'utf8', env: { ...process.env, KILO_READ_SENTRY_TOKEN: TOKEN } }
   );
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /Unknown option for sentry issues: --file/);
+  assert.match(result.stderr, /Unknown option: --file/);
 });

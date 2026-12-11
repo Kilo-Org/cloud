@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   mkdtempSync,
@@ -11,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   COMMANDS,
   formatCsv,
@@ -21,6 +23,8 @@ import {
   saveToken,
   tokenEnvVars,
   validateOrigin,
+  warnTokenEnvShadow,
+  writeTabularResult,
 } from './kilo-read.mjs';
 
 const tokenFor = (service, fill = 'A') => `kilo_irp_${service}_${fill.repeat(43)}`;
@@ -301,5 +305,193 @@ test('formatCsv strips terminal escapes when sanitize is true and preserves byte
     process.stderr.write = origErr;
     if (prevToken === undefined) delete process.env.KILO_READ_TOKEN;
     else process.env.KILO_READ_TOKEN = prevToken;
+  }
+});
+
+test('parseCliArgs rejects missing flag values before any token lookup', () => {
+  for (const argv of [
+    ['sql', 'SELECT 1', '--origin'],
+    ['sql', 'SELECT 1', '--service'],
+    ['sql', 'SELECT 1', '--max-rows'],
+    ['sql', 'SELECT 1', '--timeout-ms'],
+    ['sql', 'SELECT 1', '--param'],
+    ['sql', 'SELECT 1', '--file'],
+    ['apl', 'x', '--since'],
+    ['apl', 'x', '--start'],
+    ['apl', 'x', '--end'],
+    ['login', '--service'],
+    ['login', '--origin'],
+    ['r2', 'ls', 'bucket', '--limit'],
+    ['sentry', 'issues', '--limit'],
+  ]) {
+    assert.throws(() => parseCliArgs(argv), /requires a value/, argv.join(' '));
+  }
+});
+
+test('parseCliArgs rejects non-integer and out-of-range integer flags', () => {
+  for (const argv of [
+    ['sql', 'SELECT 1', '--max-rows', 'abc'],
+    ['sql', 'SELECT 1', '--max-rows', '1.5'],
+    ['sql', 'SELECT 1', '--max-rows', '0'],
+    ['sql', 'SELECT 1', '--max-rows', '1001'],
+    ['sql', 'SELECT 1', '--timeout-ms', 'abc'],
+    ['sql', 'SELECT 1', '--timeout-ms', '999'],
+    ['sql', 'SELECT 1', '--timeout-ms', '30001'],
+    ['apl', 'x', '--max-rows', '0'],
+    ['ae', 'x', '--timeout-ms', '1.5'],
+    ['sentry', 'issues', '--limit', '0'],
+    ['sentry', 'issues', '--limit', '101'],
+    ['sentry', 'issues', '--limit', '1.5'],
+    ['r2', 'ls', 'bucket', '--limit', 'abc'],
+  ]) {
+    assert.throws(() => parseCliArgs(argv), /must be an integer/, argv.join(' '));
+  }
+});
+
+test('parseCliArgs rejects unsupported flags and distinguishes an explicit empty --param', () => {
+  assert.throws(() => parseCliArgs(['apl', 'x', '--param', '1']), /Unknown option: --param/);
+  assert.throws(() => parseCliArgs(['apl', 'x', '--param', '']), /Unknown option: --param/);
+  assert.throws(() => parseCliArgs(['ae', 'x', '--param', '1']), /Unknown option: --param/);
+  assert.throws(() => parseCliArgs(['sql', 'x', '--bogus']), /Unknown option: --bogus/);
+  assert.deepEqual(parseCliArgs(['sql', 'SELECT $1::int AS n', '--param', '']).opts.params, ['']);
+  assert.equal(parseCliArgs(['explain', 'SELECT 1', '--json']).opts.format, 'json');
+  assert.equal(parseCliArgs(['r2', 'ls', 'bucket', '--json']).opts.format, 'json');
+});
+
+test('saveToken infers the service from the token prefix and rejects unrecognized tokens', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kilo-read-infer-'));
+  const prevXdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = dir;
+  try {
+    const axiomTok = tokenFor('axiom');
+    assert.equal(saveToken(axiomTok), join(dir, 'kilo-read', 'token-axiom'));
+    assert.equal(resolveToken({ service: 'axiom', env: {} }), axiomTok);
+    assert.throws(() => saveToken('not-a-token'), /kilo_irp_<service>/);
+    assert.throws(() => saveToken(tokenFor('db'), { service: 'axiom' }), /holds a "db" token/);
+  } finally {
+    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prevXdg;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('warnTokenEnvShadow names only the overriding variable, never its value', () => {
+  const writes = [];
+  const stderr = { write: chunk => writes.push(String(chunk)) };
+  const shadow = tokenFor('axiom', 'Z');
+  warnTokenEnvShadow('axiom', 'prod', { KILO_READ_AXIOM_TOKEN: shadow }, stderr);
+  assert.equal(
+    writes.join(''),
+    'Note: KILO_READ_AXIOM_TOKEN is set and currently overrides the saved token file until unset.\n'
+  );
+  assert.ok(!writes.join('').includes(shadow));
+  warnTokenEnvShadow('axiom', 'prod', {}, stderr);
+  assert.equal(writes.length, 1);
+  warnTokenEnvShadow('db', 'prod', { KILO_READ_TOKEN: tokenFor('db', 'Z') }, stderr);
+  assert.match(writes[1], /^Note: KILO_READ_TOKEN is set/);
+  assert.ok(!writes[1].includes(tokenFor('db', 'Z')));
+});
+
+test('writeTabularResult writes json, csv, and table with TTY sanitize and a validated truncated notice', () => {
+  const body = {
+    columns: [{ name: 'v' }],
+    rows: [['\u001b[31mred\u001b[0m']],
+    truncated: true,
+    rowCount: 1,
+    durationMs: 2,
+  };
+  const stderrWrites = [];
+  const origErr = process.stderr.write.bind(process.stderr);
+  process.stderr.write = chunk => {
+    stderrWrites.push(String(chunk));
+    return true;
+  };
+  try {
+    const json = [];
+    writeTabularResult(body, { format: 'json' }, { write: chunk => json.push(String(chunk)) });
+    assert.deepEqual(JSON.parse(json.join('')), body);
+    const csv = [];
+    writeTabularResult(body, { format: 'csv' }, {
+      isTTY: true,
+      write: chunk => csv.push(String(chunk)),
+    });
+    assert.ok(!csv.join('').includes('\u001b'));
+    assert.ok(csv.join('').includes('red'));
+    const table = [];
+    writeTabularResult(body, { format: 'table' }, { write: chunk => table.push(String(chunk)) });
+    assert.match(table.join(''), /red/);
+    assert.equal(stderrWrites.join(''), '(truncated at 1 rows; 2ms)\n'.repeat(3));
+    writeTabularResult(
+      { ...body, rowCount: '\u001b[2J' },
+      { format: 'table' },
+      { write: () => true }
+    );
+    assert.equal(stderrWrites.join(''), '(truncated at 1 rows; 2ms)\n'.repeat(3));
+  } finally {
+    process.stderr.write = origErr;
+  }
+});
+
+test('login auto-detects the service and warns about a shadowing env var without printing its value', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kilo-read-login-'));
+  const script = fileURLToPath(new URL('./kilo-read.mjs', import.meta.url));
+  try {
+    const env = { ...process.env, XDG_CONFIG_HOME: dir };
+    for (const key of Object.keys(env)) {
+      if (key.startsWith('KILO_READ')) delete env[key];
+    }
+    const axiomTok = tokenFor('axiom');
+    const shadowTok = tokenFor('axiom', 'Z');
+    const saved = spawnSync(process.execPath, [script, 'login'], {
+      encoding: 'utf8',
+      env: { ...env, KILO_READ_AXIOM_TOKEN: shadowTok },
+      input: `${axiomTok}\n`,
+    });
+    assert.equal(saved.status, 0, saved.stderr);
+    assert.match(saved.stderr, /Saved axiom token/);
+    assert.match(saved.stderr, /Note: KILO_READ_AXIOM_TOKEN is set/);
+    assert.ok(!saved.stderr.includes(shadowTok));
+    assert.ok(!saved.stderr.includes(axiomTok));
+    assert.equal(readFileSync(join(dir, 'kilo-read', 'token-axiom'), 'utf8').trim(), axiomTok);
+    const mismatched = spawnSync(process.execPath, [script, 'login', '--service', 'db'], {
+      encoding: 'utf8',
+      env,
+      input: `${axiomTok}\n`,
+    });
+    assert.equal(mismatched.status, 1);
+    assert.match(
+      mismatched.stderr,
+      /holds a "axiom" token, but this command needs a "db" token/
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('main missing-token error suggests node scripts/kilo-read.mjs login', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kilo-read-missing-'));
+  const previous = {
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+    KILO_READ_DB_TOKEN: process.env.KILO_READ_DB_TOKEN,
+    KILO_READ_TOKEN: process.env.KILO_READ_TOKEN,
+  };
+  process.env.XDG_CONFIG_HOME = dir;
+  delete process.env.KILO_READ_DB_TOKEN;
+  delete process.env.KILO_READ_TOKEN;
+  try {
+    await assert.rejects(
+      main(
+        ['sql', 'SELECT 1', '--origin', 'https://internal-read-proxy.kiloapps.io'],
+        () => assert.fail('unexpected fetch'),
+        { write: () => true }
+      ),
+      /node scripts\/kilo-read\.mjs login --service db/
+    );
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
   }
 });

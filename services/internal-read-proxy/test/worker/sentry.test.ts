@@ -104,17 +104,25 @@ async function setup(fetchUpstream: typeof fetch, configured = true) {
 
 async function queryAudit(tokenId: string) {
   const events = [];
-  for (const shard of [0, 1, 2, 3] as const) {
-    const rows = await runInDurableObject(auditShardStub(env, CONFIG, shard), (_instance, state) =>
+  // Admitted events commit in the ledger outbox; executed/failed events stay in the audit shards.
+  const sources = [
+    tokenLedgerStub(env, CONFIG, 'sentry'),
+    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, CONFIG, shard)),
+  ];
+  for (const source of sources) {
+    const rows = await runInDurableObject(source, (_instance, state) =>
       state.storage.sql
         .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
         .toArray()
     );
     for (const row of rows) {
       const event = AuditEventSchema.parse(JSON.parse(row.event));
-      if (event.data.attributes.tokenId === tokenId) events.push(event);
+      if (event.data.attributes.tokenId === tokenId && event.type.includes('.query.')) {
+        events.push(event);
+      }
     }
   }
+  events.sort((a, b) => a.time.localeCompare(b.time));
   return events;
 }
 

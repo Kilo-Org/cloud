@@ -1,3 +1,4 @@
+import { INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS } from '@kilocode/sts-contracts';
 import type { AdminActionAuditAction } from '@kilocode/db/schema-types';
 import type {
   PrivilegedActionClass,
@@ -1578,9 +1579,6 @@ const DERIVED_TARGET_BY_ADMIN_PROCEDURE: Record<string, DerivedTarget> = {
   'admin.readProxy.mintToken': { kind: 'service', id: readProxyMintScope },
 };
 
-/** The resolver schema's lifetime when the input omits `ttlDays`. */
-const READ_PROXY_DEFAULT_TTL_DAYS = 7;
-
 /**
  * `db;ttl=<days>d`, or `r2:<sorted distinct buckets>;ttl=<days>d`; null when the input names no
  * valid scope.
@@ -1590,7 +1588,9 @@ function readProxyMintScope(input: unknown): string | null {
   const service = 'service' in input && input.service !== undefined ? input.service : 'db';
   const buckets = 'allowedBuckets' in input ? input.allowedBuckets : undefined;
   const ttlDays =
-    'ttlDays' in input && input.ttlDays !== undefined ? input.ttlDays : READ_PROXY_DEFAULT_TTL_DAYS;
+    'ttlDays' in input && input.ttlDays !== undefined
+      ? input.ttlDays
+      : INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS;
   if (typeof service !== 'string' || service.length === 0) return null;
   if (typeof ttlDays !== 'number' || !Number.isInteger(ttlDays) || ttlDays <= 0) return null;
   const lifetime = `;ttl=${ttlDays}d`;

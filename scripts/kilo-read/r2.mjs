@@ -4,19 +4,21 @@ import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const OPERATIONS = {
-  ls: {
-    path: '/v1/r2/list',
-    options: { prefix: { type: 'string' }, cursor: { type: 'string' }, limit: { type: 'string' } },
-  },
-  head: { path: '/v1/r2/head', options: {} },
-  get: {
-    path: '/v1/r2/get',
-    options: {
-      offset: { type: 'string' },
-      length: { type: 'string' },
-      output: { type: 'string', short: 'o' },
-    },
-  },
+  ls: { path: '/v1/r2/list', flags: ['prefix', 'cursor', 'limit'] },
+  head: { path: '/v1/r2/head', flags: [] },
+  get: { path: '/v1/r2/get', flags: ['offset', 'length', 'output'] },
+};
+
+const R2_OPTIONS = {
+  prefix: { type: 'string' },
+  cursor: { type: 'string' },
+  limit: { type: 'string' },
+  offset: { type: 'string' },
+  length: { type: 'string' },
+  output: { type: 'string', short: 'o' },
+  json: { type: 'boolean' },
+  origin: { type: 'string' },
+  service: { type: 'string' },
 };
 
 const MAX_GET_LENGTH = 1_048_576;
@@ -85,27 +87,34 @@ const R2_COMMANDS = {
     usage: [
       'kilo-read r2 ls <bucket> [--prefix p] [--cursor c] [--limit n]',
       'kilo-read r2 head <bucket> <key>',
-      'kilo-read r2 get <bucket> <key> [--offset o] [--length l] [-o file]',
+      'kilo-read r2 get <bucket> <key> [--offset o] [--length l] [-o file] [--json]',
     ],
     clientTimeoutMs: () => 45_000,
     parseArgs(args, defaultOrigin) {
-      const [operation, ...argsForOperation] = args;
+      const { values, positionals } = parseArgs({
+        args,
+        allowPositionals: true,
+        options: R2_OPTIONS,
+      });
+      const [operation, bucket, key] = positionals;
       if (!Object.hasOwn(OPERATIONS, operation)) {
         throw new Error('Usage: kilo-read r2 <ls|head|get> <bucket> [key]');
       }
-      const { options, path } = OPERATIONS[operation];
-      const { values, positionals } = parseArgs({
-        args: argsForOperation,
-        allowPositionals: true,
-        options: { ...options, origin: { type: 'string' }, service: { type: 'string' } },
-      });
-      if (positionals.length !== (operation === 'ls' ? 1 : 2) || positionals.some(arg => !arg)) {
+      const { path, flags } = OPERATIONS[operation];
+      for (const flag of ['prefix', 'cursor', 'limit', 'offset', 'length', 'output']) {
+        if (values[flag] !== undefined && !flags.includes(flag)) {
+          throw new Error(`Unknown option for r2 ${operation}: --${flag}`);
+        }
+      }
+      if (
+        positionals.length !== (operation === 'ls' ? 2 : 3) ||
+        positionals.some(arg => !arg)
+      ) {
         throw new Error(
           operation === 'ls' ? 'A bucket is required.' : 'A bucket and key are required.'
         );
       }
       if (values.output === '') throw new Error('-o requires a file path.');
-      const [bucket, key] = positionals;
       const payload = { bucket };
       if (key !== undefined) payload.key = key;
       if (values.prefix !== undefined) payload.prefix = values.prefix;
@@ -118,8 +127,9 @@ const R2_COMMANDS = {
         payload.length = integerFlag('length', values.length, 1, MAX_GET_LENGTH);
       }
       return {
-        origin: values.origin ?? defaultOrigin,
+        origin: (values.origin ?? defaultOrigin).replace(/\/+$/, ''),
         service: values.service,
+        format: 'json',
         path,
         payload,
         output: values.output,

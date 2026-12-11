@@ -15,7 +15,12 @@ import {
 import { AwsClient } from 'aws4fetch';
 import type { Env } from '../env';
 import type { RouteConnectionRefusal } from '../routes';
-import { mapUpstreamStatus, readBoundedResponse, readProxySecret } from '../upstream';
+import {
+  UPSTREAM_UNAVAILABLE,
+  mapUpstreamStatus,
+  readBoundedResponse,
+  readRequiredProxySecret,
+} from '../upstream';
 import { parseR2ListXml } from './list-xml';
 
 const ORIGINS = {
@@ -25,7 +30,6 @@ const ORIGINS = {
 const MAX_UPSTREAM_TIMEOUT_MS = 15_000;
 export const MAX_R2_LIST_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_R2_LIST_LIMIT = 1000;
-const R2_UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: 10 } as const;
 const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
 const RANGE_NOT_SATISFIABLE = {
   status: 'invalid_request',
@@ -57,7 +61,7 @@ function parseByteCount(value: string | null | undefined): number {
 function readError(
   kind: 'response_too_large' | 'timeout' | 'unavailable'
 ): InternalReadProxyServiceError {
-  return kind === 'unavailable' ? R2_UNAVAILABLE : { status: kind };
+  return kind === 'unavailable' ? UPSTREAM_UNAVAILABLE : { status: kind };
 }
 
 export async function connectR2(
@@ -71,18 +75,24 @@ export async function connectR2(
     return { status: 'forbidden', reason: 'bucket_not_allowed', target: bucket };
   }
   try {
-    const [accessKeyId, secretAccessKey] = await Promise.all([
-      readProxySecret(env, 'IRP_R2_ACCESS_KEY_ID', ctx),
-      readProxySecret(env, 'IRP_R2_SECRET_ACCESS_KEY', ctx),
+    const [accessKey, secretKey] = await Promise.all([
+      readRequiredProxySecret(env, 'IRP_R2_ACCESS_KEY_ID', ctx),
+      readRequiredProxySecret(env, 'IRP_R2_SECRET_ACCESS_KEY', ctx),
     ]);
-    if (!accessKeyId || !secretAccessKey) return { status: 'not_configured' };
+    if (!accessKey.ok) return accessKey.refusal;
+    if (!secretKey.ok) return secretKey.refusal;
     return new R2Client(
-      new AwsClient({ accessKeyId, secretAccessKey, service: 's3', region: 'auto' }),
+      new AwsClient({
+        accessKeyId: accessKey.value,
+        secretAccessKey: secretKey.value,
+        service: 's3',
+        region: 'auto',
+      }),
       fetchImpl,
       `${ORIGINS[INTERNAL_READ_PROXY_R2_BUCKETS[bucket].jurisdiction]}/${bucket}`
     );
   } catch {
-    return R2_UNAVAILABLE;
+    return UPSTREAM_UNAVAILABLE;
   }
 }
 
@@ -122,7 +132,7 @@ export class R2Client {
       const result = await read(response);
       return signal.aborted ? { status: 'timeout' } : result;
     } catch {
-      return signal.aborted ? { status: 'timeout' } : R2_UNAVAILABLE;
+      return signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE;
     }
   }
 
@@ -164,7 +174,7 @@ export class R2Client {
         const size = parseByteCount(response.headers.get('content-length'));
         const etag = response.headers.get('etag');
         const uploaded = Date.parse(response.headers.get('last-modified') ?? '');
-        if (!Number.isFinite(size) || !etag || !Number.isFinite(uploaded)) return R2_UNAVAILABLE;
+        if (!Number.isFinite(size) || !etag || !Number.isFinite(uploaded)) return UPSTREAM_UNAVAILABLE;
         return {
           status: 'ok' as const,
           bucket: body.bucket,
@@ -242,16 +252,16 @@ export class R2Client {
             endByte !== offset + Math.min(length, size - offset) - 1 ||
             bytes.byteLength !== endByte - offset + 1
           ) {
-            return R2_UNAVAILABLE;
+            return UPSTREAM_UNAVAILABLE;
           }
         } else if (response.status === 200) {
           const responseLength = response.headers.get('content-length');
           if (responseLength !== null && parseByteCount(responseLength) !== size)
-            return R2_UNAVAILABLE;
+            return UPSTREAM_UNAVAILABLE;
           if (offset >= size && (offset !== 0 || size !== 0)) return RANGE_NOT_SATISFIABLE;
           bytes = bytes.subarray(offset, offset + length);
         } else {
-          return R2_UNAVAILABLE;
+          return UPSTREAM_UNAVAILABLE;
         }
         return {
           status: 'ok' as const,

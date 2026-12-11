@@ -162,8 +162,11 @@ test('apl refuses ambiguous ranges, invalid limits, and another service before s
       ['--start', '2026-02-28T00:00:00Z', '--end', '2026-02-31T00:00:00Z'],
       /must be increasing UTC ISO timestamps/,
     ],
-    [['--max-rows', '0'], /must be an integer from 1 through 1000/],
-    [['--timeout-ms', '30001'], /must be an integer from 1000 through 30000/],
+    [['--max-rows', '0'], /must be an integer from 1 to 1000/],
+    [['--max-rows', 'abc'], /must be an integer from 1 to 1000/],
+    [['--timeout-ms', '30001'], /must be an integer from 1000 to 30000/],
+    [['--param', '1'], /Unknown option: --param/],
+    [['--param', ''], /Unknown option: --param/],
     [['--service', 'db'], /queries the "axiom" service/],
   ]) {
     await assert.rejects(

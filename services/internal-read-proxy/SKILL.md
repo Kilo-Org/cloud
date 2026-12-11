@@ -18,8 +18,10 @@ service (see [`README.md`](./README.md)).
   at `~/.config/kilo-read/token-<service>` (`$XDG_CONFIG_HOME/kilo-read/token-<service>`, or
   `token-<service>.local` for loopback).
 - **If a token is missing, expired, or returns `401`:** Stop and ask the human to mint and save a
-  token for that service per `services/internal-read-proxy/README.md`. For `r2`, name the exact
-  bucket(s) you need so the human can bind them at mint time. Never attempt to mint tokens yourself.
+  token for that service per `services/internal-read-proxy/README.md`
+  (`node scripts/kilo-read.mjs login` auto-detects the service from the token prefix;
+  `--service <service>` is optional). For `r2`, name the exact bucket(s) you need so the human can
+  bind them at mint time. Never attempt to mint tokens yourself.
 - **Credential hygiene:** Never read, print, log, commit, or pass token values as CLI arguments.
 
 ## Services & Interfaces
@@ -35,8 +37,7 @@ service (see [`README.md`](./README.md)).
 ## Common CLI Invocations
 
 Prefer `--json` for `sql`, `apl`, `sentry`, and `ae` when parsing output programmatically (`explain`
-and `r2` already print JSON, and `r2` does not accept `--json`). Run `node scripts/kilo-read.mjs --help`
-for all flags.
+and `r2` already print JSON and accept `--json`). Run `node scripts/kilo-read.mjs --help` for all flags.
 
 ```sh
 # Postgres read replica (parameterized queries supported via --param)

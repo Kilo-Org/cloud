@@ -1,17 +1,9 @@
-import type { BundleBinding } from '@kilocode/secrets-client';
-import type {
-  InternalReadProxyKnownService,
-  MintRequest,
-  MintResult,
-} from '@kilocode/sts-contracts';
+import type { InternalReadProxyKnownService } from '@kilocode/sts-contracts';
 import type { FeedReaderBinding } from '@kilocode/uts-contracts';
+import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
 import { z } from 'zod';
 import type { AuditDO } from './audit-do';
 import type { TokenLedgerDO } from './token-ledger';
-
-export type StsBrokerBinding = {
-  mintTokens(request: MintRequest): Promise<MintResult>;
-};
 
 export interface Env {
   ENVIRONMENT: string;
@@ -20,7 +12,7 @@ export interface Env {
   WEB_ORIGIN: string;
   DB_REPLICA?: Hyperdrive;
   /** One `SecretsBroker` binding: STS token minting and the workload's secret bundle. */
-  STS?: StsBrokerBinding & BundleBinding;
+  STS?: StsBinding;
   UTS_FEED?: FeedReaderBinding;
   AUDIT_QUEUE: Queue;
   REQUEST_RATE_LIMITER?: RateLimit;

@@ -20,7 +20,7 @@ import {
   stsServiceTokenWithin,
 } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 const DEFAULT_PRODUCTION_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const DEFAULT_LOCAL_ORIGIN = 'http://localhost:8828';
@@ -59,9 +59,9 @@ async function mintStsToken(
     : stsServiceTokenFrom(localIssuer, grant);
 }
 
-async function mintUtsStaffToken(): Promise<string> {
-  const auth = await getUserFromAuth({ adminOnly: true });
-  const session = auth.utsBrowserSession;
+async function mintUtsStaffToken(
+  session: RequestSessionMintSession | undefined
+): Promise<string> {
   if (!session || session.generation === null || session.reservationLive) {
     throw new InternalReadProxyStepUpRequiredError();
   }
@@ -90,28 +90,26 @@ async function mintUtsStaffToken(): Promise<string> {
   return minted.value;
 }
 
-async function postManage(
-  path: string,
-  body: Record<string, unknown>
-): Promise<InternalReadProxyManageResult> {
-  const [workloadToken, staffToken] = await Promise.all([
-    mintStsToken(STS_INTERNAL_READ_PROXY_TOKENS_MANAGE),
-    mintUtsStaffToken(),
-  ]);
+async function postProxy(args: {
+  path: string;
+  body: unknown;
+  headers: Record<string, string>;
+  timeoutMs: number;
+  deadlineMs?: number;
+}): Promise<InternalReadProxyManageResult> {
   let response: Response;
   try {
-    response = await fetch(`${proxyOrigin()}${path}`, {
+    response = await fetch(`${proxyOrigin()}${args.path}`, {
       method: 'POST',
-      headers: {
-        authorization: `Bearer ${workloadToken}`,
-        [UTS_STAFF_AUTHORIZATION_HEADER]: `Bearer ${staffToken}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(body),
+      headers: { ...args.headers, 'content-type': 'application/json' },
+      body: JSON.stringify(args.body),
       redirect: 'manual',
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(args.timeoutMs),
     });
   } catch {
+    if (args.deadlineMs !== undefined && Date.now() >= args.deadlineMs) {
+      throw new InternalReadProxyDeadlineExceededError();
+    }
     throw new InternalReadProxyClientError(
       503,
       'unavailable',
@@ -129,28 +127,52 @@ async function postManage(
       response.status === 503 ? 'unavailable' : 'unexpected_response'
     );
   }
-  if (parsed.data.status === 'step_up_required') {
-    throw new InternalReadProxyStepUpRequiredError();
-  }
   return parsed.data;
 }
 
+async function postManage(
+  utsBrowserSession: RequestSessionMintSession | undefined,
+  path: string,
+  body: Record<string, unknown>
+): Promise<InternalReadProxyManageResult> {
+  const [workloadToken, staffToken] = await Promise.all([
+    mintStsToken(STS_INTERNAL_READ_PROXY_TOKENS_MANAGE),
+    mintUtsStaffToken(utsBrowserSession),
+  ]);
+  const parsed = await postProxy({
+    path,
+    body,
+    headers: {
+      authorization: `Bearer ${workloadToken}`,
+      [UTS_STAFF_AUTHORIZATION_HEADER]: `Bearer ${staffToken}`,
+    },
+    timeoutMs: REQUEST_TIMEOUT_MS,
+  });
+  if (parsed.status === 'step_up_required') {
+    throw new InternalReadProxyStepUpRequiredError();
+  }
+  return parsed;
+}
+
 export function listInternalReadProxyTokens(
+  utsBrowserSession: RequestSessionMintSession | undefined,
   input: InternalReadProxyListRequest
 ): Promise<InternalReadProxyManageResult> {
-  return postManage(INTERNAL_READ_PROXY_PATHS.tokensList, input);
+  return postManage(utsBrowserSession, INTERNAL_READ_PROXY_PATHS.tokensList, input);
 }
 
 export function mintInternalReadProxyToken(
+  utsBrowserSession: RequestSessionMintSession | undefined,
   input: InternalReadProxyMintRequest
 ): Promise<InternalReadProxyManageResult> {
-  return postManage(INTERNAL_READ_PROXY_PATHS.tokensMint, input);
+  return postManage(utsBrowserSession, INTERNAL_READ_PROXY_PATHS.tokensMint, input);
 }
 
 export function revokeInternalReadProxyToken(
+  utsBrowserSession: RequestSessionMintSession | undefined,
   input: InternalReadProxyRevokeRequest
 ): Promise<InternalReadProxyManageResult> {
-  return postManage(INTERNAL_READ_PROXY_PATHS.tokensRevoke, input);
+  return postManage(utsBrowserSession, INTERNAL_READ_PROXY_PATHS.tokensRevoke, input);
 }
 
 export class InternalReadProxyDeadlineExceededError extends Error {
@@ -191,35 +213,11 @@ export async function revokeInternalReadProxySubject(
       ? Math.min(REQUEST_TIMEOUT_MS, options.deadlineMs - Date.now())
       : REQUEST_TIMEOUT_MS;
   if (remainingMs <= 0) throw new InternalReadProxyDeadlineExceededError();
-  let response: Response;
-  try {
-    response = await fetch(`${proxyOrigin()}${INTERNAL_READ_PROXY_PATHS.subjectsRevoke}`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${workloadToken}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(input),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(remainingMs),
-    });
-  } catch {
-    if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
-      throw new InternalReadProxyDeadlineExceededError();
-    }
-    throw new InternalReadProxyClientError(
-      503,
-      'unavailable',
-      'Failed to reach internal-read-proxy'
-    );
-  }
-  if (response.status >= 300 && response.status < 400) {
-    throw new InternalReadProxyClientError(502, 'unexpected_redirect');
-  }
-  const json: unknown = await response.json().catch(() => null);
-  const parsed = InternalReadProxyManageResultSchema.safeParse(json);
-  if (!parsed.success) {
-    throw new InternalReadProxyClientError(response.status || 502, 'unexpected_response');
-  }
-  return parsed.data;
+  return postProxy({
+    path: INTERNAL_READ_PROXY_PATHS.subjectsRevoke,
+    body: input,
+    headers: { authorization: `Bearer ${workloadToken}` },
+    timeoutMs: remainingMs,
+    deadlineMs: options.deadlineMs,
+  });
 }

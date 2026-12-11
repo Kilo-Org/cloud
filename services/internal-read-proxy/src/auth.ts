@@ -10,6 +10,7 @@ import {
   type InternalReadProxyEligibilityResponse,
 } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS, feedReaderSources, utsScopeEntry } from '@kilocode/uts-contracts';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import {
   createVerifier,
   httpJwksSource,
@@ -235,6 +236,7 @@ export async function fetchWebEligibility(
   env: Env,
   config: ProxyConfig,
   subject: string,
+  waitUntil?: WaitUntil,
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal
 ): Promise<
@@ -242,31 +244,22 @@ export async function fetchWebEligibility(
   | { ok: false; retryAfterSeconds: number }
 > {
   if (env.STS === undefined) return { ok: false, retryAfterSeconds: 30 };
-  let minted;
   if (signal?.aborted) return { ok: false, retryAfterSeconds: 30 };
-  try {
-    minted = await env.STS.mintTokens({
-      tokens: [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ],
-    });
-  } catch {
-    return { ok: false, retryAfterSeconds: 10 };
-  }
+  const read = await readStsToken(
+    env.STS,
+    STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
+    waitUntil ? { waitUntil } : undefined,
+    signal ? { signal } : undefined
+  );
   if (signal?.aborted) return { ok: false, retryAfterSeconds: 30 };
-  if (minted.status !== 'ok') {
-    return {
-      ok: false,
-      retryAfterSeconds: minted.status === 'unavailable' ? minted.retryAfterSeconds : 30,
-    };
-  }
-  const entry = minted.tokens[0];
-  if (entry?.status !== 'issued') {
-    return { ok: false, retryAfterSeconds: 30 };
+  if (read.kind !== 'token') {
+    return { ok: false, retryAfterSeconds: read.retryAfterSeconds ?? 10 };
   }
   try {
     const res = await fetchImpl(`${config.webOrigin}${WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH}`, {
       method: 'POST',
       headers: {
-        authorization: `Bearer ${entry.token}`,
+        authorization: `Bearer ${read.token}`,
         'content-type': 'application/json',
       },
       body: JSON.stringify({ subject }),

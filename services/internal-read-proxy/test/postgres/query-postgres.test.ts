@@ -192,56 +192,53 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         params: [120],
         maxRows: 120,
       });
-      expect(ok.result.status).toBe('ok');
-      if (ok.result.status === 'ok') {
-        expect(ok.result.rowCount).toBe(120);
-        expect(ok.result.truncated).toBe(false);
+      expect(ok.status).toBe('ok');
+      if (ok.status === 'ok') {
+        expect(ok.rowCount).toBe(120);
+        expect(ok.truncated).toBe(false);
       }
-      // Final payload is encoded exactly once: encodedBody length is the reported bytesOut.
-      expect(ok.encodedBody).toBeInstanceOf(Uint8Array);
-      expect(ok.encodedBody?.byteLength).toBe(ok.bytesOut);
 
       // 1,000-row cap sets truncated: true on 1,050-row result.
       const capped = await executeReadOnlyQuery(connStr, {
         sql: 'SELECT id FROM items ORDER BY id',
       });
-      expect(capped.result.status).toBe('ok');
-      if (capped.result.status === 'ok') {
-        expect(capped.result.rowCount).toBe(1000);
-        expect(capped.result.truncated).toBe(true);
+      expect(capped.status).toBe('ok');
+      if (capped.status === 'ok') {
+        expect(capped.rowCount).toBe(1000);
+        expect(capped.truncated).toBe(true);
       }
 
       // Server-side 256 KiB wire-size per-row cap rejects giant text & bytea rows before transfer.
       const giant = await executeReadOnlyQuery(connStr, {
         sql: "SELECT repeat('x', 300000) AS blob",
       });
-      expect(giant.result.status).toBe('response_too_large');
+      expect(giant.status).toBe('response_too_large');
 
       // Ordinary user division-by-zero returns query_error (NOT conflated with response_too_large).
       const divZero = await executeReadOnlyQuery(connStr, {
         sql: 'SELECT 1 / 0 AS boom',
       });
-      expect(divZero.result.status).toBe('query_error');
+      expect(divZero.status).toBe('query_error');
 
       // Trailing `--` line comment without semicolon works cleanly inside the cursor wrapper.
       const trailingComment = await executeReadOnlyQuery(connStr, {
         sql: 'SELECT id FROM items WHERE id = 1 -- trailing comment',
       });
-      expect(trailingComment.result.status).toBe('ok');
+      expect(trailingComment.status).toBe('ok');
 
       // Projection wider than 256 columns is rejected cleanly with TOO_MANY_COLUMNS.
       const wideCols = Array.from({ length: 260 }, (_, idx) => `1 AS c${idx}`).join(', ');
       const tooWide = await executeReadOnlyQuery(connStr, { sql: `SELECT ${wideCols}` });
-      expect(tooWide.result.status).toBe('query_error');
-      if (tooWide.result.status === 'query_error') {
-        expect(tooWide.result.code).toBe('TOO_MANY_COLUMNS');
+      expect(tooWide.status).toBe('query_error');
+      if (tooWide.status === 'query_error') {
+        expect(tooWide.code).toBe('TOO_MANY_COLUMNS');
       }
 
       // Constant-folded oversized EXPLAIN plan is aborted on the wire before buffering.
       const giantExplain = await executeReadOnlyExplain(connStr, {
         sql: "SELECT 1 FROM items WHERE label = repeat('x', 3500000)",
       });
-      expect(giantExplain.result.status).toBe('response_too_large');
+      expect(giantExplain.status).toBe('response_too_large');
 
       // Multi-batch large rows smoothly truncate at the 2 MiB JSON cap (returning `ok` + `truncated: true`,
       // NOT discarding the valid prefix via cumulative socket byte counting).
@@ -249,11 +246,11 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         sql: "SELECT g, repeat('a', 180000) AS payload FROM generate_series(1, 20) AS g",
         maxRows: 20,
       });
-      expect(truncatingLargeRows.result.status).toBe('ok');
-      if (truncatingLargeRows.result.status === 'ok') {
-        expect(truncatingLargeRows.result.rowCount).toBeGreaterThan(0);
-        expect(truncatingLargeRows.result.rowCount).toBeLessThan(20);
-        expect(truncatingLargeRows.result.truncated).toBe(true);
+      expect(truncatingLargeRows.status).toBe('ok');
+      if (truncatingLargeRows.status === 'ok') {
+        expect(truncatingLargeRows.rowCount).toBeGreaterThan(0);
+        expect(truncatingLargeRows.rowCount).toBeLessThan(20);
+        expect(truncatingLargeRows.truncated).toBe(true);
       }
 
       // Oversized lookahead row at row `maxRows + 1` preserves valid prefix with `truncated: true`.
@@ -261,22 +258,22 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         sql: "SELECT 1 AS k, 'small' AS v UNION ALL SELECT 2, repeat('z', 300000)",
         maxRows: 1,
       });
-      expect(lookaheadOversize.result.status).toBe('ok');
-      if (lookaheadOversize.result.status === 'ok') {
-        expect(lookaheadOversize.result.rowCount).toBe(1);
-        expect(lookaheadOversize.result.truncated).toBe(true);
+      expect(lookaheadOversize.status).toBe('ok');
+      if (lookaheadOversize.status === 'ok') {
+        expect(lookaheadOversize.rowCount).toBe(1);
+        expect(lookaheadOversize.truncated).toBe(true);
       }
       // READ ONLY transaction blocks writes and DDL.
       const writeAttempt = await executeReadOnlyQuery(connStr, {
         sql: "INSERT INTO items (id, label) VALUES (9999, 'hack') RETURNING id",
       });
-      expect(writeAttempt.result.status).toBe('query_error');
+      expect(writeAttempt.status).toBe('query_error');
       // Statement timeout cancels runaway query cleanly (without pg_sleep).
       const timedOut = await executeReadOnlyQuery(connStr, {
         sql: 'WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 50000000) SELECT count(*) FROM t',
         timeoutMs: 1000,
       });
-      expect(timedOut.result.status).toBe('timeout');
+      expect(timedOut.status).toBe('timeout');
       // A hard deadline already too close to run the coalesced preamble still fails as timeout
       // (covers the stalled-preamble path: nothing executes past the deadline check).
       const stalledPreamble = await executeReadOnlyQuery(
@@ -284,20 +281,19 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         { sql: 'SELECT 1 AS n' },
         { hardDeadlineMs: Date.now() + 500 }
       );
-      expect(stalledPreamble.result.status).toBe('timeout');
+      expect(stalledPreamble.status).toBe('timeout');
 
       // EXPLAIN (FORMAT JSON) succeeds without executing ANALYZE, and rejects nested EXPLAIN ANALYZE.
       const explained = await executeReadOnlyExplain(connStr, {
         sql: 'SELECT id FROM items WHERE id = $1',
         params: [1],
       });
-      expect(explained.result.status).toBe('ok');
-      expect(explained.encodedBody?.byteLength).toBe(explained.bytesOut);
+      expect(explained.status).toBe('ok');
 
       const nestedAnalyze = await executeReadOnlyExplain(connStr, {
         sql: 'EXPLAIN ANALYZE SELECT 1',
       });
-      expect(nestedAnalyze.result.status).toBe('invalid_request');
+      expect(nestedAnalyze.status).toBe('invalid_request');
     } finally {
       if (createdDb) {
         const cleanup = new pg.Client({ connectionString: PG_SUPER_URL });

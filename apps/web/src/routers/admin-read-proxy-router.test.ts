@@ -7,7 +7,7 @@ import { createSessionCallerForUser } from '@/routers/test-utils';
 const mockList = jest.fn();
 const mockMint = jest.fn();
 const mockRevoke = jest.fn();
-const mockDrain = jest.fn();
+const mockDeliver = jest.fn();
 
 jest.mock('@/lib/internal-read-proxy/client', () => {
   class InternalReadProxyStepUpRequiredError extends Error {
@@ -34,7 +34,7 @@ jest.mock('@/lib/internal-read-proxy/client', () => {
 });
 
 jest.mock('@/lib/internal-read-proxy/revocation-outbox', () => ({
-  drainPendingReadProxyRevocations: (...args: unknown[]) => mockDrain(...args),
+  deliverReadProxyRevocationRow: (...args: unknown[]) => mockDeliver(...args),
 }));
 
 import { InternalReadProxyStepUpRequiredError } from '@/lib/internal-read-proxy/client';
@@ -97,7 +97,7 @@ describe('admin.readProxy router', () => {
     });
     expect(res.token).toBe(rawToken);
     expect(res.summary.lastFour).toBe('AAAA');
-    expect(mockMint).toHaveBeenCalledWith({
+    expect(mockMint).toHaveBeenCalledWith(undefined, {
       service: 'db',
       name: 'CLI debug',
       ttlDays: 7,
@@ -129,9 +129,9 @@ describe('admin.readProxy router', () => {
 
     mockList.mockResolvedValue({ status: 'listed', tokens: [] });
     await caller.admin.readProxy.listTokens();
-    expect(mockList).toHaveBeenLastCalledWith({});
+    expect(mockList).toHaveBeenLastCalledWith(undefined, {});
     await caller.admin.readProxy.listTokens({ service: 'axiom' });
-    expect(mockList).toHaveBeenLastCalledWith({ service: 'axiom' });
+    expect(mockList).toHaveBeenLastCalledWith(undefined, { service: 'axiom' });
 
     await expect(
       caller.admin.readProxy.mintToken({ service: 'posthog' as 'db', name: 'Unknown', ttlDays: 7 })
@@ -141,8 +141,8 @@ describe('admin.readProxy router', () => {
     mockRevoke.mockResolvedValue({ status: 'revoked', revokedCount: 1 });
     const tokenId = '22222222-2222-4222-8222-222222222222';
     await caller.admin.readProxy.revokeToken({ tokenId, service: 'r2' });
-    expect(mockRevoke).toHaveBeenLastCalledWith({ tokenId, service: 'r2' });
+    expect(mockRevoke).toHaveBeenLastCalledWith(undefined, { tokenId, service: 'r2' });
     await caller.admin.readProxy.revokeToken({ tokenId });
-    expect(mockRevoke).toHaveBeenLastCalledWith({ tokenId });
+    expect(mockRevoke).toHaveBeenLastCalledWith(undefined, { tokenId });
   });
 });

@@ -5,15 +5,18 @@ import {
 } from '@kilocode/sts-contracts';
 import type { z } from 'zod';
 import type { Env } from '../env';
-import type { RouteDeps, RouteExecutor, RouteExecutionOutput } from '../routes';
-import { mapUpstreamStatus, readBoundedResponse, readProxySecret } from '../upstream';
+import { encodeRouteOutput, type RouteDeps, type RouteExecutor } from '../routes';
+import {
+  UPSTREAM_UNAVAILABLE,
+  mapUpstreamStatus,
+  readBoundedResponse,
+  readRequiredProxySecret,
+} from '../upstream';
 
 export const SENTRY_ORG = 'anaconda-nq';
 const SENTRY_API_BASE = 'https://sentry.io/api/0';
 const SENTRY_MAX_BYTES = 2 * 1024 * 1024;
 const SENTRY_TIMEOUT_MS = 15_000;
-
-const UNAVAILABLE: InternalReadProxyServiceError = { status: 'unavailable', retryAfterSeconds: 10 };
 
 type SentryRequest = {
   segments: string[];
@@ -39,15 +42,6 @@ function nextCursor(link: string | null): string | null {
   return null;
 }
 
-function executionOutput(result: InternalReadProxySentryResult): RouteExecutionOutput {
-  const bytesOut = new TextEncoder().encode(JSON.stringify(result)).byteLength;
-  if (bytesOut > SENTRY_MAX_BYTES) {
-    const refusal = { status: 'response_too_large' } as const;
-    return { result: refusal, bytesOut: JSON.stringify(refusal).length };
-  }
-  return { result, bytesOut };
-}
-
 export async function connectSentry<Payload>(
   env: Env,
   deps: RouteDeps,
@@ -56,13 +50,9 @@ export async function connectSentry<Payload>(
   projection: z.ZodType<Payload>,
   buildResult: (data: Payload, metadata: SentryResponseMetadata) => SentryOk
 ): Promise<RouteExecutor | InternalReadProxyServiceError> {
-  let token: string | null;
-  try {
-    token = await readProxySecret(env, 'IRP_SENTRY_READ_TOKEN', { waitUntil });
-  } catch {
-    return UNAVAILABLE;
-  }
-  if (!token) return { status: 'not_configured' };
+  const secret = await readRequiredProxySecret(env, 'IRP_SENTRY_READ_TOKEN', { waitUntil });
+  if (!secret.ok) return secret.refusal;
+  const token = secret.value;
   const fetchImpl = deps.fetch ?? fetch;
   const url = new URL(`${SENTRY_API_BASE}/${request.segments.map(encodeURIComponent).join('/')}/`);
   for (const [key, value] of Object.entries(request.query ?? {})) {
@@ -72,7 +62,7 @@ export async function connectSentry<Payload>(
   return async ({ hardDeadlineMs }) => {
     const startedAt = Date.now();
     const timeoutMs = Math.min(SENTRY_TIMEOUT_MS, hardDeadlineMs - startedAt - 1);
-    if (timeoutMs <= 0) return executionOutput({ status: 'timeout' });
+    if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, SENTRY_MAX_BYTES);
     const signal = AbortSignal.timeout(timeoutMs);
     let response: Response;
     try {
@@ -87,36 +77,38 @@ export async function connectSentry<Payload>(
         signal,
       });
     } catch {
-      return executionOutput(signal.aborted ? { status: 'timeout' } : UNAVAILABLE);
+      return encodeRouteOutput(signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
     }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
-      return executionOutput(
-        mapUpstreamStatus(response.status, response.headers.get('Retry-After'))
+      return encodeRouteOutput(
+        mapUpstreamStatus(response.status, response.headers.get('Retry-After')),
+        SENTRY_MAX_BYTES
       );
     }
 
     const read = await readBoundedResponse(response, SENTRY_MAX_BYTES, startedAt + timeoutMs);
     if (!read.ok) {
       if (read.kind === 'unavailable') {
-        return executionOutput(signal.aborted ? { status: 'timeout' } : UNAVAILABLE);
+        return encodeRouteOutput(signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
       }
-      return executionOutput({ status: read.kind });
+      return encodeRouteOutput({ status: read.kind }, SENTRY_MAX_BYTES);
     }
     let value: unknown;
     try {
       value = JSON.parse(new TextDecoder().decode(read.bytes));
     } catch {
-      return executionOutput(UNAVAILABLE);
+      return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
     }
     const parsed = projection.safeParse(value);
-    if (!parsed.success) return executionOutput(UNAVAILABLE);
-    return executionOutput(
+    if (!parsed.success) return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
+    return encodeRouteOutput(
       buildResult(parsed.data, {
         status: 'ok',
         durationMs: Date.now() - startedAt,
         nextCursor: Array.isArray(parsed.data) ? nextCursor(response.headers.get('Link')) : null,
-      })
+      }),
+      SENTRY_MAX_BYTES
     );
   };
 }

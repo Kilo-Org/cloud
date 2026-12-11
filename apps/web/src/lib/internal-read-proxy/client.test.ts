@@ -1,9 +1,5 @@
-const mockGetUserFromAuth = jest.fn();
 const mockExistingBrowserSessionSetup = jest.fn();
 const mockMintAccountToken = jest.fn();
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuth: (...args: unknown[]) => mockGetUserFromAuth(...args),
-}));
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   existingBrowserSessionSetup: (...args: unknown[]) => mockExistingBrowserSessionSetup(...args),
@@ -28,24 +24,46 @@ describe('internal-read-proxy web client', () => {
   });
 
   it('refuses token minting when utsBrowserSession has reservationLive or null generation', async () => {
-    mockGetUserFromAuth.mockResolvedValueOnce({
-      utsBrowserSession: { handle: 'handle-1', generation: 1, reservationLive: true },
-    });
     await expect(
-      mintInternalReadProxyToken({
-        service: 'db',
-        name: 'test',
-        ttlDays: 7,
-        permissionGeneration: 1,
-      })
+      mintInternalReadProxyToken(
+        {
+          handle: 'handle-1',
+          expiresAt: 9999999999,
+          generation: '1',
+          reservationLive: true,
+          sso: null,
+        },
+        {
+          service: 'db',
+          name: 'test',
+          ttlDays: 7,
+          permissionGeneration: 1,
+        }
+      )
     ).rejects.toThrow(InternalReadProxyStepUpRequiredError);
     expect(mockMintAccountToken).not.toHaveBeenCalled();
 
-    mockGetUserFromAuth.mockResolvedValueOnce({
-      utsBrowserSession: { handle: 'handle-1', generation: null, reservationLive: false },
-    });
     await expect(
-      mintInternalReadProxyToken({
+      mintInternalReadProxyToken(
+        {
+          handle: 'handle-1',
+          expiresAt: 9999999999,
+          generation: null,
+          reservationLive: false,
+          sso: null,
+        },
+        {
+          service: 'db',
+          name: 'test',
+          ttlDays: 7,
+          permissionGeneration: 1,
+        }
+      )
+    ).rejects.toThrow(InternalReadProxyStepUpRequiredError);
+    expect(mockMintAccountToken).not.toHaveBeenCalled();
+
+    await expect(
+      mintInternalReadProxyToken(undefined, {
         service: 'db',
         name: 'test',
         ttlDays: 7,

@@ -32,6 +32,27 @@ const SENTRY_ALLOWED_QUERY_KEYS: Readonly<Record<string, true>> = {
   mechanism: true,
 };
 
+// Reads the quoted segment opening at `start`; the closing quote must end the term (whitespace,
+// ')', or EOF) so adjacent filters cannot hide. Backslashes cannot occur here: `isAllowedSentryQuery`
+// rejects them before parsing.
+function readQuotedSegment(
+  query: string,
+  start: number
+): { segment: string; nextIndex: number } | null {
+  let i = start + 1;
+  while (i < query.length) {
+    if (query[i] === '"') {
+      const nextIndex = i + 1;
+      if (nextIndex < query.length && !/\s/.test(query[nextIndex]) && query[nextIndex] !== ')') {
+        return null;
+      }
+      return { segment: query.slice(start, nextIndex), nextIndex };
+    }
+    i += 1;
+  }
+  return null;
+}
+
 function parseSentryQueryTerms(query: string): string[] | null {
   const tokens: string[] = [];
   let i = 0;
@@ -41,26 +62,10 @@ function parseSentryQueryTerms(query: string): string[] | null {
     }
     if (i >= query.length) break;
     if (query[i] === '"') {
-      let token = '"';
-      i += 1;
-      let closed = false;
-      while (i < query.length) {
-        const ch = query[i];
-        token += ch;
-        if (ch === '\\' && i + 1 < query.length) {
-          i += 1;
-          token += query[i];
-        } else if (ch === '"') {
-          closed = true;
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
-      if (!closed) return null;
-      // Closing quote must end the term (whitespace, ')', or EOF) so adjacent filters cannot hide.
-      if (i < query.length && !/\s/.test(query[i]) && query[i] !== ')') return null;
-      tokens.push(token);
+      const quoted = readQuotedSegment(query, i);
+      if (quoted === null) return null;
+      tokens.push(quoted.segment);
+      i = quoted.nextIndex;
       continue;
     }
     let token = '';
@@ -71,24 +76,10 @@ function parseSentryQueryTerms(query: string): string[] | null {
       if (ch === '"') {
         // Quotes may open ONLY immediately after `key:`; reject mid-value or stray quotes.
         if (!seenColon || !token.endsWith(':')) return null;
-        token += ch;
-        i += 1;
-        let closed = false;
-        while (i < query.length) {
-          const qch = query[i];
-          token += qch;
-          if (qch === '\\' && i + 1 < query.length) {
-            i += 1;
-            token += query[i];
-          } else if (qch === '"') {
-            closed = true;
-            i += 1;
-            break;
-          }
-          i += 1;
-        }
-        if (!closed) return null;
-        if (i < query.length && !/\s/.test(query[i]) && query[i] !== ')') return null;
+        const quoted = readQuotedSegment(query, i);
+        if (quoted === null) return null;
+        token += quoted.segment;
+        i = quoted.nextIndex;
         break;
       }
       if (ch === ':') seenColon = true;

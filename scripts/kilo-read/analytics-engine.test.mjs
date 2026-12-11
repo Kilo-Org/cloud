@@ -88,4 +88,8 @@ test('ae refuses an out-of-range limit and another service token before requesti
     main(['ae', 'SHOW TABLES', '--origin', ORIGIN], noFetch),
     /holds a "db" token, but this command needs a "analytics-engine" token/
   );
+  await assert.rejects(
+    main(['ae', 'SHOW TABLES', '--origin', ORIGIN, '--param', '1'], noFetch),
+    /Unknown option: --param/
+  );
 });

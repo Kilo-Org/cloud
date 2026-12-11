@@ -1,5 +1,5 @@
 import {
-  assertRelayable,
+  AuditEventSchema,
   encodeAuditBatch,
   isInternalReadProxyAuditEvent,
   relayAudit,
@@ -34,27 +34,16 @@ export class AuditOutbox {
     this.#queue = queue;
   }
 
-  async prepareAppend(stream: string, events: readonly AuditEvent[]): Promise<() => void> {
-    await Promise.all(events.map(event => assertRelayable(stream, event)));
-    return () => {
-      const now = Date.now();
-      for (const event of events) {
-        this.#db.insert(auditEvent).values({ event, createdAt: now }).run();
-      }
-    };
-  }
-
-  async append(stream: string, event: AuditEvent): Promise<void> {
-    const commit = await this.prepareAppend(stream, [event]);
-    commit();
-  }
-
   /**
-   * Synchronously validates and inserts a small (<50 KB) audit event inside an active
-   * `transactionSync` so state mutations and their audit records commit atomically.
+   * Synchronously validates and inserts a small (<50 KB) audit event, either standalone or
+   * inside an active `transactionSync` so state mutations and their audit records commit
+   * atomically. Throws on an invalid or oversized event.
    */
   appendSync(event: AuditEvent): void {
-    if (!isInternalReadProxyAuditEvent(event)) {
+    if (
+      !AuditEventSchema.safeParse(event).success ||
+      !isInternalReadProxyAuditEvent(event)
+    ) {
       throw new Error('audit event failed internal-read-proxy stream schema validation');
     }
     if (new TextEncoder().encode(JSON.stringify(event)).byteLength >= 50_000) {

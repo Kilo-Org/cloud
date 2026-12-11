@@ -177,9 +177,14 @@ describe('internal-read-proxy multi-service ledgers', () => {
           permissionGeneration: 1,
         })
       ).rejects.toThrow(/cross-service stream mismatch/);
-      await expect(inst.revokeAll({ subject: 'user-mismatch', service: 'r2' })).rejects.toThrow(
-        /cross-service stream mismatch/
-      );
+      await expect(
+        inst.revokeSubject('r2', {
+          operationId: crypto.randomUUID(),
+          subject: 'user-mismatch',
+          maxGeneration: 1,
+          reason: 'permission_revoked',
+        })
+      ).rejects.toThrow(/cross-service stream mismatch/);
     });
     const listed = await stub.list({ subject: 'user-mismatch' });
     expect(listed.status === 'listed' ? listed.tokens.map(token => token.service) : []).toEqual([
@@ -287,19 +292,26 @@ describe('internal-read-proxy multi-service ledgers', () => {
     ).toEqual({ status: 404, body: { status: 'not_found' } });
   });
 
-  it('revokes all of a caller’s tokens across services when no service is named', async () => {
-    const subject = 'admin-revoke-all';
-    await mintDirect('db', subject);
-    await mintDirect('r2', subject);
-    await mintDirect('analytics-engine', subject);
+  it('revokes a caller’s tokens by id from whichever ledger holds them', async () => {
+    const subject = 'admin-revoke-many';
+    const db = await mintDirect('db', subject);
+    const r2 = await mintDirect('r2', subject);
+    const analytics = await mintDirect('analytics-engine', subject);
 
     expect(
-      await post(INTERNAL_READ_PROXY_PATHS.tokensRevokeAll, { service: 'r2' }, { subject })
+      await post(INTERNAL_READ_PROXY_PATHS.tokensRevoke, { tokenId: r2.tokenId }, { subject })
     ).toEqual({ status: 200, body: { status: 'revoked', revokedCount: 1 } });
-    expect(await post(INTERNAL_READ_PROXY_PATHS.tokensRevokeAll, {}, { subject })).toEqual({
-      status: 200,
-      body: { status: 'revoked', revokedCount: 2 },
-    });
+    expect((await listFor('r2', subject))[0]?.revokedAt).not.toBeNull();
+    expect(
+      await post(INTERNAL_READ_PROXY_PATHS.tokensRevoke, { tokenId: db.tokenId }, { subject })
+    ).toEqual({ status: 200, body: { status: 'revoked', revokedCount: 1 } });
+    expect(
+      await post(
+        INTERNAL_READ_PROXY_PATHS.tokensRevoke,
+        { tokenId: analytics.tokenId },
+        { subject }
+      )
+    ).toEqual({ status: 200, body: { status: 'revoked', revokedCount: 1 } });
   });
 
   it('revokes a subject in every service ledger, raises every floor, and replays idempotently', async () => {
@@ -447,8 +459,9 @@ describe('internal-read-proxy data-plane routing', () => {
     const { token } = minted.body;
     const { tokenId } = minted.body.summary;
     const executeExplain = vi.fn(async () => ({
-      result: { status: 'ok' as const, plan: [{ Plan: {} }], durationMs: 3 },
-      bytesOut: 40,
+      status: 'ok' as const,
+      plan: [{ Plan: {} }],
+      durationMs: 3,
     }));
 
     const res = await post(
@@ -460,9 +473,13 @@ describe('internal-read-proxy data-plane routing', () => {
     expect(executeExplain).toHaveBeenCalledTimes(1);
 
     const events: AuditEvent[] = [];
-    for (const shard of [0, 1, 2, 3] as const) {
+    const sources = [
+      tokenLedgerStub(env, config, 'db'),
+      ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, config, shard)),
+    ];
+    for (const source of sources) {
       const rows = await runInDurableObject(
-        auditShardStub(env, config, shard),
+        source,
         (_instance, state) =>
           state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event').toArray()
       );
@@ -485,7 +502,9 @@ describe('internal-read-proxy data-plane routing', () => {
       service: 'db',
       operation: 'explain',
       resultStatus: 'ok',
-      bytesOut: 40,
+      bytesOut: new TextEncoder().encode(
+        JSON.stringify({ status: 'ok', plan: [{ Plan: {} }], durationMs: 3 })
+      ).byteLength,
       durationMs: 3,
     });
     expect(String(executed?.data.attributes.sqlPreview)).not.toContain('a@b.c');

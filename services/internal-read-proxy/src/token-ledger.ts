@@ -136,12 +136,6 @@ export class TokenLedgerDO extends DurableObject<Env> {
     this.#outbox = new AuditOutbox(ctx.storage, env.AUDIT_QUEUE);
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
-      if (this.ctx.storage.kv.get<string>(SERVICE_KEY) === undefined) {
-        const legacyService = await this.ctx.storage.get<string>(SERVICE_KEY);
-        if (legacyService !== undefined) {
-          this.ctx.storage.kv.put(SERVICE_KEY, legacyService);
-        }
-      }
     });
   }
 
@@ -155,38 +149,6 @@ export class TokenLedgerDO extends DurableObject<Env> {
     const bucketAttrs: Record<string, string[]> =
       binding.data === undefined ? {} : { allowedBuckets: binding.data };
     const now = input.nowMs ?? Date.now();
-    const stream = this.#streamFor(input.service);
-
-    const floor = this.#db
-      .select({ minGeneration: schema.subjectRevocationFloor.minGeneration })
-      .from(schema.subjectRevocationFloor)
-      .where(eq(schema.subjectRevocationFloor.subject, input.subject))
-      .get();
-    if (floor !== undefined && input.permissionGeneration < floor.minGeneration) {
-      return this.#denyMint(
-        this.#bindStream(input.service),
-        input.subject,
-        input.service,
-        'stale_permission_generation',
-        now
-      );
-    }
-    const activeRows = this.#db
-      .select({ tokenId: schema.readProxyToken.tokenId })
-      .from(schema.readProxyToken)
-      .where(
-        and(
-          eq(schema.readProxyToken.subject, input.subject),
-          eq(schema.readProxyToken.service, input.service),
-          isNull(schema.readProxyToken.revokedAt),
-          gt(schema.readProxyToken.expiresAt, now)
-        )
-      )
-      .all();
-
-    if (activeRows.length >= INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE) {
-      return { status: 'limit_reached', maxActive: INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE };
-    }
 
     const rawBytes = new Uint8Array(32);
     crypto.getRandomValues(rawBytes);
@@ -214,10 +176,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
       now
     );
 
-    const commitAudit = await this.#outbox.prepareAppend(stream, [event]);
     const outcome = this.ctx.storage.transactionSync(
       (): 'minted' | 'limit_reached' | 'stale_permission_generation' => {
-        // Re-check revocation floor AND active count inside the synchronous SQLite transaction
+        // Check revocation floor AND active count inside the synchronous SQLite transaction
         // so concurrent revocations or double-submits never race past either guard.
         const currentFloor = this.#db
           .select({ minGeneration: schema.subjectRevocationFloor.minGeneration })
@@ -225,6 +186,12 @@ export class TokenLedgerDO extends DurableObject<Env> {
           .where(eq(schema.subjectRevocationFloor.subject, input.subject))
           .get();
         if (currentFloor !== undefined && input.permissionGeneration < currentFloor.minGeneration) {
+          this.#appendDeniedMintSync(
+            input.subject,
+            input.service,
+            'stale_permission_generation',
+            now
+          );
           return 'stale_permission_generation';
         }
         const currentActive = this.#db
@@ -261,19 +228,14 @@ export class TokenLedgerDO extends DurableObject<Env> {
           })
           .run();
         this.#bindStream(input.service);
-        commitAudit();
+        this.#outbox.appendSync(event);
         return 'minted';
       }
     );
 
     if (outcome === 'stale_permission_generation') {
-      return this.#denyMint(
-        this.#bindStream(input.service),
-        input.subject,
-        input.service,
-        'stale_permission_generation',
-        now
-      );
+      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
+      return { status: 'forbidden', reason: 'stale_permission_generation' };
     }
     if (outcome === 'limit_reached') {
       return { status: 'limit_reached', maxActive: INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE };
@@ -341,124 +303,57 @@ export class TokenLedgerDO extends DurableObject<Env> {
     nowMs?: number;
   }): Promise<InternalReadProxyManageResult> {
     const now = input.nowMs ?? Date.now();
-    const row = this.#db
-      .select()
-      .from(schema.readProxyToken)
-      .where(
-        and(
-          eq(schema.readProxyToken.tokenId, input.tokenId),
-          eq(schema.readProxyToken.subject, input.subject),
-          eq(schema.readProxyToken.service, input.service)
-        )
-      )
-      .get();
-    if (row === undefined) return { status: 'not_found' };
-    if (row.revokedAt !== null || row.expiresAt <= now) {
-      return { status: 'revoked', revokedCount: 0 };
-    }
-
-    const stream = this.#bindStream(input.service);
-    const event = this.#buildEvent(
-      'ai.kilo.internal_read_proxy.token.revoked',
-      OCSF_CLASS.accountChange,
-      OCSF_API_ACTIVITY.delete,
-      'success',
-      { kind: 'user', id: input.subject },
-      { service: input.service, tokenId: row.tokenId, reason: 'caller' },
-      now
-    );
-    const commitAudit = await this.#outbox.prepareAppend(stream, [event]);
-    const revokedCount = this.ctx.storage.transactionSync((): number => {
-      const target = this.#db
-        .select({ tokenId: schema.readProxyToken.tokenId })
-        .from(schema.readProxyToken)
-        .where(
-          and(
-            eq(schema.readProxyToken.tokenId, input.tokenId),
-            eq(schema.readProxyToken.subject, input.subject),
-            isNull(schema.readProxyToken.revokedAt),
-            gt(schema.readProxyToken.expiresAt, now)
+    const outcome = this.ctx.storage.transactionSync(
+      (): { kind: 'revoked' } | { kind: 'already' } | { kind: 'not_found' } => {
+        // One UPDATE ... RETURNING decides the outcome atomically: a live row is revoked and
+        // audited here; a miss falls back to an existence read inside the same transaction.
+        const updated = this.#db
+          .update(schema.readProxyToken)
+          .set({ revokedAt: now, revokedReason: 'caller' })
+          .where(
+            and(
+              eq(schema.readProxyToken.tokenId, input.tokenId),
+              eq(schema.readProxyToken.subject, input.subject),
+              eq(schema.readProxyToken.service, input.service),
+              isNull(schema.readProxyToken.revokedAt),
+              gt(schema.readProxyToken.expiresAt, now)
+            )
           )
-        )
-        .get();
-      if (target === undefined) return 0;
-      this.#db
-        .update(schema.readProxyToken)
-        .set({ revokedAt: now, revokedReason: 'caller' })
-        .where(
-          and(
-            eq(schema.readProxyToken.tokenId, input.tokenId),
-            eq(schema.readProxyToken.subject, input.subject),
-            isNull(schema.readProxyToken.revokedAt),
-            gt(schema.readProxyToken.expiresAt, now)
+          .returning({ tokenId: schema.readProxyToken.tokenId })
+          .get();
+        if (updated !== undefined) {
+          this.#bindStream(input.service);
+          this.ctx.storage.kv.delete(feedVerifiedKey(input.tokenId));
+          const event = this.#buildEvent(
+            'ai.kilo.internal_read_proxy.token.revoked',
+            OCSF_CLASS.accountChange,
+            OCSF_API_ACTIVITY.delete,
+            'success',
+            { kind: 'user', id: input.subject },
+            { service: input.service, tokenId: input.tokenId, reason: 'caller' },
+            now
+          );
+          this.#outbox.appendSync(event);
+          return { kind: 'revoked' };
+        }
+        const existing = this.#db
+          .select({ tokenId: schema.readProxyToken.tokenId })
+          .from(schema.readProxyToken)
+          .where(
+            and(
+              eq(schema.readProxyToken.tokenId, input.tokenId),
+              eq(schema.readProxyToken.subject, input.subject),
+              eq(schema.readProxyToken.service, input.service)
+            )
           )
-        )
-        .run();
-      this.ctx.storage.kv.delete(feedVerifiedKey(input.tokenId));
-      commitAudit();
-      return 1;
-    });
-    if (revokedCount > 0) {
-      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
-    }
-    return { status: 'revoked', revokedCount };
-  }
-
-  async revokeAll(input: {
-    subject: string;
-    service: InternalReadProxyKnownService;
-    nowMs?: number;
-  }): Promise<InternalReadProxyManageResult> {
-    const now = input.nowMs ?? Date.now();
-
-    // Count, revoke, AND insert audit row atomically inside one synchronous SQLite transaction.
-    const revokedCount = this.ctx.storage.transactionSync((): number => {
-      this.#bindStream(input.service);
-      const liveRows = this.#db
-        .select({ tokenId: schema.readProxyToken.tokenId })
-        .from(schema.readProxyToken)
-        .where(
-          and(
-            eq(schema.readProxyToken.subject, input.subject),
-            eq(schema.readProxyToken.service, input.service),
-            isNull(schema.readProxyToken.revokedAt),
-            gt(schema.readProxyToken.expiresAt, now)
-          )
-        )
-        .all();
-      if (liveRows.length === 0) return 0;
-      this.#db
-        .update(schema.readProxyToken)
-        .set({ revokedAt: now, revokedReason: 'caller_all' })
-        .where(
-          and(
-            eq(schema.readProxyToken.subject, input.subject),
-            eq(schema.readProxyToken.service, input.service),
-            isNull(schema.readProxyToken.revokedAt),
-            gt(schema.readProxyToken.expiresAt, now)
-          )
-        )
-        .run();
-      for (const live of liveRows) {
-        this.ctx.storage.kv.delete(feedVerifiedKey(live.tokenId));
+          .get();
+        return existing === undefined ? { kind: 'not_found' } : { kind: 'already' };
       }
-      const event = this.#buildEvent(
-        'ai.kilo.internal_read_proxy.token.revoked',
-        OCSF_CLASS.accountChange,
-        OCSF_API_ACTIVITY.delete,
-        'success',
-        { kind: 'user', id: input.subject },
-        { service: input.service, revokedCount: liveRows.length, reason: 'caller_all' },
-        now
-      );
-      this.#outbox.appendSync(event);
-      return liveRows.length;
-    });
-
-    if (revokedCount === 0) return { status: 'revoked', revokedCount: 0 };
-
+    );
+    if (outcome.kind === 'not_found') return { status: 'not_found' };
+    if (outcome.kind === 'already') return { status: 'revoked', revokedCount: 0 };
     await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
-    return { status: 'revoked', revokedCount };
+    return { status: 'revoked', revokedCount: 1 };
   }
 
   async revokeSubject(
@@ -488,19 +383,6 @@ export class TokenLedgerDO extends DurableObject<Env> {
           return { kind: 'replay' };
         }
 
-        const liveTargets = this.#db
-          .select({ tokenId: schema.readProxyToken.tokenId })
-          .from(schema.readProxyToken)
-          .where(
-            and(
-              eq(schema.readProxyToken.subject, input.subject),
-              isNull(schema.readProxyToken.revokedAt),
-              gt(schema.readProxyToken.expiresAt, now),
-              lte(schema.readProxyToken.permissionGeneration, input.maxGeneration)
-            )
-          )
-          .all();
-
         const existingFloor = this.#db
           .select({ minGeneration: schema.subjectRevocationFloor.minGeneration })
           .from(schema.subjectRevocationFloor)
@@ -516,22 +398,21 @@ export class TokenLedgerDO extends DurableObject<Env> {
           })
           .run();
 
-        if (liveTargets.length > 0) {
-          this.#db
-            .update(schema.readProxyToken)
-            .set({ revokedAt: now, revokedReason: input.reason })
-            .where(
-              and(
-                eq(schema.readProxyToken.subject, input.subject),
-                isNull(schema.readProxyToken.revokedAt),
-                gt(schema.readProxyToken.expiresAt, now),
-                lte(schema.readProxyToken.permissionGeneration, input.maxGeneration)
-              )
+        const revokedRows = this.#db
+          .update(schema.readProxyToken)
+          .set({ revokedAt: now, revokedReason: input.reason })
+          .where(
+            and(
+              eq(schema.readProxyToken.subject, input.subject),
+              isNull(schema.readProxyToken.revokedAt),
+              gt(schema.readProxyToken.expiresAt, now),
+              lte(schema.readProxyToken.permissionGeneration, input.maxGeneration)
             )
-            .run();
-          for (const target of liveTargets) {
-            this.ctx.storage.kv.delete(feedVerifiedKey(target.tokenId));
-          }
+          )
+          .returning({ tokenId: schema.readProxyToken.tokenId })
+          .all();
+        for (const revoked of revokedRows) {
+          this.ctx.storage.kv.delete(feedVerifiedKey(revoked.tokenId));
         }
         this.#db
           .insert(schema.revocationOperation)
@@ -554,14 +435,14 @@ export class TokenLedgerDO extends DurableObject<Env> {
             subject: input.subject,
             operationId: input.operationId,
             maxGeneration: input.maxGeneration,
-            revokedCount: liveTargets.length,
+            revokedCount: revokedRows.length,
             reason: input.reason,
           },
           now
         );
         this.#outbox.appendSync(event);
 
-        return { kind: 'applied', revokedCount: liveTargets.length };
+        return { kind: 'applied', revokedCount: revokedRows.length };
       }
     );
 
@@ -587,13 +468,11 @@ export class TokenLedgerDO extends DurableObject<Env> {
     nowMs?: number;
   }): Promise<InternalReadProxyManageResult> {
     const now = input.nowMs ?? Date.now();
-    return this.#denyMint(
-      this.#bindStream(input.service),
-      input.subject,
-      input.service,
-      input.reason,
-      now
-    );
+    this.ctx.storage.transactionSync(() => {
+      this.#appendDeniedMintSync(input.subject, input.service, input.reason, now);
+    });
+    await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
+    return { status: 'forbidden', reason: input.reason };
   }
 
   async listActiveTokensForRevocationSweep(input: { nowMs?: number } = {}): Promise<
@@ -720,34 +599,16 @@ export class TokenLedgerDO extends DurableObject<Env> {
     const outcome = this.ctx.storage.transactionSync(
       (): 'ok' | 'revoked' | 'revoked_coverage_gap' => {
         this.#bindStream(input.service);
-        const row = this.#db
-          .select({
-            tokenId: schema.readProxyToken.tokenId,
-            subject: schema.readProxyToken.subject,
-            permissionGeneration: schema.readProxyToken.permissionGeneration,
-            createdAt: schema.readProxyToken.createdAt,
-            expiresAt: schema.readProxyToken.expiresAt,
-            revokedAt: schema.readProxyToken.revokedAt,
-          })
-          .from(schema.readProxyToken)
-          .where(
-            and(
-              eq(schema.readProxyToken.tokenId, input.tokenId),
-              eq(schema.readProxyToken.service, input.service)
-            )
-          )
-          .get();
-        if (!row || row.revokedAt !== null || row.expiresAt <= now) return 'revoked';
-        const kvKey = feedVerifiedKey(row.tokenId);
-        const lastVerifiedAt = this.ctx.storage.kv.get<number>(kvKey) ?? row.createdAt;
-        if (
-          verifiedAt - lastVerifiedAt > MAX_FEED_COVERAGE_GAP_MS ||
-          now - lastVerifiedAt > MAX_FEED_COVERAGE_GAP_MS
-        ) {
+        const row = this.#liveTokenSync(
+          { by: 'id', tokenId: input.tokenId, service: input.service },
+          {},
+          now
+        );
+        if (row === undefined) return 'revoked';
+        if (!this.#advanceFeedWatermarkSync(row, verifiedAt, now)) {
           this.#revokeTokenFromFeedSync(row, input.service, 'coverage_gap', now);
           return 'revoked_coverage_gap';
         }
-        this.ctx.storage.kv.put(kvKey, Math.max(lastVerifiedAt, verifiedAt));
         return 'ok';
       }
     );
@@ -777,44 +638,17 @@ export class TokenLedgerDO extends DurableObject<Env> {
     let revokedForGap = false;
     const outcome = this.ctx.storage.transactionSync((): AdmitExecutionOutcome => {
       this.#bindStream(input.service);
-      const row = this.#db
-        .select()
-        .from(schema.readProxyToken)
-        .where(
-          and(
-            eq(schema.readProxyToken.tokenId, input.tokenId),
-            eq(schema.readProxyToken.service, input.service)
-          )
-        )
-        .get();
-      if (
-        row === undefined ||
-        row.subject !== input.subject ||
-        row.revokedAt !== null ||
-        row.expiresAt <= now ||
-        row.permissionGeneration !== input.verifiedPermissionGeneration
-      ) {
-        return { status: 'unauthorized' };
-      }
-      const floor = this.#db
-        .select({ minGeneration: schema.subjectRevocationFloor.minGeneration })
-        .from(schema.subjectRevocationFloor)
-        .where(eq(schema.subjectRevocationFloor.subject, row.subject))
-        .get();
-      if (floor !== undefined && row.permissionGeneration < floor.minGeneration) {
-        return { status: 'unauthorized' };
-      }
-      const kvKey = feedVerifiedKey(row.tokenId);
-      const lastVerifiedAt = this.ctx.storage.kv.get<number>(kvKey) ?? row.createdAt;
-      if (
-        verifiedAt - lastVerifiedAt > MAX_FEED_COVERAGE_GAP_MS ||
-        now - lastVerifiedAt > MAX_FEED_COVERAGE_GAP_MS
-      ) {
+      const row = this.#liveTokenSync(
+        { by: 'id', tokenId: input.tokenId, service: input.service },
+        { subject: input.subject, permissionGeneration: input.verifiedPermissionGeneration },
+        now
+      );
+      if (row === undefined) return { status: 'unauthorized' };
+      if (!this.#advanceFeedWatermarkSync(row, verifiedAt, now)) {
         this.#revokeTokenFromFeedSync(row, input.service, 'coverage_gap', now);
         revokedForGap = true;
         return { status: 'revoked_coverage_gap' };
       }
-      this.ctx.storage.kv.put(kvKey, Math.max(lastVerifiedAt, verifiedAt));
 
       const leaseKey = `inflight:${input.subject}`;
       const stored = this.ctx.storage.kv.get<Record<string, number>>(leaseKey) ?? {};
@@ -847,51 +681,40 @@ export class TokenLedgerDO extends DurableObject<Env> {
    * upstream query execution so a revocation committed while awaiting backend connect or admission
    * audit aborts execution before touching the backend.
    */
-  confirmDispatch(input: {
+  async confirmDispatch(input: {
     tokenId: string;
     subject: string;
     service: InternalReadProxyKnownService;
     leaseId: string;
     permissionGeneration: number;
     nowMs?: number;
-  }): { status: 'ok' | 'unauthorized' } {
+    /** Admission audit event committed atomically with a successful confirmation. */
+    admittedEvent?: AuditEvent;
+  }): Promise<{ status: 'ok' | 'unauthorized' }> {
     const now = input.nowMs ?? Date.now();
-    return this.ctx.storage.transactionSync((): { status: 'ok' | 'unauthorized' } => {
-      const row = this.#db
-        .select()
-        .from(schema.readProxyToken)
-        .where(
-          and(
-            eq(schema.readProxyToken.tokenId, input.tokenId),
-            eq(schema.readProxyToken.service, input.service)
-          )
-        )
-        .get();
-      if (
-        row === undefined ||
-        row.subject !== input.subject ||
-        row.revokedAt !== null ||
-        row.expiresAt <= now ||
-        row.permissionGeneration !== input.permissionGeneration
-      ) {
-        return { status: 'unauthorized' };
-      }
-      const floor = this.#db
-        .select({ minGeneration: schema.subjectRevocationFloor.minGeneration })
-        .from(schema.subjectRevocationFloor)
-        .where(eq(schema.subjectRevocationFloor.subject, row.subject))
-        .get();
-      if (floor !== undefined && row.permissionGeneration < floor.minGeneration) {
-        return { status: 'unauthorized' };
-      }
+    const outcome = this.ctx.storage.transactionSync((): { status: 'ok' | 'unauthorized' } => {
+      const row = this.#liveTokenSync(
+        { by: 'id', tokenId: input.tokenId, service: input.service },
+        { subject: input.subject, permissionGeneration: input.permissionGeneration },
+        now
+      );
+      if (row === undefined) return { status: 'unauthorized' };
       const leaseKey = `inflight:${input.subject}`;
       const stored = this.ctx.storage.kv.get<Record<string, number>>(leaseKey);
       const leaseExpiry = stored?.[input.leaseId];
       if (leaseExpiry === undefined || leaseExpiry <= now) {
         return { status: 'unauthorized' };
       }
+      if (input.admittedEvent !== undefined) {
+        this.#bindStream(input.service);
+        this.#outbox.appendSync(input.admittedEvent);
+      }
       return { status: 'ok' };
     });
+    if (outcome.status === 'ok' && input.admittedEvent !== undefined) {
+      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
+    }
+    return outcome;
   }
 
   async authenticateAndConsumeRate(input: {
@@ -902,36 +725,19 @@ export class TokenLedgerDO extends DurableObject<Env> {
     const now = input.nowMs ?? Date.now();
     let revokedForGap = false;
     const outcome = this.ctx.storage.transactionSync((): AuthenticateTokenOutcome => {
-      const row = this.#db
-        .select()
-        .from(schema.readProxyToken)
-        .where(eq(schema.readProxyToken.tokenHash, input.tokenHash))
-        .get();
-      if (
-        row === undefined ||
-        row.service !== input.service ||
-        row.revokedAt !== null ||
-        row.expiresAt <= now
-      ) {
-        return { status: 'unauthorized' };
-      }
+      const row = this.#liveTokenSync(
+        { by: 'hash', tokenHash: input.tokenHash, service: input.service },
+        {},
+        now
+      );
+      if (row === undefined) return { status: 'unauthorized' };
       const allowedBuckets = readAllowedBuckets(row);
       if (row.service === 'r2' && allowedBuckets === undefined) {
         return { status: 'unauthorized' };
       }
       // Bind before this transaction writes anything, so a mismatch commits nothing.
       this.#bindStream(input.service);
-      const floor = this.#db
-        .select({ minGeneration: schema.subjectRevocationFloor.minGeneration })
-        .from(schema.subjectRevocationFloor)
-        .where(eq(schema.subjectRevocationFloor.subject, row.subject))
-        .get();
-      if (floor !== undefined && row.permissionGeneration < floor.minGeneration) {
-        return { status: 'unauthorized' };
-      }
-      const lastVerifiedAt =
-        this.ctx.storage.kv.get<number>(feedVerifiedKey(row.tokenId)) ?? row.createdAt;
-      if (now - lastVerifiedAt > MAX_FEED_COVERAGE_GAP_MS) {
+      if (!this.#advanceFeedWatermarkSync(row, now, now, false)) {
         this.#revokeTokenFromFeedSync(row, input.service, 'coverage_gap', now);
         revokedForGap = true;
         return { status: 'unauthorized' };
@@ -1001,10 +807,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     }
   }
   override async alarm(): Promise<void> {
-    // Ledgers bound before the synchronous KV binding hold the key in the async KV API.
-    const stored =
-      this.ctx.storage.kv.get<string>(SERVICE_KEY) ??
-      (await this.ctx.storage.get<string>(SERVICE_KEY));
+    const stored = this.ctx.storage.kv.get<string>(SERVICE_KEY);
     // An unbound ledger never appended audit rows, so `db` relays nothing it should not.
     const service = InternalReadProxyKnownServiceSchema.safeParse(stored ?? 'db');
     const stream = service.success
@@ -1080,13 +883,14 @@ export class TokenLedgerDO extends DurableObject<Env> {
     }
   }
 
-  async #denyMint(
-    stream: string,
+  /** Appends a refused-mint audit event; the caller owns the surrounding transaction. */
+  #appendDeniedMintSync(
     subject: string,
     service: InternalReadProxyKnownService,
     reason: string,
     now: number
-  ): Promise<InternalReadProxyManageResult> {
+  ): void {
+    this.#bindStream(service);
     const deniedEvent = this.#buildEvent(
       'ai.kilo.internal_read_proxy.token.denied',
       OCSF_CLASS.accountChange,
@@ -1096,9 +900,83 @@ export class TokenLedgerDO extends DurableObject<Env> {
       { service, reason },
       now
     );
-    await this.#outbox.append(stream, deniedEvent);
-    await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
-    return { status: 'forbidden', reason };
+    this.#outbox.appendSync(deniedEvent);
+  }
+
+  /**
+   * Reads the row named by `lookup` and returns it only when the token is live for this call:
+   * service matches, not revoked, not expired, expectation fields match, and not below the
+   * subject revocation floor. Read-only; callers bind the stream and write after this passes.
+   */
+  #liveTokenSync(
+    lookup:
+      | { by: 'id'; tokenId: string; service: InternalReadProxyKnownService }
+      | { by: 'hash'; tokenHash: string; service: InternalReadProxyKnownService },
+    expected: { subject?: string; permissionGeneration?: number },
+    now: number
+  ): TokenRow | undefined {
+    const row =
+      lookup.by === 'hash'
+        ? this.#db
+            .select()
+            .from(schema.readProxyToken)
+            .where(eq(schema.readProxyToken.tokenHash, lookup.tokenHash))
+            .get()
+        : this.#db
+            .select()
+            .from(schema.readProxyToken)
+            .where(
+              and(
+                eq(schema.readProxyToken.tokenId, lookup.tokenId),
+                eq(schema.readProxyToken.service, lookup.service)
+              )
+            )
+            .get();
+    if (
+      row === undefined ||
+      row.service !== lookup.service ||
+      row.revokedAt !== null ||
+      row.expiresAt <= now ||
+      (expected.subject !== undefined && row.subject !== expected.subject) ||
+      (expected.permissionGeneration !== undefined &&
+        row.permissionGeneration !== expected.permissionGeneration)
+    ) {
+      return undefined;
+    }
+    const floor = this.#db
+      .select({ minGeneration: schema.subjectRevocationFloor.minGeneration })
+      .from(schema.subjectRevocationFloor)
+      .where(eq(schema.subjectRevocationFloor.subject, row.subject))
+      .get();
+    if (floor !== undefined && row.permissionGeneration < floor.minGeneration) {
+      return undefined;
+    }
+    return row;
+  }
+
+  /**
+   * Advances the feed coverage watermark for a live token. Returns false when the gap since the
+   * last verified check exceeds the coverage bound, leaving revocation to the caller. Callers
+   * that run before feed verification pass `write: false` to only test the gap.
+   */
+  #advanceFeedWatermarkSync(
+    row: { tokenId: string; createdAt: number },
+    verifiedAt: number,
+    now: number,
+    write = true
+  ): boolean {
+    const kvKey = feedVerifiedKey(row.tokenId);
+    const lastVerifiedAt = this.ctx.storage.kv.get<number>(kvKey) ?? row.createdAt;
+    if (
+      verifiedAt - lastVerifiedAt > MAX_FEED_COVERAGE_GAP_MS ||
+      now - lastVerifiedAt > MAX_FEED_COVERAGE_GAP_MS
+    ) {
+      return false;
+    }
+    if (write) {
+      this.ctx.storage.kv.put(kvKey, Math.max(lastVerifiedAt, verifiedAt));
+    }
+    return true;
   }
 
   /**

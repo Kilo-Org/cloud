@@ -27,10 +27,12 @@ tokens.
 For yourself or an agent running on this machine, save the token with `0600` permissions:
 
 ```sh
-node scripts/kilo-read.mjs login --service <service>
+node scripts/kilo-read.mjs login [--service <service>]
 ```
 
-`login` prompts without echo (or reads from stdin) and writes `~/.config/kilo-read/token-<service>`
+`login` auto-detects the service from the pasted token's `kilo_irp_<service>_...` prefix
+(`--service <service>` is optional; when given, it must match the token prefix). `login` prompts
+without echo (or reads from stdin) and writes `~/.config/kilo-read/token-<service>`
 (`$XDG_CONFIG_HOME/kilo-read/token-<service>`, or `token-<service>.local` for loopback origins).
 
 Alternatively, export the service environment variable (see table below; local loopback origins use

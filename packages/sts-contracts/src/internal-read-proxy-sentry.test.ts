@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   InternalReadProxySentryResultSchema,
+  isAllowedSentryQuery,
   SentryEventsGetRequestSchema,
   SentryIssuesEventsRequestSchema,
   SentryIssuesGetRequestSchema,
@@ -39,6 +40,27 @@ describe('Sentry request contracts', () => {
         project,
         eventId,
       });
+    }
+  });
+
+  it('preserves quoted-term opening, closing adjacency, and unclosed-quote rules', () => {
+    for (const query of [
+      '"hello world"',
+      'level:"error level"',
+      '(level:"error")',
+      'level:"error" is:unhandled',
+    ]) {
+      expect(isAllowedSentryQuery(query)).toBe(true);
+    }
+    for (const query of [
+      'level:"error',
+      '"hello world',
+      'level:"error"extra',
+      '"hello"extra',
+      'level:er"ror"',
+      'level:"er\\ror"',
+    ]) {
+      expect(isAllowedSentryQuery(query)).toBe(false);
     }
   });
 

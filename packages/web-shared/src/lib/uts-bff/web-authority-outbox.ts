@@ -342,44 +342,58 @@ const readProxyRevokedInTx = new WeakMap<object, Set<string>>();
 export async function revokeInternalReadProxyForSubjects(
   tx: DrizzleTransaction,
   subjects: readonly string[],
-  reason: 'account_blocked' | 'account_deleted' | 'permission_revoked'
-): Promise<void> {
-  if (subjects.length === 0) return;
+  reason: 'account_blocked' | 'account_deleted' | 'permission_revoked' | 'admin_demoted',
+  options?: { unconditional?: boolean }
+): Promise<Array<{ userId: string; generation: number; operationId: string }>> {
+  if (subjects.length === 0) return [];
   const existing = readProxyRevokedInTx.get(tx);
   const pending = existing ? subjects.filter(s => !existing.has(s)) : [...subjects];
-  if (pending.length === 0) return;
+  if (pending.length === 0) return [];
   const bumped = await tx
     .update(kilocode_users)
     .set({
       internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
     })
     .where(
-      and(
-        inArray(kilocode_users.id, pending),
-        or(
-          eq(kilocode_users.can_use_internal_read_proxy, true),
-          gt(kilocode_users.internal_read_proxy_generation, 1)
-        )
-      )
+      options?.unconditional
+        ? inArray(kilocode_users.id, pending)
+        : and(
+            inArray(kilocode_users.id, pending),
+            or(
+              eq(kilocode_users.can_use_internal_read_proxy, true),
+              gt(kilocode_users.internal_read_proxy_generation, 1)
+            )
+          )
     )
     .returning({
       id: kilocode_users.id,
       generation: kilocode_users.internal_read_proxy_generation,
     });
+  const result: Array<{ userId: string; generation: number; operationId: string }> = [];
   if (bumped.length > 0) {
-    await tx.insert(internal_read_proxy_revocations).values(
-      bumped.map(row => ({
-        user_id: row.id,
-        target_generation: row.generation,
-        reason,
-      }))
-    );
+    const inserted = await tx
+      .insert(internal_read_proxy_revocations)
+      .values(
+        bumped.map(row => ({
+          user_id: row.id,
+          target_generation: row.generation,
+          reason,
+        }))
+      )
+      .returning({ id: internal_read_proxy_revocations.id });
+    for (const [index, row] of bumped.entries()) {
+      const operation = inserted[index];
+      if (operation) {
+        result.push({ userId: row.id, generation: row.generation, operationId: operation.id });
+      }
+    }
   }
   const seen = existing ?? new Set<string>();
   if (!existing) readProxyRevokedInTx.set(tx, seen);
   for (const subject of pending) {
     seen.add(subject);
   }
+  return result;
 }
 
 /**

@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import type { BundleResult, MintRequest, MintResult } from '@kilocode/sts-contracts';
+import { env } from 'cloudflare:test';
+import { describe, expect, it, vi } from 'vitest';
+import { fetchWebEligibility } from '../../src/auth';
+import type { Env, ProxyConfig } from '../../src/env';
 import {
+  UPSTREAM_UNAVAILABLE,
   mapUpstreamStatus,
   readBoundedBody,
   readBoundedResponse,
+  readRequiredProxySecret,
   redactLiteralPreview,
   redactSensitive,
   redactSensitiveDeep,
@@ -271,5 +277,119 @@ describe('mapUpstreamStatus', () => {
     expect(redactSensitive(repeatedScheme)).toBe(repeatedScheme);
     expect(redactSensitive(repeatedColonSlash)).toBe(repeatedColonSlash);
     expect(Date.now() - start).toBeLessThan(1_000);
+  });
+});
+
+function bundleWith(secret: string | null): BundleResult {
+  return {
+    status: 'ok',
+    workload: 'internal-read-proxy',
+    environment: 'development',
+    etag: '"0123456789abcdef"',
+    stale: false,
+    fetchedAt: new Date().toISOString(),
+    secrets:
+      secret === null ? {} : { IRP_AXIOM_QUERY_TOKEN: { value: secret, version: 1 } },
+    missing: secret === null ? ['IRP_AXIOM_QUERY_TOKEN'] : [],
+  };
+}
+
+describe('readRequiredProxySecret', () => {
+  it('returns the value, not_configured, and unavailable for present, missing, and failing bundles', async () => {
+    const withBundle = (getBundle: () => Promise<BundleResult>): Env => ({
+      ...env,
+      STS: {
+        mintTokens: vi.fn(async () => {
+          throw new Error('no mint expected');
+        }),
+        getBundle,
+      },
+    });
+    expect(
+      await readRequiredProxySecret(withBundle(async () => bundleWith('axiom-secret')), 'IRP_AXIOM_QUERY_TOKEN')
+    ).toEqual({ ok: true, value: 'axiom-secret' });
+    expect(
+      await readRequiredProxySecret(withBundle(async () => bundleWith(null)), 'IRP_AXIOM_QUERY_TOKEN')
+    ).toEqual({ ok: false, refusal: { status: 'not_configured' } });
+    expect(
+      await readRequiredProxySecret(
+        withBundle(async () => {
+          throw new Error('bundle transport down');
+        }),
+        'IRP_AXIOM_QUERY_TOKEN'
+      )
+    ).toEqual({ ok: false, refusal: UPSTREAM_UNAVAILABLE });
+  });
+});
+
+describe('fetchWebEligibility', () => {
+  const config: ProxyConfig = {
+    environment: 'development',
+    doJurisdiction: 'eu',
+    stsIssuer: 'https://sts.test',
+    webOrigin: 'https://web.test',
+  };
+  const waitUntil = (_promise: Promise<unknown>): void => undefined;
+
+  it('caches the STS token across reads through readStsToken', async () => {
+    const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'eligibility-token',
+        jti: 'jti-eligibility',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    const testEnv: Env = {
+      ...env,
+      STS: {
+        mintTokens,
+        getBundle: vi.fn(async () => {
+          throw new Error('no bundle expected');
+        }),
+      },
+    };
+    const webFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ status: 'eligible', permissionGeneration: 1 })
+    );
+    expect(await fetchWebEligibility(testEnv, config, 'subject-1', waitUntil, webFetch)).toEqual({
+      ok: true,
+      response: { status: 'eligible', permissionGeneration: 1 },
+    });
+    expect(await fetchWebEligibility(testEnv, config, 'subject-1', waitUntil, webFetch)).toEqual({
+      ok: true,
+      response: { status: 'eligible', permissionGeneration: 1 },
+    });
+    expect(mintTokens).toHaveBeenCalledTimes(1);
+    expect(webFetch).toHaveBeenCalledTimes(2);
+    const [, init] = webFetch.mock.calls[0] ?? [];
+    expect(init?.headers).toMatchObject({ authorization: 'Bearer eligibility-token' });
+  });
+
+  it('fails closed with retryAfterSeconds 30 when the STS binding or signal is missing', async () => {
+    const webFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ status: 'eligible', permissionGeneration: 1 })
+    );
+    expect(
+      await fetchWebEligibility({ ...env, STS: undefined }, config, 'subject-1', waitUntil, webFetch)
+    ).toEqual({ ok: false, retryAfterSeconds: 30 });
+    const mintTokens = vi.fn(async () => {
+      throw new Error('aborted signal must not mint');
+    });
+    expect(
+      await fetchWebEligibility(
+        { ...env, STS: { mintTokens, getBundle: vi.fn(async () => bundleWith(null)) } },
+        config,
+        'subject-1',
+        waitUntil,
+        webFetch,
+        AbortSignal.abort()
+      )
+    ).toEqual({ ok: false, retryAfterSeconds: 30 });
+    expect(mintTokens).not.toHaveBeenCalled();
+    expect(webFetch).not.toHaveBeenCalled();
   });
 });

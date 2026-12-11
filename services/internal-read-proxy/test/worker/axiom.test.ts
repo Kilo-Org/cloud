@@ -14,7 +14,7 @@ import {
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { auditShardStub, readConfig, type Env } from '../../src/env';
+import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
@@ -95,15 +95,25 @@ async function postApl(body: unknown, fetchImpl: typeof fetch, hasSecret = true)
 async function auditEvents(tokenId: string): Promise<AuditEvent[]> {
   const config = readConfig(env);
   const events: AuditEvent[] = [];
-  for (const shard of [0, 1, 2, 3] as const) {
-    const rows = await runInDurableObject(auditShardStub(env, config, shard), (_instance, state) =>
-      state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event').toArray()
+  // Admitted events commit in the ledger outbox; executed/failed events stay in the audit shards.
+  const sources = [
+    tokenLedgerStub(env, config, 'axiom'),
+    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, config, shard)),
+  ];
+  for (const source of sources) {
+    const rows = await runInDurableObject(source, (_instance, state) =>
+      state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+        .toArray()
     );
     for (const row of rows) {
       const event = AuditEventSchema.parse(JSON.parse(row.event));
-      if (event.data.attributes.tokenId === tokenId) events.push(event);
+      if (event.data.attributes.tokenId === tokenId && event.type.includes('.query.')) {
+        events.push(event);
+      }
     }
   }
+  events.sort((a, b) => a.time.localeCompare(b.time));
   return events;
 }
 

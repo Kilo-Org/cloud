@@ -706,6 +706,11 @@ const WORKSPACE_ARTIFACT_ORPHAN_SWEEP_BATCH = 100;
 const CREDENTIAL_HASH_KEY = 'wrapper_credential_hash';
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
 const OWNER_KEY = 'control_plane_owner';
+/**
+ * Upper bound on cached per-session Session DO subtype support. A sandbox
+ * serves a bounded set of chats, and each entry is one boolean.
+ */
+const ASSISTANT_OUTCOME_SUBTYPE_SUPPORT_LIMIT = 32;
 /** Durable workspace Stop epoch/at, shared by every route on this sandbox. */
 const COMPUTE_ADMISSION_CHECK_KEY = 'workspace_compute_admission_check';
 const COMPUTE_ADMISSION_INTERVAL_MS = 60_000;
@@ -1453,8 +1458,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
   private provider: ProviderAdapter;
   private providerPin: StoredProviderPin | null = null;
-  /** Cached Session DO support for the outcome's native subtype; undefined until probed. */
-  private assistantOutcomeSubtypeSupported: boolean | undefined;
+  /**
+   * Definitive Session DO support for the outcome's native subtype, per session:
+   * one sandbox serves many sessions, and their Session DOs can run different
+   * versions during a deploy. A failed probe is not cached.
+   */
+  private readonly assistantOutcomeSubtypeSupport = new Map<string, boolean>();
   private readonly egressIdentities = createEgressIdentityCache();
   private createInFlight = false;
   /**
@@ -6570,32 +6579,52 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   /**
-   * One probe per Sandbox DO lifetime: the Session DO class is part of the same
-   * Worker release, so support cannot change while this sandbox lives. A missing
-   * method or a failed probe reads as unsupported and strips the field.
+   * Session DO support for this outcome's native subtype. A definitive answer
+   * (method missing, answered false or true) is cached per session; a timeout,
+   * a thrown probe or a missing owner/peer is not cached, so the next subtype
+   * outcome probes again. Every negative answer strips the field and emits the
+   * coverage event for that session.
    */
   private async sessionSupportsAssistantOutcomeSubtype(sessionId: string): Promise<boolean> {
-    if (this.assistantOutcomeSubtypeSupported !== undefined)
-      return this.assistantOutcomeSubtypeSupported;
-    let reason: 'method_missing' | 'unsupported' | 'probe_failed' = 'probe_failed';
+    const cached = this.assistantOutcomeSubtypeSupport.get(sessionId);
+    if (cached !== undefined) return cached;
+    let result: boolean | undefined;
+    let reason: 'method_missing' | 'unsupported' | 'probe_failed' | 'owner_unavailable' =
+      'probe_failed';
     try {
       const ownerId = await this.requireOwner();
       const peer = ownerId === null ? null : this.sessionPeerFor(ownerId, sessionId);
-      if (peer?.supportsAssistantOutcomeSubtype === undefined) {
+      if (peer === null) {
+        reason = 'owner_unavailable';
+      } else if (peer.supportsAssistantOutcomeSubtype === undefined) {
+        result = false;
         reason = 'method_missing';
-        this.assistantOutcomeSubtypeSupported = false;
       } else {
-        this.assistantOutcomeSubtypeSupported = await withTimeout(
+        result = await withTimeout(
           peer.supportsAssistantOutcomeSubtype(),
           1_000,
           'Assistant outcome subtype probe timed out'
         );
-        if (!this.assistantOutcomeSubtypeSupported) reason = 'unsupported';
+        if (!result) reason = 'unsupported';
       }
     } catch {
-      this.assistantOutcomeSubtypeSupported = false;
+      result = undefined;
     }
-    if (!this.assistantOutcomeSubtypeSupported) {
+    if (result === undefined) {
+      logControlDiagnostic(
+        'assistant_outcome_subtype_unavailable',
+        { sessionId, reason, result: 'dropped' },
+        'warn'
+      );
+      return false;
+    }
+    this.assistantOutcomeSubtypeSupport.delete(sessionId);
+    this.assistantOutcomeSubtypeSupport.set(sessionId, result);
+    if (this.assistantOutcomeSubtypeSupport.size > ASSISTANT_OUTCOME_SUBTYPE_SUPPORT_LIMIT) {
+      const oldest = this.assistantOutcomeSubtypeSupport.keys().next().value;
+      if (oldest !== undefined) this.assistantOutcomeSubtypeSupport.delete(oldest);
+    }
+    if (!result) {
       // Coverage loss is observable: settlement still succeeds, but operators
       // can tell a lost diagnostic apart from a day with no unknown failures.
       logControlDiagnostic(
@@ -6604,7 +6633,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         'warn'
       );
     }
-    return this.assistantOutcomeSubtypeSupported;
+    return result;
   }
 
   /**

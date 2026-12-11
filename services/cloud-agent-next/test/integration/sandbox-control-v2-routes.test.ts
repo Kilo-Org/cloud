@@ -648,6 +648,76 @@ describe('SandboxControlV2 routes and forwarding', () => {
     wrapper.close();
   });
 
+  it('keeps the Session DO support cache per session', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    await runInDurableObject(stub, instance => {
+      instance.sessionPeerFor = (_owner, sessionId) => ({
+        ...peer.forSession(sessionId),
+        supportsAssistantOutcomeSubtype: async () => sessionId === SESSION,
+      });
+    });
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    for (const sessionId of [SESSION, SESSION_NEXT]) {
+      wrapper.send({
+        type: 'session.outcome',
+        sessionId,
+        status: 'failed',
+        reason: 'Assistant request failed',
+        assistantReason: 'unknown',
+        assistantUnknownSubtype: 'provider.future-error',
+        lastMessageId: outcomeMessageId,
+      });
+    }
+    await waitFor(() => expect(peer.outcomes).toHaveLength(2));
+    expect(peer.outcomes.find(outcome => outcome.sessionId === SESSION)).toMatchObject({
+      assistantUnknownSubtype: 'provider.future-error',
+    });
+    expect(peer.outcomes.find(outcome => outcome.sessionId === SESSION_NEXT)).not.toHaveProperty(
+      'assistantUnknownSubtype'
+    );
+    wrapper.close();
+  });
+
+  it('probes again after a failed Session DO probe instead of caching it', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    let calls = 0;
+    await runInDurableObject(stub, instance => {
+      instance.sessionPeerFor = (_owner, sessionId) => ({
+        ...peer.forSession(sessionId),
+        supportsAssistantOutcomeSubtype: async () => {
+          calls += 1;
+          if (calls === 1) throw new Error('probe unavailable');
+          return true;
+        },
+      });
+    });
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      wrapper.send({
+        type: 'session.outcome',
+        sessionId: SESSION,
+        status: 'failed',
+        reason: 'Assistant request failed',
+        assistantReason: 'unknown',
+        assistantUnknownSubtype: 'provider.future-error',
+        lastMessageId: outcomeMessageId,
+      });
+    }
+    await waitFor(() => expect(peer.outcomes).toHaveLength(2));
+    expect(peer.outcomes[0]).not.toHaveProperty('assistantUnknownSubtype');
+    expect(peer.outcomes[1]).toMatchObject({
+      assistantUnknownSubtype: 'provider.future-error',
+    });
+    expect(calls).toBe(2);
+    wrapper.close();
+  });
+
   it('bounds flood retention while heartbeat, reconnect, alarm and physical stop bypass a held peer', async () => {
     const provider = createFakeProvider();
     const { stub, peer } = await setup(provider);

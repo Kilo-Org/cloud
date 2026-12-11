@@ -158,6 +158,29 @@ describe('assistant-unknown settlement diagnostic', () => {
     });
   }, 20_000);
 
+  it('falls back to the report anchor for the initial role', async () => {
+    using logs = vi.spyOn(console, 'log');
+    // A hosted workspace sibling queues its first prompt without metadata.initialMessage.
+    const { sessionId, stub } = await setup();
+    await stub.send(prompt(M1));
+
+    await stub.onOutcome({
+      sessionId,
+      status: 'failed',
+      reason: 'Assistant request failed',
+      assistantReason: 'unknown',
+      assistantUnknownSubtype: 'aborted',
+      lastMessageId: M1,
+    });
+
+    await waitFor(() => expect(diagnosticRecords(logs)).toHaveLength(1));
+    expect(diagnosticRecords(logs)[0]).toMatchObject({
+      subtype: 'aborted',
+      role: 'initial',
+      affectedTurns: 1,
+    });
+  }, 20_000);
+
   it('records the code-review origin and a follow-up role', async () => {
     using logs = vi.spyOn(console, 'log');
     const { sessionId, stub } = await setup({

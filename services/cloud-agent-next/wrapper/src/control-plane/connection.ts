@@ -222,10 +222,15 @@ export function createControlPlaneConnection(
 
   type Phase = ControlPlaneConnectionPhase;
   type OutboxEntry = {
-    frame: ControlPlaneWrapperFrame;
     serialized: string;
     bytes: number;
     kind: OutboxKind;
+    /**
+     * Only an outcome that carries the native subtype keeps its frame: the
+     * receiving connection decides whether the field survives the replay.
+     * Every other entry keeps only the serialized string.
+     */
+    outcome?: Extract<ControlPlaneWrapperFrame, { type: 'session.outcome' }>;
   };
 
   let phase: Phase = 'idle';
@@ -296,7 +301,11 @@ export function createControlPlaneConnection(
         if (removed.kind === 'event') droppedEvents += 1;
       }
     }
-    outbox.push({ frame, serialized, bytes, kind });
+    const outcome =
+      frame.type === 'session.outcome' && frame.assistantUnknownSubtype !== undefined
+        ? frame
+        : undefined;
+    outbox.push({ serialized, bytes, kind, ...(outcome === undefined ? {} : { outcome }) });
     outboxBytes += bytes;
   }
 
@@ -345,11 +354,9 @@ export function createControlPlaneConnection(
       const entry = outbox[0];
       if (!entry) break;
       const serialized =
-        assistantOutcomeSubtypeSupported ||
-        entry.frame.type !== 'session.outcome' ||
-        entry.frame.assistantUnknownSubtype === undefined
+        entry.outcome === undefined || assistantOutcomeSubtypeSupported
           ? entry.serialized
-          : serializeForCapability(entry.frame);
+          : serializeForCapability(entry.outcome);
       if (!write(target, serialized)) return false;
       outbox.shift();
       outboxBytes -= entry.bytes;

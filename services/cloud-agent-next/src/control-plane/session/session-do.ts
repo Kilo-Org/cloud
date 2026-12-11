@@ -7239,7 +7239,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (facts?.assistantReason !== 'unknown' || subtype === undefined) return;
     const failed = changed.filter(message => message.state === 'failed');
     if (failed.length === 0) return;
-    const initialMessageId = this.metadata?.initialMessage?.id;
+    // Hosted workspace sibling chats can queue their first prompt without
+    // `metadata.initialMessage`; the persisted report anchor names the first
+    // queued message then, so the initial/follow-up role stays correct.
+    const initialMessageId =
+      this.metadata?.initialMessage?.id ?? readReportAnchor(this.ctx.storage)?.initialMessageId;
     const initialTurns = failed.filter(message => message.messageId === initialMessageId).length;
     const role =
       initialTurns === failed.length ? 'initial' : initialTurns === 0 ? 'follow_up' : 'mixed';

@@ -287,8 +287,6 @@ function createHarness(
     runCondense?: TurnManagerDeps['runCondense'];
     runAutoCommit?: TurnManagerDeps['runAutoCommit'];
     flushArtifacts?: () => void;
-    /** Defaults to true; false models a Worker that predates the capability. */
-    supportsAssistantOutcomeSubtype?: boolean;
     materializeAttachments?: (
       message: { prompt?: string; parts?: unknown[] },
       deps?: { signal?: AbortSignal }
@@ -332,7 +330,6 @@ function createHarness(
     log: message => logs.push(message),
     onDiagnostic: (event, fields) => diagnostics.push({ event, fields }),
     onNativeDiagnostic: (event, fields) => nativeDiagnostics.push({ event, fields }),
-    supportsAssistantOutcomeSubtype: () => options.supportsAssistantOutcomeSubtype ?? true,
     ...(options.flushArtifacts === undefined ? {} : { flushArtifacts: options.flushArtifacts }),
     now: () => clock,
     scheduler,
@@ -4336,26 +4333,6 @@ describe('GitHub review publication recovery', () => {
         lastMessageId: 'm1',
       },
     ]);
-  });
-
-  it('keeps the legacy outcome shape when the Worker did not echo the capability', async () => {
-    const h = createHarness({ supportsAssistantOutcomeSubtype: false });
-    h.registerRoute(routeSpec());
-    h.manager.submit(SESSION_ID, promptPayload('m1'));
-    await settle();
-    h.manager.observeKiloEvent(
-      kiloEvent('session.turn.close', {
-        sessionID: KILO_SESSION,
-        reason: 'error',
-        error: nativeTurnError({ type: 'tool.input-incomplete', message: 'Request failed' }),
-      })
-    );
-    await settle();
-    const frames = outcomeFrames(h.frames);
-    expect(frames).toMatchObject([
-      { status: 'failed', assistantReason: 'unknown', lastMessageId: 'm1' },
-    ]);
-    expect(frames[0]).not.toHaveProperty('assistantUnknownSubtype');
   });
 
   it.each(['none', 'older message update', 'older text delta'] as const)(

@@ -622,7 +622,6 @@ async function main(
       log: logToFile,
       onDiagnostic: diagnostics.onDiagnostic,
       onNativeDiagnostic: projector,
-      supportsAssistantOutcomeSubtype: () => connection.supportsAssistantOutcomeSubtype(),
       flushArtifacts: () => {
         const sync = artifactSyncRef.current;
         if (sync === undefined) return;

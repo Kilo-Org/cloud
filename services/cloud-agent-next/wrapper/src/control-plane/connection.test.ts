@@ -508,41 +508,80 @@ describe('acknowledged heartbeat', () => {
     );
   });
 
-  it('drops the buffered outcome subtype when the reconnect lacks the echo', async () => {
-    await withTestSocket(async (connection, socket) => {
-      socket.receive({
-        type: 'welcome',
-        protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
-        assistantOutcomeSubtype: true,
+  it.each([false, true])(
+    'serializes the buffered outcome subtype for the reconnected echo: %s',
+    async supported => {
+      await withTestSocket(async (connection, socket) => {
+        socket.receive({
+          type: 'welcome',
+          protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+          assistantOutcomeSubtype: true,
+        });
+        await waitFor(() => connection.snapshot().phase === 'connected');
+        expect(connection.supportsAssistantOutcomeSubtype()).toBe(true);
+
+        socket.failSendAt = socket.sendCalls + 1;
+        connection.send({
+          type: 'session.outcome',
+          sessionId: 'workspace_buffered',
+          status: 'failed',
+          reason: 'Assistant request failed',
+          assistantReason: 'unknown',
+          assistantUnknownSubtype: 'provider.future-error',
+          lastMessageId: 'm1',
+        });
+
+        await waitFor(() => TestSocket.instances.length === 2);
+        const next = TestSocket.instances[1];
+        if (!next) throw new Error('Missing reconnect socket');
+        next.onopen?.();
+        await waitFor(() => next.frames.some(frame => frame.type === 'hello'));
+        next.receive({
+          type: 'welcome',
+          protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+          ...(supported ? { assistantOutcomeSubtype: true } : {}),
+        });
+
+        await waitFor(() => next.frames.some(frame => frame.type === 'session.outcome'));
+        const replayed = next.frames.find(frame => frame.type === 'session.outcome');
+        expect(replayed).toMatchObject({ assistantReason: 'unknown' });
+        if (supported)
+          expect(replayed).toMatchObject({ assistantUnknownSubtype: 'provider.future-error' });
+        else expect(replayed).not.toHaveProperty('assistantUnknownSubtype');
+        expect(connection.supportsAssistantOutcomeSubtype()).toBe(supported);
       });
-      await waitFor(() => connection.snapshot().phase === 'connected');
-      expect(connection.supportsAssistantOutcomeSubtype()).toBe(true);
+    }
+  );
 
-      socket.failSendAt = socket.sendCalls + 1;
-      connection.send({
-        type: 'session.outcome',
-        sessionId: 'workspace_buffered',
-        status: 'failed',
-        reason: 'Assistant request failed',
-        assistantReason: 'unknown',
-        assistantUnknownSubtype: 'provider.future-error',
-        lastMessageId: 'm1',
+  it.each([false, true])(
+    'serializes the outcome subtype on a direct send only with the echo: %s',
+    supported => {
+      withControlledConnection(({ connection }) => {
+        connection.start();
+        const socket = TestSocket.instances[0];
+        socket.onopen?.();
+        socket.receive({
+          type: 'welcome',
+          protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+          ...(supported ? { assistantOutcomeSubtype: true } : {}),
+        });
+        connection.send({
+          type: 'session.outcome',
+          sessionId: 'workspace_direct',
+          status: 'failed',
+          reason: 'Assistant request failed',
+          assistantReason: 'unknown',
+          assistantUnknownSubtype: 'provider.future-error',
+          lastMessageId: 'm1',
+        });
+        const sent = socket.frames.at(-1);
+        expect(sent).toMatchObject({ type: 'session.outcome', assistantReason: 'unknown' });
+        if (supported)
+          expect(sent).toMatchObject({ assistantUnknownSubtype: 'provider.future-error' });
+        else expect(sent).not.toHaveProperty('assistantUnknownSubtype');
       });
-
-      await waitFor(() => TestSocket.instances.length === 2);
-      const next = TestSocket.instances[1];
-      if (!next) throw new Error('Missing reconnect socket');
-      next.onopen?.();
-      await waitFor(() => next.frames.some(frame => frame.type === 'hello'));
-      next.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
-
-      await waitFor(() => next.frames.some(frame => frame.type === 'session.outcome'));
-      const replayed = next.frames.find(frame => frame.type === 'session.outcome');
-      expect(replayed).toMatchObject({ assistantReason: 'unknown' });
-      expect(replayed).not.toHaveProperty('assistantUnknownSubtype');
-      expect(connection.supportsAssistantOutcomeSubtype()).toBe(false);
-    });
-  });
+    }
+  );
 
   it.each([false, true])(
     'sends snapshot-only busy state only after capability confirmation: %s',

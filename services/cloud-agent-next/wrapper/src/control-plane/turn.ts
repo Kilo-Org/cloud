@@ -132,12 +132,6 @@ export type TurnManagerDeps = {
   onNativeDiagnostic?: ControlDiagnosticReporter;
   /** Starts a bounded artifact flush when a turn reaches an outcome. */
   flushArtifacts?: () => void;
-  /**
-   * Whether the connected Worker echoed the `assistantOutcomeSubtype` capability.
-   * Absent or false keeps the legacy outcome shape, so an older Worker's strict
-   * parser never drops settlement.
-   */
-  supportsAssistantOutcomeSubtype?: () => boolean;
   now?: () => number;
   scheduler?: TurnScheduler;
   materializeAttachments?: typeof materializeMessageAttachments;
@@ -516,11 +510,6 @@ export function createTurnManager(deps: TurnManagerDeps) {
     // received prompt to have been dispatched, and dispatch order is receipt
     // order.
     const lastMessageId = lastReceivedMessageId(turn);
-    const assistantUnknownSubtype =
-      facts?.assistantUnknownSubtype !== undefined &&
-      deps.supportsAssistantOutcomeSubtype?.() === true
-        ? facts.assistantUnknownSubtype
-        : undefined;
     deps.emit({
       type: 'session.outcome',
       sessionId: turn.route.sessionId,
@@ -530,7 +519,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
       ...(facts?.providerOwnership === undefined
         ? {}
         : { providerOwnership: facts.providerOwnership }),
-      ...(assistantUnknownSubtype === undefined ? {} : { assistantUnknownSubtype }),
+      // The connection decides whether the receiving socket gets the subtype;
+      // a disconnected turn keeps it so a supporting Worker receives it after
+      // the reconnect.
+      ...(facts?.assistantUnknownSubtype === undefined
+        ? {}
+        : { assistantUnknownSubtype: facts.assistantUnknownSubtype }),
       lastMessageId,
       ...(status === 'completed' && turn.gateResult !== undefined
         ? { gateResult: turn.gateResult }

@@ -1235,10 +1235,9 @@ origin-derived default; snapshots use its owner, so capture and restore do not w
 - Diagnostic capability: a wrapper that can report the bounded native subtype of an unattributed
   assistant failure advertises `assistantOutcomeSubtype: true` in `hello`. The DO echoes it in
   `welcome`, and the wrapper adds the field to `session.outcome` only after the echo. The Sandbox
-  DO probes the Session DO (`supportsAssistantOutcomeSubtype`) and forwards the field only when
-  the Session DO answers; otherwise it strips the field, so an older strict Session DO still
-  settles the turn. A failed or timed-out probe, or a Session DO without the method, emits
-  `assistant_outcome_subtype_unavailable` with the reason and `result: dropped`, so lost
+  DO probes the Session DO per session and caches only a definitive answer; a failed probe strips
+  the field for that outcome and probes again on the next subtype outcome. A negative answer
+  emits `assistant_outcome_subtype_unavailable` with the reason and `result: dropped`, so lost
   diagnostic coverage is visible. The fallback ladder carries the capability in the full hello
   only, and its first retry keeps `sandboxV1` and the process inventory: a rollback to an older
   Worker accepts the wrapper and settles without the diagnostic. The capability never changes a

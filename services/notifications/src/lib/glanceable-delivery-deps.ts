@@ -39,6 +39,20 @@ const WIDGET_GRANT_STATUS_CHUNK = 200;
 export const GLANCEABLE_SNAPSHOT_READ_TIMEOUT_MS = 10_000;
 
 /**
+ * One countable record for a read that produced no body: our own deadline, a body
+ * that was not JSON, or a transport failure. Carries no request or response content.
+ */
+function logSnapshotReadFailure(signal: AbortSignal, error: unknown): void {
+  console.warn('Glanceable snapshot read failed', {
+    reason: signal.aborted
+      ? 'timeout'
+      : error instanceof SyntaxError
+        ? 'invalid_json'
+        : 'transport',
+  });
+}
+
+/**
  * One target per installation token. A grant-bound row outranks a legacy row,
  * and among grant-bound rows the newest `updated_at` wins, so a replaced
  * grant's row is never delivered.
@@ -174,6 +188,9 @@ export function glanceableDeliveryDeps(
         return null;
       }
 
+      // One deadline covers the request and its body: a body read that outlives it
+      // is the same failed read, not an invalid snapshot.
+      const signal = AbortSignal.timeout(GLANCEABLE_SNAPSHOT_READ_TIMEOUT_MS);
       let response: Response;
       try {
         response = await fetch(`${baseUrl}/api/internal/glanceable-agents-snapshot`, {
@@ -187,15 +204,13 @@ export function glanceableDeliveryDeps(
           // A redirect would carry the credential to wherever it points; a 3xx is a failed read
           // below (not `ok`, not a 403), so the cards stay.
           redirect: 'manual',
-          signal: AbortSignal.timeout(GLANCEABLE_SNAPSHOT_READ_TIMEOUT_MS),
+          signal,
         });
       } catch (error) {
         // An unclosed read is a failed read, like a 5xx: keep the cards and let
         // the next status change refresh them. Without the bound the caller's
         // post-response budget expired first and cancelled the whole refresh.
-        console.warn('Glanceable snapshot route request failed', {
-          error: error instanceof Error ? error.name : 'unknown',
-        });
+        logSnapshotReadFailure(signal, error);
         return null;
       }
       if (!response.ok) {
@@ -212,7 +227,13 @@ export function glanceableDeliveryDeps(
         console.warn('Glanceable snapshot route returned a non-JSON response');
         return null;
       }
-      const raw: unknown = await response.json().catch(() => null);
+      let raw: unknown;
+      try {
+        raw = await response.json();
+      } catch (error) {
+        logSnapshotReadFailure(signal, error);
+        return null;
+      }
       const body = typeof raw === 'object' && raw !== null ? raw : {};
       const parsed = pushDataSchema.safeParse({ type: 'active_agents_glanceable', ...body });
       if (!parsed.success || parsed.data.type !== 'active_agents_glanceable') {

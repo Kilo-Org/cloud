@@ -57,7 +57,7 @@ const lifetime = () => ({ waitUntil: vi.fn() });
  */
 async function snapshot(
   vars: Record<string, unknown>,
-  answer: () => Promise<Response> = async () => new Response(null, { status: 503 })
+  answer: (init: RequestInit) => Promise<Response> = async () => new Response(null, { status: 503 })
 ) {
   const requests: Array<{ url: string; headers: Headers; signal: AbortSignal | null }> = [];
   vi.stubGlobal(
@@ -68,7 +68,7 @@ async function snapshot(
         headers: new Headers(init.headers),
         signal: init.signal ?? null,
       });
-      return answer();
+      return answer(init);
     })
   );
   const env = {
@@ -259,22 +259,54 @@ describe('the glanceable snapshot credential', () => {
     expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe('manual');
   });
 
-  it('bounds the read so the caller keeps its post-response budget', async () => {
-    const { requests } = await snapshot({});
+  it('abandons a pending read at the deadline', async () => {
+    let requestedMs = -1;
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      requestedMs = ms;
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('deadline', 'TimeoutError')), 20);
+      return controller.signal;
+    });
 
-    expect(requests).toHaveLength(1);
-    expect(requests[0]?.signal).toBeInstanceOf(AbortSignal);
-    expect(requests[0]?.signal?.aborted).toBe(false);
+    const { result, warn } = await snapshot(
+      {},
+      init =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init.signal;
+          if (signal === null || signal === undefined) {
+            throw new Error('the read must carry an abort signal');
+          }
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        })
+    );
+
+    expect(requestedMs).toBe(10_000);
+    expect(result).toBeNull();
+    expect(warn).toHaveBeenCalledWith('Glanceable snapshot read failed', { reason: 'timeout' });
   });
 
-  it('treats a read that outlives the bound as a failed read', async () => {
+  it('reports a transport failure with the same countable event', async () => {
     const { result, warn } = await snapshot({}, async () => {
-      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      throw new TypeError('connection lost');
     });
 
     expect(result).toBeNull();
-    expect(warn).toHaveBeenCalledWith('Glanceable snapshot route request failed', {
-      error: 'TimeoutError',
+    expect(warn).toHaveBeenCalledWith('Glanceable snapshot read failed', { reason: 'transport' });
+  });
+
+  it('keeps a malformed body separate from the deadline', async () => {
+    const { result, warn } = await snapshot(
+      {},
+      async () =>
+        new Response('not json', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+    );
+
+    expect(result).toBeNull();
+    expect(warn).toHaveBeenCalledWith('Glanceable snapshot read failed', {
+      reason: 'invalid_json',
     });
   });
 });

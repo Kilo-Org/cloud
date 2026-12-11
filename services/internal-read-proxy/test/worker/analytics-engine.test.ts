@@ -45,12 +45,19 @@ function sts(token: string | null): NonNullable<Env['STS']> {
   };
 }
 
+let subjectSeq = 0;
+function nextSubject(): string {
+  subjectSeq += 1;
+  return `admin-ae-${subjectSeq}`;
+}
+
 async function post(
   path: string,
   body: unknown,
   fetchImpl: typeof fetch,
   token?: string,
-  secret = sts(UPSTREAM_TOKEN)
+  secret = sts(UPSTREAM_TOKEN),
+  subject = 'admin-ae'
 ) {
   const ctx = createExecutionContext();
   const response = await handleRequest(
@@ -65,31 +72,35 @@ async function post(
     }),
     { ...env, STS: secret },
     ctx,
-    { authDeps: () => fakeAuthDeps(), fetch: fetchImpl }
+    { authDeps: () => fakeAuthDeps({}, subject), fetch: fetchImpl }
   );
   await waitOnExecutionContext(ctx);
   return response;
 }
 
-async function mintToken(fetchImpl: typeof fetch) {
+async function mintToken(fetchImpl: typeof fetch, subject = nextSubject()) {
   const response = await post(
     INTERNAL_READ_PROXY_PATHS.tokensMint,
     { service: 'analytics-engine', name: 'Analytics Engine test', permissionGeneration: 1 },
-    fetchImpl
+    fetchImpl,
+    undefined,
+    undefined,
+    subject
   );
   const result = InternalReadProxyManageResultSchema.parse(await response.json());
   if (result.status !== 'minted') throw new Error(`expected a token; got ${result.status}`);
-  return result;
+  return { ...result, subject };
 }
 
 async function query(body: unknown, fetchImpl: typeof fetch, secret?: NonNullable<Env['STS']>) {
-  const { token, summary } = await mintToken(fetchImpl);
+  const { token, summary, subject } = await mintToken(fetchImpl);
   const response = await post(
     INTERNAL_READ_PROXY_PATHS.analyticsEngineSql,
     body,
     fetchImpl,
     token,
-    secret
+    secret,
+    subject
   );
   const text = await response.text();
   return {
@@ -112,7 +123,10 @@ describe('Analytics Engine data plane', () => {
           { name: 'score', type: 'Int64' },
           { name: 'note', type: 'String' },
         ],
-        data: [{ note: `${credential} from ${ip}`, score: 9 }, { score: 10, note: 'omitted' }],
+        data: [
+          { note: `${credential} from ${ip}`, score: 9 },
+          { score: 10, note: 'omitted' },
+        ],
         rows: 2,
       })
     );
@@ -151,15 +165,21 @@ describe('Analytics Engine data plane', () => {
       const entries = await runInDurableObject(
         auditShardStub(env, config, shard),
         (_instance, state) =>
-          state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq').toArray()
+          state.storage.sql
+            .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+            .toArray()
       );
       for (const { event } of entries) {
         const parsed = AuditEventSchema.parse(JSON.parse(event));
         if (parsed.data.attributes.tokenId === result.tokenId) events.push(parsed);
       }
     }
-    const admitted = events.find(event => event.type === 'ai.kilo.internal_read_proxy.query.admitted');
-    const executed = events.find(event => event.type === 'ai.kilo.internal_read_proxy.query.executed');
+    const admitted = events.find(
+      event => event.type === 'ai.kilo.internal_read_proxy.query.admitted'
+    );
+    const executed = events.find(
+      event => event.type === 'ai.kilo.internal_read_proxy.query.executed'
+    );
     const attributes = {
       service: 'analytics-engine',
       operation: 'sql',
@@ -258,11 +278,12 @@ describe('Analytics Engine data plane', () => {
   });
 
   it('does not disclose upstream errors or redirects', async () => {
-    const fetchImpl = vi.fn<typeof fetch>(async () =>
-      new Response('private backend details', {
-        status: 302,
-        headers: { location: 'https://redirect.example.test' },
-      })
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response('private backend details', {
+          status: 302,
+          headers: { location: 'https://redirect.example.test' },
+        })
     );
     const result = await query({ sql: VALID_SQL }, fetchImpl);
     expect(result.status).toBe(503);
@@ -272,16 +293,17 @@ describe('Analytics Engine data plane', () => {
 
   it('cancels a streamed upstream response beyond 2 MiB', async () => {
     const cancel = vi.fn();
-    const fetchImpl = vi.fn<typeof fetch>(async () =>
-      new Response(
-        new ReadableStream({
-          start(controller) {
-            controller.enqueue(new Uint8Array(MAX_BYTES));
-            controller.enqueue(new Uint8Array(1));
-          },
-          cancel,
-        })
-      )
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array(MAX_BYTES));
+              controller.enqueue(new Uint8Array(1));
+            },
+            cancel,
+          })
+        )
     );
     const result = await query({ sql: VALID_SQL }, fetchImpl);
     expect(result.status).toBe(413);

@@ -120,7 +120,9 @@ async function executeQuery(
     if (bytesOut > MAX_RESPONSE_BYTES) return failure({ status: 'response_too_large' });
     return { result, bytesOut };
   } catch {
-    return failure(signal.aborted || Date.now() >= deadlineMs ? { status: 'timeout' } : UNAVAILABLE);
+    return failure(
+      signal.aborted || Date.now() >= deadlineMs ? { status: 'timeout' } : UNAVAILABLE
+    );
   }
 }
 

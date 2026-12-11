@@ -13,9 +13,7 @@ export function isAllowedAeDataset(value: unknown): value is Dataset {
   return typeof value === 'string' && Object.hasOwn(ALLOWED_DATASETS, value);
 }
 
-type Token =
-  | { kind: 'word' | 'identifier' | 'punctuation'; text: string }
-  | { kind: 'literal' };
+type Token = { kind: 'word' | 'identifier' | 'punctuation'; text: string } | { kind: 'literal' };
 
 function quotedEnd(sql: string, start: number, quote: string): number | undefined {
   for (let i = start + 1; i < sql.length; i++) {
@@ -33,7 +31,7 @@ function lex(sql: string): { tokens: Token[]; previewSql: string } | null {
   const tokens: Token[] = [];
   const previewParts: string[] = [];
   let previewStart = 0;
-  for (let i = 0; i < sql.length; ) {
+  for (let i = 0; i < sql.length;) {
     const char = sql.charAt(i);
     if (' \t\r\n'.includes(char)) {
       i++;
@@ -46,9 +44,7 @@ function lex(sql: string): { tokens: Token[]; previewSql: string } | null {
       const end = quotedEnd(sql, i, char);
       if (end === undefined) return null;
       tokens.push(
-        char === "'"
-          ? { kind: 'literal' }
-          : { kind: 'identifier', text: sql.slice(i + 1, end - 1) }
+        char === "'" ? { kind: 'literal' } : { kind: 'identifier', text: sql.slice(i + 1, end - 1) }
       );
       previewParts.push(sql.slice(previewStart, i), '?');
       previewStart = end;

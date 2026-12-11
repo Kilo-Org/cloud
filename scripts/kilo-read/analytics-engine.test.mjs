@@ -10,7 +10,10 @@ const TOKEN = ['kilo', 'irp', 'analytics-engine', 'A'.repeat(43)].join('_');
 const ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const RESULT = {
   status: 'ok',
-  columns: [{ name: 'n', type: 'UInt64' }, { name: 'note', type: 'String' }],
+  columns: [
+    { name: 'n', type: 'UInt64' },
+    { name: 'note', type: 'String' },
+  ],
   rows: [[3, '=unsafe']],
   rowCount: 1,
   truncated: false,
@@ -50,7 +53,10 @@ test('ae uses its saved token and the shared safe CSV and table formatters', asy
   t.after(() => rmSync(configDir, { recursive: true, force: true }));
   setEnv(t, TOKEN_ENV, undefined);
   setEnv(t, 'XDG_CONFIG_HOME', configDir);
-  assert.equal(basename(saveToken(TOKEN, { service: 'analytics-engine' })), 'token-analytics-engine');
+  assert.equal(
+    basename(saveToken(TOKEN, { service: 'analytics-engine' })),
+    'token-analytics-engine'
+  );
   const fetchImpl = async (_url, init) => {
     assert.equal(init.headers.authorization, `Bearer ${TOKEN}`);
     assert.deepEqual(JSON.parse(init.body), { sql: 'SHOW TABLES' });

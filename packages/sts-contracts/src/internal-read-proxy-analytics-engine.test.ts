@@ -50,8 +50,8 @@ describe('Analytics Engine SQL contracts', () => {
     expect(InternalReadProxyAeSqlResultSchema.safeParse({ ...result, rowCount: -1 }).success).toBe(
       false
     );
-    expect(InternalReadProxyAeSqlResultSchema.safeParse({ ...result, durationMs: 0.1 }).success).toBe(
-      false
-    );
+    expect(
+      InternalReadProxyAeSqlResultSchema.safeParse({ ...result, durationMs: 0.1 }).success
+    ).toBe(false);
   });
 });

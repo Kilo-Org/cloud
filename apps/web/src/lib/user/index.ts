@@ -108,6 +108,7 @@ import {
   agent_environment_profiles,
   cloud_agent_sandbox_allocation_settings,
   cloud_agent_environments,
+  cloud_agent_environment_secret_reads,
   cloud_agent_environment_setup_runs,
   security_findings,
   security_finding_notifications,
@@ -1547,6 +1548,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  *   grants, agent_configs, webhook_events, webhook_events_v2,
  *   code_indexing_*, source_embeddings,
  *   cloud_agent_webhook_triggers, agent_environment_profiles, cloud_agent_environments,
+ *   cloud_agent_environment_secret_reads (markers owned by the user),
  *   cloud_agent_environment_setup_runs (user-owned runs are deleted; runs the
  *   deleted user created for an organization are retained with `requirements`
  *   cleared and `created_by_user_id` kept),
@@ -1967,6 +1969,15 @@ export async function anonymizeCloudUserData(
   await tx
     .delete(cloud_agent_environments)
     .where(eq(cloud_agent_environments.owned_by_user_id, userId));
+  // The marker has no FK to the environment row and is pruned only by a later session start.
+  await tx
+    .delete(cloud_agent_environment_secret_reads)
+    .where(
+      and(
+        eq(cloud_agent_environment_secret_reads.owner_type, 'user'),
+        eq(cloud_agent_environment_secret_reads.owner_id, userId)
+      )
+    );
 
   const authorizedOAuthIntegrationIds = tx
     .select({ id: platform_oauth_credentials.platform_integration_id })

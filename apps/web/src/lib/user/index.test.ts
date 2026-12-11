@@ -113,6 +113,7 @@ import {
   agent_environment_profile_skills,
   cloud_agent_sandbox_allocation_settings,
   cloud_agent_environments,
+  cloud_agent_environment_secret_reads,
   cloud_agent_environment_setup_runs,
   environmentSetupRunDataSchema,
   deleted_user_email_tombstones,
@@ -505,6 +506,7 @@ describe('User', () => {
     await db.delete(agent_environment_profile_mcp_servers);
     await db.delete(cloud_agent_webhook_triggers);
     await db.delete(cloud_agent_environment_setup_runs);
+    await db.delete(cloud_agent_environment_secret_reads);
     await db.delete(cloud_agent_environments);
     await db.delete(agent_environment_profiles);
     await db.delete(github_branch_pull_requests);
@@ -7949,6 +7951,40 @@ describe('User', () => {
         .from(cloud_agent_environments)
         .where(eq(cloud_agent_environments.owned_by_user_id, user.id));
       expect(deletedUserEnvironments).toHaveLength(0);
+    });
+
+    it('deletes secret-read markers owned by the user without touching another owner', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      const environmentId = randomUUID();
+      const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
+      await db.insert(cloud_agent_environment_secret_reads).values([
+        {
+          environment_id: environmentId,
+          owner_type: 'user',
+          owner_id: user.id,
+          expires_at: expiresAt,
+        },
+        {
+          environment_id: environmentId,
+          owner_type: 'user',
+          owner_id: otherUser.id,
+          expires_at: expiresAt,
+        },
+      ]);
+
+      await softDeleteUser(user.id);
+
+      const remaining = await db
+        .select()
+        .from(cloud_agent_environment_secret_reads)
+        .where(eq(cloud_agent_environment_secret_reads.owner_id, otherUser.id));
+      expect(remaining).toHaveLength(1);
+      const deleted = await db
+        .select()
+        .from(cloud_agent_environment_secret_reads)
+        .where(eq(cloud_agent_environment_secret_reads.owner_id, user.id));
+      expect(deleted).toHaveLength(0);
     });
 
     it('deletes user-owned setup runs and clears requirements on organization runs the user created', async () => {

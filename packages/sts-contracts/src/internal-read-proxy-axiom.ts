@@ -40,6 +40,7 @@ const AxiomAplSuccessSchema = z.strictObject({
   rowCount: z.number().int().nonnegative().max(INTERNAL_READ_PROXY_MAX_RESULT_ROWS),
   truncated: z.boolean(),
   isPartial: z.boolean(),
+  isEstimate: z.boolean(),
   durationMs: z.number().int().nonnegative(),
 });
 export const InternalReadProxyAxiomAplResultSchema = z

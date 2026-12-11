@@ -57,6 +57,7 @@ export const AXIOM_COMMANDS = {
         process.stderr.write(`(truncated at ${body.rowCount} rows; ${body.durationMs}ms)\n`);
       }
       if (body.isPartial) process.stderr.write('(Axiom returned partial results)\n');
+      if (body.isEstimate) process.stderr.write('(Axiom returned estimated results)\n');
     },
   },
 };

@@ -15,6 +15,7 @@ const RESULT = {
   rowCount: 1,
   truncated: false,
   isPartial: false,
+  isEstimate: false,
   durationMs: 1,
 };
 
@@ -106,6 +107,25 @@ test('apl accepts the seven-day preset and renders a table', async t => {
     }
   );
   assert.match(output, /message.*\n-+\nhello, "there"\n/);
+});
+
+test('apl reports estimates on stderr without changing CSV output', async t => {
+  isolateTokens(t, TOKEN);
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  let output = '';
+  await main(
+    ['apl', APL, '--csv'],
+    async () => Response.json({ ...RESULT, isEstimate: true }),
+    {
+      write: text => {
+        output += text;
+      },
+    }
+  );
+  assert.equal(output, 'message\n"hello, ""there"""\n');
+  assert.deepEqual(stderr.mock.calls.map(call => call.arguments[0]), [
+    '(Axiom returned estimated results)\n',
+  ]);
 });
 
 test('apl refuses ambiguous ranges, invalid limits, and another service before sending a request', async t => {

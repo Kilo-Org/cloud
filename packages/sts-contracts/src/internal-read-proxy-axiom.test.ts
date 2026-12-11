@@ -44,6 +44,7 @@ describe('Axiom APL result contract', () => {
     rowCount: 1,
     truncated: false,
     isPartial: true,
+    isEstimate: true,
     durationMs: 5,
   };
 
@@ -52,6 +53,12 @@ describe('Axiom APL result contract', () => {
     expect(InternalReadProxyAxiomAplResultSchema.parse({ status: 'not_configured' })).toEqual({
       status: 'not_configured',
     });
+  });
+
+  it('refuses non-boolean estimate metadata', () => {
+    expect(
+      InternalReadProxyAxiomAplResultSchema.safeParse({ ...result, isEstimate: 'true' }).success
+    ).toBe(false);
   });
 
   it('refuses inconsistent row counts and widths', () => {

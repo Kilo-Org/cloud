@@ -5,7 +5,13 @@ import {
 
 type Dataset = (typeof INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS)[number];
 type Token = { kind: 'string' | 'syntax'; text: string };
-type GuardedApl = { status: 'ok'; apl: string; target: Dataset; preview: string };
+type GuardedApl = {
+  status: 'ok';
+  apl: string;
+  target: Dataset;
+  datasets: Dataset[];
+  preview: string;
+};
 
 const CREDENTIAL_PREFIX = /kilo_irp_|xaat-|xapt-|sntry[su]_|postgres(?:ql)?:\/\//i;
 const SOURCE_FUNCTIONS = {
@@ -76,7 +82,8 @@ function lex(apl: string): { tokens: Token[]; source: string; preview: string } 
 // A source is either a literal allowed dataset or a nested pipeline that starts from one.
 // Only these operator positions can introduce a source. Other stages accept scalar arguments,
 // not tabular expressions, stored invocations, or additional statements.
-function parsePipeline(tokens: Token[]): Dataset | null {
+function parsePipeline(tokens: Token[]): { target: Dataset; datasets: Dataset[] } | null {
+  const datasets = new Set<Dataset>();
   let i = 0;
   const peek = (offset = 0) => tokens[i + offset]?.text;
   const take = (token: string) => {
@@ -95,7 +102,10 @@ function parsePipeline(tokens: Token[]): Dataset | null {
     } else {
       i += 1;
     }
-    return INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS.find(allowed => allowed === name) ?? null;
+    const allowed = INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS.find(candidate => candidate === name);
+    if (allowed === undefined) return null;
+    datasets.add(allowed);
+    return allowed;
   }
 
   function membership(): boolean {
@@ -158,7 +168,7 @@ function parsePipeline(tokens: Token[]): Dataset | null {
     while (take('|')) {
       const stage = peek()?.toLowerCase();
       i += 1;
-      if (stage === 'union' || stage === 'join' || stage === 'lookup') {
+      if (stage === 'union' || stage === 'join') {
         while (
           peek(1) === '=' &&
           (peek() === 'kind' || (stage === 'union' && peek() === 'withsource'))
@@ -185,8 +195,8 @@ function parsePipeline(tokens: Token[]): Dataset | null {
     return primary;
   }
 
-  const primary = pipeline(0);
-  return i === tokens.length ? primary : null;
+  const target = pipeline(0);
+  return target !== null && i === tokens.length ? { target, datasets: [...datasets].sort() } : null;
 }
 
 export function guardApl(apl: string, maxRows: number): GuardedApl | InternalReadProxyServiceError {
@@ -207,8 +217,8 @@ export function guardApl(apl: string, maxRows: number): GuardedApl | InternalRea
   ) {
     return { status: 'invalid_request', message: 'dataset wildcards are not allowed' };
   }
-  const target = lexed && parsePipeline(lexed.tokens);
-  if (lexed === null || target === null) {
+  const sources = lexed && parsePipeline(lexed.tokens);
+  if (lexed === null || sources === null) {
     return {
       status: 'invalid_request',
       message: 'APL must be one pipeline over explicitly allowed datasets and supported operators',
@@ -217,7 +227,7 @@ export function guardApl(apl: string, maxRows: number): GuardedApl | InternalRea
   return {
     status: 'ok',
     apl: `${lexed.source}\n| take ${maxRows + 1}`,
-    target,
+    ...sources,
     preview: lexed.preview,
   };
 }

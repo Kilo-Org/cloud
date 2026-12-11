@@ -166,6 +166,7 @@ beforeEach(() => {
       expires_at: '2099-12-31T00:00:00.000Z',
       ...init,
     });
+    return true;
   });
   jest.mocked(readBrowserContinuation).mockImplementation(async receipt => pending.get(receipt));
   jest
@@ -283,6 +284,36 @@ test('flag-on sign-out retires a verified unscoped NextAuth session with or with
   expect(unavailable.headers.getSetCookie()).toEqual([]);
   expect(getUserFromAuth).not.toHaveBeenCalled();
   expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+});
+
+test('a browser holding only the bare UTS session cookie can sign out through its own handle', async () => {
+  const bare = '__Host-kilo-web-session=bare-handle';
+  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({ kind: 'unbound' });
+  jest.mocked(getUserFromAuth).mockResolvedValueOnce({
+    user: oldUser,
+    browserSessionFamily: 'uts',
+    authFailedResponse: null,
+  } as never);
+  jest.mocked(endBrowserSession).mockResolvedValueOnce({
+    kind: 'ended',
+    setCookies: ['__Host-kilo-web-session=; Path=/; Max-Age=0'],
+    othersEnded: true,
+  });
+
+  const response = await call({ action: 'prepare', revokeAllBrowsers: false }, bare);
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ status: 'ended' });
+  expect(response.headers.getSetCookie()).toEqual(['__Host-kilo-web-session=; Path=/; Max-Age=0']);
+  expect(endBrowserSession).toHaveBeenCalledWith(expect.anything(), bare, true, 'this');
+  expect(storeBrowserContinuation).not.toHaveBeenCalled();
+});
+
+test('a generation that already holds its live sign-out receipts refuses another prepare', async () => {
+  jest.mocked(storeBrowserContinuation).mockResolvedValueOnce(false);
+  const response = await call({ action: 'prepare', revokeAllBrowsers: false });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({ status: 'fresh_action_required' });
 });
 
 test('an unconfirmed initial-binding rollback keeps the pepper and every cookie for a retry', async () => {

@@ -13,7 +13,10 @@ import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-pr
  */
 export function hasVerifiedPrimaryAddress(
   primaryEmail: string,
-  providers: readonly Pick<typeof user_auth_provider.$inferSelect, 'provider' | 'email'>[]
+  providers: readonly Pick<
+    typeof user_auth_provider.$inferSelect,
+    'provider' | 'email' | 'hosted_domain'
+  >[]
 ): boolean {
   const primary = getDeliveredEmailAddress(primaryEmail);
   return providers.some(provider => verifiedProviderEmail(provider) === primary);

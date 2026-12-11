@@ -25,7 +25,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { webAuthorityTransportConfig } from './web-authority-transport';
 import { webAccountCopyEnabled } from './account-import-config';
 import { markUtsAccountCopy } from './account-import-marker';
-import { invalidatesWebAccountCopy } from './web-authority-events';
+import { invalidatesWebAccountCopy, webAuthorityHoldEnabled } from './web-authority-events';
 import { createUtsImportReadiness } from './account-import-readiness';
 import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';
 import {
@@ -75,10 +75,6 @@ const leaseIsCurrent = gt(uts_web_authority_intents.due_at, sql<string>`clock_ti
  * drain discards such stragglers, so one must not hold the foreground writer back either.
  */
 const activeOutboxRow = sql`(${uts_web_authority_outbox.stream} <> 'organization' AND ${uts_web_authority_outbox.kind} NOT IN ('membership', 'sso-organization'))`;
-
-export function webAuthorityHoldEnabled() {
-  return webAuthorityEnabled() && process.env.UTS_WEB_AUTHORITY_HOLD === 'on';
-}
 
 function subjectVersion(subject: string) {
   return and(
@@ -155,24 +151,36 @@ export function createWebAuthorityHoldTransport({
         body: payload,
         attempts: 1,
       });
-      return result.state === 'done';
+      // UTS applied a removal that left the account in credential recovery: the effect landed,
+      // and resending it can only repeat that answer.
+      return (
+        result.state === 'done' ||
+        (result.state === 'dead' && result.reason === 'credential_recovery_required')
+      );
     },
   };
 }
 
+/**
+ * Sends the prepare. `not_sent` means it never left Web: readiness refused or could not be
+ * evaluated, so UTS holds nothing for this intent and the reservation may be released.
+ */
 async function prepareHold(
   transport: WebAuthorityHoldTransport,
   requireReadiness: boolean,
   request: AuthorityHoldPrepare
-): Promise<AuthorityHoldAnswer | null> {
+): Promise<AuthorityHoldAnswer | null | 'not_sent'> {
   const signal = AbortSignal.timeout(45_000);
-  const send = async <T>(call: (deadline: AbortSignal) => Promise<T>) =>
-    requireReadiness
-      ? ((await withWebAuthorityReadiness(signal, call, {
-          intentId: request.intent_id,
-        })) ?? null)
-      : call(signal);
-  return send(deadline => transport.command('prepare', request, deadline));
+  const call = (deadline: AbortSignal) => transport.command('prepare', request, deadline);
+  if (!requireReadiness) return call(signal);
+  try {
+    // `guarded` never answers undefined, so undefined means the prepare was never sent.
+    const answer = await withWebAuthorityReadiness(signal, call, { intentId: request.intent_id });
+    return answer === undefined ? 'not_sent' : answer;
+  } catch {
+    // The configured transport answers every failure as null, so a throw precedes the send.
+    return 'not_sent';
+  }
 }
 
 function configuredTransport() {
@@ -322,15 +330,19 @@ export async function runHeldWebAuthorityMutation<Result>(
       })
     : await prepareHold(transport, !suppliedTransport, request);
   if (
-    !batchDigest &&
-    prepared?.outcome === 'refused' &&
-    (prepared.error === 'heartbeat_stale' || prepared.error === 'version_conflict')
+    prepared === 'not_sent' ||
+    (!batchDigest &&
+      prepared?.outcome === 'refused' &&
+      (prepared.error === 'heartbeat_stale' ||
+        prepared.error === 'version_conflict' ||
+        prepared.error === 'intent_conflict'))
   ) {
     await db
       .delete(uts_web_authority_intents)
       .where(and(owns, leaseIsCurrent, eq(uts_web_authority_intents.phase, 'reserved')));
   }
   if (
+    prepared === 'not_sent' ||
     prepared?.outcome !== 'prepared' ||
     prepared.intent_id !== request.intent_id ||
     prepared.applied_count !== 0 ||

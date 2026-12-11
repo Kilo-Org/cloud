@@ -163,7 +163,7 @@ export function hasUtsSessionCookie(header: string | null): boolean {
 /** The generation-addressed authority cookie the callback publishes beside the session cookie. */
 export const SCOPED_AUTHORITY_COOKIE_PREFIX = 'kilo-web-authority-';
 
-const SCOPED_AUTHORITY_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-authority-/i;
+const SCOPED_AUTHORITY_PAIR = /^\s*(__Host-)?kilo-web-authority-/i;
 
 function cookieNamePrefix(environment: UtsEnvironment): string {
   return `${environment === 'development' ? '' : '__Host-'}${SCOPED_AUTHORITY_COOKIE_PREFIX}`;
@@ -172,10 +172,19 @@ function cookieNamePrefix(environment: UtsEnvironment): string {
 /**
  * Whether the request carries any scoped authority cookie, whichever deployment serves it. The
  * authority reader uses this before it knows which environment's setup applies; the serving
- * check below narrows it to this deployment's exact name.
+ * check below narrows it to this deployment's exact name. A Vercel deployment serves HTTPS,
+ * where only a `__Host-` cookie is this origin's own: a sibling subdomain can plant the bare name.
  */
-export function hasScopedBrowserAuthorityCookie(header: string | null): boolean {
-  return header !== null && SCOPED_AUTHORITY_MARKER.test(header);
+export function hasScopedBrowserAuthorityCookie(
+  header: string | null,
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
+  if (header === null) return false;
+  const bareAllowed = runtime.VERCEL === undefined;
+  return header.split(';').some(pair => {
+    const match = SCOPED_AUTHORITY_PAIR.exec(pair);
+    return match !== null && (bareAllowed || match[1] !== undefined);
+  });
 }
 
 /**

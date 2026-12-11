@@ -287,6 +287,43 @@ it('takes a LinkedIn method to the mailbox step until LinkedIn is approved, and 
   expect(providers).toEqual([{ provider: 'email' }, { provider: 'linkedin' }]);
 });
 
+it('refuses an email sign-in for an account with an active deletion request', async () => {
+  const fixture = await seed('google');
+  await db.insert(user_deletion_requests).values({
+    id: randomUUID(),
+    user_id: fixture.id,
+    status: UserDeletionRequestStatus.Pending,
+    target_email: fixture.email,
+    target_email_hmac: await hmacDeletionEmail(normalizeDeletionEmail(fixture.email)),
+    cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+  });
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
+    outcome: 'refused',
+  });
+  expect(mockSend).not.toHaveBeenCalled();
+  const providers = await db
+    .select({ provider: user_auth_provider.provider })
+    .from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(providers).toEqual([{ provider: 'google' }]);
+});
+
+it('refuses an exact provider sign-in for an account with an active deletion request', async () => {
+  const fixture = await seed('google');
+  await db.insert(user_deletion_requests).values({
+    id: randomUUID(),
+    user_id: fixture.id,
+    status: UserDeletionRequestStatus.Pending,
+    target_email: fixture.email,
+    target_email_hmac: await hmacDeletionEmail(normalizeDeletionEmail(fixture.email)),
+    cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+  });
+  expect(await (await call({ provider: 'google', subject: fixture.subject })).json()).toEqual({
+    outcome: 'refused',
+  });
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
 it('does not enroll an unconfirmed primary, even when the proof address matches it exactly', async () => {
   const fixture = await seed('linkedin');
   await db

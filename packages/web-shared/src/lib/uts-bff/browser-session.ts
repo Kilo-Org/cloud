@@ -34,6 +34,7 @@ import {
   type BrowserSessionCookieNames,
   type RequestSessionMintSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { MAX_RETIRED_HANDLES } from '@kilocode/web-shared/lib/uts-bff/web-browser-retirement';
 import {
   createKiloWebClient,
   type AccountTokenTarget,
@@ -420,7 +421,8 @@ export function decodeBrowserSessionCookie(value: string): SessionCookie | null 
 /**
  * The request's session cookies. `none`: no cookie of that name. `invalid`: one malformed value,
  * or more than one value, which is ambiguous; neither names a session. `one`: a well-formed cookie.
- * `handles` lists every well-formed handle, for ending them all.
+ * `handles` lists the distinct well-formed handles, for ending them all, at most as many as one
+ * retirement receipt carries: a header can repeat the cookie without bound.
  */
 type RequestSessionCookies =
   | { status: 'none' }
@@ -438,7 +440,9 @@ function requestSessionCookies(
   if (decoded.length === 1 && only) return { status: 'one', cookie: only };
   return {
     status: 'invalid',
-    handles: decoded.flatMap(value => (value === null ? [] : [value.handle])),
+    handles: [
+      ...new Set(decoded.flatMap(value => (value === null ? [] : [value.handle]))),
+    ].slice(0, MAX_RETIRED_HANDLES),
   };
 }
 
@@ -794,6 +798,7 @@ export async function completeBrowserSignIn(
         kind: 'failed',
         reason: 'account_refused',
         code: 'reauth_not_confirmed',
+        userId: reauthSubject,
         returnPath: transaction.return_to,
         setCookies: [clearTransaction],
       };
@@ -807,10 +812,19 @@ export async function completeBrowserSignIn(
   }
   const { handle, session } = exchange.value;
   if (subject !== undefined && session.subject !== subject) {
+    // The fresh session belongs to another account than the one re-authenticating; it ends at once.
+    const ended = await setup.client.endSession(handle);
+    if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
+      return retry(
+        'session_end_unavailable',
+        ended.kind === 'retryable' ? ended.retryAfterSeconds : null
+      );
+    }
     return {
       kind: 'failed',
       reason: 'account_refused',
       code: 'reauth_not_confirmed',
+      userId: subject,
       returnPath: transaction.return_to,
       setCookies: [clearTransaction],
     };
@@ -859,6 +873,7 @@ export async function completeBrowserSignIn(
       kind: 'failed',
       reason: 'exchange_failed',
       code: 'session_expired',
+      userId: admission.userId,
       setCookies: [clearTransaction],
     };
   }

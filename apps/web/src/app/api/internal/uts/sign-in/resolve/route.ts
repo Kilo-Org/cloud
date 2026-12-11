@@ -179,6 +179,10 @@ async function enrollMailbox(
       hasPendingDeletionRequest(owner)
     )
       return refused;
+    // An enqueued deletion request sets no column on the user row; only the fence sees it.
+    const fence = await deletionFenceVerdict({ email: owner.email, userId: id, executor: tx });
+    if (fence === 'unavailable') return retry;
+    if (fence === 'active') return refused;
     // One read of the authority row answers its deletion, unconfirmed-mailbox and hold state; the
     // hold answers only a new method, after the existing-method exemption below.
     const version = await tx.query.uts_web_authority_versions.findFirst({
@@ -609,6 +613,13 @@ async function persistLiveMailboxProof(
       .for('update');
     if (!account || isBlockedAccount(account) || hasPendingDeletionRequest(account))
       return 'refused';
+    const deletion = await deletionFenceVerdict({
+      email: account.email,
+      userId: accountId,
+      executor: tx,
+    });
+    if (deletion === 'unavailable') return 'retry';
+    if (deletion === 'active') return 'refused';
     const fence = await mailboxWriteFence(tx, accountId);
     if (fence !== null) return fence;
     if (getDeliveredEmailAddress(account.email) !== mailbox) return 'skipped';

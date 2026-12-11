@@ -349,6 +349,25 @@ test.each(['signed_in', 'failed'] as const)('issuer %s audit carries outcome onl
   );
 });
 
+test('a failed callback audit records the platform-observed source address', async () => {
+  jest.mocked(completeBrowserSignIn).mockResolvedValueOnce({
+    kind: 'failed',
+    reason: 'account_refused',
+    code: 'account_blocked',
+    setCookies: [],
+  });
+  await GET(
+    new NextRequest(
+      `https://app.example.test/api/auth/uts/callback?${new URLSearchParams({ code, state })}`,
+      { headers: { 'x-vercel-forwarded-for': '198.51.100.7' } }
+    )
+  );
+  expect(recordAuthEvent).toHaveBeenCalledWith(
+    { route: '/api/auth/uts/callback', ip: '198.51.100.7' },
+    expect.objectContaining({ outcome: 'failure', failureReason: 'account_blocked' })
+  );
+});
+
 const realRecordAuthEvent =
   jest.requireActual<typeof AuthAuditModule>('@/lib/auth/auth-audit').recordAuthEvent;
 

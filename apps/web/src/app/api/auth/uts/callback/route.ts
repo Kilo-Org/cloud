@@ -7,7 +7,7 @@ import {
   completeBrowserSignIn,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { runAfterResponse } from '@/lib/after-response';
-import { recordAuthEvent } from '@/lib/auth/auth-audit';
+import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
@@ -111,7 +111,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     reason: 'browser_authority_unavailable',
   }));
   const claim = reservation;
-  const audit = { route: ROUTE, ip: null };
+  const audit = authAuditRequestFromHeaders(request.headers, ROUTE);
 
   switch (outcome.kind) {
     case 'signed_in': {

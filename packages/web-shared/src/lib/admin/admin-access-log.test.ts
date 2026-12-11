@@ -66,6 +66,19 @@ describe('clientIpFromHeaders', () => {
       )
     ).toBe('203.0.113.7');
   });
+
+  test('on Vercel never records the client-settable x-forwarded-for', () => {
+    const onVercel = { VERCEL: '1' };
+    expect(
+      clientIpFromHeaders(new Headers({ 'x-forwarded-for': '203.0.113.7' }), onVercel)
+    ).toBeNull();
+    expect(
+      clientIpFromHeaders(
+        new Headers({ 'x-vercel-forwarded-for': '198.51.100.5', 'x-forwarded-for': '203.0.113.7' }),
+        onVercel
+      )
+    ).toBe('198.51.100.5');
+  });
 });
 
 describe('authViaTokenFromHeaders', () => {

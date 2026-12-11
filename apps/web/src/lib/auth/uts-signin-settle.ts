@@ -24,6 +24,7 @@ import {
   type WebMirrorSnapshotResult,
 } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { readUserAuthorityVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { deletionFenceVerdict } from '@/lib/user/deletion-queue/deletion-identity-fence';
 
 /** The result of pushing one account's current mirror snapshot to UTS. */
 export type MirrorSettlement =
@@ -141,6 +142,10 @@ export async function deliverSnapshot(
     )
   )
     return { outcome: 'refused', reason: 'method_not_in_snapshot' };
+  // An enqueued deletion request sets no column on the user row; only the fence sees it.
+  const fence = await deletionFenceVerdict({ email: snapshot.primary_email, userId: subject });
+  if (fence === 'unavailable') return { outcome: 'retry' };
+  if (fence === 'active') return { outcome: 'refused', reason: 'account_deletion_requested' };
   const ready = () =>
     db.transaction(
       async tx => {

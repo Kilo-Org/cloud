@@ -2318,6 +2318,50 @@ describe('User', () => {
       expect(await linkNoticeKeys(existingUser.id)).toHaveLength(1);
     });
 
+    it('retires API tokens and passkeys when WorkOS claims an account whose methods never proved its mailbox', async () => {
+      const existingUser = await insertTestUser({
+        google_user_email: 'workos-unproven@example.com',
+        api_token_pepper: 'api-pepper-before-unproven-claim',
+      });
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: existingUser.id,
+        provider: 'github',
+        provider_account_id: 'github-unproven-claim',
+        email: existingUser.google_user_email,
+        avatar_url: '',
+        hosted_domain: '@@github@@',
+      });
+      await db.insert(passkey_credentials).values({
+        kilo_user_id: existingUser.id,
+        credential_id: `credential-${randomUUID()}`,
+        public_key: 'public-key',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: 'WorkOS Claim',
+          google_user_image_url: '',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-unproven-claim',
+        },
+        undefined,
+        true
+      );
+
+      expect(result.success).toBe(true);
+      const updatedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(updatedUser?.api_token_pepper).not.toBe('api-pepper-before-unproven-claim');
+      await expect(
+        db.query.passkey_credentials.findMany({
+          where: eq(passkey_credentials.kilo_user_id, existingUser.id),
+        })
+      ).resolves.toEqual([]);
+    });
+
     it('replaces a stale WorkOS profile ID for an existing user', async () => {
       const existingUser = await insertTestUser({
         google_user_email: 'stale-workos@example.com',
@@ -3084,7 +3128,7 @@ describe('User', () => {
 
     async function insertUserWithProviders(
       primaryEmail: string,
-      providers: Array<{ provider: AuthProviderId; email: string }>
+      providers: Array<{ provider: AuthProviderId; email: string; hosted_domain?: string | null }>
     ) {
       const user = await insertTestUser({
         google_user_email: primaryEmail,
@@ -3092,14 +3136,14 @@ describe('User', () => {
       });
       if (providers.length > 0) {
         await db.insert(user_auth_provider).values(
-          providers.map(({ provider, email }) => ({
+          providers.map(({ provider, email, hosted_domain = 'example.com' }) => ({
             kilo_user_id: user.id,
             provider,
             provider_account_id: `${provider}-${email}`,
             email,
             avatar_url: '',
             display_name: null,
-            hosted_domain: 'example.com',
+            hosted_domain,
           }))
         );
       }
@@ -3155,6 +3199,20 @@ describe('User', () => {
         success: false,
         error: 'EMAIL-ALREADY-USED',
       });
+      await expect(providerTypesFor(existing.id)).resolves.toEqual(['google']);
+    });
+
+    it('refuses auto-link when a consumer Google method holds a non-Gmail primary address', async () => {
+      const email = 'consumer-google@example.com';
+      const existing = await insertUserWithProviders(email, [
+        { provider: 'google', email, hosted_domain: '@@personal@@' },
+      ]);
+
+      const result = await magicLinkSignIn(email);
+
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.error).toBe('DIFFERENT-OAUTH');
       await expect(providerTypesFor(existing.id)).resolves.toEqual(['google']);
     });
 

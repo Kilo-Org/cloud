@@ -238,7 +238,8 @@ import { signupOperationId } from '@kilocode/web-shared/lib/bouncer/signup';
 import { bareIpLiteral } from '@kilocode/web-shared/lib/bouncer/inference';
 import { getDomain } from 'tldts';
 import { authPassesDeletionFence } from '@/lib/user/deletion-queue/deletion-identity-fence';
-import { deleteUserPasskeys } from '@/lib/user/session-revocation';
+import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
+import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
 import { deleteUserBrowserAuthorities } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
 import {
@@ -689,6 +690,10 @@ export type WorkosSettlementOptions = {
  * Settles a verified WorkOS identity onto an existing account inside the caller's transaction.
  * The link replaces the account's sign-in methods with the verified one, rotates its browser
  * sessions, retires the methods it removed, and stores the import proof when one is supplied.
+ *
+ * When the replaced methods never proved the account's primary mailbox, whoever held them may not
+ * be the mailbox owner the SSO claim just proved, so every credential they could have minted is
+ * retired too: API tokens, device sessions, passkeys and UTS API credentials.
  */
 export async function settleWorkosMethod(
   tx: DrizzleTransaction,
@@ -702,7 +707,16 @@ export async function settleWorkosMethod(
     .returning({
       provider: user_auth_provider.provider,
       provider_account_id: user_auth_provider.provider_account_id,
+      email: user_auth_provider.email,
+      hosted_domain: user_auth_provider.hosted_domain,
     });
+  const alreadyLinked = removed.some(
+    row => row.provider === args.provider && row.provider_account_id === args.provider_account_id
+  );
+  const claimsUnprovenAccount =
+    !alreadyLinked &&
+    removed.length !== 0 &&
+    !hasPagesVerifiedPrimaryAddress(user.google_user_email, removed);
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
   const backfilledName = backfillSearchableDisplayName(
     user.google_user_name,
@@ -727,6 +741,7 @@ export async function settleWorkosMethod(
     .update(kilocode_users)
     .set({
       web_session_pepper: randomUUID(),
+      ...(claimsUnprovenAccount ? { api_token_pepper: randomUUID() } : {}),
       ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
       ...(validatedImageUrl !== null ? { google_user_image_url: validatedImageUrl } : {}),
       ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
@@ -736,12 +751,23 @@ export async function settleWorkosMethod(
   if (!updatedUser || !linked) {
     throw new Error('Failed to rotate web sessions for WorkOS user');
   }
+  const actor = 'system:workos-relink';
+  if (claimsUnprovenAccount) {
+    await revokeUserSessions(tx, user.id, {
+      stepUp: 'workos_claim',
+      deviceSession: 'workos_claim',
+    });
+    // A caller that delivers the full mirror snapshot next lets that snapshot retire the keys.
+    await deleteUserPasskeys(tx, user.id, retireRemovedMethods ? actor : undefined);
+  }
   if (webAuthorityEnabled()) {
-    const actor = 'system:workos-relink';
     await enqueueUserAuthority(
       tx,
       updatedUser.id,
       { kind: 'end-browser-sessions', body: { actor, reason: 'workos_relink' } },
+      ...(claimsUnprovenAccount
+        ? [{ kind: 'revoke-api-credentials', body: { actor, reason: 'staff_api_reset' } } as const]
+        : []),
       ...(retireRemovedMethods
         ? removed
             .filter(

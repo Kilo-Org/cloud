@@ -145,10 +145,43 @@ export function revokeInternalReadProxyToken(
   return postManage(INTERNAL_READ_PROXY_PATHS.tokensRevoke, input);
 }
 
+export class InternalReadProxyDeadlineExceededError extends Error {
+  constructor() {
+    super('Deadline exceeded before completing internal-read-proxy request');
+    this.name = 'InternalReadProxyDeadlineExceededError';
+  }
+}
+
+async function withDeadline<T>(promise: Promise<T>, deadlineMs?: number): Promise<T> {
+  if (deadlineMs === undefined) return promise;
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= 0) throw new InternalReadProxyDeadlineExceededError();
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new InternalReadProxyDeadlineExceededError()), remaining);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function revokeInternalReadProxySubject(
-  input: InternalReadProxyRevokeSubjectRequest
+  input: InternalReadProxyRevokeSubjectRequest,
+  options: { deadlineMs?: number } = {}
 ): Promise<InternalReadProxyManageResult> {
-  const workloadToken = await mintStsToken(STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE);
+  const workloadToken = await withDeadline(
+    mintStsToken(STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE),
+    options.deadlineMs
+  );
+  const remainingMs =
+    options.deadlineMs !== undefined
+      ? Math.min(REQUEST_TIMEOUT_MS, options.deadlineMs - Date.now())
+      : REQUEST_TIMEOUT_MS;
+  if (remainingMs <= 0) throw new InternalReadProxyDeadlineExceededError();
   let response: Response;
   try {
     response = await fetch(`${proxyOrigin()}${INTERNAL_READ_PROXY_PATHS.subjectsRevoke}`, {
@@ -158,9 +191,12 @@ export async function revokeInternalReadProxySubject(
         'content-type': 'application/json',
       },
       body: JSON.stringify(input),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(remainingMs),
     });
   } catch {
+    if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
+      throw new InternalReadProxyDeadlineExceededError();
+    }
     throw new InternalReadProxyClientError(
       503,
       'unavailable',

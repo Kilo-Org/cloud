@@ -1,11 +1,6 @@
 import { randomUUID } from 'crypto';
-import { eq, sql } from 'drizzle-orm';
-import {
-  internal_read_proxy_revocations,
-  kilocode_users,
-  passkey_credentials,
-  user_auth_provider,
-} from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
+import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -17,6 +12,7 @@ import {
   credentialRemovalAuthorityEvent,
   enqueueUserAuthority,
   providerRemovalEvent,
+  revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -60,24 +56,12 @@ export async function resetAccountToMagicLink(
   const apply = async (tx: DrizzleTransaction, capture = true) => {
     const [user] = await tx
       .update(kilocode_users)
-      .set({
-        web_session_pepper: webSessionRotation.pepper,
-        api_token_pepper: randomUUID(),
-        internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
-      })
+      .set({ web_session_pepper: webSessionRotation.pepper, api_token_pepper: randomUUID() })
       .where(eq(kilocode_users.id, kiloUserId))
-      .returning({
-        id: kilocode_users.id,
-        canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
-        generation: kilocode_users.internal_read_proxy_generation,
-      });
+      .returning({ id: kilocode_users.id });
     if (!user) return null;
-    if (user.canUseReadProxy || user.generation > 2) {
-      await tx.insert(internal_read_proxy_revocations).values({
-        user_id: kiloUserId,
-        target_generation: user.generation,
-        reason: 'permission_revoked',
-      });
+    if (!capture || !webAuthorityEnabled()) {
+      await revokeInternalReadProxyForSubjects(tx, [kiloUserId], 'permission_revoked');
     }
     const removed = await tx.delete(user_auth_provider).where(sourceProviders).returning({
       provider: user_auth_provider.provider,

@@ -12,6 +12,7 @@ import {
   captureDeletedUserAuthority,
   enqueueUserAuthority,
   providerRemovalEvent,
+  revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -58,7 +59,6 @@ import {
   isSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import {
-  internal_read_proxy_revocations,
   payment_methods,
   kilocode_users,
   auto_routing_usage_hourly,
@@ -1720,7 +1720,6 @@ export async function anonymizeCloudUserData(
       can_export_api_request_logs: false,
       can_export_org_usage: false,
       can_use_internal_read_proxy: false,
-      internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
       customer_source: null,
       signup_ip: null,
       external_id: null,
@@ -1728,12 +1727,8 @@ export async function anonymizeCloudUserData(
     })
     .where(eq(kilocode_users.id, userId));
 
-  if (user.can_use_internal_read_proxy || user.internal_read_proxy_generation > 1) {
-    await tx.insert(internal_read_proxy_revocations).values({
-      user_id: userId,
-      target_generation: user.internal_read_proxy_generation + 1,
-      reason: 'account_deleted',
-    });
+  if (!webAuthorityEnabled()) {
+    await revokeInternalReadProxyForSubjects(tx, [userId], 'account_deleted');
   }
   // user-linked identifiers they carry.
   await tx

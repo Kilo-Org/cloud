@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -61,8 +61,26 @@ function configPath(service, scope = 'prod') {
   return join(base, 'kilo-read', `token-${suffix}`);
 }
 
-function assertPrivatePath(targetPath, { isDir }) {
-  const st = lstatSync(targetPath);
+function assertTrustedParentDir(parentDir) {
+  const st = lstatSync(parentDir);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`Refusing untrusted credential parent directory: ${parentDir}`);
+  }
+  const isSticky = (st.mode & 0o1000) !== 0;
+  const isOtherWritable = (st.mode & 0o002) !== 0;
+  const isGroupWritable = (st.mode & 0o020) !== 0;
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    if (!isSticky) {
+      throw new Error(`Refusing credential parent owned by another user: ${parentDir}`);
+    }
+  } else if ((isOtherWritable || isGroupWritable) && !isSticky) {
+    throw new Error(
+      `Refusing group/world-writable non-sticky credential parent (${(st.mode & 0o777).toString(8)}): ${parentDir}`
+    );
+  }
+}
+
+function assertPrivateStat(st, targetPath, { isDir }) {
   if (st.isSymbolicLink()) {
     throw new Error(`Refusing symlink credential path: ${targetPath}`);
   }
@@ -82,6 +100,10 @@ function assertPrivatePath(targetPath, { isDir }) {
   }
 }
 
+function assertPrivatePath(targetPath, { isDir }) {
+  assertPrivateStat(lstatSync(targetPath), targetPath, { isDir });
+}
+
 export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = process.env } = {}) {
   const safeService = validateService(service);
   const { scope } = validateOrigin(origin);
@@ -92,9 +114,18 @@ export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = pr
   if (fromEnv) return fromEnv;
   const file = configPath(safeService, scope);
   if (existsSync(file)) {
-    assertPrivatePath(dirname(file), { isDir: true });
-    assertPrivatePath(file, { isDir: false });
-    return readFileSync(file, 'utf8').trim();
+    const dir = dirname(file);
+    assertTrustedParentDir(dirname(dir));
+    assertPrivatePath(dir, { isDir: true });
+    // Open with O_NOFOLLOW and validate the opened file descriptor to prevent TOCTOU symlink swaps.
+    const noFollow = constants.O_NOFOLLOW ?? 0;
+    const fd = openSync(file, constants.O_RDONLY | noFollow);
+    try {
+      assertPrivateStat(fstatSync(fd), file, { isDir: false });
+      return readFileSync(fd, 'utf8').trim();
+    } finally {
+      closeSync(fd);
+    }
   }
   return '';
 }
@@ -108,12 +139,16 @@ export function saveToken(token, { service = 'db', origin = DEFAULT_ORIGIN } = {
   }
   const file = configPath(safeService, scope);
   const dir = dirname(file);
+  const parent = dirname(dir);
+  if (!existsSync(parent)) {
+    mkdirSync(parent, { recursive: true, mode: 0o700 });
+  }
+  assertTrustedParentDir(parent);
   if (existsSync(dir)) {
     // Reject symlinks, wrong owners, or loose permissions BEFORE modifying anything on disk.
     assertPrivatePath(dir, { isDir: true });
   } else {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    chmodSync(dir, 0o700);
+    mkdirSync(dir, { mode: 0o700 });
     assertPrivatePath(dir, { isDir: true });
   }
   if (existsSync(file) && lstatSync(file).isSymbolicLink()) {
@@ -143,8 +178,12 @@ const FORMULA_TRIGGER_RE = /^[\s\u0000-\u001f]*[=+\-@]/;
 
 export function formatCsvCell(value) {
   if (value === null || value === undefined) return '';
+  // Preserve real numeric values (including negative numbers like -42) without formula prefixing.
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : '';
+  }
   let text = typeof value === 'object' ? JSON.stringify(value) : String(value);
-  // Neutralize spreadsheet formula injection (`=`, `+`, `-`, `@`, or leading tab/CR).
+  // Neutralize spreadsheet formula injection (`=`, `+`, `-`, `@`, or leading tab/CR) on text cells.
   if (FORMULA_TRIGGER_RE.test(text) || text.startsWith('\t') || text.startsWith('\r')) {
     text = `'${text}`;
   }

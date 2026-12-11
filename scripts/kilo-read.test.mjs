@@ -93,21 +93,21 @@ test('saveToken validates format, writes atomic mode 0600, isolates prod/local, 
   }
 });
 
-test('formatCsv neutralizes formula injection and formatTable strips ANSI escapes and newlines', () => {
+test('formatCsv neutralizes formula injection while preserving negative numbers, and formatTable strips ANSI escapes and newlines', () => {
   const cols = [{ name: 'id' }, { name: 'note' }];
   const rows = [
     [1, 'hello, "world"'],
-    [2, null],
+    [-42, null],
     [3, '=CMD("calc")'],
     [4, '\u001b[31mred\u001b[0m\nline2'],
   ];
   const csv = formatCsv(cols, rows);
   assert.ok(csv.includes('1,"hello, ""world"""'));
-  assert.ok(csv.includes('2,'));
+  assert.ok(csv.includes('-42,'));
   assert.ok(csv.includes('3,"\'=CMD(""calc"")"'));
   const tbl = formatTable(cols, rows);
   assert.match(tbl, /id\s+\| note/);
-  assert.match(tbl, /2\s+\| NULL/);
+  assert.match(tbl, /-42\s+\| NULL/);
   assert.ok(!tbl.includes('\u001b'));
   assert.ok(tbl.includes('red line2'));
 });

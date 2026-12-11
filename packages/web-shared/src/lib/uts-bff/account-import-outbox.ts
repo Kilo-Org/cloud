@@ -19,7 +19,7 @@ import {
 import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
 import { webCopySubject } from './account-import-marker';
 import type { SourceRefusal } from './account-import-source';
-
+import { revokeInternalReadProxyForSubjects } from './web-authority-outbox';
 const pending = sql`${outbox.status} = 'pending'`;
 const refused = sql`${outbox.status} = 'refused'`;
 const clock = sql`clock_timestamp()`;
@@ -359,7 +359,12 @@ export async function settleUtsImport(
         last_outcome: sql`CASE WHEN NOT (${newer}) THEN ${settlement.reason}::text END`,
       })
       .where(claimFence)
-      .returning({ status: outbox.status });
+      .returning({ status: outbox.status, userId: outbox.user_id });
+    // Mirror imports can trigger UTS-side credential narrowing/recovery (including native identity
+    // adoption) even without a new Web observation; advance durable read-proxy generation on completion.
+    if (settled && settlement.status === 'completed' && settled.userId) {
+      await revokeInternalReadProxyForSubjects(tx, [settled.userId], 'permission_revoked');
+    }
     return settled?.status ?? null;
   });
 }

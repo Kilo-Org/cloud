@@ -295,7 +295,7 @@ async function lockProofOwner(tx: DrizzleTransaction, userId: string): Promise<b
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.id, userId))
-    .for('share');
+    .for('no key update');
   return !!owner && !hasPendingDeletionRequest(owner) && !isBlockedAccount(owner);
 }
 

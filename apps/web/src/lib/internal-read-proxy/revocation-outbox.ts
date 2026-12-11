@@ -3,7 +3,7 @@ import type { InternalReadProxyRevokeSubjectRequest } from '@kilocode/sts-contra
 import { internal_read_proxy_revocations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { asc, eq, isNull, sql } from 'drizzle-orm';
-import { revokeInternalReadProxySubject } from './client';
+import { InternalReadProxyDeadlineExceededError, revokeInternalReadProxySubject } from './client';
 
 export type ReadProxyRevocationReason = InternalReadProxyRevokeSubjectRequest['reason'];
 
@@ -56,12 +56,15 @@ export async function drainPendingReadProxyRevocations(
     }
     attempted += 1;
     try {
-      const result = await revokeInternalReadProxySubject({
-        operationId: row.id,
-        subject: row.user_id,
-        maxGeneration: Math.max(0, row.target_generation - 1),
-        reason: toRevocationReason(row.reason),
-      });
+      const result = await revokeInternalReadProxySubject(
+        {
+          operationId: row.id,
+          subject: row.user_id,
+          maxGeneration: Math.max(0, row.target_generation - 1),
+          reason: toRevocationReason(row.reason),
+        },
+        options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : undefined
+      );
       if (result.status === 'revoked') {
         await db
           .update(internal_read_proxy_revocations)
@@ -84,6 +87,11 @@ export async function drainPendingReadProxyRevocations(
         failed += 1;
       }
     } catch (error) {
+      if (error instanceof InternalReadProxyDeadlineExceededError) {
+        // Leave the interrupted row untouched/pending for the next cron tick.
+        attempted -= 1;
+        break;
+      }
       const msg = error instanceof Error ? error.message.slice(0, 240) : 'unknown_error';
       await db
         .update(internal_read_proxy_revocations)

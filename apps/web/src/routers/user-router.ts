@@ -9,6 +9,8 @@ import { getPaidCreditPolicyPresentation } from '@kilocode/web-shared/lib/paidCr
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import {
   enqueueUserAuthority,
+  revokeInternalReadProxyForSubjects,
+  webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
@@ -102,7 +104,6 @@ import {
   NOTIFICATION_HISTORY_MAX_PAGE_SIZE,
 } from '@/lib/notification-history';
 import {
-  internal_read_proxy_revocations,
   kilocode_users,
   microdollar_usage,
   credit_transactions,
@@ -1490,34 +1491,26 @@ export const userRouter = createTRPCRouter({
       // and a failure part-way leaves the old credentials intact rather than
       // half-evicted.
       const revokedSessionIds = await withWebAuthorityWriter(async tx => {
-        const [resetUser] = await tx
+        await tx
           .update(kilocode_users)
           .set({
             api_token_pepper: apiTokenRotation.pepper,
             web_session_pepper: crypto.randomUUID(),
-            internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
           })
-          .where(eq(kilocode_users.id, ctx.user.id))
-          .returning({
-            canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
-            generation: kilocode_users.internal_read_proxy_generation,
-          });
-        if (resetUser && (resetUser.canUseReadProxy || resetUser.generation > 2)) {
-          await tx.insert(internal_read_proxy_revocations).values({
-            user_id: ctx.user.id,
-            target_generation: resetUser.generation,
-            reason: 'permission_revoked',
-          });
-        }
+          .where(eq(kilocode_users.id, ctx.user.id));
 
         const revoked = await revokeUserSessions(tx, ctx.user.id, {
           stepUp: 'api_key_reset',
           deviceSession: 'api_key_reset',
         });
-        await enqueueUserAuthority(tx, ctx.user.id, {
-          kind: 'revoke',
-          body: { actor: `user:${ctx.user.id}`, reason: 'account_reset' },
-        });
+        if (webAuthorityEnabled()) {
+          await enqueueUserAuthority(tx, ctx.user.id, {
+            kind: 'revoke',
+            body: { actor: `user:${ctx.user.id}`, reason: 'account_reset' },
+          });
+        } else {
+          await revokeInternalReadProxyForSubjects(tx, [ctx.user.id], 'permission_revoked');
+        }
         return revoked;
       });
 

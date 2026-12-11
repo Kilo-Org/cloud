@@ -1,10 +1,9 @@
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import {
   device_auth_requests,
   device_refresh_tokens,
   device_sessions,
-  internal_read_proxy_revocations,
   kilocode_users,
   native_attested_keys,
 } from '@kilocode/db/schema';
@@ -13,7 +12,9 @@ import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
   captureDeletedUserAuthority,
+  revokeInternalReadProxyForSubjects,
   userAuthorityActor,
+  webAuthorityEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 export function accountDeletedAuthorityEvent(actorId: string | null) {
@@ -32,7 +33,7 @@ export async function disableUserAccessForDeletion(
     prepared?: boolean;
   }
 ): Promise<void> {
-  const [updated] = await tx
+  await tx
     .update(kilocode_users)
     .set({
       blocked_reason: createDeletionInProgressBlockedReason(new Date(params.nowIso)),
@@ -40,20 +41,11 @@ export async function disableUserAccessForDeletion(
       blocked_by_kilo_user_id: params.requestedByKiloUserId,
       api_token_pepper: randomUUID(),
       web_session_pepper: randomUUID(),
-      internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
     })
-    .where(eq(kilocode_users.id, params.userId))
-    .returning({
-      canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
-      generation: kilocode_users.internal_read_proxy_generation,
-    });
+    .where(eq(kilocode_users.id, params.userId));
 
-  if (updated && (updated.canUseReadProxy || updated.generation > 2)) {
-    await tx.insert(internal_read_proxy_revocations).values({
-      user_id: params.userId,
-      target_generation: updated.generation,
-      reason: 'account_deleted',
-    });
+  if (!webAuthorityEnabled()) {
+    await revokeInternalReadProxyForSubjects(tx, [params.userId], 'account_deleted');
   }
   await revokeStepUpProofs(params.userId, 'deletion', tx);
 

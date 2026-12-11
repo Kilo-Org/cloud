@@ -8,6 +8,7 @@ const CREDENTIAL_PREFIX = /kilo_irp_|xaat-|xapt-|sntry[su]_|postgres(?:ql)?:\/\/
 const FORBIDDEN_KEYWORD = /^(?:FORMAT|INTO|SETTINGS|WITH|UNION|INTERSECT|EXCEPT|SAMPLE|FINAL)$/;
 const SINGLE_EXPRESSION_CLAUSE = /^(?:WHERE|PREWHERE|HAVING|LIMIT|OFFSET)$/;
 const WORD = /\w+/y;
+const NONDECIMAL_LITERAL = /^0[xXbBoO][0-9a-fA-F_]+$/;
 
 export function isAllowedAeDataset(value: unknown): value is Dataset {
   return typeof value === 'string' && Object.hasOwn(ALLOWED_DATASETS, value);
@@ -60,7 +61,14 @@ function lex(sql: string): { tokens: Token[]; previewSql: string } | null {
     WORD.lastIndex = i;
     const word = WORD.exec(sql);
     if (word === null) return null;
-    tokens.push({ kind: 'word', text: word[0] });
+    const text = word[0];
+    if (NONDECIMAL_LITERAL.test(text)) {
+      tokens.push({ kind: 'literal' });
+      previewParts.push(sql.slice(previewStart, i), '?');
+      previewStart = WORD.lastIndex;
+    } else {
+      tokens.push({ kind: 'word', text });
+    }
     i = WORD.lastIndex;
   }
   previewParts.push(sql.slice(previewStart));

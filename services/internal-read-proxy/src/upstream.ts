@@ -216,21 +216,27 @@ export function redactSensitive(text: string): string {
 
 const MAX_REDACT_DEPTH = 32;
 
+type DeepRedaction = {
+  redactText: (text: string) => string;
+  isSensitiveKey: (key: string) => boolean;
+};
+
 /**
- * Applies `redactSensitive` to every string (keys included) of a parsed JSON value. Values nested
- * deeper than 32 levels are replaced rather than returned unredacted.
+ * Redacts strings and keys in a parsed JSON value. A service can supply its own text and
+ * sensitive-key policy. Values nested deeper than 32 levels are replaced.
  */
-export function redactSensitiveDeep(value: unknown, depth = 0): unknown {
-  if (typeof value === 'string') return redactSensitive(value);
+export function redactSensitiveDeep(value: unknown, policy?: DeepRedaction, depth = 0): unknown {
+  const redactText = policy?.redactText ?? redactSensitive;
+  if (typeof value === 'string') return redactText(value);
   if (value === null || typeof value !== 'object') return value;
   if (depth >= MAX_REDACT_DEPTH) return '[truncated]';
-  if (Array.isArray(value)) return value.map(item => redactSensitiveDeep(item, depth + 1));
+  if (Array.isArray(value)) return value.map(item => redactSensitiveDeep(item, policy, depth + 1));
   const out: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
     // `defineProperty`, not assignment: a `__proto__` key stays an own property instead of
     // replacing the result's prototype.
-    Object.defineProperty(out, redactSensitive(key), {
-      value: redactSensitiveDeep(item, depth + 1),
+    Object.defineProperty(out, redactText(key), {
+      value: policy?.isSensitiveKey(key) ? SECRET : redactSensitiveDeep(item, policy, depth + 1),
       enumerable: true,
       configurable: true,
       writable: true,

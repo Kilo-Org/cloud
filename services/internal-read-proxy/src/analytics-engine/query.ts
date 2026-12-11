@@ -25,6 +25,18 @@ const UNAVAILABLE: InternalReadProxyServiceError = { status: 'unavailable', retr
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
+// The allowlisted datasets are for operational counters and non-secret dimensions (such as
+// model, status, and timing). Output scrubbing is defense in depth, not a guarantee about
+// sensitive data in free-form dimensions or a substitute for keeping secrets out of telemetry.
+const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
+const SENSITIVE_KEY =
+  /(?:token|secret|password|passwd|api[_-]?key|authorization|cookie|credential|private[_-]?key)/i;
+const AE_REDACTION = {
+  redactText: (text: string) => redactSensitive(text.replace(EMAIL, '[email]')).replace(IPV4, '[ip]'),
+  isSensitiveKey: (key: string) => SENSITIVE_KEY.test(key),
+};
+
 const UpstreamResultSchema = z.object({
   meta: z.array(InternalReadProxyAeColumnSchema),
   data: z.array(z.record(z.string(), z.unknown())),
@@ -46,6 +58,10 @@ function bytesOf(value: InternalReadProxyAeSqlResult | unknown[]): number {
 
 function failure(result: InternalReadProxyServiceError): RouteExecutionOutput {
   return { result, bytesOut: bytesOf(result) };
+}
+
+function redactAeCell(name: string, value: unknown): unknown {
+  return AE_REDACTION.isSensitiveKey(name) ? '[secret]' : redactSensitiveDeep(value, AE_REDACTION);
 }
 
 async function executeQuery(
@@ -76,6 +92,7 @@ async function executeQuery(
       return failure(mapUpstreamStatus(response.status, response.headers.get('retry-after')));
     }
     const bounded = await readBoundedResponse(response, MAX_RESPONSE_BYTES, deadlineMs);
+    if (signal.aborted || Date.now() >= deadlineMs) return failure({ status: 'timeout' });
     if (!bounded.ok) {
       return failure(bounded.kind === 'unavailable' ? UNAVAILABLE : { status: bounded.kind });
     }
@@ -97,14 +114,14 @@ async function executeQuery(
       if (catalogColumn !== undefined && !isAllowedAeDataset(record[catalogColumn.name])) continue;
       if (++visibleRows > maxRows) break;
       if (!meta.every(column => Object.hasOwn(record, column.name))) return failure(UNAVAILABLE);
-      const row = meta.map(column => redactSensitiveDeep(record[column.name]));
+      const row = meta.map(column => redactAeCell(column.name, record[column.name]));
       rowBytes += bytesOf(row);
       if (rowBytes > MAX_RESPONSE_BYTES) return failure({ status: 'response_too_large' });
       rows.push(row);
     }
     const columns = meta.map(({ name, type }) => ({
-      name: redactSensitive(name),
-      type: redactSensitive(type),
+      name: AE_REDACTION.redactText(name),
+      type: AE_REDACTION.redactText(type),
     }));
     const endedAt = Date.now();
     if (endedAt >= deadlineMs) return failure({ status: 'timeout' });

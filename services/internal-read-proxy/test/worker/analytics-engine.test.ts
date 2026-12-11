@@ -111,6 +111,24 @@ async function query(body: unknown, fetchImpl: typeof fetch, secret?: NonNullabl
   };
 }
 
+async function queryAuditEvents(tokenId: string) {
+  const events = [];
+  for (const shard of [0, 1, 2, 3] as const) {
+    const entries = await runInDurableObject(
+      auditShardStub(env, config, shard),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+          .toArray()
+    );
+    for (const { event } of entries) {
+      const parsed = AuditEventSchema.parse(JSON.parse(event));
+      if (parsed.data.attributes.tokenId === tokenId) events.push(parsed);
+    }
+  }
+  return events;
+}
+
 describe('Analytics Engine data plane', () => {
   it('sends one bounded read, transposes columns, redacts cells, truncates, and audits metadata', async () => {
     const sql =
@@ -160,20 +178,7 @@ describe('Analytics Engine data plane', () => {
       signal: expect.any(AbortSignal),
     });
 
-    const events = [];
-    for (const shard of [0, 1, 2, 3] as const) {
-      const entries = await runInDurableObject(
-        auditShardStub(env, config, shard),
-        (_instance, state) =>
-          state.storage.sql
-            .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
-            .toArray()
-      );
-      for (const { event } of entries) {
-        const parsed = AuditEventSchema.parse(JSON.parse(event));
-        if (parsed.data.attributes.tokenId === result.tokenId) events.push(parsed);
-      }
-    }
+    const events = await queryAuditEvents(result.tokenId);
     const admitted = events.find(
       event => event.type === 'ai.kilo.internal_read_proxy.query.admitted'
     );
@@ -202,6 +207,70 @@ describe('Analytics Engine data plane', () => {
     for (const privateValue of ['private-é-value', credential, ip, UPSTREAM_TOKEN]) {
       expect(JSON.stringify(events)).not.toContain(privateValue);
     }
+  });
+
+  it.each(['0xdeadbeef', '0B101_010', '0o123'])(
+    'elides %s from the SQL audit preview without changing the forwarded SQL',
+    async literal => {
+      const sql = `SELECT ${literal} FROM o11y_api_metrics`;
+      const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ meta: [], data: [] }));
+      const result = await query({ sql }, fetchImpl);
+      expect(result.status).toBe(200);
+      expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(`${sql} FORMAT JSON`);
+      const events = await queryAuditEvents(result.tokenId);
+      expect(events.map(event => event.data.attributes.requestPreview)).toEqual([
+        'SELECT ? FROM o11y_api_metrics',
+        'SELECT ? FROM o11y_api_metrics',
+      ]);
+    }
+  );
+
+  it('scrubs addresses and values under sensitive keys in Analytics Engine output', async () => {
+    const email = 'reader@example.test';
+    const ip = '192.0.2.17';
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [
+          { name: 'blob1', type: 'String' },
+          { name: 'api_key', type: 'String' },
+          { name: email, type: 'String' },
+        ],
+        data: [
+          {
+            blob1: [
+              {
+                note: `from ${email} at src_${ip}_end`,
+                authorization: 'opaque-value',
+                nested: { password: 1234 },
+                [email]: `src_${ip}_end`,
+              },
+            ],
+            api_key: 'another-opaque-value',
+            [email]: 'ordinary value',
+          },
+        ],
+      })
+    );
+    const result = await query({ sql: VALID_SQL }, fetchImpl);
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      columns: [{ name: 'blob1' }, { name: 'api_key' }, { name: '[email]' }],
+      rows: [
+        [
+          [
+            {
+              note: 'from [email] at src_[ip]_end',
+              authorization: '[secret]',
+              nested: { password: '[secret]' },
+              '[email]': 'src_[ip]_end',
+            },
+          ],
+          '[secret]',
+          'ordinary value',
+        ],
+      ],
+    });
   });
 
   it('filters SHOW TABLES before applying maxRows without disclosing hidden names or counts', async () => {
@@ -289,6 +358,39 @@ describe('Analytics Engine data plane', () => {
     expect(result.status).toBe(503);
     expect(result.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 408 when the upstream deadline aborts a pending response read', async () => {
+    const deadline = new AbortController();
+    const deadlineError = new DOMException('deadline', 'TimeoutError');
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      const signal = init?.signal;
+      if (signal !== deadline.signal) throw new Error('expected the upstream deadline signal');
+      return new Response(
+        new ReadableStream(
+          {
+            start(controller) {
+              signal.addEventListener('abort', () => controller.error(deadlineError), {
+                once: true,
+              });
+            },
+            pull() {
+              deadline.abort(deadlineError);
+            },
+          },
+          { highWaterMark: 0 }
+        )
+      );
+    });
+    try {
+      const result = await query({ sql: VALID_SQL, timeoutMs: 1_000 }, fetchImpl);
+      expect(timeout).toHaveBeenCalledWith(1_000);
+      expect(result.status).toBe(408);
+      expect(result.body).toEqual({ status: 'timeout' });
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it('cancels a streamed upstream response beyond 2 MiB', async () => {

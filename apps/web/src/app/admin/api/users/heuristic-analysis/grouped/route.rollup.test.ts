@@ -217,13 +217,6 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
         return featureId === null ? [] : [{ id, created_at, feature_id: featureId }];
       })
     );
-    // The per-user daily totals the usage writer keeps alongside each row.
-    await db.execute(sql`
-      INSERT INTO microdollar_usage_daily (kilo_user_id, organization_id, usage_date, total_cost_microdollars)
-      SELECT kilo_user_id, organization_id, (created_at AT TIME ZONE 'UTC')::date, sum(cost)
-      FROM microdollar_usage
-      GROUP BY 1, 2, 3
-    `);
 
     const builtHours = new Set(
       usageTimes

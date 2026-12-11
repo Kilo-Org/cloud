@@ -51,8 +51,6 @@ import {
   bouncer_usage_event_outbox,
   finish_reason,
   microdollar_usage,
-  microdollar_usage_daily,
-  microdollar_usage_daily_repairs,
   inference_region,
   microdollar_usage_metadata,
   routing_model,
@@ -2375,43 +2373,9 @@ describe('logMicrodollarUsage', () => {
     expect(updatedUser?.microdollars_used).toBe(4000); // unchanged
   });
 
-  test('insertUsageRecord enqueues durable daily-rollup work without mutating the daily table', async () => {
-    const user = await insertTestUser({
-      id: 'test-daily-personal-user',
-      microdollars_used: 0,
-      google_user_email: 'daily-personal@example.com',
-    });
-
-    await insertUsageWithOverrides({
-      kilo_user_id: user.id,
-      cost: 1500,
-    });
-
-    const [repair] = await db
-      .select()
-      .from(microdollar_usage_daily_repairs)
-      .where(eq(microdollar_usage_daily_repairs.kilo_user_id, user.id));
-    expect(repair).toMatchObject({
-      kilo_user_id: user.id,
-      organization_id: null,
-      usage_date: '2025-08-15',
-      attempt_count: 0,
-    });
-    expect((await findUserById(user.id))?.microdollars_used).toBe(1500);
-    const dailyRows = await db
-      .select()
-      .from(microdollar_usage_daily)
-      .where(eq(microdollar_usage_daily.kilo_user_id, user.id));
-    expect(dailyRows).toHaveLength(0);
-  });
-
-  test('does not enqueue or apply a daily repair when the authoritative usage insert fails', async () => {
+  test('leaves the balance unchanged when the usage insert fails', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-    const user = await insertTestUser({
-      id: 'test-daily-authoritative-failure-user',
-      microdollars_used: 1000,
-      google_user_email: 'daily-authoritative-failure@example.com',
-    });
+    const user = await insertTestUser({ microdollars_used: 1000 });
     const { core, metadata } = await defineMicrodollarUsage();
     const invalidUsageId = 'not-a-usage-uuid';
 
@@ -2429,59 +2393,21 @@ describe('logMicrodollarUsage', () => {
         .where(eq(microdollar_usage.kilo_user_id, user.id));
       expect(sourceRows).toHaveLength(0);
       expect((await findUserById(user.id))?.microdollars_used).toBe(1000);
-
-      const repairRows = await db
-        .select()
-        .from(microdollar_usage_daily_repairs)
-        .where(eq(microdollar_usage_daily_repairs.kilo_user_id, user.id));
-      expect(repairRows).toHaveLength(0);
-      const dailyRows = await db
-        .select()
-        .from(microdollar_usage_daily)
-        .where(eq(microdollar_usage_daily.kilo_user_id, user.id));
-      expect(dailyRows).toHaveLength(0);
     } finally {
       consoleErrorSpy.mockRestore();
     }
   });
 
-  test('rolls negative usage into its UTC day without changing the personal balance', async () => {
-    const user = await insertTestUser({
-      id: 'test-daily-negative-utc-user',
-      microdollars_used: 1000,
-      google_user_email: 'daily-negative-utc@example.com',
-    });
-    const { core: beforeMidnightCore, metadata: beforeMidnightMetadata } =
-      await defineMicrodollarUsage();
-    const { core: afterMidnightCore, metadata: afterMidnightMetadata } =
-      await defineMicrodollarUsage();
+  test('records negative personal usage without changing the balance', async () => {
+    const user = await insertTestUser({ microdollars_used: 1000 });
+    await insertUsageWithOverrides({ kilo_user_id: user.id, cost: -250 });
 
-    await insertUsageRecord(
-      {
-        ...beforeMidnightCore,
-        kilo_user_id: user.id,
-        cost: -250,
-        created_at: '2025-08-15T23:59:59.999Z',
-      },
-      beforeMidnightMetadata
-    );
-    await insertUsageRecord(
-      {
-        ...afterMidnightCore,
-        kilo_user_id: user.id,
-        cost: 400,
-        created_at: '2025-08-16T00:00:00.000Z',
-      },
-      afterMidnightMetadata
-    );
-
-    expect((await findUserById(user.id))?.microdollars_used).toBe(1400);
-    const repairRows = await db
-      .select({ usage_date: microdollar_usage_daily_repairs.usage_date })
-      .from(microdollar_usage_daily_repairs)
-      .where(eq(microdollar_usage_daily_repairs.kilo_user_id, user.id))
-      .orderBy(microdollar_usage_daily_repairs.usage_date);
-    expect(repairRows).toEqual([{ usage_date: '2025-08-15' }, { usage_date: '2025-08-16' }]);
+    const rows = await db
+      .select({ cost: microdollar_usage.cost })
+      .from(microdollar_usage)
+      .where(eq(microdollar_usage.kilo_user_id, user.id));
+    expect(rows).toEqual([{ cost: -250 }]);
+    expect((await findUserById(user.id))?.microdollars_used).toBe(1000);
   });
 
   test('applies negative organization corrections to balance and member daily usage', async () => {
@@ -2826,11 +2752,7 @@ describe('logMicrodollarUsage', () => {
       `);
       // No earlier statement writes `organizations`, so its lock comes from the waiting statement.
       expect(held.map(row => row.relation)).toEqual(
-        expect.arrayContaining([
-          'microdollar_usage_daily_repairs',
-          'bouncer_usage_event_outbox',
-          'organizations',
-        ])
+        expect.arrayContaining(['microdollar_usage', 'bouncer_usage_event_outbox', 'organizations'])
       );
       expect(waiting.query).toContain('INSERT INTO "organization_user_usage"');
       // The organization row stays unlocked until the member row is acquired.
@@ -2850,7 +2772,7 @@ describe('logMicrodollarUsage', () => {
     const { rows: versions } = await db.execute<{ source: string; xmin: string }>(sql`
       SELECT 'usage' AS source, xmin::text FROM microdollar_usage WHERE id = ${usage.id}
       UNION ALL
-      SELECT 'repair', xmin::text FROM microdollar_usage_daily_repairs WHERE usage_id = ${usage.id}
+      SELECT 'metadata', xmin::text FROM microdollar_usage_metadata WHERE id = ${usage.id}
       UNION ALL
       SELECT 'member', xmin::text FROM organization_user_usage
         WHERE organization_id = ${organization.id} AND kilo_user_id = ${user.id}
@@ -2859,8 +2781,8 @@ describe('logMicrodollarUsage', () => {
     `);
     expect(versions.map(row => row.source).sort()).toEqual([
       'member',
+      'metadata',
       'organization',
-      'repair',
       'usage',
     ]);
     expect(new Set(versions.map(row => row.xmin)).size).toBe(1);
@@ -2949,22 +2871,6 @@ describe('logMicrodollarUsage', () => {
     } finally {
       consoleErrorSpy.mockRestore();
     }
-  });
-
-  test('insertUsageRecord skips microdollar_usage_daily for zero-cost rows', async () => {
-    const user = await insertTestUser({
-      id: 'test-daily-zero-cost-user',
-      microdollars_used: 0,
-      google_user_email: 'daily-zero@example.com',
-    });
-
-    await insertUsageWithOverrides({ kilo_user_id: user.id, cost: 0 });
-
-    const dailyRows = await db
-      .select()
-      .from(microdollar_usage_daily)
-      .where(eq(microdollar_usage_daily.kilo_user_id, user.id));
-    expect(dailyRows).toHaveLength(0);
   });
 
   describe('OpenRouter usage without a BYOK status', () => {

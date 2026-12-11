@@ -4,7 +4,6 @@ import {
   feature,
   mode,
   microdollar_usage,
-  microdollar_usage_daily,
   microdollar_usage_metadata,
   organizations,
   type Organization,
@@ -384,22 +383,6 @@ export async function populateSalesDemoUsage(
   }
 
   for (const { kiloUserId, usageDate, total } of plan.perUserDayTotals) {
-    await txn.execute(sql`
-      INSERT INTO ${microdollar_usage_daily} (
-        kilo_user_id, organization_id, usage_date, total_cost_microdollars
-      )
-      SELECT
-        ${kiloUserId},
-        ${organization.id}::uuid,
-        ${usageDate}::date,
-        ${total}::bigint
-      ON CONFLICT (kilo_user_id, organization_id, usage_date) WHERE organization_id IS NOT NULL
-      DO UPDATE SET
-        total_cost_microdollars =
-          ${microdollar_usage_daily.total_cost_microdollars} + EXCLUDED.total_cost_microdollars,
-        updated_at = NOW()
-    `);
-
     await mutateOrganizationUsage(txn, {
       kilo_user_id: kiloUserId,
       organization_id: organization.id,

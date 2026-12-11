@@ -17,7 +17,6 @@ import {
   exa_usage_log,
   kilocode_users,
   microdollar_usage,
-  microdollar_usage_daily,
   microdollar_usage_metadata,
   organization_groups,
   organization_group_memberships,
@@ -49,9 +48,6 @@ async function deleteAllSalesDemoOrgs() {
     .where(inArray(microdollar_usage_metadata.id, usageIds));
   await db.delete(credit_transactions).where(inArray(credit_transactions.organization_id, ids));
   await db.delete(microdollar_usage).where(inArray(microdollar_usage.organization_id, ids));
-  await db
-    .delete(microdollar_usage_daily)
-    .where(inArray(microdollar_usage_daily.organization_id, ids));
   await db
     .delete(organization_user_usage)
     .where(inArray(organization_user_usage.organization_id, ids));

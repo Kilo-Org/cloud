@@ -34,7 +34,7 @@ import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
  */
 const DELIVERY_CLAIM_LEASE_MINUTES = 5;
 
-/** Retry backoff cap, in minutes. Mirrors the usage rollup repair drain. */
+/** Retry backoff cap, in minutes. */
 const DELIVERY_MAX_BACKOFF_MINUTES = 60;
 
 /** Bounded retries of the narrowing+reschedule write; never a re-send. */

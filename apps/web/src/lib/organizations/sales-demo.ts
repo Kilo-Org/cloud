@@ -6,7 +6,6 @@ import {
   exa_usage_log,
   kilocode_users,
   microdollar_usage,
-  microdollar_usage_daily,
   microdollar_usage_metadata,
   organization_invitations,
   organization_memberships,
@@ -296,9 +295,6 @@ export async function restoreSalesDemoOrganization(args: {
   await txn
     .delete(organization_user_usage)
     .where(eq(organization_user_usage.organization_id, organizationId));
-  await txn
-    .delete(microdollar_usage_daily)
-    .where(eq(microdollar_usage_daily.organization_id, organizationId));
 
   const now = new Date();
   const oneYearFromNow = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);

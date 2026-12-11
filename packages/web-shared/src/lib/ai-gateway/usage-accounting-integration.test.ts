@@ -67,7 +67,6 @@ jest.mock('@kilocode/web-shared/lib/kilo-pass/threshold', () => ({
   getEffectiveKiloPassThreshold: () => null,
 }));
 jest.mock('@kilocode/web-shared/lib/kilo-pass/issuance', () => ({}));
-jest.mock('./usage-daily-rollup-repairs', () => ({ enqueueDailyUsageRollupRepair: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/kilo-pass-org/consumption', () => ({}));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: () => () => {},

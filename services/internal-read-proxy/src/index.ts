@@ -444,9 +444,20 @@ export async function handleRequest(
         return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
       }
 
-      exec = isExplain
-        ? await (deps.executeExplain ?? executeReadOnlyExplain)(connectionString, parsed.data)
-        : await (deps.executeQuery ?? executeReadOnlyQuery)(connectionString, parsed.data);
+      // Bound DB execution strictly inside the remaining concurrency lease (2s safety margin).
+      const hardDeadlineMs = lease.expiresAtMs - 2_000;
+      if (hardDeadlineMs - Date.now() <= 1_000) {
+        const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
+        exec = { result: res, bytesOut: new TextEncoder().encode(JSON.stringify(res)).byteLength };
+      } else {
+        exec = isExplain
+          ? await (deps.executeExplain ?? executeReadOnlyExplain)(connectionString, parsed.data, {
+              hardDeadlineMs,
+            })
+          : await (deps.executeQuery ?? executeReadOnlyQuery)(connectionString, parsed.data, {
+              hardDeadlineMs,
+            });
+      }
     } finally {
       await ledger
         .releaseConcurrencyLease({ subject: authToken.subject, leaseId: lease.leaseId })

@@ -587,7 +587,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     subject: string;
     nowMs?: number;
   }):
-    | { status: 'acquired'; leaseId: string }
+    | { status: 'acquired'; leaseId: string; expiresAtMs: number }
     | { status: 'rate_limited'; retryAfterSeconds: number } {
     const now = input.nowMs ?? Date.now();
     const kvKey = `inflight:${input.subject}`;
@@ -601,9 +601,10 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return { status: 'rate_limited', retryAfterSeconds: 2 };
     }
     const leaseId = crypto.randomUUID();
-    active[leaseId] = now + IN_FLIGHT_LEASE_TTL_MS;
+    const expiresAtMs = now + IN_FLIGHT_LEASE_TTL_MS;
+    active[leaseId] = expiresAtMs;
     this.ctx.storage.kv.put(kvKey, active);
-    return { status: 'acquired', leaseId };
+    return { status: 'acquired', leaseId, expiresAtMs };
   }
 
   releaseConcurrencyLease(input: { subject: string; leaseId: string }): void {

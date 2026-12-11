@@ -66,20 +66,33 @@ export function attachWireByteLimit(client: pg.Client, maxBytes: number): WireBy
   };
 }
 
+type HardDeadlineHandle = {
+  fired: () => boolean;
+  disarm: () => void;
+};
+
 /**
  * Arms a single end-to-end hard deadline timer that destroys the underlying TCP socket and ends
- * `pg.Client` strictly before the 45s per-subject concurrency lease expires (max 38s vs 45s TTL).
+ * `pg.Client` strictly before the 45s per-subject concurrency lease expires. Tracks `fired` in JS
+ * because `pg-cloudflare`'s `CloudflareSocket.destroy(reason)` drops `reason`.
  */
-function armHardTransportDeadline(client: pg.Client, budgetMs: number): () => void {
-  const timer = setTimeout(() => {
-    const stream = (client as unknown as { connection?: { stream?: PgStreamLike } }).connection
-      ?.stream;
-    stream?.destroy?.(new Error('IRP_HARD_DEADLINE'));
-    void client.end().catch(() => undefined);
-  }, budgetMs);
-  return () => clearTimeout(timer);
+function armHardTransportDeadline(client: pg.Client, budgetMs: number): HardDeadlineHandle {
+  let fired = false;
+  const timer = setTimeout(
+    () => {
+      fired = true;
+      const stream = (client as unknown as { connection?: { stream?: PgStreamLike } }).connection
+        ?.stream;
+      stream?.destroy?.(new Error('IRP_HARD_DEADLINE'));
+      void client.end().catch(() => undefined);
+    },
+    Math.max(1, budgetMs)
+  );
+  return {
+    fired: () => fired,
+    disarm: () => clearTimeout(timer),
+  };
 }
-
 export type QueryExecutionOutput = {
   result: InternalReadProxyDbQueryResult;
   bytesOut: number;
@@ -178,7 +191,8 @@ function serializeCell(value: unknown): unknown {
  */
 export async function executeReadOnlyQuery(
   connectionString: string,
-  input: InternalReadProxyDbQueryRequest
+  input: InternalReadProxyDbQueryRequest,
+  options: { hardDeadlineMs?: number } = {}
 ): Promise<QueryExecutionOutput> {
   const normalized = normalizeSingleStatementSql(input.sql);
   if (!normalized.ok) {
@@ -189,7 +203,7 @@ export async function executeReadOnlyQuery(
     return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
   }
 
-  const timeoutMs = Math.min(
+  const requestedTimeoutMs = Math.min(
     INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
     Math.max(
       INTERNAL_READ_PROXY_DB_MIN_TIMEOUT_MS,
@@ -202,15 +216,25 @@ export async function executeReadOnlyQuery(
   );
 
   const startedAt = Date.now();
+  const defaultHardBudgetMs = requestedTimeoutMs + CONNECT_TIMEOUT_MS + 3_000;
+  const hardBudgetMs =
+    options.hardDeadlineMs !== undefined
+      ? Math.min(defaultHardBudgetMs, options.hardDeadlineMs - startedAt)
+      : defaultHardBudgetMs;
+  if (hardBudgetMs <= 1_000) {
+    const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
+    return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+  }
+  const timeoutMs = Math.min(requestedTimeoutMs, Math.max(1_000, hardBudgetMs - 1_000));
+
   const client = new pg.Client({
     connectionString,
-    connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+    connectionTimeoutMillis: Math.min(CONNECT_TIMEOUT_MS, hardBudgetMs),
     query_timeout: timeoutMs + 2_000,
   });
 
   let wireLimit: WireByteLimitHandle | null = null;
-  const hardBudgetMs = timeoutMs + CONNECT_TIMEOUT_MS + 3_000; // max 38s < 45s DO concurrency lease
-  const disarmHardDeadline = armHardTransportDeadline(client, hardBudgetMs);
+  const hardDeadline = armHardTransportDeadline(client, hardBudgetMs);
   try {
     await client.connect();
     wireLimit = attachWireByteLimit(client, MAX_SINGLE_FETCH_WIRE_BYTES);
@@ -338,6 +362,10 @@ export async function executeReadOnlyQuery(
     }
     return { result, bytesOut };
   } catch (error) {
+    if (hardDeadline.fired()) {
+      const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
+      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+    }
     if (wireLimit?.tripped()) {
       const res: InternalReadProxyDbQueryResult = { status: 'response_too_large' };
       return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
@@ -363,11 +391,11 @@ export async function executeReadOnlyQuery(
     return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
   } finally {
     // Skip ROLLBACK round-trip if past query timeout; closing the socket aborts the RO tx immediately.
-    if (Date.now() - startedAt < timeoutMs) {
+    if (!hardDeadline.fired() && Date.now() - startedAt < timeoutMs) {
       await client.query('ROLLBACK').catch(() => undefined);
     }
     await client.end().catch(() => undefined);
-    disarmHardDeadline();
+    hardDeadline.disarm();
   }
 }
 
@@ -377,7 +405,8 @@ export async function executeReadOnlyQuery(
  */
 export async function executeReadOnlyExplain(
   connectionString: string,
-  input: InternalReadProxyDbExplainRequest
+  input: InternalReadProxyDbExplainRequest,
+  options: { hardDeadlineMs?: number } = {}
 ): Promise<ExplainExecutionOutput> {
   const normalized = normalizeSingleStatementSql(input.sql);
   if (!normalized.ok) {
@@ -388,7 +417,7 @@ export async function executeReadOnlyExplain(
     return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
   }
 
-  const timeoutMs = Math.min(
+  const requestedTimeoutMs = Math.min(
     INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
     Math.max(
       INTERNAL_READ_PROXY_DB_MIN_TIMEOUT_MS,
@@ -396,15 +425,25 @@ export async function executeReadOnlyExplain(
     )
   );
   const startedAt = Date.now();
+  const defaultHardBudgetMs = requestedTimeoutMs + CONNECT_TIMEOUT_MS + 3_000;
+  const hardBudgetMs =
+    options.hardDeadlineMs !== undefined
+      ? Math.min(defaultHardBudgetMs, options.hardDeadlineMs - startedAt)
+      : defaultHardBudgetMs;
+  if (hardBudgetMs <= 1_000) {
+    const res: InternalReadProxyDbExplainResult = { status: 'timeout' };
+    return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+  }
+  const timeoutMs = Math.min(requestedTimeoutMs, Math.max(1_000, hardBudgetMs - 1_000));
+
   const client = new pg.Client({
     connectionString,
-    connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+    connectionTimeoutMillis: Math.min(CONNECT_TIMEOUT_MS, hardBudgetMs),
     query_timeout: timeoutMs + 2_000,
   });
 
   let wireLimit: WireByteLimitHandle | null = null;
-  const hardBudgetMs = timeoutMs + CONNECT_TIMEOUT_MS + 3_000; // max 38s < 45s DO concurrency lease
-  const disarmHardDeadline = armHardTransportDeadline(client, hardBudgetMs);
+  const hardDeadline = armHardTransportDeadline(client, hardBudgetMs);
   try {
     await client.connect();
     wireLimit = attachWireByteLimit(client, MAX_EXPLAIN_WIRE_BYTES_IN);
@@ -432,6 +471,10 @@ export async function executeReadOnlyExplain(
     }
     return { result, bytesOut };
   } catch (error) {
+    if (hardDeadline.fired()) {
+      const res: InternalReadProxyDbExplainResult = { status: 'timeout' };
+      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+    }
     if (wireLimit?.tripped()) {
       const res: InternalReadProxyDbExplainResult = { status: 'response_too_large' };
       return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
@@ -459,10 +502,10 @@ export async function executeReadOnlyExplain(
     };
     return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
   } finally {
-    if (Date.now() - startedAt < timeoutMs) {
+    if (!hardDeadline.fired() && Date.now() - startedAt < timeoutMs) {
       await client.query('ROLLBACK').catch(() => undefined);
     }
     await client.end().catch(() => undefined);
-    disarmHardDeadline();
+    hardDeadline.disarm();
   }
 }

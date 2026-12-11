@@ -416,13 +416,37 @@ const FROM_CLAUSE_ENDERS = new Set([
   'for',
 ]);
 
+const SUBQUERY_STARTERS = new Set(['select', 'with', 'values', 'table']);
+
 function readRelationNameAt(
   tokens: SqlToken[],
   startIdx: number
-): { name: string; nextIdx: number } | null {
+): { name: string; nextIdx: number; unwrappedParens: number } | null {
   let idx = startIdx;
+  let unwrappedParens = 0;
+  // Unwrap leading parentheses for parenthesized joined tables (`FROM ((ONLY a) JOIN b ON ...)`),
+  // while stopping cleanly for derived subqueries (`FROM (SELECT ...)`).
   while (idx < tokens.length) {
-    const kw = identLower(tokens[idx]);
+    const tok = tokens[idx];
+    if (tok.kind === 'punct' && tok.text === '(') {
+      let look = idx + 1;
+      while (look < tokens.length) {
+        const lookTok = tokens[look];
+        if (lookTok && lookTok.kind === 'punct' && lookTok.text === '(') {
+          look += 1;
+        } else {
+          break;
+        }
+      }
+      const afterParens = identLower(tokens[look]);
+      if (afterParens !== null && SUBQUERY_STARTERS.has(afterParens)) {
+        return null;
+      }
+      unwrappedParens += 1;
+      idx += 1;
+      continue;
+    }
+    const kw = identLower(tok);
     if (kw === 'only' || kw === 'lateral') {
       idx += 1;
       continue;
@@ -430,7 +454,7 @@ function readRelationNameAt(
     break;
   }
   const first = tokens[idx];
-  if (!first || (first.kind === 'punct' && first.text === '(')) return null;
+  if (!first) return null;
   let name = identLower(first);
   if (name === null) return null;
   if (first.kind === 'quoted_ident' && !SAFE_QUOTED_IDENT.test(first.inner)) {
@@ -448,7 +472,7 @@ function readRelationNameAt(
       nextIdx += 2;
     }
   }
-  return { name, nextIdx };
+  return { name, nextIdx, unwrappedParens };
 }
 
 function extractReferencedRelations(tokens: SqlToken[]): { names: string[]; overflow: number } {
@@ -475,7 +499,7 @@ function extractReferencedRelations(tokens: SqlToken[]): { names: string[]; over
     if (kw === 'from') {
       // Walk comma-separated FROM items (`FROM (SELECT 1) AS sub, a JOIN b ON ..., c`) at depth 0.
       let cursor = first ? first.nextIdx : idx + 1;
-      let depth = 0;
+      let depth = first ? first.unwrappedParens : 0;
       while (cursor < tokens.length) {
         const tok = tokens[cursor];
         if (tok.kind === 'semicolon') break;
@@ -497,6 +521,7 @@ function extractReferencedRelations(tokens: SqlToken[]): { names: string[]; over
             const item = readRelationNameAt(tokens, cursor + 1);
             if (item) {
               record(item.name);
+              depth += item.unwrappedParens;
               cursor = item.nextIdx;
               continue;
             }

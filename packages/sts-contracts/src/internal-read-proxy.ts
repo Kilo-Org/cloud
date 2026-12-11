@@ -398,11 +398,16 @@ export function isValidInternalReadProxyStreamRest(rest: string): boolean {
  * `Bearer`/`Basic` credentials, Sentry DSNs), or Postgres connection URLs.
  */
 const SAFE_ATTR_VALUE_FORBIDDEN =
-  /kilo_irp_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+|(?<![.\w])authorization\s*:\s*(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+/i;
+  /kilo_irp_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{4,}\.|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
 // Case-sensitive: avoids false positives on lowercase `task-…` identifiers in query previews while
 // keeping provider key prefixes strict.
 const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =
-  /\bsk-[A-Za-z0-9_-]{16,}|\bghp_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}/;
+  /(?<![A-Za-z])sk-[A-Za-z0-9_-]{16,}|(?<![A-Za-z])ghp_[A-Za-z0-9]{20,}|(?<![A-Za-z])github_pat_[A-Za-z0-9_]{20,}/;
+// Header-context auth check applied across all attributes (including `sqlPreview`). Requires a
+// non-operator 6+ char credential token and excludes SQL keywords so valid SQL array slices such
+// as `arr[t$authorization:basic + 1]` pass while pasted `Authorization: Bearer/Basic` headers fail.
+const SAFE_ATTR_HEADER_FORBIDDEN =
+  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
 const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
 const TokenIssuedAttrsSchema = z.strictObject({
@@ -558,7 +563,11 @@ const AUDIT_ATTRS_BY_TYPE: Readonly<Record<InternalReadProxyAuditEventType, z.Zo
 
 function containsForbiddenSecretValue(value: unknown): boolean {
   if (typeof value === 'string') {
-    return SAFE_ATTR_VALUE_FORBIDDEN.test(value) || SAFE_ATTR_VALUE_FORBIDDEN_EXACT.test(value);
+    return (
+      SAFE_ATTR_VALUE_FORBIDDEN.test(value) ||
+      SAFE_ATTR_VALUE_FORBIDDEN_EXACT.test(value) ||
+      SAFE_ATTR_HEADER_FORBIDDEN.test(value)
+    );
   }
   if (Array.isArray(value)) return value.some(containsForbiddenSecretValue);
   return false;

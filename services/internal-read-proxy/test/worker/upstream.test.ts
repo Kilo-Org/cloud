@@ -121,10 +121,24 @@ describe('redactSensitive', () => {
   it('stays linear on adversarial JWT-like input and redacts long JWT payloads', () => {
     const started = performance.now();
     redactSensitive('eyJ'.repeat(100_000));
+    redactSensitive(`eyJ${'.a'.repeat(100_000)}`);
     expect(performance.now() - started).toBeLessThan(200);
     const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
     expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
     expect(redactSensitive(`file ${longJwt}.json`)).toBe('file [secret].json');
+    expect(redactSensitive(`${longJwt}.${longJwt}.json`)).toBe('[secret].[secret].json');
+    expect(redactSensitive(`jwt_${longJwt}`)).toBe('jwt_[secret]');
+    expect(redactSensitive(`${longJwt}.jwt_${longJwt}.json`)).toBe('[secret].jwt_[secret].json');
+    expect(redactSensitive('?password=part1;part2&next=1')).toBe('?password=[secret]&next=1');
+    expect(redactSensitive('password="https://x?token=\\"secret\\"&tail"')).toBe(
+      'password=[secret]'
+    );
+    expect(redactSensitive('access_token=abc&next=1;api_key="a\\"b";code="unterminated')).toBe(
+      'access_token=[secret]&next=1;api_key=[secret];code=[secret]'
+    );
+    expect(redactSensitive('prefix access_token=abc123\napi_key=xyz')).toBe(
+      'prefix access_token=[secret]\napi_key=[secret]'
+    );
     expect(redactSensitiveDeep({ token: longJwt })).toEqual({ token: '[secret]' });
   });
 
@@ -165,6 +179,10 @@ describe('redactLiteralPreview', () => {
     expect(redactLiteralPreview('x | where msg == @"C:\\path" or h"secret" or "q\\"x"')).toBe(
       'x | where msg == ? or ? or ?'
     );
+    expect(redactLiteralPreview('x | where msg == "prose api_key=\\"secret\\" trailing"')).toBe(
+      'x | where msg == ?'
+    );
+    expect(redactLiteralPreview("SELECT E'secret', can't, 'tail'")).toBe("SELECT ?, can't, ?");
   });
 
   it('replaces a literal left open or cut on a trailing backslash at the preview cutoff', () => {

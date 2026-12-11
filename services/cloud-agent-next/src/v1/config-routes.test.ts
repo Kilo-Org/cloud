@@ -331,6 +331,41 @@ describe('environment reads and writes', () => {
     expect(environmentDeleted).toHaveBeenCalledWith({ environmentId: environmentResponse.id });
   });
 
+  it('notifies the canonical coordinator when the path id uses another case', async () => {
+    const mixedCaseId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const pathId = mixedCaseId.toUpperCase();
+    profile.deleteEnvironment.mockResolvedValue(undefined);
+    profile.readEnvironmentReference.mockResolvedValueOnce({
+      environmentId: mixedCaseId,
+      owner: { type: 'user', id: 'user-1' },
+      configurationRevision: 2,
+      repository: { platform: 'github', repoFullName: 'o/r' },
+    });
+    environmentDeleted.mockResolvedValue(undefined);
+    const names: string[] = [];
+    const response = await environmentHandlers['DELETE /v1/environments/:id'](
+      context(`https://x.test/v1/environments/${pathId}`, { id: pathId }, personal, undefined, {
+        ENVIRONMENT_BUILD: {
+          getByName: (name: string) => {
+            names.push(name);
+            return { environmentDeleted, hasRecentSecretRead: async () => false };
+          },
+        },
+      })
+    );
+
+    expect(await response.json()).toEqual({ success: true });
+    // The stored row resolves the path id, and only the canonical id opens the real object.
+    expect(profile.deleteEnvironment).toHaveBeenCalledWith(
+      db,
+      pathId,
+      { type: 'user', id: 'user-1' },
+      expect.anything()
+    );
+    expect(names).toEqual([mixedCaseId]);
+    expect(environmentDeleted).toHaveBeenCalledWith({ environmentId: mixedCaseId });
+  });
+
   it('keeps the deletion successful when the build notice fails', async () => {
     profile.deleteEnvironment.mockResolvedValue(undefined);
     environmentDeleted.mockRejectedValue(new Error('Durable Object unavailable'));

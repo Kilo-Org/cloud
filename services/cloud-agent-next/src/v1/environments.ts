@@ -581,19 +581,22 @@ export const environmentHandlers = {
   'DELETE /v1/environments/:id': async c => {
     const auth = requireAuth(c);
     const id = c.req.param('id') ?? '';
-    await requireEnvironmentAccess(c.env, auth, id, 'manage');
+    // PostgreSQL matches a UUID regardless of case; the build coordinator is named by the
+    // stored canonical id, the same one every build route uses.
+    const reference = await requireEnvironmentAccess(c.env, auth, id, 'manage');
+    const environmentId = reference.environmentId;
     const owner = environmentOwner(auth);
     const database = configDb(c.env);
     const writes = networkSecretWrites(
       awsNetworkSecretStore(c.env, owner),
-      environmentSecretPins(c.env, database, owner, id)
+      environmentSecretPins(c.env, database, owner, environmentId)
     );
     await writes
       .settle(database, () => deleteEnvironment(database, id, owner, writes))
       .catch(mapConfigServiceFailure);
     // Prompt build cleanup. Best effort: the coordinator also notices the deletion on its own.
     try {
-      await c.env.ENVIRONMENT_BUILD.getByName(id).environmentDeleted({ environmentId: id });
+      await c.env.ENVIRONMENT_BUILD.getByName(environmentId).environmentDeleted({ environmentId });
     } catch {
       // Ignored; see above.
     }

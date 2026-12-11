@@ -29,7 +29,9 @@ export const InternalReadProxyAxiomAplRequestSchema = z
       });
     }
   });
-export type InternalReadProxyAxiomAplRequest = z.infer<typeof InternalReadProxyAxiomAplRequestSchema>;
+export type InternalReadProxyAxiomAplRequest = z.infer<
+  typeof InternalReadProxyAxiomAplRequestSchema
+>;
 
 const AxiomAplSuccessSchema = z.strictObject({
   status: z.literal('ok'),

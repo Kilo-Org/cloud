@@ -58,6 +58,8 @@ describe('Axiom APL result contract', () => {
     expect(
       InternalReadProxyAxiomAplResultSchema.safeParse({ ...result, rowCount: 0 }).success
     ).toBe(false);
-    expect(InternalReadProxyAxiomAplResultSchema.safeParse({ ...result, rows: [[]] }).success).toBe(false);
+    expect(InternalReadProxyAxiomAplResultSchema.safeParse({ ...result, rows: [[]] }).success).toBe(
+      false
+    );
   });
 });

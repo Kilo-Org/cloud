@@ -120,7 +120,10 @@ describe('Axiom APL query route', () => {
         status: { rowsMatched: 3, isPartial: true },
         tables: [
           {
-            fields: [{ name: 'id', type: 'int' }, { name: 'message', type: 'dynamic' }],
+            fields: [
+              { name: 'id', type: 'int' },
+              { name: 'message', type: 'dynamic' },
+            ],
             columns: [
               [1, 2, 3],
               [
@@ -133,12 +136,21 @@ describe('Axiom APL query route', () => {
         ],
       })
     );
-    const { status, result, tokenId, bytes } = await postApl({ ...BODY, apl, maxRows: 2 }, fetchImpl);
+    const { status, result, tokenId, bytes } = await postApl(
+      { ...BODY, apl, maxRows: 2 },
+      fetchImpl
+    );
     expect(status).toBe(200);
     expect(result).toMatchObject({
       status: 'ok',
-      columns: [{ name: 'id', type: 'int' }, { name: 'message', type: 'dynamic' }],
-      rows: [[1, 'seen [secret] from [ip]'], [2, { context: ['[ip]', '[secret]'] }]],
+      columns: [
+        { name: 'id', type: 'int' },
+        { name: 'message', type: 'dynamic' },
+      ],
+      rows: [
+        [1, 'seen [secret] from [ip]'],
+        [2, { context: ['[ip]', '[secret]'] }],
+      ],
       rowCount: 2,
       truncated: true,
       isPartial: true,
@@ -184,7 +196,11 @@ describe('Axiom APL query route', () => {
       expect(isInternalReadProxyAuditEvent(event)).toBe(true);
       expect(event.data.attributes).toMatchObject(metadata);
     }
-    expect(events[1]?.data.attributes).toMatchObject({ bytesOut: bytes, truncated: true, rowCount: 2 });
+    expect(events[1]?.data.attributes).toMatchObject({
+      bytesOut: bytes,
+      truncated: true,
+      rowCount: 2,
+    });
   });
 
   it.each([
@@ -210,7 +226,11 @@ describe('Axiom APL query route', () => {
 
   it.each([
     ['over seven days', BODY.startTime, '2025-01-08T00:00:00.001Z'],
-    ['ending in the future', new Date().toISOString(), new Date(Date.now() + 3_600_000).toISOString()],
+    [
+      'ending in the future',
+      new Date().toISOString(),
+      new Date(Date.now() + 3_600_000).toISOString(),
+    ],
   ])('refuses a range %s', async (_label, startTime, endTime) => {
     const fetchImpl = vi.fn<typeof fetch>();
     const { status, result } = await postApl({ ...BODY, startTime, endTime }, fetchImpl);
@@ -239,7 +259,13 @@ describe('Axiom APL query route', () => {
       })
     );
     const { result } = await postApl(BODY, fetchImpl);
-    expect(result).toMatchObject({ status: 'ok', columns, rows: [], rowCount: 0, truncated: false });
+    expect(result).toMatchObject({
+      status: 'ok',
+      columns,
+      rows: [],
+      rowCount: 0,
+      truncated: false,
+    });
   });
 
   it('refuses a malformed upstream table instead of returning misaligned rows', async () => {
@@ -268,8 +294,8 @@ describe('Axiom APL query route', () => {
       controller.enqueue(chunk)
     );
     const cancel = vi.fn();
-    const fetchImpl = vi.fn<typeof fetch>(async () =>
-      new Response(new ReadableStream({ pull, cancel }))
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () => new Response(new ReadableStream({ pull, cancel }))
     );
     const { status, result } = await postApl(BODY, fetchImpl);
     expect(status).toBe(413);
@@ -282,10 +308,12 @@ describe('Axiom APL query route', () => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({
         status: { rowsMatched: 1, isPartial: false },
-        tables: [{
-          fields: [{ name: 'message', type: 'string' }],
-          columns: [['Bearer a '.repeat(150_000)]],
-        }],
+        tables: [
+          {
+            fields: [{ name: 'message', type: 'string' }],
+            columns: [['Bearer a '.repeat(150_000)]],
+          },
+        ],
       })
     );
     const { status, result } = await postApl(BODY, fetchImpl);

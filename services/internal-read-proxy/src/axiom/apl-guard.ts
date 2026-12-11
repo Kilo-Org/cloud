@@ -174,7 +174,11 @@ function parsePipeline(tokens: Token[]): Dataset | null {
         } else if (peek()?.toLowerCase() !== 'on' || !scalarArgs(stage)) {
           return null;
         }
-      } else if (stage === undefined || !Object.hasOwn(SCALAR_STAGES, stage) || !scalarArgs(stage)) {
+      } else if (
+        stage === undefined ||
+        !Object.hasOwn(SCALAR_STAGES, stage) ||
+        !scalarArgs(stage)
+      ) {
         return null;
       }
     }

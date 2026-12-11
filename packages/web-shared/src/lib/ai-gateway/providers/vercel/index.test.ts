@@ -1670,7 +1670,10 @@ describe('applyVercelSettings managed requests', () => {
     };
   }
 
-  function managedRequestForApi(kind: GatewayRequest['kind'], model: string): GatewayRequest {
+  function managedRequestForApi(
+    kind: Exclude<GatewayRequest['kind'], 'generate_content'>,
+    model: string
+  ): GatewayRequest {
     const provider = { ignore: ['openai'] };
     if (kind === 'responses') {
       return { kind, body: { model, input: 'hello', provider } };
@@ -1747,7 +1750,7 @@ describe('applyVercelSettings session affinity', () => {
   const conversationId = 'conversation-hash';
 
   function requestWithConversationId(
-    kind: GatewayRequest['kind'],
+    kind: Exclude<GatewayRequest['kind'], 'generate_content'>,
     id: string | undefined
   ): GatewayRequest {
     const model = 'anthropic/claude-sonnet-4.5';

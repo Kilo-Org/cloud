@@ -1,4 +1,9 @@
-import { INTERNAL_READ_PROXY_PATHS, UTS_STAFF_AUTHORIZATION_HEADER } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_AUDIENCE,
+  INTERNAL_READ_PROXY_PATHS,
+  STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
+  UTS_STAFF_AUTHORIZATION_HEADER,
+} from '@kilocode/sts-contracts';
 import { createVerifier } from '@kilocode/verify';
 import {
   createExecutionContext,
@@ -7,6 +12,7 @@ import {
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
+<<<<<<< HEAD
 import {
   createProxyVerifier,
   verifyQueryAuthority,
@@ -14,6 +20,17 @@ import {
   type WebEligibilityResult,
 } from '../../src/auth';
 import { auditShardStub, readConfig } from '../../src/env';
+||||||| b0af802808
+import { verifyQueryAuthority, type AuthDeps, type WebEligibilityResult } from '../../src/auth';
+=======
+import {
+  createProxyVerifier,
+  verifyQueryAuthority,
+  type AuthDeps,
+  type WebEligibilityResult,
+} from '../../src/auth';
+import type { Env } from '../../src/env';
+>>>>>>> origin/main
 import { handleRequest, sweepActiveTokensAgainstUtsFeed } from '../../src/index';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -1054,6 +1071,7 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(denyResult).toEqual({ ok: false, kind: 'forbidden', reason: 'revoked_session' });
     expect(aborted).toBe(true);
   });
+<<<<<<< HEAD
 
   it('builds STS JWKS URL without duplicating /.well-known/jwks.json and refuses AuditDO shard mismatch', async () => {
     const fetchedUrls: string[] = [];
@@ -1445,5 +1463,53 @@ describe('internal-read-proxy HTTP handler', () => {
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.failed',
     ]);
+  });
+
+  it('createProxyVerifier fetches STS JWKS from <stsIssuer>/.well-known/jwks.json without doubling JWKS_PATH', async () => {
+    const requestedUrls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      requestedUrls.push(url);
+      return new Response(JSON.stringify({ keys: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      const fakeFeed = {} as NonNullable<Env['UTS_FEED']>;
+      const verifier = createProxyVerifier(
+        { ...env, UTS_FEED: fakeFeed },
+        {
+          environment: 'production',
+          stsIssuer: 'https://sts.kiloapps.io',
+          webOrigin: 'https://app.kilo.ai',
+          doJurisdiction: 'eu',
+          staffAccountIds: new Set(),
+        }
+      );
+      expect(verifier).not.toBeNull();
+      const b64u = (obj: unknown) =>
+        btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const now = Math.floor(Date.now() / 1000);
+      const token = `${b64u({ alg: 'EdDSA', typ: 'at+jwt', kid: 'sts-test-kid' })}.${b64u({
+        iss: 'https://sts.kiloapps.io',
+        sub: 'workload:web',
+        aud: INTERNAL_READ_PROXY_AUDIENCE,
+        scope: STS_INTERNAL_READ_PROXY_TOKENS_MANAGE.scope,
+        jti: '11111111-1111-4111-8111-111111111111',
+        iat: now,
+        exp: now + 60,
+      })}.${'A'.repeat(86)}`;
+      const ctx = createExecutionContext();
+      await verifier!.verify(
+        `Bearer ${token}`,
+        { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_TOKENS_MANAGE.scope },
+        { waitUntil: p => ctx.waitUntil(p) }
+      );
+      await waitOnExecutionContext(ctx);
+      expect(requestedUrls).toEqual(['https://sts.kiloapps.io/.well-known/jwks.json']);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

@@ -2,6 +2,7 @@ import type {
   GatewayRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { toGeminiThinkingLevel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import type OpenAI from 'openai';
 import type { User } from '@kilocode/db';
 import type {
@@ -453,6 +454,18 @@ export function applyResolvedModel(request: GatewayRequest, resolved: ResolvedAu
   if (resolved.reasoning) {
     if (request.kind === 'messages') {
       request.body.thinking = { type: resolved.reasoning.enabled ? 'adaptive' : 'disabled' };
+    } else if (request.kind === 'generate_content') {
+      const { enabled, effort } = resolved.reasoning;
+      request.body.generationConfig = {
+        ...request.body.generationConfig,
+        thinkingConfig:
+          enabled === false || effort === 'none'
+            ? { thinkingBudget: 0 }
+            : {
+                includeThoughts: true,
+                ...(effort ? { thinkingLevel: toGeminiThinkingLevel(effort) } : {}),
+              },
+      };
     } else {
       request.body.reasoning = { ...resolved.reasoning };
       if (request.kind === 'chat_completions') {
@@ -466,6 +479,8 @@ export function applyResolvedModel(request: GatewayRequest, resolved: ResolvedAu
         ...request.body.output_config,
         effort: resolved.verbosity,
       };
+    } else if (request.kind === 'generate_content') {
+      // `generateContent` has no verbosity setting.
     } else if (request.kind === 'responses') {
       request.body.text = {
         ...request.body.text,

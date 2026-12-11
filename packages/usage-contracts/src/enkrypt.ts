@@ -41,6 +41,7 @@ const EnkryptApiKindSchema = GatewayApiKindSchema.extract([
   'chat_completions',
   'messages',
   'responses',
+  'generate_content',
 ]);
 
 /**

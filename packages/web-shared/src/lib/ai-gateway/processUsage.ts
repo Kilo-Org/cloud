@@ -90,6 +90,10 @@ import {
   parseMessagesMicrodollarUsageFromStream,
   parseMessagesMicrodollarUsageFromString,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.messages';
+import {
+  parseGenerateContentMicrodollarUsageFromStream,
+  parseGenerateContentMicrodollarUsageFromString,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage.generateContent';
 import { OPENROUTER_BYOK_COST_MULTIPLIER } from '@kilocode/web-shared/lib/ai-gateway/processUsage.constants';
 import {
   boundedMetadataValue,
@@ -1478,6 +1482,27 @@ export function countAndStoreUsage(
             parseMicrodollarUsageFromString(
               content,
               usageContext.kiloUserId,
+              clonedReponse.status,
+              usageContext.provider,
+              metadataCapture
+            )
+          );
+    }
+    if (usageContext.api_kind === 'generate_content') {
+      usageStatsPromise = isStreaming
+        ? parseGenerateContentMicrodollarUsageFromStream(
+            clonedReponse.body,
+            usageContext.kiloUserId,
+            openrouterRequestSpan,
+            usageContext.provider,
+            clonedReponse.status,
+            usesUserCredentials,
+            requestStartedAt,
+            metadataCapture
+          )
+        : parseResponseText(clonedReponse.body, content =>
+            parseGenerateContentMicrodollarUsageFromString(
+              content,
               clonedReponse.status,
               usageContext.provider,
               metadataCapture

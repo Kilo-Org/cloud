@@ -174,10 +174,9 @@ export async function sendUpstreamAttempt({
   }
 
   const result = await upstreamRequest({
-    chatApi: request.kind,
+    request,
     search,
     method,
-    body: request.body,
     extraHeaders,
     provider: providerContext.provider,
     signal,

@@ -114,7 +114,13 @@ function getByokPrivateModelUpstreamUrls(
       return { apiUrl: baseUrl, apiUrlOverrides: {}, disableUrlSuffix: true };
     case 'standard':
       if (!baseUrl.includes('?')) {
-        return { apiUrl: baseUrl, apiUrlOverrides: {}, disableUrlSuffix: false };
+        return {
+          apiUrl: baseUrl,
+          apiUrlOverrides: route.generateContent
+            ? { generate_content: route.generateContent.baseUrl }
+            : {},
+          disableUrlSuffix: false,
+        };
       }
       return {
         apiUrl: baseUrl,
@@ -255,6 +261,9 @@ function createProvider(
       removeTrackingIds(body);
       // Only Chat Completions and Responses define the field.
       if (!route.sendPromptCacheKey || request.kind === 'messages') delete body.prompt_cache_key;
+      if (request.kind === 'generate_content' && route.generateContent) {
+        request.body.model = route.generateContent.model;
+      }
       switch (route.requestFormat) {
         case 'standard':
         case 'full-url':

@@ -1471,3 +1471,24 @@ describe('applyResolvedAutoModel', () => {
     expect(request.body).not.toHaveProperty('reasoning');
   });
 });
+
+describe('applyResolvedModel for generate_content', () => {
+  function request(): Extract<GatewayRequest, { kind: 'generate_content' }> {
+    return { kind: 'generate_content', body: { model: 'kilo-auto/frontier', contents: [] } };
+  }
+
+  it.each([
+    [{ enabled: false }, { thinkingBudget: 0 }],
+    [{ effort: 'none' as const }, { thinkingBudget: 0 }],
+    [{ effort: 'low' as const }, { includeThoughts: true, thinkingLevel: 'LOW' }],
+    [{ effort: 'xhigh' as const }, { includeThoughts: true, thinkingLevel: 'HIGH' }],
+    [{ effort: 'max' as const }, { includeThoughts: true, thinkingLevel: 'HIGH' }],
+  ])('maps reasoning %j to the thinking config %j', (reasoning, thinkingConfig) => {
+    const gatewayRequest = request();
+    applyResolvedModel(gatewayRequest, { model: 'google/gemini-4-argon', reasoning });
+    expect(gatewayRequest.body).toMatchObject({
+      model: 'google/gemini-4-argon',
+      generationConfig: { thinkingConfig },
+    });
+  });
+});

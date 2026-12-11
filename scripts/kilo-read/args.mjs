@@ -71,7 +71,7 @@ export function parseCommandArgs(args, defaultOrigin, spec = {}) {
       endOfOptions = true;
       continue;
     }
-    if (token.startsWith('--') && !token.includes('\n') && !token.includes('\r')) {
+    if (token.startsWith('--')) {
       const eq = token.indexOf('=');
       const name = eq === -1 ? token.slice(2) : token.slice(2, eq);
       if (!LONG_NAME_RE.test(name)) {
@@ -81,7 +81,8 @@ export function parseCommandArgs(args, defaultOrigin, spec = {}) {
       }
       const option = Object.hasOwn(options, name) ? options[name] : undefined;
       if (option === undefined) {
-        if (spec.isPositionalToken?.(token)) {
+        // Unrecognized multiline tokens (e.g. `"--trace=recent\nSELECT 1"`) are SQL comments, not flags.
+        if (token.includes('\n') || token.includes('\r') || spec.isPositionalToken?.(token)) {
           positionals.push(token);
           continue;
         }

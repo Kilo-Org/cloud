@@ -835,7 +835,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     const pruneResult = this.#outbox.pruneIfDue(now);
     // Reuse the outbox's hourly prune gate so frequent 2s audit relay alarms triggered by query
     // traffic do not scan expired tokens and rate windows on every tick.
-    if (pruneResult.due) {
+    if (pruneResult.due && !pruneResult.moreToPruneNow) {
       const pruneBefore = now - TOKEN_RETENTION_MS;
       this.ctx.storage.transactionSync(() => {
         // Periodically clean up coverage watermarks of expired tokens alongside 30-day row

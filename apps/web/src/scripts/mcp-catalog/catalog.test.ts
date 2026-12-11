@@ -160,6 +160,7 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('organizations.cloudAgentNext.deleteWorkspaceArtifact')).toBe(true);
       expect(isDenylistedPath('cloudAgentNext.reportTerminalClientFailure')).toBe(true);
       expect(isDenylistedPath('cloudAgentNext.reportSandboxStatusStreamFailure')).toBe(true);
+      expect(isDenylistedPath('cloudAgentNext.reportChatStreamTicketFailure')).toBe(true);
       expect(isDenylistedPath('cloudAgentNext.listWorkspaceArtifacts')).toBe(false);
       expect(isDenylistedPath('cloudAgentNext.getWorkspaceArtifactDownloadUrl')).toBe(false);
       expect(isDenylistedPath('organizations.cloudAgentNext.listWorkspaceArtifacts')).toBe(false);

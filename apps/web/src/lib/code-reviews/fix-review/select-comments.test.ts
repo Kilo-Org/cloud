@@ -108,15 +108,36 @@ describe('selectFixReviewComments', () => {
   });
 
   it('rejects a human account that imitates a Kilo bot login', async () => {
-    const lookupPermission = jest.fn(permissionTable({ 'kiloconnect[bot]': 'read' }));
+    const lookupPermission = jest.fn(permissionTable({ 'kilo-code-bot[bot]': 'read' }));
 
     const selected = await selectFixReviewComments({
       comments: [
         comment({
           id: 21,
-          authorLogin: 'kiloconnect[bot]',
+          authorLogin: 'kilo-code-bot[bot]',
           authorType: 'User',
           authorId: 999,
+        }),
+      ],
+      initiator: null,
+      settledCommentIds: NO_SETTLED,
+      lookupPermission,
+    });
+
+    expect(selected).toEqual([]);
+    expect(lookupPermission).toHaveBeenCalledWith('kilo-code-bot[bot]');
+  });
+
+  it('requires repository permission for the reassigned third-party kiloconnect[bot]', async () => {
+    const lookupPermission = jest.fn(permissionTable({ 'kiloconnect[bot]': 'read' }));
+
+    const selected = await selectFixReviewComments({
+      comments: [
+        comment({
+          id: 22,
+          authorLogin: 'kiloconnect[bot]',
+          authorType: 'Bot',
+          authorId: 280893899,
         }),
       ],
       initiator: null,

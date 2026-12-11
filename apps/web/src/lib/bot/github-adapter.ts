@@ -29,7 +29,7 @@ export async function getGitHubAdapter() {
     appId,
     privateKey,
     webhookSecret,
-    botUserId: process.env.NODE_ENV === 'development' ? 242397087 : 240665456,
+    botUserId: process.env.NODE_ENV === 'development' ? 367816113 : 240665456,
     userName: process.env.NODE_ENV === 'development' ? 'kilocode-dev' : 'kilocode-bot',
   });
   cached = { appId, privateKey, webhookSecret, adapter };

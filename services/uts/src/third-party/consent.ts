@@ -294,7 +294,9 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             undefined,
             formBinding,
             undefined,
-            session.primaryEmail ?? null
+            session.primaryEmail ?? null,
+            null,
+            true
           )
         );
       }
@@ -331,7 +333,9 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             selected,
             formBinding,
             undefined,
-            session.primaryEmail ?? null
+            session.primaryEmail ?? null,
+            null,
+            true
           )
         );
       }

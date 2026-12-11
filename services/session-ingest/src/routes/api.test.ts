@@ -17,6 +17,14 @@ import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 
 import { api, SESSION_DELETE_CLEANUP_BUDGET_MS, SESSION_DELETE_CONFIRM_BUDGET_MS } from './api';
 
+vi.mock('cloudflare:workers', () => ({
+  WorkerEntrypoint: class {},
+  DurableObject: class {},
+}));
+vi.mock('cloudflare:durable-objects', () => ({
+  retryable: (run: unknown) => run,
+}));
+
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(),
 }));
@@ -61,6 +69,7 @@ vi.mock('../util/ingest-limits', async importOriginal => {
 import { getWorkerDb } from '@kilocode/db/client';
 import { MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH } from '@kilocode/session-ingest-contracts';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
+import { logUnhandledRequestFailure } from '../app';
 import type { TicketMintCorrelation, TicketMintRequest } from '../dos/connection-ticket-do';
 import type * as IngestLimitsModule from '../util/ingest-limits';
 import type * as HostedLifecycleModule from '../services/session-sync-hosted-lifecycle';
@@ -133,6 +142,7 @@ function makeApiApp(options?: {
   internalAssertion?: boolean;
   userBearer?: 'uts';
   deviceSessionId?: string;
+  reportUnhandledFailures?: boolean;
 }) {
   const app = new Hono<{
     Bindings: TestBindings;
@@ -153,6 +163,12 @@ function makeApiApp(options?: {
     await next();
   });
   app.route('/', api);
+  if (options?.reportUnhandledFailures === true) {
+    app.onError((error, c) => {
+      logUnhandledRequestFailure(error, { method: c.req.method, routePath: c.req.routePath });
+      return c.text('Internal Server Error', 500);
+    });
+  }
   return app;
 }
 
@@ -1087,6 +1103,131 @@ describe('api routes', () => {
     });
     expect(queueMsg['r2Key']).toMatch(/^ingest\/usr_test\/ses_12345678901234567890123456\//);
     expect(typeof queueMsg['ingestedAt']).toBe('number');
+  });
+
+  it('labels an ingest access lookup failure and keeps the 500 response', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const failure = new DrizzleQueryError(
+      'select "session_id" from "cli_session_retirements" where "kilo_user_id" = $1',
+      ['usr_test', sessionId],
+      Object.assign(new Error('socket closed'), { code: 'ECONNRESET' })
+    );
+    vi.mocked(resolveAccessibleKiloSession).mockRejectedValueOnce(failure);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp({ reportUnhandledFailures: true }).fetch(
+        new Request(`http://local/session/${sessionId}/ingest`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ data: [] }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(500);
+      expect(await res.text()).toBe('Internal Server Error');
+      // Exactly one line: the labeled operation, with the boundary staying silent.
+      expect(errorSpy.mock.calls).toStrictEqual([
+        [
+          {
+            event: 'db_operation_failed',
+            operation: 'session_access_read',
+            errorClass: 'DrizzleQueryError',
+            sqlState: null,
+            reason: 'connection_lost',
+          },
+        ],
+      ]);
+      const labeled = JSON.stringify(errorSpy.mock.calls[0]?.[0]);
+      expect(labeled).not.toContain('cli_session_retirements');
+      expect(labeled).not.toContain('usr_test');
+      expect(labeled).not.toContain(sessionId);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('labels a Drizzle query error whose cause is unclassified', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const failure = new DrizzleQueryError(
+      'select "session_id" from "cli_session_retirements" where "kilo_user_id" = $1',
+      ['usr_test', sessionId],
+      new Error('driver failed')
+    );
+    vi.mocked(resolveAccessibleKiloSession).mockRejectedValueOnce(failure);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp({ reportUnhandledFailures: true }).fetch(
+        new Request(`http://local/session/${sessionId}/ingest`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ data: [] }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(500);
+      expect(await res.text()).toBe('Internal Server Error');
+      expect(errorSpy.mock.calls).toStrictEqual([
+        [
+          {
+            event: 'db_operation_failed',
+            operation: 'session_access_read',
+            errorClass: 'DrizzleQueryError',
+            sqlState: null,
+            reason: 'unknown',
+          },
+        ],
+      ]);
+      const labeled = JSON.stringify(errorSpy.mock.calls[0]?.[0]);
+      expect(labeled).not.toContain('cli_session_retirements');
+      expect(labeled).not.toContain('usr_test');
+      expect(labeled).not.toContain(sessionId);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('leaves a non-database access failure to the request boundary', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    vi.mocked(resolveAccessibleKiloSession).mockRejectedValueOnce(
+      new Error('durable object stub unavailable')
+    );
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp({ reportUnhandledFailures: true }).fetch(
+        new Request('http://local/session/ses_12345678901234567890123456/ingest', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ data: [] }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(500);
+      expect(errorSpy.mock.calls).toStrictEqual([
+        [
+          {
+            event: 'unhandled_request_error',
+            method: 'POST',
+            route: '/session/:sessionId/ingest',
+            errorClass: 'Error',
+            sqlState: null,
+            reason: 'unknown',
+          },
+        ],
+      ]);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('timestamps a gate-miss legacy message after R2 staging', async () => {

@@ -1432,7 +1432,7 @@ source never falls back to the legacy bindings.
 The Hyperdrive configuration connects as `session_sync_reader`, a read-only role with
 column grants on only the account, device-session, and membership columns that exchange reads.
 It also reads `public.organization_local_session_sync_policy`, which exposes only
-`organization_id` and the effective `policy`, never `organizations.settings`. Migration 0469
+`organization_id` and the effective `policy`, never `organizations.settings`. Migration 0472
 creates the view and grants `session_sync_reader` SELECT on it in the same transaction, so the
 Worker never sees the view without access. A database whose reader role has another name needs that
 grant applied by hand; without it, organization credential exchanges and direct UTS organization

@@ -3292,11 +3292,6 @@ export const microdollar_usage_metadata = pgTable(
 
     id: uuid().notNull().primaryKey(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }),
-    /**
-     * OBSOLETE: no longer written; the upstream response id is archived in R2 instead. Drop it,
-     * with the view's column, once no deployed code writes it.
-     */
-    message_id: text(),
     http_user_agent_id: integer().references(() => http_user_agent.http_user_agent_id),
     http_ip_id: integer().references(() => http_ip.http_ip_id),
     vercel_ip_city_id: integer().references(() => vercel_ip_city.vercel_ip_city_id),
@@ -3577,8 +3572,6 @@ export const inference_region = pgTable(
 export const microdollar_usage_view = pgView('microdollar_usage_view', {
   id: uuid().notNull(),
   kilo_user_id: text().notNull(),
-  /** OBSOLETE: nothing reads it, and new rows have null. Drop it in a later migration. */
-  message_id: text(),
   cost: bigint({ mode: 'number' }).notNull(),
   input_tokens: bigint({ mode: 'number' }).notNull(),
   output_tokens: bigint({ mode: 'number' }).notNull(),
@@ -3626,7 +3619,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   SELECT
     mu.id,
     mu.kilo_user_id,
-    meta.message_id,
     mu.cost,
     mu.input_tokens,
     mu.output_tokens,
@@ -3997,7 +3989,7 @@ export type Organization = typeof organizations.$inferSelect;
 
 /**
  * The session-sync reader must never have access to the full organization settings document.
- * Migration 0469 grants `session_sync_reader` SELECT on this view. A migration that drops and
+ * Migration 0472 grants `session_sync_reader` SELECT on this view. A migration that drops and
  * recreates the view must grant it again in the same migration.
  */
 export const organization_local_session_sync_policy = pgView(
@@ -6171,63 +6163,7 @@ export const organization_recommendation_dismissals = pgTable(
 export type OrganizationRecommendationDismissal =
   typeof organization_recommendation_dismissals.$inferSelect;
 
-// Legacy, unpartitioned predecessor of `webhook_events_v2`. No code reads or
-// writes it any more; a follow-up migration drops it.
-export const webhook_events = pgTable(
-  'webhook_events',
-  {
-    id: idPrimaryKeyColumn,
-    owned_by_organization_id: uuid().references(() => organizations.id, {
-      onDelete: 'cascade',
-    }),
-    owned_by_user_id: text().references(() => kilocode_users.id, {
-      onDelete: 'cascade',
-    }),
-
-    // Platform (examples: 'github', 'gitlab', 'bitbucket')
-    platform: text().notNull(),
-
-    // Event type (examples: 'pull_request', 'push', 'installation', 'merge_request')
-    event_type: text().notNull(),
-
-    // Event action (examples: 'opened', 'synchronize', 'created', 'merged')
-    event_action: text(),
-
-    // Event data
-    payload: jsonb().notNull(),
-    headers: jsonb().notNull(),
-
-    // Processing status
-    processed: boolean().notNull().default(false),
-    processed_at: timestamp({ withTimezone: true, mode: 'string' }),
-    handlers_triggered: text().array().default([]).notNull(),
-    errors: jsonb(),
-
-    // Deduplication
-    event_signature: text().notNull(),
-
-    // Timestamp
-    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
-  },
-  table => [
-    unique('UQ_webhook_events_signature').on(table.event_signature),
-    index('IDX_webhook_events_owned_by_org_id').on(table.owned_by_organization_id),
-    index('IDX_webhook_events_owned_by_user_id').on(table.owned_by_user_id),
-    index('IDX_webhook_events_platform').on(table.platform),
-    index('IDX_webhook_events_event_type').on(table.event_type),
-    index('IDX_webhook_events_created_at').on(table.created_at),
-    check(
-      'webhook_events_owner_check',
-      sql`(
-        (${table.owned_by_user_id} IS NOT NULL AND ${table.owned_by_organization_id} IS NULL) OR
-        (${table.owned_by_user_id} IS NULL AND ${table.owned_by_organization_id} IS NOT NULL)
-      )`
-    ),
-  ]
-);
-
-// Replaced the unpartitioned `webhook_events`. Partitioned daily on created_at
-// in the migration; Drizzle cannot express it.
+// Partitioned daily on created_at in the migration; Drizzle cannot express it.
 // `apps/web/src/lib/integrations/db/webhook-event-partitions.ts` creates future
 // partitions and drops ones past retention.
 //
@@ -6684,7 +6620,6 @@ export const session_step_up_proofs = pgTable(
 export type SessionStepUpProof = typeof session_step_up_proofs.$inferSelect;
 export type NewSessionStepUpProof = typeof session_step_up_proofs.$inferInsert;
 
-export type WebhookEvent = typeof webhook_events.$inferSelect;
 export type WebhookEventV2 = typeof webhook_events_v2.$inferSelect;
 
 // ============ MODEL STATS ============

@@ -214,9 +214,7 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
     await db.insert(microdollar_usage_metadata).values(
       inserted.flatMap(({ id, created_at }, index) => {
         const featureId = featureIds[index % featureIds.length];
-        return featureId === null
-          ? []
-          : [{ id, created_at, message_id: id, feature_id: featureId }];
+        return featureId === null ? [] : [{ id, created_at, feature_id: featureId }];
       })
     );
     // The per-user daily totals the usage writer keeps alongside each row.
@@ -263,6 +261,7 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
             data: expected,
           });
           expect(actual.truncated).toBe(false);
+          expect(actual.coverage).toEqual({ startDate: iso(builtFrom), endDate: iso(builtUntil) });
           compared++;
         }
       }
@@ -337,6 +336,10 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
     await db.execute(sql`DELETE FROM usage_hourly_hours`);
     clearUsageCoverageCacheForTest();
 
-    expect(await routeGroups(userId, 'day,model', 'all')).toEqual({ data: [], truncated: false });
+    expect(await routeGroups(userId, 'day,model', 'all')).toEqual({
+      data: [],
+      truncated: false,
+      coverage: null,
+    });
   });
 });

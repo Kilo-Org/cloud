@@ -1113,14 +1113,12 @@ describe('CLIOutboundMessageSchema heartbeat session bounds', () => {
     ).toBe(true);
   });
 
-  it('refuses a heartbeat one session over the session limit', () => {
-    const result = CLIOutboundMessageSchema.safeParse(heartbeat(rows(MAX_HEARTBEAT_SESSIONS + 1)));
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.issues).toContainEqual(
-        expect.objectContaining({ path: ['sessions'], code: 'too_big' })
-      );
-    }
+  it('parses a heartbeat one session over the session limit', () => {
+    // The relay's live bound is enforced when the frame is handled; a larger
+    // frame still carries the connection's liveness.
+    expect(
+      CLIOutboundMessageSchema.safeParse(heartbeat(rows(MAX_HEARTBEAT_SESSIONS + 1))).success
+    ).toBe(true);
   });
 
   it('parses a session whose values sit at their limits', () => {

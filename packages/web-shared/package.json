@@ -12,6 +12,7 @@
     "@ai-sdk/gateway": "4.0.21",
     "@ai-sdk/openai-compatible": "3.0.11",
     "@anthropic-ai/sdk": "1.10.0",
+    "@google/genai": "2.10.0",
     "@aws-sdk/client-s3": "3.1009.0",
     "@kilocode/ai-gateway-secure-proxy-contracts": "workspace:*",
     "@kilocode/app-shared": "workspace:*",

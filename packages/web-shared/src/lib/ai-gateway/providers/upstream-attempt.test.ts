@@ -258,7 +258,7 @@ describe('upstream model catalog validation', () => {
     providerId?: AttemptInput['providerContext']['provider']['type'];
     requestedModel: string;
     wireModel: string;
-    kind?: AttemptInput['request']['kind'];
+    kind?: Exclude<AttemptInput['request']['kind'], 'generate_content'>;
     userByok?: BYOKResult[] | null;
   }) {
     const request: AttemptInput['request'] =
@@ -334,9 +334,11 @@ describe('upstream model catalog validation', () => {
         expect(upstreamRequest).toHaveBeenCalledTimes(1);
         expect(upstreamRequest).toHaveBeenCalledWith(
           expect.objectContaining({
-            chatApi: kind,
-            body: expect.objectContaining({
-              model: 'alibaba/qwen3-coder',
+            request: expect.objectContaining({
+              kind,
+              body: expect.objectContaining({
+                model: 'alibaba/qwen3-coder',
+              }),
             }),
           })
         );
@@ -385,7 +387,9 @@ describe('upstream model catalog validation', () => {
       expect(upstreamRequest).toHaveBeenCalledTimes(1);
       expect(upstreamRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-          body: expect.objectContaining({ model: wireModel }),
+          request: expect.objectContaining({
+            body: expect.objectContaining({ model: wireModel }),
+          }),
           durationBudgetMs: upstreamDurationBudgetMs,
         })
       );
@@ -409,7 +413,9 @@ describe('upstream model catalog validation', () => {
       expect(upstreamRequest).toHaveBeenCalledTimes(1);
       expect(upstreamRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-          body: expect.objectContaining({ model: AUTO_SMALL_TARGET_MODELS.paid }),
+          request: expect.objectContaining({
+            body: expect.objectContaining({ model: AUTO_SMALL_TARGET_MODELS.paid }),
+          }),
         })
       );
     }

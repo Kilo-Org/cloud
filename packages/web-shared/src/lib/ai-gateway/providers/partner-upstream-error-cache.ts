@@ -27,7 +27,7 @@ export function getPartnerSession(
   userId: string,
   partnerId: string
 ): PartnerSession | null {
-  if (request.kind === 'messages') return null;
+  if (request.kind === 'messages' || request.kind === 'generate_content') return null;
   const clientKey = request.body.prompt_cache_key;
   const promptCacheKey = taskId || (typeof clientKey === 'string' ? clientKey : '');
   if (!promptCacheKey) return null;

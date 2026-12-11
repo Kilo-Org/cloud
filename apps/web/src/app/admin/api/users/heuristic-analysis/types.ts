@@ -1,10 +1,8 @@
 import type { MicrodollarUsageView } from '@kilocode/db/schema';
-
-/** A view column a later migration drops, which the heuristic analysis therefore never selects. */
-export type RetiredUsageViewColumn = 'message_id';
+import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
 
 export type ApiResponse = GroupedDataResponse | PaginatedRawDataResponse;
-export type UsageForTableDisplay = Omit<MicrodollarUsageView, RetiredUsageViewColumn> & {
+export type UsageForTableDisplay = MicrodollarUsageView & {
   is_ja4_whitelisted: boolean;
 };
 
@@ -40,6 +38,8 @@ export type GroupedDataResponse = {
   data: GroupedData[];
   /** True when the groups exceeded the server cap and only the first ones were returned. */
   truncated: boolean;
+  /** The built usage window the groups are read from; null when nothing is built. */
+  coverage: UsageCoverage | null;
   classificationPerformed?: boolean;
 };
 

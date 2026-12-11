@@ -200,7 +200,7 @@ const RETIRED_USAGE_KEYS = {
     upstream_id: null,
     moderation_latency: null,
     // A string, unlike the null keys above: older receivers declare `message_id: z.string()`, so
-    // null would fail their parse. They persist the sentinel, which the column stores as before.
+    // null would fail their parse.
     message_id: '<missing>',
   },
 } as const;

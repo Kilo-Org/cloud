@@ -215,10 +215,10 @@ describe('local session sync policy against the account database', () => {
     }
   });
 
-  it('grants SELECT on the policy view (and not organizations.settings) when migration 0469 runs with session_sync_reader present', async () => {
+  it('grants SELECT on the policy view (and not organizations.settings) when migration 0472 runs with session_sync_reader present', async () => {
     const migrationPath = resolve(
       dirname(fileURLToPath(import.meta.url)),
-      '../../../../packages/db/src/migrations/0469_organization_local_session_sync_policy.sql'
+      '../../../../packages/db/src/migrations/0472_organization_local_session_sync_policy.sql'
     );
     const statements = readFileSync(migrationPath, 'utf8')
       .split('--> statement-breakpoint')
@@ -226,7 +226,7 @@ describe('local session sync policy against the account database', () => {
       .filter(Boolean);
     expect(statements.length).toBeGreaterThanOrEqual(2);
 
-    const scratchDb = `session_sync_0469_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+    const scratchDb = `session_sync_0472_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const existingRole = await admin.db.execute(
       sql`SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'session_sync_reader'`
     );

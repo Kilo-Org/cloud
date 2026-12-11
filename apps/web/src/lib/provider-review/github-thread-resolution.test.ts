@@ -248,7 +248,7 @@ describe('selectGitHubCandidates', () => {
     mockListReviewComments.mockResolvedValue({
       data: [
         comment({
-          user: { id: 242397087, login: 'kiloconnect-development[bot]', type: 'Bot' },
+          user: { id: 367816113, login: 'kilo-code-local-dev[bot]', type: 'Bot' },
         }),
       ],
     });
@@ -380,7 +380,7 @@ describe('recheckGitHubCandidate', () => {
   it('rejects a root written by another app bot with a matching-looking login', async () => {
     mockGetReviewComment.mockResolvedValue({
       data: comment({
-        user: { id: 242397087, login: 'kiloconnect-development[bot]', type: 'Bot' },
+        user: { id: 367816113, login: 'kilo-code-local-dev[bot]', type: 'Bot' },
       }),
     });
     await expect(recheck()).resolves.toEqual({ ok: false, reason: 'not_app_owned' });

@@ -202,6 +202,14 @@ describe('SecurityAgentContext command helpers', () => {
       )
     ).toBeUndefined();
   });
+
+  it('does not prompt GitHub reauthorization for a denied token mint', () => {
+    expect(
+      getSecurityAgentCommandGitHubError(
+        command({ status: 'failed', resultCode: 'GITHUB_TOKEN_DENIED' })
+      )
+    ).toBeUndefined();
+  });
 });
 
 describe('refetchConfigOnConflictError', () => {

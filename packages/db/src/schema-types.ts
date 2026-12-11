@@ -573,6 +573,7 @@ export const UserDeletionStepKey = {
   UsagePromptPrefixes: 'usage_prompt_prefixes',
   Posthog: 'posthog',
   Substack: 'substack',
+  Iterable: 'iterable',
   Anonymize: 'anonymize',
   PylonReply: 'pylon_reply',
   PylonFinalize: 'pylon_finalize',
@@ -3291,7 +3292,11 @@ export const EnkryptVerificationsSchema = z.record(z.string().min(1), EnkryptVer
 
 export type EnkryptVerifications = z.infer<typeof EnkryptVerificationsSchema>;
 
-export type EnkryptGuardrailApiKind = 'chat_completions' | 'messages' | 'responses';
+export type EnkryptGuardrailApiKind =
+  | 'chat_completions'
+  | 'messages'
+  | 'responses'
+  | 'generate_content';
 
 export type EnkryptGuardrailDecision = 'allowed' | 'blocked' | 'error';
 
@@ -3376,6 +3381,14 @@ export const CustomLlmProviderSchema = z.enum([
 
 export type CustomLlmProvider = z.infer<typeof CustomLlmProviderSchema>;
 
+/**
+ * The `ai_sdk_provider` values model lists name. `google` uses Gemini's `generateContent`, which
+ * only gateway routes serve, so custom LLMs cannot name it.
+ */
+export const GatewayAiSdkProviderSchema = z.enum([...CustomLlmProviderSchema.options, 'google']);
+
+export type GatewayAiSdkProvider = z.infer<typeof GatewayAiSdkProviderSchema>;
+
 export const OpenCodeVariantSchema = z.object({
   verbosity: VerbositySchema.optional(),
   reasoning: z
@@ -3443,7 +3456,7 @@ export const DirectByokModelArraySchema = z.array(DirectByokModelSchema);
 export type DirectByokModel = z.infer<typeof DirectByokModelSchema>;
 
 export const OpenCodeSettingsSchema = z.object({
-  ai_sdk_provider: CustomLlmProviderSchema.optional(),
+  ai_sdk_provider: GatewayAiSdkProviderSchema.optional(),
   family: OpenCodeFamilySchema.optional(),
   prompt: OpenCodePromptSchema.optional(),
   variants: z.record(z.string(), OpenCodeVariantSchema).optional(),
@@ -3464,7 +3477,9 @@ export const CustomLlmMetadataSchema = z.object({
   context_length: z.number(),
   max_completion_tokens: z.number(),
   supports_image_input: z.boolean().optional(),
-  opencode_settings: OpenCodeSettingsSchema.optional(),
+  opencode_settings: OpenCodeSettingsSchema.extend({
+    ai_sdk_provider: CustomLlmProviderSchema.optional(),
+  }).optional(),
 });
 
 export type CustomLlmMetadata = z.infer<typeof CustomLlmMetadataSchema>;

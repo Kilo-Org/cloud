@@ -432,6 +432,49 @@ describe('OpenID Connect identity', () => {
     });
   });
 
+  it.each([
+    [{ name: '  New Person ' }, 'New Person'],
+    [{ name: '', given_name: 'New', family_name: 'Person' }, 'New Person'],
+    [{ name: '   ', given_name: ' New ' }, 'New'],
+    [{ family_name: 'Person' }, 'Person'],
+    [{ name: 'New Person', given_name: 'Other', family_name: 'Name' }, 'New Person'],
+  ])('reads the display name from %o', async (claims, name) => {
+    const spec = testSpec();
+    oidcStandIn(
+      spec,
+      await idToken({
+        sub: 'user-1',
+        nonce: 'n-1',
+        email: 'person@gmail.com',
+        email_verified: true,
+        ...claims,
+      })
+    );
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({
+      status: 'ok',
+      identity: { profile: { clientId: 'client-1', name } },
+    });
+  });
+
+  it.each([[{}], [{ name: '  ', given_name: '', family_name: ' ' }], [{ given_name: 7 }]])(
+    'sends no display name for %o',
+    async claims => {
+      const spec = testSpec();
+      oidcStandIn(
+        spec,
+        await idToken({
+          sub: 'user-1',
+          nonce: 'n-1',
+          email: 'person@gmail.com',
+          email_verified: true,
+          ...claims,
+        })
+      );
+      const result = await providerIdentity(spec, secret, callback);
+      expect(result.status === 'ok' && result.identity.profile).toEqual({ clientId: 'client-1' });
+    }
+  );
+
   it('refuses an ID token that names an untrusted extra audience', async () => {
     const spec = testSpec();
     oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1' }, ['client-1', 'another-client']));

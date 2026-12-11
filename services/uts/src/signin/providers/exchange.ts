@@ -374,8 +374,19 @@ export const IdTokenClaimsSchema = z.looseObject({
  * drops the fact instead of failing the whole parse, so a provider cannot refuse a sign-in with
  * a name. The picture is not a page image (`img-src 'self'`); it is stored for the Web account.
  */
-const ProfileNameSchema = z.string().min(1).max(256);
+const ProfileNameSchema = z.string().trim().min(1).max(256);
+const ProfileNamePartSchema = z.string().trim().min(1);
 const ProfilePictureSchema = z.string().min(1).max(2048);
+
+/** The `name` claim, else the given and family names, as Web's own Anaconda sign-in read them. */
+function displayNameOf(payload: JWTPayload): string | undefined {
+  const name = ProfileNameSchema.safeParse(payload.name).data;
+  if (name !== undefined) return name;
+  const parts = [payload.given_name, payload.family_name].flatMap(
+    part => ProfileNamePartSchema.safeParse(part).data ?? []
+  );
+  return ProfileNameSchema.safeParse(parts.join(' ')).data;
+}
 
 export async function verifyIdToken(
   spec: OidcSpec,
@@ -458,7 +469,7 @@ async function oidcIdentity(
       ? claims.hd
       : undefined;
   // Read apart: an over-long picture never drops a valid name, and the reverse.
-  const displayName = ProfileNameSchema.safeParse(payload.name).data;
+  const displayName = displayNameOf(payload);
   const displayPicture = ProfilePictureSchema.safeParse(payload.picture).data;
   return {
     subject: claims.sub,

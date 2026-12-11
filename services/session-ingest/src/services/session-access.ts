@@ -5,6 +5,7 @@ import { queryAccessibleKiloSessionWithSessionScope } from '@kilocode/worker-uti
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import type { IngestBatch } from '../types/session-sync';
+import { dbFailureFields } from '../util/db-failure';
 import { readCommittedSessionRetirement } from './session-creation-fence';
 
 export type AccessibleKiloSession = {
@@ -56,8 +57,11 @@ export async function provePersonalDiffUpload(
   // directly so a transient database error propagates and the delivery retries.
   try {
     return await confirmPersonalDiffUpload(env, kiloUserId, kiloSessionId);
-  } catch {
-    console.warn({ event: 'personal_diff_provenance_lookup_failed' });
+  } catch (error) {
+    console.warn({
+      event: 'personal_diff_provenance_lookup_failed',
+      ...dbFailureFields('personal_diff_provenance_read', error),
+    });
     return undefined;
   }
 }

@@ -216,9 +216,10 @@ describe('sign-in hand-off', () => {
     const confirmButton = body.indexOf('id="confirm-app"');
     expect(confirmButton).toBeGreaterThan(0);
     const beforeConfirm = body.slice(0, confirmButton);
-    for (const scope of cli.scopes) {
-      expect(beforeConfirm).toContain(`<li><code>${scope}</code></li>`);
-    }
+    expect(beforeConfirm).toContain('<dl class="details"><dt>Access requested</dt><dd><ul>');
+    expect(beforeConfirm).toContain('<li>Read your Kilo profile and organizations</li>');
+    expect(beforeConfirm).toContain('<li>Send AI model requests through Kilo Gateway</li>');
+    expect(beforeConfirm).toContain('<li>Use Kilo Auto Routing</li>');
     // `form-action` names the loopback origin itself, not every `http:` target.
     expect(shown.response.headers.get('Content-Security-Policy')).toContain(
       "form-action 'self' http://127.0.0.1:4100;"

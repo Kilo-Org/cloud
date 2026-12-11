@@ -106,8 +106,8 @@ function detailLabels(requestDetails?: RequestLogDetails) {
   return Array.from(document.querySelectorAll('dt')).map(element => element.textContent);
 }
 
-describe('request-log provider response id', () => {
-  it('shows the provider response id when the details carry one', () => {
+describe('request-log upstream id', () => {
+  it('shows the upstream id when the details carry one', () => {
     const markup = renderToStaticMarkup(
       createElement(RequestSummary, {
         row,
@@ -116,14 +116,14 @@ describe('request-log provider response id', () => {
     );
     const { document } = parseHTML(markup);
     const label = Array.from(document.querySelectorAll('dt')).find(
-      element => element.textContent === 'Provider response ID'
+      element => element.textContent === 'Upstream ID'
     );
     expect(label?.nextElementSibling?.textContent).toContain('gen-upstream-1');
   });
 
-  it('leaves the row out when there is no provider response id', () => {
-    expect(detailLabels(details())).not.toContain('Provider response ID');
-    expect(detailLabels()).not.toContain('Provider response ID');
+  it('leaves the row out when there is no upstream id', () => {
+    expect(detailLabels(details())).not.toContain('Upstream ID');
+    expect(detailLabels()).not.toContain('Upstream ID');
   });
 });
 

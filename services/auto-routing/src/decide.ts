@@ -28,7 +28,7 @@ import {
   customRouting,
 } from './custom-router-decision';
 import { findCustomRouter, type CustomRouterOwner } from './custom-router-store';
-import { writeClassifierMetricsDataPoint } from './classifier-analytics';
+import { classifierErrorStatus, writeClassifierMetricsDataPoint } from './classifier-analytics';
 import type { ClassifierAnalyticsStatus } from './classifier-analytics';
 import {
   getClassifierModel,
@@ -147,16 +147,6 @@ function getClassifierFailureReason(error: unknown): string {
   return 'unexpected_error';
 }
 
-function classifierErrorStatus(error: unknown): `classifier_error:${string}` {
-  if (error instanceof ClassifierRunError) {
-    return `classifier_error:${error.failureStage}`;
-  }
-  if (error instanceof Error && error.message.startsWith('Secrets Worker:')) {
-    return 'classifier_error:secret_error';
-  }
-  return 'classifier_error:unexpected_error';
-}
-
 // Per-request fields shared by every metrics write and log line for the
 // decision: the validated payload plus everything derived from it once.
 export type DecisionTimings = {
@@ -273,6 +263,7 @@ function recordDecision(
   summary.details.timings = { ...ctx.timings, totalMs: durationMs };
 
   writeClassifierMetricsDataPoint(env, {
+    source: 'decision',
     status: summary.status,
     classifierModel: summary.classifierModel,
     requestedModel: ctx.payload.input.requestedModel,
@@ -1041,13 +1032,13 @@ export const decideHandler: Handler<HonoEnv> = async c => {
   try {
     rawBody = await c.req.json();
   } catch {
-    writeClassifierMetricsDataPoint(c.env, { status: 'invalid_json' });
+    writeClassifierMetricsDataPoint(c.env, { source: 'decision', status: 'invalid_json' });
     return c.json({ error: 'Invalid JSON body' }, 400);
   }
 
   const parsed = MirrorPayloadSchema.safeParse(rawBody);
   if (!parsed.success) {
-    writeClassifierMetricsDataPoint(c.env, { status: 'invalid_envelope' });
+    writeClassifierMetricsDataPoint(c.env, { source: 'decision', status: 'invalid_envelope' });
     return c.json({ error: 'Invalid classifier payload' }, 400);
   }
   const payload = parsed.data;

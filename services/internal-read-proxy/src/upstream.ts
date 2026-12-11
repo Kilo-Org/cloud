@@ -61,11 +61,12 @@ export async function readBoundedBody(
     await message.body?.cancel().catch(() => undefined);
     return { ok: false, kind: 'too_large' };
   }
-  const reader = message.body?.getReader();
-  if (reader === undefined) return { ok: true, bytes: new Uint8Array() };
+  if (message.body === null) return { ok: true, bytes: new Uint8Array() };
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
+    // Inside the `try`: a body already locked or consumed throws here and reads as `failed`.
+    const reader = message.body.getReader();
     while (true) {
       const remainingMs = deadlineMs - Date.now();
       if (remainingMs <= 0) {
@@ -139,13 +140,18 @@ const SENSITIVE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/sk-[A-Za-z0-9_-]{16,}/g, SECRET],
   [/ghp_[A-Za-z0-9]{20,}/g, SECRET],
   [/github_pat_[A-Za-z0-9_]{20,}/g, SECRET],
-  [/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, SECRET],
-  [/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${SECRET}`],
+  // Bounded segments and a word boundary keep this linear on adversarial input (`eyJeyJeyJ…`).
+  [/\beyJ[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{0,2048}/g, SECRET],
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, `$1 ${SECRET}`],
   [/postgres(?:ql)?:\/\/[^\s'"]+/gi, SECRET],
   // Sentry DSN: `https://<public key>@<host>/<project id>`.
   [/https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/gi, SECRET],
-  // Secret-bearing query parameters, including `access_token`, `api_key`, `X-Amz-Signature`.
-  [/([?&][A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)[^&\s#'"]*/gi, `$1${SECRET}`],
+  // Secret-bearing query or fragment parameters (`access_token`, `api_key`, `X-Amz-Signature`),
+  // quoted values included.
+  [
+    /([?&#][A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"[^"]*"|'[^']*'|[^&\s#'"]*)/gi,
+    `$1${SECRET}`,
+  ],
   [/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, IP],
   [
     /(?<![0-9A-Za-z:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?![0-9A-Za-z:])/gi,
@@ -175,13 +181,21 @@ export function redactSensitiveDeep(value: unknown, depth = 0): unknown {
   if (Array.isArray(value)) return value.map(item => redactSensitiveDeep(item, depth + 1));
   const out: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
-    out[redactSensitive(key)] = redactSensitiveDeep(item, depth + 1);
+    // `defineProperty`, not assignment: a `__proto__` key stays an own property instead of
+    // replacing the result's prototype.
+    Object.defineProperty(out, redactSensitive(key), {
+      value: redactSensitiveDeep(item, depth + 1),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   return out;
 }
 
 // Verbatim (`@'…'`, `@"…"`) and obfuscated (`h'…'`) literals, then quoted strings, then numbers.
-const STRING_LITERAL_RE = /(?:\b[hH]|@)?(?:'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.)*")/g;
+// A literal left open (a truncated or malformed request) runs to the end of the text.
+const STRING_LITERAL_RE = /(?:\b[hH]|@)?(?:'(?:[^'\\]|\\.|'')*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$))/g;
 const NUMBER_LITERAL_RE = /\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g;
 
 /**
@@ -192,7 +206,8 @@ export function redactLiteralPreview(
   text: string,
   maxChars = INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS
 ): string {
-  return redactSensitive(text)
+  // Only a bounded prefix can reach the preview, so redaction never scans an unbounded request.
+  return redactSensitive(text.slice(0, maxChars * 4))
     .replace(STRING_LITERAL_RE, '?')
     .replace(NUMBER_LITERAL_RE, '?')
     .replace(/\s+/g, ' ')
@@ -205,9 +220,9 @@ const DEFAULT_RETRY_AFTER_SECONDS = 10;
 function retryAfterSeconds(header: string | null | undefined): number {
   if (header === null || header === undefined) return DEFAULT_RETRY_AFTER_SECONDS;
   const trimmed = header.trim();
-  const seconds = /^\d+$/.test(trimmed)
-    ? Number(trimmed)
-    : Math.ceil((Date.parse(trimmed) - Date.now()) / 1000);
+  // A delay too large for a number is still a delay: clamp it like any other large value.
+  if (/^\d+$/.test(trimmed)) return Math.min(3600, Math.max(1, Number(trimmed)));
+  const seconds = Math.ceil((Date.parse(trimmed) - Date.now()) / 1000);
   if (!Number.isFinite(seconds)) return DEFAULT_RETRY_AFTER_SECONDS;
   return Math.min(3600, Math.max(1, seconds));
 }

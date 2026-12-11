@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   mapUpstreamStatus,
+  readBoundedBody,
   readBoundedResponse,
   redactLiteralPreview,
   redactSensitive,
@@ -68,6 +69,15 @@ describe('readBoundedResponse', () => {
       kind: 'unavailable',
     });
   });
+
+  it('reads a body whose stream is already locked as failed instead of throwing', async () => {
+    const res = new Response('already being read');
+    res.body?.getReader();
+    expect(await readBoundedBody(res, 1024, Date.now() + 5_000)).toEqual({
+      ok: false,
+      kind: 'failed',
+    });
+  });
 });
 
 describe('redactSensitive', () => {
@@ -82,12 +92,20 @@ describe('redactSensitive', () => {
     [`github_pat_${'a'.repeat(40)}`, '[secret]'],
     [`eyJ${'a'.repeat(20)}.eyJ${'b'.repeat(20)}.${'c'.repeat(20)}`, '[secret]'],
     ['Authorization: Bearer abc.def-ghi', 'Authorization: Bearer [secret]'],
-    ['postgresql://user:pass@db.internal:5432/app', '[secret]'],
+    ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: Basic [secret]'],
+    // Assembled from parts so secret scanners do not read a connection string here.
+    [['postgresql', '://user:pass@db.internal:5432/app'].join(''), '[secret]'],
     ['dsn https://0123abcdef@o1.ingest.sentry.io/42 end', 'dsn [secret] end'],
     [
       'https://r2.example.com/obj?X-Amz-Signature=deadbeef&part=1&access_token=xyz',
       'https://r2.example.com/obj?X-Amz-Signature=[secret]&part=1&access_token=[secret]',
     ],
+    [
+      'https://app.example/cb#access_token=xyz&state=1',
+      'https://app.example/cb#access_token=[secret]&state=1',
+    ],
+    ['https://x.example/y?token="abc def"&a=1', 'https://x.example/y?token=[secret]&a=1'],
+    ["https://x.example/y?api_key='abc def'", 'https://x.example/y?api_key=[secret]'],
     ['client 203.0.113.7 connected', 'client [ip] connected'],
     ['from 2001:db8:85a3::8a2e:370:7334 ok', 'from [ip] ok'],
     ['fe80::1', '[ip]'],
@@ -98,6 +116,21 @@ describe('redactSensitive', () => {
   it('leaves ordinary text, times, and code paths intact', () => {
     const text = 'status=500 at 12:30:45 in std::vector for user-1 (sk-short)';
     expect(redactSensitive(text)).toBe(text);
+  });
+
+  it('stays linear on adversarial JWT-like input', () => {
+    const started = performance.now();
+    redactSensitive('eyJ'.repeat(100_000));
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+
+  it('keeps a __proto__ key as an own property without changing the prototype', () => {
+    const result = redactSensitiveDeep(JSON.parse('{"__proto__": {"note": "from 10.0.0.1"}}'));
+    if (typeof result !== 'object' || result === null) throw new Error('expected an object');
+    expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(result, '__proto__')?.value).toEqual({
+      note: 'from [ip]',
+    });
   });
 
   it('redacts every string and key of nested JSON, and cuts off runaway depth', () => {
@@ -128,6 +161,13 @@ describe('redactLiteralPreview', () => {
     expect(redactLiteralPreview('x | where msg == @"C:\\path" or h"secret" or "q\\"x"')).toBe(
       'x | where msg == ? or ? or ?'
     );
+  });
+
+  it('replaces a literal left open to the end of the request', () => {
+    expect(redactLiteralPreview("x | where msg == 'unterminated secret value")).toBe(
+      'x | where msg == ?'
+    );
+    expect(redactLiteralPreview('x | where msg == "unterminated')).toBe('x | where msg == ?');
   });
 
   it('redacts secrets before literals and truncates to the cap', () => {
@@ -162,6 +202,10 @@ describe('mapUpstreamStatus', () => {
     expect(mapUpstreamStatus(429, '30')).toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
     expect(mapUpstreamStatus(503, '0')).toEqual({ status: 'unavailable', retryAfterSeconds: 1 });
     expect(mapUpstreamStatus(503, '999999')).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: 3600,
+    });
+    expect(mapUpstreamStatus(503, '9'.repeat(400))).toEqual({
       status: 'unavailable',
       retryAfterSeconds: 3600,
     });

@@ -387,7 +387,8 @@ function createProxyClient({ origin, token, timeoutMs, fetchImpl }) {
       const body = await res.json().catch(() => ({ status: 'invalid_response' }));
       if (!res.ok || body.status !== 'ok') {
         const detail = body.message || body.reason || body.status || `HTTP ${res.status}`;
-        throw new Error(`Request failed (${res.status}): ${detail}`);
+        // The detail is server-controlled: strip escapes so it cannot drive the terminal.
+        throw new Error(`Request failed (${res.status}): ${sanitizeTerminalText(String(detail))}`);
       }
       return body;
     },

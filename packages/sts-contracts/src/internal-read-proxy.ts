@@ -383,9 +383,7 @@ export const INTERNAL_READ_PROXY_AUDIT_STREAMS = {
     `internal-read-proxy:${environment}:query:${shard}`,
 } as const;
 
-const LEDGER_STREAM_RE = new RegExp(
-  `^ledger:(${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')})$`
-);
+const LEDGER_STREAM_RE = new RegExp(`^ledger:(${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')})$`);
 const QUERY_STREAM_RE = /^query:[0-3]$/;
 
 export function isValidInternalReadProxyStreamRest(rest: string): boolean {
@@ -396,10 +394,15 @@ export function isValidInternalReadProxyStreamRest(rest: string): boolean {
  * Strict per-event allowlist validator run by `services/audit-relay` before archiving a batch from
  * `kilo-audit-internal-read-proxy*`. Rejects unknown event types, any `outcomeDetail`, any
  * undeclared attribute key, missing/invalid `service`, and any string attribute containing raw
- * token prefixes, upstream credentials (Axiom, Sentry, JWTs), or Postgres connection URLs.
+ * token prefixes, upstream credentials (Axiom, Sentry, OpenAI-style, GitHub, JWTs, HTTP
+ * `Bearer`/`Basic` credentials, Sentry DSNs), or Postgres connection URLs.
  */
 const SAFE_ATTR_VALUE_FORBIDDEN =
-  /kilo_irp_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./i;
+  /kilo_irp_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
+// Case-sensitive: a lowercase `basic`/`bearer` column or `task-…` identifier in a SQL preview must
+// not fail the fail-closed audit append and refuse the query.
+const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =
+  /\bsk-[A-Za-z0-9_-]{16,}|\bghp_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/;
 
 const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
@@ -555,7 +558,9 @@ const AUDIT_ATTRS_BY_TYPE: Readonly<Record<InternalReadProxyAuditEventType, z.Zo
 };
 
 function containsForbiddenSecretValue(value: unknown): boolean {
-  if (typeof value === 'string') return SAFE_ATTR_VALUE_FORBIDDEN.test(value);
+  if (typeof value === 'string') {
+    return SAFE_ATTR_VALUE_FORBIDDEN.test(value) || SAFE_ATTR_VALUE_FORBIDDEN_EXACT.test(value);
+  }
   if (Array.isArray(value)) return value.some(containsForbiddenSecretValue);
   return false;
 }

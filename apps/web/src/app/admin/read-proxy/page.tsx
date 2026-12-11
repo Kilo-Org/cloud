@@ -328,10 +328,13 @@ export default function AdminReadProxyPage() {
                             size="sm"
                             disabled={revokeMutation.isPending}
                             onClick={() =>
-                              revokeMutation.mutate({
-                                tokenId: token.tokenId,
-                                service: token.service,
-                              })
+                              // A `db` revoke omits `service`, so it stays valid for a Worker
+                              // that predates the optional field during rollout.
+                              revokeMutation.mutate(
+                                token.service === 'db'
+                                  ? { tokenId: token.tokenId }
+                                  : { tokenId: token.tokenId, service: token.service }
+                              )
                             }
                           >
                             <Trash2 className="h-3.5 w-3.5 mr-1" />

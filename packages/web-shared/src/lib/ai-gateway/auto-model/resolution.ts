@@ -2,6 +2,7 @@ import type {
   GatewayRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { toGeminiThinkingLevel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import type OpenAI from 'openai';
 import type { User } from '@kilocode/db';
 import type {
@@ -446,11 +447,6 @@ export async function applyResolvedAutoModel(
     applyResolvedModel(request, result.resolved);
   }
   return result;
-}
-
-/** Gemini's thinking levels end at `high`, which also stands for the higher efforts. */
-function toGeminiThinkingLevel(effort: string): string {
-  return effort === 'xhigh' || effort === 'max' ? 'high' : effort;
 }
 
 export function applyResolvedModel(request: GatewayRequest, resolved: ResolvedAutoModel): void {

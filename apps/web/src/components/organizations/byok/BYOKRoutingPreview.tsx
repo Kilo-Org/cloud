@@ -20,7 +20,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { DIRECT_BYOK_PROVIDERS_META } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-meta';
-import { API_KIND_LABELS, type ApiKind } from '@/lib/api-kind-labels';
+import { API_KIND_LABELS, isApiKind, type ApiKind } from '@/lib/api-kind-labels';
 import { byokKeyLabel } from '@/lib/byok/provider-names';
 import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import { cn } from '@/lib/utils';
@@ -28,14 +28,7 @@ import { cn } from '@/lib/utils';
 type ByokRoutingPreview = inferRouterOutputs<RootRouter>['byok']['previewRouting'];
 type RouteStep = Extract<ByokRoutingPreview, { kind: 'routes' }>['steps'][number];
 
-// The APIs Kilo clients call models with; the preview routes catalog models, which no gateway
-// serves over Gemini's `generateContent`.
-const API_KINDS = ['chat_completions', 'responses', 'messages'] as const;
-type PreviewApiKind = (typeof API_KINDS)[number];
-
-function isPreviewApiKind(value: string): value is PreviewApiKind {
-  return API_KINDS.some(kind => kind === value);
-}
+const API_KINDS = Object.keys(API_KIND_LABELS).filter(isApiKind);
 
 const GATEWAY_NAMES = { vercel: 'Vercel AI Gateway', openrouter: 'OpenRouter' } as const;
 
@@ -256,7 +249,7 @@ export function BYOKRoutingPreview({
 }) {
   const trpc = useTRPC();
   const [modelId, setModelId] = useState('');
-  const [apiKind, setApiKind] = useState<PreviewApiKind>('chat_completions');
+  const [apiKind, setApiKind] = useState<ApiKind>('chat_completions');
   const {
     data: models,
     isLoading: modelsLoading,
@@ -316,7 +309,7 @@ export function BYOKRoutingPreview({
             <Select
               value={apiKind}
               onValueChange={value => {
-                if (isPreviewApiKind(value)) setApiKind(value);
+                if (isApiKind(value)) setApiKind(value);
               }}
             >
               <SelectTrigger id="byok-routing-preview-api" className="w-full">

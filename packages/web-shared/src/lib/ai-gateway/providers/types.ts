@@ -7,7 +7,7 @@ import type { ClaudeBillingOwner } from '@kilocode/web-shared/lib/ai-gateway/cla
 import {
   ReasoningDetailsTransform,
   type CustomLlmAwsBedrockCredentials,
-  type CustomLlmProvider,
+  type GatewayAiSdkProvider,
   type DirectByokModel,
   type ReasoningDetailsTransform as ReasoningDetailsTransformType,
 } from '@kilocode/db/schema-types';
@@ -63,21 +63,32 @@ export const GatewayChatApiKindSchema = z.enum([
 ]) satisfies z.ZodType<GatewayChatApiKind>;
 
 /**
- * The APIs model lists can tell Kilo clients to use. Kilo clients have no `generateContent`
- * support, so a model served over it is listed with another API it is served over.
+ * The `opencode.ai_sdk_provider` that tells clients to use each API. Clients that do not know a
+ * value, such as `google` in current Kilo clients, use Chat Completions.
  */
-export type GatewayClientApiKind = Exclude<GatewayChatApiKind, 'generate_content'>;
-
-export function isGatewayClientApiKind(kind: GatewayChatApiKind): kind is GatewayClientApiKind {
-  return kind !== 'generate_content';
-}
-
-/** The `opencode.ai_sdk_provider` that tells clients to use each API. */
 export const AI_SDK_PROVIDER_FOR_CHAT_API = {
   chat_completions: undefined,
   messages: 'anthropic',
   responses: 'openai',
-} as const satisfies Record<GatewayClientApiKind, CustomLlmProvider | undefined>;
+  generate_content: 'google',
+} as const satisfies Record<GatewayChatApiKind, GatewayAiSdkProvider | undefined>;
+
+/** The API clients use for a model listed with `aiSdkProvider`. */
+export function getChatApiForAiSdkProvider(
+  aiSdkProvider: GatewayAiSdkProvider | undefined
+): GatewayChatApiKind {
+  switch (aiSdkProvider) {
+    case 'anthropic':
+      return 'messages';
+    case 'openai':
+      return 'responses';
+    case 'google':
+      return 'generate_content';
+    case 'openrouter':
+    case undefined:
+      return 'chat_completions';
+  }
+}
 
 export type ProviderApiUrlOverrides = Readonly<Partial<Record<GatewayChatApiKind, string>>>;
 

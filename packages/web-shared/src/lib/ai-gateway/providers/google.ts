@@ -6,3 +6,8 @@ export function isGeminiModel(model: string) {
 }
 
 export const GEMINI_4_ARGON_MODEL_ID = 'google/gemini-4-argon';
+
+/** Gemini's thinking levels end at `high`, which also stands for the higher efforts. */
+export function toGeminiThinkingLevel(effort: string): string {
+  return effort === 'xhigh' || effort === 'max' ? 'high' : effort;
+}

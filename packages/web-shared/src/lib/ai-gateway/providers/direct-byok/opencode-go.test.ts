@@ -257,6 +257,12 @@ describe('OpenCode Go AI SDK provider', () => {
     }
   );
 
+  test('lists Gemini models with the generateContent API', () => {
+    expect(openCodeGo.getAiSdkProvider?.('opencode-go/gemini-4-argon')).toEqual({
+      aiSdkProvider: 'google',
+    });
+  });
+
   test('uses the Responses API for Muse models through the gateway', () => {
     expect(getAiSdkProvider('meta/muse-spark-1.2')).toBe('openai');
   });

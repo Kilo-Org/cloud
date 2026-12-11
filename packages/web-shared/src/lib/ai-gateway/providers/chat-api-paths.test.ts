@@ -6,6 +6,7 @@ import {
   getChatApiPath,
   getChatApiSearch,
 } from './chat-api-paths';
+import { AI_SDK_PROVIDER_FOR_CHAT_API, getChatApiForAiSdkProvider } from './types';
 
 function generateContent(model: string, stream?: boolean): GatewayRequest {
   return { kind: 'generate_content', body: { model, stream, contents: [] } };
@@ -109,5 +110,20 @@ describe('getChatApiBody', () => {
     };
 
     expect(getChatApiBody(request)).toBe(request.body);
+  });
+});
+
+describe('getChatApiForAiSdkProvider', () => {
+  test.each([
+    [undefined, 'chat_completions'],
+    ['openrouter', 'chat_completions'],
+    ['anthropic', 'messages'],
+    ['openai', 'responses'],
+    ['google', 'generate_content'],
+  ] as const)('maps %s to %s, the inverse of AI_SDK_PROVIDER_FOR_CHAT_API', (provider, api) => {
+    expect(getChatApiForAiSdkProvider(provider)).toBe(api);
+    expect(AI_SDK_PROVIDER_FOR_CHAT_API[api] ?? undefined).toBe(
+      provider === 'openrouter' ? undefined : provider
+    );
   });
 });

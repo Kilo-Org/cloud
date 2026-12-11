@@ -3,7 +3,6 @@ import { byok_api_keys } from '@kilocode/db/schema';
 import {
   ByokApiKeySettingsSchema,
   ByokPrivateProviderDefinitionSchema,
-  getCustomLlmClientApiKind,
   isByokPrivateProviderId,
   type ByokPrivateProviderDefinition,
 } from '@kilocode/db/schema-types';
@@ -27,9 +26,9 @@ import { isCodestralModel } from '@kilocode/web-shared/lib/ai-gateway/providers/
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import {
   AI_SDK_PROVIDER_FOR_CHAT_API,
+  getChatApiForAiSdkProvider,
   type BYOKResult,
   type GatewayChatApiKind,
-  type GatewayClientApiKind,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { toLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import {
@@ -551,7 +550,7 @@ export function isInferenceProviderUserByok(userByok: readonly BYOKResult[] | nu
 /** A catalog-mode direct BYOK key that serves a catalog id: its APIs, and the one clients use. */
 export type DirectByokCatalogServingKey = {
   chatApis: readonly GatewayChatApiKind[];
-  clientApi: GatewayClientApiKind;
+  clientApi: GatewayChatApiKind;
 };
 
 /** The keys that serve each catalog id, by catalog id (see `getDirectByokCatalogServing`). */
@@ -566,7 +565,7 @@ function withServedClientApi(
   model: OpenRouterCatalogModel,
   keys: readonly DirectByokCatalogServingKey[]
 ): OpenRouterCatalogModel {
-  const catalogApi = getCustomLlmClientApiKind(model.opencode?.ai_sdk_provider);
+  const catalogApi = getChatApiForAiSdkProvider(model.opencode?.ai_sdk_provider);
   if (keys.length === 0 || keys.some(key => key.chatApis.includes(catalogApi))) return model;
   const ai_sdk_provider = AI_SDK_PROVIDER_FOR_CHAT_API[keys[0].clientApi];
   const { ai_sdk_provider: _catalogProvider, ...opencode } = model.opencode ?? {};

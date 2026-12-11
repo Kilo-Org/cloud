@@ -11,6 +11,7 @@ import {
 import { removeChatCompletionsMessageNames } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { isMinimaxModel } from '@kilocode/web-shared/lib/ai-gateway/providers/minimax';
 import { isQwenModel } from '@kilocode/web-shared/lib/ai-gateway/providers/qwen';
+import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 
 const SESSION_HEADER = 'x-opencode-session';
 
@@ -56,7 +57,8 @@ export default {
     return { ...credentialHeaders(upstream), ...sessionHeaders(randomUUID()) };
   },
   getAiSdkProvider(model) {
-    return isMinimaxModel(model) || isQwenModel(model) ? { aiSdkProvider: 'anthropic' } : null;
+    if (isMinimaxModel(model) || isQwenModel(model)) return { aiSdkProvider: 'anthropic' };
+    return isGeminiModel(model) ? { aiSdkProvider: 'google' } : null;
   },
   models: cachedDirectByokModelList(id),
   provider_listing: providerListing({

@@ -35,7 +35,6 @@ import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/provi
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 import {
-  CHAT_API_PATHS,
   getChatApiBody,
   getChatApiPath,
   getChatApiSearch,
@@ -106,7 +105,6 @@ export class UpstreamTimeoutError extends Error {
 
 // fetchWithBackoff reserves the next delay before retrying, so 75s yields about one minute.
 const GENERATION_FETCH_MAX_DELAY_MS = 75 * 1000;
-export { CHAT_API_PATHS };
 
 function appendQueryString(apiUrl: string, search: string): string {
   if (!search) return apiUrl;

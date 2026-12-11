@@ -147,7 +147,7 @@ const SENSITIVE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   // Secret-bearing query or fragment parameters (`access_token`, `api_key`, `X-Amz-Signature`),
   // quoted values included.
   [
-    /(?:([?&#])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'"]*)|(^|;)([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'";]*))/gi,
+    /(?:([?&#])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'"]*)|(^|[;\s])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'";]*))/gi,
     `$1$2$3$4${SECRET}`,
   ],
   [/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, IP],
@@ -242,7 +242,7 @@ export function redactSensitiveDeep(value: unknown, depth = 0): unknown {
 // Verbatim (`@'…'`, `@"…"`) and obfuscated (`h'…'`) literals, then quoted strings, then numbers.
 // A literal left open (a truncated or malformed request) runs to the end of the text.
 const STRING_LITERAL_RE =
-  /(?:(?:\b[hH]|@)'|(?<!\w)')(?:[^'\\]|\\[\s\S]|'')*(?:'|\\?$)|(?:\b[hH]|@)?"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)/g;
+  /(?:(?:\b[hHeEbBxXuU]|@|\b[uU]&)'|(?<!\w)')(?:[^'\\]|\\[\s\S]|'')*(?:'|\\?$)|(?:\b[hH]|@)?"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)/g;
 const NUMBER_LITERAL_RE = /\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g;
 
 /**

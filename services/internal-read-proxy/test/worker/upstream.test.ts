@@ -136,6 +136,9 @@ describe('redactSensitive', () => {
     expect(redactSensitive('access_token=abc&next=1;api_key="a\\"b";code="unterminated')).toBe(
       'access_token=[secret]&next=1;api_key=[secret];code=[secret]'
     );
+    expect(redactSensitive('prefix access_token=abc123\napi_key=xyz')).toBe(
+      'prefix access_token=[secret]\napi_key=[secret]'
+    );
     expect(redactSensitiveDeep({ token: longJwt })).toEqual({ token: '[secret]' });
   });
 

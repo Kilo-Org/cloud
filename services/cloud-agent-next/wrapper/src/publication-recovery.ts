@@ -354,8 +354,9 @@ export function classifyBitbucketPublicationToolPart(
   if (write === null) return null;
   // The same create command publishes an inline finding when its JSON carries
   // an `inline` target. Only the CLI's own response proves which comment the
-  // provider stored, and the body rule comes from the same shared module the
-  // CLI and the web verifier use.
+  // provider stored, and the body rule is the one the provider CLI and this
+  // wrapper share in src/shared/bitbucket-review-summary.ts. The web verifier
+  // applies an equivalent rule separately, so keep the two in sync.
   if (write === 'create' && !isBitbucketSummaryResponse(tool.output)) return null;
   return { kind: 'verified-bitbucket' };
 }

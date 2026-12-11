@@ -1521,18 +1521,19 @@ the legacy profile restrictions.
   <pr> <comment-id> --input - < <file>`, for the released pull request and the cue's scratch JSON
   path, exiting 0. Another pull request, a batch create, a here-doc, a pipe, a second command or a
   nonzero exit keeps no signal. A create counts only when the provider response stores a top-level
-  comment whose body is a Code Review Summary (the heading or the legacy marker, from the shared
-  rule the CLI and the web verifier use), so the same command carrying an inline finding keeps no
-  signal. A missing signal buys the same single recovery prompt as GitLab, with Bitbucket
-  wording; the prompt still defers to the skill's head and completeness rules. Any failure that
-  settles the review after that prompt was sent — an assistant or native error, an execution
-  deadline, or a failed completion drain — keeps the review completed, because its own turn already
-  completed. The wrapper applies that at the one place it settles an outcome and completes the
-  review, which the callback then classifies as missing or published. The wrapper emits the warning
-  event; the Sandbox DO logs it as `code_review_bitbucket_publication_recovery_warning` with reason
-  `recovery_failed`. A newer accepted prompt on the same session ends the recovery prompt's
-  ownership, so a failure after it fails the review normally. Failures of the review's own turn are
-  unchanged.
+  comment whose body is a Code Review Summary (the heading or the legacy marker, by the rule the
+  provider CLI and the wrapper share in `src/shared/bitbucket-review-summary.ts`), so the same
+  command carrying an inline finding keeps no signal. The web verifier applies an equivalent rule
+  with its own constants, so keep the two in sync. A missing signal buys the same single recovery
+  prompt as GitLab, with Bitbucket wording; the prompt still defers to the skill's head and
+  completeness rules. Any failure that settles the review after that prompt was sent — an assistant
+  or native error, an execution deadline, or a failed completion drain — keeps the review completed,
+  because its own turn already completed. The wrapper applies that at the one place it settles an
+  outcome and completes the review, which the callback then classifies as missing or published. The
+  wrapper emits the warning event; the Sandbox DO logs it as
+  `code_review_bitbucket_publication_recovery_warning` with reason `recovery_failed`. A newer
+  accepted prompt on the same session ends the recovery prompt's ownership, so a failure after it
+  fails the review normally. Failures of the review's own turn are unchanged.
 - Every GitHub code review reports each publication recovery decision from the wrapper as
   `review_publication_result` inside `session.events`. It carries only the signal (`verified`, an
   `error` with one of the publish tool's terminal codes, or `absent`) and the decision (`prompted`

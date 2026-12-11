@@ -5262,9 +5262,11 @@ describe('Bitbucket review publication recovery', () => {
     await settle();
     h.manager.submit(SESSION_ID, promptPayload('m2'));
     await settle();
+    // Kilo v2 settles a native failure on the turn close.
     h.manager.observeKiloEvent(
-      kiloEvent('session.error', {
+      kiloEvent('session.turn.close', {
         sessionID: KILO_SESSION,
+        reason: 'error',
         error: {
           name: 'APIError',
           data: { statusCode: 503, message: 'Assistant service is unavailable' },
@@ -5272,7 +5274,7 @@ describe('Bitbucket review publication recovery', () => {
       })
     );
     await settle();
-    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed' }]);
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', lastMessageId: 'm2' }]);
     expect(bitbucketWarnings(h.frames)).toEqual([]);
   });
 

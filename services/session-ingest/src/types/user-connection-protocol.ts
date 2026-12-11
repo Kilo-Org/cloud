@@ -44,6 +44,12 @@ export type Instance = z.infer<typeof instanceSchema>;
 // attach (up to 1000 per viewer), and builds before the client-side cap send the
 // whole list.
 export const MAX_HEARTBEAT_SESSIONS = 256;
+// Hard ceiling on the rows one heartbeat frame may send, checked before per-row
+// validation so a pathological frame costs one array-length read. A CLI
+// advertises up to 1000 attached sessions per viewer plus its status entries, so
+// 2048 leaves margin above every legitimate producer. A frame above the ceiling
+// is refused; a frame under it keeps at most MAX_HEARTBEAT_SESSIONS rows.
+export const MAX_HEARTBEAT_FRAME_SESSIONS = 2048;
 // Session identifiers are `ses_` plus 26 characters; the session-sync contract
 // caps an entity id at 256.
 export const MAX_HEARTBEAT_SESSION_ID_LENGTH = 256;

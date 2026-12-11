@@ -514,7 +514,9 @@ describe('R2 read proxy', () => {
     const fallback = signedRequest(headCall[0], 'HEAD', host, path);
     expect(fallback.request.headers.has('range')).toBe(false);
 
-    expect(await post(PATHS.r2Get, { bucket, key: 'nonempty' }, { token, fetchImpl })).toMatchObject({
+    expect(
+      await post(PATHS.r2Get, { bucket, key: 'nonempty' }, { token, fetchImpl })
+    ).toMatchObject({
       status: 400,
       body: { status: 'invalid_request' },
     });

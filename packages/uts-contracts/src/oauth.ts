@@ -198,6 +198,11 @@ export const OAUTH_ERROR_CODES = [
    * while the code lasts.
    */
   'attestation_required',
+  /**
+   * Silent organization token minting (`POST /token` with `org`) requires interactive SSO for the
+   * selected organization because the organization enforces enterprise SSO.
+   */
+  'interaction_required',
 ] as const;
 export type OAuthErrorCode = (typeof OAUTH_ERROR_CODES)[number];
 

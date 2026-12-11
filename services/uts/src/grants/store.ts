@@ -101,6 +101,11 @@ export type FirstPartyRefreshInput = TokenSelection & {
   grantId: string;
   clientId: string;
   proof: DpopProof;
+  /**
+   * Optional organization ID for a `kilo-cli` silent org-scoped token mint from a primary
+   * (account-scoped) refresh grant. Null or omitted mints under the grant's own binding.
+   */
+  requestedOrgId?: string | null;
 };
 
 export type ThirdPartyRefreshInput = TokenSelection & {
@@ -159,7 +164,15 @@ export type ExchangeResult =
     };
 export type FirstPartyRefreshResult =
   | ({ outcome: 'issued' } & Minted)
-  | { outcome: SelectionFailure | 'dpop_mismatch' | 'dpop_replay' }
+  | {
+      outcome:
+        | SelectionFailure
+        | 'dpop_mismatch'
+        | 'dpop_replay'
+        | 'org_denied'
+        | 'interaction_required'
+        | 'invalid_request';
+    }
   /**
    * A prepared authority hold masks the account temporarily: the same grant works once it clears,
    * so the endpoint answers a retryable 503 and the client keeps its credentials.
@@ -304,9 +317,15 @@ export function identityStoreGrants(store: IdentityStore, ports: AuthorityPorts)
       return store.transaction(tx => exchangeCode(tx, input, authority));
     },
     async refreshFirstParty(input) {
-      const authority = await authorityOf(
-        await store.drizzle(db => grantBindingByToken(db, input.tokenHash))
-      );
+      const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
+      // For a silent org mint from a primary (personal) grant, read the requested organization's
+      // live membership and SSO policy before opening the transaction.
+      const authority =
+        binding !== null && binding.orgId === null && input.requestedOrgId != null
+          ? await resolveOrgAuthorityOrNull(ports, binding.accountId, input.requestedOrgId, {
+              requireSsoAuthority: false,
+            })
+          : await authorityOf(binding);
       return store.transaction(tx => refreshFirstParty(tx, input, authority));
     },
     async refreshThirdParty(input) {

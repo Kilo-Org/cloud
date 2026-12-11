@@ -79,8 +79,18 @@ export type CliOrgPreflight =
   | { kind: 'anonymous' }
   | { kind: 'not_member' }
   | { kind: 'invalid_sso' }
-  | { kind: 'eligible'; session: BrowserSession; hasSelectedProof: boolean }
-  | { kind: 'needs_sso'; session: BrowserSession; activation: string };
+  | {
+      kind: 'eligible';
+      session: BrowserSession;
+      hasSelectedProof: boolean;
+      organizationName?: string | null;
+    }
+  | {
+      kind: 'needs_sso';
+      session: BrowserSession;
+      activation: string;
+      organizationName?: string | null;
+    };
 
 /** Where a request came from, for a browser session's row (design 8.2 network fields). */
 export type NetworkContext = {
@@ -520,7 +530,10 @@ export function identityStoreSignIn(
         if (session === null) return { kind: 'anonymous' };
         const cli = selectedCliOrgAuthority(authority);
         if (cli.kind === 'not_member' || cli.kind === 'invalid_sso') return { kind: cli.kind };
-        if (cli.kind === 'open') return { kind: 'eligible', session, hasSelectedProof: false };
+        const organizationName =
+          authority?.kind === 'member' ? authority.organization.name : null;
+        if (cli.kind === 'open')
+          return { kind: 'eligible', session, hasSelectedProof: false, organizationName };
         const proof = await selectedOrgSsoFromBrowser(
           tx,
           authority,
@@ -532,11 +545,12 @@ export function identityStoreSignIn(
         return proof !== null &&
           proof.connection === cli.connection &&
           proof.organization === cli.organization
-          ? { kind: 'eligible', session, hasSelectedProof: true }
+          ? { kind: 'eligible', session, hasSelectedProof: true, organizationName }
           : {
               kind: 'needs_sso',
               session,
               activation: proof?.activation ?? localSsoActivation(session.sessionId, orgId),
+              organizationName,
             };
       });
     },

@@ -1,4 +1,10 @@
 import {
+  AUTO_ROUTING_UTS_SCOPES,
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_AUTO_ROUTING_WRITE_SCOPE,
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_APPS_PAGE_PATH,
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
@@ -1151,33 +1157,68 @@ function confirmationField(binding: string | undefined): string {
     : `<input type="hidden" name="confirmation" value="${escapeHtml(binding)}">`;
 }
 
+/** Plain-English lines for the first-party scopes a sign-in most often asks for. */
+const SCOPE_LABELS: Readonly<Record<string, string>> = {
+  [KILO_API_UTS_SCOPES.permissionPolicyRead]: 'Read organization rules and settings',
+  'session-sync:grants.exchange': 'Sync chat sessions across your devices',
+  [KILO_API_PROFILE_READ_SCOPE]: 'Read your Kilo profile and organizations',
+  [KILO_GATEWAY_INFERENCE_SCOPE]: 'Send AI model requests through Kilo Gateway',
+  [KILO_API_AUTO_ROUTING_READ_SCOPE]: 'Use Kilo Auto Routing',
+  [KILO_API_AUTO_ROUTING_WRITE_SCOPE]: 'Use Kilo Auto Routing',
+  [AUTO_ROUTING_UTS_SCOPES.decide]: 'Use Kilo Auto Routing',
+  [AUTO_ROUTING_UTS_SCOPES.evalPlan]: 'Use Kilo Auto Routing',
+  [AUTO_ROUTING_UTS_SCOPES.evalCase]: 'Use Kilo Auto Routing',
+  [AUTO_ROUTING_UTS_SCOPES.evalResult]: 'Use Kilo Auto Routing',
+};
+
+/** The line a confirm page shows for one scope: its plain-English label when known, else the scope itself. */
+function scopeLabel(scope: string): string {
+  const label =
+    SCOPE_LABELS[scope] ??
+    (scope.startsWith('auto-routing:') ? 'Use Kilo Auto Routing' : undefined);
+  return label === undefined ? `<code>${escapeHtml(scope)}</code>` : escapeHtml(label);
+}
+
 /**
  * The confirm page of a native app, which receives its code on a loopback address or a
  * private-use URI scheme (RFC 8252 section 8.6): the form posts the same authorization URL back
  * from this origin, which the hand-off approves and redirects to `redirectUri`, so the page's
  * `form-action` allows that redirect's origin (loopback) or scheme (private use).
+ * `organizationName` names the organization when the caller already read it live; without one
+ * the page falls back to the raw organization id. `allowDenial` shows the Deny button on flows
+ * whose POST handles a denial.
  */
 export function confirmAppPage(
   appName: string,
   redirectUri: string,
   scopes: readonly string[] = [],
-  selected?: { organizationId: string; binding: string; allowDenial?: boolean },
+  selected?: {
+    organizationId: string;
+    binding: string;
+    allowDenial?: boolean;
+    organizationName?: string | null;
+  },
   confirmation?: string,
   organizationId?: string,
-  signedInAs?: string | null
+  signedInAs?: string | null,
+  organizationName?: string | null,
+  allowDenial?: boolean
 ): Response {
+  const accessLines = [...new Set(scopes.map(scopeLabel))];
   const access =
-    scopes.length === 0
+    accessLines.length === 0
       ? ''
-      : `<dl class="details"><dt>Access requested</dt><dd><ul>${scopes
-          .map(scope => `<li><code>${escapeHtml(scope)}</code></li>`)
+      : `<dl class="details"><dt>Access requested</dt><dd><ul>${accessLines
+          .map(line => `<li>${line}</li>`)
           .join('')}</ul></dd></dl>\n`;
+  const name = organizationName ?? selected?.organizationName ?? null;
+  const orgId = selected?.organizationId ?? organizationId;
   const organization =
-    selected !== undefined
-      ? `<p>Selected organization: <code>${escapeHtml(selected.organizationId)}</code></p>`
-      : organizationId === undefined
-        ? ''
-        : `<p>Organization: <code>${escapeHtml(organizationId)}</code></p>`;
+    orgId === undefined
+      ? ''
+      : name !== null && name !== ''
+        ? `<p>${selected !== undefined ? 'Selected organization' : 'Organization'}: <strong>${escapeHtml(name)}</strong></p>`
+        : `<p>${selected !== undefined ? 'Selected organization' : 'Organization'}: <code>${escapeHtml(orgId)}</code></p>`;
   const signedIn =
     signedInAs === undefined || signedInAs === null
       ? ''
@@ -1186,11 +1227,11 @@ export function confirmAppPage(
     'Continue to the app',
     'confirm-app',
     `${signedIn}<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>
-<p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p>
+<details><summary>Technical details</summary><p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p></details>
 ${organization}${access}<form method="post" id="confirm-app-form">
 ${confirmationField(selected?.binding ?? confirmation)}
 <button type="submit" id="confirm-app">Continue</button>
-${selected?.allowDenial === true ? '<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>' : ''}
+${selected?.allowDenial === true || allowDenial === true ? '<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>' : ''}
 </form>`
   );
   response.headers.set(
@@ -1203,12 +1244,17 @@ ${selected?.allowDenial === true ? '<button type="submit" name="decision" value=
 export function cliOrgSsoPage(
   organizationId: string,
   binding: string,
-  redirectUri: string
+  redirectUri: string,
+  organizationName?: string | null
 ): Response {
+  const organization =
+    organizationName !== undefined && organizationName !== null && organizationName !== ''
+      ? `<strong>${escapeHtml(organizationName)}</strong>`
+      : `<code>${escapeHtml(organizationId)}</code>`;
   return page(
     'Organization sign-in required',
     'cli-org-sso',
-    `<p>To continue with Kilo CLI for organization <code>${escapeHtml(organizationId)}</code>, sign in with that organization's single sign-on.</p>
+    `<p>To continue with Kilo CLI for organization ${organization}, sign in with that organization's single sign-on.</p>
 <form method="post">
 ${confirmationField(binding)}
 <button type="submit">Continue with SSO</button>

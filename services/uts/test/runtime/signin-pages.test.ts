@@ -3,6 +3,7 @@ import { type SignInMethods, lazyImportRefusal, signInChoices } from '../../src/
 import { LAST_METHOD_COOKIE, lastMethodCookie, lastMethodOf } from '../../src/signin/last-method';
 import { codeEntryPage } from '../../src/signin/email/routes';
 import {
+  cliOrgSsoPage,
   confirmAppPage,
   consentPage,
   deviceApprovalPage,
@@ -1536,6 +1537,49 @@ describe('lazy import refusal', () => {
       expect(html).toContain('<form method="post" id="passkey-register-form">');
       expect(html).toContain('id="passkey-name"');
       expect(html).toContain('<button type="submit" id="passkey-register">Add a passkey</button>');
+    });
+
+    it('renders plain-English scopes, org display name, collapsible redirect details, and Deny on confirmAppPage', async () => {
+      const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const html = await confirmAppPage(
+        'Kilo CLI',
+        'http://127.0.0.1:50276/callback',
+        [
+          'kilo-api:permission-policy.read',
+          'session-sync:grants.exchange',
+          'auto-routing:decide',
+          'auto-routing:eval-case.read',
+        ],
+        {
+          organizationId: orgId,
+          binding: 'bind-1',
+          allowDenial: true,
+          organizationName: 'Acme Corp',
+        }
+      ).text();
+      expect(html).toContain('Selected organization: <strong>Acme Corp</strong>');
+      expect(html).not.toContain(`<code>${orgId}</code>`);
+      expect(html).toContain('<li>Read organization rules and settings</li>');
+      expect(html).toContain('<li>Sync chat sessions across your devices</li>');
+      expect(html).toContain('<li>Use Kilo Auto Routing</li>');
+      expect(html.match(/Use Kilo Auto Routing/g)).toHaveLength(1);
+      expect(html).not.toContain('kilo-api:permission-policy.read');
+      expect(html).toContain(
+        '<details><summary>Technical details</summary><p>The app receives the sign-in at <code>http://127.0.0.1:50276/callback</code>.</p></details>'
+      );
+      expect(html).toContain('<button type="submit" name="decision" value="deny"');
+    });
+
+    it('renders organization display name on cliOrgSsoPage when provided', async () => {
+      const orgId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const html = await cliOrgSsoPage(
+        orgId,
+        'bind-2',
+        'http://127.0.0.1:50276/callback',
+        'Anaconda'
+      ).text();
+      expect(html).toContain('organization <strong>Anaconda</strong>');
+      expect(html).not.toContain(orgId);
     });
   });
 });

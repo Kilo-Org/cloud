@@ -71,5 +71,7 @@ export const cloudAgentSelfTargetMiddleware = async <TResult extends CloudAgentM
   } catch {
     // Logging must never throw into the request path.
   }
-  return { ok: false, error: refusal } as TResult;
+  // Keep every field tRPC put on the result (including its middleware marker)
+  // and replace only the error the outer middleware will receive.
+  return { ...result, error: refusal } as TResult;
 };

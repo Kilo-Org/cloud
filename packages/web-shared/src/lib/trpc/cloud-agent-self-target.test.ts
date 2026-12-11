@@ -112,14 +112,18 @@ describe('cloudAgentSelfTargetMiddleware', () => {
 
     const result = await cloudAgentSelfTargetMiddleware({
       path: PATH,
-      next: async () => ({ ok: false as const, error }),
+      next: async () => ({ ok: false as const, error, marker: 'middlewareMarker', ctx: 'kept' }),
     });
 
-    expect(result.ok).toBe(false);
-    if (result.ok) throw new Error('expected a refusal');
-    expect(result.error).toMatchObject({
-      code: 'FORBIDDEN',
-      message: CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE,
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE,
+      },
+      // The rest of the middleware result must survive the error replacement.
+      marker: 'middlewareMarker',
+      ctx: 'kept',
     });
     expect(logLines).toHaveLength(1);
     expect(JSON.parse(logLines[0])).toEqual({

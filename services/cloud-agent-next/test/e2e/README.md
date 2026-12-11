@@ -47,6 +47,25 @@ cloud-agent-next refactor.
 If a Kilo Cloud sandbox image build fails with a certificate error while
 downloading `glab`, see [Docker build TLS trust](../../../../.kilo/skills/cloud-agent-sandbox/SKILL.md#docker-build-tls-trust).
 
+## Sandbox v1 SDK Factory check
+
+Start the local cloud-agent and UTS stack with `pnpm dev:start cloud-agent uts`.
+Use the per-worktree database and billing fixtures from the setup above. Mint three
+PATs on local UTS for the same funded test user, one for each of
+`sandboxes.v1.read`, `sandboxes.v1.use`, and `sandboxes.v1.config`.
+Pass them in `SANDBOX_E2E_READ_PAT`, `SANDBOX_E2E_USE_PAT`, and
+`SANDBOX_E2E_CONFIG_PAT`. Set `SANDBOX_E2E_URL` to the loopback URL for
+`cloud-agent-next` from `pnpm dev:status --json`.
+
+```bash
+pnpm exec tsx services/cloud-agent-next/test/e2e/sandbox-v1-sdk.ts
+```
+
+The check reads the live OpenAPI document, runs the sandbox workflow using one
+use PAT, and verifies scope selection through profile CRUD. It deletes both
+resources and checks that they are gone. It uses `kilo/fake-deterministic` for
+inference and fails when a required local service or credential is missing.
+
 ## Local acceptance check (manual QA)
 
 One command proves the documented local stack can complete a Cloud Agent turn and serve it to a
